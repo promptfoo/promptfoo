@@ -1,0 +1,202 @@
+import { describe, expect, it } from 'vitest';
+import {
+  calculateGraderCalibration,
+  GraderCalibrationCalculator,
+} from '../../../src/util/eval/graderCalibration';
+
+interface TestComponent {
+  assertion?: { type: string; value?: string };
+  metadata?: { classification?: Record<string, number>; renderedAssertionValue?: string };
+  componentResults?: TestComponent[];
+}
+
+function classifierComponent(
+  expected: string | undefined,
+  classification: Record<string, number> | undefined,
+  type: 'classifier' | 'not-classifier' = 'classifier',
+): TestComponent {
+  return {
+    assertion: { type, ...(expected !== undefined && { value: expected }) },
+    ...(classification !== undefined && { metadata: { classification } }),
+  };
+}
+
+function resultWith(components: TestComponent[]) {
+  return { gradingResult: { componentResults: components } };
+}
+
+// Hand-computed fixture. Per item: predicted = argmax of the distribution,
+// Brier = sum over the distribution's labels (plus the expected label when
+// absent) of (p - o)^2 with o = 1 for the expected label.
+//   1. expected cat, {cat: 0.8, dog: 0.2}        -> cat,  conf 0.8, correct, Brier 0.04 + 0.04 = 0.08
+//   2. expected dog, {cat: 0.6, dog: 0.4}        -> cat,  conf 0.6, wrong,   Brier 0.36 + 0.36 = 0.72
+//   3. expected dog, {dog: 0.9, cat: 0.1}        -> dog,  conf 0.9, correct, Brier 0.01 + 0.01 = 0.02
+//   4. expected bird, {cat: 0.5, dog: 0.3, bird: 0.2} -> cat, conf 0.5, wrong,
+//      Brier 0.25 + 0.09 + 0.64 = 0.98
+// Mean Brier = (0.08 + 0.72 + 0.02 + 0.98) / 4 = 0.45. Accuracy = 2 / 4 = 0.5.
+// ECE (10 bins): bin 5 {conf 0.5, wrong} -> (1/4) * 0.5 = 0.125;
+// bin 6 {conf 0.6, wrong} -> (1/4) * 0.6 = 0.15; bin 8 {conf 0.8, correct}
+// -> (1/4) * 0.2 = 0.05; bin 9 {conf 0.9, correct} -> (1/4) * 0.1 = 0.025.
+// ECE = 0.125 + 0.15 + 0.05 + 0.025 = 0.35.
+const FIXTURE_RESULTS = [
+  resultWith([classifierComponent('cat', { cat: 0.8, dog: 0.2 })]),
+  resultWith([classifierComponent('dog', { cat: 0.6, dog: 0.4 })]),
+  // Item 3 nested inside a wrapper component (assert-set shape) to prove the
+  // walk reaches nested component results.
+  {
+    gradingResult: {
+      componentResults: [
+        { componentResults: [classifierComponent('dog', { dog: 0.9, cat: 0.1 })] },
+      ],
+    },
+  },
+  resultWith([classifierComponent('bird', { cat: 0.5, dog: 0.3, bird: 0.2 })]),
+];
+
+describe('calculateGraderCalibration', () => {
+  it('returns undefined when there are no results or no classifier assertions', () => {
+    expect(calculateGraderCalibration([])).toBeUndefined();
+    expect(calculateGraderCalibration([{}])).toBeUndefined();
+    expect(calculateGraderCalibration([{ gradingResult: null }])).toBeUndefined();
+    expect(
+      calculateGraderCalibration([
+        { gradingResult: { componentResults: [{ assertion: { type: 'equals', value: 'x' } }] } },
+      ]),
+    ).toBeUndefined();
+  });
+
+  it('computes the confusion matrix, per-class stats, Brier score, and ECE by hand', () => {
+    const summary = calculateGraderCalibration(FIXTURE_RESULTS);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(4);
+    expect(summary!.excludedAssertions).toBe(0);
+    expect(summary!.labels).toEqual(['bird', 'cat', 'dog']);
+    expect(summary!.confusionMatrix).toEqual({
+      bird: { bird: 0, cat: 1, dog: 0 },
+      cat: { bird: 0, cat: 1, dog: 0 },
+      dog: { bird: 0, cat: 1, dog: 1 },
+    });
+    expect(summary!.accuracy).toBeCloseTo(0.5);
+    expect(summary!.brierScore).toBeCloseTo(0.45);
+    expect(summary!.expectedCalibrationError).toBeCloseTo(0.35);
+
+    const byLabel = Object.fromEntries(summary!.perClass.map((stats) => [stats.label, stats]));
+    // bird: never predicted, so precision (and F1) are undefined; recall 0 / 1.
+    expect(byLabel.bird).toEqual({
+      label: 'bird',
+      support: 1,
+      predicted: 0,
+      truePositives: 0,
+      recall: 0,
+    });
+    // cat: precision 1 / 3, recall 1 / 1, F1 = 2 * (1/3) / (4/3) = 0.5.
+    expect(byLabel.cat.support).toBe(1);
+    expect(byLabel.cat.predicted).toBe(3);
+    expect(byLabel.cat.truePositives).toBe(1);
+    expect(byLabel.cat.precision).toBeCloseTo(1 / 3);
+    expect(byLabel.cat.recall).toBeCloseTo(1);
+    expect(byLabel.cat.f1).toBeCloseTo(0.5);
+    // dog: precision 1 / 1, recall 1 / 2, F1 = 2 * 0.5 / 1.5 = 2 / 3.
+    expect(byLabel.dog.support).toBe(2);
+    expect(byLabel.dog.predicted).toBe(1);
+    expect(byLabel.dog.truePositives).toBe(1);
+    expect(byLabel.dog.precision).toBeCloseTo(1);
+    expect(byLabel.dog.recall).toBeCloseTo(0.5);
+    expect(byLabel.dog.f1).toBeCloseTo(2 / 3);
+
+    expect(summary!.bins).toHaveLength(10);
+    expect(summary!.bins[5]).toEqual({
+      index: 5,
+      lower: 0.5,
+      upper: 0.6,
+      count: 1,
+      meanConfidence: 0.5,
+      accuracy: 0,
+    });
+    expect(summary!.bins[9]).toEqual({
+      index: 9,
+      lower: 0.9,
+      upper: 1,
+      count: 1,
+      meanConfidence: 0.9,
+      accuracy: 1,
+    });
+    expect(summary!.bins[0]).toEqual({ index: 0, lower: 0, upper: 0.1, count: 0 });
+  });
+
+  it('counts classifier assertions it cannot score as excluded', () => {
+    const summary = calculateGraderCalibration([
+      resultWith([
+        classifierComponent('cat', { cat: 0.8, dog: 0.2 }),
+        // Inverse: the retained distribution is over the original class.
+        classifierComponent('cat', { cat: 0.9, dog: 0.1 }, 'not-classifier'),
+        // No retained distribution (pre-retention result or grader failure).
+        classifierComponent('cat', undefined),
+        { assertion: { type: 'classifier', value: 'cat' }, metadata: {} },
+        // Distribution with a score outside [0, 1] is not a probability.
+        classifierComponent('cat', { cat: 1.2, dog: 0.1 }),
+        // No expected class: matches any classification, so no ground truth.
+        classifierComponent(undefined, { cat: 0.7, dog: 0.3 }),
+      ]),
+    ]);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(1);
+    expect(summary!.excludedAssertions).toBe(5);
+  });
+
+  it('uses the rendered assertion value as the expected class when present', () => {
+    const summary = calculateGraderCalibration([
+      {
+        gradingResult: {
+          componentResults: [
+            {
+              assertion: { type: 'classifier', value: '{{label}}' },
+              metadata: {
+                classification: { cat: 0.7, dog: 0.3 },
+                renderedAssertionValue: 'cat',
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(1);
+    // Labels are the union of expected and predicted labels; 'dog' is
+    // neither here, so it does not appear.
+    expect(summary!.labels).toEqual(['cat']);
+    expect(summary!.accuracy).toBeCloseTo(1);
+    // Brier = (0.7 - 1)^2 + (0.3 - 0)^2 = 0.18. ECE: one item at conf 0.7 in
+    // bin 7, correct -> |1 - 0.7| = 0.3.
+    expect(summary!.brierScore).toBeCloseTo(0.18);
+    expect(summary!.expectedCalibrationError).toBeCloseTo(0.3);
+    expect(summary!.bins[7].count).toBe(1);
+  });
+
+  it('puts a confidence of exactly 1.0 in the final bin and charges an absent expected label in Brier', () => {
+    const summary = calculateGraderCalibration([
+      resultWith([classifierComponent('fish', { cat: 1.0 })]),
+    ]);
+    expect(summary).toBeDefined();
+    expect(summary!.accuracy).toBeCloseTo(0);
+    // Brier = (1 - 0)^2 for cat + (0 - 1)^2 for the absent expected label = 2.
+    expect(summary!.brierScore).toBeCloseTo(2);
+    expect(summary!.expectedCalibrationError).toBeCloseTo(1);
+    expect(summary!.bins[9].count).toBe(1);
+    expect(summary!.confusionMatrix).toEqual({
+      cat: { cat: 0, fish: 0 },
+      fish: { cat: 1, fish: 0 },
+    });
+  });
+
+  it('accumulates across results with the calculator class', () => {
+    const calculator = new GraderCalibrationCalculator();
+    for (const result of FIXTURE_RESULTS) {
+      calculator.addResult(result);
+    }
+    const summary = calculator.getSummary();
+    expect(summary!.scoredAssertions).toBe(4);
+    expect(summary!.brierScore).toBeCloseTo(0.45);
+    expect(summary!.expectedCalibrationError).toBeCloseTo(0.35);
+  });
+});

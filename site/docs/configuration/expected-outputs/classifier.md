@@ -112,6 +112,15 @@ assert:
     threshold: 0.9 # score for "SAFE" must be greater than or equal to this value
 ```
 
+## Grader calibration summary
+
+Each `classifier` grading result retains the provider's full per-class score distribution in its metadata (`metadata.classification`). When an eval's results are exported as a summary (for example, the JSON output file), the summary includes a `graderCalibration` object computed from those distributions:
+
+- A confusion matrix over expected vs. predicted classes (the predicted class is the distribution's argmax), with per-class precision, recall, and F1.
+- The mean multiclass Brier score and the top-label expected calibration error (ECE) over 10 equal-width confidence bins, with per-bin counts, mean confidence, and accuracy.
+
+Only `classifier` assertions with a retained distribution and a known expected class are scored. Inverse (`not-classifier`) assertions, grader failures, and results graded before distributions were retained are counted in the summary's `excludedAssertions` instead. The summary is omitted when no classifier assertion could be scored.
+
 ## Bias detection example
 
 This assertion uses a [fine-tuned distilbert model](https://huggingface.co/d4data/bias-detection-model) to classify biased text. Its model card currently lists no Inference Provider deployment. Deploy a compatible text-classification endpoint for this model and set `HF_BIAS_ENDPOINT` to its URL; keep the `Biased` label and calibrate the threshold for your use case.

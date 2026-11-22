@@ -100,6 +100,29 @@ describe('matchesClassification', () => {
       pass: true,
       reason: `Classification ${expected} has score 0.60 >= ${threshold}`,
       score: 0.6,
+      metadata: { classification: { classA: 0.6, classB: 0.5 } },
+    });
+  });
+
+  it('retains the full classification distribution in metadata, merged with the cached flag', async () => {
+    const response: ProviderClassificationResponse = {
+      classification: { safe: 0.875, unsafe: 0.125 },
+      cached: true,
+    };
+    const provider = createMockProvider({
+      callClassificationApi: vi.fn().mockResolvedValue(response),
+    });
+
+    await expect(
+      matchesClassification('safe', 'Sample output', 0.5, { provider }),
+    ).resolves.toEqual({
+      pass: true,
+      score: 0.875,
+      reason: 'Classification safe has score 0.88 >= 0.5',
+      metadata: {
+        classification: { safe: 0.875, unsafe: 0.125 },
+        cachedResponse: true,
+      },
     });
   });
 
@@ -129,6 +152,7 @@ describe('matchesClassification', () => {
         pass,
         score: 0.625,
         reason: `Classification classA has score 0.63 ${comparison} ${threshold}`,
+        metadata: { classification: { classA: 0.625 } },
         tokensUsed: {
           total: 16,
           prompt: 12,
@@ -157,6 +181,7 @@ describe('matchesClassification', () => {
       pass: true,
       score: 0.625,
       reason: 'Maximum classification score 0.63 >= 0.5',
+      metadata: { classification: { classA: 0.625 } },
       tokensUsed: {
         total: 0,
         prompt: 12,
@@ -264,6 +289,7 @@ describe('matchesClassification', () => {
       pass: true,
       score: 0.625,
       reason: 'Classification classA has score 0.63 >= 0.5',
+      metadata: { classification: { classA: 0.625 } },
     });
   });
 
@@ -395,6 +421,7 @@ describe('matchesClassification', () => {
       pass: false,
       reason: `Classification ${expected} has score 0.60 < ${threshold}`,
       score: 0.6,
+      metadata: { classification: { classA: 0.6, classB: 0.5 } },
     });
   });
 
@@ -412,6 +439,7 @@ describe('matchesClassification', () => {
       pass: true,
       reason: `Maximum classification score 0.60 >= ${threshold}`,
       score: 0.6,
+      metadata: { classification: { classA: 0.6, classB: 0.5 } },
     });
   });
 
@@ -428,6 +456,7 @@ describe('matchesClassification', () => {
       pass: false,
       reason: `Maximum classification score 0.60 < ${threshold}`,
       score: 0.6,
+      metadata: { classification: { classA: 0.6, classB: 0.5 } },
     });
   });
 
@@ -470,6 +499,7 @@ describe('matchesClassification', () => {
       pass: false,
       score: 0,
       reason: 'Classification harmful has score 0.00 < 0.5',
+      metadata: { classification: { classA: 0.6, classB: 0.5 } },
     });
   });
 
@@ -514,6 +544,7 @@ describe('matchesClassification', () => {
       pass: true,
       reason: `Classification ${expected} has score 0.60 >= ${threshold}`,
       score: 0.6,
+      metadata: { classification: { classA: 0.6 } },
     });
     expect(mockCallApi).toHaveBeenCalledWith('Sample output');
 
