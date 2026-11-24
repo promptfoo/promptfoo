@@ -541,7 +541,8 @@ export interface GraderCalibrationClassStats {
  * result metadata. Only classifier assertions with a retained distribution
  * and a known expected class are scored; every other classifier assertion
  * (inverse `not-classifier`, grader failure, pre-retention results, invalid
- * distribution, no expected class) is counted in `excludedAssertions`.
+ * distribution (a score outside [0, 1], a non-finite score, or scores
+ * that do not sum to 1 within tolerance), no expected class) is counted in `excludedAssertions`.
  */
 export interface GraderCalibrationSummary {
   scoredAssertions: number;

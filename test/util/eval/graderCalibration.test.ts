@@ -199,4 +199,51 @@ describe('calculateGraderCalibration', () => {
     expect(summary!.brierScore).toBeCloseTo(0.45);
     expect(summary!.expectedCalibrationError).toBeCloseTo(0.35);
   });
+
+  it('excludes distributions whose scores do not sum to 1 within tolerance', () => {
+    const summary = calculateGraderCalibration([
+      resultWith([
+        classifierComponent('cat', { cat: 0.8, dog: 0.2 }),
+        // Per label sigmoid scores from a multi label model: every score
+        // is inside [0, 1], but the map is not a probability
+        // distribution.
+        classifierComponent('dog', { cat: 0.9, dog: 0.85 }),
+        // The shape the repo's matcher test stub emits: sum 1.1.
+        classifierComponent('classA', { classA: 0.6, classB: 0.5 }),
+        // A partial map: sum 0.5.
+        classifierComponent('cat', { cat: 0.3, dog: 0.2 }),
+        // Just outside the tolerance: sum 1.02.
+        classifierComponent('cat', { cat: 0.51, dog: 0.51 }),
+        // Inside the tolerance the repo's decision providers apply
+        // (0.01): scored.
+        classifierComponent('dog', { cat: 0.495, dog: 0.5 }),
+      ]),
+    ]);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(2);
+    expect(summary!.excludedAssertions).toBe(4);
+  });
+
+  it('keeps a __proto__ label in the confusion matrix', () => {
+    // Stored results arrive through JSON, where "__proto__" is an own
+    // key; build the distributions with JSON.parse, as persistence
+    // does.
+    const asExpected = JSON.parse('{"__proto__":0.6,"cat":0.4}') as Record<string, number>;
+    const asPredicted = JSON.parse('{"__proto__":0.7,"cat":0.3}') as Record<string, number>;
+    const summary = calculateGraderCalibration([
+      resultWith([classifierComponent('__proto__', asExpected)]),
+      resultWith([classifierComponent('cat', asPredicted)]),
+    ]);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(2);
+    expect(summary!.labels).toEqual(['__proto__', 'cat']);
+    const expectedMatrix = {
+      ['__proto__']: { ['__proto__']: 1, cat: 0 },
+      cat: { ['__proto__']: 1, cat: 0 },
+    };
+    expect(summary!.confusionMatrix).toEqual(expectedMatrix);
+    // The matrix survives the JSON round trip the summary itself takes.
+    expect(JSON.parse(JSON.stringify(summary!.confusionMatrix))).toEqual(expectedMatrix);
+    expect(summary!.accuracy).toBeCloseTo(0.5);
+  });
 });

@@ -10,8 +10,20 @@
 // be computed from stored results. Assertions graded before that retention —
 // and grader failures, which return no distribution — are counted as
 // excluded rather than silently dropped.
+// A retained map counts as a distribution only when its scores sum to 1
+// within the tolerance the repo's own decision providers apply (see the
+// constant below): the per label sigmoid scores of a multi label model,
+// and any other score map that does not sum to 1, are not probability
+// distributions, so assertions carrying them are counted as excluded
+// instead of being scored as if the scores were probabilities.
 
 export const GRADER_CALIBRATION_BIN_COUNT = 10;
+
+// A retained score map is treated as a probability distribution only when
+// its scores sum to 1 within this tolerance: the same bound the OpenAI
+// decisions provider applies before accepting a score map as a
+// distribution (DISTRIBUTION_TOLERANCE, src/providers/openai/decisions.ts).
+const DISTRIBUTION_SUM_TOLERANCE = 0.01 + 1e-12;
 
 interface GraderCalibrationBin {
   index: number;
@@ -91,12 +103,20 @@ function scoreComponent(component: GraderCalibrationGradingResult): ScoredAssert
     return undefined;
   }
   // The quantities below are only defined for a probability distribution.
-  // A provider returning scores outside [0, 1] (or non-finite scores) is not
-  // one; exclude the assertion rather than renormalize silently.
+  // A provider returning scores outside [0, 1] (or non-finite scores) is
+  // not one; neither is a score map whose scores do not sum to 1 within
+  // DISTRIBUTION_SUM_TOLERANCE, such as the per label sigmoid scores of a
+  // multi label model. Exclude the assertion rather than renormalize
+  // silently.
+  let scoreSum = 0;
   for (const [, value] of entries) {
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) {
       return undefined;
     }
+    scoreSum += value;
+  }
+  if (Math.abs(scoreSum - 1) > DISTRIBUTION_SUM_TOLERANCE) {
+    return undefined;
   }
   const expected = getExpectedLabel(component);
   if (expected === undefined) {
@@ -192,16 +212,23 @@ export class GraderCalibrationCalculator {
     }
     const labels = Array.from(labelSet).sort();
 
-    const confusionMatrix: Record<string, Record<string, number>> = {};
+    // Labels are provider defined strings, so the matrix is built with
+    // Object.fromEntries: a plain assignment such as
+    // `confusionMatrix['__proto__'] = {}` would set the object's
+    // prototype instead of creating the label's row, and the row would
+    // silently vanish from the summary. Object.fromEntries creates an
+    // own property for every label, including '__proto__'.
+    const confusionMatrix: Record<string, Record<string, number>> = Object.fromEntries(
+      labels.map((label) => [
+        label,
+        Object.fromEntries(labels.map((predictedLabel) => [predictedLabel, 0])),
+      ]),
+    );
     const classStats = new Map<
       string,
       { support: number; predicted: number; truePositives: number }
     >();
     for (const label of labels) {
-      confusionMatrix[label] = {};
-      for (const predictedLabel of labels) {
-        confusionMatrix[label][predictedLabel] = 0;
-      }
       classStats.set(label, { support: 0, predicted: 0, truePositives: 0 });
     }
 
