@@ -514,7 +514,7 @@ export interface GraderCalibrationBin {
   lower: number;
   upper: number;
   count: number;
-  /** Mean top-label confidence of the bin's assertions; omitted when the bin is empty. */
+  /** Mean top label confidence of the bin's assertions; omitted when the bin is empty. */
   meanConfidence?: number;
   /** Fraction of the bin's assertions whose predicted class was the expected class. */
   accuracy?: number;
@@ -536,27 +536,28 @@ export interface GraderCalibrationClassStats {
 }
 
 /**
- * Confusion-matrix and calibration summary over an eval's `classifier`
- * assertions, computed from the per-class distributions retained in grading
- * result metadata. Only classifier assertions with a retained distribution
- * and a known expected class are scored; every other classifier assertion
- * (inverse `not-classifier`, grader failure, pre-retention results, invalid
- * distribution (a score outside [0, 1], a non-finite score, or scores
- * that do not sum to 1 within tolerance), no expected class) is counted in `excludedAssertions`.
+ * Confusion matrix and calibration summary over an eval's `classifier`
+ * assertions, computed from the distributions for each class retained in
+ * grading result metadata. Only classifier assertions with a retained
+ * distribution and a known expected class are scored; every other
+ * classifier assertion (inverse `not-classifier`, grader failure, results
+ * graded before retention, invalid distribution (a score outside [0, 1],
+ * a score that is not finite, or scores that do not sum to 1 within
+ * tolerance), no expected class) is counted in `excludedAssertions`.
  */
 export interface GraderCalibrationSummary {
   scoredAssertions: number;
   excludedAssertions: number;
   /** Sorted union of expected and predicted labels over scored assertions. */
   labels: string[];
-  /** confusionMatrix[expected][predicted] = count, zero-filled over `labels`. */
+  /** confusionMatrix[expected][predicted] = count, filled with zeros over `labels`. */
   confusionMatrix: Record<string, Record<string, number>>;
   perClass: GraderCalibrationClassStats[];
-  /** Top-label accuracy over scored assertions. */
+  /** Top label accuracy over scored assertions. */
   accuracy: number;
   /** Mean multiclass Brier score over scored assertions (lower is better). */
   brierScore: number;
-  /** Top-label expected calibration error over 10 equal-width confidence bins. */
+  /** Top label expected calibration error over 10 confidence bins of equal width. */
   expectedCalibrationError: number;
   bins: GraderCalibrationBin[];
 }
@@ -644,10 +645,10 @@ export interface GradingResult {
     renderedGradingPrompt?: string;
     // True when the complete grading response was reused without running a new task.
     cachedResponse?: boolean;
-    // Full per-class score distribution returned by a classification grading
-    // provider (`classifier` assertions). Retained so stored results can feed
-    // confusion-matrix and calibration summaries; without it only the
-    // expected class's score survives grading.
+    // Full score distribution for each class returned by a classification
+    // grading provider (`classifier` assertions). Retained so stored results
+    // can feed confusion matrix and calibration summaries; without it only
+    // the expected class's score survives grading.
     classification?: Record<string, number>;
     // Set by LLM-grader matchers when a transport/parse failure prevents a real
     // evaluation. Callers that support inverse semantics (e.g. `not-g-eval`)

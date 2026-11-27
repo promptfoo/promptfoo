@@ -61,11 +61,11 @@ export async function matchesClassification(
     reason: `${subject} ${score.toFixed(2)} ${pass ? '>=' : '<'} ${threshold}`,
     ...(resp.tokenUsage && { tokensUsed: normalizeMatcherTokenUsage(resp.tokenUsage) }),
     metadata: {
-      // Retain the provider's full per-class distribution. The grading result
-      // otherwise keeps only the expected class's score, which makes the
-      // classifier's predicted class unrecoverable from stored results — and
-      // with it any confusion-matrix or calibration summary over classifier
-      // assertions (see util/eval/graderCalibration).
+      // Retain the provider's full distribution for each class. The grading
+      // result otherwise keeps only the expected class's score, which makes
+      // the classifier's predicted class unrecoverable from stored results,
+      // and with it any confusion matrix or calibration summary over
+      // classifier assertions (see util/eval/graderCalibration).
       classification: resp.classification,
       ...(resp.cached && { cachedResponse: true }),
     },

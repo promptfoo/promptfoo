@@ -1,15 +1,15 @@
-// Confusion-matrix and calibration summary over an eval's `classifier`
+// Confusion matrix and calibration summary over an eval's `classifier`
 // assertions. Structurally typed, like repeatStability, so this module does
 // not add another dependency on the result contracts solely for projections.
 //
-// A classifier assertion's grading provider returns a full per-class score
-// distribution, but the grading result historically kept only the expected
-// class's score. The matcher now retains the distribution in grading-result
-// metadata (`metadata.classification`); without it the classifier's predicted
-// class is unrecoverable and no confusion matrix or calibration quantity can
-// be computed from stored results. Assertions graded before that retention —
-// and grader failures, which return no distribution — are counted as
-// excluded rather than silently dropped.
+// A classifier assertion's grading provider returns a full score
+// distribution for each class, but the grading result historically kept
+// only the expected class's score. The matcher now retains the distribution
+// in grading result metadata (`metadata.classification`); without it the
+// classifier's predicted class is unrecoverable and no confusion matrix or
+// calibration quantity can be computed from stored results. Assertions
+// graded before that retention, and grader failures, which return no
+// distribution, are counted as excluded rather than silently dropped.
 // A retained map counts as a distribution only when its scores sum to 1
 // within the tolerance the repo's own decision providers apply (see the
 // constant below): the per label sigmoid scores of a multi label model,
@@ -80,8 +80,9 @@ interface ScoredAssertion {
 function getExpectedLabel(component: GraderCalibrationGradingResult): string | undefined {
   // runAssertions records the rendered value in metadata when it differs from
   // the configured template; otherwise the configured value is the rendered
-  // one. Anything else (no value, non-string value, or an `undefined`
-  // expected, which matches any classification) has no ground-truth label.
+  // one. Anything else (no value, a value that is not a string, or an
+  // `undefined` expected, which matches any classification) has no expected
+  // label.
   const rendered = component.metadata?.renderedAssertionValue;
   if (typeof rendered === 'string' && rendered.length > 0) {
     return rendered;
@@ -103,7 +104,8 @@ function scoreComponent(component: GraderCalibrationGradingResult): ScoredAssert
     return undefined;
   }
   // The quantities below are only defined for a probability distribution.
-  // A provider returning scores outside [0, 1] (or non-finite scores) is
+  // A provider returning scores outside [0, 1] (or scores that are not
+  // finite) is
   // not one; neither is a score map whose scores do not sum to 1 within
   // DISTRIBUTION_SUM_TOLERANCE, such as the per label sigmoid scores of a
   // multi label model. Exclude the assertion rather than renormalize
@@ -169,7 +171,7 @@ export class GraderCalibrationCalculator {
       return;
     }
     // Component results can nest (e.g. assert-set); walk the whole tree with
-    // a visited set, as repeatStability does for its cached-response check.
+    // a visited set, as repeatStability does for its cached response check.
     const pending = [result.gradingResult];
     const visited = new Set<GraderCalibrationGradingResult>();
     for (let index = 0; index < pending.length; index++) {
@@ -250,8 +252,8 @@ export class GraderCalibrationCalculator {
       }
       brierTotal += item.brier;
 
-      // Bin m holds [m / binCount, (m + 1) / binCount); a confidence of
-      // exactly 1.0 goes to the final bin.
+      // Bin m holds [m / binCount, (m + 1) / binCount); the final bin
+      // also holds a confidence of exactly 1.0.
       const binIndex = Math.min(
         Math.floor(item.confidence * GRADER_CALIBRATION_BIN_COUNT),
         GRADER_CALIBRATION_BIN_COUNT - 1,

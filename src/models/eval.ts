@@ -1522,7 +1522,7 @@ export default class Eval {
     }
 
     const calculator = new GraderCalibrationCalculator();
-    // Same recovered-row preference as getRepeatStability: failed writes and
+    // Same recovered row preference as getRepeatStability: failed writes and
     // finalized comparisons are authoritative over stale database rows.
     const recovered = new Map<string, EvalResult | EvaluateResult>(this.failedResults);
     for (const [key, result] of this.failedEvalResults) {

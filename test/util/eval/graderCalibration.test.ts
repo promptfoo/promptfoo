@@ -25,7 +25,7 @@ function resultWith(components: TestComponent[]) {
   return { gradingResult: { componentResults: components } };
 }
 
-// Hand-computed fixture. Per item: predicted = argmax of the distribution,
+// Fixture computed by hand. Per item: predicted = argmax of the distribution,
 // Brier = sum over the distribution's labels (plus the expected label when
 // absent) of (p - o)^2 with o = 1 for the expected label.
 //   1. expected cat, {cat: 0.8, dog: 0.2}        -> cat,  conf 0.8, correct, Brier 0.04 + 0.04 = 0.08
@@ -130,12 +130,12 @@ describe('calculateGraderCalibration', () => {
         classifierComponent('cat', { cat: 0.8, dog: 0.2 }),
         // Inverse: the retained distribution is over the original class.
         classifierComponent('cat', { cat: 0.9, dog: 0.1 }, 'not-classifier'),
-        // No retained distribution (pre-retention result or grader failure).
+        // No retained distribution (result graded before retention, or grader failure).
         classifierComponent('cat', undefined),
         { assertion: { type: 'classifier', value: 'cat' }, metadata: {} },
         // Distribution with a score outside [0, 1] is not a probability.
         classifierComponent('cat', { cat: 1.2, dog: 0.1 }),
-        // No expected class: matches any classification, so no ground truth.
+        // No expected class: matches any classification, so no expected label.
         classifierComponent(undefined, { cat: 0.7, dog: 0.3 }),
       ]),
     ]);
