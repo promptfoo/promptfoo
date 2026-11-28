@@ -1829,13 +1829,13 @@ tests:
 - **Anthropic** (Claude models)
 - **Vercel AI Gateway** (models accessed through the `vercel:` provider)
 
-These providers normalize finish reasons before returning their responses. The assertion compares the returned value case-insensitively:
+The assertion normalizes both the expected value and the returned finish reason with the alias table below, case-insensitively. Custom providers may return either a normalized value or one of the known aliases:
 
 - **OpenAI Chat Completions and [shorthand IDs migrated to Responses](/docs/providers/openai/#migrating-older-configurations)** report `stop`, `length`, `content_filter`, or `tool_calls`. Legacy Chat `function_call` maps to `tool_calls`. On the explicit Responses route, `finishReason` describes incomplete output, such as `length` for an exhausted token budget.
 - **Anthropic**: `end_turn` → `stop`, `max_tokens` → `length`, `tool_use` → `tool_calls`, `stop_sequence` → `stop`, `refusal` → `content_filter`
 - **Vercel AI SDK**: `tool-calls` → `tool_calls`, `content-filter` → `content_filter`; `stop`, `length`, `error`, and `other` are unchanged
 
-Other providers and custom providers can use this assertion when their response includes `finishReason`. Custom providers should return the normalized values above; the assertion does not translate provider-specific aliases.
+Other providers and custom providers can use this assertion when their response includes `finishReason`.
 
 #### Advanced Usage
 
