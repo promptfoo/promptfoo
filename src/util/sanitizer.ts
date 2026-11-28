@@ -1362,6 +1362,17 @@ const DRAFT_CREDENTIAL_SELECTORS = new Set([
   'cfaigtokenenvar',
 ]);
 
+const DRAFT_PROVIDER_CREDENTIAL_FIELDS = new Set(['cfaigtoken', 'apibearertoken']);
+
+function isDraftCredentialField(key: string): boolean {
+  const normalized = normalizeFieldName(key);
+  return (
+    isSecretField(key) ||
+    DRAFT_PROVIDER_CREDENTIAL_FIELDS.has(normalized) ||
+    DRAFT_CREDENTIAL_SELECTORS.has(normalized)
+  );
+}
+
 function isCredentialEnvSelector(key: string, value: unknown): value is string {
   return (
     DRAFT_CREDENTIAL_SELECTORS.has(normalizeFieldName(key)) &&
@@ -1369,6 +1380,16 @@ function isCredentialEnvSelector(key: string, value: unknown): value is string {
     /^[A-Za-z_][A-Za-z0-9_]*$/.test(value) &&
     !looksLikeSecret(value)
   );
+}
+
+function collectDraftTemplateEnv(names: Set<string>, value: unknown): void {
+  if (isSafeTracingCredentialTemplate(value)) {
+    const match = /\{\{\s*env(?:\.([A-Za-z_]\w*)|\[['"]([A-Za-z_]\w*)['"]\])/i.exec(value);
+    const name = match?.[1] ?? match?.[2];
+    if (name) {
+      names.add(name.toUpperCase());
+    }
+  }
 }
 
 function collectDraftCredentialEnv(config: unknown): ReadonlySet<string> {
@@ -1385,17 +1406,28 @@ function collectDraftCredentialEnv(config: unknown): ReadonlySet<string> {
       if (isCredentialEnvSelector(key, child)) {
         names.add(child.toUpperCase());
       }
-      if (isSafeTracingCredentialTemplate(child)) {
-        const match = /\{\{\s*env(?:\.([A-Za-z_]\w*)|\[['"]([A-Za-z_]\w*)['"]\])/i.exec(child);
-        const name = match?.[1] ?? match?.[2];
-        if (name) {
-          names.add(name.toUpperCase());
+      if (isDraftCredentialField(key)) {
+        collectDraftTemplateEnv(names, child);
+      }
+      if (key.toLowerCase() === 'headers' && child && typeof child === 'object') {
+        for (const [header, headerValue] of Object.entries(child)) {
+          if (typeof headerValue === 'string' && isCredentialHeader(header, headerValue)) {
+            collectDraftTemplateEnv(names, headerValue);
+          }
         }
       }
       pending.push(child);
     }
   }
   return names;
+}
+
+function isStructuredDraftField(key: string, value: unknown, isSchemaProperties: boolean): boolean {
+  const isRecord = value !== null && typeof value === 'object' && !Array.isArray(value);
+  return (
+    (isSchemaProperties && (isRecord || typeof value === 'boolean')) ||
+    (normalizeFieldName(key) === 'auth' && isRecord)
+  );
 }
 
 /**
@@ -1408,6 +1440,7 @@ function sanitizePlainObject(
   sanitizeUrls: boolean,
   isEnvMap: boolean,
   draftCredentialEnv?: ReadonlySet<string>,
+  isSchemaProperties = false,
 ): any {
   const sanitized: any = {};
   let keySuffix = 0;
@@ -1431,8 +1464,9 @@ function sanitizePlainObject(
     if (draftCredentialEnv && !isEnvMap && isCredentialEnvSelector(key, value)) {
       sanitized[key] = value;
     } else if (
-      isSecretKey(key) ||
-      (draftCredentialEnv && DRAFT_CREDENTIAL_SELECTORS.has(normalizeFieldName(key)))
+      draftCredentialEnv
+        ? isDraftCredentialField(key) && !isStructuredDraftField(key, value, isSchemaProperties)
+        : isSecretKey(key)
     ) {
       if (draftCredentialEnv && isSafeTracingCredentialTemplate(value)) {
         sanitized[key] = value;
@@ -1486,6 +1520,7 @@ function sanitizePlainObject(
         sanitizeUrls,
         key === 'env',
         draftCredentialEnv,
+        Boolean(draftCredentialEnv && key === 'properties' && obj.type === 'object'),
       );
       sanitized[key] =
         typeof sanitizedValue === 'string' &&
@@ -1508,6 +1543,7 @@ function recursiveSanitize(
   sanitizeUrls = false,
   isEnvMap = false,
   draftCredentialEnv?: ReadonlySet<string>,
+  isSchemaProperties = false,
 ): any {
   if (typeof obj === 'function') {
     return `[Function] ${obj.name}`;
@@ -1544,7 +1580,15 @@ function recursiveSanitize(
   }
 
   // Handle plain objects
-  return sanitizePlainObject(obj, depth, maxDepth, sanitizeUrls, isEnvMap, draftCredentialEnv);
+  return sanitizePlainObject(
+    obj,
+    depth,
+    maxDepth,
+    sanitizeUrls,
+    isEnvMap,
+    draftCredentialEnv,
+    isSchemaProperties,
+  );
 }
 
 /**

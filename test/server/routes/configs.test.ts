@@ -115,6 +115,93 @@ tests: [{}]
       );
     });
 
+    it('removes provider-specific tokens and preserves credential references', async () => {
+      await mockDefaultFiles({
+        'promptfooconfig.yaml': `
+providers:
+  - id: cloudflare:model
+    config:
+      cfAigToken: cloudflare-token-canary
+  - id: watsonx:model
+    config:
+      apiBearerToken: watsonx-token-canary
+  - id: cloudflare:templated
+    config:
+      cfAigToken: '{{ env.CLOUDFLARE_TOKEN }}'
+  - id: watsonx:templated
+    config:
+      apiBearerToken: '{{ env.WATSONX_TOKEN }}'
+`,
+      });
+      const res = await request(app).get(endpoint).expect(200);
+      expect(res.body.config.providers).toEqual([
+        { id: 'cloudflare:model', config: {} },
+        { id: 'watsonx:model', config: {} },
+        { id: 'cloudflare:templated', config: { cfAigToken: '{{ env.CLOUDFLARE_TOKEN }}' } },
+        { id: 'watsonx:templated', config: { apiBearerToken: '{{ env.WATSONX_TOKEN }}' } },
+      ]);
+      expect(res.text).not.toContain('token-canary');
+    });
+
+    it('keeps a templated endpoint and removes env values used by credential headers', async () => {
+      await mockDefaultFiles({
+        'promptfooconfig.yaml': `
+providers:
+  - id: openai:gpt-4o-mini
+    config:
+      apiBaseUrl: '{{ env.OPENAI_API_BASE_URL }}'
+      headers:
+        Authorization: 'Bearer {{ env.AWS_PROFILE }}'
+env:
+  OPENAI_API_BASE_URL: http://localhost:9000/v1
+  AWS_PROFILE: header-secret-canary
+`,
+      });
+      const res = await request(app).get(endpoint).expect(200);
+      expect(res.body.config.env).toEqual({ OPENAI_API_BASE_URL: 'http://localhost:9000/v1' });
+      expect(res.body.config.providers[0].config).toEqual({
+        apiBaseUrl: '{{ env.OPENAI_API_BASE_URL }}',
+        headers: { Authorization: 'Bearer {{ env.AWS_PROFILE }}' },
+      });
+      expect(res.text).not.toContain('header-secret-canary');
+    });
+
+    it('keeps structured auth and credential-named tool schema properties', async () => {
+      await mockDefaultFiles({
+        'promptfooconfig.yaml': `
+providers:
+  - id: a2a:https://agent.example.test
+    config:
+      auth:
+        type: bearer
+        token: '{{ env.A2A_API_KEY }}'
+      tools:
+        - type: function
+          function:
+            name: check
+            parameters:
+              type: object
+              properties:
+                password: {type: string}
+                token: {type: string}
+              required: [password, token]
+  - id: a2a:https://other.example.test
+    config:
+      auth: {type: bearer, token: auth-secret-canary}
+`,
+      });
+      const res = await request(app).get(endpoint).expect(200);
+      const [referenced, literal] = res.body.config.providers;
+      expect(referenced.config.auth).toEqual({ type: 'bearer', token: '{{ env.A2A_API_KEY }}' });
+      expect(referenced.config.tools[0].function.parameters).toEqual({
+        type: 'object',
+        properties: { password: { type: 'string' }, token: { type: 'string' } },
+        required: ['password', 'token'],
+      });
+      expect(literal.config.auth).toEqual({ type: 'bearer' });
+      expect(res.text).not.toContain('auth-secret-canary');
+    });
+
     it('returns a null draft when both files are absent', async () => {
       await mockDefaultFiles({});
       await request(app).get(endpoint).expect(200, { config: null });
