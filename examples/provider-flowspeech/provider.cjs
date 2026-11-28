@@ -85,7 +85,9 @@ module.exports = class FlowSpeechProvider {
         },
       };
     } catch (error) {
-      return { error: error.message, metadata: { requestId, jobId } };
+      // A submission may already have consumed credits. Never let the evaluator
+      // replay this entire call after a polling/download failure or lost response.
+      return { error: error.message, metadata: { requestId, jobId, rateLimitRetryable: false } };
     }
   }
 };

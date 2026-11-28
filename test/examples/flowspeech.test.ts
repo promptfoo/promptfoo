@@ -2,6 +2,8 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createProviderRateLimitOptions } from '../../src/scheduler/providerWrapper';
+import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import { mockProcessEnv } from '../util/utils';
 
 const timers = createRequire(import.meta.url)('node:timers/promises');
@@ -21,7 +23,10 @@ const success = () => ({
 let restoreEnv: () => void;
 const fetchMock = vi.fn<typeof fetch>();
 beforeEach(() => {
-  restoreEnv = mockProcessEnv({ FLOWSPEECH_API_KEY: 'fixture-token' });
+  restoreEnv = mockProcessEnv({
+    FLOWSPEECH_API_KEY: 'fixture-token',
+    PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER: 'false',
+  });
   fetchMock.mockReset();
   vi.stubGlobal('fetch', fetchMock);
 });
@@ -102,4 +107,35 @@ it('requires a key before submitting a job', async () => {
   mockProcessEnv({ FLOWSPEECH_API_KEY: undefined });
   expect((await new Provider().callApi('hello')).error).toContain('FLOWSPEECH_API_KEY');
   expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it.each(['poll', 'download'])('does not replay a paid job after a %s HTTP 429', async (stage) => {
+  vi.useFakeTimers();
+  vi.spyOn(timers, 'setTimeout').mockResolvedValue(undefined);
+  fetchMock
+    .mockResolvedValueOnce(
+      Response.json(stage === 'poll' ? { id: 'job-1', status: 'queued' } : success()),
+    )
+    .mockResolvedValueOnce(new Response('', { status: 429 }))
+    .mockResolvedValueOnce(Response.json(success()))
+    .mockResolvedValueOnce(new Response('second paid recording'));
+  const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+  const provider = new Provider({ config: { maxRetries: 1 } });
+  try {
+    const pending = registry.execute(
+      provider,
+      () => provider.callApi('hello'),
+      createProviderRateLimitOptions(),
+    );
+    await vi.advanceTimersByTimeAsync(65000);
+    const result = await pending;
+    expect(result).toMatchObject({
+      error: expect.stringContaining('429'),
+      metadata: { jobId: 'job-1' },
+    });
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  } finally {
+    registry.dispose();
+  }
 });
