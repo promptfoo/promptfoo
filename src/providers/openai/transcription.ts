@@ -195,7 +195,9 @@ export class OpenAiTranscriptionProvider extends OpenAiGenericProvider {
     }
 
     // The prompt should be a file path to an audio file
-    const audioFilePath = prompt.trim();
+    const audioFilePath = config.basePath
+      ? path.resolve(config.basePath, prompt.trim())
+      : prompt.trim();
 
     let fileBuffer: Awaited<ReturnType<typeof fs.readFile>>;
     try {
