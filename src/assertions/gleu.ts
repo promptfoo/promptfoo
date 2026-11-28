@@ -111,7 +111,7 @@ export function calculateGleuScore(
   });
 
   // Return the maximum score across all references
-  return Math.max(...referenceScores);
+  return referenceScores.reduce((best, score) => Math.max(best, score), -Infinity);
 }
 
 /**

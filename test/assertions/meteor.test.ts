@@ -42,6 +42,47 @@ interface TestParams {
 }
 
 describe('METEOR score calculation', () => {
+  it('bounds concurrent WordNet lookups across references', async () => {
+    const { WordNet } = await import('natural');
+    let active = 0;
+    let maximum = 0;
+    const lookup = vi.spyOn(WordNet.prototype, 'lookup').mockImplementation((_word, callback) => {
+      active++;
+      maximum = Math.max(maximum, active);
+      setImmediate(() => {
+        active--;
+        callback([]);
+      });
+    });
+    try {
+      const result = await handleMeteorAssertion({
+        assertion: { type: 'meteor' },
+        renderedValue: Array<string>(100).fill('unrelated'),
+        outputString: 'candidate',
+        inverse: false,
+      } as any);
+      expect(result.score).toBe(0);
+      expect(lookup).toHaveBeenCalledTimes(100);
+      expect(maximum).toBe(1);
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
+  it('finds the best reference beyond the JavaScript argument limit', async () => {
+    const references = Array<string>(200_000).fill('cat');
+    references[references.length - 1] = 'cat cat';
+    const params = {
+      assertion: { type: 'meteor' },
+      renderedValue: references,
+      outputString: 'cat cat',
+      inverse: false,
+    };
+    const result = await handleMeteorAssertion(params as any);
+    expect(result.pass).toBe(true);
+    expect(result.score).toBe(0.9375);
+  });
+
   describe('identical sentences', () => {
     it('should have high METEOR score', async () => {
       const params: TestParams = {
