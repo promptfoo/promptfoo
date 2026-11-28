@@ -587,13 +587,13 @@ export class HuggingfaceSentenceSimilarityProvider implements ApiSimilarityProvi
         },
         getRequestTimeoutMs(),
       );
-      throwIfAborted(options?.abortSignal);
 
       if (typeof response.data === 'object' && 'error' in response.data) {
         return {
           error: `API call error: ${response.data.error}`,
         };
       }
+      throwIfAborted(options?.abortSignal);
       if (!Array.isArray(response.data)) {
         return {
           error: `Malformed response data: ${response.data}`,
