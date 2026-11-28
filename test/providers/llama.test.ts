@@ -129,6 +129,54 @@ describe('LlamaProvider', () => {
       });
     });
 
+    it.each([
+      ['eos', 'stop'],
+      ['word', 'stop'],
+      ['limit', 'length'],
+    ])('reports native stop type %s as %s', async (stopType, finishReason) => {
+      vi.mocked(fetchWithCache).mockResolvedValue(
+        createMockFetchResponse({
+          content: 'answer',
+          stop_type: stopType,
+          tokens_evaluated: 12,
+          tokens_predicted: 4,
+        }),
+      );
+      const result = await new LlamaProvider(modelName).callApi(prompt);
+      expect(result).toMatchObject({
+        finishReason,
+        tokenUsage: { prompt: 12, completion: 4, total: 16 },
+      });
+    });
+
+    it('retains reported usage while marking cache replays', async () => {
+      vi.mocked(fetchWithCache).mockResolvedValue({
+        ...createMockFetchResponse({
+          content: 'answer',
+          tokens_evaluated: 12,
+          tokens_predicted: 0,
+        }),
+        cached: true,
+      });
+      const result = await new LlamaProvider(modelName).callApi(prompt);
+      expect(result.tokenUsage).toMatchObject({
+        prompt: 12,
+        completion: 0,
+        total: 12,
+        cached: 12,
+        numRequests: 0,
+      });
+    });
+
+    it('does not invent usage or a final reason for absent metadata', async () => {
+      vi.mocked(fetchWithCache).mockResolvedValue(
+        createMockFetchResponse({ content: 'answer', stop_type: 'none' }),
+      );
+      const result = await new LlamaProvider(modelName).callApi(prompt);
+      expect(result.finishReason).toBeUndefined();
+      expect(result.tokenUsage).toBeUndefined();
+    });
+
     it('should return the correct response on success', async () => {
       vi.mocked(fetchWithCache).mockResolvedValue(
         createMockFetchResponse({ content: 'test response' }),

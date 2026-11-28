@@ -1,6 +1,6 @@
 import { fetchWithCache } from '../cache';
 import { resolveProviderEnv } from './env';
-import { getRequestTimeoutMs } from './shared';
+import { getRequestTimeoutMs, withResponseCacheMetadata } from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type { ApiProvider, ProviderResponse } from '../types/index';
@@ -75,6 +75,9 @@ export class LlamaProvider implements ApiProvider {
 
     interface LlamaCompletionResponse {
       content: string;
+      stop_type?: string;
+      tokens_evaluated?: number;
+      tokens_predicted?: number;
     }
 
     let data: LlamaCompletionResponse;
@@ -99,11 +102,34 @@ export class LlamaProvider implements ApiProvider {
     }
 
     try {
-      return {
-        output: data.content,
+      const output = data.content;
+      const finishReason =
+        data.stop_type === 'limit'
+          ? 'length'
+          : data.stop_type === 'eos' || data.stop_type === 'word'
+            ? 'stop'
+            : undefined;
+      const promptTokens = data.tokens_evaluated;
+      const completionTokens = data.tokens_predicted;
+      const tokenUsage =
+        promptTokens !== undefined || completionTokens !== undefined
+          ? {
+              prompt: promptTokens,
+              completion: completionTokens,
+              ...(promptTokens !== undefined && completionTokens !== undefined
+                ? { total: promptTokens + completionTokens }
+                : {}),
+            }
+          : undefined;
+      return withResponseCacheMetadata(
+        {
+          output,
+          ...(finishReason !== undefined && { finishReason }),
+          ...(tokenUsage !== undefined && { tokenUsage }),
+          latencyMs,
+        },
         cached,
-        latencyMs,
-      };
+      );
     } catch (err) {
       return {
         error: `API response error: ${String(err)}: ${JSON.stringify(data)}`,
