@@ -381,6 +381,10 @@ assert:
 
 `not-llm-rubric` passes when the rubric criterion does **not** match. Transport or parse failures from the grader are reported as failures in both directions — a grader error is not treated as evidence that the criterion was or was not met, so inversion never silently turns a failed grader call into a pass.
 
+## Sequential grading prompts
+
+For a judge workflow where later prompts use earlier assessments, call `assertions.runAssertion` sequentially inside one async JavaScript assertion. The [meeting-summary grading example](https://github.com/promptfoo/promptfoo/tree/main/examples/sequential-meeting-grader) identifies errors, rates severity, then assigns an overall score. It exports the intermediate phase results and stops on grader errors.
+
 ## Further reading
 
 See [model-graded metrics](/docs/configuration/expected-outputs/model-graded) for more options.
