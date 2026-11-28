@@ -173,6 +173,32 @@ describe('ElevenLabsHistoryProvider', () => {
   });
 
   describe('callApi - list conversations', () => {
+    it.each([
+      { startDate: '', endDate: '', query: '' },
+      { startDate: ' \t ', endDate: ' \n ', query: '' },
+      { startDate: '', endDate: 0, query: '&call_start_before_unix=0' },
+      { startDate: ' \t ', endDate: '0', query: '&call_start_before_unix=0' },
+      { startDate: 0, endDate: '', query: '&call_start_after_unix=0' },
+      { startDate: '0', endDate: ' \t ', query: '&call_start_after_unix=0' },
+    ])(
+      'omits blank date bounds with startDate=$startDate and endDate=$endDate',
+      async ({ startDate, endDate, query }) => {
+        vi.mocked(ElevenLabsClient.prototype.get).mockResolvedValue({ conversations: [] });
+        const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
+          config: { agentId: 'agent' },
+        });
+
+        const response = await provider.callApi('*', {
+          vars: { startDate, endDate },
+        } as unknown as CallApiContextParams);
+
+        expect(response.error).toBeUndefined();
+        expect(ElevenLabsClient.prototype.get).toHaveBeenCalledWith(
+          `/convai/conversations?agent_id=agent${query}`,
+        );
+      },
+    );
+
     it.each([0, '0'])('preserves epoch-zero date bounds supplied as %j', async (startDate) => {
       vi.mocked(ElevenLabsClient.prototype.get).mockResolvedValue({
         conversations: [],

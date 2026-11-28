@@ -158,7 +158,11 @@ export class ElevenLabsHistoryProvider implements ApiProvider {
         ['endDate', 'call_start_before_unix'],
       ]) {
         const value = context?.vars?.[variable];
-        if (value !== undefined && value !== null) {
+        if (
+          value !== undefined &&
+          value !== null &&
+          !(typeof value === 'string' && value.trim() === '')
+        ) {
           const isNumeric =
             typeof value === 'number' ||
             (typeof value === 'string' && /^[+-]?\d+(?:\.\d+)?$/.test(value.trim()));
