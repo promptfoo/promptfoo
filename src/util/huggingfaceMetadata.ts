@@ -75,11 +75,15 @@ export function parseHuggingFaceModel(path: string): { owner: string; repo: stri
  */
 export async function fetchHuggingFaceMetadata(modelId: string): Promise<HuggingFaceMetadata> {
   const url = `https://huggingface.co/api/models/${modelId}`;
+  const token = getEnvString('HF_TOKEN');
 
   try {
     logger.debug(`Fetching HuggingFace metadata for ${modelId}`);
 
-    const token = getEnvString('HF_TOKEN');
+    // Reject invalid bearer syntax before Headers can include the secret in an exception.
+    if (token && !/^[A-Za-z0-9._~+/-]+=*$/.test(token)) {
+      throw new Error('HF_TOKEN is not a valid bearer token');
+    }
     const response = await fetchWithCache<any>(
       url,
       {
@@ -118,7 +122,8 @@ export async function fetchHuggingFaceMetadata(modelId: string): Promise<Hugging
       modelId,
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = token ? rawMessage.split(token).join('[REDACTED]') : rawMessage;
     logger.warn(`Failed to fetch HuggingFace metadata for ${modelId}: ${message}`);
     throw new Error(`Failed to fetch HuggingFace metadata: ${message}`);
   }

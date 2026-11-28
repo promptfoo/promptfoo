@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { fetchWithCache } from '../../src/cache';
+import logger from '../../src/logger';
 import { fetchHuggingFaceMetadata } from '../../src/util/huggingfaceMetadata';
 import { mockProcessEnv } from './utils';
 
@@ -11,6 +12,7 @@ beforeEach(() => {
 afterEach(() => {
   restoreEnv();
   vi.resetAllMocks();
+  vi.restoreAllMocks();
 });
 
 it('authenticates private model metadata requests with HF_TOKEN', async () => {
@@ -52,4 +54,28 @@ it('surfaces rejected credentials without including the token', async () => {
   const request = fetchHuggingFaceMetadata('owner/private-model');
   await expect(request).rejects.toThrow('status 401: Unauthorized');
   await expect(request).rejects.not.toThrow('fixture-rejected-token');
+});
+
+it.each(['\nfixture-secret', 'fixture\nsecret', 'fixture\rsecret', 'fixture\u0100secret'])(
+  'rejects malformed bearer credentials without exposing their value',
+  async (token) => {
+    mockProcessEnv({ HF_TOKEN: token });
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const request = fetchHuggingFaceMetadata('owner/private-model');
+    await expect(request).rejects.toThrow('HF_TOKEN is not a valid bearer token');
+    await expect(request).rejects.not.toThrow('fixture');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('fixture');
+    expect(fetchWithCache).not.toHaveBeenCalled();
+  },
+);
+
+it('redacts a valid token reflected in a transport exception', async () => {
+  const token = 'fixture-reflected-token';
+  mockProcessEnv({ HF_TOKEN: token });
+  const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+  vi.mocked(fetchWithCache).mockRejectedValue(new Error(`Invalid Authorization: Bearer ${token}`));
+  const request = fetchHuggingFaceMetadata('owner/private-model');
+  await expect(request).rejects.toThrow('[REDACTED]');
+  await expect(request).rejects.not.toThrow(token);
+  expect(JSON.stringify(warn.mock.calls)).not.toContain(token);
 });
