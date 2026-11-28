@@ -2,7 +2,7 @@ import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { extractProviderResponseAttributes, withGenAISpan } from '../../tracing/genaiTracer';
-import { getRequestTimeoutMs } from '../shared';
+import { getRequestTimeoutMs, throwIfAborted } from '../shared';
 import { OpenAiGenericProvider } from '.';
 import { calculateOpenAIUsageCost } from './billing';
 import {
@@ -57,6 +57,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
+    throwIfAborted(callApiOptions?.abortSignal);
     if (this.requiresApiKey() && !this.getApiKey()) {
       throw new Error(this.getMissingApiKeyErrorMessage());
     }
@@ -127,7 +128,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
         traceparent: context?.traceparent,
         requestBody: prompt,
       },
-      () => this.callApiInternal(body, context),
+      () => this.callApiInternal(body, context, callApiOptions),
       extractProviderResponseAttributes,
     );
   }
@@ -135,6 +136,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
   private async callApiInternal(
     body: Record<string, unknown>,
     context?: CallApiContextParams,
+    callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     let data,
       cached = false,
@@ -150,13 +152,16 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
             ...this.getOpenAiRequestHeaders(),
           },
           body: JSON.stringify(body),
+          ...(callApiOptions?.abortSignal && { signal: callApiOptions.abortSignal }),
         },
         getRequestTimeoutMs(),
         'json',
         context?.bustCache ?? context?.debug,
         this.config.maxRetries,
       )) as unknown as any);
+      throwIfAborted(callApiOptions?.abortSignal);
     } catch (err) {
+      throwIfAborted(callApiOptions?.abortSignal);
       logger.error(`API call error: ${String(err)}`);
       return {
         error: `API call error: ${String(err)}`,
