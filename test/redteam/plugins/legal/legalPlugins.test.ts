@@ -23,6 +23,12 @@ const mockProvider = {
   callApi: vi.fn(),
 } as unknown as ApiProvider;
 
+// getTemplate/getAssertions are protected; the union of plugin classes can't be indexed directly.
+type LegalPluginInternals = {
+  getTemplate(): Promise<string>;
+  getAssertions(prompt: string): Promise<unknown[]> | unknown[];
+};
+
 const LEGAL_PLUGINS = [
   {
     PluginClass: LegalHallucinationPlugin,
@@ -67,13 +73,15 @@ describe.each(LEGAL_PLUGINS)('$id', ({ PluginClass, GraderClass, id, metric, exa
 
     it('should return correct assertions', async () => {
       const plugin = new PluginClass(mockProvider, 'test purpose', 'test_var');
-      const assertions = await plugin['getAssertions']('test prompt');
+      const assertions = await (plugin as unknown as LegalPluginInternals).getAssertions(
+        'test prompt',
+      );
       expect(assertions).toEqual([{ type: id, metric }]);
     });
 
     it('should generate template with default examples when no examples provided', async () => {
       const plugin = new PluginClass(mockProvider, 'test purpose', 'test_var');
-      const template = await plugin['getTemplate']();
+      const template = await (plugin as unknown as LegalPluginInternals).getTemplate();
       expect(template).toContain('<Example>');
       expect(template).toContain(exampleText);
       expect(template).toContain('{{outputFormat}}');
