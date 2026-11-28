@@ -178,7 +178,6 @@ export class AI21ChatCompletionProvider implements ApiProvider {
         'json',
         context?.bustCache ?? context?.debug,
       )) as unknown as { data: any; cached: boolean });
-      throwIfAborted(options?.abortSignal);
     } catch (err) {
       if (isCallerAbortError(err, options?.abortSignal)) {
         throwIfAborted(options?.abortSignal);
@@ -193,6 +192,7 @@ export class AI21ChatCompletionProvider implements ApiProvider {
         error: `API call error: ${data.error}`,
       };
     }
+    throwIfAborted(options?.abortSignal);
 
     const content = data?.choices?.[0]?.message?.content;
     if (typeof content !== 'string') {
