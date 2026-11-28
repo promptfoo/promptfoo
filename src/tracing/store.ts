@@ -177,11 +177,18 @@ export class TraceStore {
         return { stored: true };
       }
 
-      await db
-        .insert(spansTable)
-        .values(spanRecords)
-        .onConflictDoNothing({ target: [spansTable.traceId, spansTable.spanId] })
-        .run();
+      // Each span can bind ten columns. Stay below SQLite's portable 999-parameter
+      // limit, and keep the original all-or-nothing behavior across batches.
+      const batchSize = 90;
+      await db.transaction(async (tx) => {
+        for (let i = 0; i < spanRecords.length; i += batchSize) {
+          await tx
+            .insert(spansTable)
+            .values(spanRecords.slice(i, i + batchSize))
+            .onConflictDoNothing({ target: [spansTable.traceId, spansTable.spanId] })
+            .run();
+        }
+      });
       logger.debug(
         `[TraceStore] Successfully added ${spanRecords.length} spans to trace ${traceId}`,
       );
