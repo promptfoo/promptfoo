@@ -2,6 +2,8 @@
 
 Measure how consistently an LLM judge grades the same answer. The `echo` target returns a saved candidate unchanged, so only the rubric grader makes model requests. Each of three cases runs five times.
 
+## Run the example
+
 ```sh
 npx promptfoo@latest init --example grader-repeatability
 cd grader-repeatability
