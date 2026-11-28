@@ -67,20 +67,42 @@ Export complete evaluation data:
 promptfoo eval --output results.json
 ```
 
-**Structure:**
+**Structure (abbreviated):**
 
 ```json
 {
-  "version": 3,
-  "timestamp": "2024-01-15T10:30:00Z",
+  "evalId": "eval-example",
   "results": {
-    "prompts": [...],
-    "providers": [...],
-    "outputs": [...],
-    "stats": {...}
+    "version": 3,
+    "timestamp": "2024-01-15T10:30:00Z",
+    "results": [
+      {
+        "success": true,
+        "score": 1,
+        "gradingResult": {
+          "pass": true,
+          "score": 1,
+          "reason": "All assertions passed",
+          "componentResults": [
+            {
+              "pass": true,
+              "score": 1,
+              "reason": "Assertion passed",
+              "assertion": { "type": "contains", "value": "hello" }
+            }
+          ]
+        }
+      }
+    ]
   }
 }
 ```
+
+For a CLI JSON export, read rows from `results.results` and per-assertion details from each row's `gradingResult?.componentResults`. JSONL exports contain those rows directly. Component results can themselves contain nested components, such as assertion sets; retain that hierarchy when extracting individual checks.
+
+For a version-sensitive integration, pin the Promptfoo package version and validate the fields your adapter consumes against representative exports before upgrading. The example above is abbreviated, not a complete schema or a promise that every optional field is present. Preserve missing grader results as missing rather than converting them to score zero.
+
+`score` and `namedScores` are JavaScript numbers. The grading result does not retain the original decimal spelling (for example, `0.50` versus `0.5`) or an arbitrary-precision decimal score. Parsing an exported number with a decimal library cannot recover precision already lost during grading. If exact decimal evidence is required, preserve the source string separately, alongside the numeric score, and define the adapter's comparison policy explicitly.
 
 **Use when:** Integrating with other tools or performing custom analysis.
 
