@@ -175,8 +175,13 @@ export class ElevenLabsHistoryProvider implements ApiProvider {
           params.set(parameter, String(Math.floor(seconds)));
         }
       }
-      if (context?.vars?.limit !== undefined) {
-        params.set('page_size', String(context.vars.limit));
+      const limit = context?.vars?.limit;
+      if (
+        limit !== undefined &&
+        limit !== null &&
+        !(typeof limit === 'string' && limit.trim() === '')
+      ) {
+        params.set('page_size', String(limit));
       }
       if (context?.vars?.cursor !== undefined) {
         params.set('cursor', String(context.vars.cursor));

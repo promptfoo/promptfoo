@@ -173,6 +173,38 @@ describe('ElevenLabsHistoryProvider', () => {
   });
 
   describe('callApi - list conversations', () => {
+    it.each([undefined, null, '', ' \t\n '])('omits an unset page size %j', async (limit) => {
+      vi.mocked(ElevenLabsClient.prototype.get).mockResolvedValue({ conversations: [] });
+      const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
+        config: { agentId: 'agent' },
+      });
+
+      const response = await provider.callApi('*', {
+        vars: { limit },
+      } as unknown as CallApiContextParams);
+
+      expect(response.error).toBeUndefined();
+      expect(ElevenLabsClient.prototype.get).toHaveBeenCalledWith(
+        '/convai/conversations?agent_id=agent',
+      );
+    });
+
+    it.each([25, '25'])('preserves a supplied page size %j', async (limit) => {
+      vi.mocked(ElevenLabsClient.prototype.get).mockResolvedValue({ conversations: [] });
+      const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
+        config: { agentId: 'agent' },
+      });
+
+      const response = await provider.callApi('*', {
+        vars: { limit },
+      } as unknown as CallApiContextParams);
+
+      expect(response.error).toBeUndefined();
+      expect(ElevenLabsClient.prototype.get).toHaveBeenCalledWith(
+        '/convai/conversations?agent_id=agent&page_size=25',
+      );
+    });
+
     it.each([
       { startDate: '', endDate: '', query: '' },
       { startDate: ' \t ', endDate: ' \n ', query: '' },
