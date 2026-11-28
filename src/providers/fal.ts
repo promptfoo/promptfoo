@@ -30,7 +30,7 @@ interface FalResult<T = unknown> {
   requestId: string;
 }
 
-const FAL_CACHE_KEY_HMAC_KEY = 'promptfoo:fal:cache-key:v1';
+const FAL_CACHE_KEY_HMAC_KEY = 'promptfoo:fal:cache-key:v2';
 
 function sortObject(obj: any, seen = new WeakSet<object>()): any {
   if (obj === null || obj === undefined) {
@@ -42,7 +42,9 @@ function sortObject(obj: any, seen = new WeakSet<object>()): any {
       return '[Circular]';
     }
     seen.add(obj);
-    return obj.map((item) => sortObject(item, seen));
+    const result = obj.map((item) => sortObject(item, seen));
+    seen.delete(obj);
+    return result;
   }
 
   if (typeof obj === 'object') {
@@ -50,12 +52,14 @@ function sortObject(obj: any, seen = new WeakSet<object>()): any {
       return '[Circular]';
     }
     seen.add(obj);
-    return Object.keys(obj)
+    const result = Object.keys(obj)
       .sort()
       .reduce<any>((result, key) => {
         result[key] = sortObject(obj[key], seen);
         return result;
       }, {});
+    seen.delete(obj);
+    return result;
   }
 
   return obj;

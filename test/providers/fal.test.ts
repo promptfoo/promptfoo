@@ -342,6 +342,44 @@ describe('Fal Provider', () => {
     });
 
     describe('caching behavior', () => {
+      it.each([{ strength: 0.5 }, [0.5]])(
+        'reuses equivalent JSON for shared value %j',
+        async (shared) => {
+          vi.mocked(isCacheEnabled).mockReturnValue(true);
+          mockSubscribe.mockResolvedValue(createImageListResponse());
+          const makeContext = (controls: unknown[]) => ({
+            prompt: { raw: 'prompt', label: 'prompt', config: { controls } },
+            vars: {},
+          });
+          await provider.callApi('prompt', makeContext([shared, shared]));
+          await provider.callApi(
+            'prompt',
+            makeContext([structuredClone(shared), structuredClone(shared)]),
+          );
+          const keys = vi.mocked(getCache().get).mock.calls.map(([key]) => key);
+          expect(keys[0]).toBe(keys[1]);
+        },
+      );
+
+      it.each([{ strength: 0.5 }, [0.5]])(
+        'does not collide shared value %j with circular markers',
+        async (shared) => {
+          vi.mocked(isCacheEnabled).mockReturnValue(true);
+          mockSubscribe.mockResolvedValue(createImageListResponse());
+          for (const controls of [
+            [shared, shared],
+            [shared, '[Circular]'],
+          ]) {
+            await provider.callApi('prompt', {
+              prompt: { raw: 'prompt', label: 'prompt', config: { controls } },
+              vars: {},
+            });
+          }
+          const keys = vi.mocked(getCache().get).mock.calls.map(([key]) => key);
+          expect(keys[0]).not.toBe(keys[1]);
+        },
+      );
+
       it('should use cached response when cache is enabled and available', async () => {
         vi.mocked(isCacheEnabled).mockReturnValue(true);
         const mockCachedResponse = JSON.stringify(
