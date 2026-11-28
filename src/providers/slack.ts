@@ -193,14 +193,35 @@ export class SlackProvider implements ApiProvider {
 
   private async getResponses(channel: string, afterTs: string, limit: number) {
     const threadTs = this.options.config?.threadTs;
-    const result = threadTs
-      ? await this.client.conversations.replies({ channel, ts: threadTs, oldest: afterTs, limit })
-      : await this.client.conversations.history({ channel, oldest: afterTs, limit });
+    if (!threadTs) {
+      return this.client.conversations.history({ channel, oldest: afterTs, limit });
+    }
+    const result = await this.client.conversations.replies({
+      channel,
+      ts: threadTs,
+      oldest: afterTs,
+      limit,
+    });
+    const messages = [...(result.messages ?? [])];
+    let cursor = result.response_metadata?.next_cursor;
+    const seenCursors = new Set<string>();
+    while (cursor && !seenCursors.has(cursor)) {
+      seenCursors.add(cursor);
+      const page = await this.client.conversations.replies({
+        channel,
+        ts: threadTs,
+        oldest: afterTs,
+        limit,
+        cursor,
+      });
+      messages.push(...(page.messages ?? []));
+      cursor = page.response_metadata?.next_cursor;
+    }
     return {
       ...result,
       // Thread responses can include the parent; only replies after this prompt
       // are eligible, even when the same thread is reused across eval rows.
-      messages: result.messages?.filter((message) => Number(message.ts) > Number(afterTs)),
+      messages: messages.filter((message) => Number(message.ts) > Number(afterTs)),
     };
   }
 

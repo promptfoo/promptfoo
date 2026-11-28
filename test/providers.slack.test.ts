@@ -595,6 +595,48 @@ describe('SlackProvider', () => {
       },
     );
 
+    it.each(['first', 'user', 'timeout'] as const)(
+      'reads paginated thread replies with the %s strategy',
+      async (responseStrategy) => {
+        const provider = new SlackProvider({
+          config: {
+            channel: 'C123',
+            threadTs: '100.000001',
+            responseStrategy,
+            waitForUser: 'U123',
+            timeout: 1000,
+          },
+        });
+        mockWebClient.chat.postMessage.mockResolvedValue({ ok: true, ts: '101.000001' });
+        mockWebClient.conversations.replies.mockImplementation(
+          async ({ cursor }: { cursor?: string }) =>
+            cursor
+              ? {
+                  messages: [
+                    { type: 'message', ts: '103.000001', user: 'U123', text: 'Second page reply' },
+                  ],
+                }
+              : {
+                  messages: [
+                    { type: 'message', ts: '102.000001', bot_id: 'B123', text: 'Bot reply' },
+                  ],
+                  response_metadata: { next_cursor: 'next-page' },
+                },
+        );
+        const pending = provider.callApi('Question');
+        await vi.runAllTimersAsync();
+        const result = await pending;
+        expect(result.output).toBe('Second page reply');
+        expect(mockWebClient.conversations.replies).toHaveBeenCalledWith({
+          channel: 'C123',
+          ts: '100.000001',
+          oldest: '101.000001',
+          limit: expect.any(Number),
+          cursor: 'next-page',
+        });
+      },
+    );
+
     it('should post in thread if threadTs is provided', async () => {
       const provider = new SlackProvider({
         config: {
