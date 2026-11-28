@@ -2,7 +2,7 @@ import { fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
-import { getRequestTimeoutMs } from './shared';
+import { getRequestTimeoutMs, throwIfAborted } from './shared';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -578,7 +578,12 @@ export class CohereChatCompletionProvider implements ApiProvider {
     return true;
   }
 
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    throwIfAborted(options?.abortSignal);
     // Authentication and transport settings are provider-level only. Prompt config can override
     // request options, but it must not redirect provider credentials to another endpoint.
     const promptConfig = context?.prompt?.config as CohereChatOptions | undefined;
@@ -619,7 +624,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
 
     return withGenAISpan(
       spanContext,
-      () => this.callApiInternal(prompt, config),
+      () => this.callApiInternal(prompt, config, options),
       extractGenAIResponse,
     );
   }
@@ -627,13 +632,14 @@ export class CohereChatCompletionProvider implements ApiProvider {
   private async callApiInternal(
     prompt: string,
     config: CohereChatOptions,
+    options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     if (!this.apiKey) {
       return { error: 'Cohere API key is not set. Please provide a valid apiKey.' };
     }
 
     if (COHERE_V2_CHAT_MODELS.has(this.modelName)) {
-      return this.callV2ChatApi(prompt, config);
+      return this.callV2ChatApi(prompt, config, options);
     }
 
     const defaultParams = {
@@ -682,6 +688,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         getCohereChatApiUrl(this.apiBaseUrl, 'v1'),
         {
           method: 'POST',
+          ...(options?.abortSignal && { signal: options.abortSignal }),
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${this.apiKey}`,
@@ -704,6 +711,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         statusText: string;
       });
 
+      throwIfAborted(options?.abortSignal);
       if (status !== undefined && (status < 200 || status >= 300)) {
         return {
           error: `API error: ${status} ${statusText}\n${
@@ -751,6 +759,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         tokenUsage,
       };
     } catch (error) {
+      throwIfAborted(options?.abortSignal);
       logger.error(`API call error: ${error}`);
       return { error: `API call error: ${error}` };
     }
@@ -759,6 +768,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
   private async callV2ChatApi(
     prompt: string,
     config: CohereChatOptions,
+    options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const defaultParams = {
       temperature: 0.3,
@@ -815,6 +825,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         getCohereChatApiUrl(this.apiBaseUrl, 'v2'),
         {
           method: 'POST',
+          ...(options?.abortSignal && { signal: options.abortSignal }),
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${this.apiKey}`,
@@ -843,6 +854,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         statusText: string;
       });
 
+      throwIfAborted(options?.abortSignal);
       if (status !== undefined && (status < 200 || status >= 300)) {
         return {
           error: `API error: ${status} ${statusText}\n${
@@ -889,6 +901,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         ...(metadata ? { metadata } : {}),
       };
     } catch (error) {
+      throwIfAborted(options?.abortSignal);
       logger.error(`API call error: ${error}`);
       return { error: `API call error: ${error}` };
     }
