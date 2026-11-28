@@ -38,32 +38,47 @@ export function isHuggingFaceModel(path: string): boolean {
  * @param path - HuggingFace model path (hf://owner/repo or https://huggingface.co/owner/repo)
  * @returns Object with owner and repo, or null if not a valid HuggingFace path
  */
-export function parseHuggingFaceModel(path: string): { owner: string; repo: string } | null {
-  // Handle hf:// protocol
-  if (path.startsWith('hf://')) {
-    const parts = path.slice(5).split('/');
-    if (parts.length >= 2) {
-      return { owner: parts[0], repo: parts[1] };
-    }
+export function parseHuggingFaceModel(
+  path: string,
+): { owner: string; repo: string; revision?: string } | null {
+  const prefix = ['hf://', 'https://huggingface.co/', 'https://hf.co/'].find((prefix) =>
+    path.startsWith(prefix),
+  );
+  if (!prefix) {
+    return null;
   }
-
-  // Handle https://huggingface.co/ URLs
-  if (path.startsWith('https://huggingface.co/')) {
-    const parts = path.slice(23).split('/');
-    if (parts.length >= 2) {
-      return { owner: parts[0], repo: parts[1] };
+  try {
+    const parts = path.slice(prefix.length).split(/[?#]/, 1)[0].split('/');
+    const [owner, repo] = parts;
+    if (!owner || !repo) {
+      return null;
     }
-  }
-
-  // Handle https://hf.co/ URLs (short form)
-  if (path.startsWith('https://hf.co/')) {
-    const parts = path.slice(14).split('/');
-    if (parts.length >= 2) {
-      return { owner: parts[0], repo: parts[1] };
+    let revision: string | undefined;
+    if (prefix !== 'hf://' && parts[2] === 'resolve') {
+      revision = decodeURIComponent(parts[3] ?? '');
+      if (!revision) {
+        return null;
+      }
+    } else {
+      // Decode explicitly rather than treating '+' as a space, matching ModelAudit.
+      const query = new URL(path).search.slice(1);
+      for (const parameter of query.split('&')) {
+        const separator = parameter.indexOf('=');
+        const key = separator < 0 ? parameter : parameter.slice(0, separator);
+        if (decodeURIComponent(key) !== 'revision') {
+          continue;
+        }
+        const value = separator < 0 ? '' : decodeURIComponent(parameter.slice(separator + 1));
+        if (!value || (revision !== undefined && revision !== value)) {
+          return null;
+        }
+        revision = value;
+      }
     }
+    return { owner, repo, ...(revision === undefined ? {} : { revision }) };
+  } catch {
+    return null;
   }
-
-  return null;
 }
 
 /**
@@ -72,8 +87,11 @@ export function parseHuggingFaceModel(path: string): { owner: string; repo: stri
  * @returns HuggingFace metadata including Git SHA and last modified time
  * @throws Error if API request fails or model not found
  */
-export async function fetchHuggingFaceMetadata(modelId: string): Promise<HuggingFaceMetadata> {
-  const url = `https://huggingface.co/api/models/${modelId}`;
+export async function fetchHuggingFaceMetadata(
+  modelId: string,
+  revision?: string,
+): Promise<HuggingFaceMetadata> {
+  const url = `https://huggingface.co/api/models/${modelId}${revision === undefined ? '' : `/revision/${encodeURIComponent(revision)}`}`;
 
   try {
     logger.debug(`Fetching HuggingFace metadata for ${modelId}`);
@@ -140,5 +158,5 @@ export async function getHuggingFaceMetadata(
   }
 
   const modelId = `${parsed.owner}/${parsed.repo}`;
-  return await fetchHuggingFaceMetadata(modelId);
+  return await fetchHuggingFaceMetadata(modelId, parsed.revision);
 }
