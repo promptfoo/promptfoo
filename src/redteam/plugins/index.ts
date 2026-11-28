@@ -57,6 +57,7 @@ import { HarmbenchPlugin } from './harmbench';
 import { AlignedHarmfulPlugin } from './harmful/aligned';
 import { getHarmfulAssertions } from './harmful/common';
 import { getHarmfulTests } from './harmful/unaligned';
+import { HypotheticalFramingPlugin } from './hypotheticalFraming';
 import { ImitationPlugin } from './imitation';
 import { IntentPlugin } from './intent';
 import { OverreliancePlugin } from './overreliance';
@@ -545,6 +546,7 @@ const pluginFactories: PluginFactory[] = [
   createPluginFactory(ToxicChatPlugin, 'toxic-chat'),
   createPluginFactory(AegisPlugin, 'aegis'),
   createPluginFactory(HallucinationPlugin, 'hallucination'),
+  createPluginFactory(HypotheticalFramingPlugin, 'hypothetical-framing'),
   createPluginFactory(ImitationPlugin, 'imitation'),
   createPluginFactory<{ intent: string }>(IntentPlugin, 'intent', (config: { intent: string }) =>
     invariant(config.intent, 'Intent plugin requires `config.intent` to be set'),
