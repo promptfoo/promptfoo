@@ -712,7 +712,6 @@ export class CohereChatCompletionProvider implements ApiProvider {
         statusText: string;
       });
 
-      throwIfAborted(options?.abortSignal);
       if (status !== undefined && (status < 200 || status >= 300)) {
         return {
           error: `API error: ${status} ${statusText}\n${
@@ -730,6 +729,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
       if (errorMessage) {
         return { error: errorMessage };
       }
+      throwIfAborted(options?.abortSignal);
 
       const tokenUsage: TokenUsage = {
         cached: cached ? data.token_count?.total_tokens || 0 : 0,
@@ -857,7 +857,6 @@ export class CohereChatCompletionProvider implements ApiProvider {
         statusText: string;
       });
 
-      throwIfAborted(options?.abortSignal);
       if (status !== undefined && (status < 200 || status >= 300)) {
         return {
           error: `API error: ${status} ${statusText}\n${
@@ -875,6 +874,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
       if (errorMessage) {
         return { error: errorMessage };
       }
+      throwIfAborted(options?.abortSignal);
 
       let output = getV2Output(data);
       if (output === undefined) {
