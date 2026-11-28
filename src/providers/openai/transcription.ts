@@ -22,6 +22,7 @@ import type {
 import type { OpenAiSharedOptions } from './types';
 
 export interface OpenAiTranscriptionOptions extends OpenAiSharedOptions {
+  basePath?: string;
   language?: string;
   languages?: string[];
   keywords?: string[];
