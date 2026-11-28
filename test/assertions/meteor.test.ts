@@ -42,6 +42,23 @@ interface TestParams {
 }
 
 describe('METEOR score calculation', () => {
+  it.each([
+    [`cat${'.'.repeat(50_000)}`, 'cat', 0.5],
+    ['cat', `cat${'.'.repeat(50_000)}`, 0.5],
+    [`cat${'.'.repeat(50_000)}!`, 'cat!', 0],
+  ])(
+    'handles long punctuation runs without stripping internal periods',
+    async (candidate, reference, score) => {
+      const result = await handleMeteorAssertion({
+        assertion: { type: 'meteor' },
+        outputString: candidate,
+        renderedValue: reference,
+        inverse: false,
+      } as any);
+      expect(result.score).toBe(score);
+    },
+  );
+
   it('bounds concurrent WordNet lookups across references', async () => {
     const { WordNet } = await import('natural');
     let active = 0;

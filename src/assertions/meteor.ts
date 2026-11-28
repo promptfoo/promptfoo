@@ -211,6 +211,16 @@ async function calculateSingleMeteorScore(
   return (1 - penalty) * fmean;
 }
 
+function tokenizeForMeteor(text: string): string[] {
+  return text.split(/\s+/).map((word) => {
+    let end = word.length;
+    while (end > 0 && word[end - 1] === '.') {
+      end--;
+    }
+    return word.slice(0, end);
+  });
+}
+
 async function calculateMeteorScore(
   candidate: string,
   references: string[],
@@ -222,13 +232,13 @@ async function calculateMeteorScore(
     throw new Error('Invalid inputs');
   }
 
-  const candidateWords = candidate.split(/\s+/).map((word) => word.replace(/\.+$/, ''));
+  const candidateWords = tokenizeForMeteor(candidate);
   let bestScore = -Infinity;
   // Each synonym lookup opens dictionary files. Bound in-flight work instead of
   // opening files for every reference at once, and avoid argument-count limits.
   for (const reference of references) {
     const score = await calculateSingleMeteorScore(
-      reference.split(/\s+/).map((word) => word.replace(/\.+$/, '')),
+      tokenizeForMeteor(reference),
       candidateWords,
       alpha,
       beta,
