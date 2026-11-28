@@ -1025,7 +1025,7 @@ The binary GPT-4o mini TTS response does not provide token usage, so Promptfoo l
 <Link id="transcription-configuration-options" />
 <Link id="diarization-example" />
 
-Use `openai:transcription:gpt-transcribe` for recorded audio. The prompt is the path to an audio file. Supply expected languages and literal terms as arrays:
+Use `openai:transcription:gpt-transcribe` for recorded audio. The prompt is the path to an audio file; relative paths resolve from the configuration directory, and absolute paths are used unchanged. Supply expected languages and literal terms as arrays:
 
 ```yaml
 providers:
