@@ -448,6 +448,8 @@ Avoid logging full media strings; screenshots, audio, and video can be large or 
 
 See the [Python provider multimodal docs](/docs/providers/python#handling-multimodal-content) for a Python example.
 
+Native similarity providers can implement `callSimilarityApi(reference, input, options?)`. When grading has a cancellation signal, `options.abortSignal` receives it; forward it to the underlying request and reject when cancelled. Existing two-argument implementations remain supported.
+
 ## Cache System
 
 The built-in caching system helps avoid redundant API calls:
