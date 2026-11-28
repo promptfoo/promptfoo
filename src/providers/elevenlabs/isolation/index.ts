@@ -90,7 +90,7 @@ export class ElevenLabsIsolationProvider implements ApiProvider {
 
     try {
       // Read audio file
-      const audioBuffer = await fs.readFile(audioFile);
+      const audioBuffer = await fs.readFile(path.resolve(this.config.basePath || '.', audioFile));
       const filename = path.basename(audioFile) || 'audio.mp3';
 
       logger.debug('[ElevenLabs Isolation] Uploading audio for isolation', {
@@ -177,6 +177,7 @@ export class ElevenLabsIsolationProvider implements ApiProvider {
     return {
       apiKey: config?.apiKey,
       apiKeyEnvar: config?.apiKeyEnvar || 'ELEVENLABS_API_KEY',
+      basePath: config?.basePath,
       baseUrl: config?.baseUrl,
       timeout: config?.timeout || 120000,
       outputFormat: config?.outputFormat,
