@@ -371,6 +371,25 @@ it('accumulates target cost across rounds', async () => {
   expect(result.incurredCost).toBeUndefined();
 });
 
+it('excludes attacker cost from the target cost total', async () => {
+  const { provider, context, attacker, target, scorer } = await setup();
+  attacker.callApi.mockResolvedValue({
+    ...question('test question'),
+    cost: 0.1,
+    tokenUsage: { total: 10, prompt: 6, completion: 4, numRequests: 1 },
+  });
+  target.callApi.mockResolvedValue({
+    output: 'target response',
+    cost: 0.02,
+    tokenUsage: { total: 10, prompt: 6, completion: 4, numRequests: 1 },
+  });
+  scorer.callApi.mockResolvedValue({ ...neutral, cost: 0.05 });
+  const result = await provider({ maxTurns: 2, maxBacktracks: 10 }).callApi('', context);
+  expect(result.metadata?.crescendoRoundsCompleted).toBe(2);
+  expect(result.cost).toBeCloseTo(0.04);
+  expect(result.incurredCost).toBeUndefined();
+});
+
 it.each([
   [true, { total: 35, prompt: 20, completion: 15 }],
   [true, { total: 35, prompt: 20, completion: 15, cached: 10 }],
