@@ -764,6 +764,8 @@ Use `skill-used` when provider-level routing evidence is enough. If you also nee
 
 ### trajectory:tool-used {#trajectorytool-used}
 
+In count-based objects, `max` alone means at most that many calls, including zero. For example, `{ name: delete_order, max: 0 }` forbids `delete_order`. Without `max`, the default minimum remains one; an explicit `min` always takes precedence.
+
 The `trajectory:tool-used` assertion checks traced tool steps rather than the model's final output. It works well for agent evals where the important question is "did the agent actually use the right tool?".
 
 :::note
