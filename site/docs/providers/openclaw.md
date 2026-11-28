@@ -143,6 +143,8 @@ gateway reports an `AUTH_TOKEN_MISMATCH`.
 
 ### Tool Invoke
 
+For tool invocations, `timeoutMs` covers the response body as well as connection and headers. Caller cancellation also stops the local request; it does not undo a tool operation already accepted by the gateway.
+
 Invokes a specific tool directly via `POST /tools/invoke`. Useful for testing stable built-in tools
 in isolation. The prompt is parsed as JSON for tool arguments.
 
