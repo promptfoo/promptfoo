@@ -60,7 +60,7 @@ Hover to reveal actions. Hold `Shift` for more:
 | 📋  | Copy      | Copy to clipboard (`Shift`)                     |
 | 🔗  | Share     | Link to this output (`Shift`)                   |
 
-Ratings and comments persist and are included in exports—use them to build training datasets.
+Ratings and comments persist. See [Human Eval YAML](#human-eval-yaml) for how they appear in that export.
 
 ## Eval Actions
 
@@ -78,12 +78,22 @@ Ratings and comments persist and are included in exports—use them to build tra
 | Failed tests only | Debug failures                   |
 | CSV / JSON        | Analysis, reporting              |
 | DPO JSON          | Preference training data         |
-| Human Eval YAML   | Human labeling workflows         |
+| Human Eval YAML   | Check judge agreement            |
 | Burp payloads     | Security testing (red team only) |
 
 - **Copy** - Duplicate eval
 - **Share** - Generate URL (see [Sharing](#sharing))
 - **Delete**
+
+### Human Eval YAML
+
+This export creates one test case per row with results in the loaded table. It uses the first output column to populate `vars.output` and keeps the original test variables and metadata. If the output has a grading comment, the export includes it in `vars.comment`.
+
+Each test has a JavaScript assertion based on the output's current pass/fail status. **Pass** and **Fail** ratings set that status. Rows without a manual label can still carry automated grades. Custom numeric scores are omitted.
+
+Before running the judge, verify each case's `vars.output` against the intended text. Exclude rows with no result in the first output column: a result in a later column can still produce a case with empty output and a fail assertion.
+
+Reference the file under `tests` in a judge eval config, for example, `tests: file://human-eval-cases.yaml`. Configure the judge as the provider, pass the saved text with `{{output}}` in the judge prompt, and have the judge return a JSON object with a boolean `pass` field. The exported assertions check that the judge's decision matches the saved status.
 
 ## Results Charts
 
