@@ -357,6 +357,20 @@ describe('TransformersTextGenerationProvider', () => {
       });
     });
 
+    it.each(['', ' ', 'response'])('preserves assistant chat content %j', async (content) => {
+      mockGenerator.mockResolvedValue([
+        {
+          generated_text: [
+            { role: 'user', content: 'Hello' },
+            { role: 'assistant', content },
+          ],
+        },
+      ]);
+      const result = await new TransformersTextGenerationProvider('model').callApi('Hello');
+      expect(result.output).toBe(content);
+      expect(result.error).toBeUndefined();
+    });
+
     it('should handle chat format output', async () => {
       mockGenerator.mockResolvedValue([
         {
