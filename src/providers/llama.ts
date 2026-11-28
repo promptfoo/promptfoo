@@ -1,4 +1,5 @@
 import { fetchWithCache } from '../cache';
+import { isCallerAbortError } from '../util/fetch/requestSignal';
 import { resolveProviderEnv } from './env';
 import { getRequestTimeoutMs, shouldBustProviderCache, throwIfAborted } from './shared';
 
@@ -107,7 +108,9 @@ export class LlamaProvider implements ApiProvider {
       ));
       throwIfAborted(options?.abortSignal);
     } catch (err) {
-      throwIfAborted(options?.abortSignal);
+      if (isCallerAbortError(err, options?.abortSignal)) {
+        throwIfAborted(options?.abortSignal);
+      }
       return {
         error: `API call error: ${String(err)}`,
       };
