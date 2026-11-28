@@ -3,7 +3,7 @@ import logger from '../logger';
 import { type GenAISpanContext, type GenAISpanResult, withGenAISpan } from '../tracing/genaiTracer';
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
-import { getRequestTimeoutMs } from './shared';
+import { getRequestTimeoutMs, throwIfAborted } from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -543,7 +543,12 @@ export class HuggingfaceSentenceSimilarityProvider implements ApiSimilarityProvi
     throw new Error('Cannot use a sentence similarity provider for text generation');
   }
 
-  async callSimilarityApi(expected: string, input: string): Promise<ProviderSimilarityResponse> {
+  async callSimilarityApi(
+    expected: string,
+    input: string,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderSimilarityResponse> {
+    throwIfAborted(options?.abortSignal);
     // https://huggingface.co/docs/api-inference/detailed_parameters#sentence-similarity-task
     const params = {
       inputs: {
@@ -577,9 +582,11 @@ export class HuggingfaceSentenceSimilarityProvider implements ApiSimilarityProvi
             ...(this.getApiKey() ? { Authorization: `Bearer ${this.getApiKey()}` } : {}),
           },
           body: JSON.stringify(params),
+          ...(options?.abortSignal && { signal: options.abortSignal }),
         },
         getRequestTimeoutMs(),
       );
+      throwIfAborted(options?.abortSignal);
 
       if (typeof response.data === 'object' && 'error' in response.data) {
         return {
@@ -596,6 +603,7 @@ export class HuggingfaceSentenceSimilarityProvider implements ApiSimilarityProvi
         similarity: response.data[0],
       };
     } catch (err) {
+      throwIfAborted(options?.abortSignal);
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
