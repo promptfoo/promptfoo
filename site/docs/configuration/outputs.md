@@ -102,7 +102,7 @@ For a CLI JSON export, read rows from `results.results` and per-assertion detail
 
 For a version-sensitive integration, pin the Promptfoo package version and validate the fields your adapter consumes against representative exports before upgrading. The example above is abbreviated, not a complete schema or a promise that every optional field is present. Preserve missing grader results as missing rather than converting them to score zero.
 
-`score` and `namedScores` are JavaScript numbers. The grading result does not retain the original decimal spelling (for example, `0.50` versus `0.5`) or an arbitrary-precision decimal score. Parsing an exported number with a decimal library cannot recover precision already lost during grading. If exact decimal evidence is required, preserve the source string separately, alongside the numeric score, and define the adapter's comparison policy explicitly.
+`score` and the values inside `namedScores` are JavaScript numbers; `namedScores` itself is an optional map such as `{"accuracy": 0.5}`, or `null`. The grading result does not retain the original decimal spelling (for example, `0.50` versus `0.5`) or an arbitrary-precision decimal score. Parsing an exported number with a decimal library cannot recover precision already lost during grading. If exact decimal evidence is required, preserve the source string separately, alongside the numeric score, and define the adapter's comparison policy explicitly.
 
 **Use when:** Integrating with other tools or performing custom analysis.
 
