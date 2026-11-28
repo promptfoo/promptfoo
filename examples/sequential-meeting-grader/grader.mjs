@@ -4,7 +4,13 @@ async function finish(output, components) {
   // Reuse Promptfoo's aggregation so mixed cached/fresh phases retain incurred usage.
   const aggregate = await assertions.runAssertions({
     providerResponse: { output },
-    test: { assert: components.map((result) => ({ type: 'javascript', value: () => result })) },
+    // These wrappers only collect usage; intermediate verdicts must not short-circuit.
+    test: {
+      assert: components.map((result) => ({
+        type: 'javascript',
+        value: () => ({ ...result, pass: true }),
+      })),
+    },
   });
   const final = components.at(-1);
   return {

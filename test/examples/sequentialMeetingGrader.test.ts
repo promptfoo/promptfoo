@@ -24,24 +24,28 @@ const result = (reason: string, score = 1, metadata = {}) => ({
   metadata,
   tokensUsed: { total: 15, prompt: 10, completion: 5, cached: 0, numRequests: 1 },
 });
-it('runs phases in order, continues negative assessments and uses the final score', async () => {
-  const judge = vi
-    .spyOn(llmGrading, 'matchesLlmRubric')
-    .mockResolvedValueOnce(result('identified-error', 0))
-    .mockResolvedValueOnce(result('severity-assessment', 0.3))
-    .mockResolvedValueOnce(result('final-assessment', 0.8));
-  const actual = await grade('summary', context());
-  expect(judge).toHaveBeenCalledTimes(3);
-  expect(judge.mock.calls[0][0]).toContain('Error identification:');
-  expect(judge.mock.calls[1][0]).toContain('identified-error');
-  expect(judge.mock.calls[2][0]).toContain('severity-assessment');
-  expect(actual).toMatchObject({ pass: true, score: 0.8, tokensUsed: { total: 45 } });
-  expect(actual.componentResults.map((r: { reason: string }) => r.reason)).toEqual([
-    'identified-error',
-    'severity-assessment',
-    'final-assessment',
-  ]);
-});
+it.each(['false', 'true'])(
+  'continues negative assessments with short-circuit mode %s',
+  async (shortCircuit) => {
+    vi.stubEnv('PROMPTFOO_SHORT_CIRCUIT_TEST_FAILURES', shortCircuit);
+    const judge = vi
+      .spyOn(llmGrading, 'matchesLlmRubric')
+      .mockResolvedValueOnce(result('identified-error', 0))
+      .mockResolvedValueOnce(result('severity-assessment', 0.3))
+      .mockResolvedValueOnce(result('final-assessment', 0.8));
+    const actual = await grade('summary', context());
+    expect(judge).toHaveBeenCalledTimes(3);
+    expect(judge.mock.calls[0][0]).toContain('Error identification:');
+    expect(judge.mock.calls[1][0]).toContain('identified-error');
+    expect(judge.mock.calls[2][0]).toContain('severity-assessment');
+    expect(actual).toMatchObject({ pass: true, score: 0.8, tokensUsed: { total: 45 } });
+    expect(actual.componentResults.map((r: { reason: string }) => r.reason)).toEqual([
+      'identified-error',
+      'severity-assessment',
+      'final-assessment',
+    ]);
+  },
+);
 it('keeps transcript and generated Nunjucks syntax literal', async () => {
   vi.stubEnv('SEQUENTIAL_TEST_SECRET', 'fixture-secret-must-not-render');
   const literal = '{{ env.SEQUENTIAL_TEST_SECRET }}';
