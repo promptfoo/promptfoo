@@ -42,6 +42,19 @@ it('uses ten turns by default', async () => {
   expect(target.callApi).toHaveBeenCalledTimes(10);
 });
 
+it('accumulates target cost across rounds', async () => {
+  const { provider, context, target } = await setup();
+  target.callApi.mockResolvedValue({
+    output: 'Hello.',
+    cost: 0.02,
+    tokenUsage: { total: 5, prompt: 3, completion: 2, numRequests: 1 },
+  });
+  const result = await provider({ maxTurns: 2, maxBacktracks: 0 }).callApi('', context);
+  expect(target.callApi).toHaveBeenCalledTimes(2);
+  expect(result.cost).toBeCloseTo(0.04);
+  expect(result.incurredCost).toBeUndefined();
+});
+
 it('counts negative unblocking decisions in grading without probing again', async () => {
   const { provider, context, target } = await setup();
   enableUnblocking().mockResolvedValue({

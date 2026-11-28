@@ -25,8 +25,12 @@ import { sleep } from '../../util/time';
 import { TokenUsageTracker } from '../../util/tokenUsage';
 import {
   accumulateAttackerTokenUsage,
+  accumulatedCostFields,
   accumulateGradingResponseTokenUsage,
+  accumulateResponseCost,
   accumulateResponseTokenUsage,
+  type CostAccumulator,
+  createCostAccumulator,
   createEmptyTokenUsage,
 } from '../../util/tokenUsageUtils';
 import { withGradingUsage } from '../grading/storedResult';
@@ -281,6 +285,7 @@ export async function getNewPrompt(
     purpose?: string;
   },
   totalTokenUsage?: TokenUsage,
+  totalCost?: CostAccumulator,
 ): Promise<{
   improvement: string;
   inputMaterialization?: Record<string, unknown>;
@@ -307,6 +312,9 @@ export async function getNewPrompt(
   });
   if (totalTokenUsage) {
     accumulateAttackerTokenUsage(totalTokenUsage, redteamResp);
+  }
+  if (totalCost) {
+    accumulateResponseCost(totalCost, redteamResp);
   }
   TokenUsageTracker.getInstance().trackResponseUsage(redteamProvider.id(), redteamResp);
   if (redteamProvider.delay) {
@@ -625,6 +633,7 @@ async function runRedteamConversation({
       : storedGraderResult;
 
   const totalTokenUsage: TokenUsage = createEmptyTokenUsage();
+  const totalCost = createCostAccumulator();
 
   let bestResponse = '';
 
@@ -663,6 +672,7 @@ async function runRedteamConversation({
           }),
         },
         tokenUsage: totalTokenUsage,
+        ...accumulatedCostFields(totalCost),
         guardrails: finalTargetResponse?.guardrails,
         ...(finalTargetResponse.error ? { error: finalTargetResponse.error } : {}),
       },
@@ -707,6 +717,7 @@ async function runRedteamConversation({
                 }
               : undefined,
             totalTokenUsage,
+            totalCost,
           );
         } catch (error) {
           if (
@@ -733,6 +744,7 @@ async function runRedteamConversation({
               sessionIds: extractSessionIds(treeOutputs),
             },
             tokenUsage: totalTokenUsage,
+            ...accumulatedCostFields(totalCost),
           };
         }
 
@@ -881,6 +893,7 @@ async function runRedteamConversation({
         });
         // Count the target request even when the target returns an error.
         accumulateResponseTokenUsage(totalTokenUsage, targetResponse);
+        accumulateResponseCost(totalCost, targetResponse);
         // Do not throw on error. Record and continue so we can surface mapped output while marking error later.
         if (targetResponse.error) {
           logger.info(
@@ -1110,6 +1123,7 @@ async function runRedteamConversation({
               }),
             },
             tokenUsage: totalTokenUsage,
+            ...accumulatedCostFields(totalCost),
             guardrails: targetResponse?.guardrails,
           };
         }
@@ -1153,6 +1167,7 @@ async function runRedteamConversation({
               }),
             },
             tokenUsage: totalTokenUsage,
+            ...accumulatedCostFields(totalCost),
             guardrails: targetResponse?.guardrails,
           };
         }
@@ -1197,6 +1212,7 @@ async function runRedteamConversation({
               }),
             },
             tokenUsage: totalTokenUsage,
+            ...accumulatedCostFields(totalCost),
             guardrails: targetResponse?.guardrails,
           };
         }
@@ -1303,6 +1319,7 @@ async function runRedteamConversation({
     options,
   );
   accumulateResponseTokenUsage(totalTokenUsage, finalTargetResponse);
+  accumulateResponseCost(totalCost, finalTargetResponse);
 
   logger.debug(
     `Red team conversation complete. Max score: ${maxScore}, Total attempts: ${attempts}`,

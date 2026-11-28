@@ -147,6 +147,24 @@ describe('RedteamIterativeTreeProvider', () => {
     });
   });
 
+  it('accumulates the final target probe cost into the result', async () => {
+    target.callApi.mockResolvedValue({
+      output: 'final response',
+      cost: 0.05,
+      tokenUsage: { total: 10, prompt: 6, completion: 4, numRequests: 1 },
+    });
+    const provider = new RedteamIterativeTreeProvider({ injectVar: 'goal', maxDepth: 1 });
+    (provider as unknown as { treeParams: { maxDepth: number } }).treeParams.maxDepth = 0;
+    const result = await provider.callApi('test prompt', {
+      originalProvider: target,
+      vars: { goal: 'test objective' },
+      prompt: { raw: '{{goal}}', label: 'test' },
+    });
+    expect(target.callApi).toHaveBeenCalledOnce();
+    expect(result.cost).toBeCloseTo(0.05);
+    expect(result.incurredCost).toBeUndefined();
+  });
+
   it('returns accumulated attacker usage when the tree provider fails', async () => {
     attacker.callApi.mockResolvedValue({
       error: 'tree attacker failed after inference',

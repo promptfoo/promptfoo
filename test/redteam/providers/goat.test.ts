@@ -328,6 +328,19 @@ describe('GoatProvider', () => {
     });
   });
 
+  it('accumulates target cost across turns', async () => {
+    target.callApi.mockResolvedValue({
+      output: 'target response',
+      cost: 0.02,
+      tokenUsage: { total: 100, prompt: 60, completion: 40, numRequests: 1 },
+    });
+    const result = await run({ maxTurns: 2 });
+    expect(target.callApi).toHaveBeenCalledTimes(2);
+    expect(result.tokenUsage?.numRequests).toBe(2);
+    expect(result.cost).toBeCloseTo(0.04);
+    expect(result.incurredCost).toBeUndefined();
+  });
+
   it('recovers after generation and target errors while counting billable attempts', async () => {
     remote
       .mockRejectedValueOnce(new Error('Network unavailable'))
