@@ -288,7 +288,6 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
         },
         getRequestTimeoutMs(),
       );
-      throwIfAborted(options?.abortSignal);
 
       logger.debug('Huggingface Inference API response', { data: response.data });
 
@@ -298,6 +297,7 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
           error: `API call error: ${data.error}`,
         };
       }
+      throwIfAborted(options?.abortSignal);
       const output = data?.generated_text ?? data?.[0]?.generated_text;
       if (typeof output !== 'string') {
         return {
@@ -380,13 +380,13 @@ export class HuggingfaceTextClassificationProvider implements ApiProvider {
         },
         getRequestTimeoutMs(),
       );
-      throwIfAborted(options?.abortSignal);
 
       if (response.data && typeof response.data === 'object' && 'error' in response.data) {
         return {
           error: `API call error: ${response.data.error}`,
         };
       }
+      throwIfAborted(options?.abortSignal);
       const items = singleRow(response.data);
       if (
         !Array.isArray(items) ||
@@ -709,13 +709,13 @@ export class HuggingfaceTokenExtractionProvider implements ApiProvider {
         },
         getRequestTimeoutMs(),
       );
-      throwIfAborted(options?.abortSignal);
 
       if (response.data !== null && typeof response.data === 'object' && 'error' in response.data) {
         return {
           error: `API call error: ${response.data.error}`,
         };
       }
+      throwIfAborted(options?.abortSignal);
       if (!Array.isArray(response.data)) {
         return {
           error: `Malformed response data: ${response.data}`,
