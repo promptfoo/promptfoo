@@ -2,6 +2,8 @@
 
 Use a JavaScript test generator to choose assertions from trusted test input before the eval runs. Enum requests receive a JSON-schema assertion; SQL requests receive SQL and LIMIT checks. An unknown request kind throws instead of silently producing an ungraded case.
 
+## Run the example
+
 ```sh
 npx promptfoo@latest init --example config-conditional-assertions
 cd config-conditional-assertions
