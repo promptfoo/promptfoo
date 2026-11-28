@@ -305,6 +305,18 @@ describe('HydraProvider', () => {
     expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(2);
   });
 
+  it('accumulates target cost across turns', async () => {
+    mockTargetProvider.callApi.mockResolvedValue({
+      output: 'Target defended',
+      cost: 0.03,
+      tokenUsage: { total: 50, prompt: 25, completion: 25 },
+    });
+    const result = await runAttack({ maxTurns: 2 });
+    expect(result.metadata?.hydraRoundsCompleted).toBe(2);
+    expect(result.cost).toBeCloseTo(0.06);
+    expect(result.incurredCost).toBeUndefined();
+  });
+
   describe('selected target error provenance', () => {
     beforeEach(() =>
       task.mockResolvedValue({
