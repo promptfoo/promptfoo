@@ -247,6 +247,11 @@ All response strategies collect replies newer than the posted prompt, excluding 
 parent and older replies. Without `threadTs`, response collection reads channel history.
 When `includeThread` is enabled, metadata contains the configured thread timestamp.
 
+Thread polling uses Slack's [`conversations.replies`](https://docs.slack.dev/reference/methods/conversations.replies/) method.
+The bot must be a member of the conversation and have the matching history scope:
+`channels:history` for public channels, `groups:history` for private channels,
+`im:history` for direct messages, or `mpim:history` for group direct messages.
+
 ```yaml
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: Continue conversation in thread
