@@ -1,6 +1,7 @@
 import { fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
+import { isCallerAbortError } from '../util/fetch/requestSignal';
 import { resolveProviderEnv } from './env';
 import { calculateCost, getRequestTimeoutMs, parseChatPrompt, throwIfAborted } from './shared';
 
@@ -179,7 +180,9 @@ export class AI21ChatCompletionProvider implements ApiProvider {
       )) as unknown as { data: any; cached: boolean });
       throwIfAborted(options?.abortSignal);
     } catch (err) {
-      throwIfAborted(options?.abortSignal);
+      if (isCallerAbortError(err, options?.abortSignal)) {
+        throwIfAborted(options?.abortSignal);
+      }
       return {
         error: `API call error: ${String(err)}`,
       };
