@@ -36,6 +36,7 @@ interface FoundationModelConfigurationProps {
   updateCustomTarget: (field: string, value: unknown) => void;
   providerType: string;
   beforeModel?: React.ReactNode;
+  tokenLimitField?: React.ReactNode;
   /** Return true when the owning editor handles the ID change itself. */
   onModelIdChange?: (id: string) => boolean;
 }
@@ -196,6 +197,7 @@ const FoundationModelConfiguration = ({
   updateCustomTarget,
   providerType,
   beforeModel,
+  tokenLimitField,
   onModelIdChange,
 }: FoundationModelConfigurationProps) => {
   const isBedrock = providerType === 'bedrock';
@@ -779,18 +781,20 @@ const FoundationModelConfiguration = ({
               <p className="text-sm text-muted-foreground">Controls randomness (0.0 to 2.0)</p>
             </div>
 
-            <ModelTokenLimitField
-              label={tokenLimitKey === 'max_output_tokens' ? 'Max Output Tokens' : 'Max Tokens'}
-              min={isBedrock ? 0 : 1}
-              value={tokenLimit}
-              onChange={(value) => {
-                if (hasAlternateTokenLimit) {
-                  updateTokenLimit(tokenLimitKey, value);
-                } else {
-                  updateCustomTarget(tokenLimitKey, value);
-                }
-              }}
-            />
+            {tokenLimitField ?? (
+              <ModelTokenLimitField
+                label={tokenLimitKey === 'max_output_tokens' ? 'Max Output Tokens' : 'Max Tokens'}
+                min={isBedrock ? 0 : 1}
+                value={tokenLimit}
+                onChange={(value) => {
+                  if (hasAlternateTokenLimit) {
+                    updateTokenLimit(tokenLimitKey, value);
+                  } else {
+                    updateCustomTarget(tokenLimitKey, value);
+                  }
+                }}
+              />
+            )}
 
             <div className="space-y-2">
               <Label htmlFor="top-p">Top P</Label>

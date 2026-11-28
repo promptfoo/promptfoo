@@ -43,12 +43,21 @@ vi.mock('@app/stores/userStore', () => ({
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 
-function Editor({ initial, validate }: { initial: ProviderOptions; validate?: boolean }) {
+function Editor({
+  initial,
+  validate,
+  mode,
+}: {
+  initial: ProviderOptions;
+  validate?: boolean;
+  mode?: 'eval' | 'redteam';
+}) {
   const [target, setTarget] = useState(initial);
   const [error, setError] = useState<string | null>(null);
   return (
     <TooltipProvider>
       <ProviderConfigEditor
+        mode={mode}
         provider={target}
         setProvider={setTarget}
         providerType={getProviderEditorType(initial.id)}
@@ -61,11 +70,11 @@ function Editor({ initial, validate }: { initial: ProviderOptions; validate?: bo
   );
 }
 
-function renderEditor(initial: ProviderOptions, validate = false) {
+function renderEditor(initial: ProviderOptions, validate = false, mode?: 'eval' | 'redteam') {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
-  flushSync(() => root?.render(<Editor initial={initial} validate={validate} />));
+  flushSync(() => root?.render(<Editor initial={initial} validate={validate} mode={mode} />));
 }
 
 afterEach(() => {
@@ -723,8 +732,53 @@ it('configures OpenAI Responses from the Vertex form without carrying over other
       region: 'global',
       ...googleAuth,
       projectId: 'another-preview-project',
-      max_tokens: 48,
+      maxOutputTokens: 48,
     },
+  });
+});
+
+it('validates a saved Vertex provider with a null config', async () => {
+  // Eval Creator can load JSON with an explicit null config.
+  renderEditor(
+    { id: 'vertex:gemini-3.8-flash', config: null } as unknown as ProviderOptions,
+    true,
+    'eval',
+  );
+  await expect.element(page.getByTestId('validation-error')).toBeEmptyDOMElement();
+});
+
+it('edits and clears the effective cap on a saved Vertex Gemini target', async () => {
+  renderEditor(
+    {
+      id: 'vertex:gemini-3.8-flash',
+      config: {
+        max_tokens: 12,
+        maxOutputTokens: 34,
+        generationConfig: { max_output_tokens: 56, stopSequences: ['done'] },
+        passthrough: { generationConfig: { max_output_tokens: 0, stopSequences: ['override'] } },
+      },
+    },
+    true,
+  );
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  const cap = page.getByRole('spinbutton', { name: /Max (Output )?Tokens/ });
+  await expect.element(cap).toHaveValue(0);
+  const error = page.getByTestId('validation-error');
+  await expect.element(error).toHaveTextContent('Max tokens must be greater than 0');
+
+  await cap.fill('72');
+  await expect.element(error).toBeEmptyDOMElement();
+  const saved = page.getByTestId('saved-target');
+  const { config } = JSON.parse((await saved.element()).textContent ?? '{}');
+  expect(config.passthrough.generationConfig).toEqual({
+    maxOutputTokens: 72,
+    stopSequences: ['override'],
+  });
+
+  await cap.fill('');
+  expect(JSON.parse((await saved.element()).textContent ?? '{}').config).toEqual({
+    generationConfig: { stopSequences: ['done'] },
+    passthrough: { generationConfig: { stopSequences: ['override'] } },
   });
 });
 

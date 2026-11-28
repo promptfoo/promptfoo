@@ -1,5 +1,128 @@
 import { VERTEX_RESPONSES_PREFIX } from '../constants';
 
+import type { ProviderOptions } from '../../types';
+
+type VertexCap = number | string | null | undefined;
+
+function getVertexTokenRoute(id = '') {
+  const model = id.replace(/^vertex:(?:chat:)?/, '');
+  if (id.startsWith(VERTEX_RESPONSES_PREFIX)) {
+    return 'responses';
+  }
+  if (id.startsWith('vertex:live:')) {
+    return 'live';
+  }
+  // The Vertex factory also routes these bare and chat-prefixed IDs to Interactions.
+  if (
+    id.startsWith('vertex:interactions:') ||
+    [
+      'gemini-omni-flash-preview',
+      'gemini-omni-1.1-flash-preview',
+      'gemini-robotics-er-2-preview',
+    ].includes(model)
+  ) {
+    return 'interactions';
+  }
+  if (model.includes('claude')) {
+    return 'claude';
+  }
+  if (model.includes('gemini')) {
+    return 'gemini';
+  }
+  return model.includes('llama') ? 'llama' : 'other';
+}
+
+// Google generation configs accept both ProtoJSON field spellings. Interactions
+// normalizes each layer in insertion order, then overlays the next layer.
+function getGenerationTokenLimit(
+  fallback: VertexCap,
+  ...layers: (Record<string, VertexCap> | undefined)[]
+): VertexCap {
+  let limit = fallback;
+  for (const layer of layers) {
+    for (const [key, value] of Object.entries(layer ?? {})) {
+      if ((key === 'max_output_tokens' || key === 'maxOutputTokens') && value !== undefined) {
+        limit = value;
+      }
+    }
+  }
+  return limit;
+}
+
+export function getVertexTokenLimit({ id, config = {} }: ProviderOptions): VertexCap {
+  const route = getVertexTokenRoute(id);
+  const { maxOutputTokens, max_tokens, generationConfig, passthrough } = config;
+  if (route === 'responses') {
+    return Object.prototype.hasOwnProperty.call(passthrough ?? {}, 'max_output_tokens')
+      ? passthrough.max_output_tokens
+      : config.max_output_tokens;
+  }
+  if (route === 'claude') {
+    return (max_tokens || maxOutputTokens) ?? max_tokens;
+  }
+  // Preserve caps entered in older drafts when there is no native cap.
+  if (route === 'interactions') {
+    return getGenerationTokenLimit(
+      max_tokens,
+      {
+        ...(maxOutputTokens !== undefined && { max_output_tokens: maxOutputTokens }),
+        ...generationConfig,
+      },
+      passthrough?.generationConfig,
+      passthrough?.generation_config,
+    );
+  }
+  if (
+    route === 'gemini' &&
+    Object.prototype.hasOwnProperty.call(passthrough ?? {}, 'generationConfig')
+  ) {
+    // generateContent spreads passthrough over the request, replacing the entire object.
+    return getGenerationTokenLimit(undefined, passthrough.generationConfig);
+  }
+  if (route === 'gemini' || route === 'live') {
+    return getGenerationTokenLimit(max_tokens, { maxOutputTokens, ...generationConfig });
+  }
+  const topLevel = maxOutputTokens === undefined ? max_tokens : maxOutputTokens;
+  return route === 'llama' ? (generationConfig?.maxOutputTokens ?? topLevel) : topLevel;
+}
+
+export function withVertexTokenLimit(target: ProviderOptions, value: number | undefined) {
+  const config = structuredClone(target.config ?? {});
+  const { generationConfig, passthrough } = config;
+  const route = getVertexTokenRoute(target.id);
+  if (route === 'responses') {
+    delete passthrough?.max_output_tokens;
+    return { ...config, max_output_tokens: value };
+  }
+
+  delete config.max_tokens;
+  if (route === 'llama') {
+    delete generationConfig?.maxOutputTokens;
+  }
+  if (route === 'interactions' || route === 'gemini' || route === 'live') {
+    const layers = [generationConfig];
+    if (route !== 'live') {
+      layers.push(passthrough?.generationConfig);
+    }
+    if (route === 'interactions') {
+      layers.push(passthrough?.generation_config);
+    }
+    for (const layer of layers) {
+      delete layer?.maxOutputTokens;
+      delete layer?.max_output_tokens;
+    }
+    if (
+      route === 'gemini' &&
+      Object.prototype.hasOwnProperty.call(passthrough ?? {}, 'generationConfig')
+    ) {
+      delete config.maxOutputTokens;
+      passthrough.generationConfig = { ...passthrough.generationConfig, maxOutputTokens: value };
+      return config;
+    }
+  }
+  return { ...config, maxOutputTokens: value };
+}
+
 export function getVertexResponsesModelIdError(providerId?: string): string | null {
   if (!providerId?.startsWith(VERTEX_RESPONSES_PREFIX)) {
     return null;

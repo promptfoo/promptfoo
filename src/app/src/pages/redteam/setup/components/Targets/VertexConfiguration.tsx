@@ -5,7 +5,11 @@ import { Label } from '@app/components/ui/label';
 import { DEFAULT_VERTEX_TARGET_ID, VERTEX_RESPONSES_PREFIX } from '../constants';
 import { SetupSection } from '../SetupSection';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
-import { getVertexResponsesModelIdError } from './helpers';
+import {
+  getVertexResponsesModelIdError,
+  getVertexTokenLimit,
+  withVertexTokenLimit,
+} from './helpers';
 import ModelTokenLimitField from './ModelTokenLimitField';
 
 import type { ProviderOptions } from '../../types';
@@ -23,11 +27,21 @@ export default function VertexConfiguration({
   const isResponses = id.startsWith(VERTEX_RESPONSES_PREFIX);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
   const modelError = getVertexResponsesModelIdError(id);
+  const tokenLimit = getVertexTokenLimit(selectedTarget);
+  const tokenLimitField = (
+    <ModelTokenLimitField
+      label={isResponses ? 'Max Output Tokens' : 'Max Tokens'}
+      min={1}
+      value={tokenLimit}
+      onChange={(value) =>
+        updateCustomTarget('config', withVertexTokenLimit(selectedTarget, value))
+      }
+    />
+  );
 
   const switchRoute = (nextId: string) => {
     const nextIsResponses = nextId.startsWith(VERTEX_RESPONSES_PREFIX);
     const { projectId, credentials, keyFilename, googleAuthOptions, scopes } = config ?? {};
-    const tokenLimit = isResponses ? config?.max_output_tokens : config?.max_tokens;
     // Retain the Google OAuth identity, but don't copy keys, endpoints, or tools.
     const { apiKey: _apiKey, ...oauthOptions } = googleAuthOptions ?? {};
     updateCustomTarget('config', {
@@ -38,7 +52,7 @@ export default function VertexConfiguration({
       ...(Object.keys(oauthOptions).length > 0 && { googleAuthOptions: oauthOptions }),
       ...(scopes !== undefined && { scopes }),
       ...(typeof tokenLimit === 'number' && {
-        [nextIsResponses ? 'max_output_tokens' : 'max_tokens']: tokenLimit,
+        [nextIsResponses ? 'max_output_tokens' : 'maxOutputTokens']: tokenLimit,
       }),
       ...(nextIsResponses && { store: false }),
     });
@@ -75,6 +89,7 @@ export default function VertexConfiguration({
         updateCustomTarget={updateCustomTarget}
         providerType="vertex"
         beforeModel={apiSelector}
+        tokenLimitField={tokenLimitField}
         onModelIdChange={(value) => {
           const nextId = value.trim();
           if (!nextId.startsWith(VERTEX_RESPONSES_PREFIX)) {
@@ -156,12 +171,7 @@ export default function VertexConfiguration({
           onExpandedChange={setIsAdvancedOpen}
           className="mt-4"
         >
-          <ModelTokenLimitField
-            label="Max Output Tokens"
-            min={1}
-            value={config?.max_output_tokens}
-            onChange={(value) => updateCustomTarget('max_output_tokens', value)}
-          />
+          {tokenLimitField}
         </SetupSection>
       </div>
     </div>

@@ -79,7 +79,139 @@ describe('VertexConfiguration', () => {
     await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'vertex');
     expect(savedTarget()).toEqual({
       id: 'vertex:gemini-3.8-flash',
-      config: { ...shared, region: 'global', max_tokens: 48 },
+      config: { ...shared, region: 'global', maxOutputTokens: 48 },
+    });
+  });
+
+  it.each([
+    { model: 'gemini-3.8-flash', config: { maxOutputTokens: 34 }, expected: 34 },
+    {
+      model: 'gemini-3.8-flash',
+      config: { generationConfig: { max_output_tokens: 57 } },
+      expected: 57,
+    },
+    {
+      model: 'gemini-3.8-flash',
+      config: { maxOutputTokens: 34, generationConfig: { maxOutputTokens: 56 } },
+      expected: 56,
+    },
+    {
+      model: 'gemini-3.8-flash',
+      config: { maxOutputTokens: 34, passthrough: { generationConfig: { maxOutputTokens: 90 } } },
+      expected: 90,
+    },
+    {
+      model: 'gemini-3.8-flash',
+      config: {
+        maxOutputTokens: 34,
+        passthrough: { generationConfig: { stopSequences: ['end'] } },
+      },
+      expected: undefined,
+    },
+    {
+      model: 'interactions:gemini-omni-flash-preview',
+      config: { maxOutputTokens: 34, generationConfig: { max_output_tokens: 56 } },
+      expected: 56,
+    },
+    {
+      model: 'gemini-omni-flash-preview',
+      config: { maxOutputTokens: 34, generationConfig: { max_output_tokens: 56 } },
+      expected: 56,
+    },
+    {
+      model: 'gemini-omni-1.1-flash-preview',
+      config: {
+        maxOutputTokens: 34,
+        generationConfig: { max_output_tokens: 56 },
+        passthrough: { generation_config: { max_output_tokens: 82 } },
+      },
+      expected: 82,
+    },
+    {
+      model: 'chat:gemini-robotics-er-2-preview',
+      config: {
+        maxOutputTokens: 34,
+        generationConfig: { maxOutputTokens: 67, max_output_tokens: 56 },
+      },
+      expected: 67,
+    },
+    {
+      model: 'live:gemini-live-2.5-flash-native-audio',
+      config: {
+        generationConfig: { maxOutputTokens: 56 },
+        passthrough: { generationConfig: { maxOutputTokens: 90 } },
+      },
+      expected: 56,
+    },
+    {
+      model: 'meta/llama-4-maverick-17b-128e-instruct-maas',
+      config: { maxOutputTokens: 34, generationConfig: { maxOutputTokens: 56 } },
+      expected: 56,
+    },
+    {
+      model: 'gemini-3.8-flash',
+      config: { maxOutputTokens: 34, generationConfig: { maxOutputTokens: null } },
+      expected: undefined,
+    },
+    {
+      model: 'meta/llama-4-maverick-17b-128e-instruct-maas',
+      config: { maxOutputTokens: 34, generationConfig: { maxOutputTokens: null } },
+      expected: 34,
+    },
+    {
+      model: 'claude-sonnet-5-5',
+      config: { max_tokens: 48, maxOutputTokens: 34, generationConfig: { maxOutputTokens: 56 } },
+      expected: 48,
+    },
+  ])(
+    'carries the effective cap of $expected from $model to Responses',
+    async ({ model, config, expected }) => {
+      const user = userEvent.setup();
+      render(<Editor initial={{ id: `vertex:${model}`, config }} />);
+
+      await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'responses');
+      expect(savedTarget().config.max_output_tokens).toBe(expected);
+    },
+  );
+
+  it('uses the Responses passthrough cap when switching to Gemini', async () => {
+    const user = userEvent.setup();
+    render(
+      <Editor
+        initial={{
+          id: 'vertex:responses:gpt-6-luna',
+          config: { max_output_tokens: 32, passthrough: { max_output_tokens: 64 } },
+        }}
+      />,
+    );
+    await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'vertex');
+    expect(savedTarget().config).toEqual({ region: 'global', maxOutputTokens: 64 });
+  });
+
+  it('edits and clears an Omni passthrough cap without reviving lower-priority limits', async () => {
+    const user = userEvent.setup();
+    render(
+      <Editor
+        initial={{
+          id: 'vertex:interactions:gemini-omni-flash-preview',
+          config: {
+            maxOutputTokens: 34,
+            generationConfig: { max_output_tokens: 56, seed: 7 },
+            passthrough: { generation_config: { max_output_tokens: 82, thinking_level: 'low' } },
+          },
+        }}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+    const cap = screen.getByRole('spinbutton', { name: /Max (Output )?Tokens/ });
+    expect(cap).toHaveValue(82);
+    await replaceText(user, cap, '72');
+    expect(cap).toHaveValue(72);
+    await user.clear(cap);
+    expect(savedTarget().config).toEqual({
+      generationConfig: { seed: 7 },
+      passthrough: { generation_config: { thinking_level: 'low' } },
     });
   });
 
@@ -110,7 +242,8 @@ describe('VertexConfiguration', () => {
           config: {
             projectId: 'preview-project',
             apiBaseUrl: 'https://example.com/v1',
-            max_output_tokens: 48,
+            max_output_tokens: 32,
+            passthrough: { max_output_tokens: 48, metadata: { suite: 'example' } },
           },
         }}
       />,
@@ -139,7 +272,10 @@ describe('VertexConfiguration', () => {
 
     expect(savedTarget()).toEqual({
       id: 'vertex:responses:gpt-6.2-sol',
-      config: { apiBaseUrl: 'https://example.com/v1' },
+      config: {
+        apiBaseUrl: 'https://example.com/v1',
+        passthrough: { metadata: { suite: 'example' } },
+      },
     });
   });
 });

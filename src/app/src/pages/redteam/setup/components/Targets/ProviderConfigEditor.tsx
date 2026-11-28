@@ -20,6 +20,7 @@ import FoundationModelConfiguration from './FoundationModelConfiguration';
 import HttpEndpointConfiguration from './HttpEndpointConfiguration';
 import {
   getVertexResponsesModelIdError,
+  getVertexTokenLimit,
   isBedrockAgentProviderId,
   isLocalOpenAiProviderType,
   isOpenAiChatProviderId,
@@ -451,16 +452,16 @@ function ProviderConfigEditor({
       ) {
         errors.push('Temperature must be between 0 and 2');
       }
-      // Validate that max_tokens is positive if provided
-      if (provider.config?.max_tokens !== undefined && provider.config.max_tokens <= 0) {
-        errors.push('Max tokens must be greater than 0');
-      }
-      if (
-        provider.id?.startsWith(VERTEX_RESPONSES_PREFIX) &&
-        provider.config?.max_output_tokens !== undefined &&
-        provider.config.max_output_tokens <= 0
-      ) {
-        errors.push('Max output tokens must be greater than 0');
+      const maxTokens =
+        editorKind === 'vertex'
+          ? (getVertexTokenLimit(structuredProvider) ?? undefined)
+          : provider.config?.max_tokens;
+      if (maxTokens !== undefined && Number(maxTokens) <= 0) {
+        errors.push(
+          provider.id?.startsWith(VERTEX_RESPONSES_PREFIX)
+            ? 'Max output tokens must be greater than 0'
+            : 'Max tokens must be greater than 0',
+        );
       }
       // Validate that top_p is between 0 and 1 if provided
       if (
