@@ -2,6 +2,7 @@ import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { extractProviderResponseAttributes, withGenAISpan } from '../../tracing/genaiTracer';
+import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import { getRequestTimeoutMs, throwIfAborted } from '../shared';
 import { OpenAiGenericProvider } from '.';
 import { calculateOpenAIUsageCost } from './billing';
@@ -161,7 +162,9 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
       )) as unknown as any);
       throwIfAborted(callApiOptions?.abortSignal);
     } catch (err) {
-      throwIfAborted(callApiOptions?.abortSignal);
+      if (isCallerAbortError(err, callApiOptions?.abortSignal)) {
+        throwIfAborted(callApiOptions?.abortSignal);
+      }
       logger.error(`API call error: ${String(err)}`);
       return {
         error: `API call error: ${String(err)}`,
