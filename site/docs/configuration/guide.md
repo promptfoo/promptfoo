@@ -862,6 +862,28 @@ or
 promptfoo eval -c config1.yaml -c config2.yaml -c config3.yaml
 ```
 
+To run a directory of configs as **separate evals**, invoke the CLI once per file. This Bash loop gives each config its own JSON report, continues after a failed eval, and exits nonzero if any eval fails (or no configs match):
+
+```bash
+mkdir -p results || exit 1
+found=0
+status=0
+for config in my_configs/*.yaml; do
+  [ -f "$config" ] || continue
+  found=1
+  name=$(basename "$config" .yaml)
+  if promptfoo eval -c "$config" --no-cache -o "results/$name.json"; then
+    :
+  else
+    status=1
+  fi
+done
+[ "$found" -eq 1 ] || status=1
+exit "$status"
+```
+
+Each invocation creates its own eval ID. Quoting the paths supports filenames containing spaces. Run the loop in a script or subshell because its final `exit` ends the shell running it.
+
 ## Loading tests from CSV
 
 YAML is nice, but some organizations maintain their LLM tests in spreadsheets for ease of collaboration. promptfoo supports a special [CSV file format](/docs/configuration/test-cases#csv-format).
