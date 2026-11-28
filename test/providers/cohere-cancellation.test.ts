@@ -38,3 +38,18 @@ it.each(['command-r', 'command-a-plus-05-2026'])(
     }
   },
 );
+
+it.each(['command-r', 'command-a-plus-05-2026'])(
+  '%s preserves unrelated failures during cancellation',
+  async (model) => {
+    const controller = new AbortController();
+    vi.mocked(fetchWithCache).mockImplementation(async () => {
+      controller.abort(new Error('pause'));
+      throw new SyntaxError('independent JSON parse failure');
+    });
+    const provider = new CohereChatCompletionProvider(model, { config: { apiKey: 'fixture-key' } });
+    await expect(
+      provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
+    ).resolves.toMatchObject({ error: expect.stringContaining('independent JSON parse failure') });
+  },
+);

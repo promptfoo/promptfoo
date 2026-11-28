@@ -2,6 +2,7 @@ import { fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
+import { isCallerAbortError } from '../util/fetch/requestSignal';
 import { getRequestTimeoutMs, throwIfAborted } from './shared';
 
 import type { EnvOverrides } from '../types/env';
@@ -759,7 +760,9 @@ export class CohereChatCompletionProvider implements ApiProvider {
         tokenUsage,
       };
     } catch (error) {
-      throwIfAborted(options?.abortSignal);
+      if (isCallerAbortError(error, options?.abortSignal)) {
+        throwIfAborted(options?.abortSignal);
+      }
       logger.error(`API call error: ${error}`);
       return { error: `API call error: ${error}` };
     }
@@ -901,7 +904,9 @@ export class CohereChatCompletionProvider implements ApiProvider {
         ...(metadata ? { metadata } : {}),
       };
     } catch (error) {
-      throwIfAborted(options?.abortSignal);
+      if (isCallerAbortError(error, options?.abortSignal)) {
+        throwIfAborted(options?.abortSignal);
+      }
       logger.error(`API call error: ${error}`);
       return { error: `API call error: ${error}` };
     }
