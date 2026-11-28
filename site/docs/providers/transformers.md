@@ -32,6 +32,8 @@ Popular models: `Xenova/all-MiniLM-L6-v2` (384d), `onnx-community/all-MiniLM-L6-
 
 ### Text Generation
 
+For chat-shaped pipeline results, Promptfoo returns the final message content, including an empty string, without substituting the conversation history.
+
 ```yaml
 providers:
   - transformers:text-generation:Xenova/gpt2
