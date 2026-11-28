@@ -373,6 +373,47 @@ describe('TransformersTextGenerationProvider', () => {
       expect(result.output).toBe('Hi there!');
     });
 
+    it('keeps different model revisions separate', async () => {
+      mockPipeline.mockImplementation(async (_task, _model, options) =>
+        Object.assign(async () => [{ generated_text: options.revision }], { dispose: mockDispose }),
+      );
+      const first = new TransformersTextGenerationProvider('model', {
+        config: { revision: 'first' },
+      });
+      const second = new TransformersTextGenerationProvider('model', {
+        config: { revision: 'second' },
+      });
+      expect((await first.callApi('Hello')).output).toBe('first');
+      expect((await second.callApi('Hello')).output).toBe('second');
+    });
+
+    it.each([
+      { cacheDir: '/another/cache' },
+      { localFilesOnly: true },
+      { sessionOptions: { intraOpNumThreads: 2 } },
+    ])('separates pipeline initialization options %j', async (config) => {
+      await new TransformersTextGenerationProvider('model').callApi('Hello');
+      await new TransformersTextGenerationProvider('model', { config }).callApi('Hello');
+      expect(mockPipeline).toHaveBeenCalledTimes(2);
+    });
+
+    it('shares equal session options regardless of key order or generation settings', async () => {
+      await new TransformersTextGenerationProvider('model', {
+        config: {
+          sessionOptions: { intraOpNumThreads: 2, interOpNumThreads: 1 },
+          maxNewTokens: 10,
+        },
+      }).callApi('Hello');
+      await new TransformersTextGenerationProvider('model', {
+        config: {
+          sessionOptions: { interOpNumThreads: 1, intraOpNumThreads: 2 },
+          maxNewTokens: 20,
+        },
+      }).callApi('Hello');
+      expect(mockPipeline).toHaveBeenCalledTimes(1);
+      expect(mockGenerator.mock.calls.map((call) => call[1].max_new_tokens)).toEqual([10, 20]);
+    });
+
     it('should cache pipeline instances', async () => {
       const provider = new TransformersTextGenerationProvider('model');
 

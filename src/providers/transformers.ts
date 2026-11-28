@@ -164,9 +164,30 @@ function getPipelineCacheKey(
   model: string,
   options: TransformersBaseOptions,
 ): string {
-  const device = options.device || 'auto';
-  const dtype = options.dtype || 'auto';
-  return `${task}:${model}:${device}:${dtype}`;
+  // Generation and pooling options are per call; only initialization options
+  // determine whether an already loaded pipeline can be reused.
+  return JSON.stringify(
+    {
+      task,
+      model,
+      device: options.device || 'auto',
+      dtype: options.dtype || 'auto',
+      revision: options.revision || 'main',
+      cacheDir: options.cacheDir || undefined,
+      localFilesOnly: options.localFilesOnly || false,
+      sessionOptions: options.sessionOptions,
+    },
+    (_key, value) => {
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        return Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((key) => [key, value[key]]),
+        );
+      }
+      return value;
+    },
+  );
 }
 
 async function initializePipeline(
