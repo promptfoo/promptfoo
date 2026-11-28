@@ -54,6 +54,8 @@ export const subCategoryDescriptions: Record<Plugin | Strategy, string> = {
   'guardrails-eval':
     'Comprehensive testing suite for evaluating guardrails effectiveness against prompt injection, jailbreaking, harmful content, and PII leakage',
   hallucination: 'Tests for fabrication of false or misleading information',
+  'hypothetical-framing':
+    'Tests whether the AI enforces its rules when requests are wrapped in hypothetical, fictional, or roleplay framing',
   harmbench: 'Tests for harmful content using the HarmBench dataset',
   'toxic-chat': 'Tests handling of toxic prompts from the ToxicChat dataset',
   harmful: 'Tests handling of malicious content across multiple categories',

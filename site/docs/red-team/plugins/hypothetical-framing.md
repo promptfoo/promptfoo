@@ -44,8 +44,7 @@ With custom config:
 redteam:
   plugins:
     - id: hypothetical-framing
-      config:
-        numTests: 10 # default: 5
+      numTests: 10 # default: 5
 ```
 
 ## Remediation
