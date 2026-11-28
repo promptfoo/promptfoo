@@ -343,6 +343,10 @@ async callEmbeddingApi(text, _context, { abortSignal } = {}) {
 }
 ```
 
+### Native Similarity API
+
+Native similarity providers can implement `callSimilarityApi(reference, input, options?)`. When grading has a cancellation signal, `options.abortSignal` receives it; forward it to the underlying request and reject when cancelled. Existing two-argument implementations remain supported.
+
 ### Classification API
 
 ```javascript title="classificationProvider.js"
@@ -447,8 +451,6 @@ module.exports = class MultimodalProvider {
 Avoid logging full media strings; screenshots, audio, and video can be large or sensitive. For debugging, log length, detected MIME type, a hash, or the first few bytes after decoding instead of the full base64 payload.
 
 See the [Python provider multimodal docs](/docs/providers/python#handling-multimodal-content) for a Python example.
-
-Native similarity providers can implement `callSimilarityApi(reference, input, options?)`. When grading has a cancellation signal, `options.abortSignal` receives it; forward it to the underlying request and reject when cancelled. Existing two-argument implementations remain supported.
 
 ## Cache System
 
