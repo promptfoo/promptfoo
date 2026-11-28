@@ -384,3 +384,7 @@ assert:
 ## Further reading
 
 See [model-graded metrics](/docs/configuration/expected-outputs/model-graded) for more options.
+
+## Checking grader repeatability
+
+Set `evaluateOptions.repeat` to run each case multiple times and use `--no-cache` for fresh judgments. To isolate grader variability, keep the candidate answer fixed with the `echo` provider; otherwise repetitions vary both the target response and the grade. The [grader-repeatability example](https://github.com/promptfoo/promptfoo/tree/main/examples/grader-repeatability) includes fixed answers and controls. Compare each case across repeated rows, separating execution errors from disagreement about pass/fail.
