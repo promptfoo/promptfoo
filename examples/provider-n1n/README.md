@@ -2,6 +2,8 @@
 
 Connect n1n through promptfoo's OpenAI-compatible chat provider. The model name is sent to the gateway; choose a model available to your n1n account.
 
+## Run the example
+
 ```sh
 npx promptfoo@latest init --example provider-n1n
 cd provider-n1n
