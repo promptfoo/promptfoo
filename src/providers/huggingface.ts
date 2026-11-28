@@ -1,6 +1,7 @@
 import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import logger from '../logger';
 import { type GenAISpanContext, type GenAISpanResult, withGenAISpan } from '../tracing/genaiTracer';
+import { isCallerAbortError } from '../util/fetch/requestSignal';
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { getRequestTimeoutMs, throwIfAborted } from './shared';
@@ -306,7 +307,9 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
 
       return { output };
     } catch (err) {
-      throwIfAborted(options?.abortSignal);
+      if (isCallerAbortError(err, options?.abortSignal)) {
+        throwIfAborted(options?.abortSignal);
+      }
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
@@ -410,7 +413,9 @@ export class HuggingfaceTextClassificationProvider implements ApiProvider {
         classification: scores,
       };
     } catch (err) {
-      throwIfAborted(options?.abortSignal);
+      if (isCallerAbortError(err, options?.abortSignal)) {
+        throwIfAborted(options?.abortSignal);
+      }
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
@@ -727,7 +732,9 @@ export class HuggingfaceTokenExtractionProvider implements ApiProvider {
       }
       return { classification: Object.fromEntries(scores) };
     } catch (err) {
-      throwIfAborted(options?.abortSignal);
+      if (isCallerAbortError(err, options?.abortSignal)) {
+        throwIfAborted(options?.abortSignal);
+      }
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
