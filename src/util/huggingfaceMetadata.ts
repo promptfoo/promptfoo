@@ -4,6 +4,7 @@
  */
 
 import { fetchWithCache } from '../cache';
+import { getEnvString } from '../envars';
 import logger from '../logger';
 
 /**
@@ -78,12 +79,14 @@ export async function fetchHuggingFaceMetadata(modelId: string): Promise<Hugging
   try {
     logger.debug(`Fetching HuggingFace metadata for ${modelId}`);
 
+    const token = getEnvString('HF_TOKEN');
     const response = await fetchWithCache<any>(
       url,
       {
         method: 'GET',
         headers: {
           'User-Agent': 'promptfoo-cli',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
       },
       10000, // 10 second timeout
