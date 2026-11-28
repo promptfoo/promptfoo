@@ -2,6 +2,8 @@
 
 An infinite loop inside a JavaScript assertion blocks the eval's Node.js event loop. A Promise timeout on that same thread cannot interrupt it. This example runs grading code in a child Node process and enforces a two-second deadline from the parent.
 
+## Run the example
+
 ```sh
 npx promptfoo@latest init --example javascript-grader-timeout
 cd javascript-grader-timeout
