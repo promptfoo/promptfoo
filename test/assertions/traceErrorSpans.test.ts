@@ -92,6 +92,56 @@ const defaultParams = {
 };
 
 describe('handleTraceErrorSpans', () => {
+  it.each([400, 429, 500, '503', 200, '302'])(
+    'recognizes the stable HTTP response status attribute: %s',
+    (status) => {
+      const result = handleTraceErrorSpans({
+        ...defaultParams,
+        assertion: createNoErrorSpansAssertion(),
+        assertionValueContext: {
+          ...defaultParams.assertionValueContext,
+          trace: {
+            ...mockTraceDataWithErrors,
+            spans: [
+              {
+                spanId: 'http',
+                name: 'http.request',
+                startTime: 0,
+                endTime: 1,
+                attributes: { 'http.response.status_code': status },
+              },
+            ],
+          },
+        },
+      });
+      expect(result.pass).toBe(Number(status) < 400);
+      expect(result.score).toBe(Number(status) < 400 ? 1 : 0);
+    },
+  );
+
+  it('prefers the stable status when both conventions are present', () => {
+    const result = handleTraceErrorSpans({
+      ...defaultParams,
+      assertion: createNoErrorSpansAssertion(),
+      assertionValueContext: {
+        ...defaultParams.assertionValueContext,
+        trace: {
+          ...mockTraceDataWithErrors,
+          spans: [
+            {
+              spanId: 'http',
+              name: 'http.request',
+              startTime: 0,
+              endTime: 1,
+              attributes: { 'http.response.status_code': 200, 'http.status_code': 500 },
+            },
+          ],
+        },
+      },
+    });
+    expect(result.pass).toBe(true);
+  });
+
   it('should pass when no errors exist and max_count is 0', () => {
     const params: AssertionParams = {
       ...defaultParams,

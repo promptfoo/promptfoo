@@ -36,7 +36,8 @@ function isErrorSpan(span: TraceSpan): boolean {
     }
 
     // Check for HTTP status codes in attributes (handle both string and number types)
-    const httpStatusCode = span.attributes['http.status_code'];
+    const httpStatusCode =
+      span.attributes['http.response.status_code'] ?? span.attributes['http.status_code'];
     if (httpStatusCode !== undefined && httpStatusCode !== null) {
       const statusCodeNum = Number(httpStatusCode);
       if (!isNaN(statusCodeNum) && statusCodeNum >= 400) {
