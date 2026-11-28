@@ -1,5 +1,6 @@
 import logger from '../../logger';
 import { fetchWithProxy } from '../../util/fetch/index';
+import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import { getRequestTimeoutMs, throwIfAborted } from '../shared';
 import { buildOpenClawContextHeaders, resolveAuthToken, resolveGatewayUrl } from './shared';
 
@@ -133,7 +134,9 @@ export class OpenClawToolInvokeProvider implements ApiProvider {
         error: data.error?.message || data.error?.type || data.error?.code || 'Unknown tool error',
       };
     } catch (err) {
-      throwIfAborted(options?.abortSignal);
+      if (isCallerAbortError(err, options?.abortSignal)) {
+        throwIfAborted(options?.abortSignal);
+      }
       return {
         error: `OpenClaw tool invoke error: ${err instanceof Error ? err.message : String(err)}`,
       };
