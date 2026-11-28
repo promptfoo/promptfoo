@@ -47,6 +47,8 @@ Text generation runs on CPU and is best for testing. For production, consider [O
 
 ### Common Options
 
+Providers share loaded pipelines only when their model, task, device, dtype, revision, cache directory, local-only mode, and session options match. Generation and pooling settings remain per-call options.
+
 These options apply to both embedding and text generation providers:
 
 | Option           | Description                                                                                                                             | Default        |
