@@ -160,7 +160,6 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
         context?.bustCache ?? context?.debug,
         this.config.maxRetries,
       )) as unknown as any);
-      throwIfAborted(callApiOptions?.abortSignal);
     } catch (err) {
       if (isCallerAbortError(err, callApiOptions?.abortSignal)) {
         throwIfAborted(callApiOptions?.abortSignal);
@@ -176,6 +175,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
         error: formatOpenAiError(data),
       };
     }
+    throwIfAborted(callApiOptions?.abortSignal);
     if (!data?.choices?.[0]) {
       return {
         error: `Malformed response data: ${JSON.stringify(data)}`,
