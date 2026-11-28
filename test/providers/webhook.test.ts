@@ -42,6 +42,26 @@ describe('WebhookProvider', () => {
   });
 
   describe('callApi', () => {
+    it.each(['before', 'during', 'late'])('rejects cancellation %s transport', async (stage) => {
+      const controller = new AbortController();
+      vi.mocked(fetchWithCache).mockImplementation(async (_url, options) => {
+        expect(options?.signal).toBe(controller.signal);
+        controller.abort(new Error('stop webhook'));
+        if (stage === 'during') {
+          throw controller.signal.reason;
+        }
+        return createMockFetchResponse({ output: 'late response' });
+      });
+      if (stage === 'before') {
+        controller.abort(new Error('stop webhook'));
+      }
+      const provider = new WebhookProvider('http://fixture.test');
+      await expect(
+        provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
+      ).rejects.toMatchObject({ name: 'AbortError', message: 'stop webhook' });
+      expect(fetchWithCache).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
+    });
+
     it('should call webhook and return output', async () => {
       const mockFetchResponse = createMockFetchResponse({
         output: 'test response',
