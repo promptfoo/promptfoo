@@ -409,7 +409,7 @@ describe('evaluateOptions behavior', () => {
           commandLineOptions: { grader: configured },
         });
         const program = new Command();
-        evalCommand(program, {}, undefined);
+        evalCommand(program, { commandLineOptions: { grader: 'startup-grader' } }, undefined);
         const args = flag ? ['--grader', flag] : [];
         await program.parseAsync(['eval', '-c', config, '--no-write', '--no-table', ...args], {
           from: 'user',
