@@ -10,7 +10,8 @@ import type { Assertion, AssertionType, BaseAssertionTypes, CsvRow, TestCase } f
 const DEFAULT_SEMANTIC_SIMILARITY_THRESHOLD = 0.8;
 
 let _assertionRegex: RegExp | null = null;
-let _assertionWithThresholdRegex: RegExp | null = null;
+const NUMBER = /[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/;
+const FINITE_NUMBER_PATTERN = new RegExp(`^${NUMBER.source}$`);
 function getAssertionRegex(): RegExp {
   if (!_assertionRegex) {
     // Longer names must be tried first. `similar` is a prefix of `similar:cosine`,
@@ -19,26 +20,11 @@ function getAssertionRegex(): RegExp {
     const assertionTypesRegex = [...BaseAssertionTypesSchema.options]
       .sort((a, b) => b.length - a.length)
       .join('|');
-    // The threshold group uses the same numeric grammar as parseFiniteNumber
-    // (sign, leading-dot decimals, trailing-dot decimals, exponents) and allows
-    // whitespace padding inside the parentheses, so `similar(.5):x`,
-    // `levenshtein(1e1):x`, and `rouge-n( 0.5 ):x` parse as assertions instead of
-    // silently falling back to `equals` on the literal cell text.
     _assertionRegex = new RegExp(
-      `^(not-)?(${assertionTypesRegex})(?:\\(\\s*([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?)\\s*\\))?(?::([\\s\\S]*))?$`,
-    );
-    // Looser companion used only to detect `type(threshold):value` cells whose
-    // threshold is not a number, so they can warn instead of silently re-typing.
-    _assertionWithThresholdRegex = new RegExp(
-      `^(?:not-)?(?:${assertionTypesRegex})\\(([^)]*)\\)(?::[\\s\\S]*)?$`,
+      `^(not-)?(${assertionTypesRegex})(?:\\(\\s*(${NUMBER.source})\\s*\\))?(?::([\\s\\S]*))?$`,
     );
   }
   return _assertionRegex;
-}
-
-function getAssertionWithThresholdRegex(): RegExp {
-  getAssertionRegex();
-  return _assertionWithThresholdRegex as RegExp;
 }
 
 /**
@@ -49,7 +35,7 @@ function getAssertionWithThresholdRegex(): RegExp {
  */
 function parseFiniteNumber(value: string | undefined): number | undefined {
   const trimmed = value?.trim() ?? '';
-  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)) {
+  if (!FINITE_NUMBER_PATTERN.test(trimmed)) {
     return undefined;
   }
   const parsed = Number(trimmed);
@@ -104,11 +90,7 @@ export function assertionFromString(expected: string): Assertion {
   const thresholdStr = regexMatch?.[3];
   const threshold = parseFiniteNumber(thresholdStr);
 
-  // Accept the match only when a supplied threshold converts to a finite
-  // number. An overflowing exponent such as 1e309 matches the numeric
-  // grammar but converts to Infinity; accepting it would silently
-  // substitute the default threshold, so route it through the
-  // warning/fallback path below instead.
+  // An exponent can match the grammar but overflow to Infinity.
   if (regexMatch && (thresholdStr === undefined || threshold !== undefined)) {
     const [_, notPrefix, type, _thresholdStr, value] = regexMatch as [
       string,
@@ -169,20 +151,14 @@ export function assertionFromString(expected: string): Assertion {
     }
   }
 
-  // The cell looks like `type(threshold):value` but the threshold is not a
-  // finite number. Warn instead of silently re-typing it as an equals assertion on
-  // the literal cell text, which fails with a misleading reason. The assertion
-  // value stays out of the diagnostic: it can carry credentials (for example a
-  // contains-json payload), and message-only log calls are not sanitized, so
-  // the threshold goes through the object-context API instead.
-  const thresholdMatch = expected.match(getAssertionWithThresholdRegex());
-  if (thresholdMatch && !uniqueErrorMessages.has(expected)) {
-    uniqueErrorMessages.add(expected);
-    logger.warn(
-      'Could not parse threshold in assertion. ' +
-        'Treating the cell as an equals assertion on the literal text.',
-      { threshold: thresholdMatch[1].trim() },
-    );
+  const type = /^(?:not-)?([\w:-]+)\([^)]*\)(?::|$)/.exec(expected)?.[1];
+  if (type && BaseAssertionTypesSchema.safeParse(type).success) {
+    // Deduplicate by assertion type so cell contents never enter the logs or cache.
+    const key = `invalid-threshold:${type}`;
+    if (!uniqueErrorMessages.has(key)) {
+      uniqueErrorMessages.add(key);
+      logger.warn('Invalid assertion threshold. Treating the cell as literal text.', { type });
+    }
   }
 
   // Default to equality
