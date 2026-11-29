@@ -95,7 +95,14 @@ describe('synthesize', () => {
       .mockResolvedValueOnce({
         output: { questions: [{ label: 'Nonempty', question: 'Does the answer contain text?' }] },
       })
-      .mockResolvedValueOnce({ output: code });
+      .mockImplementationOnce(async () => {
+        expect(mockProvider.config).toStrictEqual({
+          ...config,
+          response_format: undefined,
+          maxTokens: 3000,
+        });
+        return { output: code };
+      });
     vi.mocked(loadApiProvider).mockResolvedValue(mockProvider);
     const result = await synthesize({
       provider: 'mock-provider',

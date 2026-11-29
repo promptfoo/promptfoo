@@ -500,16 +500,19 @@ export async function synthesize({
   if (progressBar) {
     progressBar.increment();
   }
+  // Conversion expects Python or "None", even when question generation requests JSON.
+  const conversionConfig = { response_format: undefined, maxTokens: 3000 };
+  const originalConfig = providerModel.config;
+  // Providers like SageMaker read maxTokens from the instance. Only change a locally loaded
+  // provider, since the default grading provider is shared and accepts prompt overrides.
+  if (provider !== undefined) {
+    providerModel.config = { ...originalConfig, ...conversionConfig };
+  }
   const assertions = await Promise.all(
     questions.map(async (q) => {
       const pythonConvertPrompt = convertQuestionToPythonPrompt(prompts, q.question);
-      // The shared grading provider requests JSON, but this step returns Python or "None".
       const resp = await providerModel.callApi(pythonConvertPrompt, {
-        prompt: {
-          raw: pythonConvertPrompt,
-          label: q.label,
-          config: { response_format: undefined, maxTokens: 3000 },
-        },
+        prompt: { raw: pythonConvertPrompt, label: q.label, config: conversionConfig },
         vars: {},
       });
       const output: string = resp.output;
@@ -527,7 +530,11 @@ export async function synthesize({
         };
       }
     }),
-  );
+  ).finally(() => {
+    if (provider !== undefined) {
+      providerModel.config = originalConfig;
+    }
+  });
   logger.debug(`Generated ${assertions.length} new assertions`);
   if (progressBar) {
     progressBar.stop();
