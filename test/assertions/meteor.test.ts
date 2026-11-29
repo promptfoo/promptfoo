@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { handleMeteorAssertion } from '../../src/assertions/meteor';
 
 const createUnrelatedTextParams = () => ({
@@ -42,6 +42,10 @@ interface TestParams {
 }
 
 describe('METEOR score calculation', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it.each([
     [`cat${'.'.repeat(50_000)}`, 'cat', 0.5],
     ['cat', `cat${'.'.repeat(50_000)}`, 0.5],
@@ -71,19 +75,15 @@ describe('METEOR score calculation', () => {
         callback([]);
       });
     });
-    try {
-      const result = await handleMeteorAssertion({
-        assertion: { type: 'meteor' },
-        renderedValue: Array<string>(100).fill('unrelated'),
-        outputString: 'candidate',
-        inverse: false,
-      } as any);
-      expect(result.score).toBe(0);
-      expect(lookup).toHaveBeenCalledTimes(100);
-      expect(maximum).toBe(1);
-    } finally {
-      lookup.mockRestore();
-    }
+    const result = await handleMeteorAssertion({
+      assertion: { type: 'meteor' },
+      renderedValue: Array<string>(100).fill('unrelated'),
+      outputString: 'candidate',
+      inverse: false,
+    } as any);
+    expect(result.score).toBe(0);
+    expect(lookup).toHaveBeenCalledTimes(100);
+    expect(maximum).toBe(1);
   });
 
   it('finds the best reference beyond the JavaScript argument limit', async () => {
