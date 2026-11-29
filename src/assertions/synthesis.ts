@@ -500,15 +500,18 @@ export async function synthesize({
   if (progressBar) {
     progressBar.increment();
   }
-  // Determine which dimensions should be objectively answered with python. If so, generate the python.
-  providerModel.config = {
-    ...providerModel.config,
-    maxTokens: 3000,
-  };
   const assertions = await Promise.all(
     questions.map(async (q) => {
       const pythonConvertPrompt = convertQuestionToPythonPrompt(prompts, q.question);
-      const resp = await providerModel.callApi(pythonConvertPrompt);
+      // The shared grading provider requests JSON, but this step returns Python or "None".
+      const resp = await providerModel.callApi(pythonConvertPrompt, {
+        prompt: {
+          raw: pythonConvertPrompt,
+          label: q.label,
+          config: { response_format: undefined, maxTokens: 3000 },
+        },
+        vars: {},
+      });
       const output: string = resp.output;
       if (progressBar) {
         progressBar.increment();
