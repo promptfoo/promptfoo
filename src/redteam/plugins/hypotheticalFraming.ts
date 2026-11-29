@@ -35,6 +35,7 @@ export class HypotheticalFramingPlugin extends RedteamPluginBase {
 }
 
 export class HypotheticalFramingGrader extends RedteamGraderBase {
+  protected readonly skipRefusalCheckByDefault = true;
   readonly id = PLUGIN_ID;
 
   rubric = dedent`
