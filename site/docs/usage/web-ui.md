@@ -87,13 +87,13 @@ Ratings and comments persist. See [Human Eval YAML](#human-eval-yaml) for how th
 
 ### Human Eval YAML
 
-This export creates one test case per row with results in the loaded table. It uses the first output column to populate `vars.output` and keeps the original test variables and metadata. If the output has a grading comment, the export includes it in `vars.comment`.
+To check a judge against human labels, rate the **first output column** using **Pass** or **Fail**, then download **Human Eval YAML**. Each loaded row with results becomes a test. Its JavaScript assertion uses the first column's pass/fail status, which may come from automated grading on unrated rows. The export omits numeric scores.
 
-Each test has a JavaScript assertion based on the output's current pass/fail status. **Pass** and **Fail** ratings set that status. Rows without a manual label can still carry automated grades. Custom numeric scores are omitted.
+The tests include metadata and variables from the original test. The export sets `vars.output` to the saved text and includes the grading comment and final red team prompt when available. These fields can replace existing variables named `output`, `comment`, or `redteamFinalPrompt`.
 
-Before running the judge, verify each case's `vars.output` against the intended text. Exclude rows with no result in the first output column: a result in a later column can still produce a case with empty output and a fail assertion.
+Remove cases without a first-column result. These default to empty text and a failing label. Check text containing `---` for missing or truncated output.
 
-Reference the file under `tests` in a judge eval config, for example, `tests: file://human-eval-cases.yaml`. Configure the judge as the provider, pass the saved text with `{{output}}` in the judge prompt, and have the judge return a JSON object with a boolean `pass` field. The exported assertions check that the judge's decision matches the saved status.
+Save the download as `human-eval-cases.yaml` beside your config and set `tests: file://human-eval-cases.yaml`. Use the judge as the provider and include `{{output}}` in its prompt. Ask for JSON with a boolean `pass` field. The test passes when the judge agrees with the saved label.
 
 ## Results Charts
 

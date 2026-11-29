@@ -694,7 +694,7 @@ eval/
 
 ### Step 3: Label examples
 
-If you've already labeled outputs with **Pass** or **Fail** in the viewer, use the [Human Eval YAML export](/docs/usage/web-ui#human-eval-yaml) to check a judge directly against those labels. The metadata-based workflow below also supports custom analysis, such as the JSON comparison in Step 4.
+If you rated the viewer's first output column with **Pass** or **Fail**, you can [test the judge against those ratings](/docs/usage/web-ui#human-eval-yaml) directly. For the comparison in Step 4, use the metadata workflow below.
 
 Add human labels to your test cases using metadata:
 
