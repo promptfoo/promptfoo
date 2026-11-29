@@ -31,6 +31,7 @@ module.exports = class FlowSpeechProvider {
       const request = async (url, init = {}) => {
         const response = await fetch(url, {
           ...init,
+          redirect: 'error',
           headers: { ...headers, ...init.headers },
           signal,
         });
@@ -52,7 +53,7 @@ module.exports = class FlowSpeechProvider {
       }
       while (PENDING.has(response.job.status)) {
         const seconds = Number(response.retryAfter);
-        const delayMs = Math.max(5000, Number.isFinite(seconds) ? seconds * 1000 : 0);
+        const delayMs = Math.min(timeoutMs, Math.max(5000, (seconds || 0) * 1000));
         await timers.setTimeout(delayMs, undefined, { signal });
         response = await request(`${API}/${encodeURIComponent(jobId)}`);
       }
@@ -64,7 +65,7 @@ module.exports = class FlowSpeechProvider {
         throw new Error('FlowSpeech job has no downloadable HTTPS audio result');
       }
       // Result links are public: never forward the API Bearer token to audio storage.
-      const audioResponse = await fetch(job.result.url, { signal });
+      const audioResponse = await fetch(job.result.url, { signal, redirect: 'error' });
       if (!audioResponse.ok) {
         throw new Error(`Audio download HTTP ${audioResponse.status}`);
       }

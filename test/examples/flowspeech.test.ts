@@ -58,20 +58,24 @@ it('submits the chosen voice and downloads audio without API credentials', async
   });
   expect(new Headers(init.headers).get('Authorization')).toBe('Bearer fixture-token');
   expect(new Headers(init.headers).get('Idempotency-Key')).toBe('fixed-request');
+  expect(fetchMock.mock.calls[1][1]?.redirect).toBe('error');
   expect(new Headers(fetchMock.mock.calls[1][1]?.headers).has('Authorization')).toBe(false);
 });
 
-it('honors the polling delay and checks terminal status', async () => {
+it.each([
+  ['8', 8000],
+  ['999999999', 120000],
+] as const)('bounds the %s-second polling delay', async (retryAfter, delay) => {
   const sleep = vi.spyOn(timers, 'setTimeout').mockResolvedValue(undefined);
   fetchMock
     .mockResolvedValueOnce(
-      Response.json({ id: 'job-1', status: 'queued' }, { headers: { 'Retry-After': '8' } }),
+      Response.json({ id: 'job-1', status: 'queued' }, { headers: { 'Retry-After': retryAfter } }),
     )
     .mockResolvedValueOnce(Response.json(success()))
     .mockResolvedValueOnce(new Response('audio'));
   const result = await new Provider().callApi('hello');
   expect(result.error).toBeUndefined();
-  expect(sleep).toHaveBeenCalledWith(8000, undefined, { signal: expect.any(AbortSignal) });
+  expect(sleep).toHaveBeenCalledWith(delay, undefined, { signal: expect.any(AbortSignal) });
   expect(fetchMock.mock.calls[1][0]).toBe('https://flowspeech.io/api/v1/tts/jobs/job-1');
 });
 
