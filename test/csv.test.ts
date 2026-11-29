@@ -488,9 +488,7 @@ describe('assertionFromString', () => {
     vi.resetAllMocks();
   });
 
-  it('should create an equality assertion', () => {
-    const expected = 'Expected output';
-
+  it.each(['Expected output', 'similar(1e309):hello'])('treats %s as literal text', (expected) => {
     const result: Assertion = assertionFromString(expected);
     expect(result.type).toBe('equals');
     expect(result.value).toBe(expected);
