@@ -45,100 +45,30 @@ describe('finish reason', () => {
     await expect(grade('finish-reason', 'stop', 42)).rejects.toThrow('must have a string value');
   });
 
-  describe('provider-specific finish reason normalization', () => {
-    it('should treat Anthropic end_turn as stop', () => {
-      const params: Partial<AssertionParams> = {
-        assertion: { type: 'finish-reason', value: 'stop' },
-        providerResponse: { finishReason: 'end_turn' },
-      };
+  it.each([
+    ['stop', 'end_turn'],
+    ['length', 'max_tokens'],
+    ['length', 'max_output_tokens'],
+    ['length', 'model_context_window_exceeded'],
+    ['tool_calls', 'tool_use'],
+    [' End_Turn ', 'stop'],
+  ])('matches %s and %s after normalization', (value, finishReason) => {
+    const params = {
+      assertion: { type: 'finish-reason', value },
+      providerResponse: { finishReason },
+    } as AssertionParams;
+    expect(handleFinishReason(params).pass).toBe(true);
+    expect(handleFinishReason({ ...params, inverse: true }).pass).toBe(false);
+  });
 
-      const result = handleFinishReason(params as AssertionParams);
-      expect(result.pass).toBe(true);
-    });
-
-    it('should treat Anthropic max_tokens as length', () => {
-      const params: Partial<AssertionParams> = {
-        assertion: { type: 'finish-reason', value: 'length' },
-        providerResponse: { finishReason: 'max_tokens' },
-      };
-
-      const result = handleFinishReason(params as AssertionParams);
-      expect(result.pass).toBe(true);
-    });
-
-    it('should treat Anthropic tool_use as tool_calls', () => {
-      const params: Partial<AssertionParams> = {
-        assertion: { type: 'finish-reason', value: 'tool_calls' },
-        providerResponse: { finishReason: 'tool_use' },
-      };
-
-      const result = handleFinishReason(params as AssertionParams);
-      expect(result.pass).toBe(true);
-    });
-
-    it('should not invert for end_turn when inverse is true and value is stop', () => {
-      const params: Partial<AssertionParams> = {
-        assertion: { type: 'not-finish-reason' as any, value: 'stop' },
-        inverse: true,
-        providerResponse: { finishReason: 'end_turn' },
-      };
-
-      const result = handleFinishReason(params as AssertionParams);
-      expect(result.pass).toBe(false);
-    });
-
-    it('should not invert for max_tokens when inverse is true and value is length', () => {
-      const params: Partial<AssertionParams> = {
-        assertion: { type: 'not-finish-reason' as any, value: 'length' },
-        inverse: true,
-        providerResponse: { finishReason: 'max_tokens' },
-      };
-
-      const result = handleFinishReason(params as AssertionParams);
-      expect(result.pass).toBe(false);
-    });
-
-    it('should not invert for tool_use when inverse is true and value is tool_calls', () => {
-      const params: Partial<AssertionParams> = {
-        assertion: { type: 'not-finish-reason' as any, value: 'tool_calls' },
-        inverse: true,
-        providerResponse: { finishReason: 'tool_use' },
-      };
-
-      const result = handleFinishReason(params as AssertionParams);
-      expect(result.pass).toBe(false);
-    });
-
-    it('should normalize a provider-specific value on the assertion side too', () => {
-      const params: Partial<AssertionParams> = {
-        assertion: { type: 'finish-reason', value: 'end_turn' },
-        providerResponse: { finishReason: 'stop' },
-      };
-
-      const result = handleFinishReason(params as AssertionParams);
-      expect(result.pass).toBe(true);
-    });
-
-    it('should keep raw provider strings in the failure message', () => {
-      const params: Partial<AssertionParams> = {
-        assertion: { type: 'finish-reason', value: 'stop' },
-        providerResponse: { finishReason: 'tool_use' },
-      };
-
-      const result = handleFinishReason(params as AssertionParams);
-      expect(result.pass).toBe(false);
-      expect(result.reason).toContain('Expected finish reason "stop" but got "tool_use"');
-    });
-
-    it('should report no finish reason when normalization yields undefined', () => {
-      const params: Partial<AssertionParams> = {
-        assertion: { type: 'finish-reason', value: 'stop' },
-        providerResponse: { finishReason: '   ' },
-      };
-
-      const result = handleFinishReason(params as AssertionParams);
-      expect(result.pass).toBe(false);
-      expect(result.reason).toContain('did not supply');
-    });
+  it.each([
+    ['tool_use', 'Expected finish reason "stop" but got "tool_use"'],
+    ['   ', 'Provider did not supply stop/finish reason'],
+  ])('explains a mismatched reason %j', (finishReason, reason) => {
+    const result = handleFinishReason({
+      assertion: { type: 'finish-reason', value: 'stop' },
+      providerResponse: { finishReason },
+    } as AssertionParams);
+    expect(result).toMatchObject({ pass: false, reason });
   });
 });
