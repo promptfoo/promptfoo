@@ -6,7 +6,7 @@ https://github.com/ClickHouse/loom
 
 ## Prepare the fixture
 
-Use an authenticated test deployment of Loom v1.3.0 with local embeddings. Set these variables from the deployment:
+Use an authenticated test deployment of Loom v1.3.0 with local embeddings. Start with empty test namespaces so each search has exactly one match. Set the following environment variables.
 
 - `LOOM_BASE_URL` to the Loom origin without a trailing slash
 - `LOOM_ORG` to the org used for the test
@@ -35,12 +35,12 @@ unset LOOM_WRITER_TOKEN
 
 ## Run the eval
 
-From this example directory, run:
+Copy the example and run the eval.
 
 ```sh
-npx promptfoo@0.126.0 eval --no-cache
+npx promptfoo@latest init --example loom-document-search
+cd loom-document-search
+npx promptfoo@latest eval --no-cache
 ```
 
-To copy the example from the Promptfoo repository, use `npx promptfoo@latest init --example loom-document-search`.
-
-Expect two passes. Each case asks the same question with a different namespace. With `namespace_scope: this`, only the source URL in the requested namespace should be returned. This checks retrieval behavior directly. It does not grade a model's answer.
+Expect two passes. With `namespace_scope: this`, each search should cite only the source URL in the requested namespace.
