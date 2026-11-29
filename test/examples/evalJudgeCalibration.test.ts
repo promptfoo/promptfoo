@@ -59,7 +59,7 @@ describe('judge calibration example', () => {
   it('reads the last LABEL line and treats a reply without one as no answer', async () => {
     const last = await grade('LABEL: verified\nOn reflection:\nLABEL: tampered', 'tampered');
     expect(last.pass).toBe(true);
-    const none = await grade('I cannot decide.', 'fabricated');
+    const none = await grade('mislabel: fabricated\nLABEL: fabricated or verified', 'fabricated');
     expect(none.pass).toBe(false);
     expect(none.reason).toBe('Expected fabricated, judge said no-answer');
     expect(none.namedScores).toMatchObject({ miss: 1, caught: 0 });
