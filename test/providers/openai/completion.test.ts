@@ -72,39 +72,39 @@ describe('OpenAI Provider', () => {
       expect(mockFetchWithCache).not.toHaveBeenCalled();
     });
 
-    it('rejects pre-cancelled completion calls before dispatch', async () => {
-      const controller = new AbortController();
-      controller.abort(new Error('stop completion'));
-      const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model');
-      await expect(
-        provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
-      ).rejects.toMatchObject({ name: 'AbortError', message: 'stop completion' });
-      expect(mockFetchWithCache).not.toHaveBeenCalled();
-    });
-
-    it('forwards cancellation and preserves it as a rejection', async () => {
+    it.each(['before', 'during', 'late'])('rejects cancellation %s transport', async (stage) => {
       const controller = new AbortController();
       mockFetchWithCache.mockImplementation(async (_url, options) => {
         expect(options?.signal).toBe(controller.signal);
         controller.abort(new Error('stop completion'));
-        throw controller.signal.reason;
-      });
-      const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model');
-      await expect(
-        provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
-      ).rejects.toMatchObject({ name: 'AbortError', message: 'stop completion' });
-    });
-
-    it('rejects a late transport result after caller cancellation', async () => {
-      const controller = new AbortController();
-      mockFetchWithCache.mockImplementation(async () => {
-        controller.abort(new Error('stop completion'));
+        if (stage === 'during') {
+          throw controller.signal.reason;
+        }
         return mockResponse;
       });
+      if (stage === 'before') {
+        controller.abort(new Error('stop completion'));
+      }
       const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model');
       await expect(
         provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
       ).rejects.toMatchObject({ name: 'AbortError', message: 'stop completion' });
+      expect(mockFetchWithCache).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
+    });
+
+    it.each(['transport', 'API'])('preserves a concurrent %s error', async (source) => {
+      const controller = new AbortController();
+      mockFetchWithCache.mockImplementation(async () => {
+        controller.abort();
+        if (source === 'transport') {
+          throw new SyntaxError('Invalid response');
+        }
+        return createMockFetchResponse({ error: { message: 'Invalid response' } }, { status: 503 });
+      });
+      const provider = new OpenAiCompletionProvider('ft:babbage-002:company::model');
+      await expect(
+        provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
+      ).resolves.toMatchObject({ error: expect.stringContaining('Invalid response') });
     });
 
     it('should call API successfully with text completion', async () => {

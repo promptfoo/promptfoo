@@ -2,8 +2,7 @@ import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { extractProviderResponseAttributes, withGenAISpan } from '../../tracing/genaiTracer';
-import { isCallerAbortError } from '../../util/fetch/requestSignal';
-import { getRequestTimeoutMs, throwIfAborted } from '../shared';
+import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from '../shared';
 import { OpenAiGenericProvider } from '.';
 import { calculateOpenAIUsageCost } from './billing';
 import {
@@ -129,7 +128,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
         traceparent: context?.traceparent,
         requestBody: prompt,
       },
-      () => this.callApiInternal(body, context, callApiOptions),
+      () => this.callApiInternal(body, context, callApiOptions?.abortSignal),
       extractProviderResponseAttributes,
     );
   }
@@ -137,7 +136,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
   private async callApiInternal(
     body: Record<string, unknown>,
     context?: CallApiContextParams,
-    callApiOptions?: CallApiOptionsParams,
+    signal?: AbortSignal,
   ): Promise<ProviderResponse> {
     let data,
       cached = false,
@@ -153,7 +152,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
             ...this.getOpenAiRequestHeaders(),
           },
           body: JSON.stringify(body),
-          ...(callApiOptions?.abortSignal && { signal: callApiOptions.abortSignal }),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
         'json',
@@ -161,9 +160,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
         this.config.maxRetries,
       )) as unknown as any);
     } catch (err) {
-      if (isCallerAbortError(err, callApiOptions?.abortSignal)) {
-        throwIfAborted(callApiOptions?.abortSignal);
-      }
+      rethrowCallerAbort(err, signal);
       logger.error(`API call error: ${String(err)}`);
       return {
         error: `API call error: ${String(err)}`,
@@ -175,7 +172,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
         error: formatOpenAiError(data),
       };
     }
-    throwIfAborted(callApiOptions?.abortSignal);
+    throwIfAborted(signal);
     if (!data?.choices?.[0]) {
       return {
         error: `Malformed response data: ${JSON.stringify(data)}`,
