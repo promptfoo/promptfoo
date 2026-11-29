@@ -198,7 +198,7 @@ All providers support these common parameters:
 | `streaming`                        | Enable WebSocket streaming for low latency                                                   |
 | `pronunciationRules`               | Custom pronunciation rules (creates a dictionary at init)                                    |
 | `pronunciationDictionaryId`        | Apply an existing pronunciation dictionary by ID                                             |
-| `pronunciationDictionaryVersionId` | Pin a version of the configured dictionary; omitted versions use the latest version          |
+| `pronunciationDictionaryVersionId` | Pin a dictionary version. If omitted, uncached requests use the latest version.              |
 | `voiceDesign`                      | Generate voice from text description                                                         |
 | `voiceRemix`                       | Modify voice characteristics (gender, accent, age)                                           |
 
