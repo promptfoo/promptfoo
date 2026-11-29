@@ -518,11 +518,16 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     const temperature = supportsTemperature
       ? (config.temperature ?? temperatureDefault)
       : undefined;
+    const isRecognizedReasoningEffortModel =
+      !isGPT6Model && (isReasoningModel || capabilityModelName.includes('gpt-oss'));
     const isCustomOpenAi =
       this.getGenAISystem() === 'openai' && isCustomOpenAiEndpoint(this.getApiUrl(config));
     const supportsReasoningEffort =
-      !isGPT6Model &&
-      (isReasoningModel || capabilityModelName.includes('gpt-oss') || isCustomOpenAi);
+      isRecognizedReasoningEffortModel || (!isGPT6Model && isCustomOpenAi);
+    const hasPassthroughReasoningEffort = Object.prototype.hasOwnProperty.call(
+      config.passthrough ?? {},
+      'reasoning_effort',
+    );
     const reasoningEffort = supportsReasoningEffort
       ? (renderVarsInObject(config.reasoning_effort, context?.vars ?? {}) as ReasoningEffort)
       : undefined;
@@ -609,12 +614,18 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
 
     // Handle reasoning_effort and reasoning parameters for reasoning models and
     // custom OpenAI-compatible endpoints (e.g. Ollama, vLLM, LiteLLM).
-    if (supportsReasoningEffort && config.reasoning_effort) {
+    if (
+      supportsReasoningEffort &&
+      config.reasoning_effort &&
+      (isRecognizedReasoningEffortModel || !hasPassthroughReasoningEffort)
+    ) {
       body.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars ?? {});
     } else if (
+      !supportsReasoningEffort &&
       !isGPT6Model &&
+      this.getGenAISystem() === 'openai' &&
       config.reasoning_effort &&
-      !Object.prototype.hasOwnProperty.call(config.passthrough ?? {}, 'reasoning_effort')
+      !hasPassthroughReasoningEffort
     ) {
       logger.warn(
         `Ignoring reasoning_effort for model "${this.modelName}" because it is not recognized as a reasoning model. Configure passthrough.reasoning_effort to force it.`,

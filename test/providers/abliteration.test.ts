@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { disableCache, enableCache, fetchWithCache } from '../../src/cache';
+import logger from '../../src/logger';
 import { AbliterationProvider, createAbliterationProvider } from '../../src/providers/abliteration';
 import { mockProcessEnv } from '../util/utils';
 import { createMockFetchResponse } from './mockProviderResponses';
@@ -69,16 +70,24 @@ describe('AbliterationProvider', () => {
       const provider = new AbliterationProvider(modelName, {
         config: { reasoning_effort: 'high', max_tokens: 16384, temperature: 0.2 },
       });
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
 
-      const { body } = await provider.getOpenAiBody('Test prompt');
+      try {
+        const { body } = await provider.getOpenAiBody('Test prompt');
 
-      expect(body).toMatchObject({
-        model: modelName,
-        reasoning_effort: 'high',
-        max_tokens: 16384,
-        temperature: 0.2,
-      });
-      expect(body).not.toHaveProperty('max_completion_tokens');
+        expect(body).toMatchObject({
+          model: modelName,
+          reasoning_effort: 'high',
+          max_tokens: 16384,
+          temperature: 0.2,
+        });
+        expect(body).not.toHaveProperty('max_completion_tokens');
+        expect(warnSpy).not.toHaveBeenCalledWith(
+          expect.stringContaining('Ignoring reasoning_effort'),
+        );
+      } finally {
+        warnSpy.mockRestore();
+      }
     },
   );
 

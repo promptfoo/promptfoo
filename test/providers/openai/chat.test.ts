@@ -3612,6 +3612,24 @@ Therefore, there are 2 occurrences of the letter "r" in "strawberry".\n\nThere a
       expect(body.reasoning_effort).toBe('none');
     });
 
+    it('preserves explicit passthrough reasoning_effort on custom endpoints', async () => {
+      vi.mocked(logger.warn).mockClear();
+      const provider = new OpenAiChatCompletionProvider('qwen3-14b-8k', {
+        config: {
+          apiBaseUrl: 'http://127.0.0.1:8765/v1',
+          reasoning_effort: 'high',
+          passthrough: { reasoning_effort: 'none' },
+        },
+      });
+
+      const { body } = await provider.getOpenAiBody('Test prompt');
+
+      expect(body.reasoning_effort).toBe('none');
+      expect(logger.warn).not.toHaveBeenCalledWith(
+        expect.stringContaining('Ignoring reasoning_effort'),
+      );
+    });
+
     it.each(['gpt-5.6', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna'])(
       'should forward max reasoning_effort for %s',
       async (model) => {
