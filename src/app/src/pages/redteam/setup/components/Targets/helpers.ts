@@ -1,5 +1,8 @@
 import { getOpenAiTokenLimitField } from '@promptfoo/providers/constants';
-import { VERTEX_RESPONSES_PREFIX } from '../constants';
+import { isGpt6Model } from '@promptfoo/providers/openai/gpt6';
+import { isOpenAiReasoningModel } from '@promptfoo/providers/openai/routing';
+import { isOpenRouterEndpoint } from '@promptfoo/providers/openrouterBilling';
+import { DEFAULT_OPENAI_TARGET_ID, VERTEX_RESPONSES_PREFIX } from '../constants';
 
 import type { ProviderOptions } from '../../types';
 
@@ -11,17 +14,45 @@ export function usesResponsesTokenLimit(id = '') {
   );
 }
 
-export function getVertexTokenRoute(id = '') {
-  const model = id.replace(/^vertex:(?:chat:)?/, '');
+export function getVertexTokenRoute(id = '', config?: VertexConfig) {
+  const model = id.replace(/^(?:vertex|google):(?:chat:)?/, '');
   if (usesResponsesTokenLimit(id)) {
     return 'responses';
   }
-  if (id.startsWith('vertex:live:')) {
+  if (id.startsWith('google:interactions:') || id.startsWith('vertex:interactions:')) {
+    return 'interactions';
+  }
+  if (id.startsWith('google:live:') || id.startsWith('vertex:live:')) {
     return 'live';
+  }
+  if (!isVertexTextTarget(id)) {
+    if (/^google:(?:chat:)?gemini-/.test(id)) {
+      return 'gemini';
+    }
+    if (isOpenAiChatProviderId(id) || /^openai:(?:gpt-\d|o[134])/.test(id)) {
+      const configuredModel =
+        typeof config?.model === 'string' && config.model.trim() ? config.model : undefined;
+      // Bare Chat IDs use the same default OpenAI model as the provider registry.
+      const modelId =
+        (id === 'openai:chat' ? '' : id.replace(/^openai:(?:chat:)?/, '')) ||
+        configuredModel ||
+        DEFAULT_OPENAI_TARGET_ID.slice('openai:'.length);
+      const chatModel =
+        typeof config?.passthrough?.model === 'string' ? config.passthrough.model : modelId;
+      if (isGpt6Model(chatModel)) {
+        return 'gpt6-chat';
+      }
+      return typeof chatModel === 'string' && isOpenAiReasoningModel(chatModel)
+        ? 'max_completion_tokens'
+        : 'max_tokens';
+    }
+    if (getOpenAiTokenLimitField(id, config) === 'max_completion_tokens') {
+      return 'gpt6-chat';
+    }
+    return undefined;
   }
   // The Vertex factory also routes these bare and chat-prefixed IDs to Interactions.
   if (
-    id.startsWith('vertex:interactions:') ||
     [
       'gemini-omni-flash-preview',
       'gemini-omni-1.1-flash-preview',
@@ -39,7 +70,7 @@ export function getVertexTokenRoute(id = '') {
   return model.includes('llama') ? 'llama' : 'other';
 }
 
-type TokenKey = 'max_tokens' | 'max_output_tokens' | 'maxOutputTokens';
+type TokenKey = 'max_tokens' | 'max_completion_tokens' | 'max_output_tokens' | 'maxOutputTokens';
 type VertexConfig = ProviderOptions['config'];
 
 export function isVertexTextTarget(id = '') {
@@ -84,6 +115,24 @@ function getVertexTokenField(route: ReturnType<typeof getVertexTokenRoute>, conf
   // Older drafts used max_tokens. Editing a legacy-only draft writes a supported field.
   const top = tokenField(config, 'maxOutputTokens', max_tokens);
   switch (route) {
+    case 'gpt6-chat': {
+      // resolveGpt6ChatOutputCap selects a field before applying null suppression.
+      const normal = tokenField(config, 'max_completion_tokens');
+      const raw = tokenField(passthrough ?? {}, 'max_tokens');
+      const openRouter = isOpenRouterEndpoint(
+        config.apiHost ? `https://${config.apiHost}/v1` : (config.apiBaseUrl ?? ''),
+      );
+      return (
+        [
+          tokenField(passthrough ?? {}, 'max_completion_tokens'),
+          ...(openRouter ? [raw, normal] : [normal, raw]),
+          tokenField(config, 'max_tokens'),
+        ].find((field) => field.value !== undefined) ?? normal
+      );
+    }
+    case 'max_tokens':
+    case 'max_completion_tokens':
+      return tokenField(passthrough?.[route] === undefined ? config : passthrough, route);
     case 'responses':
       return tokenField(
         Object.prototype.hasOwnProperty.call(passthrough ?? {}, 'max_output_tokens')
@@ -124,16 +173,14 @@ function getVertexTokenField(route: ReturnType<typeof getVertexTokenRoute>, conf
 }
 
 export function getVertexTokenLimit({ id, config }: ProviderOptions): VertexCap {
-  if (isVertexTextTarget(id) || usesResponsesTokenLimit(id)) {
-    return getVertexTokenField(getVertexTokenRoute(id), config ?? {}).value;
-  }
-  return undefined;
+  const route = getVertexTokenRoute(id, config);
+  return route && getVertexTokenField(route, config ?? {}).value;
 }
 
 export function withVertexTokenLimit(target: ProviderOptions, value: number | string | undefined) {
   const config = structuredClone(target.config ?? {});
   const { generationConfig, passthrough } = config;
-  const route = getVertexTokenRoute(target.id);
+  const route = getVertexTokenRoute(target.id, config);
   if (value !== undefined) {
     if (route === 'gemini') {
       const key = geminiPassthroughKey(passthrough);
@@ -161,15 +208,32 @@ export function withVertexTokenLimit(target: ProviderOptions, value: number | st
       field.container[field.key] = value;
     }
     // Older native drafts can be reopened as Claude, where this spelling takes priority.
-    if (route !== 'responses' && route !== 'claude' && config.max_tokens !== undefined) {
+    if (
+      isVertexTextTarget(target.id) &&
+      route !== 'responses' &&
+      route !== 'claude' &&
+      config.max_tokens !== undefined
+    ) {
       config.max_tokens = value;
     }
     return config;
   }
 
-  if (route === 'responses') {
-    delete config.max_output_tokens;
-    delete passthrough?.max_output_tokens;
+  if (route === 'gpt6-chat') {
+    delete config.max_tokens;
+    delete config.max_completion_tokens;
+    delete passthrough?.max_tokens;
+    delete passthrough?.max_completion_tokens;
+    return config;
+  }
+  if (route === 'responses' || route === 'max_tokens' || route === 'max_completion_tokens') {
+    const key = route === 'responses' ? 'max_output_tokens' : route;
+    delete config[key];
+    delete passthrough?.[key];
+    if (!isVertexTextTarget(target.id)) {
+      // The foundation editor otherwise revives this legacy alias on reopen.
+      delete config.max_tokens;
+    }
     return config;
   }
   delete config.max_tokens;
@@ -188,6 +252,29 @@ export function withVertexTokenLimit(target: ProviderOptions, value: number | st
     }
   }
   return config;
+}
+
+// A provider switch writes the destination's normal field. Explicit passthrough
+// overrides retain their request precedence in the active editor.
+export function transferVertexTokenLimit(source: ProviderOptions, id: string, value: VertexCap) {
+  // Changing the ID of an uncapped source leaves existing destination settings alone.
+  if (value == null) {
+    return source.config;
+  }
+  const target = { ...source, id };
+  const route = getVertexTokenRoute(id, source.config);
+  if (route === 'gemini' || route === 'interactions' || route === 'live') {
+    return getVertexTokenLimit(target) === value
+      ? source.config
+      : withVertexTokenLimit(target, value);
+  }
+  const key =
+    route === 'responses'
+      ? 'max_output_tokens'
+      : route === 'max_completion_tokens' || route === 'gpt6-chat'
+        ? 'max_completion_tokens'
+        : 'max_tokens';
+  return { ...source.config, [key]: value };
 }
 
 export function getVertexResponsesModelIdError(providerId?: string): string | null {

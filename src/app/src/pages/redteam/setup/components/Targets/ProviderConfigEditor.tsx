@@ -5,6 +5,7 @@ import deepEqual from 'fast-deep-equal';
 import { AlertTriangle } from 'lucide-react';
 import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../../hooks/useRedTeamTargetConfigValidation';
+import { VERTEX_RESPONSES_PREFIX } from '../constants';
 import A2AEndpointConfiguration from './A2AEndpointConfiguration';
 import AgentFrameworkConfiguration from './AgentFrameworkConfiguration';
 import BrowserAutomationConfiguration from './BrowserAutomationConfiguration';
@@ -20,6 +21,7 @@ import HttpEndpointConfiguration from './HttpEndpointConfiguration';
 import {
   getVertexResponsesModelIdError,
   getVertexTokenLimit,
+  getVertexTokenRoute,
   isBedrockAgentProviderId,
   isLocalOpenAiProviderType,
   isOpenAiChatProviderId,
@@ -27,7 +29,7 @@ import {
   withLocalProviderType,
 } from './helpers';
 import { getProviderEditorKind } from './providerCatalog';
-import VertexConfiguration from './VertexConfiguration';
+import VertexConfiguration, { VertexTokenLimitField } from './VertexConfiguration';
 import WebSocketEndpointConfiguration from './WebSocketEndpointConfiguration';
 
 import type { ProviderOptions } from '../../types';
@@ -453,7 +455,12 @@ function ProviderConfigEditor({
         errors.push('Temperature must be between 0 and 2');
       }
       const responsesLimit = usesResponsesTokenLimit(provider.id);
-      if (editorKind === 'vertex' && (provider.id?.startsWith('vertex:') || responsesLimit)) {
+      if (
+        provider.id?.startsWith(VERTEX_RESPONSES_PREFIX) ||
+        (editorKind === 'vertex' &&
+          (provider.id?.startsWith('vertex:') ||
+            getVertexTokenRoute(provider.id, structuredProvider.config) !== undefined))
+      ) {
         const limit = getVertexTokenLimit(structuredProvider);
         if (limit != null) {
           if (responsesLimit) {
@@ -462,7 +469,9 @@ function ProviderConfigEditor({
             }
           } else if (
             !(typeof limit === 'string' && containsNunjucksTemplate(limit)) &&
-            (!Number.isSafeInteger(Number(limit)) || Number(limit) <= 0)
+            ((typeof limit !== 'number' && typeof limit !== 'string') ||
+              !Number.isSafeInteger(Number(limit)) ||
+              Number(limit) <= 0)
           ) {
             errors.push('Max tokens must be greater than 0 and a whole number');
           }
@@ -706,6 +715,14 @@ function ProviderConfigEditor({
 
       {editorKind === 'foundation' && (
         <FoundationModelConfiguration
+          tokenLimitField={
+            provider.id?.startsWith(VERTEX_RESPONSES_PREFIX) ? (
+              <VertexTokenLimitField
+                selectedTarget={structuredProvider}
+                updateCustomTarget={updateCustomTarget}
+              />
+            ) : undefined
+          }
           selectedTarget={structuredProvider}
           updateCustomTarget={updateCustomTarget}
           providerType={providerType || ''}

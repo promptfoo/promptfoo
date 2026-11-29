@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 
+import { Button } from '@app/components/ui/button';
 import { Input } from '@app/components/ui/input';
 import { Label } from '@app/components/ui/label';
 import { getOpenAiTokenLimitField } from '@promptfoo/providers/constants';
@@ -11,6 +12,7 @@ import {
   getVertexTokenLimit,
   getVertexTokenRoute,
   isVertexTextTarget,
+  transferVertexTokenLimit,
   usesResponsesTokenLimit,
   withVertexTokenLimit,
 } from './helpers';
@@ -21,6 +23,57 @@ import type { ProviderOptions } from '../../types';
 interface VertexConfigurationProps {
   selectedTarget: ProviderOptions;
   updateCustomTarget: (field: string, value: unknown) => void;
+}
+
+export function VertexTokenLimitField({
+  selectedTarget,
+  updateCustomTarget,
+}: VertexConfigurationProps) {
+  const responsesLimit = usesResponsesTokenLimit(selectedTarget.id);
+  const clearedLimit = useRef<
+    | {
+        previous: ProviderOptions;
+        clearedConfig: ProviderOptions['config'];
+      }
+    | undefined
+  >(undefined);
+  const tokenLimit = getVertexTokenLimit(selectedTarget);
+  const changeLimit = (value: number | undefined) => {
+    // A replacement within this focus session still edits the pre-clear layer.
+    const cleared = clearedLimit.current;
+    const source =
+      cleared?.previous.id === selectedTarget.id && cleared.clearedConfig === selectedTarget.config
+        ? cleared.previous
+        : selectedTarget;
+    const nextConfig = withVertexTokenLimit(source, value);
+    clearedLimit.current =
+      value === undefined ? { previous: source, clearedConfig: nextConfig } : undefined;
+    updateCustomTarget('config', nextConfig);
+  };
+  return (
+    <div
+      onBlur={() => {
+        clearedLimit.current = undefined;
+      }}
+    >
+      <ModelTokenLimitField
+        label={responsesLimit ? 'Max Output Tokens' : 'Max Tokens'}
+        min={responsesLimit ? 16 : 1}
+        value={
+          typeof tokenLimit === 'number' || typeof tokenLimit === 'string' ? tokenLimit : undefined
+        }
+        onChange={changeLimit}
+      />
+      {typeof tokenLimit === 'string' && !Number.isFinite(Number(tokenLimit)) && (
+        <div className="flex items-center gap-2">
+          <code>{tokenLimit}</code>
+          <Button type="button" variant="ghost" size="sm" onClick={() => changeLimit(undefined)}>
+            Clear token limit
+          </Button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export default function VertexConfiguration({
@@ -38,48 +91,16 @@ export default function VertexConfiguration({
   const currentDraft = modelDraft?.id === id ? modelDraft : undefined;
   const sourceId = currentDraft?.sourceId ?? id;
   const capTarget = sourceId === id ? selectedTarget : { ...selectedTarget, id: sourceId };
-  const responsesLimit = usesResponsesTokenLimit(sourceId);
-  const hasTokenLimitField = isVertexTextTarget(sourceId) || responsesLimit;
-  const clearedLimit = useRef<
-    | {
-        previous: ProviderOptions;
-        clearedConfig: ProviderOptions['config'];
-      }
-    | undefined
-  >(undefined);
+  const hasTokenLimitField = getVertexTokenRoute(sourceId, config) !== undefined;
   const modelError = getVertexResponsesModelIdError(id);
-  const tokenLimit = getVertexTokenLimit(capTarget);
   const tokenLimitField = (
-    <div
-      onBlur={() => {
-        clearedLimit.current = undefined;
-      }}
-    >
-      <ModelTokenLimitField
-        label={responsesLimit ? 'Max Output Tokens' : 'Max Tokens'}
-        min={responsesLimit ? 16 : 1}
-        value={tokenLimit}
-        onChange={(value) => {
-          // Backspacing to empty persists a clear. A replacement in the same focus
-          // session still edits the original layer unless another config has arrived.
-          const cleared = clearedLimit.current;
-          const source =
-            cleared?.previous.id === sourceId && cleared.clearedConfig === config
-              ? cleared.previous
-              : capTarget;
-          const nextConfig = withVertexTokenLimit(source, value);
-          clearedLimit.current =
-            value === undefined ? { previous: source, clearedConfig: nextConfig } : undefined;
-          updateCustomTarget('config', nextConfig);
-        }}
-      />
-    </div>
+    <VertexTokenLimitField selectedTarget={capTarget} updateCustomTarget={updateCustomTarget} />
   );
 
   const getTransferLimit = () => {
     const foundationKey = getOpenAiTokenLimitField(sourceId, config) ?? 'max_tokens';
     const sourceLimit = hasTokenLimitField
-      ? tokenLimit
+      ? getVertexTokenLimit(capTarget)
       : (config?.[foundationKey] ?? config?.max_tokens);
     return typeof sourceLimit === 'string' &&
       sourceLimit.trim() !== '' &&
@@ -159,8 +180,7 @@ export default function VertexConfiguration({
             currentDraft?.nativeId &&
             currentDraft.sourceId !== id &&
             isVertexTextTarget(id) &&
-            getVertexTokenRoute(id) !== 'other' &&
-            !currentDraft.nativeId.startsWith(id) &&
+            (!currentDraft.nativeId.startsWith(id) || getVertexTokenRoute(id) !== 'other') &&
             !VERTEX_RESPONSES_PREFIX.startsWith(id)
           ) {
             returnToNative(id);
@@ -195,21 +215,33 @@ export default function VertexConfiguration({
             !nextId.includes(':') ||
             VERTEX_RESPONSES_PREFIX.startsWith(nextId) ||
             sourceId.startsWith(nextId);
-          if (!incomplete && sourceId.startsWith('vertex:') && !nextId.startsWith('vertex:')) {
-            const limit = getTransferLimit();
-            if (limit != null) {
-              setModelDraft({ id: value, sourceId: nextId, nativeId: sourceId });
-              const key = getOpenAiTokenLimitField(nextId, config) ?? 'max_tokens';
-              updateCustomTarget('config', { ...config, [key]: limit });
-              updateCustomTarget('id', value);
-              return true;
-            }
+          if (incomplete) {
+            setModelDraft({ id: value, sourceId, nativeId: currentDraft?.nativeId });
+            updateCustomTarget('id', value);
+            return true;
           }
-          setModelDraft({
-            id: value,
-            sourceId: incomplete ? sourceId : nextId,
-            nativeId: currentDraft?.nativeId,
-          });
+          const leavingNative = sourceId.startsWith('vertex:') && !nextId.startsWith('vertex:');
+          if (leavingNative || currentDraft?.nativeId) {
+            setModelDraft({
+              id: value,
+              sourceId: nextId,
+              nativeId: leavingNative ? sourceId : currentDraft?.nativeId,
+            });
+            // Keep the same effective-cap rules as the field while this editor
+            // remains open across external model and protocol changes.
+            if (
+              leavingNative ||
+              getVertexTokenRoute(sourceId, config) !== getVertexTokenRoute(nextId, config)
+            ) {
+              updateCustomTarget(
+                'config',
+                transferVertexTokenLimit(capTarget, nextId, getTransferLimit()),
+              );
+            }
+            updateCustomTarget('id', value);
+            return true;
+          }
+          setModelDraft({ id: value, sourceId: nextId, nativeId: currentDraft?.nativeId });
           return false;
         }}
       />

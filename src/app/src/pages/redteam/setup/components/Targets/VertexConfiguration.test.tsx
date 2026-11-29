@@ -358,6 +358,208 @@ describe('VertexConfiguration', () => {
     });
   });
 
+  it.each([
+    {
+      edit: 'backspace the external ID',
+      origin: 'vertex:gemini-3.8-flash',
+      config: { maxOutputTokens: 64 },
+      destination: 'vertex:gemini-3.8-flash',
+    },
+    {
+      edit: 'switch from a partial external ID directly to Vertex Responses',
+      origin: 'vertex:gemini-3.8-flash',
+      config: { maxOutputTokens: 32 },
+      destination: 'vertex:responses:gpt-6-luna',
+    },
+    {
+      edit: 'return to Claude with an external passthrough cap',
+      origin: 'vertex:claude-sonnet-4-5-latest',
+      config: { passthrough: { max_output_tokens: 48 } },
+      destination: 'vertex:claude-sonnet-4-5-latest',
+    },
+    {
+      edit: 'paste a shorter complete native ID',
+      origin: 'vertex:gemini-3.8-flash-tts',
+      config: { maxOutputTokens: 64 },
+      destination: 'vertex:gemini-3.8-flash',
+    },
+    {
+      edit: 'return to an initially uncapped native model',
+      origin: 'vertex:gemini-3.8-flash',
+      config: {},
+      destination: 'vertex:gemini-3.8-flash',
+    },
+    {
+      edit: 'type a PaLM model',
+      origin: 'vertex:gemini-3.8-flash',
+      config: { maxOutputTokens: 64 },
+      destination: 'vertex:chat-bison',
+    },
+  ])(
+    'carries the Responses cap when users $edit',
+    async ({ edit, origin, config, destination }) => {
+      const user = userEvent.setup();
+      render(<Editor initial={{ id: origin, config }} />);
+      const model = screen.getByLabelText(/Model ID/);
+      await replaceText(user, model, 'openai:responses:gpt-6-luna');
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      await replaceText(user, screen.getByLabelText('Max Output Tokens'), '72');
+      const externalConfig = savedTarget().config;
+      expect(
+        externalConfig.passthrough?.max_output_tokens ?? externalConfig.max_output_tokens,
+      ).toBe(72);
+
+      if (edit === 'backspace the external ID') {
+        await user.click(model);
+        await user.keyboard('{End}' + '{Backspace}'.repeat('es:gpt-6-luna'.length));
+        expect(model).toHaveValue('openai:respons');
+        expect(savedTarget().config.max_output_tokens).toBe(72);
+      }
+      if (destination === 'vertex:responses:gpt-6-luna') {
+        await user.click(model);
+        await user.keyboard('{End}' + '{Backspace}'.repeat('ponses:gpt-6-luna'.length));
+        expect(model).toHaveValue('openai:res');
+      }
+      if (edit === 'type a PaLM model') {
+        await user.clear(model);
+        await user.type(model, destination);
+      } else {
+        await replaceText(user, model, destination);
+      }
+      await user.tab();
+      const key = destination.startsWith('vertex:responses:')
+        ? 'max_output_tokens'
+        : destination.includes('claude')
+          ? 'max_tokens'
+          : 'maxOutputTokens';
+      expect(savedTarget()).toMatchObject({ id: destination, config: { [key]: 72 } });
+    },
+  );
+
+  it.each([
+    { completion: 56, expected: 56 },
+    { completion: undefined, expected: 48 },
+  ])(
+    'uses and clears the configured GPT-6 Chat cap when max_completion_tokens is $completion',
+    async ({ completion, expected }) => {
+      const user = userEvent.setup();
+      render(
+        <Editor
+          initial={{
+            id: 'openai:chat:gpt-6-luna',
+            config: {
+              max_tokens: 32,
+              ...(completion !== undefined && { max_completion_tokens: completion }),
+              passthrough: { max_tokens: 48, seed: 7 },
+            },
+          }}
+        />,
+      );
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      const cap = screen.getByRole('spinbutton', { name: 'Max Tokens' });
+      expect(cap).toHaveValue(expected);
+      await user.clear(cap);
+      expect(savedTarget().config).toEqual({ passthrough: { seed: 7 } });
+    },
+  );
+
+  it('retains the destination Gemini cap when the source Claude model has no cap', async () => {
+    const user = userEvent.setup();
+    const config = { generationConfig: { maxOutputTokens: 32, temperature: 0.3 } };
+    render(<Editor initial={{ id: 'vertex:claude-sonnet-5-5', config }} />);
+    await replaceText(user, screen.getByLabelText(/Model ID/), 'google:gemini-3.8-flash');
+    expect(savedTarget()).toEqual({ id: 'google:gemini-3.8-flash', config });
+    await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+    expect(screen.getByLabelText('Max Tokens')).toHaveValue(32);
+  });
+
+  it.each([
+    { maxOutputTokens: 64, temperature: 0.3 },
+    { maxOutputTokens: 32, generationConfig: { maxOutputTokens: 64, temperature: 0.3 } },
+  ])('edits and clears the effective cap after switching to Google Live: %j', async (config) => {
+    const user = userEvent.setup();
+    render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+    await replaceText(user, screen.getByLabelText(/Model ID/), 'google:live:gemini-2.0-flash-exp');
+    expect(savedTarget().config.max_tokens).toBeUndefined();
+    await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+    const cap = screen.getByLabelText('Max Tokens');
+    expect(cap).toHaveValue(64);
+    await replaceText(user, cap, '72');
+    const edited = savedTarget().config;
+    expect(edited.generationConfig?.maxOutputTokens ?? edited.maxOutputTokens).toBe(72);
+    await user.clear(cap);
+    expect(cap).toHaveValue(null);
+    const cleared = savedTarget().config;
+    expect(cleared.maxOutputTokens).toBeUndefined();
+    expect(cleared.max_tokens).toBeUndefined();
+    expect(cleared.generationConfig?.maxOutputTokens).toBeUndefined();
+    expect(cleared.generationConfig?.temperature ?? cleared.temperature).toBe(0.3);
+  });
+
+  it.each(['paste', 'type', 'external Responses'])(
+    'retains the cap when changing to a reasoning Chat model via %s',
+    async (method) => {
+      const user = userEvent.setup();
+      render(
+        <Editor
+          initial={{
+            id: 'vertex:gemini-3.8-flash',
+            config: { maxOutputTokens: 64, max_tokens: 64 },
+          }}
+        />,
+      );
+      const model = screen.getByLabelText(/Model ID/);
+      let expected = 64;
+      if (method === 'external Responses') {
+        await replaceText(user, model, 'openai:responses:gpt-6-luna');
+        await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+        await replaceText(user, screen.getByLabelText('Max Output Tokens'), '72');
+        expected = 72;
+      }
+      if (method === 'type') {
+        await user.clear(model);
+        await user.type(model, 'openai:chat:o3');
+      } else {
+        await replaceText(user, model, 'openai:chat:o3');
+      }
+      expect(savedTarget().config.max_completion_tokens).toBe(expected);
+      await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'responses');
+      expect(savedTarget().config.max_output_tokens).toBe(expected);
+    },
+  );
+
+  it('uses the API host to edit the destination GPT-6 Chat cap', async () => {
+    const user = userEvent.setup();
+    const config = {
+      apiHost: 'api.openai.com',
+      apiBaseUrl: 'https://openrouter.ai/api/v1',
+      maxOutputTokens: 64,
+      max_completion_tokens: 64,
+      passthrough: { max_tokens: 32 },
+    };
+    render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+    await replaceText(user, screen.getByLabelText(/Model ID/), 'openai:chat:gpt-6-luna');
+    await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+    const cap = screen.getByLabelText('Max Tokens');
+    expect(cap).toHaveValue(64);
+    await replaceText(user, cap, '72');
+    expect(savedTarget().config).toEqual({ ...config, max_completion_tokens: 72 });
+  });
+
+  it('keeps a cleared external Responses cap unset when renaming the model', async () => {
+    const user = userEvent.setup();
+    render(<Editor initial={{ id: 'vertex:claude-sonnet-5-5', config: { max_tokens: 64 } }} />);
+    const model = screen.getByLabelText(/Model ID/);
+    await replaceText(user, model, 'openai:responses:gpt-6-luna');
+    await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+    const cap = screen.getByLabelText('Max Output Tokens');
+    expect(cap).toHaveValue(64);
+    await user.clear(cap);
+    await replaceText(user, model, 'openai:responses:gpt-6.2-sol');
+    expect(cap).toHaveValue(null);
+    expect(savedTarget().config).not.toHaveProperty('max_output_tokens');
+  });
+
   it('edits the Gemini cap while typing a full Responses provider ID', async () => {
     const user = userEvent.setup();
     render(

@@ -822,9 +822,12 @@ it('preserves a native Vertex token template when switching to Responses', async
     template,
   );
   await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  await page.getByLabelText('Max Output Tokens').fill('16');
+  await expect.element(page.getByText(template, { exact: true }), { timeout: 1500 }).toBeVisible();
+  await page.getByRole('button', { name: /clear.*(?:cap|token|template)/i }).click();
+  expect(JSON.parse(saved.element().textContent!).config).not.toHaveProperty('max_output_tokens');
   await expect.element(error).toBeEmptyDOMElement();
-  expect(JSON.parse((await saved.element()).textContent ?? '{}').config.max_output_tokens).toBe(16);
+  await page.getByLabelText('Max Output Tokens').fill('16');
+  expect(JSON.parse(saved.element().textContent!).config.max_output_tokens).toBe(16);
 });
 
 it('validates a saved fractional Vertex Responses cap', async () => {
@@ -845,19 +848,110 @@ it('accepts an embedding target with an unused generation cap', async () => {
   await expect.element(page.getByTestId('validation-error')).toBeEmptyDOMElement();
 });
 
-it('keeps the native Gemini config when changing from Vertex to Google AI Studio', async () => {
-  const config = { maxOutputTokens: 64, region: 'us-central1' };
-  renderEditor({ id: 'vertex:gemini-3.8-flash', config }, false, 'eval');
-  await page.getByLabelText('Model ID', { exact: false }).fill('google:gemini-3.8-flash');
-  const saved = page.getByTestId('saved-target');
-  expect(JSON.parse((await saved.element()).textContent ?? '{}')).toMatchObject({
-    id: 'google:gemini-3.8-flash',
-    config,
-  });
+it.each(['google:gemini-3.8-flash', 'google:interactions:gemini-omni-flash-preview'])(
+  'edits and clears the Gemini cap after changing from Vertex to %s',
+  async (id) => {
+    const config = { maxOutputTokens: 64, region: 'us-central1' };
+    renderEditor({ id: 'vertex:gemini-3.8-flash', config }, false, 'eval');
+    await page.getByLabelText('Model ID', { exact: false }).fill(id);
+    const saved = page.getByTestId('saved-target');
+    expect(JSON.parse(saved.element().textContent!)).toEqual({ id, config });
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    const cap = page.getByRole('spinbutton', { name: /Max (Output )?Tokens/ });
+    await expect.element(cap).toHaveValue(64);
+    await cap.fill('72');
+    expect(JSON.parse(saved.element().textContent!).config).toEqual({
+      ...config,
+      maxOutputTokens: 72,
+    });
+    await cap.fill('');
+    expect(JSON.parse(saved.element().textContent!).config).toEqual({ region: 'us-central1' });
+  },
+);
+
+it.each([false, true])(
+  'transfers the winning OpenAI Chat passthrough cap (edit=%s)',
+  async (edit) => {
+    renderEditor({
+      id: 'vertex:gemini-3.8-flash',
+      config: { maxOutputTokens: 64, passthrough: { max_tokens: 32, user: 'fixture' } },
+    });
+    await page.getByLabelText('Model ID', { exact: false }).fill('openai:chat:gpt-4.1');
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    const cap = page.getByRole('spinbutton', { name: 'Max Tokens' });
+    await expect.element(cap, { timeout: 1500 }).toHaveValue(32);
+    if (edit) {
+      await cap.fill('72');
+    }
+    const expected = edit ? 72 : 32;
+    const saved = page.getByTestId('saved-target');
+    expect(JSON.parse(saved.element().textContent!).config.passthrough).toEqual({
+      max_tokens: expected,
+      user: 'fixture',
+    });
+    await page.getByLabelText('Vertex AI API').selectOptions('responses');
+    expect(JSON.parse(saved.element().textContent!).config.max_output_tokens).toBe(expected);
+  },
+);
+
+it.each([
+  {
+    layer: 'top-level',
+    config: { max_output_tokens: 0 },
+    repaired: { max_output_tokens: 16 },
+  },
+  {
+    layer: 'passthrough',
+    config: {
+      max_output_tokens: 24,
+      passthrough: { max_output_tokens: 0, metadata: { suite: 'test' } },
+    },
+    repaired: {
+      max_output_tokens: 24,
+      passthrough: { max_output_tokens: 16, metadata: { suite: 'test' } },
+    },
+  },
+])(
+  'repairs the $layer cap for a Vertex Responses ID in the Google foundation editor',
+  async ({ config, repaired }) => {
+    renderEditor({ id: 'google:gemini-3.8-flash', config }, true, 'eval');
+    const error = page.getByTestId('validation-error');
+    await expect.element(error).toBeEmptyDOMElement();
+    const id = 'vertex:responses:gpt-6-luna';
+    await page.getByLabelText('Model ID', { exact: false }).fill(id);
+    await expect
+      .element(error, { timeout: 1500 })
+      .toHaveTextContent('Max output tokens must be an integer of at least 16');
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    const cap = page.getByLabelText('Max Output Tokens');
+    await expect.element(cap).toHaveValue(0);
+    await cap.fill('16');
+    await expect.element(error).toBeEmptyDOMElement();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      id,
+      config: repaired,
+    });
+  },
+);
+
+it.each([
+  { kind: 'object', value: { toString: null } },
+  { kind: 'array', value: [64] },
+  { kind: 'boolean', value: true },
+])('reports an invalid native Vertex cap imported as a $kind', async ({ value }) => {
+  renderEditor(
+    { id: 'vertex:gemini-3.8-flash', config: { maxOutputTokens: value, max_tokens: 0 } },
+    true,
+    'eval',
+  );
+  await expect
+    .element(page.getByTestId('validation-error'), { timeout: 1500 })
+    .toHaveTextContent('Max tokens must be greater than 0 and a whole number');
 });
 
 it.each([
   ['openai:chat:gpt-4.1', 'max_tokens'],
+  ['openai:chat:o3', 'max_completion_tokens'],
   ['openai:responses:gpt-6-luna', 'max_output_tokens'],
 ])('writes the foundation token field when the Vertex model is changed to %s', async (id, key) => {
   renderEditor({ id: 'vertex:gemini-3.8-flash', config: {} }, false, 'eval');
@@ -1002,3 +1096,104 @@ it('routes a full Responses ID pasted into the standard Vertex editor', async ()
     },
   });
 });
+
+it.each([
+  { name: 'default model', id: 'openai:chat', config: {}, expected: 32 },
+  { name: 'empty model suffix', id: 'openai:chat:', config: {}, expected: 32 },
+  { name: 'configured model', id: 'openai:chat', config: { model: 'gpt-4.1' }, expected: 64 },
+  { name: 'blank configured model', id: 'openai:chat', config: { model: '   ' }, expected: 32 },
+  { name: 'non-string configured model', id: 'openai:chat', config: { model: {} }, expected: 32 },
+  {
+    name: 'explicit model before configured model',
+    id: 'openai:chat:gpt-4.1',
+    config: { model: 'gpt-6-sol' },
+    expected: 64,
+  },
+  {
+    name: 'passthrough model before configured model',
+    id: 'openai:chat',
+    config: { model: 'gpt-4.1', passthrough: { model: 'gpt-6-sol' } },
+    expected: 32,
+  },
+  {
+    name: 'non-string passthrough model',
+    id: 'openai:chat',
+    config: { passthrough: { model: {} } },
+    expected: 32,
+  },
+])(
+  'transfers the effective Chat cap with $name in the retained Vertex editor',
+  async ({ id, config, expected }) => {
+    renderEditor(
+      {
+        id: 'vertex:gemini-3.8-flash',
+        config: {
+          maxOutputTokens: 64,
+          max_tokens: 32,
+          ...config,
+          passthrough: { max_completion_tokens: 32, ...config.passthrough },
+        },
+      },
+      false,
+      'eval',
+    );
+    await page.getByLabelText('Model ID', { exact: false }).fill(id);
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await expect
+      .element(page.getByRole('spinbutton', { name: 'Max Tokens' }), { timeout: 1500 })
+      .toHaveValue(expected);
+    await page.getByLabelText('Vertex AI API').selectOptions('responses');
+    await page.getByLabelText('Model ID', { exact: false }).fill('gpt-6-luna');
+    expect(
+      JSON.parse(page.getByTestId('saved-target').element().textContent!).config.max_output_tokens,
+    ).toBe(expected);
+  },
+);
+
+it.each([
+  { id: 'google:gemini-3.8-flash', config: {} },
+  { id: 'openai:chat:o3', config: {} },
+  { id: 'openai:chat:gpt-4.1', config: { passthrough: { max_tokens: 32 } } },
+])(
+  'validates the effective external cap for $id in the retained Vertex editor',
+  async ({ id, config }) => {
+    renderEditor(
+      { id: 'vertex:gemini-3.8-flash', config: { maxOutputTokens: 64, ...config } },
+      true,
+      'eval',
+    );
+    await page.getByLabelText('Model ID', { exact: false }).fill(id);
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    const cap = page.getByRole('spinbutton', { name: 'Max Tokens' });
+    await cap.fill('-1');
+    await expect.element(cap).toHaveValue(-1);
+    await expect
+      .element(page.getByTestId('validation-error'), { timeout: 1500 })
+      .toHaveTextContent('Max tokens must be greater than 0 and a whole number');
+    await cap.fill('72');
+    await expect.element(page.getByTestId('validation-error')).toBeEmptyDOMElement();
+  },
+);
+
+it.each([
+  { id: 'google:gemini-3.8-flash', config: {} },
+  { id: 'openai:chat:o3', config: {} },
+  { id: 'openai:chat:gpt-4.1', config: { passthrough: { max_tokens: 32 } } },
+])(
+  'ignores an obsolete external cap for $id in the retained Vertex editor',
+  async ({ id, config }) => {
+    renderEditor(
+      { id: 'vertex:gemini-3.8-flash', config: { maxOutputTokens: 64, max_tokens: 0, ...config } },
+      true,
+      'eval',
+    );
+    await page.getByLabelText('Model ID', { exact: false }).fill(id);
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    const cap = page.getByRole('spinbutton', { name: 'Max Tokens' });
+    await cap.fill('72');
+    await expect.element(cap).toHaveValue(72);
+    await expect
+      .element(page.getByTestId('validation-error'), { timeout: 1500 })
+      .toBeEmptyDOMElement();
+  },
+);
