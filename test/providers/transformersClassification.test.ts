@@ -139,7 +139,9 @@ describe('local text classification', () => {
 
   it('shares a model until both owners release it, then disposes once', async () => {
     const first = new TransformersTextClassificationProvider('fixture');
-    const second = new TransformersTextClassificationProvider('fixture');
+    const second = new TransformersTextClassificationProvider('fixture', {
+      config: { revision: 'main', sessionOptions: {}, localFilesOnly: false },
+    });
     await Promise.all([first.callClassificationApi('one'), second.callClassificationApi('two')]);
     expect(pipeline).toHaveBeenCalledTimes(1);
     await first.cleanup();
