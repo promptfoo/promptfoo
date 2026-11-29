@@ -13,12 +13,7 @@ import { isSafeMode } from '../../../src/util/safeMode';
 import { mockProcessEnv } from '../../util/utils';
 import type { Command } from 'commander';
 
-import type {
-  AtomicTestCase,
-  CommandLineOptions,
-  EvaluateOptions,
-  TestSuite,
-} from '../../../src/types/index';
+import type { CommandLineOptions, EvaluateOptions, TestSuite } from '../../../src/types/index';
 
 vi.mock('../../../src/evaluator', async (importOriginal) => {
   return {
@@ -699,10 +694,14 @@ describe('evaluateOptions behavior', () => {
       const file = path.join(tmpDir, 'nested.txt');
       const ref = `file://${file}`;
       fs.writeFileSync(file, 'contents');
+      const arrayFile = path.join(tmpDir, 'alternative.txt');
+      fs.writeFileSync(arrayFile, 'expanded');
+      const alternative = `file://${arrayFile}`;
       const config = writeTempConfig(tmpDir, 'nested.yaml', {
         providers: ['echo'],
-        prompts: ['{{ data.path }}'],
-        tests: [{ vars: { data: { path: ref } } }],
+        prompts: ['{{ data.path }} {{ doc }}'],
+        defaultTest: { vars: { data: { path: ref }, doc: [alternative] } },
+        tests: [{ vars: {} }, { vars: {}, options: { disableVarExpansion: true } }],
       });
       await doEval({ table: false, write: false, config: [config] }, {}, undefined, {});
       const initial = evaluateMock.mock.calls.at(-1)?.[1] as Eval;
@@ -716,17 +715,17 @@ describe('evaluateOptions behavior', () => {
         const command = { table: false, resume: saved.id };
         await doEval(command, {}, undefined, {});
         const suite = evaluateMock.mock.calls.at(-1)?.[0] as TestSuite;
-        const [result] = await evaluatorModule.runEval({
-          test: suite.tests![0] as AtomicTestCase,
-          prompt: suite.prompts[0],
-          provider: suite.providers[0],
-          testIdx: 0,
-          promptIdx: 0,
-          repeatIndex: 0,
-          delay: 0,
-          isRedteam: false,
+        const { evaluate } =
+          await vi.importActual<typeof evaluatorModule>('../../../src/evaluator');
+        const record = await evaluate(suite, new Eval({}), {
+          ...evaluateMock.mock.calls.at(-1)?.[2],
+          maxConcurrency: 1,
         });
-        expect(result.response?.output).toBe(legacy ? ref : 'contents');
+        expect(record.results.map((r) => r.response?.output)).toEqual(
+          legacy
+            ? [`${ref} expanded`, `${ref} ${alternative}`]
+            : ['contents expanded', 'contents expanded'],
+        );
       } finally {
         spy.mockRestore();
       }

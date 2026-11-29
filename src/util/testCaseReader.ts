@@ -564,21 +564,20 @@ export function configForReplay(record: {
   if (runtimeOptions?.nestedFileVars === true) {
     return config;
   }
-  const rows = collectConfigTests(config).filter((row): row is TestCase =>
-    Boolean(row && typeof row === 'object'),
+  // Object references stay protected even if a hook promotes them into scalars.
+  // String arrays can expand differently in each row, so disable nested loading
+  // on the replay itself instead of blocking the scalar alternatives.
+  const savedRows = collectConfigTests(config).filter((row): row is TestCase =>
+    Boolean(row && typeof row === 'object' && 'vars' in row && typeof row.vars === 'object'),
   );
-  const tests = new Set<unknown>(Array.isArray(config.tests) ? config.tests : []);
-  const defaults = typeof config.defaultTest === 'object' ? config.defaultTest.options : undefined;
-  const expand = cliState.withEnv(config.env, () => !getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION'));
-  // A shared row can feed multiple cases with different expansion settings.
-  const shared = rows.every((row) => !row.options?.disableVarExpansion);
-  for (const row of rows) {
-    if (row.vars && typeof row.vars === 'object' && !Array.isArray(row.vars)) {
-      const disabled = row.options?.disableVarExpansion ?? defaults?.disableVarExpansion;
-      protectSavedVars(row, expand && (tests.has(row) ? !disabled : shared));
-    }
+  if (!savedRows.length) {
+    return config;
   }
-  return config;
+  for (const row of savedRows) {
+    protectSavedVars(row, true);
+  }
+  const evaluateOptions = { ...config.evaluateOptions, nestedFileVars: false };
+  return { ...config, evaluateOptions };
 }
 
 async function resolveVarPaths(test: TestCase, nestedBase: string, scalarBase?: string) {
@@ -589,6 +588,7 @@ async function resolveVarPaths(test: TestCase, nestedBase: string, scalarBase?: 
   const imported = new Set<string>(Array.isArray(refs) ? refs : []);
   const vars = { ...test.vars };
   const expands = expandsVarArrays(test);
+  const replayOptions: EvalRuntimeOptions | undefined = cliState.config?.evaluateOptions;
   for (const [key, value] of Object.entries(vars)) {
     if (key === '_conversation') {
       continue;
@@ -596,6 +596,9 @@ async function resolveVarPaths(test: TestCase, nestedBase: string, scalarBase?: 
     const scalarDepth = expands && isVarAlternatives(value) ? 1 : 0;
     vars[key] = (await mapVarFileReferences(value, (reference, depth) => {
       const nested = depth > scalarDepth;
+      if (nested && replayOptions?.nestedFileVars === false) {
+        return reference;
+      }
       const base = nested ? nestedBase : scalarBase;
       return base === undefined ||
         isImportedReference(reference, imported) ||

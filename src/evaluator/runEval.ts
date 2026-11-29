@@ -1354,17 +1354,19 @@ export async function runEvalInternal(
   });
   // Resolve nested files for prompt/provider calls, but save the original values
   // so failure filters can match imported rows and retain their provider.
-  const nestedFileVars = test.metadata?.__promptfoo?.remote
-    ? {}
-    : Object.fromEntries(
-        Object.entries(state.vars).filter(
-          ([key, value]) =>
-            !key.startsWith('_') &&
-            !Object.hasOwn(registers ?? {}, key) &&
-            typeof value === 'object' &&
-            collectVarReferences(value).some((ref) => ref.startsWith('file://')),
-        ),
-      );
+  const options: InternalEvaluateOptions | undefined = evaluateOptions;
+  const nestedFileVars =
+    test.metadata?.__promptfoo?.remote || options?.nestedFileVars === false
+      ? {}
+      : Object.fromEntries(
+          Object.entries(state.vars).filter(
+            ([key, value]) =>
+              !key.startsWith('_') &&
+              !Object.hasOwn(registers ?? {}, key) &&
+              typeof value === 'object' &&
+              collectVarReferences(value).some((ref) => ref.startsWith('file://')),
+          ),
+        );
   Object.assign(state.vars, registers);
   setRuntimeFileVarNames(state.vars, Object.keys(registers ?? {}));
   const varsFileRefs = test.metadata?.__promptfoo?.varsFileRefs;

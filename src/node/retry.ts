@@ -378,6 +378,7 @@ async function retryWithConfig(
     delay: effectiveDelay,
     eventSource: 'cli',
     restorePromptColumns: !cmdObj.config,
+    nestedFileVars: (config.evaluateOptions as InternalEvaluateOptions | undefined)?.nestedFileVars,
     showProgressBar: !cmdObj.verbose, // Show progress bar unless verbose mode
   };
 

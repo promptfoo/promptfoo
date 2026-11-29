@@ -161,6 +161,23 @@ describe('Transformation integration (real transform)', () => {
     expect(results[0].prompt.raw).toBe(payload.path);
   });
 
+  it('inherits only imported defaults that survive a variable override', async () => {
+    const path = 'file://README.md';
+    const suite = makeSuite({
+      defaultTest: {
+        vars: { doc: { path } },
+        metadata: { __promptfoo: { varsFileRefs: [referenceHash(path)] } },
+      },
+      prompts: [{ raw: '{{ doc.path or doc }}', label: 'Test' }],
+      tests: [{}, { vars: { doc: path } }],
+      scenarios: [{ config: [{ vars: { doc: path } }], tests: [{}] }],
+    });
+    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+    expect(results[0].prompt.raw).toBe(path);
+    expect(results[1].prompt.raw).toContain('Promptfoo');
+    expect(results[2].prompt.raw).toContain('Promptfoo');
+  });
+
   it.each(['unchanged', 'serialized', 'origins lost'])(
     'scopes a URI shared by authored and imported rows (%s)',
     async (mode) => {

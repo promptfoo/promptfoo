@@ -1060,6 +1060,28 @@ function withImportedRefs(metadata: AtomicTestCase['metadata'], refs: string[]) 
     : metadata;
 }
 
+// Overrides replace entire variables. Only inherit import markers from values
+// that survive, including when the override uses the same URI as a loader.
+function inheritImports(
+  parent: Partial<AtomicTestCase> | undefined,
+  child: Partial<AtomicTestCase>,
+) {
+  const refs = importedRefs(parent);
+  if (!refs.length) {
+    return child.metadata;
+  }
+  const inherited = Object.entries(parent?.vars ?? {})
+    .filter(([key]) => !Object.hasOwn(child.vars ?? {}, key))
+    .map(([, value]) => value);
+  const surviving = new Set(collectVarReferences(inherited).map(referenceHash));
+  const hashes = [...importedRefs(child), ...refs.filter((hash) => surviving.has(hash))];
+  // An empty list also shadows the parent's metadata during the default merge.
+  return {
+    ...child.metadata,
+    __promptfoo: { ...child.metadata?.__promptfoo, varsFileRefs: [...new Set(hashes)] },
+  };
+}
+
 // beforeAll can move or rebuild rows and drop their metadata. Preserve imported
 // references without suppressing an independently authored URI in another row.
 function captureSuiteImports(suite: TestSuite) {
@@ -1118,9 +1140,11 @@ function mergeScenarioTest(
 ): AtomicTestCase {
   const defaultTest = getDefaultTest(testSuite);
   const mergedMetadata = {
-    ...(defaultTest?.metadata || {}),
-    ...data.metadata,
-    ...test.metadata,
+    ...defaultTest?.metadata,
+    ...inheritImports(defaultTest, {
+      vars: { ...data.vars, ...test.vars },
+      metadata: { ...data.metadata, ...inheritImports(data, test) },
+    }),
   };
   mergedMetadata.conversationId ??= `__scenario_${scenarioIndex}__`;
 
@@ -1139,7 +1163,7 @@ function mergeScenarioTest(
       ...test.options,
     },
     assert: [...(data.assert || []), ...(test.assert || [])],
-    metadata: withImportedRefs(mergedMetadata, [defaultTest, data, test].flatMap(importedRefs)),
+    metadata: mergedMetadata,
   } as AtomicTestCase;
 }
 
@@ -1151,10 +1175,7 @@ async function prepareTestVariables(
   const inputTransformDefault = getDefaultTest(testSuite)?.options?.transformVars;
 
   for (const testCase of tests) {
-    testCase.metadata = withImportedRefs(testCase.metadata, [
-      ...importedRefs(getDefaultTest(testSuite)),
-      ...importedRefs(testCase),
-    ]);
+    testCase.metadata = inheritImports(getDefaultTest(testSuite), testCase);
     testCase.vars = {
       ...(getDefaultTest(testSuite)?.vars || {}),
       ...testCase?.vars,
