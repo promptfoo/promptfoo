@@ -228,8 +228,6 @@ After running an evaluation, view traces in the web UI:
 
 ### 4. Assert on Traced Workflows
 
-For `trajectory:tool-used`, a count matcher with only `max` allows zero calls. Use `{ name: delete_order, max: 0 }` to require that a tool is never called.
-
 Once traces are flowing into Promptfoo, you can evaluate what the agent actually did, not just the final answer:
 
 ```yaml
