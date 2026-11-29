@@ -345,7 +345,7 @@ async callEmbeddingApi(text, _context, { abortSignal } = {}) {
 
 ### Native Similarity API
 
-Native similarity providers can implement `callSimilarityApi(reference, input, options?)`. When grading has a cancellation signal, `options.abortSignal` receives it; forward it to the underlying request and reject when cancelled. Existing two-argument implementations remain supported.
+Implement `callSimilarityApi(reference, input, options?)` to return a similarity score as `{ similarity: 0.9 }`. When `options.abortSignal` is present, pass it to the underlying request and reject the call on cancellation.
 
 ### Classification API
 

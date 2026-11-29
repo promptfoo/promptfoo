@@ -1,10 +1,9 @@
 import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import logger from '../logger';
 import { type GenAISpanContext, type GenAISpanResult, withGenAISpan } from '../tracing/genaiTracer';
-import { isCallerAbortError } from '../util/fetch/requestSignal';
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
-import { getRequestTimeoutMs, throwIfAborted } from './shared';
+import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -549,7 +548,8 @@ export class HuggingfaceSentenceSimilarityProvider implements ApiSimilarityProvi
     input: string,
     options?: CallApiOptionsParams,
   ): Promise<ProviderSimilarityResponse> {
-    throwIfAborted(options?.abortSignal);
+    const signal = options?.abortSignal;
+    throwIfAborted(signal);
     // https://huggingface.co/docs/api-inference/detailed_parameters#sentence-similarity-task
     const params = {
       inputs: {
@@ -583,7 +583,7 @@ export class HuggingfaceSentenceSimilarityProvider implements ApiSimilarityProvi
             ...(this.getApiKey() ? { Authorization: `Bearer ${this.getApiKey()}` } : {}),
           },
           body: JSON.stringify(params),
-          ...(options?.abortSignal && { signal: options.abortSignal }),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
       );
@@ -593,7 +593,7 @@ export class HuggingfaceSentenceSimilarityProvider implements ApiSimilarityProvi
           error: `API call error: ${response.data.error}`,
         };
       }
-      throwIfAborted(options?.abortSignal);
+      throwIfAborted(signal);
       if (!Array.isArray(response.data)) {
         return {
           error: `Malformed response data: ${response.data}`,
@@ -604,9 +604,7 @@ export class HuggingfaceSentenceSimilarityProvider implements ApiSimilarityProvi
         similarity: response.data[0],
       };
     } catch (err) {
-      if (isCallerAbortError(err, options?.abortSignal)) {
-        throwIfAborted(options?.abortSignal);
-      }
+      rethrowCallerAbort(err, signal);
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
