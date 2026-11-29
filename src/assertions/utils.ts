@@ -4,8 +4,7 @@ import path from 'path';
 import Clone from 'rfdc';
 import cliState from '../cliState';
 import { importModule } from '../esm';
-import { type Assertion, type TestCase } from '../types/index';
-import { normalizeGraderProvider } from '../util/gradingProvider';
+import { type Assertion, normalizeGraderProvider, type TestCase } from '../types/index';
 import { loadYaml } from '../util/yamlLoad';
 
 const clone = Clone();

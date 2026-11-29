@@ -242,6 +242,22 @@ export function isProviderOptions(provider: any): provider is ProviderOptions {
   );
 }
 
+export function normalizeGraderProvider<T extends { provider?: unknown; graderProvider?: unknown }>(
+  options: T | undefined,
+  path: string,
+): T | undefined {
+  if (options?.graderProvider === undefined) {
+    return options;
+  }
+  if (options.provider !== undefined) {
+    throw new Error(
+      `Invariant failed: Specify only one of ${path}.provider or ${path}.graderProvider`,
+    );
+  }
+  const { graderProvider, ...rest } = options;
+  return { ...rest, provider: graderProvider } as T;
+}
+
 export const GRADING_PROVIDER_TYPE_KEYS = [
   'text',
   'embedding',

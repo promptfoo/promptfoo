@@ -10,20 +10,19 @@ import {
   runProviderCallWithAbort,
 } from '../scheduler/providerCallExecutionContext';
 import { createProviderRateLimitOptions, isRateLimitWrapped } from '../scheduler/providerWrapper';
-import { normalizeGraderProvider } from '../util/gradingProvider';
-
-import type {
-  ApiProvider,
-  CallApiContextParams,
-  CallApiOptionsParams,
-  CancellableEmbeddingProvider,
-  GradingConfig,
-  ProviderOptions,
-  ProviderResponse,
-  ProviderType,
-  ProviderTypeMap,
-  TestCase,
-  VarValue,
+import {
+  type ApiProvider,
+  type CallApiContextParams,
+  type CallApiOptionsParams,
+  type CancellableEmbeddingProvider,
+  type GradingConfig,
+  normalizeGraderProvider,
+  type ProviderOptions,
+  type ProviderResponse,
+  type ProviderType,
+  type ProviderTypeMap,
+  type TestCase,
+  type VarValue,
 } from '../types/index';
 
 // These wrappers keep src/matchers' imports of the redteam layer confined to this file.
