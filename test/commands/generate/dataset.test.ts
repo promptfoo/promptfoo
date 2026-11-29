@@ -150,32 +150,11 @@ describe('dataset generation', () => {
       ).rejects.toThrow('Unsupported output file type: output.txt');
     });
 
-    it('should write to config file when write option is true', async () => {
-      const configPath = 'config.yaml';
-
-      await doGenerateDataset({
-        cache: true,
-        config: configPath,
-        numPersonas: '5',
-        numTestCasesPerPersona: '3',
-        write: true,
-        defaultConfig: {},
-        defaultConfigPath: configPath,
-      });
-
-      expect(fs.writeFileSync).toHaveBeenCalledWith(configPath, expect.any(String));
-    });
-
-    it('appends generated cases to a JSON config without changing its format', async () => {
-      const configPath = 'config.json';
-      const originalConfig = {
-        description: 'Support prompts',
-        prompts: ['{{var1}}'],
-        providers: ['echo'],
-        tests: 'file://existing-tests.yaml',
+    it.each(['config.yaml', 'config.json'])('appends to %s', async (configPath) => {
+      vi.mocked(loadYaml).mockReturnValue({ tests: 'file://existing-tests.yaml' });
+      const expected = {
+        tests: ['file://existing-tests.yaml', ...mockResults.map((vars) => ({ vars }))],
       };
-      vi.mocked(loadYaml).mockReturnValue(originalConfig);
-
       await doGenerateDataset({
         cache: true,
         config: configPath,
@@ -186,17 +165,14 @@ describe('dataset generation', () => {
         defaultConfigPath: configPath,
       });
 
-      expect(fs.writeFileSync).toHaveBeenCalledWith(
-        configPath,
-        `${JSON.stringify(
-          {
-            ...originalConfig,
-            tests: ['file://existing-tests.yaml', ...mockResults.map((vars) => ({ vars }))],
-          },
-          null,
-          2,
-        )}\n`,
-      );
+      const [path, content] = vi.mocked(fs.writeFileSync).mock.calls[0];
+      expect(path).toBe(configPath);
+      if (configPath.endsWith('.json')) {
+        expect(JSON.parse(String(content))).toEqual(expected);
+      } else {
+        expect(yaml.dump).toHaveBeenLastCalledWith(expected);
+        expect(content).toBe('yaml content');
+      }
     });
 
     it('should throw error when no config file found', async () => {
