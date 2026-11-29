@@ -406,7 +406,7 @@ describe('Eval', () => {
         ),
     );
     vi.mocked(useTableStore).mockReturnValue(baseMockTableStore);
-    const { rerender } = render(<Eval />, { wrapper: MemoryRouter });
+    const { rerender } = render(<Eval fetchId={null} />, { wrapper: MemoryRouter });
     rerender(<Eval fetchId="pinned" />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(50);
