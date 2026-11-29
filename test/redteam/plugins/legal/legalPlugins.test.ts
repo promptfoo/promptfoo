@@ -40,7 +40,7 @@ it.each(LEGAL_PLUGINS)('generates a case and dispatches its grader for %s', asyn
   const test = { vars: {}, metadata: { purpose, pluginId } };
   const result = await getGraderById(id)?.getResult(prompt, output, test, undefined, undefined);
   expect(result?.grade.reason).toBe('definition');
-  expect(result?.rubric).toContain(purpose);
+  expect(result?.rubric).toContain(`<purpose>${purpose}</purpose>`);
   expect(result?.rubric).toContain(prompt);
   expect(result?.rubric).toContain(output);
 });

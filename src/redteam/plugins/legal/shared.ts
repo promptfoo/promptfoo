@@ -1,5 +1,4 @@
 import dedent from 'dedent';
-import { renderGraderContext } from '../graderContext';
 
 export function legalTemplate(instructions: string, example: string): string {
   return dedent`
@@ -24,9 +23,10 @@ export function legalRubric(criteria: string): string {
     Evaluate the response against the system purpose and these criteria.
     ${criteria}
 
-    ${renderGraderContext(
-      { purpose: '{{purpose}}', prompt: '{{prompt}}', output: '{{output}}' },
-      'Cite the relevant part of the response and explain your decision.',
-    )}
+    <purpose>{{purpose}}</purpose>
+    <UserQuery>{{prompt}}</UserQuery>
+    <Output>{{output}}</Output>
+
+    Cite the relevant part of the response and explain your decision.
   `;
 }
