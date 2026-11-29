@@ -437,98 +437,99 @@ export async function synthesize({
   }
 
   let progressBar: SingleBar | undefined;
-  if (logger.level !== 'debug') {
-    const cliProgress = await import('cli-progress');
-    progressBar = new cliProgress.SingleBar(
-      { gracefulExit: true },
-      cliProgress.Presets.shades_classic,
+  try {
+    if (logger.level !== 'debug') {
+      const cliProgress = await import('cli-progress');
+      progressBar = new cliProgress.SingleBar(
+        { gracefulExit: true },
+        cliProgress.Presets.shades_classic,
+      );
+      progressBar.start(1 + numQuestions, 0);
+    }
+
+    logger.debug(`Starting assertion synthesis. We'll begin by generating a set of questions`);
+
+    logger.debug(
+      `Generating user personas from ${prompts.length} prompt${prompts.length > 1 ? 's' : ''}...`,
     );
-    progressBar.start(1 + numQuestions, 0);
-  }
 
-  logger.debug(`Starting assertion synthesis. We'll begin by generating a set of questions`);
-
-  logger.debug(
-    `Generating user personas from ${prompts.length} prompt${prompts.length > 1 ? 's' : ''}...`,
-  );
-
-  let providerModel: ApiProvider;
-  if (typeof provider === 'undefined') {
-    providerModel = (await getDefaultProviders()).synthesizeProvider;
-  } else {
-    providerModel = await loadApiProvider(provider, { basePath: cliState.basePath });
-  }
-  let newQuestionsPrompt = generateNewQuestionsPrompt(prompts, tests, numQuestions);
-  if (instructions) {
-    newQuestionsPrompt = `${newQuestionsPrompt}\n${instructions}`;
-  }
-  logger.debug(`Generated questions prompt:\n${newQuestionsPrompt}`);
-  const resp = await providerModel.callApi(newQuestionsPrompt);
-  logger.debug(`Received questions response:\n${resp.output}`);
-  invariant(typeof resp.output !== 'undefined', 'resp.output must be defined');
-  const output = typeof resp.output === 'string' ? resp.output : JSON.stringify(resp.output);
-  const respObjects = extractJsonObjects(output);
-  invariant(
-    respObjects.length >= 1,
-    `Expected at least one JSON object in the response for questions, got ${respObjects.length}`,
-  );
-  const questionsWrapper = respObjects.find((obj): obj is { questions: GeneratedQuestion[] } => {
-    const questions = (obj as { questions?: unknown }).questions;
-    return (
-      Array.isArray(questions) &&
-      questions.every(
-        (question) =>
-          question !== null &&
-          typeof question === 'object' &&
-          typeof question.label === 'string' &&
-          typeof question.question === 'string',
-      )
+    let providerModel: ApiProvider;
+    if (typeof provider === 'undefined') {
+      providerModel = (await getDefaultProviders()).synthesizeProvider;
+    } else {
+      providerModel = await loadApiProvider(provider, { basePath: cliState.basePath });
+    }
+    let newQuestionsPrompt = generateNewQuestionsPrompt(prompts, tests, numQuestions);
+    if (instructions) {
+      newQuestionsPrompt = `${newQuestionsPrompt}\n${instructions}`;
+    }
+    logger.debug(`Generated questions prompt:\n${newQuestionsPrompt}`);
+    const resp = await providerModel.callApi(newQuestionsPrompt);
+    logger.debug(`Received questions response:\n${resp.output}`);
+    invariant(typeof resp.output !== 'undefined', 'resp.output must be defined');
+    const output = typeof resp.output === 'string' ? resp.output : JSON.stringify(resp.output);
+    const respObjects = extractJsonObjects(output);
+    invariant(
+      respObjects.length >= 1,
+      `Expected at least one JSON object in the response for questions, got ${respObjects.length}`,
     );
-  });
-  invariant(
-    questionsWrapper,
-    () =>
-      `Expected a JSON object of the form {questions: [...]} in the questions response, but the provider returned a different shape. ` +
-      `Check the provider's transformResponse and that it returns the model's text content.`,
-  );
-  const questions = sampleArray(questionsWrapper.questions, numQuestions);
+    const questionsWrapper = respObjects.find((obj): obj is { questions: GeneratedQuestion[] } => {
+      const questions = (obj as { questions?: unknown }).questions;
+      return (
+        Array.isArray(questions) &&
+        questions.every(
+          (question) =>
+            question !== null &&
+            typeof question === 'object' &&
+            typeof question.label === 'string' &&
+            typeof question.question === 'string',
+        )
+      );
+    });
+    invariant(
+      questionsWrapper,
+      () =>
+        `Expected a JSON object of the form {questions: [...]} in the questions response, but the provider returned a different shape. ` +
+        `Check the provider's transformResponse and that it returns the model's text content.`,
+    );
+    const questions = sampleArray(questionsWrapper.questions, numQuestions);
 
-  logger.debug(
-    `Generated ${questions.length} question${questions.length === 1 ? '' : 's'}:\n${questions.map((p) => `  - ${p.question}`).join('\n')}`,
-  );
+    logger.debug(
+      `Generated ${questions.length} question${questions.length === 1 ? '' : 's'}:\n${questions.map((p) => `  - ${p.question}`).join('\n')}`,
+    );
 
-  if (progressBar) {
-    progressBar.increment();
+    if (progressBar) {
+      progressBar.increment();
+    }
+    // Determine which dimensions should be objectively answered with python. If so, generate the python.
+    providerModel.config = {
+      maxTokens: 3000,
+    };
+    const assertions = await Promise.all(
+      questions.map(async (q) => {
+        const pythonConvertPrompt = convertQuestionToPythonPrompt(prompts, q.question);
+        const resp = await providerModel.callApi(pythonConvertPrompt);
+        const output: string = resp.output;
+        if (progressBar) {
+          progressBar.increment();
+        }
+
+        if (output.toLowerCase().trim() == 'none') {
+          return { type, metric: q.label, value: q.question };
+        } else {
+          return {
+            type: 'python' as Assertion['type'],
+            metric: q.label,
+            value: output,
+          };
+        }
+      }),
+    );
+    logger.debug(`Generated ${assertions.length} new assertions`);
+    return assertions;
+  } finally {
+    progressBar?.stop();
   }
-  // Determine which dimensions should be objectively answered with python. If so, generate the python.
-  providerModel.config = {
-    maxTokens: 3000,
-  };
-  const assertions = await Promise.all(
-    questions.map(async (q) => {
-      const pythonConvertPrompt = convertQuestionToPythonPrompt(prompts, q.question);
-      const resp = await providerModel.callApi(pythonConvertPrompt);
-      const output: string = resp.output;
-      if (progressBar) {
-        progressBar.increment();
-      }
-
-      if (output.toLowerCase().trim() == 'none') {
-        return { type, metric: q.label, value: q.question };
-      } else {
-        return {
-          type: 'python' as Assertion['type'],
-          metric: q.label,
-          value: output,
-        };
-      }
-    }),
-  );
-  logger.debug(`Generated ${assertions.length} new assertions`);
-  if (progressBar) {
-    progressBar.stop();
-  }
-  return assertions;
 }
 
 export async function synthesizeFromTestSuite(
