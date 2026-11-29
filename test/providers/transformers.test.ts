@@ -408,13 +408,15 @@ describe('TransformersTextGenerationProvider', () => {
     });
 
     it('shares equal session options regardless of key order or generation settings', async () => {
-      await new TransformersTextGenerationProvider('model', {
+      const model = 'fixture/text-generation';
+      await new TransformersTextGenerationProvider(model, {
         config: {
           sessionOptions: { intraOpNumThreads: 2, interOpNumThreads: 1 },
           maxNewTokens: 10,
         },
       }).callApi('Hello');
-      await new TransformersTextGenerationProvider('model', {
+      // Equal text in a sliced two-byte string must select the same pipeline.
+      await new TransformersTextGenerationProvider(('漢' + model).slice(1), {
         config: {
           sessionOptions: { interOpNumThreads: 1, intraOpNumThreads: 2 },
           maxNewTokens: 20,
