@@ -89,6 +89,16 @@ describe('validateRedteamRemotePluginConfigSizes', () => {
     },
   );
 
+  it('measures each file-backed language after resolving the plugin override', async () => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-plugin-size-'));
+    const filename = path.join(tempDir, 'languages.json');
+    fs.writeFileSync(filename, JSON.stringify(['en', tooLarge.systemPrompt]));
+    const language = 'file://' + filename;
+    const config = plugin({ policy: 'Use plain language.', language }, 'policy');
+    expect(await validate(config)).toEqual([expect.stringContaining('30000-byte limit')]);
+    expect(config.plugins?.[0]).toMatchObject({ config: { language } });
+  });
+
   it('sizes the resolved reusable policy without mutating the reference', async () => {
     const id = '11111111-1111-4111-8111-111111111111';
     const config = plugin({ policy: { id } }, 'policy');

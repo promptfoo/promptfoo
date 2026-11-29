@@ -433,12 +433,12 @@ const formatTestCount = (numTests: number, strategy: boolean): string =>
     ? `1 ${strategy ? 'additional ' : ''}test`
     : `${numTests} ${strategy ? 'additional ' : ''}tests`;
 
-function getPluginLanguageCount(
-  plugin: SynthesizeOptions['plugins'][number],
-  language?: string | string[],
-): number {
-  const pluginLanguageConfig = plugin.config?.language ?? language;
-  return Array.isArray(pluginLanguageConfig) ? pluginLanguageConfig.length : 1;
+export function getPluginLanguages(
+  config: RedteamPluginObject['config'],
+  fallback?: string | string[],
+): (string | undefined)[] {
+  const language = config?.language ?? fallback;
+  return Array.isArray(language) ? language : [language || undefined];
 }
 
 // Cache resolved intent counts per plugin instance. Resolving `file://`
@@ -485,7 +485,7 @@ function getExpectedPluginTestCount(
   plugin: SynthesizeOptions['plugins'][number],
   language?: string | string[],
 ): number {
-  const languageCount = getPluginLanguageCount(plugin, language);
+  const languageCount = getPluginLanguages(plugin.config, language).length;
   return (getIntentTestCount(plugin) ?? plugin.numTests ?? 0) * languageCount;
 }
 
@@ -1181,17 +1181,13 @@ export async function synthesize({
     }
     const registeredPlugin = Plugins.find((p) => p.key === plugin.id);
 
-    if (!registeredPlugin) {
-      if (!plugin.id.startsWith('file://')) {
-        logger.debug(`Plugin ${plugin.id} not registered, skipping validation`);
-      }
-    } else if (registeredPlugin.validate) {
+    if (registeredPlugin) {
       try {
         const resolvedPluginConfig = resolvePluginConfigWithMaxChars(
           plugin.config,
           maxCharsPerMessage,
         );
-        registeredPlugin.validate({
+        registeredPlugin.validate?.({
           language,
           ...resolvedPluginConfig,
           modifiers: buildRedteamModifiers({
@@ -1203,6 +1199,10 @@ export async function synthesize({
       } catch (error) {
         logger.warn(`Validation failed for plugin ${plugin.id}: ${error}, skipping plugin.`);
         return false;
+      }
+    } else {
+      if (!plugin.id.startsWith('file://')) {
+        logger.debug(`Plugin ${plugin.id} not registered, skipping validation`);
       }
     }
 
@@ -1374,13 +1374,7 @@ export async function synthesize({
     if (action) {
       logger.debug(`Generating tests for ${plugin.id}...`);
 
-      // If plugin has its own language, use that; otherwise use global language
-      const languageConfig = plugin.config?.language ?? language;
-      const languages = Array.isArray(languageConfig)
-        ? languageConfig
-        : languageConfig
-          ? [languageConfig]
-          : [undefined];
+      const languages = getPluginLanguages(plugin.config, language);
 
       logger.debug(
         `[Language Processing] Plugin: ${plugin.id}, Languages: ${JSON.stringify(languages)}, NumTests per language: ${plugin.numTests}${plugin.config?.language ? ' (plugin override)' : ''}`,
@@ -1543,12 +1537,7 @@ export async function synthesize({
       }
     } else if (plugin.id.startsWith('file://')) {
       try {
-        const languageConfig = plugin.config?.language ?? language;
-        const languages = Array.isArray(languageConfig)
-          ? languageConfig
-          : languageConfig
-            ? [languageConfig]
-            : [undefined];
+        const languages = getPluginLanguages(resolvePluginConfig(plugin.config), language);
         const allCustomTests: TestCaseWithPlugin[] = [];
         const resultsPerLanguage: Record<string, { requested: number; generated: number }> = {};
 

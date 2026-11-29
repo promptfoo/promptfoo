@@ -4,7 +4,7 @@ import {
   UNALIGNED_PROVIDER_HARM_PLUGINS,
 } from './constants';
 import { getProviderPath, MCP_GENERATION_INSTRUCTIONS } from './extraction/providerPath';
-import { buildPluginGenerationConfig } from './index';
+import { buildPluginGenerationConfig, getPluginLanguages, resolvePluginConfig } from './index';
 import {
   applyDefaultRemotePluginConfig,
   Plugins,
@@ -55,10 +55,10 @@ export async function validateRedteamRemotePluginConfigSizes(
 
   const errors: string[] = [];
   for (const plugin of plugins) {
-    const language = plugin.config.language ?? redteam.language;
-    for (const lang of Array.isArray(language) ? language : [language]) {
+    const config = resolvePluginConfig(plugin.config);
+    for (const lang of getPluginLanguages(config, redteam.language)) {
       const candidate = buildPluginGenerationConfig(
-        plugin.config,
+        config,
         redteam.maxCharsPerMessage,
         lang,
         inputs,
