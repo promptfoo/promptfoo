@@ -1,9 +1,14 @@
 import { fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
-import { isCallerAbortError } from '../util/fetch/requestSignal';
 import { resolveProviderEnv } from './env';
-import { calculateCost, getRequestTimeoutMs, parseChatPrompt, throwIfAborted } from './shared';
+import {
+  calculateCost,
+  getRequestTimeoutMs,
+  parseChatPrompt,
+  rethrowCallerAbort,
+  throwIfAborted,
+} from './shared';
 
 import type { EnvVarKey } from '../envars';
 import type { EnvOverrides } from '../types/env';
@@ -131,7 +136,8 @@ export class AI21ChatCompletionProvider implements ApiProvider {
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    throwIfAborted(options?.abortSignal);
+    const signal = options?.abortSignal;
+    throwIfAborted(signal);
     if (!this.getApiKey()) {
       throw new Error(
         'AI21 API key is not set. Set the AI21_API_KEY environment variable or add `apiKey` or `apiKeyEnvar` to the provider config.',
@@ -172,16 +178,14 @@ export class AI21ChatCompletionProvider implements ApiProvider {
             Authorization: `Bearer ${this.getApiKey()}`,
           },
           body: JSON.stringify(body),
-          ...(options?.abortSignal && { signal: options.abortSignal }),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
         'json',
         context?.bustCache ?? context?.debug,
       )) as unknown as { data: any; cached: boolean });
     } catch (err) {
-      if (isCallerAbortError(err, options?.abortSignal)) {
-        throwIfAborted(options?.abortSignal);
-      }
+      rethrowCallerAbort(err, signal);
       return {
         error: `API call error: ${String(err)}`,
       };
@@ -192,7 +196,7 @@ export class AI21ChatCompletionProvider implements ApiProvider {
         error: `API call error: ${data.error}`,
       };
     }
-    throwIfAborted(options?.abortSignal);
+    throwIfAborted(signal);
 
     const content = data?.choices?.[0]?.message?.content;
     if (typeof content !== 'string') {
