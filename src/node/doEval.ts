@@ -541,17 +541,16 @@ async function doEvalWithEnv(
         commandLineOptions,
         testSources,
       } = await resolveConfigs(cmdObj, defaultConfig));
-      if (isCliInvocation && cmdObj.write === undefined) {
-        const write = commandLineOptions?.write ?? true;
-        cmdObj = { ...cmdObj, write };
-        if (write) {
-          await runDbMigrations();
-        }
-      }
     }
 
     // Clean up the providers this run loaded once no evaluation is using them.
     await providerRegistry.cleanupWhenIdle(testSuite.providers, evaluateOptions.abortSignal);
+    if (!resumeEval && isCliInvocation && cmdObj.write === undefined) {
+      cmdObj.write = commandLineOptions?.write ?? true;
+      if (cmdObj.write) {
+        await runDbMigrations();
+      }
+    }
     // Fill the active scope in place; replacing runEnv would leave it empty.
     Object.assign(runEnv, testSuite.env);
     cliState.basePath = _basePath;
