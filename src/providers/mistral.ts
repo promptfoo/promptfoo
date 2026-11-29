@@ -684,7 +684,7 @@ export class MistralChatCompletionProvider implements ApiProvider {
       };
     }
 
-    const message = data.choices[0].message;
+    const { message, finish_reason: finishReason } = data.choices[0];
     const normalizedContent = normalizeMistralContent(message.content);
     let output: MistralNormalizedContent;
     if (normalizedContent && message.tool_calls?.length) {
@@ -694,8 +694,6 @@ export class MistralChatCompletionProvider implements ApiProvider {
     } else {
       output = normalizedContent;
     }
-
-    const finishReason = data.choices[0].finish_reason;
 
     const result: ProviderResponse = {
       output,
