@@ -703,7 +703,11 @@ describeEvaluator('evaluator prompt and provider routing', () => {
         prompts: [{ raw: 'Test prompt', label: 'prompt1' }],
         tests: [
           // e.g. --filter-providers removed gemini before the eval was built
-          { description: 'gemini only', vars: { input: 'a' }, providers: ['gemini'] },
+          {
+            description: 'https://example.invalid/?key=private',
+            vars: { input: 'a' },
+            providers: ['gemini'],
+          },
           { description: 'runs', vars: { input: 'b' }, providers: ['openrouter:*'] },
           { vars: { input: 'c' }, providers: ['gemini'] },
         ],
@@ -716,7 +720,7 @@ describeEvaluator('evaluator prompt and provider routing', () => {
       expect(summary.stats.successes).toBe(1);
       const warnings = warnSpy.mock.calls.map(([message]) => String(message));
       expect(warnings.filter((message) => message.includes('will not run'))).toEqual([
-        '2 test(s) will not run because none of their providers are in this eval (for example, --filter-providers excluded them): "gemini only", #3',
+        '2 test(s) will not run because none of their providers are in this eval (for example, --filter-providers excluded them): #1, #3',
       ]);
     } finally {
       warnSpy.mockRestore();

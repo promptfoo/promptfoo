@@ -1161,9 +1161,7 @@ async function buildRunEvalOptions({
       testCase.providers?.length &&
       !testSuite.providers.some((provider) => isProviderAllowed(provider, testCase.providers))
     ) {
-      testsWithoutProviders.push(
-        testCase.description ? `"${testCase.description}"` : `#${index + 1}`,
-      );
+      testsWithoutProviders.push(`#${index + 1}`);
     }
     resolveRuntimeGradingProviderReferences(testCase, configuredProviderMap);
 
