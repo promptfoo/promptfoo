@@ -53,6 +53,7 @@ it('submits the chosen voice and downloads audio without API credentials', async
     usage: { chargedCredits: 12 },
   });
   const init = fetchMock.mock.calls[0][1]!;
+  expect(init.redirect).toBe('error');
   expect(JSON.parse(String(init.body))).toEqual({
     input: { mode: 'single', text: 'hello', voiceName: 'Puck' },
   });
@@ -77,6 +78,7 @@ it.each([
   expect(result.error).toBeUndefined();
   expect(sleep).toHaveBeenCalledWith(delay, undefined, { signal: expect.any(AbortSignal) });
   expect(fetchMock.mock.calls[1][0]).toBe('https://flowspeech.io/api/v1/tts/jobs/job-1');
+  expect(fetchMock.mock.calls[1][1]?.redirect).toBe('error');
 });
 
 it.each(['failed', 'cancelled'])('rejects terminal %s jobs', async (status) => {
