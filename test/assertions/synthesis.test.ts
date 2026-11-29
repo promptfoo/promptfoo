@@ -88,7 +88,12 @@ describe('synthesize', () => {
 
   it('generates a Python assertion without replacing configured provider options', async () => {
     const code = "return {'pass': len(output) > 0, 'score': 1.0}";
-    const config = { body: { input: '{{prompt}}' }, response_format: { type: 'json_object' } };
+    const config = {
+      body: { input: '{{prompt}}' },
+      response_format: { type: 'json_object' },
+      format: 'json',
+      generationConfig: { response_mime_type: 'application/json', temperature: 0 },
+    };
     const callApi = vi.fn<ApiProvider['callApi']>();
     const mockProvider = createMockProvider({ config, callApi });
     callApi
@@ -96,9 +101,9 @@ describe('synthesize', () => {
         output: { questions: [{ label: 'Nonempty', question: 'Does the answer contain text?' }] },
       })
       .mockImplementationOnce(async () => {
-        expect(mockProvider.config).toStrictEqual({
-          ...config,
-          response_format: undefined,
+        expect(mockProvider.config).toEqual({
+          body: config.body,
+          generationConfig: { temperature: 0 },
           maxTokens: 3000,
         });
         return { output: code };
@@ -114,7 +119,7 @@ describe('synthesize', () => {
     expect(result).toEqual([{ metric: 'Nonempty', type: 'python', value: code }]);
     expect(mockProvider.config).toBe(config);
     expect(callApi.mock.calls[0][0]).toContain('Only generate a nonempty-answer check.');
-    expect(callApi.mock.calls[1][1]?.prompt?.config).toStrictEqual({
+    expect(callApi.mock.calls[1][1]?.prompt?.config).toMatchObject({
       response_format: undefined,
       maxTokens: 3000,
     });

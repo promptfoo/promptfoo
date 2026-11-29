@@ -501,8 +501,23 @@ export async function synthesize({
     progressBar.increment();
   }
   // Conversion expects Python or "None", even when question generation requests JSON.
-  const conversionConfig = { response_format: undefined, maxTokens: 3000 };
   const originalConfig = providerModel.config;
+  const conversionConfig = {
+    maxTokens: 3000,
+    response_format: undefined,
+    output_format: undefined,
+    format: undefined,
+    responseSchema: undefined,
+    ...(originalConfig?.generationConfig && {
+      generationConfig: {
+        ...originalConfig.generationConfig,
+        response_schema: undefined,
+        response_mime_type: undefined,
+        responseSchema: undefined,
+        responseMimeType: undefined,
+      },
+    }),
+  };
   // Providers like SageMaker read maxTokens from the instance. Only change a locally loaded
   // provider, since the default grading provider is shared and accepts prompt overrides.
   if (provider !== undefined) {
