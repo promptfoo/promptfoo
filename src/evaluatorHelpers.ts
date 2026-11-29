@@ -88,7 +88,11 @@ export function resolveVariables(
       if (protectedSource) {
         varsResolvedFromSkipped?.add(key);
       }
-      if (protectedSource && !referencesUndefinedVariables(value, variables)) {
+      if (
+        protectedSource &&
+        autoWrapRawIfPartialNunjucks(value) === value &&
+        !referencesUndefinedVariables(value, variables)
+      ) {
         // Render authored filters and adjacent expressions once, passing register contents as data.
         variables[key] = (engine ?? getNunjucksEngine()).renderString(value, variables);
       } else {

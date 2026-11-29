@@ -107,19 +107,13 @@ export async function readTestFiles(
       for (const [key, value] of Object.entries(rawData ?? {})) {
         const nested = isNestedVar(value, expandsArrays);
         const referenceBase = nested ? path.dirname(p) : cliState.basePath;
-        let loaded: unknown = value;
-        if (loadedFromFileRef) {
-          rememberImported(value);
-        } else {
-          loaded = await mapVarFileReferences(value, (reference) => {
-            if (nested && !nestedTextPath(renderEnvOnlyInObject(reference))) {
-              return reference;
-            }
-            return rememberImported(
-              maybeLoadConfigFromExternalFile(reference, undefined, referenceBase),
+        const loaded = loadedFromFileRef
+          ? rememberImported(value)
+          : await mapVarFileReferences(value, (reference) =>
+              rememberImported(
+                maybeLoadConfigFromExternalFile(reference, undefined, referenceBase),
+              ),
             );
-          });
-        }
         Object.defineProperty(ret, key, {
           value: loaded,
           enumerable: true,

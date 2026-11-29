@@ -161,24 +161,35 @@ describe('Transformation integration (real transform)', () => {
     expect(results[0].prompt.raw).toBe(payload.path);
   });
 
-  it('keeps independently authored references loadable with a no-op extension', async () => {
-    const path = 'file://README.md';
-    const suite = makeSuite({
-      extensions: ['file://extension.js'],
-      prompts: [{ raw: '{{ doc.path }}', label: 'Test' }],
-      tests: [
-        {
-          vars: { doc: { path } },
-          metadata: { __promptfoo: { varsFileRefs: [referenceHash(path)] } },
-        },
-        { vars: { doc: { path } } },
-      ],
-    });
+  it.each(['unchanged', 'serialized', 'origins lost'])(
+    'scopes a URI shared by authored and imported rows (%s)',
+    async (mode) => {
+      const path = 'file://README.md';
+      const suite = makeSuite({
+        extensions: ['file://extension.js'],
+        prompts: [{ raw: '{{ doc.path }}', label: 'Test' }],
+        tests: [
+          {
+            vars: { doc: { path } },
+            metadata: { __promptfoo: { varsFileRefs: [referenceHash(path)] } },
+          },
+          { vars: { doc: { path } } },
+        ],
+      });
 
-    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
-    expect(results[0].prompt.raw).toBe(path);
-    expect(results[1].prompt.raw).toContain('Promptfoo');
-  });
+      if (mode !== 'unchanged') {
+        const tests = JSON.parse(JSON.stringify(suite.tests)) as NonNullable<TestSuite['tests']>;
+        if (mode === 'origins lost') {
+          delete tests[0].metadata;
+          tests.reverse();
+        }
+        vi.mocked(runExtensionHook).mockResolvedValueOnce({ suite: { ...suite, tests } });
+      }
+      const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+      expect(results[0].prompt.raw).toBe(path);
+      expect(results[1].prompt.raw).toContain(mode === 'origins lost' ? path : 'Promptfoo');
+    },
+  );
 
   it('executes an inline function transformVars before rendering the prompt', async () => {
     const capturedPrompts: string[] = [];

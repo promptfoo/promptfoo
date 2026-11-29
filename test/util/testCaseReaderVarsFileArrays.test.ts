@@ -65,6 +65,13 @@ describe('readTestFiles string array vars', () => {
     expect(row.vars?.docs).toEqual(['alpha']);
   });
 
+  it('retains vars-file loading for extensionless and log files', async () => {
+    fs.writeFileSync(path.join(base, 'report.log'), 'records');
+    fs.writeFileSync(path.join(base, 'notes'), 'more');
+    const vars = await read('doc: { log: file://report.log, notes: file://notes }');
+    expect(vars.doc).toEqual({ log: 'records', notes: 'more' });
+  });
+
   it('preserves parsed JSON alternatives as structured data', async () => {
     fs.writeFileSync(path.join(base, 'item.json'), '{"key":"value"}');
     const vars = await read('docs: [file://item.json, file://item.json]');

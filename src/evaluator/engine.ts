@@ -1085,10 +1085,24 @@ function captureSuiteImports(suite: TestSuite) {
       authored.set(row.vars, refs);
     }
   }
+  const origins = original.map((row) => importedRefs(row).slice());
   return (updated: TestSuite) => {
-    for (const row of rows(updated)) {
+    const current = rows(updated);
+    // Python hooks serialize the suite. Only reuse positions if every row
+    // retains its variables AND original import markers in the same order.
+    const roundTrip =
+      current.length === original.length &&
+      current.every(
+        (row, i) =>
+          isDeepStrictEqual(importedRefs(row), origins[i]) &&
+          isDeepStrictEqual(row?.vars, original[i]?.vars),
+      );
+    for (const [index, row] of current.entries()) {
       if (row?.vars) {
-        const refs = matches(row.vars, authored.get(row) ?? authored.get(row.vars));
+        const previous = roundTrip ? original[index] : undefined;
+        const allowed =
+          authored.get(row) ?? authored.get(row.vars) ?? (previous && authored.get(previous));
+        const refs = matches(row.vars, allowed);
         row.metadata = withImportedRefs(row.metadata, [...refs, ...importedRefs(row)]);
       }
     }

@@ -18,6 +18,14 @@ describe('renderPrompt with skipRenderVars', () => {
     expect(await renderPrompt(prompt, { ...vars })).toBe(expected);
   });
 
+  it('substitutes protected placeholders beside a partial template', async () => {
+    const prompt = { raw: '{{ alias }}', label: 'test' };
+    const vars = { alias: '{{ payload }} {{', payload: '{{ 7 * 7 }}' };
+    expect(await renderPrompt(prompt, vars, undefined, undefined, ['payload'])).toBe(
+      '{{ 7 * 7 }} {{',
+    );
+  });
+
   it('keeps named nested script references literal', async () => {
     const prompt = { raw: '{{ arg.js }}|{{ arg.py }}', label: 'test' };
     const vars = { arg: { js: 'file://missing.ts:run', py: 'file://missing.py:run' } };
