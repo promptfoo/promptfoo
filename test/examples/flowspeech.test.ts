@@ -81,6 +81,36 @@ it.each([
   expect(fetchMock.mock.calls[1][1]?.redirect).toBe('error');
 });
 
+it.each(['poll', 'download'])('stops during %s and keeps the recovery IDs', async (stage) => {
+  const caller = new AbortController();
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+  if (stage === 'poll') {
+    fetchMock.mockResolvedValueOnce(Response.json({ id: 'job-1', status: 'queued' }));
+    const sleep = timers.setTimeout;
+    vi.spyOn(timers, 'setTimeout').mockImplementation((...args: unknown[]) => {
+      const pending = sleep(...args);
+      caller.abort();
+      return pending;
+    });
+  } else {
+    fetchMock.mockResolvedValueOnce(Response.json(success()));
+    fetchMock.mockImplementationOnce(async (_, init) => {
+      deadline.abort();
+      init?.signal?.throwIfAborted();
+      return new Response('audio');
+    });
+  }
+  const provider = new Provider({ config: { requestId: 'fixed', timeoutMs: 100 } });
+  const result = await provider.callApi('hello', undefined, { abortSignal: caller.signal });
+  expect(timeout).toHaveBeenCalledWith(100);
+  expect(result).toMatchObject({
+    error: expect.any(String),
+    metadata: { requestId: 'fixed', jobId: 'job-1', rateLimitRetryable: false },
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(stage === 'poll' ? 1 : 2);
+});
+
 it.each(['failed', 'cancelled'])('rejects terminal %s jobs', async (status) => {
   fetchMock.mockResolvedValueOnce(
     Response.json({ id: 'job-1', status, error: { code: 'fixture_error' } }),
