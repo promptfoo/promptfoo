@@ -3556,8 +3556,9 @@ Therefore, there are 2 occurrences of the letter "r" in "strawberry".\n\nThere a
       const o3Body = JSON.parse(o3Call[1].body);
       expect(o3Body.reasoning_effort).toBe('high');
 
-      // Test regular model (should not include reasoning_effort)
+      // Test regular model (should not include reasoning_effort and warns)
       mockFetchWithCache.mockClear();
+      vi.mocked(logger.warn).mockClear();
       const regularProvider = new OpenAiChatCompletionProvider('gpt-4.1', {
         config: { reasoning_effort: 'high' } as any,
       });
@@ -3565,6 +3566,50 @@ Therefore, there are 2 occurrences of the letter "r" in "strawberry".\n\nThere a
       const regularCall = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
       const regularBody = JSON.parse(regularCall[1].body);
       expect(regularBody.reasoning_effort).toBeUndefined();
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Ignoring reasoning_effort for model "gpt-4.1"'),
+      );
+    });
+
+    it.each(['none', 'low', 'medium', 'high', 'max'] as const)(
+      'forwards reasoning_effort=%s for unrecognized models on custom endpoints (issue #12727)',
+      async (effort) => {
+        vi.mocked(logger.warn).mockClear();
+        const provider = new OpenAiChatCompletionProvider('qwen3-14b-8k', {
+          config: {
+            apiBaseUrl: 'http://127.0.0.1:8765/v1',
+            apiKey: 'ollama',
+            max_tokens: 1024,
+            temperature: 0,
+            reasoning_effort: effort,
+          },
+        });
+
+        const { body } = await provider.getOpenAiBody('Test prompt');
+
+        expect(body.reasoning_effort).toBe(effort);
+        expect(body.max_tokens).toBe(1024);
+        expect(body.temperature).toBe(0);
+        expect(logger.warn).not.toHaveBeenCalledWith(
+          expect.stringContaining('Ignoring reasoning_effort'),
+        );
+      },
+    );
+
+    it('renders template vars in reasoning_effort on custom endpoints', async () => {
+      const provider = new OpenAiChatCompletionProvider('qwen3-14b-8k', {
+        config: {
+          apiBaseUrl: 'http://127.0.0.1:8765/v1',
+          reasoning_effort: '{{ effort }}' as any,
+        },
+      });
+
+      const { body } = await provider.getOpenAiBody('Test prompt', {
+        prompt: { raw: 'Test prompt', label: 'test' },
+        vars: { effort: 'none' },
+      });
+
+      expect(body.reasoning_effort).toBe('none');
     });
 
     it.each(['gpt-5.6', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna'])(

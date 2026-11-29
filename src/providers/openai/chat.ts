@@ -518,10 +518,14 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     const temperature = supportsTemperature
       ? (config.temperature ?? temperatureDefault)
       : undefined;
-    const reasoningEffort =
-      isReasoningModel && !isGPT6Model
-        ? (renderVarsInObject(config.reasoning_effort, context?.vars ?? {}) as ReasoningEffort)
-        : undefined;
+    const isCustomOpenAi =
+      this.getGenAISystem() === 'openai' && isCustomOpenAiEndpoint(this.getApiUrl(config));
+    const supportsReasoningEffort =
+      !isGPT6Model &&
+      (isReasoningModel || capabilityModelName.includes('gpt-oss') || isCustomOpenAi);
+    const reasoningEffort = supportsReasoningEffort
+      ? (renderVarsInObject(config.reasoning_effort, context?.vars ?? {}) as ReasoningEffort)
+      : undefined;
 
     // --- MCP tool injection logic ---
     const mcpTools = this.mcpClient ? transformMCPToolsToOpenAi(this.mcpClient.getAllTools()) : [];
@@ -603,13 +607,18 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     const body: OpenAiRequestBody<typeof bodyFields> = bodyFields;
     assertOpenAiApiModel(body.model, this.getApiUrl());
 
-    // Handle reasoning_effort and reasoning parameters for reasoning models
-    if (
+    // Handle reasoning_effort and reasoning parameters for reasoning models and
+    // custom OpenAI-compatible endpoints (e.g. Ollama, vLLM, LiteLLM).
+    if (supportsReasoningEffort && config.reasoning_effort) {
+      body.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars ?? {});
+    } else if (
       !isGPT6Model &&
       config.reasoning_effort &&
-      (isReasoningModel || capabilityModelName.includes('gpt-oss'))
+      !Object.prototype.hasOwnProperty.call(config.passthrough ?? {}, 'reasoning_effort')
     ) {
-      body.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars ?? {});
+      logger.warn(
+        `Ignoring reasoning_effort for model "${this.modelName}" because it is not recognized as a reasoning model. Configure passthrough.reasoning_effort to force it.`,
+      );
     }
 
     if (config.reasoning && isOSeriesModel) {
