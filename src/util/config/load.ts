@@ -1058,9 +1058,7 @@ async function resolveLoadedConfig(
       : authoredTracing;
 
   const outputPath = fileConfig.outputPath || defaultConfig.outputPath;
-  const configuredOutput = outputPath?.length
-    ? outputPath
-    : (commandLineOptions?.output ?? outputPath);
+  const hasOutputPath = Array.isArray(outputPath) ? outputPath.some(Boolean) : Boolean(outputPath);
 
   const config: Omit<UnifiedConfig, 'commandLineOptions'> = {
     basePath,
@@ -1075,7 +1073,8 @@ async function resolveLoadedConfig(
       ? false
       : (fileConfig.sharing ?? defaultConfig.sharing),
     derivedMetrics: fileConfig.derivedMetrics || defaultConfig.derivedMetrics,
-    outputPath: cmdObj.output ?? configuredOutput,
+    outputPath:
+      cmdObj.output ?? (hasOutputPath ? outputPath : (commandLineOptions?.output ?? outputPath)),
     extensions: [
       ...(cmdObj.extension || []),
       ...(fileConfig.extensions || defaultConfig.extensions || []),

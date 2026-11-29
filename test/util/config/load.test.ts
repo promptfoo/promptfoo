@@ -1570,28 +1570,27 @@ describe('resolveConfigs', () => {
   });
 
   it.each([
-    { outputPath: undefined, output: undefined, expected: ['configured.json'] },
-    { outputPath: 'top-level.json', output: undefined, expected: ['top-level.json'] },
-    { outputPath: 'top-level.json', output: ['cli.json'], expected: ['cli.json'] },
-  ])(
-    'resolves configured output paths with CLI precedence (%j)',
-    async ({ outputPath, output, expected }) => {
-      vi.mocked(fs.existsSync).mockReturnValue(true);
-      vi.mocked(fs.readFileSync).mockReturnValue(
-        JSON.stringify({
-          prompts: ['Hello'],
-          providers: ['echo'],
-          outputPath,
-          commandLineOptions: { output: ['configured.json'] },
-        }),
-      );
-      vi.mocked(globSync).mockReturnValue(['config.json']);
-
-      const { config } = await resolveConfigs({ config: ['config.json'], output }, {});
-
-      expect(config.outputPath).toEqual(expected);
-    },
-  );
+    [undefined, undefined, 'configured.json'],
+    ['', undefined, 'configured.json'],
+    ['top-level.json', undefined, 'top-level.json'],
+    ['top-level.json', 'cli.json', 'cli.json'],
+  ])('resolves outputPath %j and CLI output %j to %s', async (outputPath, cli, expected) => {
+    vi.mocked(fs.existsSync).mockReturnValue(true);
+    vi.mocked(fs.readFileSync).mockReturnValue(
+      JSON.stringify({
+        prompts: ['Hello'],
+        providers: ['echo'],
+        outputPath,
+        commandLineOptions: { output: ['configured.json'] },
+      }),
+    );
+    vi.mocked(globSync).mockReturnValue(['config.json']);
+    const { config } = await resolveConfigs(
+      { config: ['config.json'], output: cli ? [cli] : undefined },
+      {},
+    );
+    expect(config.outputPath).toEqual([expected]);
+  });
 
   it('should include YAML location when an inline test references a missing prompt', async () => {
     const configText = [
