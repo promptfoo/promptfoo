@@ -5,6 +5,7 @@ import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../t
 import { normalizeFinishReason } from '../util/finishReason';
 import { maybeLoadToolsFromExternalFile } from '../util/index';
 import { resolveProviderEnv } from './env';
+import { FRAMEWORK_PROMPT_OPTION_KEYS } from './promptOptionKeys';
 import {
   getRequestTimeoutMs,
   parseChatPrompt,
@@ -240,38 +241,15 @@ function splitOllamaPassthrough(config: OllamaCompletionOptions): {
   return { passthroughOptions: passthroughOptions ?? {}, passthroughRest };
 }
 
-/**
- * Test options that the prompt config also carries but promptfoo itself consumes: prompt
- * text, output handling, grading and test controls (`repeat` is removed upstream). The evaluator already applies the
- * prompt `suffix` (`--prompt-suffix`, `tests[].options.suffix`) to the prompt text, so it
- * must not reach Ollama as its fill-in-the-middle `suffix`; the rest would be reported as
- * dropped config on every request.
- */
-const PromptfooPromptOptionKeys = new Set([
-  'prefix',
-  'suffix',
-  'postprocess',
-  'transform',
-  'transformVars',
-  'storeOutputAs',
-  'rubricPrompt',
-  'provider',
-  'factuality',
-  'disableVarExpansion',
-  'disableConversationVar',
-  'disableDefaultAsserts',
-  'runSerially',
-  'redteamGraderExamples',
-]);
-
-/** Layers the prompt's config, which also carries `tests[].options`, over the provider's. */
+// The evaluator already appends a prompt suffix. Only a provider-level suffix
+// should trigger Ollama's fill-in-the-middle mode.
 function mergeOllamaPromptConfig(
   config: OllamaCompletionOptions,
   context?: CallApiContextParams,
 ): OllamaCompletionOptions {
   const promptConfig = Object.fromEntries(
     Object.entries(context?.prompt?.config ?? {}).filter(
-      ([key]) => !PromptfooPromptOptionKeys.has(key),
+      ([key]) => !FRAMEWORK_PROMPT_OPTION_KEYS.has(key),
     ),
   );
   return { ...config, ...promptConfig };

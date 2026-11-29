@@ -1514,7 +1514,6 @@ describe('Ollama prompt config', () => {
       vi.mocked(fetchWithCache).mockResolvedValue(createStreamResponse(data));
       const provider = new Provider('llama3.3', { config: { temperature: 0.8, think: true } });
 
-      // Same contract as the other providers' prompt config overrides (for example Groq).
       await provider.callApi(
         'test prompt',
         promptContext({ temperature: undefined, think: undefined }),
@@ -1522,28 +1521,6 @@ describe('Ollama prompt config', () => {
 
       expect(requestBody().options).toEqual({});
       expect(requestBody()).not.toHaveProperty('think');
-    },
-  );
-
-  it.each(providers)(
-    'does not send the prompt suffix to the $kind endpoint',
-    async ({ Provider, data }) => {
-      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
-      vi.mocked(fetchWithCache).mockResolvedValue(createStreamResponse(data));
-
-      // --prompt-prefix/--prompt-suffix and tests[].options.prefix/suffix are already
-      // part of the prompt text. Sent on, `suffix` would switch /api/generate into
-      // fill-in-the-middle mode and draw an endpoint warning on /api/chat.
-      await new Provider('llama3.3').callApi(
-        'Before. test prompt After.',
-        promptContext({ prefix: 'Before. ', suffix: ' After.' }),
-      );
-      const warnings = warnSpy.mock.calls.map((c) => String(c[0]));
-
-      expect(requestBody()).not.toHaveProperty('suffix');
-      expect(requestBody()).not.toHaveProperty('prefix');
-      expect(requestBody().options).toEqual({});
-      expect(warnings.filter((w) => w.includes('does not accept'))).toHaveLength(0);
     },
   );
 
@@ -1560,55 +1537,38 @@ describe('Ollama prompt config', () => {
     expect(requestBody().suffix).toBe('\n    return total');
   });
 
-  it.each(providers)(
-    'does not report promptfoo test options as dropped $kind config',
-    async ({ Provider, data }) => {
-      const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
-      vi.mocked(fetchWithCache).mockResolvedValue(createStreamResponse(data));
+  it.each(providers)('filters framework options for $kind', async ({ Provider, data }) => {
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
+    vi.mocked(fetchWithCache).mockResolvedValue(createStreamResponse(data));
 
-      // The CLI's defaultTest.options always carries prefix, suffix and provider (unset
-      // unless --prompt-prefix, --prompt-suffix or --grader is passed), and graders and
-      // transforms are common test options.
-      await new Provider('llama3.3').callApi(
-        'test prompt',
-        promptContext({
-          prefix: undefined,
-          suffix: undefined,
-          provider: 'openai:gpt-5-mini',
-          transform: 'output.trim()',
-          storeOutputAs: 'answer',
-          runSerially: true,
-          // Added to every test's options when redteam.graderExamples is set.
-          redteamGraderExamples: [{ output: 'No.', pass: true, score: 1, reason: 'Refused' }],
-        }),
-      );
-      const droppedCalls = debugSpy.mock.calls.filter((c) =>
-        String(c[0]).includes('Ignoring unsupported config keys'),
-      );
+    await new Provider('llama3.3').callApi(
+      'Before. test prompt After.',
+      promptContext({
+        prefix: 'Before. ',
+        suffix: ' After.',
+        provider: 'openai:gpt-5-mini',
+        transform: 'output.trim()',
+        storeOutputAs: 'answer',
+        runSerially: true,
+        redteamGraderExamples: [{ output: 'No.', pass: true, score: 1, reason: 'Refused' }],
+        max_tokens: 99,
+      }),
+    );
 
-      expect(droppedCalls).toHaveLength(0);
-      expect(requestBody().options).toEqual({});
-      expect(requestBody()).not.toHaveProperty('provider');
-      expect(requestBody()).not.toHaveProperty('redteamGraderExamples');
-    },
-  );
-
-  it.each(providers)(
-    'still reports a prompt config key $kind does not know',
-    async ({ Provider, data }) => {
-      const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
-      vi.mocked(fetchWithCache).mockResolvedValue(createStreamResponse(data));
-
-      // An OpenAI key in a prompt config shared across providers.
-      await new Provider('llama3.3').callApi('test prompt', promptContext({ max_tokens: 99 }));
-      const dropped = debugSpy.mock.calls.find((c) =>
-        String(c[0]).includes('Ignoring unsupported config keys'),
-      );
-
-      expect(dropped?.[1]).toMatchObject({ dropped: ['max_tokens'] });
-      expect(requestBody().options).toEqual({});
-    },
-  );
+    const dropped = debug.mock.calls.find(([message]) =>
+      String(message).includes('Ignoring unsupported config keys'),
+    );
+    expect(dropped?.[1]).toMatchObject({ dropped: ['max_tokens'] });
+    expect(warn.mock.calls.some(([message]) => String(message).includes('does not accept'))).toBe(
+      false,
+    );
+    const body = requestBody();
+    expect(body.options).toEqual({});
+    for (const key of ['prefix', 'suffix', 'provider', 'redteamGraderExamples']) {
+      expect(body).not.toHaveProperty(key);
+    }
+  });
 });
 
 describe('Ollama provider tracing', () => {
