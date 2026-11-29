@@ -1,6 +1,7 @@
 const { createLoggerModule } = await vi.hoisted(async () => import('../../factories/logger'));
 
 import fs from 'fs';
+import path from 'path';
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchWithCache } from '../../../src/cache';
@@ -172,6 +173,19 @@ describe('OpenAiTranscriptionProvider', () => {
       return Buffer.from('mock audio data');
     });
     vi.mocked(fetchWithCache).mockResolvedValue(mockTranscriptionResponse);
+  });
+
+  it.each(['sample.wav', path.resolve('other.wav')])('resolves %s for upload', async (file) => {
+    const basePath = path.resolve('config');
+    const provider = new OpenAiTranscriptionProvider('whisper-1', {
+      config: { apiKey: 'test-key', basePath },
+    });
+
+    await provider.callApi(file);
+
+    expect(fsMocks.readFileSync).toHaveBeenCalledWith(path.resolve(basePath, file));
+    const form = vi.mocked(fetchWithCache).mock.calls[0][1]?.body as unknown as MockFormData;
+    expect(form.get('file').name).toBe(path.basename(file));
   });
 
   describe('GPT Transcribe', () => {

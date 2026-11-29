@@ -23,7 +23,7 @@ Review the exported results for transcription text, assertion scores, detected l
 
 ## Audio Files
 
-`sample-audio.mp3` contains Neil Armstrong's Moon landing quote. To test another recording, change `audio_file` and the assertions in `promptfooconfig.yaml`. Relative file paths are resolved from the configuration directory; absolute paths are also supported. Supported formats include MP3, MP4, MPEG, MPGA, M4A, WAV, and WebM.
+`sample-audio.mp3` contains Neil Armstrong's Moon landing quote. To test another recording, change `audio_file` and the assertions in `promptfooconfig.yaml`. Use an absolute path or a path relative to the configuration directory. Supported formats include MP3, MP4, MPEG, MPGA, M4A, WAV, and WebM.
 
 ## Key Features
 
