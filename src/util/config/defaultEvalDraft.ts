@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { z } from 'zod';
+import { ProviderEnvOverridesSchema } from '../../contracts/env';
 import { UnifiedConfigDraftSchema } from '../../types/configDraft';
 import { isSecretEnvVarName, sanitizeObject } from '../sanitizer';
 import { loadYaml } from '../yamlLoad';
@@ -56,7 +57,8 @@ const test = z
 const preload = z
   .strictObject({
     description: text,
-    env,
+    // Job validation drops unknown suite overrides but forwards provider overrides.
+    env: env.pipe(ProviderEnvOverridesSchema.strict()),
     providers: provider.or(z.array(provider)),
     targets: provider.or(z.array(provider)),
     prompts: prompt.or(z.array(prompt)),

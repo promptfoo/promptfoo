@@ -83,7 +83,7 @@ describe('configs routes', () => {
         config: { apiKey: '{{ env.OPENAI_API_KEY }}', apiBaseUrl: '{{ env.GATEWAY_URL }}' },
         env: { GATEWAY_URL: 'http://localhost:9000/v1' },
       };
-      const config = { providers: [provider] };
+      const config = { providers: [provider], env: { OPENAI_API_BASE_URL: 'http://localhost' } };
       await mockDefaultFiles({ 'promptfooconfig.yml': JSON.stringify(config) });
       await request(app).get(endpoint).expect(200, { config });
     });
@@ -95,6 +95,7 @@ describe('configs routes', () => {
 
     it.each([
       'providers: [malformed-canary',
+      'env: {GATEWAY_URL: "http://localhost:9000/v1"}',
       'providers: [{id: openai, config: {apiKey: canary}}]',
       'providers: [{id: http, config: {auth: {type: api_key, value: canary}}}]',
       'providers: [{id: http, config: {request: "Authorization: canary"}}]',
