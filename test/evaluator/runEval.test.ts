@@ -18,6 +18,7 @@ import {
   ResultFailureReason,
   type TestSuite,
 } from '../../src/types/index';
+import { resultIsForTestCase } from '../../src/util/comparison';
 import * as fileExtensions from '../../src/util/fileExtensions';
 import { sleep } from '../../src/util/time';
 import { mockGradingApiProviderPasses, resetMockProviders } from './helpers';
@@ -780,6 +781,21 @@ describe('runEval', () => {
       expect.anything(),
       undefined,
     );
+  });
+
+  it('retains the authored nested URI when matching saved results to per-test providers', async () => {
+    const test = { vars: { doc: { path: 'file://README.md' } }, provider: mockProvider };
+    const [result] = await runEval({
+      ...defaultOptions,
+      test,
+      provider: mockProvider,
+      prompt: { raw: '{{ doc.path }}', label: 'doc' },
+      conversations: {},
+      registers: {},
+    });
+    expect(result.prompt.raw).toContain('Promptfoo');
+    expect(result.vars.doc).toEqual(test.vars.doc);
+    expect(resultIsForTestCase(result, test)).toBe(true);
   });
 
   it('should not load file references from registers', async () => {

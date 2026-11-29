@@ -121,7 +121,12 @@ import {
   promptUsesConversationVariable,
   runEvalInternal,
 } from './runEval';
-import { collectVarReferences, isImportedReference, referenceHash } from './varFileReferences';
+import {
+  collectVarReferences,
+  isImportedReference,
+  isVarAlternatives,
+  referenceHash,
+} from './varFileReferences';
 
 import type {
   EvalConversations,
@@ -321,7 +326,7 @@ export function generateVarCombinations(
   const combinations: Record<string, VarValue>[] = [{}];
 
   for (const key of keys) {
-    let values: Array<string | object> = [];
+    let values: unknown[];
 
     if (
       !isImportedReference(vars[key], preloaded) &&
@@ -345,19 +350,15 @@ export function generateVarCombinations(
         );
       }
     } else {
-      values = Array.isArray(vars[key]) ? vars[key] : [vars[key]];
-    }
-
-    // Check if it's an array but not a string array
-    if (Array.isArray(vars[key]) && typeof vars[key][0] !== 'string') {
-      values = [vars[key]];
+      const value = vars[key];
+      values = isVarAlternatives(value) ? value : [value];
     }
 
     const newCombinations: Record<string, VarValue>[] = [];
 
     for (const combination of combinations) {
       for (const value of values) {
-        newCombinations.push({ ...combination, [key]: value });
+        newCombinations.push({ ...combination, [key]: value as VarValue });
       }
     }
 

@@ -14,6 +14,7 @@ import { importModule } from '../esm';
 import {
   collectVarReferences,
   isImportedReference,
+  isVarAlternatives,
   mapVarFileReferences,
   referenceHash,
 } from '../evaluator/varFileReferences';
@@ -105,15 +106,13 @@ export async function readTestFiles(
         rawData = maybeLoadConfigFromExternalFile(rawData);
       }
       for (const [key, value] of Object.entries(rawData ?? {})) {
-        const nested = isNestedVar(value, expandsArrays);
-        const referenceBase = nested ? path.dirname(p) : cliState.basePath;
+        const scalarDepth = expandsArrays && isVarAlternatives(value) ? 1 : 0;
         const loaded = loadedFromFileRef
           ? rememberImported(value)
-          : await mapVarFileReferences(value, (reference) =>
-              rememberImported(
-                maybeLoadConfigFromExternalFile(reference, undefined, referenceBase),
-              ),
-            );
+          : await mapVarFileReferences(value, (reference, depth) => {
+              const base = depth > scalarDepth ? path.dirname(p) : cliState.basePath;
+              return rememberImported(maybeLoadConfigFromExternalFile(reference, undefined, base));
+            });
         Object.defineProperty(ret, key, {
           value: loaded,
           enumerable: true,
@@ -528,19 +527,6 @@ function absoluteVarsFileReference(value: string, basePath: string): string {
   return `file://${path.resolve(basePath, localPath)}`;
 }
 
-// Expanded string arrays become scalar variables relative to the config directory.
-function isNestedVar(value: unknown, expandsArrays: boolean): boolean {
-  if (!value || typeof value !== 'object') {
-    return false;
-  }
-  if (expandsArrays && Array.isArray(value)) {
-    return Object.keys(value).some(
-      (key) => typeof Object.getOwnPropertyDescriptor(value, key)?.value !== 'string',
-    );
-  }
-  return true;
-}
-
 function expandsVarArrays(row: TestCase): boolean {
   return !getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') && !row.options?.disableVarExpansion;
 }
@@ -557,16 +543,16 @@ async function resolveVarPaths(test: TestCase, nestedBase: string, scalarBase?: 
     if (key === '_conversation') {
       continue;
     }
-    const nested = isNestedVar(value, expands);
-    const base = nested ? nestedBase : scalarBase;
-    if (base !== undefined) {
-      vars[key] = (await mapVarFileReferences(value, (reference) =>
+    const scalarDepth = expands && isVarAlternatives(value) ? 1 : 0;
+    vars[key] = (await mapVarFileReferences(value, (reference, depth) => {
+      const nested = depth > scalarDepth;
+      const base = nested ? nestedBase : scalarBase;
+      return base === undefined ||
         isImportedReference(reference, imported) ||
         (nested && !nestedTextPath(renderEnvOnlyInObject(reference)))
-          ? reference
-          : absoluteVarsFileReference(reference, base),
-      )) as typeof value;
-    }
+        ? reference
+        : absoluteVarsFileReference(reference, base);
+    })) as typeof value;
   }
   test.vars = vars;
 }
@@ -1077,10 +1063,12 @@ function collectNestedFileReferences(
       if (row?.vars && !Array.isArray(row.vars) && typeof row.vars === 'object') {
         if (!isRemoteTestCase(row)) {
           for (const value of Object.values(row.vars)) {
-            const directory = isNestedVar(value, expandsVarArrays(row))
-              ? path.dirname(testsFile)
-              : basePath;
-            varsFiles.push(...collectConfigFileReferences(value, directory));
+            const alternatives =
+              expandsVarArrays(row) && isVarAlternatives(value) ? value : [value];
+            for (const item of alternatives) {
+              const directory = typeof item === 'string' ? basePath : path.dirname(testsFile);
+              varsFiles.push(...collectConfigFileReferences(item, directory));
+            }
           }
         }
         row = { ...row, vars: undefined };

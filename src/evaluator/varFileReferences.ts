@@ -15,6 +15,13 @@ export function isImportedReference(ref: unknown, hashes?: ReadonlySet<string>):
   );
 }
 
+// Expansion historically uses the first element, even for mixed arrays.
+export function isVarAlternatives(value: unknown): value is unknown[] {
+  return (
+    Array.isArray(value) && typeof Object.getOwnPropertyDescriptor(value, '0')?.value === 'string'
+  );
+}
+
 function isContainer(value: unknown): value is object {
   if (value === null || typeof value !== 'object') {
     return false;
@@ -39,11 +46,12 @@ export function collectVarReferences(value: unknown, seen = new WeakSet<object>(
 /** Visit authored references once. Resolved file contents are data and are never traversed. */
 export async function mapVarFileReferences(
   value: unknown,
-  resolve: (reference: string) => unknown,
+  resolve: (reference: string, depth: number) => unknown,
   seen = new WeakMap<object, unknown>(),
+  depth = 0,
 ): Promise<unknown> {
   if (typeof value === 'string' && value.startsWith('file://')) {
-    return resolve(value);
+    return resolve(value, depth);
   }
   if (!isContainer(value)) {
     return value;
@@ -57,7 +65,7 @@ export async function mapVarFileReferences(
   const properties = Object.getOwnPropertyDescriptors(value);
   for (const property of Object.values(properties)) {
     if (property.enumerable && 'value' in property) {
-      property.value = await mapVarFileReferences(property.value, resolve, seen);
+      property.value = await mapVarFileReferences(property.value, resolve, seen, depth + 1);
     }
   }
   return Object.defineProperties(copy, properties);

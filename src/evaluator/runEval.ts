@@ -53,6 +53,7 @@ import {
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
 import { transform } from '../util/transform';
+import { collectVarReferences } from './varFileReferences';
 import type winston from 'winston';
 
 import type {
@@ -397,6 +398,7 @@ function createRunEvalSetup({
 
 async function renderRunEvalPrompt({
   filters,
+  nestedFileVars,
   isRedteam,
   provider,
   promptForRender,
@@ -410,6 +412,7 @@ async function renderRunEvalPrompt({
   promptForRender: Prompt;
   test: AtomicTestCase;
   testSuite?: TestSuite;
+  nestedFileVars: Vars;
   vars: Vars;
 }): Promise<RenderedRunEvalPrompt> {
   const skipRenderVars = shouldSkipRedteamInjectVar(test, testSuite, isRedteam)
@@ -421,7 +424,7 @@ async function renderRunEvalPrompt({
     filters,
     provider,
     skipRenderVars,
-    test.metadata?.__promptfoo?.remote ? undefined : new Set(Object.keys(test.vars ?? {})),
+    new Set(Object.keys(nestedFileVars)),
   );
   if (isRedteam) {
     throwIfTargetPromptExceedsMaxChars(renderedPrompt, testSuite?.redteam?.maxCharsPerMessage);
@@ -1349,6 +1352,19 @@ export async function runEvalInternal(
     test,
     vars: state.vars,
   });
+  // Resolve nested files for prompt/provider calls, but save the original values
+  // so failure filters can match imported rows and retain their provider.
+  const nestedFileVars = test.metadata?.__promptfoo?.remote
+    ? {}
+    : Object.fromEntries(
+        Object.entries(state.vars).filter(
+          ([key, value]) =>
+            !key.startsWith('_') &&
+            !Object.hasOwn(registers ?? {}, key) &&
+            typeof value === 'object' &&
+            collectVarReferences(value).some((ref) => ref.startsWith('file://')),
+        ),
+      );
   Object.assign(state.vars, registers);
   setRuntimeFileVarNames(state.vars, Object.keys(registers ?? {}));
   const varsFileRefs = test.metadata?.__promptfoo?.varsFileRefs;
@@ -1375,6 +1391,7 @@ export async function runEvalInternal(
   try {
     const rendered = await renderRunEvalPrompt({
       filters,
+      nestedFileVars,
       isRedteam,
       provider,
       promptForRender: state.promptForRender,
@@ -1477,7 +1494,7 @@ export async function runEvalInternal(
             testIdx: testIndex,
             traceContext: executionTraceContext,
             evalId,
-            vars: persistedVars,
+            vars: { ...persistedVars, ...nestedFileVars },
           });
 
           invariant(ret.tokenUsage, 'This is always defined, just doing this to shut TS up');
@@ -1562,7 +1579,7 @@ export async function runEvalInternal(
       {
         ...setup,
         // Exclude the __eval* runtime vars from the persisted error result.
-        vars: omitEvalRuntimeVars(setup.vars),
+        vars: { ...omitEvalRuntimeVars(setup.vars), ...nestedFileVars },
         error: errorWithStack,
         success: false,
         failureReason: ResultFailureReason.ERROR,

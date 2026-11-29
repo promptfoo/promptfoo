@@ -146,19 +146,23 @@ describe('resolveTestsWatchPaths', () => {
     expect(watched).toContain(path.join(base, 'dataset.yaml'));
   });
 
-  it('uses the declaring directory for nested vars and the config directory for top-level vars', () => {
+  it('reads and watches mixed alternatives relative to their scalar or nested base', async () => {
     const source = 'nested/source.json';
     fs.writeFileSync(
       path.join(base, source),
       JSON.stringify([
         {
           vars: {
-            report: { path: 'file://report.txt' },
-            legacy: 'file://vars.csv',
+            docs: ['file://vars.csv', { path: 'file://report.txt' }],
           },
         },
       ]),
     );
+    const [row] = await readTests(source, base);
+    expect(row.vars?.docs).toEqual([
+      'file://vars.csv',
+      { path: `file://${path.join(base, 'nested/report.txt')}` },
+    ]);
     expect(resolve(source as TestSuiteConfig['tests'])).toEqual(
       expect.arrayContaining([path.join(base, 'nested/report.txt'), path.join(base, 'vars.csv')]),
     );
