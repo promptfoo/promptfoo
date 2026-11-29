@@ -12,9 +12,11 @@ providers:
     config:
       apiBaseUrl: https://api.n1n.ai/v1
       apiKeyEnvar: N1N_API_KEY
+      headers:
+        OpenAI-Organization: ''
 ```
 
-Set `N1N_API_KEY` to your n1n key. The `openai:chat:` prefix selects Chat Completions. Replace `gpt-4o` with a model enabled for your account and check the base URL against [n1n's integration guide](https://explore.n1n.ai/blog/running-claude-code-cursor-codex-cli-single-api-key-2026-10-08).
+Set `N1N_API_KEY` to your n1n key. The empty header prevents forwarding your `OPENAI_ORGANIZATION` value. The `openai:chat:` prefix selects Chat Completions. Replace `gpt-4o` with a model enabled for your account and check the base URL against [n1n's integration guide](https://explore.n1n.ai/blog/running-claude-code-cursor-codex-cli-single-api-key-2026-10-08).
 
 Try the complete example:
 
