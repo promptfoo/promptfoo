@@ -18,10 +18,6 @@ const { pipeline, classify, dispose } = vi.hoisted(() => ({
 vi.mock('../../src/providers/transformersAvailability', () => ({
   loadTransformers: async () => ({ pipeline }),
 }));
-vi.mock('node:v8', async (importOriginal) => {
-  const original = await importOriginal<typeof import('node:v8')>();
-  return { ...original, serialize: vi.fn(original.serialize) };
-});
 vi.mock('../../src/providers/providerRegistry', () => ({
   providerRegistry: {
     register: vi.fn(),
@@ -31,10 +27,8 @@ vi.mock('../../src/providers/providerRegistry', () => ({
   },
 }));
 
-beforeEach(async () => {
+beforeEach(() => {
   vi.resetAllMocks();
-  const original = await vi.importActual<typeof import('node:v8')>('node:v8');
-  vi.mocked(serialize).mockImplementation(original.serialize);
   classify.mockResolvedValue([
     { label: 'POSITIVE', score: 0.8 },
     { label: 'NEGATIVE', score: 0.2 },
@@ -192,12 +186,14 @@ describe('local text classification', () => {
   });
 
   it('shares equivalent nested session options regardless of object key order', async () => {
-    const first = new TransformersTextClassificationProvider('fixture', {
+    const model = 'fixture/text-classifier';
+    const first = new TransformersTextClassificationProvider(model, {
       config: {
         sessionOptions: { intraOpNumThreads: 2, freeDimensionOverrides: { batch: 1, sequence: 8 } },
       },
     });
-    const second = new TransformersTextClassificationProvider('fixture', {
+    // Equal text in a sliced two-byte string must select the same pipeline.
+    const second = new TransformersTextClassificationProvider(('漢' + model).slice(1), {
       config: {
         sessionOptions: { freeDimensionOverrides: { sequence: 8, batch: 1 }, intraOpNumThreads: 2 },
       },
@@ -234,18 +230,15 @@ describe('local text classification', () => {
   });
 
   it('does not copy or hash an external weight buffer on repeated calls', async () => {
-    const data = new Uint8Array(32 * 1024 * 1024);
+    const enumerate = vi.fn(() => []);
+    const data = new Proxy(new Uint8Array([1]), { ownKeys: enumerate });
     const provider = new TransformersTextClassificationProvider('fixture', {
       config: { sessionOptions: { externalData: [{ path: 'weights.bin', data }] } },
     });
     await provider.callClassificationApi('first');
     await provider.callClassificationApi('second');
     expect(pipeline).toHaveBeenCalledTimes(1);
-    expect(serialize).toHaveBeenCalledTimes(2);
-    for (const result of vi.mocked(serialize).mock.results) {
-      expect(result.type).toBe('return');
-      expect(result.value.byteLength).toBeLessThan(1024);
-    }
+    expect(enumerate).not.toHaveBeenCalled();
   });
 
   it('keeps opaque device references distinct while sharing the same device', async () => {
@@ -302,5 +295,3 @@ describe('local text classification', () => {
     await expect(result).rejects.toThrow('fixture canceled');
   });
 });
-
-import { serialize } from 'node:v8';

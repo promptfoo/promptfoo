@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { serialize } from 'node:v8';
 
 import logger from '../logger';
 import { providerRegistry } from './providerRegistry';
@@ -163,44 +162,35 @@ interface PipelineEntry {
 
 // Providers share pipelines until the last owner releases them.
 const pipelineCache = new Map<string, PipelineEntry>();
-const opaqueOptionIds = new WeakMap<object, number>();
-let nextOpaqueOptionId = 0;
-
-function opaqueOptionIdentity(value: object): Map<string, number> {
-  let id = opaqueOptionIds.get(value);
-  if (id === undefined) {
-    id = nextOpaqueOptionId++;
-    opaqueOptionIds.set(value, id);
-  }
-  // A Map cannot collide with a user-supplied plain configuration object.
-  return new Map([['reference', id]]);
-}
+const optionIds = new WeakMap<object, number>();
+let nextOptionId = 0;
 
 function canonicalizePipelineOption(value: unknown, ancestors = new WeakSet<object>()): unknown {
-  if (typeof value === 'function') {
-    return opaqueOptionIdentity(value);
-  }
-  if (value === null || typeof value !== 'object') {
+  if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {
     return value;
   }
+
   const prototype = Object.getPrototypeOf(value);
-  if (
-    (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) ||
-    ancestors.has(value)
-  ) {
-    // Device handles and external weights use identity, avoiding large buffer copies.
-    return opaqueOptionIdentity(value);
+  const plain = prototype === Object.prototype || prototype === null;
+  if ((!plain && !Array.isArray(value)) || ancestors.has(value)) {
+    // Distinguish opaque devices and large weight buffers without copying them.
+    if (!optionIds.has(value)) {
+      optionIds.set(value, nextOptionId++);
+    }
+    return ['reference', optionIds.get(value)];
   }
+
   ancestors.add(value);
-  const canonical = Array.isArray(value)
-    ? value.map((item) => canonicalizePipelineOption(item, ancestors))
+  const encode = (item: unknown) => canonicalizePipelineOption(item, ancestors);
+  const result = Array.isArray(value)
+    ? ['array', value.map(encode)]
     : Object.fromEntries(
-        Object.entries(value)
-          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-          .map(([key, item]) => [key, canonicalizePipelineOption(item, ancestors)]),
+        Object.keys(value)
+          .sort()
+          .map((key) => [key, encode(Reflect.get(value, key))]),
       );
   ancestors.delete(value);
-  return canonical;
+  return result;
 }
 
 function getPipelineOptions(options: TransformersBaseOptions) {
@@ -284,7 +274,7 @@ async function getOrCreatePipeline(
   providerRegistry.register(pipelineCleanup);
   const pipelineOptions = getPipelineOptions(options);
   const cacheKey = createHash('sha256')
-    .update(serialize([task, model, canonicalizePipelineOption(pipelineOptions)]))
+    .update(JSON.stringify([task, model, canonicalizePipelineOption(pipelineOptions)]))
     .digest('hex');
 
   let entry = pipelineCache.get(cacheKey);
