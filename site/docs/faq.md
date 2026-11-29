@@ -84,6 +84,8 @@ export NO_PROXY=localhost,127.0.0.1,internal.domain.com
 
 Note: Environment variables are specific to your terminal/shell instance. If you need them permanently, add them to your shell's startup file (e.g., `~/.bashrc`, `~/.zshrc`).
 
+Bedrock and GPT-Live temporarily reject FTP-hosted proxy auto-configuration files (`pac+ftp`) because a failed transfer can terminate the process. Use `pac+https` or an HTTP(S) proxy. Hosts matched by `NO_PROXY` still connect directly.
+
 ### How do I configure SSL certificates and security?
 
 For environments with custom certificate authorities (like corporate environments), configure SSL/TLS settings using these environment variables:

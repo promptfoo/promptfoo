@@ -5,6 +5,8 @@ import type { Duplex } from 'node:stream';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocketServer } from 'ws';
+import { createBedrockRequestHandler } from '../../src/providers/bedrock/util';
+import { OpenAiLiveProvider } from '../../src/providers/openai/live';
 import { LiveSession } from '../../src/providers/openai/liveSession';
 import { mockProcessEnv, PROXY_ENV_KEYS } from '../util/utils';
 
@@ -19,7 +21,7 @@ async function listen(server: Server): Promise<number> {
   return (server.address() as AddressInfo).port;
 }
 
-describe('GPT-Live with a PAC proxy', () => {
+describe('provider PAC proxies', () => {
   let pacServer: Server;
   let proxyServer: Server;
   let sockets: WebSocketServer;
@@ -159,8 +161,37 @@ describe('GPT-Live with a PAC proxy', () => {
     expect(connects).toEqual([]);
   });
 
-  it('honors NO_PROXY without fetching or executing the PAC file', async () => {
-    mockProcessEnv({ HTTP_PROXY: pacUrl, NO_PROXY: '127.0.0.1' });
+  it('rejects FTP PAC before opening a proxy or direct connection for GPT-Live and Bedrock', async () => {
+    let connections = 0;
+    proxyServer.on('connection', (socket) => {
+      connections++;
+      socket.destroy();
+    });
+    const proxy = `PaC+FtP://user:fixture-secret@127.0.0.1:${proxyPort}/proxy.pac`;
+    mockProcessEnv({ HTTP_PROXY: proxy, HTTPS_PROXY: proxy });
+    const error =
+      'FTP-hosted PAC files are temporarily unsupported. Use pac+https or an HTTP(S) proxy.';
+    const live = new OpenAiLiveProvider('gpt-live-1', {
+      config: { apiKey: 'fixture-key', apiBaseUrl: `http://127.0.0.1:${proxyPort}/v1` },
+    });
+    expect((await live.callApi('Hi')).error).toBe(error);
+
+    const handler = await createBedrockRequestHandler();
+    await expect(
+      handler.handle({
+        protocol: 'https:',
+        hostname: '127.0.0.1',
+        port: proxyPort,
+        path: '/',
+        method: 'GET',
+        headers: {},
+      }),
+    ).rejects.toMatchObject({ message: error });
+    expect(connections).toBe(0);
+  });
+
+  it.each(['http', 'ftp'])('honors NO_PROXY for a %s PAC file', async (protocol) => {
+    mockProcessEnv({ HTTP_PROXY: pacUrl.replace('http:', protocol + ':'), NO_PROXY: '127.0.0.1' });
     const response = await run(`ws://127.0.0.1:${proxyPort}/v1/live/sessions`);
     expect(response.error).toBeUndefined();
     expect(response.output).toBe('PAC fixture ok');
