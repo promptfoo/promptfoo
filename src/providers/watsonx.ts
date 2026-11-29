@@ -177,8 +177,7 @@ function sortObject(obj: any): any {
 
 const WATSONX_SECRET_FIELD_NAMES = new Set(['apiKey', 'apiBearerToken']);
 const WATSONX_CACHE_HASH_KEY = 'promptfoo:watsonx:cache-key:v1';
-// Older responses may contain a cost from another region or an unknown tier priced as zero,
-// or lack the finish reason.
+// Responses cached before v4 can lack a finish reason.
 const WATSONX_RESPONSE_CACHE_VERSION = 'v4';
 
 function hashWatsonXCacheValue(value: unknown): string {
@@ -866,21 +865,10 @@ export class WatsonXChatProvider extends WatsonXProvider {
     const message = choice?.message;
     const finishReason = normalizeFinishReason(choice?.finish_reason);
 
-    // Handle tool calls if present
-    if (message?.tool_calls?.length) {
-      return {
-        output: JSON.stringify(message.tool_calls),
-        tokenUsage: {
-          prompt: result?.usage?.prompt_tokens,
-          completion: result?.usage?.completion_tokens,
-          total: result?.usage?.total_tokens,
-        },
-        ...(finishReason && { finishReason }),
-      };
-    }
-
     return {
-      output: message?.content || '',
+      output: message?.tool_calls?.length
+        ? JSON.stringify(message.tool_calls)
+        : message?.content || '',
       tokenUsage: {
         prompt: result?.usage?.prompt_tokens,
         completion: result?.usage?.completion_tokens,

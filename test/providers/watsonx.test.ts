@@ -880,30 +880,22 @@ describe('WatsonXProvider', () => {
       ['max_tokens', 'length'],
       ['token_limit', 'length'],
       ['time_limit', 'time_limit'],
+      [undefined, undefined],
     ])('reports stop_reason %s as finishReason %s', async (stopReason, finishReason) => {
-      const generationResponse = createWatsonGenerationResponse();
-      generationResponse.result.results[0].stop_reason = stopReason;
-      mockClient({ generateText: vi.fn().mockResolvedValue(generationResponse) });
-      vi.mocked(isCacheEnabled).mockReturnValue(false);
-
-      const response = await new WatsonXProvider(modelName, { config }).callApi(prompt);
-
-      expect(response.finishReason).toBe(finishReason);
-    });
-
-    it('omits finishReason when the API returns no stop_reason', async () => {
       const { result } = createWatsonGenerationResponse();
       mockClient({
         generateText: vi.fn().mockResolvedValue({
-          result: { ...result, results: [{ ...result.results[0], stop_reason: undefined }] },
+          result: { ...result, results: [{ ...result.results[0], stop_reason: stopReason }] },
         }),
       });
       vi.mocked(isCacheEnabled).mockReturnValue(false);
 
       const response = await new WatsonXProvider(modelName, { config }).callApi(prompt);
-
       expect(response.output).toBe('Test response');
-      expect(response).not.toHaveProperty('finishReason');
+      expect(response.finishReason).toBe(finishReason);
+      if (!finishReason) {
+        expect(response).not.toHaveProperty('finishReason');
+      }
     });
   });
 
@@ -1640,58 +1632,28 @@ describe('WatsonXChatProvider', () => {
     expect(response.finishReason).toBe('stop');
   });
 
+  const toolCalls = [
+    { id: 'call_1', type: 'function', function: { name: 'weather', arguments: '{}' } },
+  ];
   it.each([
-    ['a text reply', { role: 'assistant', content: 'Cut off' }, 'length', 'length'],
-    [
-      'a tool call',
-      {
-        role: 'assistant',
-        tool_calls: [
-          {
-            id: 'call_1',
-            type: 'function',
-            function: { name: 'get_weather', arguments: '{"city":"London"}' },
-          },
-        ],
-      },
-      'tool_calls',
-      'tool_calls',
-    ],
-  ])('reports the chat finish_reason for %s', async (_label, message, rawReason, expected) => {
+    { reason: 'length', message: { content: 'Cut off' }, output: 'Cut off' },
+    { reason: 'tool_calls', message: { tool_calls: toolCalls }, output: JSON.stringify(toolCalls) },
+    { reason: null, message: { content: 'In progress' }, output: 'In progress' },
+  ])('returns the chat output with finish_reason $reason', async ({ reason, message, output }) => {
     mockClient({
-      generateText: vi.fn(),
       textChat: vi.fn().mockResolvedValue({
-        result: {
-          choices: [{ message, finish_reason: rawReason }],
-          usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
-        },
+        result: { choices: [{ message, finish_reason: reason }] },
       }),
     });
     vi.mocked(isCacheEnabled).mockReturnValue(false);
 
     const response = await new WatsonXChatProvider(modelName, { config }).callApi(prompt);
-
-    expect(response.finishReason).toBe(expected);
-  });
-
-  it('omits finishReason when the chat API returns none', async () => {
-    mockClient({
-      generateText: vi.fn(),
-      textChat: vi.fn().mockResolvedValue({
-        result: {
-          choices: [
-            { message: { role: 'assistant', content: 'In progress' }, finish_reason: null },
-          ],
-          usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
-        },
-      }),
-    });
-    vi.mocked(isCacheEnabled).mockReturnValue(false);
-
-    const response = await new WatsonXChatProvider(modelName, { config }).callApi(prompt);
-
-    expect(response.output).toBe('In progress');
-    expect(response).not.toHaveProperty('finishReason');
+    expect(response.output).toBe(output);
+    if (reason) {
+      expect(response.finishReason).toBe(reason);
+    } else {
+      expect(response).not.toHaveProperty('finishReason');
+    }
   });
 
   it('should fall back to user message for plain text', async () => {
