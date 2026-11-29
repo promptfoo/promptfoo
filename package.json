@@ -183,7 +183,7 @@
     "ibm-cloud-sdk-core": "5.6.2"
   },
   "devDependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.325",
+    "@anthropic-ai/claude-agent-sdk": "0.3.327",
     "@asteasolutions/zod-to-openapi": "^9.1.0",
     "@aws-sdk/client-bedrock-agent-runtime": "^3.1045.0",
     "@aws-sdk/client-bedrock-runtime": "^3.1045.0",
@@ -214,15 +214,15 @@
     "@types/source-map-support": "^0.5.10",
     "@types/supertest": "^7.0.0",
     "@types/ws": "^8.18.1",
-    "@vitest/coverage-v8": "^5.0.2",
-    "block-no-verify": "^1.2.0",
+    "@vitest/coverage-v8": "^5.1.1",
+    "block-no-verify": "^1.4.6",
     "concurrently": "^10.0.0",
     "drizzle-kit": "^0.31.11",
     "husky": "^9.1.7",
     "ibm-cloud-sdk-core": "5.6.2",
     "knip": "~6.27.0",
     "node-sql-parser": "^5.4.0",
-    "oxc-parser": "^0.158.0",
+    "oxc-parser": "^0.159.0",
     "pdf-parse": "^2.4.5",
     "playwright": "^1.63.0",
     "playwright-extra": "^4.3.6",
@@ -233,7 +233,7 @@
     "supertest": "^7.3.0",
     "tsdown": "0.23.7",
     "typescript": "^7.0.0",
-    "vitest": "^5.0.2",
+    "vitest": "^5.1.1",
     "yaml": "^2.9.0"
   },
   "optionalDependencies": {
@@ -261,9 +261,9 @@
     "sharp": "^0.35.5"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.8.0",
+    "@anthropic-ai/sdk": "1.10.0",
     "@apidevtools/json-schema-ref-parser": "^16.0.5",
-    "@hono/node-server": "2.1.8",
+    "@hono/node-server": "2.1.9",
     "@inquirer/checkbox": "^5.2.8",
     "@inquirer/confirm": "^6.3.5",
     "@inquirer/core": "^12.0.6",
@@ -312,7 +312,7 @@
     "keyv": "^6.1.0",
     "keyv-file": "^5.3.3",
     "lru-cache": "^11.5.3",
-    "minimatch": "^11.0.8",
+    "minimatch": "^11.0.9",
     "nunjucks": "^3.2.4",
     "openai": "^7.20.0",
     "opener": "^1.5.2",
