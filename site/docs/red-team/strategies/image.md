@@ -98,6 +98,7 @@ The `{{image}}` syntax in the examples is a Nunjucks template variable. When pro
 :::tip
 Install Sharp in the same location as Promptfoo:
 
+- For `npx`, install both packages with `npm install promptfoo sharp@^0.35.5` and run `npx promptfoo` from that project.
 - If Promptfoo is installed locally, run `npm install sharp@^0.35.5` in the same project.
 - If Promptfoo is installed globally, run `npm install -g sharp@^0.35.5` using the same npm global prefix.
 

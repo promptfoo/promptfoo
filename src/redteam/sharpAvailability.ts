@@ -62,7 +62,8 @@ export async function validateSharpDependency(
     ];
 
     throw new Error(
-      `The sharp library is required for ${features.join(', ')} and must be manually installed separately.\n` +
+      `The sharp library is required for ${features.join(', ')}.\n` +
+        `For npx, run npm install promptfoo sharp, then use npx promptfoo in that project.\n` +
         `For a local Promptfoo install, run npm install sharp in the same project.\n` +
         `For a global Promptfoo install, use the same npm global prefix: npm install -g sharp`,
     );
