@@ -409,6 +409,23 @@ describe('Plugins', () => {
       vi.restoreAllMocks();
     });
 
+    it('rejects oversized configs before sending a remote request', async () => {
+      vi.mocked(shouldGenerateRemote).mockReturnValue(true);
+      vi.mocked(neverGenerateRemote).mockReturnValue(false);
+      const plugin = Plugins.find((p) => p.key === 'prompt-extraction');
+      await expect(
+        plugin?.action({
+          provider: mockProvider,
+          purpose: 'test',
+          injectVar: 'query',
+          n: 1,
+          delayMs: 0,
+          config: { systemPrompt: 'x'.repeat(30_000) },
+        }),
+      ).rejects.toThrow('30000-byte limit');
+      expect(fetchWithCache).not.toHaveBeenCalled();
+    });
+
     it('should call remote generation with correct parameters', async () => {
       // Mock both functions for this test
       vi.mocked(shouldGenerateRemote).mockReturnValue(true);

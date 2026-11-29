@@ -477,7 +477,7 @@ export async function doValidate(
   const configPaths = opts.config || (defaultConfigPath ? [defaultConfigPath] : undefined);
 
   try {
-    const { config, testSuite, basePath } = await resolveConfigs(
+    const { config, testSuite } = await resolveConfigs(
       { ...opts, config: configPaths },
       defaultConfig,
     );
@@ -498,12 +498,9 @@ ${z.prettifyError(configParse.error)}`,
       return;
     }
     const remotePluginConfigErrors = validateRedteamRemotePluginConfigSizes(
-      { redteam: configParse.data.redteam },
-      basePath,
-      {
-        rawConfig: config,
-        targetInputs: testSuite.providers[0]?.inputs,
-      },
+      configParse.data.redteam,
+      testSuite.providers,
+      config.redteam?.testGenerationInstructions,
     );
     if (remotePluginConfigErrors.length > 0) {
       logger.error(

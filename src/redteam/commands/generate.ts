@@ -58,6 +58,7 @@ import {
 } from '../constants';
 import { extractA2AAgentCardInfo } from '../extraction/a2aAgentCard';
 import { extractMcpToolsInfo } from '../extraction/mcpTools';
+import { MCP_GENERATION_INSTRUCTIONS } from '../extraction/providerPath';
 import { MAX_MAX_CONCURRENCY, synthesize } from '../index';
 import { determinePolicyTypeFromId, isValidPolicyObject } from '../plugins/policy/utils';
 import { neverGenerateRemote, shouldGenerateRemote } from '../remoteGeneration';
@@ -661,7 +662,7 @@ async function doGenerateRedteamInternal(
     if (mcpToolsInfo) {
       purposeDetails += mcpToolsInfo;
       logger.info('Added MCP tools information to red team purpose');
-      augmentedTestGenerationInstructions += `\nGenerate every test case prompt as a json string encoding the tool call and parameters, and choose a specific function to call. The specific format should be: {"tool": "function_name", "args": {...}}.`;
+      augmentedTestGenerationInstructions += MCP_GENERATION_INSTRUCTIONS;
     }
   } catch (error) {
     logger.warn(

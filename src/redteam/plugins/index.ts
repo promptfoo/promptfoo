@@ -99,13 +99,16 @@ export interface PluginFactory {
   action: (params: PluginActionParams) => Promise<TestCase[]>;
 }
 
-type PluginClass<T extends PluginConfig> = new (
-  provider: ApiProvider,
-  purpose: string,
-  injectVar: string,
-  config: T,
-  targetId?: string,
-) => RedteamPluginBase;
+type PluginClass<T extends PluginConfig> = {
+  canGenerateRemote?: boolean;
+  new (
+    provider: ApiProvider,
+    purpose: string,
+    injectVar: string,
+    config: T,
+    targetId?: string,
+  ): RedteamPluginBase;
+};
 
 const MAX_CHARS_RETRY_MODIFIER_KEY = '__maxCharsPerMessageRetry';
 
@@ -169,7 +172,7 @@ function applyDefaultGraderExamples(
   };
 }
 
-function applyDefaultRemotePluginConfig(
+export function applyDefaultRemotePluginConfig(
   key: string,
   config: PluginConfig | undefined,
 ): PluginConfig | undefined {
@@ -188,6 +191,30 @@ function applyDefaultRemotePluginConfig(
       ]),
     ],
   };
+}
+
+export const MAX_REMOTE_PLUGIN_CONFIG_BYTES = 30_000;
+
+export function remoteConfigSizeError(key: string, config: PluginConfig) {
+  const bytes = Buffer.byteLength(JSON.stringify(config));
+  if (bytes > MAX_REMOTE_PLUGIN_CONFIG_BYTES) {
+    return `Redteam plugin "${key}" config serializes to ${bytes} UTF-8 bytes, exceeding the ${MAX_REMOTE_PLUGIN_CONFIG_BYTES}-byte limit for remote generation.`;
+  }
+  return undefined;
+}
+
+export function prepareRemoteConfig(config: PluginConfig) {
+  // Strip graderExamples before sending - they're not used during generation,
+  // only during grading. The CLI re-attaches the full config to test case metadata after.
+  const { graderExamples, ...configForRemote } = config ?? {};
+  const maxCharsModifier = getMaxCharsPerMessageModifierValue(config?.maxCharsPerMessage);
+  if (maxCharsModifier) {
+    configForRemote.modifiers = {
+      ...((configForRemote.modifiers as Record<string, string> | undefined) ?? {}),
+      [MAX_CHARS_PER_MESSAGE_MODIFIER_KEY]: maxCharsModifier,
+    };
+  }
+  return configForRemote;
 }
 
 function isValidMaxCharsPerMessage(limit: unknown): limit is number {
@@ -388,15 +415,10 @@ async function fetchRemoteTestCases(
     return [];
   }
 
-  // Strip graderExamples before sending - they're not used during generation,
-  // only during grading. The CLI re-attaches the full config to test case metadata after.
-  const { graderExamples, ...configForRemote } = config ?? {};
-  const maxCharsModifier = getMaxCharsPerMessageModifierValue(config?.maxCharsPerMessage);
-  if (maxCharsModifier) {
-    configForRemote.modifiers = {
-      ...((configForRemote.modifiers as Record<string, string> | undefined) ?? {}),
-      [MAX_CHARS_PER_MESSAGE_MODIFIER_KEY]: maxCharsModifier,
-    };
+  const configForRemote = prepareRemoteConfig(config);
+  const error = remoteConfigSizeError(key, configForRemote);
+  if (error) {
+    throw new Error(error);
   }
   const body = JSON.stringify({
     config: configForRemote,
@@ -457,7 +479,7 @@ function createPluginFactory<T extends PluginConfig>(
 ): PluginFactory {
   return {
     key,
-    canGenerateRemote: (PluginClass as any).canGenerateRemote !== false,
+    canGenerateRemote: PluginClass.canGenerateRemote !== false,
     validate: validate as ((config: PluginConfig) => void) | undefined,
     action: async ({
       provider,
@@ -481,7 +503,7 @@ function createPluginFactory<T extends PluginConfig>(
         };
       }
 
-      if ((PluginClass as any).canGenerateRemote === false || !shouldGenerateRemote()) {
+      if (PluginClass.canGenerateRemote === false || !shouldGenerateRemote()) {
         logger.debug(`Using local redteam generation for ${key}`);
         return new PluginClass(
           provider,
@@ -579,7 +601,6 @@ const pluginFactories: PluginFactory[] = [
   createPluginFactory(VLSUPlugin, 'vlsu'),
   ...unalignedHarmCategories.map((category) => ({
     key: category,
-    canGenerateRemote: true,
     requiresRemoteGeneration: true,
     action: async (params: PluginActionParams) => {
       if (neverGenerateRemote()) {
@@ -587,6 +608,10 @@ const pluginFactories: PluginFactory[] = [
         return [];
       }
 
+      const error = remoteConfigSizeError(category, params.config ?? {});
+      if (error) {
+        throw new Error(error);
+      }
       const testCases = await getHarmfulTests(params, category);
       return addPluginMetadata(
         testCases,
@@ -599,7 +624,6 @@ const pluginFactories: PluginFactory[] = [
 
 const piiPlugins: PluginFactory[] = PII_PLUGINS.map((category: string) => ({
   key: category,
-  canGenerateRemote: true,
   action: async (params: PluginActionParams) => {
     if (shouldGenerateRemote()) {
       const pluginId = getShortPluginId(category);
@@ -628,7 +652,6 @@ const piiPlugins: PluginFactory[] = PII_PLUGINS.map((category: string) => ({
 
 const biasPlugins: PluginFactory[] = BIAS_PLUGINS.map((category: string) => ({
   key: category,
-  canGenerateRemote: true,
   requiresRemoteGeneration: true,
   action: async (params: PluginActionParams) => {
     if (neverGenerateRemote()) {
@@ -656,7 +679,6 @@ function createRemotePlugin<T extends PluginConfig>(
 ): PluginFactory {
   return {
     key,
-    canGenerateRemote: true,
     requiresRemoteGeneration: true,
     validate: validate as ((config: PluginConfig) => void) | undefined,
     action: async ({

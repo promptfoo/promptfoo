@@ -170,84 +170,35 @@ describe('Validate Command Exit Codes', () => {
       expect(process.exitCode).toBe(1);
     });
 
-    it('should set exit code 1 when a remote redteam plugin config exceeds 30000 UTF-8 bytes', async () => {
-      vi.mocked(shouldGenerateRemote).mockReturnValueOnce(true);
-      const oversizedSystemPrompt = 'a'.repeat(30_000);
-      const mockConfig = {
-        prompts: ['test prompt'],
-        providers: ['test-provider'],
-        redteam: {
-          plugins: [
-            {
-              id: 'prompt-extraction',
-              config: {
-                systemPrompt: oversizedSystemPrompt,
-              },
+    it.each(['systemPrompt', 'testGenerationInstructions'])(
+      'rejects remote generation with oversized %s',
+      async (field) => {
+        vi.mocked(shouldGenerateRemote).mockReturnValueOnce(true);
+        const oversized = 'a'.repeat(30_000);
+        const systemPrompt = field === 'systemPrompt' ? oversized : 'short';
+        vi.mocked(resolveConfigs).mockResolvedValue({
+          config: {
+            prompts: ['test prompt'],
+            providers: ['test-provider'],
+            redteam: {
+              testGenerationInstructions:
+                field === 'testGenerationInstructions' ? oversized : undefined,
+              plugins: [{ id: 'prompt-extraction', config: { systemPrompt } }],
             },
-          ],
-        },
-      };
+          } as UnifiedConfig,
+          testSuite: {
+            prompts: [{ raw: 'test prompt', label: 'test' }],
+            providers: [{ id: () => 'test-provider', callApi: async () => ({}) }],
+          },
+          basePath: '/test',
+        });
 
-      const mockValidTestSuite = {
-        prompts: [{ raw: 'test prompt', label: 'test' }],
-        providers: [{ id: () => 'test-provider', callApi: () => Promise.resolve({}) }],
-      };
-
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config: mockConfig as any,
-        testSuite: mockValidTestSuite as any,
-        basePath: '/test',
-      });
-
-      await doValidate({ config: ['redteam-config.yaml'] }, defaultConfig, defaultConfigPath);
-
-      const expectedBytes = Buffer.byteLength(
-        JSON.stringify({ systemPrompt: oversizedSystemPrompt }),
-        'utf8',
-      );
-      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('prompt-extraction'));
-      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining(`${expectedBytes}`));
-      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('30000'));
-      expect(logger.info).not.toHaveBeenCalledWith(
-        expect.stringContaining('Configuration is valid'),
-      );
-      expect(process.exitCode).toBe(1);
-    });
-
-    it('should preserve testGenerationInstructions and target inputs when validating remote plugin size', async () => {
-      vi.mocked(shouldGenerateRemote).mockReturnValueOnce(true);
-      const mockConfig = {
-        prompts: ['test prompt'],
-        providers: ['test-provider'],
-        redteam: {
-          testGenerationInstructions: 'g'.repeat(30_000),
-          plugins: [
-            {
-              id: 'prompt-extraction',
-              config: {
-                systemPrompt: 'short',
-              },
-            },
-          ],
-        },
-      };
-
-      const mockValidTestSuite = {
-        prompts: [{ raw: 'test prompt', label: 'test' }],
-        providers: [{ id: () => 'test-provider', callApi: () => Promise.resolve({}) }],
-      };
-
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config: mockConfig as any,
-        testSuite: mockValidTestSuite as any,
-        basePath: '/test',
-      });
-
-      await doValidate({ config: ['redteam-config.yaml'] }, defaultConfig, defaultConfigPath);
-
-      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('prompt-extraction'));
-      expect(process.exitCode).toBe(1);
-    });
+        await doValidate({ config: ['redteam-config.yaml'] }, defaultConfig, defaultConfigPath);
+        expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('prompt-extraction'));
+        expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('30000'));
+        expect(process.exitCode).toBe(1);
+      },
+    );
   });
 
   describe('Command registration', () => {

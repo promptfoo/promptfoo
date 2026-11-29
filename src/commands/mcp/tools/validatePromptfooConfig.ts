@@ -59,7 +59,7 @@ export function registerValidatePromptfooConfigTool(server: McpServer) {
         const configPathsArray =
           configPaths || (process.cwd() ? ['promptfooconfig.yaml'] : undefined);
 
-        const { config, testSuite, basePath } = await resolveConfigs(
+        const { config, testSuite } = await resolveConfigs(
           { config: configPathsArray },
           defaultConfig,
         );
@@ -92,12 +92,9 @@ export function registerValidatePromptfooConfigTool(server: McpServer) {
 
         if (configParse.success && suiteParse.success) {
           const remotePluginConfigErrors = validateRedteamRemotePluginConfigSizes(
-            { redteam: configParse.data.redteam },
-            basePath,
-            {
-              rawConfig: config,
-              targetInputs: testSuite.providers[0]?.inputs,
-            },
+            configParse.data.redteam,
+            testSuite.providers,
+            config.redteam?.testGenerationInstructions,
           );
           if (remotePluginConfigErrors.length > 0) {
             validationResults.errors.push(

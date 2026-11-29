@@ -365,6 +365,26 @@ function resolvePluginConfigWithMaxChars(
   };
 }
 
+export function buildPluginGenerationConfig(
+  config: RedteamPluginObject['config'],
+  maxCharsPerMessage?: number,
+  language?: string,
+  inputs?: Inputs,
+  testGenerationInstructions?: string,
+) {
+  const pluginConfig = resolvePluginConfigWithMaxChars(config, maxCharsPerMessage);
+  return {
+    ...pluginConfig,
+    ...(language ? { language } : {}),
+    ...(inputs && Object.keys(inputs).length ? { inputs } : {}),
+    modifiers: buildRedteamModifiers({
+      maxCharsPerMessage,
+      pluginConfig,
+      testGenerationInstructions,
+    }),
+  };
+}
+
 function buildRedteamModifiers({
   maxCharsPerMessage,
   pluginConfig,
@@ -1379,17 +1399,13 @@ export async function synthesize({
           delayMs: delay || 0,
           targetId: cloudTargetId,
           redteamGenerationContext,
-          config: {
-            ...resolvePluginConfigWithMaxChars(plugin.config, maxCharsPerMessage),
-            ...(lang ? { language: lang } : {}),
-            // Pass inputs to plugin for multi-variable test case generation
-            ...(hasMultipleInputs ? { inputs } : {}),
-            modifiers: buildRedteamModifiers({
-              maxCharsPerMessage,
-              pluginConfig: plugin.config,
-              testGenerationInstructions,
-            }),
-          },
+          config: buildPluginGenerationConfig(
+            plugin.config,
+            maxCharsPerMessage,
+            lang,
+            inputs,
+            testGenerationInstructions,
+          ),
         });
         {
           const langKey = lang;
