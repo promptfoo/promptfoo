@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Eval from '../../../src/models/eval';
 import { ResultFailureReason } from '../../../src/types/index';
+import { resultIsForTestCase } from '../../../src/util/comparison';
 import { filterTestsByResults } from '../../../src/util/eval/filterTestsUtil';
 import * as util from '../../../src/util/index';
 
@@ -176,6 +177,44 @@ describe('filterTestsUtil', () => {
         expect(result).toHaveLength(1);
         expect(result[0]?.vars?.var1).toBe('test3');
       });
+
+      it.each([
+        [true, ['second criterion']],
+        [false, ['first criterion', 'second criterion']],
+      ])(
+        'preserves named cases with identical vars (first succeeds: %s)',
+        async (firstSucceeds, names) => {
+          const tests = [
+            { description: 'first criterion', vars: { name: 'there' } },
+            { description: 'second criterion', vars: { name: 'there' } },
+          ];
+          vi.mocked(util.resultIsForTestCase).mockImplementation(resultIsForTestCase);
+          vi.mocked(util.readOutput).mockResolvedValueOnce({
+            evalId: null,
+            results: {
+              version: 2,
+              timestamp: new Date().toISOString(),
+              results: tests.map((test, index) => ({
+                ...mockResults[index],
+                testCase: { ...test },
+                vars: test.vars,
+                success: index === 0 && firstSucceeds,
+              })),
+              table: { head: { prompts: [], vars: [] }, body: [] },
+              stats: createFailedStats(),
+            },
+            config: {},
+            shareableUrl: null,
+          });
+          const result = await filterTestsByResults(
+            { ...mockTestSuite, tests },
+            'results.json',
+            (row) => !row.success,
+          );
+
+          expect(result.map((test) => test.description)).toEqual(names);
+        },
+      );
 
       it('should return empty array if no results match filter', async () => {
         const result = await filterTestsByResults(mockTestSuite, 'results.json', () => false);

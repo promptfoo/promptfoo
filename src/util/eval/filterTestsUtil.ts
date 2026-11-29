@@ -1,6 +1,11 @@
 import logger from '../../logger';
 import Eval from '../../models/eval';
-import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
+import {
+  deduplicateTestCases,
+  extractRuntimeVars,
+  filterRuntimeVars,
+  getTestCaseDeduplicationKey,
+} from '../../util/comparison';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
@@ -12,6 +17,14 @@ type Tests = NonNullable<TestSuite['tests']>;
  */
 type ResultFilterFn = (result: EvaluateResult) => boolean;
 type TestFilterFn = (test: TestCase) => boolean;
+
+function getResultTestKey(result: EvaluateResult): string {
+  return getTestCaseDeduplicationKey({
+    vars: result.vars,
+    description: result.testCase?.description,
+    metadata: result.testCase?.metadata,
+  });
+}
 
 /**
  * Merges defaultTest.vars into a test case's vars for comparison purposes.
@@ -185,7 +198,7 @@ export async function filterTestsByResults(
   for (const result of filteredResults) {
     for (const testWithDefaults of matchedTestsWithDefaults) {
       if (resultIsForTestCase(result, testWithDefaults)) {
-        matchedResultKeys.add(JSON.stringify(filterRuntimeVars(result.vars)));
+        matchedResultKeys.add(getResultTestKey(result));
         break;
       }
     }
@@ -193,7 +206,7 @@ export async function filterTestsByResults(
 
   // Extract tests from unmatched results
   for (const result of filteredResults) {
-    const resultKey = JSON.stringify(filterRuntimeVars(result.vars));
+    const resultKey = getResultTestKey(result);
 
     // Skip if this result already matched a config test
     if (matchedResultKeys.has(resultKey)) {
@@ -210,7 +223,7 @@ export async function filterTestsByResults(
       continue;
     }
 
-    // Skip if we already extracted a test with these vars (dedup within extraction)
+    // Do not extract a second copy of the same test.
     if (extractedTestKeys.has(resultKey)) {
       continue;
     }
@@ -225,7 +238,7 @@ export async function filterTestsByResults(
       // Intentionally omit: provider (security - may contain stale credentials)
     };
     extractedTests.push(extractedTest);
-    extractedTestKeys.add(JSON.stringify(filterRuntimeVars(extractedTest.vars)));
+    extractedTestKeys.add(resultKey);
   }
 
   if (extractedTests.length > 0) {
