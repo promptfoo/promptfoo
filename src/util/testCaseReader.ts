@@ -30,16 +30,19 @@ import { parseAzureBlobUri, readAzureBlobText, sanitizeAzureBlobUriForError } fr
 import { maybeLoadConfigFromExternalFile, nestedTextPath } from './file';
 import { isJavascriptFile } from './fileExtensions';
 import { renderEnvOnlyInObject } from './render';
+import { collectConfigTests } from './sanitizer';
 import { getExcelWorkbookPath, parseXlsxFile } from './xlsx';
 import { loadYaml } from './yamlLoad';
 
 import type {
   CsvRow,
   EnvOverrides,
+  EvalRuntimeOptions,
   ProviderOptions,
   TestCase,
   TestCaseWithVarsFile,
   TestSuiteConfig,
+  UnifiedConfig,
 } from '../types/index';
 
 type StandaloneTestsFileMetadata = {
@@ -529,6 +532,53 @@ function absoluteVarsFileReference(value: string, basePath: string): string {
 
 function expandsVarArrays(row: TestCase): boolean {
   return !getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') && !row.options?.disableVarExpansion;
+}
+
+// Saved data without an authored config row must not gain nested loaders on replay.
+// Scalar paths and expanded string alternatives predate nested file support.
+export function protectSavedVars(test: TestCase, expand = false): void {
+  const values = Object.values(test.vars ?? {}).flatMap((value) =>
+    expand && isVarAlternatives(value) ? value : [value],
+  );
+  const refs = collectVarReferences(values.filter((value) => typeof value === 'object'));
+  if (refs.length) {
+    const origin = test.metadata?.__promptfoo;
+    const existing = Array.isArray(origin?.varsFileRefs) ? origin.varsFileRefs : [];
+    test.metadata = {
+      ...test.metadata,
+      __promptfoo: {
+        ...origin,
+        varsFileRefs: [...new Set([...existing, ...refs.map(referenceHash)])],
+      },
+    };
+  }
+}
+
+// Old snapshots inlined vars files without recording their origin. Protect those
+// references before rebasing paths or running extension hooks.
+export function configForReplay(record: {
+  config: Partial<UnifiedConfig>;
+  runtimeOptions?: EvalRuntimeOptions;
+}): Partial<UnifiedConfig> {
+  const { config, runtimeOptions } = record;
+  if (runtimeOptions?.nestedFileVars === true) {
+    return config;
+  }
+  const rows = collectConfigTests(config).filter((row): row is TestCase =>
+    Boolean(row && typeof row === 'object'),
+  );
+  const tests = new Set<unknown>(Array.isArray(config.tests) ? config.tests : []);
+  const defaults = typeof config.defaultTest === 'object' ? config.defaultTest.options : undefined;
+  const expand = cliState.withEnv(config.env, () => !getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION'));
+  // A shared row can feed multiple cases with different expansion settings.
+  const shared = rows.every((row) => !row.options?.disableVarExpansion);
+  for (const row of rows) {
+    if (row.vars && typeof row.vars === 'object' && !Array.isArray(row.vars)) {
+      const disabled = row.options?.disableVarExpansion ?? defaults?.disableVarExpansion;
+      protectSavedVars(row, expand && (tests.has(row) ? !disabled : shared));
+    }
+  }
+  return config;
 }
 
 async function resolveVarPaths(test: TestCase, nestedBase: string, scalarBase?: string) {

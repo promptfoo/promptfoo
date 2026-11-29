@@ -66,6 +66,7 @@ export function resolveVariables(
   let resolved: boolean;
   const regex = /\{\{\s*(\w+)\s*\}\}/; // Matches {{variableName}}, {{ variableName }}, etc.
 
+  const deferred = new Map<string, RegExpExecArray>();
   let iterations = 0;
   do {
     resolved = true;
@@ -83,27 +84,28 @@ export function resolveVariables(
         continue;
       }
       const [, source] = match;
-      const protectedSource =
-        skipResolveVars?.includes(source) || varsResolvedFromSkipped?.has(source);
-      if (protectedSource) {
-        varsResolvedFromSkipped?.add(key);
+      if (skipResolveVars?.includes(source) || varsResolvedFromSkipped?.has(source)) {
+        deferred.set(key, match);
+        continue;
       }
-      if (
-        protectedSource &&
-        autoWrapRawIfPartialNunjucks(value) === value &&
-        !referencesUndefinedVariables(value, variables)
-      ) {
-        // Render authored filters and adjacent expressions once, passing register contents as data.
-        variables[key] = (engine ?? getNunjucksEngine()).renderString(value, variables);
-      } else {
-        // Replace one ordinary reference per pass; replacing all can expand recursive aliases exponentially.
-        variables[key] = value.replace(match[0], () => String(variables[source]));
-      }
+      // Replace one reference per pass to bound the growth of recursive aliases.
+      variables[key] = value.replace(match[0], () => String(variables[source]));
       resolved = false;
     }
     iterations++;
   } while (!resolved && iterations < 5);
 
+  // Resolve ordinary dependencies first. Render register aliases just once so that
+  // templates embedded in register contents remain literal.
+  for (const [key, [placeholder, source]] of deferred) {
+    const value = variables[key] as string;
+    variables[key] =
+      autoWrapRawIfPartialNunjucks(value) === value &&
+      !referencesUndefinedVariables(value, variables)
+        ? (engine ?? getNunjucksEngine()).renderString(value, variables)
+        : value.replace(placeholder, () => String(variables[source]));
+    varsResolvedFromSkipped?.add(key);
+  }
   return variables;
 }
 

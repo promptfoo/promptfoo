@@ -9,7 +9,8 @@ describe('renderPrompt with skipRenderVars', () => {
       alias: '{{ saved }}',
       greeting: '{{ saved }} / {{ name | upper }}',
       missing: '{{ saved }} / {{ purpose | trim }}',
-      name: 'Ada',
+      name: '{{ first }}',
+      first: 'Ada',
     };
     setRuntimeFileVarNames(vars, ['saved']);
     const expected =

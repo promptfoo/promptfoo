@@ -20,6 +20,7 @@ import { accumulateNamedMetric } from '../util/namedMetrics';
 import { writeMultipleOutputs } from '../util/output';
 import { getOutputFileFormat } from '../util/outputFormats';
 import { shouldShareResults } from '../util/sharing';
+import { configForReplay } from '../util/testCaseReader';
 import { accumulateGradingTokenUsage, accumulateResponseTokenUsage } from '../util/tokenUsageUtils';
 
 import type { PromptMetrics } from '../types/index';
@@ -78,7 +79,7 @@ async function resolveRetryConfigs(
 
   const configs = cmdObj.config
     ? await resolveConfigs({ config: [cmdObj.config], ...providerFilterOptions }, {})
-    : await resolveConfigs(providerFilterOptions, originalEval.config);
+    : await resolveConfigs(providerFilterOptions, configForReplay(originalEval));
 
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label in doEval. Replay both stages so the retried provider

@@ -789,6 +789,16 @@ export function stripTestProviderPromptSelectors<T>(test: T): T {
   return mapTestProviderRefs(test, stripProviderPromptSelectors);
 }
 
+export const collectConfigTests = (value: Partial<UnifiedConfig>) => [
+  ...(Array.isArray(value.tests) ? value.tests : []),
+  value.defaultTest,
+  ...(value.scenarios ?? []).flatMap((scenario) =>
+    typeof scenario === 'object'
+      ? [...(scenario.config ?? []), ...(Array.isArray(scenario.tests) ? scenario.tests : [])]
+      : [],
+  ),
+];
+
 /** Sanitize exported/shared configuration while preserving safe tracing env references. */
 export function sanitizeConfigForOutput(
   config: Partial<UnifiedConfig>,
@@ -838,17 +848,8 @@ export function sanitizeConfigForOutput(
     shouldStripMetadata: stripMetadata,
     shouldStripResponseOutput: stripOutput,
   } = options;
-  const collectTests = (value: Partial<UnifiedConfig>) => [
-    ...(Array.isArray(value.tests) ? value.tests : []),
-    value.defaultTest,
-    ...(value.scenarios ?? []).flatMap((scenario) =>
-      typeof scenario === 'object'
-        ? [...(scenario.config ?? []), ...(Array.isArray(scenario.tests) ? scenario.tests : [])]
-        : [],
-    ),
-  ];
-  const sourceTests = collectTests(safe);
-  for (const [index, test] of collectTests(sanitized).entries()) {
+  const sourceTests = collectConfigTests(safe);
+  for (const [index, test] of collectConfigTests(sanitized).entries()) {
     if (!test || typeof test !== 'object') {
       continue;
     }

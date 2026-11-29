@@ -13,7 +13,12 @@ import { isSafeMode } from '../../../src/util/safeMode';
 import { mockProcessEnv } from '../../util/utils';
 import type { Command } from 'commander';
 
-import type { CommandLineOptions, EvaluateOptions, TestSuite } from '../../../src/types/index';
+import type {
+  AtomicTestCase,
+  CommandLineOptions,
+  EvaluateOptions,
+  TestSuite,
+} from '../../../src/types/index';
 
 vi.mock('../../../src/evaluator', async (importOriginal) => {
   return {
@@ -687,6 +692,43 @@ describe('evaluateOptions behavior', () => {
         ]);
       } finally {
         findByIdSpy.mockRestore();
+      }
+    });
+
+    it.each([true, false])('replays nested paths with legacy snapshot = %s', async (legacy) => {
+      const file = path.join(tmpDir, 'nested.txt');
+      const ref = `file://${file}`;
+      fs.writeFileSync(file, 'contents');
+      const config = writeTempConfig(tmpDir, 'nested.yaml', {
+        providers: ['echo'],
+        prompts: ['{{ data.path }}'],
+        tests: [{ vars: { data: { path: ref } } }],
+      });
+      await doEval({ table: false, write: false, config: [config] }, {}, undefined, {});
+      const initial = evaluateMock.mock.calls.at(-1)?.[1] as Eval;
+      const saved = new Eval(JSON.parse(JSON.stringify(initial.config)), {
+        id: 'eval-replay-nested',
+        persisted: true,
+        runtimeOptions: legacy ? {} : initial.runtimeOptions,
+      });
+      const spy = vi.spyOn(Eval, 'findById').mockResolvedValue(saved);
+      try {
+        const command = { table: false, resume: saved.id };
+        await doEval(command, {}, undefined, {});
+        const suite = evaluateMock.mock.calls.at(-1)?.[0] as TestSuite;
+        const [result] = await evaluatorModule.runEval({
+          test: suite.tests![0] as AtomicTestCase,
+          prompt: suite.prompts[0],
+          provider: suite.providers[0],
+          testIdx: 0,
+          promptIdx: 0,
+          repeatIndex: 0,
+          delay: 0,
+          isRedteam: false,
+        });
+        expect(result.response?.output).toBe(legacy ? ref : 'contents');
+      } finally {
+        spy.mockRestore();
       }
     });
 

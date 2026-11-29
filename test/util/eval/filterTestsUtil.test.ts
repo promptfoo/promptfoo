@@ -1080,7 +1080,7 @@ describe('filterTestsUtil', () => {
           promptIdx: 0,
           testIdx: 0,
           testCase: {
-            vars: { prompt: 'runtime generated cipher test' },
+            vars: { prompt: 'runtime generated cipher test', data: { ref: 'file://private.txt' } },
             metadata: { pluginId: 'cipher-code' },
             assert: [{ type: 'llm-rubric', value: 'test' }],
           },
@@ -1112,7 +1112,11 @@ describe('filterTestsUtil', () => {
 
       // Should extract the runtime-generated test
       expect(result).toHaveLength(1);
-      expect(result[0]?.vars).toEqual({ prompt: 'runtime generated cipher test' });
+      expect(result[0]?.vars).toEqual({
+        prompt: 'runtime generated cipher test',
+        data: { ref: 'file://private.txt' },
+      });
+      expect(result[0]?.metadata?.__promptfoo?.varsFileRefs).toHaveLength(1);
       expect(result[0]?.metadata?.pluginId).toBe('cipher-code');
     });
 

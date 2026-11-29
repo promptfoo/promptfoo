@@ -58,7 +58,7 @@ import {
 import { promptfooCommand } from '../util/promptfooCommand';
 import { checkProviderApiKeys } from '../util/provider';
 import { shouldShareResults } from '../util/sharing';
-import { resolveTestsWatchPaths } from '../util/testCaseReader';
+import { configForReplay, resolveTestsWatchPaths } from '../util/testCaseReader';
 import { TokenUsageTracker } from '../util/tokenUsage';
 import { isUuid } from '../util/uuid';
 import { deleteErrorResults, getErrorResultIds, recalculatePromptMetrics } from './retry';
@@ -122,7 +122,7 @@ async function resolveReplayConfigs(
     );
   }
 
-  let replayConfig = evalRecord.config;
+  let replayConfig = configForReplay(evalRecord);
   if (replayConfig.tracing?.provider) {
     const renderedReplayConfig = renderConfigEnvTemplates(replayConfig);
     replayConfig = {
@@ -858,6 +858,7 @@ async function doEvalWithEnv(
 
     const runtimeOptions: EvalRuntimeOptions = {
       ...options,
+      nestedFileVars: true,
       ...(providerFilter ? { providerFilter } : {}),
     };
 
