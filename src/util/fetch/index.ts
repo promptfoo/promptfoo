@@ -685,11 +685,10 @@ export function isTransientError(response: Response): boolean {
   }
 }
 
-export type { FetchOptions } from './types';
 /**
  * Fetch with automatic retries and rate limit handling
  */
-export { readWithResponseDeadline };
+export type { FetchOptions } from './types';
 
 /**
  * Decide what to do with a rate-limited response inside `fetchWithRetries`.

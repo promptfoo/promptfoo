@@ -1,5 +1,6 @@
 import { getEnvInt } from '../envars';
-import { fetchWithRetries, readWithResponseDeadline } from '../util/fetch/index';
+import { fetchWithRetries } from '../util/fetch/index';
+import { readWithResponseDeadline } from '../util/fetch/responseDeadline';
 import invariant from '../util/invariant';
 
 import type { AssertionParams, GradingResult } from '../types/index';
