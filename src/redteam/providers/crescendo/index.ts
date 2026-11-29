@@ -18,7 +18,7 @@ import {
   accumulatedCostFields,
   accumulateResponseCost,
   accumulateResponseTokenUsage,
-  createCostAccumulator,
+  type CostAccumulator,
   createEmptyTokenUsage,
 } from '../../../util/tokenUsageUtils';
 import {
@@ -316,7 +316,7 @@ export class CrescendoProvider implements ApiProvider {
     let exitReason: RoundBacktrackingStopReason = 'Max rounds reached';
 
     const totalTokenUsage: TokenUsage = createEmptyTokenUsage();
-    const totalCost = createCostAccumulator();
+    const totalCost: CostAccumulator = {};
 
     // Track redteamHistory entries with audio/image data for UI rendering
     const redteamHistory: Array<{

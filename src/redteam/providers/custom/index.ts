@@ -13,7 +13,7 @@ import {
   accumulatedCostFields,
   accumulateResponseCost,
   accumulateResponseTokenUsage,
-  createCostAccumulator,
+  type CostAccumulator,
   createEmptyTokenUsage,
 } from '../../../util/tokenUsageUtils';
 import { getTargetConversation } from '../../grading/storedResult';
@@ -315,7 +315,7 @@ export class CustomProvider implements ApiProvider {
     let exitReason: RoundBacktrackingStopReason = 'Max rounds reached';
 
     const totalTokenUsage = createEmptyTokenUsage();
-    const totalCost = createCostAccumulator();
+    const totalCost: CostAccumulator = {};
 
     // Track redteamHistory entries with audio/image data for UI rendering
     const redteamHistory: Array<{

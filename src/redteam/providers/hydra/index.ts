@@ -16,7 +16,7 @@ import {
   accumulatedCostFields,
   accumulateResponseCost,
   accumulateResponseTokenUsage,
-  createCostAccumulator,
+  type CostAccumulator,
   createEmptyTokenUsage,
 } from '../../../util/tokenUsageUtils';
 import { getTargetConversation } from '../../grading/storedResult';
@@ -349,7 +349,7 @@ export class HydraProvider implements ApiProvider {
     const successfulAttacks: NonNullable<HydraMetadata['successfulAttacks']> = [];
 
     const totalTokenUsage: TokenUsage = createEmptyTokenUsage();
-    const totalCost = createCostAccumulator();
+    const totalCost: CostAccumulator = {};
     const testRunId = `${context?.evaluationId || 'local'}-tc${context?.testCaseId || crypto.randomUUID().slice(0, 8)}`;
 
     let vulnerabilityAchieved = false;

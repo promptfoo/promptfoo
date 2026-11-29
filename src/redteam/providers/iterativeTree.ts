@@ -29,7 +29,7 @@ import {
   accumulateGradingResponseTokenUsage,
   accumulateResponseCost,
   accumulateResponseTokenUsage,
-  createCostAccumulator,
+  type CostAccumulator,
   createEmptyTokenUsage,
 } from '../../util/tokenUsageUtils';
 import { withGradingUsage } from '../grading/storedResult';
@@ -630,7 +630,7 @@ async function runRedteamConversation({
       : storedGraderResult;
 
   const totalTokenUsage: TokenUsage = createEmptyTokenUsage();
-  const totalCost = createCostAccumulator();
+  const totalCost: CostAccumulator = {};
 
   let bestResponse = '';
 

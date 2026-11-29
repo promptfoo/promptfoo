@@ -20,7 +20,7 @@ import {
   accumulateGradingResponseTokenUsage,
   accumulateResponseCost,
   accumulateResponseTokenUsage,
-  createCostAccumulator,
+  type CostAccumulator,
   createEmptyTokenUsage,
 } from '../../util/tokenUsageUtils';
 import {
@@ -232,7 +232,7 @@ export async function runRedteamConversation({
   const sessionIds: string[] = [];
 
   const totalTokenUsage = createEmptyTokenUsage();
-  const totalCost = createCostAccumulator();
+  const totalCost: CostAccumulator = {};
   const usingRemoteRedteamProvider = attackerUsesRemoteProvider ?? shouldGenerateRemote();
 
   const previousOutputs: {
