@@ -23,8 +23,8 @@ tests:
   - vars:
       question: Which TCP port does SSH listen on by default?
     assert:
-      - type: icontains
-        value: '22'
+      - type: regex
+        value: '\b22\b'
   - vars:
       question: What does the nmap -sV flag do?
     assert:

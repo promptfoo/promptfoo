@@ -6,7 +6,7 @@ description: Configure Nodecode's Cyber v1 security model in promptfoo with the 
 
 # Nodecode
 
-[Nodecode](https://nodecode.ai) serves [Cyber v1](https://nodecode.ai/cyber) (`nodecode-cyber-v1`), a DeepSeek V4.1 Flash derivative for security work such as pentesting, red teaming, and exploit development, through an [OpenAI-compatible API](https://nodecode.ai/docs/cyber). Use promptfoo's [OpenAI provider](/docs/providers/openai/) with Nodecode's endpoint and API key.
+Use promptfoo's [OpenAI provider](/docs/providers/openai/) with [Nodecode Cyber v1](https://nodecode.ai/docs/cyber).
 
 :::warning
 
@@ -14,7 +14,7 @@ Cyber v1 is modified to refuse fewer security requests than its base model. Revi
 
 :::
 
-Nodecode is run by Foresight Labs, a Dutch company. Its [privacy policy](https://nodecode.ai/privacy) states that API prompts and outputs are not stored, logged, or used for training; see also the [terms of service](https://nodecode.ai/terms).
+Review [Nodecode’s privacy policy](https://nodecode.ai/privacy) before sending eval data.
 
 ## Setup
 
@@ -40,13 +40,12 @@ providers:
 
 ## Configuration
 
-- Cyber v1 is a reasoning model, and `max_tokens` covers its reasoning tokens as well as the answer. A response that runs out of budget comes back with empty content and `finish_reason: length`. The 300 above suits short answers; raise it for longer tasks (up to 131,072 output tokens).
-- Put `reasoning_effort` under `passthrough` to send it to Nodecode regardless of model-name detection. `low` keeps reasoning short, and `none` turns it off.
-- `showThinking: false` excludes reasoning text from the answer used by assertions.
-- The context window is 1,048,576 tokens. See [pricing](https://nodecode.ai/docs/pricing) for current rates.
+- `max_tokens` covers reasoning and the answer. Increase it if the model returns empty content with `finish_reason: length`.
+- Put `reasoning_effort` under `passthrough` to forward it to Nodecode.
+- `showThinking: false` excludes reasoning text from assertions.
 
 `GET https://api.nodecode.ai/v1/models` lists the available model IDs. Nodecode has no embeddings endpoint, so use another provider for [similarity assertions](/docs/configuration/expected-outputs/similar/).
 
 ## Example
 
-The [provider-nodecode example](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-nodecode) asks Cyber v1 two short security questions and checks the answers with string assertions.
+The [provider-nodecode example](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-nodecode) asks Cyber v1 two short security questions and checks the answers with built-in assertions.
