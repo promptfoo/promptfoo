@@ -22,29 +22,26 @@ interface ShareModalProps {
   onShare: (id: string) => Promise<string>;
 }
 
-const ShareModal = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
+function ShareModal(props: ShareModalProps) {
+  return props.open ? <ShareDialog key={props.evalId} {...props} /> : null;
+}
+
+const ShareDialog = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const [copied, setCopied] = useState(false);
   const [showNeedsSignup, setShowNeedsSignup] = useState(false);
   const [shareUrl, setShareUrl] = useState<string>('');
-  const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const generateShareUrl = useEffectEvent((id: string) => onShare(id));
 
   useEffect(() => {
-    setCopied(false);
-    setShowNeedsSignup(false);
-    setShareUrl('');
-    setError(null);
-    setIsLoading(false);
-
-    if (!open || !evalId) {
+    if (!evalId) {
       return;
     }
-
     let active = true;
     const handleShare = async () => {
+      let message = 'Failed to check share domain';
       try {
         const response = await callApi(`/results/share/check-domain?id=${evalId}`);
         const data = (await response.json()) as {
@@ -56,36 +53,24 @@ const ShareModal = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
         if (!active) {
           return;
         }
-        if (response.ok) {
-          const isPublicDomain = data.domain.includes('promptfoo.app');
-          if (isPublicDomain && !data.isCloudEnabled) {
-            setShowNeedsSignup(true);
-            return;
-          }
+        if (!response.ok) {
+          setError(data.error || message);
+          return;
+        }
+        if (data.domain.includes('promptfoo.app') && !data.isCloudEnabled) {
+          setShowNeedsSignup(true);
+          return;
+        }
 
-          setIsLoading(true);
-          try {
-            const url = await generateShareUrl(evalId);
-            if (active) {
-              setShareUrl(url);
-            }
-          } catch (error) {
-            if (active) {
-              logger.error('Failed to generate share URL', { error, evalId });
-              setError('Failed to generate share URL');
-            }
-          } finally {
-            if (active) {
-              setIsLoading(false);
-            }
-          }
-        } else {
-          setError(data.error || 'Failed to check share domain');
+        message = 'Failed to generate share URL';
+        const url = await generateShareUrl(evalId);
+        if (active) {
+          setShareUrl(url);
         }
       } catch (error) {
         if (active) {
-          console.error('Failed to check share domain:', error);
-          setError('Failed to check share domain');
+          logger.error(message, { error, evalId });
+          setError(message);
         }
       }
     };
@@ -94,7 +79,7 @@ const ShareModal = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
     return () => {
       active = false;
     };
-  }, [open, evalId]);
+  }, [evalId]);
 
   const handleCopyClick = () => {
     if (inputRef.current) {
@@ -104,27 +89,20 @@ const ShareModal = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
     }
   };
 
-  const handleClose = () => {
-    onClose();
-    setCopied(false);
-    setShareUrl('');
-    setError(null);
-  };
-
   const handleConfirm = async () => {
     window.open('https://www.promptfoo.app', '_blank');
   };
 
   if (error) {
     return (
-      <Dialog open={open} onOpenChange={(isOpen) => !isOpen && handleClose()}>
+      <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>Error</DialogTitle>
           </DialogHeader>
           <DialogDescription className="text-destructive">{error}</DialogDescription>
           <DialogFooter>
-            <Button onClick={handleClose} variant="outline">
+            <Button onClick={onClose} variant="outline">
               Close
             </Button>
           </DialogFooter>
@@ -134,7 +112,7 @@ const ShareModal = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
   }
 
   return (
-    <Dialog open={open} onOpenChange={(isOpen) => !isOpen && handleClose()}>
+    <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
       <DialogContent className="max-w-[660px]">
         {showNeedsSignup ? (
           <>
@@ -156,12 +134,10 @@ const ShareModal = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
               </a>
             </DialogDescription>
             <DialogFooter>
-              <Button onClick={handleClose} variant="outline">
+              <Button onClick={onClose} variant="outline">
                 Close
               </Button>
-              <Button onClick={handleConfirm} disabled={isLoading}>
-                Take me there
-              </Button>
+              <Button onClick={handleConfirm}>Take me there</Button>
             </DialogFooter>
           </>
         ) : shareUrl ? (
@@ -186,7 +162,7 @@ const ShareModal = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
               </p>
             </div>
             <DialogFooter>
-              <Button onClick={handleClose} variant="outline">
+              <Button onClick={onClose} variant="outline">
                 Close
               </Button>
             </DialogFooter>
