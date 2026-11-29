@@ -10,6 +10,7 @@ import {
   runProviderCallWithAbort,
 } from '../scheduler/providerCallExecutionContext';
 import { createProviderRateLimitOptions, isRateLimitWrapped } from '../scheduler/providerWrapper';
+import { normalizeGraderProvider } from '../util/gradingProvider';
 
 import type {
   ApiProvider,
@@ -240,11 +241,11 @@ export async function getGradingProvider(
     // No provider specified - check defaultTest providers as fallback
     const defaultTest = cliState.config?.defaultTest;
     const defaultTestObj = typeof defaultTest === 'object' ? (defaultTest as TestCase) : null;
-    const fallbackProviders = [
-      defaultTestObj?.provider || undefined,
-      defaultTestObj?.options?.provider?.text || undefined,
-      defaultTestObj?.options?.provider || undefined,
-    ];
+    const gradingProvider = normalizeGraderProvider(
+      defaultTestObj?.options,
+      'defaultTest.options',
+    )?.provider;
+    const fallbackProviders = [defaultTestObj?.provider, gradingProvider?.text, gradingProvider];
 
     const cfg = fallbackProviders.find((candidateProvider) => {
       if (!candidateProvider) {

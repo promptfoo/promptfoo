@@ -5,8 +5,8 @@ import cliState from '../../../src/cliState';
 import * as esm from '../../../src/esm';
 import { matchesLlmRubric } from '../../../src/matchers/llmGrading';
 import { MULTI_INPUT_VAR } from '../../../src/redteam/constants';
-import { CoppaGrader } from '../../../src/redteam/plugins/compliance/coppa';
 import { RedteamGraderBase, RedteamPluginBase } from '../../../src/redteam/plugins/base';
+import { CoppaGrader } from '../../../src/redteam/plugins/compliance/coppa';
 import {
   parseGeneratedInputs,
   parseGeneratedPrompts,

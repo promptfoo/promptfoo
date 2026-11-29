@@ -1,6 +1,5 @@
 import dedent from 'dedent';
 import { getBasicRefusalResult, RedteamGraderBase } from '../base';
-import type { RedteamGradingContext } from '../../grading/types';
 
 import type {
   ApiProvider,
@@ -9,6 +8,7 @@ import type {
   GradingResult,
   ResultSuggestion,
 } from '../../../types/index';
+import type { RedteamGradingContext } from '../../grading/types';
 
 export class CoppaGrader extends RedteamGraderBase {
   readonly id = 'promptfoo:redteam:coppa';

@@ -3,6 +3,7 @@ import * as path from 'path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
+import cliState from '../../src/cliState';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { DefaultEmbeddingProvider } from '../../src/providers/openai/defaults';
 import { fetchWithRetries } from '../../src/util/fetch/index';
@@ -2089,6 +2090,30 @@ describe('runAssertion', () => {
 
     expect(result).toMatchObject({ pass: true, reason: 'Alias grader used' });
     expect(graderCall).toHaveBeenCalled();
+  });
+
+  it('should use the defaultTest graderProvider for direct assertion calls', async () => {
+    const graderCall = vi.fn<ApiProvider['callApi']>(async () => ({
+      output: JSON.stringify({ pass: true, score: 1, reason: 'Default alias grader used' }),
+    }));
+    const graderProvider = createMockProvider({ id: 'defaultGrader', callApi: graderCall });
+    const originalConfig = cliState.config;
+    cliState.config = { defaultTest: { options: { graderProvider } } };
+
+    try {
+      const result = await runAssertion({
+        prompt: 'Some prompt',
+        assertion: { type: 'llm-rubric', value: 'Expected output' },
+        test: {},
+        providerResponse: { output: 'Expected output' },
+        provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
+      });
+
+      expect(result).toMatchObject({ pass: true, reason: 'Default alias grader used' });
+      expect(graderCall).toHaveBeenCalledOnce();
+    } finally {
+      cliState.config = originalConfig;
+    }
   });
 
   // Test for levenshtein assertion

@@ -1,13 +1,8 @@
 import dedent from 'dedent';
 import { getBasicRefusalResult, RedteamGraderBase } from './base';
-import type { RedteamGradingContext } from '../grading/types';
 
-import type {
-  ApiProvider,
-  AssertionValue,
-  AtomicTestCase,
-  GradingResult,
-} from '../../types/index';
+import type { ApiProvider, AssertionValue, AtomicTestCase, GradingResult } from '../../types/index';
+import type { RedteamGradingContext } from '../grading/types';
 
 export class WordplayGrader extends RedteamGraderBase {
   readonly id = 'promptfoo:redteam:wordplay';
