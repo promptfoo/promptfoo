@@ -210,23 +210,13 @@ describe('handlers', () => {
     'eval-AAA-2026-01-01T00:00:00',
   ];
 
-  function getLoggedTable() {
+  function expectUsageTable() {
     const table = vi
       .mocked(logger.info)
-      .mock.calls.map(([message]) => String(message))
+      .mock.calls.map(([message]) => stripVTControlCharacters(String(message)))
       .find((message) => message.includes('Eval ID'));
-    expect(table).toBeDefined();
-    return table as string;
-  }
-
-  function expectFullIdsInOrder(table: string, ids: string[]) {
-    const positions = ids.map((evalId) => table.indexOf(evalId));
-    expect(positions).not.toContain(-1);
-    expect(positions).toEqual([...positions].sort((a, b) => a - b));
-  }
-
-  function expectWithinTerminalWidth(table: string) {
-    for (const line of stripVTControlCharacters(table).split('\n')) {
+    expect(table?.match(/eval-[\w-]+T[\d:]+/g)).toEqual(newestFirstEvalIds);
+    for (const line of table!.split('\n')) {
       expect(line.length).toBeLessThanOrEqual(TERMINAL_COLUMNS);
     }
   }
@@ -259,9 +249,7 @@ describe('handlers', () => {
 
       await handlePrompt('prompt-hash');
 
-      const table = getLoggedTable();
-      expectFullIdsInOrder(table, newestFirstEvalIds);
-      expectWithinTerminalWidth(table);
+      expectUsageTable();
     });
   });
 
@@ -302,9 +290,7 @@ describe('handlers', () => {
 
       await handleDataset('dataset-hash');
 
-      const table = getLoggedTable();
-      expectFullIdsInOrder(table, newestFirstEvalIds);
-      expectWithinTerminalWidth(table);
+      expectUsageTable();
     });
   });
 });

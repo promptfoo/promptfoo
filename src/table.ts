@@ -47,31 +47,6 @@ export function generateTable(
   return table.toString();
 }
 
-/**
- * Column widths for `wrapTable` that keep a table within the terminal width. Columns in
- * `fixedWidths` keep their width; the others share what is left, each capped at its
- * `preferredWidths` entry and never narrower than `minWidth`.
- */
-export function fitColumnWidths(
-  columns: string[],
-  fixedWidths: Record<string, number>,
-  preferredWidths: Record<string, number> = {},
-  minWidth = 5,
-): Record<string, number> {
-  const otherColumns = columns.filter((column) => !(column in fixedWidths));
-  const fixedTotal = columns.reduce((sum, column) => sum + (fixedWidths[column] ?? 0), 0);
-  // TERMINAL_MAX_WIDTH already leaves a margin for the table borders.
-  const share = Math.max(
-    minWidth,
-    Math.floor((TERMINAL_MAX_WIDTH - fixedTotal) / Math.max(otherColumns.length, 1)),
-  );
-  const widths: Record<string, number> = {};
-  for (const column of columns) {
-    widths[column] = fixedWidths[column] ?? Math.min(preferredWidths[column] ?? share, share);
-  }
-  return widths;
-}
-
 export function wrapTable(
   rows: Record<string, string | number>[],
   columnWidths?: Record<string, number>,
@@ -81,9 +56,15 @@ export function wrapTable(
   }
   const head = Object.keys(rows[0]);
 
-  // Calculate widths based on content and terminal width
+  const widths = head.map((column) => columnWidths?.[column] || 0);
+  const remaining = TERMINAL_MAX_WIDTH - widths.reduce((sum, width) => sum + width, 0);
+  const flexible = widths.filter((width) => !width).length;
+  // Leave room for a character and padding even on a narrow terminal.
   const defaultWidth = Math.floor(TERMINAL_MAX_WIDTH / head.length);
-  const colWidths = head.map((column) => columnWidths?.[column] || defaultWidth);
+  const share = flexible
+    ? Math.max(3, Math.min(defaultWidth, Math.floor(remaining / flexible)))
+    : 0;
+  const colWidths = widths.map((width) => width || share);
 
   const table = new Table({
     head,
