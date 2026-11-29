@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 
 import { Button } from '@app/components/ui/button';
 import {
@@ -30,21 +30,21 @@ const ShareModal = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Reset state when evalId changes to prevent stale data
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
+  const generateShareUrl = useEffectEvent((id: string) => onShare(id));
+
   useEffect(() => {
     setCopied(false);
     setShowNeedsSignup(false);
     setShareUrl('');
     setError(null);
-  }, [evalId]);
+    setIsLoading(false);
 
-  useEffect(() => {
+    if (!open || !evalId) {
+      return;
+    }
+
+    let active = true;
     const handleShare = async () => {
-      if (!open || !evalId || shareUrl || error) {
-        return;
-      }
-
       try {
         const response = await callApi(`/results/share/check-domain?id=${evalId}`);
         const data = (await response.json()) as {
@@ -53,6 +53,9 @@ const ShareModal = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
           error?: string;
         };
 
+        if (!active) {
+          return;
+        }
         if (response.ok) {
           const isPublicDomain = data.domain.includes('promptfoo.app');
           if (isPublicDomain && !data.isCloudEnabled) {
@@ -60,28 +63,38 @@ const ShareModal = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
             return;
           }
 
-          // Sharing is allowed, so generate the share URL.
           setIsLoading(true);
           try {
-            const url = await onShare(evalId);
-            setShareUrl(url);
+            const url = await generateShareUrl(evalId);
+            if (active) {
+              setShareUrl(url);
+            }
           } catch (error) {
-            logger.error('Failed to generate share URL', { error, evalId });
-            setError('Failed to generate share URL');
+            if (active) {
+              logger.error('Failed to generate share URL', { error, evalId });
+              setError('Failed to generate share URL');
+            }
           } finally {
-            setIsLoading(false);
+            if (active) {
+              setIsLoading(false);
+            }
           }
         } else {
           setError(data.error || 'Failed to check share domain');
         }
       } catch (error) {
-        console.error('Failed to check share domain:', error);
-        setError('Failed to check share domain');
+        if (active) {
+          console.error('Failed to check share domain:', error);
+          setError('Failed to check share domain');
+        }
       }
     };
 
-    handleShare();
-  }, [open, evalId, shareUrl, error, onShare]);
+    void handleShare();
+    return () => {
+      active = false;
+    };
+  }, [open, evalId]);
 
   const handleCopyClick = () => {
     if (inputRef.current) {
