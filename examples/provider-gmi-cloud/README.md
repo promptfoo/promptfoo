@@ -19,6 +19,6 @@ Compare Qwen3.8 Flash and DeepSeek V4 Flash on four synthetic support tickets. B
    npx promptfoo@latest view
    ```
 
-Each run evaluates two models on four tickets. Both requests use the same JSON schema for structured output. The assertions validate the schema and compare each `queue` and `priority` with the expected values. The results viewer shows which model passed each ticket and lets you inspect the outputs side by side.
+All eight model and ticket combinations use the same JSON schema. The assertions validate the schema and compare each `queue` and `priority` with the expected values. The results viewer shows which model passed each ticket and lets you inspect the outputs side by side.
 
 If a model is unavailable to your account, replace the model name after `openai:chat:` with a Chat Completions model ID from the GMI Cloud catalog that supports JSON Schema structured outputs.

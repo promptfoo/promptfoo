@@ -21,6 +21,8 @@ providers:
     config: &gmi
       apiBaseUrl: https://api.gmi-serving.com/v1
       apiKeyEnvar: GMI_API_KEY
+      headers:
+        OpenAI-Organization: ''
       max_tokens: 512
       showThinking: false
       response_format:
