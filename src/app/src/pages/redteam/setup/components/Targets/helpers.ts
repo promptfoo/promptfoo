@@ -1,12 +1,19 @@
+import { getOpenAiTokenLimitField } from '@promptfoo/providers/constants';
 import { VERTEX_RESPONSES_PREFIX } from '../constants';
 
 import type { ProviderOptions } from '../../types';
 
 type VertexCap = number | string | null | undefined;
 
-function getVertexTokenRoute(id = '') {
+export function usesResponsesTokenLimit(id = '') {
+  return (
+    id.startsWith(VERTEX_RESPONSES_PREFIX) || getOpenAiTokenLimitField(id) === 'max_output_tokens'
+  );
+}
+
+export function getVertexTokenRoute(id = '') {
   const model = id.replace(/^vertex:(?:chat:)?/, '');
-  if (id.startsWith(VERTEX_RESPONSES_PREFIX)) {
+  if (usesResponsesTokenLimit(id)) {
     return 'responses';
   }
   if (id.startsWith('vertex:live:')) {
@@ -32,95 +39,155 @@ function getVertexTokenRoute(id = '') {
   return model.includes('llama') ? 'llama' : 'other';
 }
 
-// Google generation configs accept both ProtoJSON field spellings. Interactions
-// normalizes each layer in insertion order, then overlays the next layer.
-function getGenerationTokenLimit(
-  fallback: VertexCap,
-  ...layers: (Record<string, VertexCap> | undefined)[]
-): VertexCap {
-  let limit = fallback;
-  for (const layer of layers) {
-    for (const [key, value] of Object.entries(layer ?? {})) {
-      if ((key === 'max_output_tokens' || key === 'maxOutputTokens') && value !== undefined) {
-        limit = value;
-      }
+type TokenKey = 'max_tokens' | 'max_output_tokens' | 'maxOutputTokens';
+type VertexConfig = ProviderOptions['config'];
+
+export function isVertexTextTarget(id = '') {
+  return id.startsWith('vertex:') && !/^vertex:(?:embeddings?|video)(?::|$)/.test(id);
+}
+
+function tokenField(container: VertexConfig, key: TokenKey, fallback?: VertexCap) {
+  const value: VertexCap = container[key] === undefined ? fallback : container[key];
+  return { container, key, value };
+}
+
+type TokenField = ReturnType<typeof tokenField>;
+
+// A spread over the provider's generated field retains its insertion position.
+// Keep the original field's location so editing it preserves prompt override precedence.
+function generationTokenField(
+  layer: VertexConfig | undefined,
+  fallback: TokenField,
+  generatedKey?: TokenKey,
+) {
+  let result = fallback;
+  const keys = new Set([generatedKey, ...Object.keys(layer ?? {})]);
+  for (const key of keys) {
+    if ((key === 'maxOutputTokens' || key === 'max_output_tokens') && layer?.[key] !== undefined) {
+      result = tokenField(layer, key);
     }
   }
-  return limit;
+  return result;
 }
 
-export function getVertexTokenLimit({ id, config = {} }: ProviderOptions): VertexCap {
-  const route = getVertexTokenRoute(id);
-  const { maxOutputTokens, max_tokens, generationConfig, passthrough } = config;
-  if (route === 'responses') {
-    return Object.prototype.hasOwnProperty.call(passthrough ?? {}, 'max_output_tokens')
-      ? passthrough.max_output_tokens
-      : config.max_output_tokens;
+function geminiPassthroughKey(passthrough?: VertexConfig) {
+  if (Object.prototype.hasOwnProperty.call(passthrough ?? {}, 'generation_config')) {
+    return 'generation_config';
   }
-  if (route === 'claude') {
-    return (max_tokens || maxOutputTokens) ?? max_tokens;
-  }
-  // Preserve caps entered in older drafts when there is no native cap.
-  if (route === 'interactions') {
-    return getGenerationTokenLimit(
-      max_tokens,
-      {
-        ...(maxOutputTokens !== undefined && { max_output_tokens: maxOutputTokens }),
-        ...generationConfig,
-      },
-      passthrough?.generationConfig,
-      passthrough?.generation_config,
-    );
-  }
-  if (
-    route === 'gemini' &&
-    Object.prototype.hasOwnProperty.call(passthrough ?? {}, 'generationConfig')
-  ) {
-    // generateContent spreads passthrough over the request, replacing the entire object.
-    return getGenerationTokenLimit(undefined, passthrough.generationConfig);
-  }
-  if (route === 'gemini' || route === 'live') {
-    return getGenerationTokenLimit(max_tokens, { maxOutputTokens, ...generationConfig });
-  }
-  const topLevel = maxOutputTokens === undefined ? max_tokens : maxOutputTokens;
-  return route === 'llama' ? (generationConfig?.maxOutputTokens ?? topLevel) : topLevel;
+  return Object.prototype.hasOwnProperty.call(passthrough ?? {}, 'generationConfig')
+    ? 'generationConfig'
+    : undefined;
 }
 
-export function withVertexTokenLimit(target: ProviderOptions, value: number | undefined) {
+function getVertexTokenField(route: ReturnType<typeof getVertexTokenRoute>, config: VertexConfig) {
+  const { generationConfig, passthrough, max_tokens, maxOutputTokens } = config;
+  // Older drafts used max_tokens. Editing a legacy-only draft writes a supported field.
+  const top = tokenField(config, 'maxOutputTokens', max_tokens);
+  switch (route) {
+    case 'responses':
+      return tokenField(
+        Object.prototype.hasOwnProperty.call(passthrough ?? {}, 'max_output_tokens')
+          ? passthrough
+          : config,
+        'max_output_tokens',
+      );
+    case 'claude':
+      return max_tokens || maxOutputTokens === undefined ? tokenField(config, 'max_tokens') : top;
+    case 'llama':
+      return generationConfig?.maxOutputTokens == null
+        ? top
+        : tokenField(generationConfig, 'maxOutputTokens');
+    case 'interactions': {
+      const native = generationTokenField(
+        generationConfig,
+        top,
+        maxOutputTokens === undefined ? undefined : 'max_output_tokens',
+      );
+      const camel = generationTokenField(passthrough?.generationConfig, native);
+      return generationTokenField(passthrough?.generation_config, camel);
+    }
+    case 'gemini': {
+      // A camel-case passthrough generationConfig replaces the generated object.
+      // A raw generation_config can also supply the active token field.
+      const key = geminiPassthroughKey(passthrough);
+      if (key) {
+        const layer = passthrough[key] ?? {};
+        return generationTokenField(layer, tokenField(layer, 'maxOutputTokens', max_tokens));
+      }
+      return generationTokenField(generationConfig, top, 'maxOutputTokens');
+    }
+    case 'live':
+      return generationTokenField(generationConfig, top, 'maxOutputTokens');
+    default:
+      return top;
+  }
+}
+
+export function getVertexTokenLimit({ id, config }: ProviderOptions): VertexCap {
+  if (isVertexTextTarget(id) || usesResponsesTokenLimit(id)) {
+    return getVertexTokenField(getVertexTokenRoute(id), config ?? {}).value;
+  }
+  return undefined;
+}
+
+export function withVertexTokenLimit(target: ProviderOptions, value: number | string | undefined) {
   const config = structuredClone(target.config ?? {});
   const { generationConfig, passthrough } = config;
   const route = getVertexTokenRoute(target.id);
-  if (route === 'responses') {
-    delete passthrough?.max_output_tokens;
-    return { ...config, max_output_tokens: value };
+  if (value !== undefined) {
+    if (route === 'gemini') {
+      const key = geminiPassthroughKey(passthrough);
+      if (key) {
+        // The adapter always creates generationConfig. Override that same wire key
+        // so a lower cap and a raw snake-case override cannot both be transmitted.
+        if (key === 'generation_config') {
+          const {
+            maxOutputTokens: _camel,
+            max_output_tokens: _snake,
+            ...siblings
+          } = passthrough.generationConfig ?? {};
+          passthrough.generationConfig = { ...siblings, ...passthrough[key] };
+          delete passthrough[key];
+        } else if (!isRecord(passthrough[key])) {
+          passthrough[key] = {};
+        }
+      }
+    }
+    const field = getVertexTokenField(route, config);
+    if ((route === 'gemini' || route === 'live') && field.container !== config) {
+      delete field.container.max_output_tokens;
+      field.container.maxOutputTokens = value;
+    } else {
+      field.container[field.key] = value;
+    }
+    // Older native drafts can be reopened as Claude, where this spelling takes priority.
+    if (route !== 'responses' && route !== 'claude' && config.max_tokens !== undefined) {
+      config.max_tokens = value;
+    }
+    return config;
   }
 
+  if (route === 'responses') {
+    delete config.max_output_tokens;
+    delete passthrough?.max_output_tokens;
+    return config;
+  }
   delete config.max_tokens;
+  delete config.maxOutputTokens;
   if (route === 'llama') {
     delete generationConfig?.maxOutputTokens;
   }
   if (route === 'interactions' || route === 'gemini' || route === 'live') {
-    const layers = [generationConfig];
-    if (route !== 'live') {
-      layers.push(passthrough?.generationConfig);
-    }
-    if (route === 'interactions') {
-      layers.push(passthrough?.generation_config);
-    }
+    const layers =
+      route === 'live'
+        ? [generationConfig]
+        : [generationConfig, passthrough?.generationConfig, passthrough?.generation_config];
     for (const layer of layers) {
       delete layer?.maxOutputTokens;
       delete layer?.max_output_tokens;
     }
-    if (
-      route === 'gemini' &&
-      Object.prototype.hasOwnProperty.call(passthrough ?? {}, 'generationConfig')
-    ) {
-      delete config.maxOutputTokens;
-      passthrough.generationConfig = { ...passthrough.generationConfig, maxOutputTokens: value };
-      return config;
-    }
   }
-  return { ...config, maxOutputTokens: value };
+  return config;
 }
 
 export function getVertexResponsesModelIdError(providerId?: string): string | null {

@@ -1,13 +1,17 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { Input } from '@app/components/ui/input';
 import { Label } from '@app/components/ui/label';
+import { getOpenAiTokenLimitField } from '@promptfoo/providers/constants';
 import { DEFAULT_VERTEX_TARGET_ID, VERTEX_RESPONSES_PREFIX } from '../constants';
 import { SetupSection } from '../SetupSection';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
 import {
   getVertexResponsesModelIdError,
   getVertexTokenLimit,
+  getVertexTokenRoute,
+  isVertexTextTarget,
+  usesResponsesTokenLimit,
   withVertexTokenLimit,
 } from './helpers';
 import ModelTokenLimitField from './ModelTokenLimitField';
@@ -26,21 +30,77 @@ export default function VertexConfiguration({
   const { id, config } = selectedTarget;
   const isResponses = id.startsWith(VERTEX_RESPONSES_PREFIX);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
-  const modelError = getVertexResponsesModelIdError(id);
-  const tokenLimit = getVertexTokenLimit(selectedTarget);
-  const tokenLimitField = (
-    <ModelTokenLimitField
-      label={isResponses ? 'Max Output Tokens' : 'Max Tokens'}
-      min={1}
-      value={tokenLimit}
-      onChange={(value) =>
-        updateCustomTarget('config', withVertexTokenLimit(selectedTarget, value))
+  const [modelDraft, setModelDraft] = useState<{
+    id: string;
+    sourceId: string;
+    nativeId?: string;
+  }>();
+  const currentDraft = modelDraft?.id === id ? modelDraft : undefined;
+  const sourceId = currentDraft?.sourceId ?? id;
+  const capTarget = sourceId === id ? selectedTarget : { ...selectedTarget, id: sourceId };
+  const responsesLimit = usesResponsesTokenLimit(sourceId);
+  const hasTokenLimitField = isVertexTextTarget(sourceId) || responsesLimit;
+  const clearedLimit = useRef<
+    | {
+        previous: ProviderOptions;
+        clearedConfig: ProviderOptions['config'];
       }
-    />
+    | undefined
+  >(undefined);
+  const modelError = getVertexResponsesModelIdError(id);
+  const tokenLimit = getVertexTokenLimit(capTarget);
+  const tokenLimitField = (
+    <div
+      onBlur={() => {
+        clearedLimit.current = undefined;
+      }}
+    >
+      <ModelTokenLimitField
+        label={responsesLimit ? 'Max Output Tokens' : 'Max Tokens'}
+        min={responsesLimit ? 16 : 1}
+        value={tokenLimit}
+        onChange={(value) => {
+          // Backspacing to empty persists a clear. A replacement in the same focus
+          // session still edits the original layer unless another config has arrived.
+          const cleared = clearedLimit.current;
+          const source =
+            cleared?.previous.id === sourceId && cleared.clearedConfig === config
+              ? cleared.previous
+              : capTarget;
+          const nextConfig = withVertexTokenLimit(source, value);
+          clearedLimit.current =
+            value === undefined ? { previous: source, clearedConfig: nextConfig } : undefined;
+          updateCustomTarget('config', nextConfig);
+        }}
+      />
+    </div>
   );
+
+  const getTransferLimit = () => {
+    const foundationKey = getOpenAiTokenLimitField(sourceId, config) ?? 'max_tokens';
+    const sourceLimit = hasTokenLimitField
+      ? tokenLimit
+      : (config?.[foundationKey] ?? config?.max_tokens);
+    return typeof sourceLimit === 'string' &&
+      sourceLimit.trim() !== '' &&
+      Number.isSafeInteger(Number(sourceLimit))
+      ? Number(sourceLimit)
+      : sourceLimit;
+  };
+
+  const returnToNative = (nextId: string) => {
+    const limit = getTransferLimit();
+    updateCustomTarget(
+      'config',
+      withVertexTokenLimit({ ...selectedTarget, id: nextId }, limit ?? undefined),
+    );
+    setModelDraft({ id: nextId, sourceId: nextId });
+  };
 
   const switchRoute = (nextId: string) => {
     const nextIsResponses = nextId.startsWith(VERTEX_RESPONSES_PREFIX);
+    const limit = getTransferLimit();
+    setModelDraft(undefined);
     const { projectId, credentials, keyFilename, googleAuthOptions, scopes } = config ?? {};
     // Retain the Google OAuth identity, but don't copy keys, endpoints, or tools.
     const { apiKey: _apiKey, ...oauthOptions } = googleAuthOptions ?? {};
@@ -51,8 +111,8 @@ export default function VertexConfiguration({
       ...(keyFilename !== undefined && { keyFilename }),
       ...(Object.keys(oauthOptions).length > 0 && { googleAuthOptions: oauthOptions }),
       ...(scopes !== undefined && { scopes }),
-      ...(typeof tokenLimit === 'number' && {
-        [nextIsResponses ? 'max_output_tokens' : 'maxOutputTokens']: tokenLimit,
+      ...((typeof limit === 'number' || typeof limit === 'string') && {
+        [nextIsResponses ? 'max_output_tokens' : 'maxOutputTokens']: limit,
       }),
       ...(nextIsResponses && { store: false }),
     });
@@ -89,14 +149,68 @@ export default function VertexConfiguration({
         updateCustomTarget={updateCustomTarget}
         providerType="vertex"
         beforeModel={apiSelector}
-        tokenLimitField={tokenLimitField}
+        tokenLimitField={
+          hasTokenLimitField ? tokenLimitField : sourceId.startsWith('vertex:') ? false : undefined
+        }
+        onModelIdBlur={() => {
+          // A typed replacement may name a different native model. Wait until the
+          // user finishes it before choosing which retained config layer to update.
+          if (
+            currentDraft?.nativeId &&
+            currentDraft.sourceId !== id &&
+            isVertexTextTarget(id) &&
+            getVertexTokenRoute(id) !== 'other' &&
+            !currentDraft.nativeId.startsWith(id) &&
+            !VERTEX_RESPONSES_PREFIX.startsWith(id)
+          ) {
+            returnToNative(id);
+          }
+        }}
         onModelIdChange={(value) => {
           const nextId = value.trim();
-          if (!nextId.startsWith(VERTEX_RESPONSES_PREFIX)) {
-            return false;
+          // Retain the last native model while the user types an incomplete ID,
+          // even if the field loses focus between keystrokes.
+          if (nextId.startsWith(VERTEX_RESPONSES_PREFIX)) {
+            switchRoute(nextId);
+            return true;
           }
-          switchRoute(nextId);
-          return true;
+          const nativeId = sourceId.startsWith('vertex:') ? undefined : currentDraft?.nativeId;
+          if (nativeId && ('vertex:'.startsWith(nextId) || isVertexTextTarget(nextId))) {
+            const isPaste = nextId.length > id.length + 1 || !nextId.startsWith(id);
+            if (
+              nextId === nativeId ||
+              (isPaste &&
+                isVertexTextTarget(nextId) &&
+                !nativeId.startsWith(nextId) &&
+                !VERTEX_RESPONSES_PREFIX.startsWith(nextId))
+            ) {
+              returnToNative(nextId);
+            } else {
+              setModelDraft({ id: value, sourceId, nativeId });
+            }
+            updateCustomTarget('id', value);
+            return true;
+          }
+          const incomplete =
+            !nextId.includes(':') ||
+            VERTEX_RESPONSES_PREFIX.startsWith(nextId) ||
+            sourceId.startsWith(nextId);
+          if (!incomplete && sourceId.startsWith('vertex:') && !nextId.startsWith('vertex:')) {
+            const limit = getTransferLimit();
+            if (limit != null) {
+              setModelDraft({ id: value, sourceId: nextId, nativeId: sourceId });
+              const key = getOpenAiTokenLimitField(nextId, config) ?? 'max_tokens';
+              updateCustomTarget('config', { ...config, [key]: limit });
+              updateCustomTarget('id', value);
+              return true;
+            }
+          }
+          setModelDraft({
+            id: value,
+            sourceId: incomplete ? sourceId : nextId,
+            nativeId: currentDraft?.nativeId,
+          });
+          return false;
         }}
       />
     );

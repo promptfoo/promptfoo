@@ -39,6 +39,7 @@ interface FoundationModelConfigurationProps {
   tokenLimitField?: React.ReactNode;
   /** Return true when the owning editor handles the ID change itself. */
   onModelIdChange?: (id: string) => boolean;
+  onModelIdBlur?: () => void;
 }
 
 const BEDROCK_API_OPTIONS: { value: BedrockApiMode; label: string }[] = [
@@ -199,6 +200,7 @@ const FoundationModelConfiguration = ({
   beforeModel,
   tokenLimitField,
   onModelIdChange,
+  onModelIdBlur,
 }: FoundationModelConfigurationProps) => {
   const isBedrock = providerType === 'bedrock';
   const bedrockRoute = isBedrock ? getBedrockTextRoute(selectedTarget.id || 'bedrock:') : undefined;
@@ -525,6 +527,7 @@ const FoundationModelConfiguration = ({
             id="model-id"
             value={modelId}
             onChange={handleModelIdChange}
+            onBlur={onModelIdBlur}
             placeholder={
               isBedrock &&
               (bedrockApiMode === 'runtime-responses' || bedrockApiMode === 'runtime-chat')

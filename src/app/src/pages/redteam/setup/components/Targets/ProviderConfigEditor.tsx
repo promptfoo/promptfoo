@@ -5,7 +5,6 @@ import deepEqual from 'fast-deep-equal';
 import { AlertTriangle } from 'lucide-react';
 import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../../hooks/useRedTeamTargetConfigValidation';
-import { VERTEX_RESPONSES_PREFIX } from '../constants';
 import A2AEndpointConfiguration from './A2AEndpointConfiguration';
 import AgentFrameworkConfiguration from './AgentFrameworkConfiguration';
 import BrowserAutomationConfiguration from './BrowserAutomationConfiguration';
@@ -24,6 +23,7 @@ import {
   isBedrockAgentProviderId,
   isLocalOpenAiProviderType,
   isOpenAiChatProviderId,
+  usesResponsesTokenLimit,
   withLocalProviderType,
 } from './helpers';
 import { getProviderEditorKind } from './providerCatalog';
@@ -452,16 +452,23 @@ function ProviderConfigEditor({
       ) {
         errors.push('Temperature must be between 0 and 2');
       }
-      const maxTokens =
-        editorKind === 'vertex'
-          ? (getVertexTokenLimit(structuredProvider) ?? undefined)
-          : provider.config?.max_tokens;
-      if (maxTokens !== undefined && Number(maxTokens) <= 0) {
-        errors.push(
-          provider.id?.startsWith(VERTEX_RESPONSES_PREFIX)
-            ? 'Max output tokens must be greater than 0'
-            : 'Max tokens must be greater than 0',
-        );
+      const responsesLimit = usesResponsesTokenLimit(provider.id);
+      if (editorKind === 'vertex' && (provider.id?.startsWith('vertex:') || responsesLimit)) {
+        const limit = getVertexTokenLimit(structuredProvider);
+        if (limit != null) {
+          if (responsesLimit) {
+            if (!Number.isSafeInteger(limit) || Number(limit) < 16) {
+              errors.push('Max output tokens must be an integer of at least 16');
+            }
+          } else if (
+            !(typeof limit === 'string' && containsNunjucksTemplate(limit)) &&
+            (!Number.isSafeInteger(Number(limit)) || Number(limit) <= 0)
+          ) {
+            errors.push('Max tokens must be greater than 0 and a whole number');
+          }
+        }
+      } else if (provider.config?.max_tokens !== undefined && provider.config.max_tokens <= 0) {
+        errors.push('Max tokens must be greater than 0');
       }
       // Validate that top_p is between 0 and 1 if provided
       if (
