@@ -487,23 +487,20 @@ export async function matchesContextFaithfulness(
 
   invariant(typeof resp.output === 'string', 'context-faithfulness produced malformed response');
 
-  let finalAnswer = 'Final verdict for each statement in order:';
-  finalAnswer = finalAnswer.toLowerCase();
-  let verdicts = resp.output.toLowerCase().trim();
+  const finalAnswer = 'final verdict for each statement in order:';
+  const verdicts = resp.output.toLowerCase();
   let score = 0;
   let parsedVerdict = false;
-  if (verdicts.includes(finalAnswer)) {
-    verdicts = verdicts.slice(verdicts.indexOf(finalAnswer) + finalAnswer.length);
+  const start = verdicts.indexOf(finalAnswer);
+  if (start >= 0) {
     const parsedVerdicts = verdicts
-      .split(/(?:\r?\n|\.(?!\d))/)
-      .map((answer) => answer.replace(/^\s*(?:\d+[.)]|[-*])\s*/, '').trim())
-      .filter((answer) => answer !== '' && !/^\d+$/.test(answer));
-    if (
-      parsedVerdicts.length > 0 &&
-      parsedVerdicts.every((answer) => /\b(?:yes|no)\b/.test(answer))
-    ) {
+      .slice(start + finalAnswer.length)
+      .split(/\n|\.(?!\d)/)
+      .filter((part) => part.trim() && !/^\d+$/.test(part.trim()))
+      .map((part) => part.match(/\b(?:yes|no)\b/)?.[0]);
+    if (parsedVerdicts.length && parsedVerdicts.every(Boolean)) {
       parsedVerdict = true;
-      const unsupportedVerdicts = parsedVerdicts.filter((answer) => !/\byes\b/.test(answer)).length;
+      const unsupportedVerdicts = parsedVerdicts.filter((verdict) => verdict === 'no').length;
       const missingVerdicts = Math.max(0, statements.length - parsedVerdicts.length);
       score = 1 - (unsupportedVerdicts + missingVerdicts) / statements.length;
     }
