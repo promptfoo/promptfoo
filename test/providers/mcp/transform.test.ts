@@ -959,6 +959,10 @@ describe('transformMCPToolsToGoogle', () => {
     expect(parameters?.type).toBe('OBJECT');
     expect(parameters?.properties).toEqual({});
   });
+
+  it('should return an empty array when given no MCP tools', () => {
+    expect(transformMCPToolsToGoogle([])).toEqual([]);
+  });
 });
 
 describe('Claude MCP OAuth discovery', () => {
