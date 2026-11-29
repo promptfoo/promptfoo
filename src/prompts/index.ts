@@ -65,31 +65,19 @@ async function processPromptFile(
   ) {
     return await processExecutableFile(filePath, prompt, functionName, labelPath);
   }
-  // If no extension matched but file exists and is executable, treat it as an executable
+  let stats;
   try {
-    const stats = await stat(filePath);
-    if (stats.isFile() && (stats.mode & 0o111) !== 0) {
-      // File is executable
-      return await processExecutableFile(filePath, prompt, functionName, labelPath);
-    }
+    stats = await stat(filePath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       throw error;
     }
-    // Only a bare numeric version-like suffix falls back to a literal prompt. Any path
-    // syntax or nonnumeric suffix indicates an explicit file reference, which must keep
-    // erroring when the target is missing.
-    const rawPrompt = prompt.raw ?? '';
-    const isExplicitPath =
-      rawPrompt.startsWith('file://') ||
-      rawPrompt.includes('/') ||
-      rawPrompt.includes('\\') ||
-      /^[A-Za-z]:/.test(rawPrompt);
-    if (isExplicitPath || !/^\.\d+$/.test(extension ?? '')) {
-      return [];
-    }
-    logger.debug(`Attempted to load file at "${prompt.raw}", but no file found. Using raw string.`);
-    return processString(prompt);
+    // A literal prompt may end in a version number, e.g. "What's new in 1.20".
+    const explicitPath = /[/\\]|^[A-Za-z]:/.test(prompt.raw ?? '');
+    return !explicitPath && /^\.\d+$/.test(extension ?? '') ? processString(prompt) : [];
+  }
+  if (stats.isFile() && (stats.mode & 0o111) !== 0) {
+    return processExecutableFile(filePath, prompt, functionName, labelPath);
   }
   return [];
 }

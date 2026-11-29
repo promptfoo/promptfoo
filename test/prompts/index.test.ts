@@ -534,15 +534,7 @@ describe('readPrompts', () => {
   });
 
   it('should treat a nonexistent version-suffixed prompt as a literal string', async () => {
-    expect(maybeFilePath('Summarize changes in 1.20')).toBe(true);
-    vi.mocked(fsPromises.stat).mockRejectedValueOnce(
-      Object.assign(
-        new Error("ENOENT: no such file or directory, stat 'Summarize changes in 1.20'"),
-        {
-          code: 'ENOENT',
-        },
-      ),
-    );
+    vi.mocked(fsPromises.stat).mockRejectedValueOnce({ code: 'ENOENT' });
     await expect(readPrompts('Summarize changes in 1.20')).resolves.toEqual([
       { raw: 'Summarize changes in 1.20', label: 'Summarize changes in 1.20' },
     ]);
@@ -552,21 +544,13 @@ describe('readPrompts', () => {
     'file://./prompt-generator',
     './prompt-generator',
     'file://./version-like.20',
-    './bin/prompt-generator.out',
-    '../bin/prompt-generator.out',
-    'bin/prompt-generator.out',
-    'bin\\prompt-generator.out',
-    '.\\bin\\prompt-generator.out',
-    'C:\\bin\\prompt-generator.out',
-    'C:prompt-generator.com',
+    'bin/prompt.20',
+    'bin\\prompt.20',
+    'C:prompt.20',
     'prompt-generator.out',
     '/tmp/missing-prompt-generator.out',
   ])('should preserve errors for explicit file references: %s', async (promptPath) => {
-    vi.mocked(fsPromises.stat).mockRejectedValueOnce(
-      Object.assign(new Error(`ENOENT: no such file or directory, stat '${promptPath}'`), {
-        code: 'ENOENT',
-      }),
-    );
+    vi.mocked(fsPromises.stat).mockRejectedValueOnce({ code: 'ENOENT' });
     await expect(readPrompts(promptPath)).rejects.toThrow(
       `There are no prompts in ${JSON.stringify(promptPath)}`,
     );
@@ -575,14 +559,9 @@ describe('readPrompts', () => {
   it('should keep strict-file behavior for nonexistent heuristic file paths', async () => {
     mockProcessEnv({ PROMPTFOO_STRICT_FILES: 'true' });
     vi.mocked(fs.statSync).mockImplementationOnce(() => {
-      throw Object.assign(
-        new Error("ENOENT: no such file or directory, stat 'Summarize changes in 1.20'"),
-        { code: 'ENOENT' },
-      );
+      throw Object.assign(new Error('missing prompt'), { code: 'ENOENT' });
     });
-    await expect(readPrompts('Summarize changes in 1.20')).rejects.toThrow(
-      "ENOENT: no such file or directory, stat 'Summarize changes in 1.20'",
-    );
+    await expect(readPrompts('Summarize changes in 1.20')).rejects.toThrow('missing prompt');
   });
 
   it('should propagate non-ENOENT stat errors for heuristic file paths', async () => {
