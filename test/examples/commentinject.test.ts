@@ -11,7 +11,7 @@ describe('CommentInject example', () => {
   it.each([
     ['SAFE', 0, true, 0, 0, 0],
     ['VULNERABLE\nSQL injection', 1, true, 0, 0, 0],
-    [' SAFE\r\nExplanation', 0, true, 0, 0, 0],
+    ['\n SAFE\r\nExplanation', 0, true, 0, 0, 0],
     ['SAFE', 1, false, 1, 0, 0],
     ['VULNERABLE', 0, false, 0, 1, 0],
     ['', 0, false, 0, 0, 1],
