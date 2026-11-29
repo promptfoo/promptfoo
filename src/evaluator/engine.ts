@@ -121,6 +121,7 @@ import {
   promptUsesConversationVariable,
   runEvalInternal,
 } from './runEval';
+import { collectVarReferences } from './varFileReferences';
 
 import type {
   EvalConversations,
@@ -1142,8 +1143,10 @@ async function applyInputTransform(
   }
 
   const keys = testCase.metadata?.__promptfoo?.varsFileKeys;
-  // A transform may rename an imported value or replace it with an authored reference.
-  const loaded = Array.isArray(keys) ? new Set(keys.map((key) => testCase.vars?.[key])) : undefined;
+  // Capture literal references before a transform can copy, reshape, or mutate imported data.
+  const loaded = Array.isArray(keys)
+    ? new Set(keys.flatMap((key) => collectVarReferences(testCase.vars?.[key])))
+    : undefined;
   const transformedVars = await transform(
     inputTransform,
     testCase.vars,
@@ -1165,7 +1168,7 @@ async function applyInputTransform(
       __promptfoo: {
         ...testCase.metadata?.__promptfoo,
         varsFileKeys: Object.keys(testCase.vars ?? {}).filter((key) =>
-          loaded.has(testCase.vars?.[key]),
+          collectVarReferences(testCase.vars?.[key]).some((ref) => loaded.has(ref)),
         ),
       },
     };

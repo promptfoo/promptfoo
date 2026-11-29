@@ -11,6 +11,7 @@ import cliState from '../cliState';
 import { testCaseFromCsvRow } from '../csv';
 import { getEnvBool, getEnvString } from '../envars';
 import { importModule } from '../esm';
+import { collectVarReferences, mapVarFileReferences } from '../evaluator/varFileReferences';
 import { fetchCsvFromGoogleSheet } from '../googleSheets';
 import { fetchHuggingFaceDataset } from '../integrations/huggingfaceDatasets';
 import logger from '../logger';
@@ -20,7 +21,7 @@ import { runPython } from '../python/pythonUtils';
 import telemetry from '../telemetry';
 import { isApiProvider } from '../types/providers';
 import { parseAzureBlobUri, readAzureBlobText, sanitizeAzureBlobUriForError } from './azureBlob';
-import { mapVarFileReferences, maybeLoadConfigFromExternalFile, nestedTextPath } from './file';
+import { maybeLoadConfigFromExternalFile, nestedTextPath } from './file';
 import { isJavascriptFile } from './fileExtensions';
 import { renderEnvOnlyInObject } from './render';
 import { getExcelWorkbookPath, parseXlsxFile } from './xlsx';
@@ -1102,25 +1103,10 @@ function collectNestedFileReferences(
  * through `maybeLoadConfigFromExternalFile` before invoking the generator, and for the
  * contents of a declarative tests file.
  */
-function collectConfigFileReferences(
-  value: unknown,
-  basePath: string,
-  seen: WeakSet<object> = new WeakSet(),
-): string[] {
-  if (typeof value === 'string') {
-    return value.startsWith('file://') ? resolveTestsFileReference(value, basePath) : [];
-  }
-  if (typeof value !== 'object' || value === null) {
-    return [];
-  }
-  // A YAML anchor can make a config self-referential, which would recurse forever.
-  // Visiting each node once also keeps a widely shared anchor from being re-expanded.
-  if (seen.has(value)) {
-    return [];
-  }
-  seen.add(value);
-  const children = Array.isArray(value) ? value : Object.values(value);
-  return children.flatMap((item) => collectConfigFileReferences(item, basePath, seen));
+function collectConfigFileReferences(value: unknown, basePath: string): string[] {
+  return collectVarReferences(value).flatMap((ref) =>
+    ref.startsWith('file://') ? resolveTestsFileReference(ref, basePath) : [],
+  );
 }
 
 /**

@@ -1,0 +1,47 @@
+function isContainer(value: unknown): value is object {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === Array.prototype || prototype === null;
+}
+
+export function collectVarReferences(value: unknown, seen = new WeakSet<object>()): string[] {
+  if (typeof value === 'string') {
+    return value.startsWith('file://') || value.startsWith('package:') ? [value] : [];
+  }
+  if (!isContainer(value) || seen.has(value)) {
+    return [];
+  }
+  seen.add(value);
+  return Object.values(Object.getOwnPropertyDescriptors(value)).flatMap((property) =>
+    property.enumerable && 'value' in property ? collectVarReferences(property.value, seen) : [],
+  );
+}
+
+/** Visit authored references once. Resolved file contents are data and are never traversed. */
+export async function mapVarFileReferences(
+  value: unknown,
+  resolve: (reference: string) => unknown,
+  seen = new WeakMap<object, unknown>(),
+): Promise<unknown> {
+  if (typeof value === 'string' && value.startsWith('file://')) {
+    return resolve(value);
+  }
+  if (!isContainer(value)) {
+    return value;
+  }
+  if (seen.has(value)) {
+    return seen.get(value);
+  }
+  const copy = Array.isArray(value) ? [] : Object.create(Object.getPrototypeOf(value));
+  seen.set(value, copy);
+  // Copy accessors and hidden properties without evaluating them. This also preserves holes.
+  const properties = Object.getOwnPropertyDescriptors(value);
+  for (const property of Object.values(properties)) {
+    if (property.enumerable && 'value' in property) {
+      property.value = await mapVarFileReferences(property.value, resolve, seen);
+    }
+  }
+  return Object.defineProperties(copy, properties);
+}

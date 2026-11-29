@@ -13,7 +13,6 @@ export {
 export { setupEnv } from './env';
 // File operations
 export {
-  mapVarFileReferences,
   maybeLoadFromExternalFileWithVars,
   maybeLoadResponseFormatFromExternalFile,
   maybeLoadToolsFromExternalFile,

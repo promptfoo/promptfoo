@@ -4,6 +4,7 @@ import * as path from 'path';
 import cliState from './cliState';
 import { getEnvBool } from './envars';
 import { importModule } from './esm';
+import { mapVarFileReferences } from './evaluator/varFileReferences';
 import { getPrompt as getHeliconePrompt } from './integrations/helicone';
 import { getPrompt as getLangfusePrompt } from './integrations/langfuse';
 import { getPrompt as getPortkeyPrompt } from './integrations/portkey';
@@ -25,7 +26,6 @@ import {
 import { isAudioFile, isImageFile, isJavascriptFile, isVideoFile } from './util/fileExtensions';
 import {
   isRuntimeVar,
-  mapVarFileReferences,
   nestedTextPath,
   renderVarsInObject,
   setLoadedFileMimeTypes,

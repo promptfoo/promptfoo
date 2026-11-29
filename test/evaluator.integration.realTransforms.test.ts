@@ -111,25 +111,29 @@ describe('Transformation integration (real transform)', () => {
     expect(results.results[0].response?.output).toBe('HELLO WORLD');
   });
 
-  it('keeps imported data literal when transformVars renames it', async () => {
+  it('keeps imported references literal when transformVars copies and restructures data', async () => {
     const suite = makeSuite({
-      prompts: [{ raw: '{{ copy.path }} {{ payload }}', label: 'Test' }],
+      prompts: [{ raw: '{{ copy.path }} {{ script }} {{ payload }}', label: 'Test' }],
       tests: [
         {
-          vars: { payload: { path: 'file://missing.txt' } },
+          vars: { payload: { path: 'file://README.md', script: 'package:unknown:run' } },
           metadata: { __promptfoo: { varsFileKeys: ['payload'] } },
           options: {
-            transformVars: (vars) => ({
-              copy: (vars as Record<string, unknown>).payload,
-              payload: 'replacement',
-            }),
+            transformVars: (vars) => {
+              const { payload } = vars as { payload: { path: string; script: string } };
+              return {
+                copy: structuredClone(payload),
+                script: payload.script,
+                payload: 'replacement',
+              };
+            },
           },
         },
       ],
     });
     const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
-    expect(results[0].prompt.raw).toBe('file://missing.txt replacement');
-    expect(results[0].testCase.metadata?.__promptfoo?.varsFileKeys).toEqual(['copy']);
+    expect(results[0].prompt.raw).toBe('file://README.md package:unknown:run replacement');
+    expect(results[0].testCase.metadata?.__promptfoo?.varsFileKeys).toEqual(['copy', 'script']);
   });
 
   it('executes an inline function transformVars before rendering the prompt', async () => {
