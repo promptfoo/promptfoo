@@ -819,15 +819,20 @@ export default class Eval {
     return reconstructed;
   }
 
-  async *fetchResultsBatched(batchSize: number = 100) {
+  async *fetchResultsBatched(batchSize = 100, { groupByTest = false } = {}) {
     if (!this.persisted) {
-      // Results arrive in completion order. Batch by test index as the database does.
-      const results = [...this.results].sort((a, b) => a.testIdx - b.testIdx);
+      // CSV needs whole tests. Other consumers can stream in completion order.
+      const results = groupByTest
+        ? [...this.results].sort((a, b) => a.testIdx - b.testIdx)
+        : this.results;
       let start = 0;
       while (start < results.length) {
-        const limit = results[start].testIdx + batchSize;
-        let end = start + 1;
-        while (end < results.length && results[end].testIdx < limit) {
+        let end = start + batchSize;
+        while (
+          groupByTest &&
+          end < results.length &&
+          results[end].testIdx === results[end - 1].testIdx
+        ) {
           end++;
         }
         yield results.slice(start, end);

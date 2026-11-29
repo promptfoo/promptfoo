@@ -339,19 +339,21 @@ describe('evaluator', () => {
       ]);
     });
 
-    it('keeps each test together and yields in-memory batches by test index', async () => {
+    it('groups interleaved tests only when requested, extending the boundary for a partial test', async () => {
       const evaluation = new Eval({});
       await evaluation.addResult(createEvaluateResult({ testIdx: 2, promptIdx: 0 }));
       await evaluation.addResult(createEvaluateResult({ testIdx: 1, promptIdx: 0 }));
       await evaluation.addResult(createEvaluateResult({ testIdx: 12, promptIdx: 0 }));
-      await evaluation.addResult(createEvaluateResult({ testIdx: 1, promptIdx: 1 }));
+      await evaluation.addResult(createEvaluateResult({ testIdx: 2, promptIdx: 1 }));
 
       const batches: number[][] = [];
-      for await (const batch of evaluation.fetchResultsBatched(2)) {
+      for await (const batch of evaluation.fetchResultsBatched(2, { groupByTest: true })) {
         batches.push(batch.map((result) => result.testIdx));
       }
 
-      expect(batches).toEqual([[1, 1, 2], [12]]);
+      expect(batches).toEqual([[1, 2, 2], [12]]);
+      const first = await evaluation.fetchResultsBatched(2).next();
+      expect(first.value).toEqual(evaluation.results.slice(0, 2));
     });
 
     it('advances across sparse test indices for persisted evals', async () => {
