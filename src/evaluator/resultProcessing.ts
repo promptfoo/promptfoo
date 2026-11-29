@@ -224,9 +224,9 @@ export function projectTestCase(
   if (options.stripMetadata && testCase.metadata?.__promptfoo?.remote === true) {
     projectedTestCase.metadata = { __promptfoo: { remote: true } };
   } else if (options.stripMetadata && !options.stripVars) {
-    const keys = testCase.metadata?.__promptfoo?.varsFileKeys;
-    if (Array.isArray(keys)) {
-      projectedTestCase.metadata = { __promptfoo: { varsFileKeys: keys } };
+    const varsFileRefs = testCase.metadata?.__promptfoo?.varsFileRefs;
+    if (Array.isArray(varsFileRefs)) {
+      projectedTestCase.metadata = { __promptfoo: { varsFileRefs } };
     }
   }
 

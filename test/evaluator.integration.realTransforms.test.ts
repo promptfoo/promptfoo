@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { evaluate } from '../src/evaluator';
+import { referenceHash } from '../src/evaluator/varFileReferences';
+import { runExtensionHook } from '../src/evaluatorHelpers';
 import logger from '../src/logger';
 import Eval from '../src/models/eval';
 
@@ -117,7 +119,11 @@ describe('Transformation integration (real transform)', () => {
       tests: [
         {
           vars: { payload: { path: 'file://README.md', script: 'package:unknown:run' } },
-          metadata: { __promptfoo: { varsFileKeys: ['payload'] } },
+          metadata: {
+            __promptfoo: {
+              varsFileRefs: ['file://README.md', 'package:unknown:run'].map(referenceHash),
+            },
+          },
           options: {
             transformVars: (vars) => {
               const { payload } = vars as { payload: { path: string; script: string } };
@@ -133,7 +139,26 @@ describe('Transformation integration (real transform)', () => {
     });
     const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
     expect(results[0].prompt.raw).toBe('file://README.md package:unknown:run replacement');
-    expect(results[0].testCase.metadata?.__promptfoo?.varsFileKeys).toEqual(['copy', 'script']);
+  });
+
+  it('keeps imported references literal when extensions replace tests and drop metadata', async () => {
+    const payload = { path: 'file://README.md' };
+    const suite = makeSuite({
+      extensions: ['file://extension.js'],
+      prompts: [{ raw: '{{ copy.path }}', label: 'Test' }],
+      tests: [
+        {
+          vars: { payload },
+          metadata: { __promptfoo: { varsFileRefs: [referenceHash(payload.path)] } },
+        },
+      ],
+    });
+    vi.mocked(runExtensionHook)
+      .mockResolvedValueOnce({ suite: { ...suite, tests: [{ vars: { payload } }] } })
+      .mockResolvedValueOnce({ test: { vars: { copy: payload } } });
+
+    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+    expect(results[0].prompt.raw).toBe(payload.path);
   });
 
   it('executes an inline function transformVars before rendering the prompt', async () => {

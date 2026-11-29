@@ -121,7 +121,7 @@ import {
   promptUsesConversationVariable,
   runEvalInternal,
 } from './runEval';
-import { collectVarReferences } from './varFileReferences';
+import { collectVarReferences, isImportedReference, referenceHash } from './varFileReferences';
 
 import type {
   EvalConversations,
@@ -323,7 +323,11 @@ export function generateVarCombinations(
   for (const key of keys) {
     let values: Array<string | object> = [];
 
-    if (!preloaded.has(key) && typeof vars[key] === 'string' && vars[key].startsWith('file://')) {
+    if (
+      !isImportedReference(vars[key], preloaded) &&
+      typeof vars[key] === 'string' &&
+      vars[key].startsWith('file://')
+    ) {
       const filePath = vars[key].slice('file://'.length);
 
       // For glob patterns, we need to resolve the base directory and use relative patterns
@@ -540,7 +544,27 @@ async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> 
     testSuite = { ...testSuite, providerPromptMap: map };
   }
 
+  const suiteRows = (suite: TestSuite) => [
+    getDefaultTest(suite),
+    ...(suite.tests ?? []),
+    ...(suite.scenarios ?? []).flatMap(({ config, tests }) => [
+      ...(config ?? []),
+      ...(tests ?? []),
+    ]),
+  ];
+  const imported = new Set(suiteRows(testSuite).flatMap(importedRefs));
   const { suite } = await runExtensionHook(testSuite.extensions, 'beforeAll', { suite: testSuite });
+  // beforeAll can rebuild and reorder entire tests, dropping their metadata.
+  if (imported.size) {
+    for (const row of suiteRows(suite)) {
+      if (row?.vars) {
+        const refs = collectVarReferences(row.vars)
+          .map(referenceHash)
+          .filter((hash) => imported.has(hash));
+        row.metadata = withImportedRefs(row.metadata, [...refs, ...importedRefs(row)]);
+      }
+    }
+  }
   if (seededMap) {
     // Hooks may mutate legacy map arrays. Only changed entries override instance filters;
     // untouched seeds must not merge duplicate providers or exclude newly added prompts.
@@ -1042,32 +1066,15 @@ function buildScenarioTests(
   return scenarioTests.map((test) => mergeScenarioTest(testSuite, data, test, scenarioIndex));
 }
 
-function mergeVarsFileProvenance(
-  metadata: AtomicTestCase['metadata'],
-  ...layers: (AtomicTestCase | undefined)[]
-): AtomicTestCase['metadata'] {
-  if (!layers.some((layer) => Array.isArray(layer?.metadata?.__promptfoo?.varsFileKeys))) {
-    return metadata;
-  }
-  const keys = new Set<string>();
-  for (const layer of layers) {
-    const marked = layer?.metadata?.__promptfoo?.varsFileKeys;
-    const loadedKeys = new Set(Array.isArray(marked) ? marked : []);
-    for (const name of Object.keys(layer?.vars ?? {})) {
-      if (loadedKeys.has(name)) {
-        keys.add(name);
-      } else {
-        keys.delete(name);
-      }
-    }
-  }
-  return {
-    ...metadata,
-    __promptfoo: {
-      ...Object.assign({}, ...layers.map((layer) => layer?.metadata?.__promptfoo)),
-      varsFileKeys: [...keys],
-    },
-  };
+function importedRefs(test?: Partial<AtomicTestCase>): string[] {
+  const refs = test?.metadata?.__promptfoo?.varsFileRefs;
+  return Array.isArray(refs) ? refs : [];
+}
+
+function withImportedRefs(metadata: AtomicTestCase['metadata'], refs: string[]) {
+  return refs.length
+    ? { ...metadata, __promptfoo: { ...metadata?.__promptfoo, varsFileRefs: [...new Set(refs)] } }
+    : metadata;
 }
 
 function mergeScenarioTest(
@@ -1099,7 +1106,7 @@ function mergeScenarioTest(
       ...test.options,
     },
     assert: [...(data.assert || []), ...(test.assert || [])],
-    metadata: mergeVarsFileProvenance(mergedMetadata, defaultTest, data, test),
+    metadata: withImportedRefs(mergedMetadata, [defaultTest, data, test].flatMap(importedRefs)),
   } as AtomicTestCase;
 }
 
@@ -1111,11 +1118,10 @@ async function prepareTestVariables(
   const inputTransformDefault = getDefaultTest(testSuite)?.options?.transformVars;
 
   for (const testCase of tests) {
-    testCase.metadata = mergeVarsFileProvenance(
-      testCase.metadata,
-      getDefaultTest(testSuite),
-      testCase,
-    );
+    testCase.metadata = withImportedRefs(testCase.metadata, [
+      ...importedRefs(getDefaultTest(testSuite)),
+      ...importedRefs(testCase),
+    ]);
     testCase.vars = {
       ...(getDefaultTest(testSuite)?.vars || {}),
       ...testCase?.vars,
@@ -1142,11 +1148,6 @@ async function applyInputTransform(
     return;
   }
 
-  const keys = testCase.metadata?.__promptfoo?.varsFileKeys;
-  // Capture literal references before a transform can copy, reshape, or mutate imported data.
-  const loaded = Array.isArray(keys)
-    ? new Set(keys.flatMap((key) => collectVarReferences(testCase.vars?.[key])))
-    : undefined;
   const transformedVars = await transform(
     inputTransform,
     testCase.vars,
@@ -1162,17 +1163,6 @@ async function applyInputTransform(
     'Transform function did not return a valid object',
   );
   testCase.vars = { ...testCase.vars, ...transformedVars };
-  if (loaded) {
-    testCase.metadata = {
-      ...testCase.metadata,
-      __promptfoo: {
-        ...testCase.metadata?.__promptfoo,
-        varsFileKeys: Object.keys(testCase.vars ?? {}).filter((key) =>
-          collectVarReferences(testCase.vars?.[key]).some((ref) => loaded.has(ref)),
-        ),
-      },
-    };
-  }
 }
 
 async function buildRunEvalOptions({
@@ -1327,14 +1317,7 @@ function appendRunEvalOptionsForTestCase({
   const varCombinations =
     getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
       ? [testCase.vars]
-      : generateVarCombinations(
-          testCase.vars || {},
-          new Set(
-            Array.isArray(testCase.metadata?.__promptfoo?.varsFileKeys)
-              ? testCase.metadata.__promptfoo.varsFileKeys
-              : [],
-          ),
-        );
+      : generateVarCombinations(testCase.vars || {}, new Set(importedRefs(testCase)));
 
   const globalRepeat = normalizeRepeatCount(options.repeat);
   const testRepeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);
@@ -2502,10 +2485,17 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite: TestSuite;
     },
   ) {
+    const refs = importedRefs(evalStep.test).slice();
     const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
       test: evalStep.test,
     });
     evalStep.test = beforeEachOut.test;
+    if (refs.length) {
+      evalStep.test.metadata = withImportedRefs(evalStep.test.metadata, [
+        ...refs,
+        ...importedRefs(evalStep.test),
+      ]);
+    }
 
     const rows = await runEvalInternal(
       {

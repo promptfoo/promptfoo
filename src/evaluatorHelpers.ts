@@ -4,7 +4,7 @@ import * as path from 'path';
 import cliState from './cliState';
 import { getEnvBool } from './envars';
 import { importModule } from './esm';
-import { mapVarFileReferences } from './evaluator/varFileReferences';
+import { isImportedReference, mapVarFileReferences } from './evaluator/varFileReferences';
 import { getPrompt as getHeliconePrompt } from './integrations/helicone';
 import { getPrompt as getLangfusePrompt } from './integrations/langfuse';
 import { getPrompt as getPortkeyPrompt } from './integrations/portkey';
@@ -245,11 +245,11 @@ async function loadNestedText(reference: string): Promise<string> {
 
 // Enumerable symbols survive strategy-level object spreads without changing serialized vars.
 const runtimeFileVarNames = Symbol('runtimeFileVarNames');
-const loadedVarsFileNames = Symbol('loadedVarsFileNames');
+const importedFileRefs = Symbol('importedFileRefs');
 
 type FileVars = Record<string, VarValue> & {
   [runtimeFileVarNames]?: ReadonlySet<string>;
-  [loadedVarsFileNames]?: ReadonlySet<string>;
+  [importedFileRefs]?: ReadonlySet<string>;
 };
 
 export function setRuntimeFileVarNames(vars: FileVars, names: Iterable<string>): void {
@@ -259,8 +259,8 @@ export function setRuntimeFileVarNames(vars: FileVars, names: Iterable<string>):
   }
 }
 
-export function setLoadedVarsFileNames(vars: FileVars, names: string[]): void {
-  vars[loadedVarsFileNames] = new Set(names);
+export function setImportedFileRefs(vars: FileVars, hashes: string[]): void {
+  vars[importedFileRefs] = new Set(hashes);
 }
 
 /**
@@ -288,25 +288,18 @@ export async function renderPrompt(
   const nunjucks = getNunjucksEngine(nunjucksFilters);
   const loadedMimeTypes = setLoadedFileMimeTypes(vars);
   const runtimeVars = (vars as FileVars)[runtimeFileVarNames] ?? [];
-  const preloadedVars = (vars as FileVars)[loadedVarsFileNames];
+  const imported = (vars as FileVars)[importedFileRefs];
   const skipVars = [...(skipRenderVars ?? []), ...runtimeVars];
-  for (const key of preloadedVars ?? []) {
-    const value = vars[key];
-    if (
-      typeof value === 'string' &&
-      (value.startsWith('file://') || value.startsWith('package:'))
-    ) {
-      skipVars.push(key);
-    }
-  }
-
   let basePrompt = prompt.raw;
 
   const resolved = new WeakMap<object, unknown>();
 
   // Load files
   for (const [varName, value] of Object.entries(vars)) {
-    if (preloadedVars?.has(varName) || skipVars.includes(varName) || isRuntimeVar(varName)) {
+    if (isImportedReference(value, imported)) {
+      skipVars.push(varName);
+    }
+    if (skipVars.includes(varName) || isRuntimeVar(varName)) {
       continue;
     }
 
@@ -445,7 +438,11 @@ export async function renderPrompt(
       }
       vars[varName] = javascriptOutput.output;
     } else if (nestedFileVarNames?.has(varName) && value !== null && typeof value === 'object') {
-      vars[varName] = (await mapVarFileReferences(value, loadNestedText, resolved)) as VarValue;
+      vars[varName] = (await mapVarFileReferences(
+        value,
+        (ref) => (isImportedReference(ref, imported) ? ref : loadNestedText(ref)),
+        resolved,
+      )) as VarValue;
     }
   }
 

@@ -8,7 +8,7 @@ import { getEnvBool, getEnvInt } from '../envars';
 import {
   collectFileMetadata,
   renderPrompt,
-  setLoadedVarsFileNames,
+  setImportedFileRefs,
   setRuntimeFileVarNames,
 } from '../evaluatorHelpers';
 import logger from '../logger';
@@ -1351,9 +1351,9 @@ export async function runEvalInternal(
   });
   Object.assign(state.vars, registers);
   setRuntimeFileVarNames(state.vars, Object.keys(registers ?? {}));
-  const varsFileKeys = test.metadata?.__promptfoo?.varsFileKeys;
-  if (Array.isArray(varsFileKeys)) {
-    setLoadedVarsFileNames(state.vars, varsFileKeys);
+  const varsFileRefs = test.metadata?.__promptfoo?.varsFileRefs;
+  if (Array.isArray(varsFileRefs)) {
+    setImportedFileRefs(state.vars, varsFileRefs);
   }
   Object.assign(
     state.vars,

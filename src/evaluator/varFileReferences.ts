@@ -1,3 +1,20 @@
+import { createHash } from 'node:crypto';
+
+// Replay metadata must identify imported references through renames and expansion without
+// persisting the original URI, which can contain credentials or private paths.
+export function referenceHash(ref: string): string {
+  return 'sha256:' + createHash('sha256').update(ref).digest('hex');
+}
+
+export function isImportedReference(ref: unknown, hashes?: ReadonlySet<string>): boolean {
+  return Boolean(
+    hashes?.size &&
+      typeof ref === 'string' &&
+      (ref.startsWith('file://') || ref.startsWith('package:')) &&
+      hashes.has(referenceHash(ref)),
+  );
+}
+
 function isContainer(value: unknown): value is object {
   if (value === null || typeof value !== 'object') {
     return false;

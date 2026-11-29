@@ -4,6 +4,7 @@ import * as path from 'path';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
+import { referenceHash } from '../../src/evaluator/varFileReferences';
 import { readTest, readTestFiles } from '../../src/util/testCaseReader';
 
 // Real files on purpose: string arrays in a vars file used to go through the eager
@@ -39,17 +40,20 @@ describe('readTestFiles string array vars', () => {
     expect(vars.docs).toEqual(['alpha', expect.arrayContaining(['alpha', 'beta'])]);
   });
 
-  it('marks a glob-expanded array key as loaded and leaves nested file:// paths literal', async () => {
+  it('marks only imported references in mixed package and glob alternatives', async () => {
     fs.writeFileSync(
       path.join(base, 'reports', 'payload.json'),
       JSON.stringify({ path: 'file:///private/canary.txt' }),
     );
-    const keys = new Set<string>();
-    fs.writeFileSync(path.join(base, 'vars.yaml'), 'docs:\n  - file://reports/*.json\n');
+    const hashes = new Set<string>();
+    fs.writeFileSync(
+      path.join(base, 'vars.yaml'),
+      'docs:\n  - package:pkg:run\n  - file://reports/*.json\n',
+    );
     cliState.basePath = base;
-    const vars = await readTestFiles('vars.yaml', base, keys);
-    expect(keys.has('docs')).toBe(true);
-    expect(vars.docs).toEqual([[{ path: 'file:///private/canary.txt' }]]);
+    const vars = await readTestFiles('vars.yaml', base, hashes);
+    expect([...hashes]).toEqual([referenceHash('file:///private/canary.txt')]);
+    expect(vars.docs).toEqual(['package:pkg:run', [{ path: 'file:///private/canary.txt' }]]);
   });
 
   it('resolves unexpanded arrays relative to the vars file', async () => {

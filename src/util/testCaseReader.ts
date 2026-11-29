@@ -11,7 +11,12 @@ import cliState from '../cliState';
 import { testCaseFromCsvRow } from '../csv';
 import { getEnvBool, getEnvString } from '../envars';
 import { importModule } from '../esm';
-import { collectVarReferences, mapVarFileReferences } from '../evaluator/varFileReferences';
+import {
+  collectVarReferences,
+  isImportedReference,
+  mapVarFileReferences,
+  referenceHash,
+} from '../evaluator/varFileReferences';
 import { fetchCsvFromGoogleSheet } from '../googleSheets';
 import { fetchHuggingFaceDataset } from '../integrations/huggingfaceDatasets';
 import logger from '../logger';
@@ -68,11 +73,20 @@ function isRemoteTestCase(test: TestCaseWithVarsFile): boolean {
 export async function readTestFiles(
   pathOrGlobs: string | string[],
   basePath: string = cliState.basePath || '',
-  loadedKeys?: Set<string>,
+  importedRefs?: Set<string>,
   expandsArrays = !getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION'),
 ): Promise<Record<string, string | string[] | object>> {
   if (typeof pathOrGlobs === 'string') {
     pathOrGlobs = [pathOrGlobs];
+  }
+
+  function rememberImported(data: unknown) {
+    if (importedRefs) {
+      for (const ref of collectVarReferences(data)) {
+        importedRefs.add(referenceHash(ref));
+      }
+    }
+    return data;
   }
 
   const ret: Record<string, string | string[] | object> = {};
@@ -93,17 +107,17 @@ export async function readTestFiles(
       for (const [key, value] of Object.entries(rawData ?? {})) {
         const nested = isNestedVar(value, expandsArrays);
         const referenceBase = nested ? path.dirname(p) : cliState.basePath;
-        loadedKeys?.delete(key);
         let loaded: unknown = value;
         if (loadedFromFileRef) {
-          loadedKeys?.add(key);
+          rememberImported(value);
         } else {
           loaded = await mapVarFileReferences(value, (reference) => {
             if (nested && !nestedTextPath(renderEnvOnlyInObject(reference))) {
               return reference;
             }
-            loadedKeys?.add(key);
-            return maybeLoadConfigFromExternalFile(reference, undefined, referenceBase);
+            return rememberImported(
+              maybeLoadConfigFromExternalFile(reference, undefined, referenceBase),
+            );
           });
         }
         Object.defineProperty(ret, key, {
@@ -472,12 +486,12 @@ async function loadTestWithVars(
 ): Promise<TestCase> {
   const ret: TestCase = { ...testCase, vars: undefined };
   if (typeof testCase.vars === 'string' || Array.isArray(testCase.vars)) {
-    const keys = new Set<string>();
-    ret.vars = await readTestFiles(testCase.vars, testBasePath, keys, expandsVarArrays(ret));
-    if (keys.size > 0) {
+    const hashes = new Set<string>();
+    ret.vars = await readTestFiles(testCase.vars, testBasePath, hashes, expandsVarArrays(ret));
+    if (hashes.size > 0) {
       ret.metadata = {
         ...ret.metadata,
-        __promptfoo: { ...ret.metadata?.__promptfoo, varsFileKeys: [...keys] },
+        __promptfoo: { ...ret.metadata?.__promptfoo, varsFileRefs: [...hashes] },
       };
     }
   } else {
@@ -541,18 +555,20 @@ async function resolveVarPaths(test: TestCase, nestedBase: string, scalarBase?: 
   if (!test.vars) {
     return;
   }
-  const keys = test.metadata?.__promptfoo?.varsFileKeys;
+  const refs = test.metadata?.__promptfoo?.varsFileRefs;
+  const imported = new Set<string>(Array.isArray(refs) ? refs : []);
   const vars = { ...test.vars };
   const expands = expandsVarArrays(test);
   for (const [key, value] of Object.entries(vars)) {
-    if (key === '_conversation' || (Array.isArray(keys) && keys.includes(key))) {
+    if (key === '_conversation') {
       continue;
     }
     const nested = isNestedVar(value, expands);
     const base = nested ? nestedBase : scalarBase;
     if (base !== undefined) {
       vars[key] = (await mapVarFileReferences(value, (reference) =>
-        nested && !nestedTextPath(renderEnvOnlyInObject(reference))
+        isImportedReference(reference, imported) ||
+        (nested && !nestedTextPath(renderEnvOnlyInObject(reference)))
           ? reference
           : absoluteVarsFileReference(reference, base),
       )) as typeof value;

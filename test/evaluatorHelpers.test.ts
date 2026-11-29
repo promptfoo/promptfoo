@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import * as fs from 'fs';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { referenceHash } from '../src/evaluator/varFileReferences';
 import {
   type AfterEachExtensionHookContext,
   collectFileMetadata,
@@ -10,6 +11,7 @@ import {
   renderPrompt,
   resolveVariables,
   runExtensionHook,
+  setImportedFileRefs,
   setRuntimeFileVarNames,
 } from '../src/evaluatorHelpers';
 import logger from '../src/logger';
@@ -483,6 +485,7 @@ describe('evaluatorHelpers', () => {
       };
       const evaluateOptions = {};
 
+      setImportedFileRefs(vars, [referenceHash('file://literal-sibling.txt')]);
       const require = createRequire('');
       vi.mocked(require.resolve).mockReturnValueOnce('/node_modules/@promptfoo/fake/index.js');
 

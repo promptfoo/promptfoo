@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { referenceHash } from '../../src/evaluator/varFileReferences';
 import {
   isCredentialHeader,
   isSecretEnvVarName,
@@ -457,7 +458,7 @@ describe('sanitizeConfigForOutput', () => {
         provider: 'python:provider.py',
         metadata: {
           note: 'private-note',
-          __promptfoo: { providerBasePath, varsFileKeys: ['doc'] },
+          __promptfoo: { providerBasePath, varsFileRefs: [referenceHash('file://doc.txt')] },
         },
       };
       const config = {
@@ -470,7 +471,7 @@ describe('sanitizeConfigForOutput', () => {
         ...test,
         metadata: {
           ...(!stripMetadata && { note: 'private-note' }),
-          __promptfoo: { providerBasePath, varsFileKeys: ['doc'] },
+          __promptfoo: { providerBasePath, varsFileRefs: [referenceHash('file://doc.txt')] },
         },
       };
       expect(output.tests).toEqual([expected]);

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { testCaseFromCsvRow } from '../../src/csv';
 import { getEnvBool, getEnvString } from '../../src/envars';
 import { importModule } from '../../src/esm';
+import { referenceHash } from '../../src/evaluator/varFileReferences';
 import { fetchCsvFromGoogleSheet } from '../../src/googleSheets';
 import { fetchHuggingFaceDataset } from '../../src/integrations/huggingfaceDatasets';
 import logger from '../../src/logger';
@@ -928,7 +929,7 @@ describe('readTest', () => {
       path.dirname('/project/cases/vars.yaml'),
     );
     expect(result.vars).toEqual({ nested: { data: payload } });
-    expect(result.metadata?.__promptfoo?.varsFileKeys).toEqual(['nested']);
+    expect(result.metadata?.__promptfoo?.varsFileRefs).toEqual([referenceHash(payload.path)]);
   });
 
   it('follows a vars file whose whole YAML content is a file:// reference to the real mapping', async () => {
@@ -953,10 +954,10 @@ describe('readTest', () => {
     expect(maybeLoadConfigFromExternalFile).toHaveBeenCalledTimes(1);
     expect(maybeLoadConfigFromExternalFile).toHaveBeenCalledWith('file://shared.json');
     expect(result.vars).toEqual({ cfg: { path: 'file:///private/canary.txt' } });
-    expect(result.metadata?.__promptfoo?.varsFileKeys).toEqual(['cfg']);
+    expect(result.metadata?.__promptfoo?.varsFileRefs).toEqual([referenceHash(mapping.cfg.path)]);
   });
 
-  it('leaves string array package references untouched in vars file and excludes them from varsFileKeys', async () => {
+  it('leaves string array package references untouched in vars file and excludes them from varsFileRefs', async () => {
     vi.mocked(globSync).mockReturnValueOnce(['/project/cases/vars.yaml']);
     vi.mocked(fs.readFileSync).mockReturnValueOnce(
       'source:\n  - package:pkg:first\n  - package:pkg:second',
@@ -965,7 +966,7 @@ describe('readTest', () => {
     const result = await readTest({ vars: 'cases/vars.yaml' }, '/project');
 
     expect(result.vars?.source).toEqual(['package:pkg:first', 'package:pkg:second']);
-    expect(result.metadata?.__promptfoo?.varsFileKeys).toBeUndefined();
+    expect(result.metadata?.__promptfoo?.varsFileRefs).toBeUndefined();
   });
 
   it('rebases string array vars when disableVarExpansion is true and preserves them without the option', async () => {
