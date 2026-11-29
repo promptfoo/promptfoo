@@ -223,6 +223,7 @@ export const SECRET_FIELD_NAMES = new Set([
   'keystorecontent',
   'pfx',
   'pfxcontent',
+  'jkscontent',
   'keycontent',
   'certcontent',
 ]);
@@ -825,7 +826,7 @@ export function sanitizeConfigForOutput(
     context: 'output config',
     sanitizeUrls: true,
     draftCredentialEnv: options.preserveDraftCredentialReferences
-      ? collectDraftCredentialEnv(outputConfig)
+      ? collectDraftCredentialEnv(config)
       : undefined,
     throwOnError: true,
     maxDepth: Number.POSITIVE_INFINITY,
@@ -1377,12 +1378,15 @@ function isCredentialEnvSelector(key: string, value: unknown): value is string {
 }
 
 function collectDraftTemplateEnv(names: Set<string>, value: unknown): void {
-  if (isSafeTracingCredentialTemplate(value)) {
-    const match = /\{\{\s*env(?:\.([A-Za-z_]\w*)|\[['"]([A-Za-z_]\w*)['"]\])/i.exec(value);
-    const name = match?.[1] ?? match?.[2];
-    if (name) {
-      names.add(name.toUpperCase());
-    }
+  if (typeof value !== 'string' || (!value.includes('{{') && !value.includes('{%'))) {
+    return;
+  }
+  const references = /\benv\s*(?:\.\s*([A-Za-z_]\w*)|\[\s*['"]([A-Za-z_]\w*)['"]\s*\])/gi;
+  for (const match of value.matchAll(references)) {
+    names.add((match[1] ?? match[2]).toUpperCase());
+  }
+  if (/\benv\b/i.test(value.replace(references, ''))) {
+    throw new Error('Cannot preload dynamic credential references');
   }
 }
 

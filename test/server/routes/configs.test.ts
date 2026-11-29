@@ -125,6 +125,7 @@ providers:
       azureClientSecret: azure-token-canary
       auth_password: auth-token-canary
       device_token: device-token-canary
+      jksContent: jks-token-canary
   - id: watsonx:model
     config:
       apiBearerToken: watsonx-token-canary
@@ -155,7 +156,10 @@ providers:
       apiBaseUrl: '{{ env.GATEWAY_URL }}'
       headers:
         Authorization: 'Bearer {{ env.AWS_PROFILE }}'
+        X-Api-Key: 'prefix {{ env.CLIENT }} {{ env.REGION | lower }}'
     env:
+      CLIENT: header-secret-canary
+      REGION: header-secret-canary
       GATEWAY_URL: http://localhost:9000/v1
       GATEWAY_SECRET: header-secret-canary
 env:
@@ -167,7 +171,7 @@ env:
       expect(res.body.config.env).toEqual({ OPENAI_API_BASE_URL: 'http://localhost:9000/v1' });
       expect(res.body.config.providers[0].config).toEqual({
         apiBaseUrl: '{{ env.GATEWAY_URL }}',
-        headers: { Authorization: 'Bearer {{ env.AWS_PROFILE }}' },
+        headers: expect.objectContaining({ Authorization: 'Bearer {{ env.AWS_PROFILE }}' }),
       });
       expect(res.body.config.providers[0].env).toEqual({ GATEWAY_URL: 'http://localhost:9000/v1' });
       expect(res.text).not.toContain('header-secret-canary');
@@ -217,6 +221,7 @@ providers:
     it.each([
       'providers: [fake-invalid-secret',
       'providers: 1',
+      `providers: [{id: http, config: {apiKey: "{{ env[dynamic] }}"}}]`,
       `providers:
   - id: http
     config:
