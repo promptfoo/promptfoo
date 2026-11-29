@@ -18,7 +18,7 @@ import type {
 interface TransformersBaseOptions {
   /**
    * Device to run the model on.
-   * @default 'auto'
+   * Defaults to the model or SDK setting.
    */
   device?:
     | 'auto'
@@ -36,7 +36,7 @@ interface TransformersBaseOptions {
 
   /**
    * Data type / quantization level for the model.
-   * @default 'auto' (q8 for WASM, fp32 for WebGPU)
+   * Defaults to the model or SDK setting.
    */
   dtype?: 'auto' | 'fp32' | 'fp16' | 'q8' | 'int8' | 'uint8' | 'q4' | 'bnb4' | 'q4f16';
 
@@ -192,7 +192,7 @@ function canonicalizePipelineOption(value: unknown, ancestors = new WeakSet<obje
 }
 
 function getPipelineOptions(options: TransformersBaseOptions) {
-  const pipelineOptions: Record<string, unknown> = {};
+  const pipelineOptions: Record<string, unknown> = { revision: 'main', session_options: {} };
   for (const [source, target] of [
     ['device', 'device'],
     ['dtype', 'dtype'],

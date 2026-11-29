@@ -53,8 +53,8 @@ These options apply to both embedding and text generation providers:
 
 | Option           | Description                                                                                                                             | Default        |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `device`         | `'auto'`, `'cpu'`, `'gpu'`, `'wasm'`, `'webgpu'`, `'cuda'`, `'dml'`, `'coreml'`, `'webnn'`, `'webnn-npu'`, `'webnn-gpu'`, `'webnn-cpu'` | `'auto'`       |
-| `dtype`          | Quantization: `'fp32'`, `'fp16'`, `'q8'`, `'int8'`, `'uint8'`, `'q4'`, `'bnb4'`, `'q4f16'`                                              | `'auto'`       |
+| `device`         | `'auto'`, `'cpu'`, `'gpu'`, `'wasm'`, `'webgpu'`, `'cuda'`, `'dml'`, `'coreml'`, `'webnn'`, `'webnn-npu'`, `'webnn-gpu'`, `'webnn-cpu'` | Model or SDK   |
+| `dtype`          | Quantization: `'fp32'`, `'fp16'`, `'q8'`, `'int8'`, `'uint8'`, `'q4'`, `'bnb4'`, `'q4f16'`                                              | Model or SDK   |
 | `cacheDir`       | Override model cache directory                                                                                                          | System default |
 | `localFilesOnly` | Skip downloads, use cached models only                                                                                                  | `false`        |
 | `revision`       | Model version/branch                                                                                                                    | `'main'`       |

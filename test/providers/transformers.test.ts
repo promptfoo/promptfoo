@@ -431,6 +431,9 @@ describe('TransformersTextGenerationProvider', () => {
 
       await provider.callApi('prompt 1');
       await provider.callApi('prompt 2');
+      await new TransformersTextGenerationProvider('model', {
+        config: { revision: 'main', sessionOptions: {}, localFilesOnly: false },
+      }).callApi('prompt 3');
 
       expect(mockPipeline).toHaveBeenCalledTimes(1);
     });
