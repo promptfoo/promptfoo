@@ -357,7 +357,7 @@ describe('TransformersTextGenerationProvider', () => {
       });
     });
 
-    it.each(['', ' ', 'response'])('preserves assistant chat content %j', async (content) => {
+    it.each(['', ' ', 'Hi there!'])('preserves assistant chat content %j', async (content) => {
       mockGenerator.mockResolvedValue([
         {
           generated_text: [
@@ -369,22 +369,6 @@ describe('TransformersTextGenerationProvider', () => {
       const result = await new TransformersTextGenerationProvider('model').callApi('Hello');
       expect(result.output).toBe(content);
       expect(result.error).toBeUndefined();
-    });
-
-    it('should handle chat format output', async () => {
-      mockGenerator.mockResolvedValue([
-        {
-          generated_text: [
-            { role: 'user', content: 'Hello' },
-            { role: 'assistant', content: 'Hi there!' },
-          ],
-        },
-      ]);
-
-      const provider = new TransformersTextGenerationProvider('model');
-      const result = await provider.callApi('Hello');
-
-      expect(result.output).toBe('Hi there!');
     });
 
     it('should cache pipeline instances', async () => {
