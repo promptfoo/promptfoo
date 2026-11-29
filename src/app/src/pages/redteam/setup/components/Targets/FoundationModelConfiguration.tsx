@@ -24,9 +24,11 @@ import {
   DEFAULT_OPENAI_TARGET_ID,
   DEFAULT_VERTEX_TARGET_ID,
   OPENAI_TARGET_PLACEHOLDER,
+  VERTEX_RESPONSES_PREFIX,
 } from '../constants';
 import { SetupSection } from '../SetupSection';
 import BedrockAuthentication from './BedrockAuthentication';
+import { getVertexTokenLimit } from './helpers';
 import ModelTokenLimitField from './ModelTokenLimitField';
 
 import type { ProviderOptions } from '../../types';
@@ -67,7 +69,12 @@ function resolveTokenLimit(
   modelId = '',
   config?: ProviderOptions['config'],
 ) {
-  const openAiField = mode ? undefined : getOpenAiTokenLimitField(modelId, config);
+  const isVertexResponses = !mode && modelId.startsWith(VERTEX_RESPONSES_PREFIX);
+  const openAiField = mode
+    ? undefined
+    : isVertexResponses
+      ? 'max_output_tokens'
+      : getOpenAiTokenLimitField(modelId, config);
   const key =
     openAiField ??
     (mode === 'responses' || mode === 'runtime-responses'
@@ -86,7 +93,15 @@ function resolveTokenLimit(
   const source = fields.find((field) =>
     mode === 'converse' ? config?.[field] != null : config?.[field] !== undefined,
   );
-  return { key, fields, value: source === undefined ? undefined : config?.[source] };
+  return {
+    key,
+    fields,
+    value: isVertexResponses
+      ? getVertexTokenLimit({ id: modelId, config: config ?? {} })
+      : source === undefined
+        ? undefined
+        : config?.[source],
+  };
 }
 
 const BEDROCK_API_HELP: Record<BedrockApiMode, string> = {
@@ -299,7 +314,11 @@ const FoundationModelConfiguration = ({
     const hasCompetingLimit = [...tokenLimitFields, ...destination.fields].some(
       (field) => field !== destination.key && selectedTarget.config?.[field] !== undefined,
     );
-    if (tokenLimitKey !== destination.key || hasCompetingLimit) {
+    // An uncapped source must not erase an existing Vertex Responses configuration.
+    if (
+      (tokenLimitKey !== destination.key || hasCompetingLimit) &&
+      !(id.startsWith(VERTEX_RESPONSES_PREFIX) && tokenLimit === undefined)
+    ) {
       updateTokenLimit(destination.key, tokenLimit, destination.fields);
     }
     lastEditedTarget.current = { id, providerType };

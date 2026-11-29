@@ -1197,3 +1197,65 @@ it.each([
       .toBeEmptyDOMElement();
   },
 );
+
+it.each([
+  { name: 'canonical cap', config: {}, input: 'paste', clear: false },
+  { name: 'stale legacy cap', config: { max_tokens: 32 }, input: 'paste', clear: false },
+  { name: 'stale legacy cap', config: { max_tokens: 32 }, input: 'type', clear: false },
+  ...['paste', 'type'].flatMap((input) =>
+    [false, true].map((clear) => ({
+      name: 'passthrough cap',
+      config: {
+        max_tokens: 32,
+        max_output_tokens: 24,
+        passthrough: { max_output_tokens: 40, metadata: { suite: 'retained-foundation' } },
+      },
+      input,
+      clear,
+    })),
+  ),
+])(
+  'preserves the $name when leaving Vertex Responses in the foundation editor ($input, clear=$clear)',
+  async ({ config, input, clear }) => {
+    renderEditor({ id: 'google:gemini-3.8-flash', config }, true, 'eval');
+    const model = page.getByLabelText('Model ID', { exact: false });
+    await model.fill('vertex:responses:gpt-6-luna');
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    const cap = page.getByLabelText('Max Output Tokens');
+    if ('passthrough' in config) {
+      await expect.element(cap).toHaveValue(40);
+    }
+    await cap.fill('64');
+    await expect.element(cap).toHaveValue(64);
+    if (clear) {
+      await cap.fill('');
+      await expect.element(cap).toHaveValue(null);
+    }
+
+    const destination = 'openai:responses:gpt-6-luna';
+    if (input === 'type') {
+      await model.fill('');
+      await userEvent.type(model, destination);
+    } else {
+      await model.fill(destination);
+    }
+    await expect.element(model).toHaveValue(destination);
+    const saved = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+    expect(saved.id).toBe(destination);
+    expect(saved.config).not.toHaveProperty('max_tokens');
+    if (clear) {
+      expect(saved.config).not.toHaveProperty('max_output_tokens');
+      expect(saved.config.passthrough).not.toHaveProperty('max_output_tokens');
+      await expect.element(page.getByLabelText('Max Output Tokens')).toHaveValue(null);
+    } else if ('passthrough' in config) {
+      expect(saved.config.passthrough.max_output_tokens).toBe(64);
+    } else {
+      expect(saved.config.max_output_tokens).toBe(64);
+      await expect.element(page.getByLabelText('Max Output Tokens')).toHaveValue(64);
+    }
+    if ('passthrough' in config) {
+      expect(saved.config.passthrough.metadata).toEqual({ suite: 'retained-foundation' });
+    }
+    await expect.element(page.getByTestId('validation-error')).toBeEmptyDOMElement();
+  },
+);
