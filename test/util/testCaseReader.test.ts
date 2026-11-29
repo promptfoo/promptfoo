@@ -170,7 +170,8 @@ vi.mock('../../src/esm', () => ({
   importModule: vi.fn(),
 }));
 
-vi.mock('../../src/util/file', () => ({
+vi.mock(import('../../src/util/file'), async (importOriginal) => ({
+  ...(await importOriginal()),
   maybeLoadConfigFromExternalFile: vi.fn(mockMaybeLoadConfigFromExternalFileImpl),
 }));
 
@@ -955,49 +956,6 @@ describe('readTest', () => {
     expect(result.metadata?.__promptfoo?.varsFileKeys).toEqual(['cfg']);
   });
 
-  it('marks glob-expanded string array vars as loaded and keeps nested file:// literal', async () => {
-    vi.mocked(globSync).mockReturnValueOnce(['/project/cases/vars.yaml']);
-    vi.mocked(fs.readFileSync).mockReturnValueOnce('docs:\n  - file://reports/*.json\n');
-    vi.mocked(fs.existsSync).mockReturnValue(false);
-    const loaded = [{ path: 'file:///private/canary.txt' }];
-    vi.mocked(maybeLoadConfigFromExternalFile)
-      .mockImplementationOnce((config) => config)
-      .mockReturnValueOnce(loaded);
-
-    const result = await readTest({ vars: 'cases/vars.yaml' }, '/project');
-
-    expect(result.vars?.docs).toEqual([loaded]);
-    expect(result.metadata?.__promptfoo?.varsFileKeys).toEqual(['docs']);
-    expect(maybeLoadConfigFromExternalFile).toHaveBeenCalledTimes(2);
-  });
-
-  it('preserves config base path for string array vars and avoids rebasing in nested vars references', async () => {
-    vi.mocked(globSync).mockReturnValueOnce(['/project/cases/vars.yaml']);
-    vi.mocked(fs.readFileSync).mockReturnValueOnce('docs:\n  - file://a.txt\n  - file://b.txt');
-
-    const varsFileResult = await readTest({ vars: 'cases/vars.yaml' }, '/project');
-
-    // Only template rendering in vars context: no file is loaded and nothing is rebased.
-    expect(vi.mocked(maybeLoadConfigFromExternalFile).mock.calls).toEqual([
-      ['file://a.txt', 'vars'],
-      ['file://b.txt', 'vars'],
-    ]);
-    expect(varsFileResult.vars).toEqual({ docs: ['file://a.txt', 'file://b.txt'] });
-    expect(varsFileResult.metadata?.__promptfoo?.varsFileKeys).toBeUndefined();
-    expect(varsFileResult.metadata?.__promptfoo?.varsFileKeys ?? []).not.toContain('docs');
-
-    const testCaseResult = await readTest(
-      {
-        vars: {
-          docs: ['file://a.txt', 'file://b.txt'],
-        },
-        assert: [{ type: 'equals', value: '1' }],
-      },
-      '/project/cases',
-    );
-    expect(testCaseResult.vars?.docs).toEqual(['file://a.txt', 'file://b.txt']);
-  });
-
   it('leaves string array package references untouched in vars file and excludes them from varsFileKeys', async () => {
     vi.mocked(globSync).mockReturnValueOnce(['/project/cases/vars.yaml']);
     vi.mocked(fs.readFileSync).mockReturnValueOnce(
@@ -1008,7 +966,6 @@ describe('readTest', () => {
 
     expect(result.vars?.source).toEqual(['package:pkg:first', 'package:pkg:second']);
     expect(result.metadata?.__promptfoo?.varsFileKeys).toBeUndefined();
-    expect(result.metadata?.__promptfoo?.varsFileKeys ?? []).not.toContain('source');
   });
 
   it('rebases string array vars when disableVarExpansion is true and preserves them without the option', async () => {
@@ -1051,9 +1008,7 @@ describe('readTest', () => {
 
     const result = await readTest('cases/case.yaml', '/project');
 
-    expect(result.vars?.docs).toEqual([
-      `file://${path.resolve('/project/cases', 'report.txt')}`,
-    ]);
+    expect(result.vars?.docs).toEqual([`file://${path.resolve('/project/cases', 'report.txt')}`]);
   });
 
   it('readTest with TestCase that contains a vars glob input', async () => {

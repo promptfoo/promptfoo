@@ -450,12 +450,15 @@ describe('sanitizeConfigForOutput', () => {
   });
 
   it.each([false, true])(
-    'preserves imported provider origins in every test location (strip metadata: %s)',
+    'preserves replay metadata in every test location (strip metadata: %s)',
     (stripMetadata) => {
       const providerBasePath = `/home/${'nested/'.repeat(15)}project/tests`;
       const test = {
         provider: 'python:provider.py',
-        metadata: { note: 'private-note', __promptfoo: { providerBasePath } },
+        metadata: {
+          note: 'private-note',
+          __promptfoo: { providerBasePath, varsFileKeys: ['doc'] },
+        },
       };
       const config = {
         tests: [test],
@@ -467,7 +470,7 @@ describe('sanitizeConfigForOutput', () => {
         ...test,
         metadata: {
           ...(!stripMetadata && { note: 'private-note' }),
-          __promptfoo: { providerBasePath },
+          __promptfoo: { providerBasePath, varsFileKeys: ['doc'] },
         },
       };
       expect(output.tests).toEqual([expected]);

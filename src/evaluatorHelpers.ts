@@ -22,14 +22,14 @@ import {
   type UnifiedConfig,
   type VarValue,
 } from './types/index';
+import { isAudioFile, isImageFile, isJavascriptFile, isVideoFile } from './util/fileExtensions';
 import {
-  isAudioFile,
-  isImageFile,
-  isJavascriptFile,
-  isVideoFile,
-  parseFileUrl,
-} from './util/fileExtensions';
-import { isRuntimeVar, renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
+  isRuntimeVar,
+  mapVarFileReferences,
+  nestedTextPath,
+  renderVarsInObject,
+  setLoadedFileMimeTypes,
+} from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
 import { extractVariablesFromTemplate, getNunjucksEngine } from './util/templates';
@@ -236,103 +236,33 @@ function detectMimeFromBase64(base64Data: string): string | null {
   return null;
 }
 
-/**
- * Resolves `file://` references nested inside a vars value.
- *
- * Top-level vars are handled by renderPrompt, where a reference may also invoke a
- * JavaScript/Python var script or be encoded as base64 media. Nested references are
- * plain data, so only text and YAML files are read here; script and media references
- * are left as authored rather than parsed as text.
- */
-async function resolveNestedFileReferences(
-  value: VarValue,
-  basePath: string,
-  resolved: WeakMap<object, VarValue> = new WeakMap(),
-): Promise<VarValue> {
-  if (value && typeof value === 'object') {
-    if (resolved.has(value)) {
-      return resolved.get(value)!;
-    }
-    if (Array.isArray(value)) {
-      const result: VarValue[] = [];
-      resolved.set(value, result);
-      for (const item of value) {
-        result.push(await resolveNestedFileReferences(item as VarValue, basePath, resolved));
-      }
-      return result;
-    }
-    const prototype = Object.getPrototypeOf(value);
-    if (prototype !== null && prototype !== Object.prototype) {
-      return value;
-    }
-    const result: Record<string, VarValue> = Object.create(prototype);
-    resolved.set(value, result);
-    for (const [key, item] of Object.entries(value)) {
-      Object.defineProperty(result, key, {
-        value: await resolveNestedFileReferences(item as VarValue, basePath, resolved),
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
-    }
-    return result;
+async function loadNestedText(reference: string): Promise<string> {
+  const filePath = nestedTextPath(reference);
+  if (!filePath) {
+    return reference;
   }
-  if (typeof value !== 'string' || !value.startsWith('file://')) {
-    return value;
-  }
-
-  const { filePath: referencePath } = parseFileUrl(value);
-  const filePath = path.resolve(process.cwd(), basePath, referencePath);
-  const fileExtension = path.extname(filePath).toLowerCase();
-
-  // These types are loaded with top-level-only semantics (var name, prompt, and provider
-  // context), so leave nested references to them untouched.
-  if (
-    isJavascriptFile(filePath) ||
-    fileExtension === '.py' ||
-    fileExtension === '.pdf' ||
-    isImageFile(filePath) ||
-    isVideoFile(filePath) ||
-    isAudioFile(filePath)
-  ) {
-    logger.debug('[EvaluatorHelpers] Leaving nested file reference unresolved', { value });
-    return value;
-  }
-
-  // Object context, not interpolation: structured log transports keep the path a field.
-  logger.debug('[EvaluatorHelpers] Loading nested var file reference', { filePath });
-  if (fileExtension === '.yaml' || fileExtension === '.yml') {
-    return JSON.stringify(loadYaml(await fs.readFile(filePath, 'utf8')) as string | object);
-  }
-  return (await fs.readFile(filePath, 'utf8')).trim();
+  const text = await fs.readFile(path.resolve(cliState.basePath || '', filePath), 'utf8');
+  return /\.ya?ml$/i.test(filePath) ? JSON.stringify(loadYaml(text)) : text.trim();
 }
 
-// A symbol preserves register provenance through strategy-level object spreads
-// while leaving the public/serialized variables unchanged.
+// Enumerable symbols survive strategy-level object spreads without changing serialized vars.
 const runtimeFileVarNames = Symbol('runtimeFileVarNames');
-
-export function setRuntimeFileVarNames(vars: Record<string, VarValue>, names: string[]): void {
-  if (names.length > 0) {
-    const previous = (vars as typeof vars & { [runtimeFileVarNames]?: ReadonlySet<string> })[
-      runtimeFileVarNames
-    ];
-    Object.defineProperty(vars, runtimeFileVarNames, {
-      value: new Set([...(previous ?? []), ...names]),
-      enumerable: true,
-      configurable: true,
-    });
-  }
-}
-
 const loadedVarsFileNames = Symbol('loadedVarsFileNames');
 
-export function setLoadedVarsFileNames(
-  vars: Record<string, VarValue>,
-  names: readonly string[],
-): void {
-  if (names.length > 0) {
-    Object.defineProperty(vars, loadedVarsFileNames, { value: new Set(names), enumerable: true });
+type FileVars = Record<string, VarValue> & {
+  [runtimeFileVarNames]?: ReadonlySet<string>;
+  [loadedVarsFileNames]?: ReadonlySet<string>;
+};
+
+export function setRuntimeFileVarNames(vars: FileVars, names: Iterable<string>): void {
+  const combined = new Set([...(vars[runtimeFileVarNames] ?? []), ...names]);
+  if (combined.size) {
+    vars[runtimeFileVarNames] = combined;
   }
+}
+
+export function setLoadedVarsFileNames(vars: FileVars, names: string[]): void {
+  vars[loadedVarsFileNames] = new Set(names);
 }
 
 /**
@@ -359,21 +289,26 @@ export async function renderPrompt(
 ): Promise<string> {
   const nunjucks = getNunjucksEngine(nunjucksFilters);
   const loadedMimeTypes = setLoadedFileMimeTypes(vars);
-  const runtimeVars = (vars as typeof vars & { [runtimeFileVarNames]?: ReadonlySet<string> })[
-    runtimeFileVarNames
-  ];
-  const skipVars = runtimeVars ? [...(skipRenderVars ?? []), ...runtimeVars] : skipRenderVars;
-  const preloadedVars = (vars as typeof vars & { [loadedVarsFileNames]?: ReadonlySet<string> })[
-    loadedVarsFileNames
-  ];
+  const runtimeVars = (vars as FileVars)[runtimeFileVarNames] ?? [];
+  const preloadedVars = (vars as FileVars)[loadedVarsFileNames];
+  const skipVars = [...(skipRenderVars ?? []), ...runtimeVars];
+  for (const key of preloadedVars ?? []) {
+    const value = vars[key];
+    if (
+      typeof value === 'string' &&
+      (value.startsWith('file://') || value.startsWith('package:'))
+    ) {
+      skipVars.push(key);
+    }
+  }
 
   let basePrompt = prompt.raw;
 
-  const resolved = new WeakMap<object, VarValue>();
+  const resolved = new WeakMap<object, unknown>();
 
   // Load files
   for (const [varName, value] of Object.entries(vars)) {
-    if (preloadedVars?.has(varName) || skipVars?.includes(varName) || isRuntimeVar(varName)) {
+    if (preloadedVars?.has(varName) || skipVars.includes(varName) || isRuntimeVar(varName)) {
       continue;
     }
 
@@ -512,7 +447,7 @@ export async function renderPrompt(
       }
       vars[varName] = javascriptOutput.output;
     } else if (nestedFileVarNames?.has(varName) && value !== null && typeof value === 'object') {
-      vars[varName] = await resolveNestedFileReferences(value, cliState.basePath || '', resolved);
+      vars[varName] = (await mapVarFileReferences(value, loadNestedText, resolved)) as VarValue;
     }
   }
 
@@ -545,7 +480,7 @@ export async function renderPrompt(
 
   // Remove any trailing newlines from vars, as this tends to be a footgun for JSON prompts.
   for (const key of Object.keys(vars)) {
-    if (typeof vars[key] === 'string' && !skipVars?.includes(key)) {
+    if (typeof vars[key] === 'string' && !skipVars.includes(key)) {
       vars[key] = (vars[key] as string).replace(/\n$/, '');
     }
   }
@@ -554,7 +489,7 @@ export async function renderPrompt(
   resolveVariables(vars, skipVars, varsResolvedFromSkipped);
   // Strategies spread the mutated vars and render again. An alias that now contains
   // runtime text needs the same protection as the original register on that render.
-  setRuntimeFileVarNames(vars, [...varsResolvedFromSkipped]);
+  setRuntimeFileVarNames(vars, varsResolvedFromSkipped);
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {
     const portKeyResult = await getPortkeyPrompt(prompt.raw.slice('portkey://'.length), vars);
@@ -647,7 +582,7 @@ export async function renderPrompt(
       Object.entries(vars).map(([key, value]) => {
         if (
           typeof value !== 'string' ||
-          skipVars?.includes(key) ||
+          skipVars.includes(key) ||
           varsResolvedFromSkipped.has(key)
         ) {
           return [key, value];

@@ -23,6 +23,56 @@ import { loadYaml } from './yamlLoad';
 
 import type { NunjucksFilterMap, OutputFile, VarValue } from '../types';
 
+const textExtensions = new Set([
+  '.txt',
+  '.md',
+  '.json',
+  '.jsonl',
+  '.yaml',
+  '.yml',
+  '.csv',
+  '.tsv',
+  '.xml',
+  '.html',
+]);
+
+export function nestedTextPath(reference: string): string | undefined {
+  const { filePath } = parseFileUrl(reference);
+  return textExtensions.has(path.extname(filePath).toLowerCase()) ? filePath : undefined;
+}
+
+/** Visit authored references once. Resolved file contents are data and are never traversed. */
+export async function mapVarFileReferences(
+  value: unknown,
+  resolve: (reference: string) => unknown,
+  seen = new WeakMap<object, unknown>(),
+): Promise<unknown> {
+  if (typeof value === 'string' && value.startsWith('file://')) {
+    return resolve(value);
+  }
+  if (!value || typeof value !== 'object') {
+    return value;
+  }
+  if (seen.has(value)) {
+    return seen.get(value);
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== Array.prototype && prototype !== null) {
+    return value;
+  }
+
+  const copy = Array.isArray(value) ? [] : Object.create(prototype);
+  seen.set(value, copy);
+  // Copy accessors and hidden properties without evaluating them. This also preserves holes.
+  const properties = Object.getOwnPropertyDescriptors(value);
+  for (const property of Object.values(properties)) {
+    if (property.enumerable && 'value' in property) {
+      property.value = await mapVarFileReferences(property.value, resolve, seen);
+    }
+  }
+  return Object.defineProperties(copy, properties);
+}
+
 const loadedFileMimeTypes = Symbol('loadedFileMimeTypes');
 type VarsWithFileMimeTypes = Record<string, unknown> & {
   [loadedFileMimeTypes]?: ReadonlyMap<string, string>;

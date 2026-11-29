@@ -875,12 +875,20 @@ export function sanitizeConfigForOutput(
       delete test.vars;
     }
     if (stripMetadata && 'metadata' in test) {
+      const loadedKeys = test.metadata?.__promptfoo?.varsFileKeys;
       // Remote-row safety and local replay origins are operational metadata.
       if (test.metadata?.__promptfoo?.remote === true) {
         test.metadata = { __promptfoo: { remote: true } };
-      } else if (typeof test.metadata?.__promptfoo?.providerBasePath === 'string') {
+      } else if (
+        typeof test.metadata?.__promptfoo?.providerBasePath === 'string' ||
+        (!stripVars && Array.isArray(loadedKeys))
+      ) {
+        const origin = test.metadata?.__promptfoo?.providerBasePath;
         test.metadata = {
-          __promptfoo: { providerBasePath: test.metadata.__promptfoo.providerBasePath },
+          __promptfoo: {
+            ...(typeof origin === 'string' && { providerBasePath: origin }),
+            ...(!stripVars && Array.isArray(loadedKeys) && { varsFileKeys: loadedKeys }),
+          },
         };
       } else {
         delete test.metadata;

@@ -397,7 +397,6 @@ function createRunEvalSetup({
 
 async function renderRunEvalPrompt({
   filters,
-  nestedFileVarNames,
   isRedteam,
   provider,
   promptForRender,
@@ -412,7 +411,6 @@ async function renderRunEvalPrompt({
   test: AtomicTestCase;
   testSuite?: TestSuite;
   vars: Vars;
-  nestedFileVarNames: ReadonlySet<string>;
 }): Promise<RenderedRunEvalPrompt> {
   const skipRenderVars = shouldSkipRedteamInjectVar(test, testSuite, isRedteam)
     ? [getRedteamInjectVar(test, promptForRender, testSuite)]
@@ -423,7 +421,7 @@ async function renderRunEvalPrompt({
     filters,
     provider,
     skipRenderVars,
-    nestedFileVarNames,
+    test.metadata?.__promptfoo?.remote ? undefined : new Set(Object.keys(test.vars ?? {})),
   );
   if (isRedteam) {
     throwIfTargetPromptExceedsMaxChars(renderedPrompt, testSuite?.redteam?.maxCharsPerMessage);
@@ -1351,16 +1349,6 @@ export async function runEvalInternal(
     test,
     vars: state.vars,
   });
-  // Only authored configuration can authorize local file reads. Conversation
-  // history and stored provider outputs can contain arbitrary strings.
-  const nestedFileVarNames = new Set(
-    Object.keys(test.vars ?? {}).filter(
-      (name) =>
-        !test.metadata?.__promptfoo?.remote &&
-        name !== '_conversation' &&
-        !Object.hasOwn(registers ?? {}, name),
-    ),
-  );
   Object.assign(state.vars, registers);
   setRuntimeFileVarNames(state.vars, Object.keys(registers ?? {}));
   const varsFileKeys = test.metadata?.__promptfoo?.varsFileKeys;
@@ -1387,7 +1375,6 @@ export async function runEvalInternal(
   try {
     const rendered = await renderRunEvalPrompt({
       filters,
-      nestedFileVarNames,
       isRedteam,
       provider,
       promptForRender: state.promptForRender,

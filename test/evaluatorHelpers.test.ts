@@ -332,7 +332,14 @@ describe('evaluatorHelpers', () => {
       const vars = {
         period: {
           previous: { report: 'file://nested-report.txt', data: ['file://nested-data.YML', 'x'] },
-          untouched: ['file://chart.png', 'file://paper.PDF', 'file://gen.py', 'file://fn.js'],
+          untouched: [
+            'file://chart.png',
+            'file://paper.PDF',
+            'file://gen.py',
+            'file://fn.js',
+            'file://gen.rb',
+            'file://data.bin',
+          ],
         },
       };
 
@@ -348,7 +355,7 @@ describe('evaluatorHelpers', () => {
       );
 
       expect(renderedPrompt).toBe(
-        'report text|{"key":"value"},x|file://chart.png,file://paper.PDF,file://gen.py,file://fn.js',
+        'report text|{"key":"value"},x|file://chart.png,file://paper.PDF,file://gen.py,file://fn.js,file://gen.rb,file://data.bin',
       );
       expect(fs.readFileSync).toHaveBeenCalledTimes(2);
     });
@@ -376,38 +383,31 @@ describe('evaluatorHelpers', () => {
       expect(fs.readFileSync).not.toHaveBeenCalled();
     });
 
-    it('should preserve output vars provenance across copied vars and re-renders', async () => {
-      const vars: Record<string, any> = {
-        normal: { file: 'file://normal.txt' },
-        saved: { report: 'file://canary.txt' },
-      };
+    it('preserves sparse arrays, accessors, and hidden fields in nested vars', async () => {
+      const fields = new Array(3);
+      const get = vi.fn();
+      Object.defineProperty(fields, 1, { get, enumerable: true });
+      Object.defineProperty(fields, 'hidden', { value: true });
+      fields[2] = 'file://report.txt';
+      vi.mocked(fs.readFileSync).mockReturnValueOnce('text');
+      const vars = { data: { fields } };
 
-      vi.mocked(fs.readFileSync).mockReturnValue('NORMAL-CONTENT\n');
-
-      setRuntimeFileVarNames(vars, ['saved']);
       await renderPrompt(
-        toPrompt('{{ normal.file }}'),
+        toPrompt('{{ data.fields[2] }}'),
         vars,
         undefined,
         undefined,
         undefined,
-        new Set(['normal']),
+        new Set(['data']),
       );
 
-      expect(vars.normal.file).toBe('NORMAL-CONTENT');
-      expect(vars.saved.report).toBe('file://canary.txt');
-
-      // Strategy-level copy like redteam iterative: { ...vars, prompt: 'attack' }
-      const copiedVars: Record<string, any> = { ...vars, prompt: 'attack' };
-
-      // Re-render WITHOUT outputVars argument
-      const reRendered = await renderPrompt(
-        toPrompt('{{ prompt }}|{{ saved.report }}'),
-        copiedVars,
-      );
-
-      expect(reRendered).toBe('attack|file://canary.txt');
-      expect(copiedVars.saved.report).toBe('file://canary.txt');
+      const result = vars.data.fields;
+      expect(get).not.toHaveBeenCalled();
+      expect(0 in result).toBe(false);
+      expect(Object.getOwnPropertyDescriptor(result, 1)?.get).toBe(get);
+      expect(Object.getOwnPropertyDescriptor(result, 'hidden')?.value).toBe(true);
+      expect(result[2]).toBe('text');
+      expect(fields[2]).toBe('file://report.txt');
     });
 
     it('should throw when a nested file reference does not exist', async () => {

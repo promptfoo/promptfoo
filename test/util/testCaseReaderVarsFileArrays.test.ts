@@ -34,10 +34,9 @@ describe('readTestFiles string array vars', () => {
     return readTestFiles('vars.yaml', base);
   };
 
-  it('loads a glob entry in place instead of leaving the pattern for the per-value loader', async () => {
-    const vars = await read('docs:\n  - file://reports/*.txt\n');
-    expect(vars.docs).toEqual([expect.arrayContaining(['alpha', 'beta'])]);
-    expect((vars.docs as string[][])[0]).toHaveLength(2);
+  it('loads each alternative next to an expanded glob', async () => {
+    const vars = await read('docs:\n  - file://reports/a.txt\n  - file://reports/*.txt\n');
+    expect(vars.docs).toEqual(['alpha', expect.arrayContaining(['alpha', 'beta'])]);
   });
 
   it('marks a glob-expanded array key as loaded and leaves nested file:// paths literal', async () => {
@@ -53,11 +52,17 @@ describe('readTestFiles string array vars', () => {
     expect(vars.docs).toEqual([[{ path: 'file:///private/canary.txt' }]]);
   });
 
-  it('renders templated paths and leaves plain entries as references', async () => {
+  it('preserves parsed JSON alternatives as structured data', async () => {
+    fs.writeFileSync(path.join(base, 'item.json'), '{"key":"value"}');
+    const vars = await read('docs: [file://item.json, file://item.json]');
+    expect(vars.docs).toEqual([{ key: 'value' }, { key: 'value' }]);
+  });
+
+  it('loads templated paths and preserves plain values', async () => {
     vi.stubEnv('PF_TEST_REPORTS_DIR', 'reports');
     const vars = await read(
       'docs:\n  - file://{{ env.PF_TEST_REPORTS_DIR }}/a.txt\n  - file://reports/b.txt\n  - plain\n',
     );
-    expect(vars.docs).toEqual(['file://reports/a.txt', 'file://reports/b.txt', 'plain']);
+    expect(vars.docs).toEqual(['alpha', 'beta', 'plain']);
   });
 });
