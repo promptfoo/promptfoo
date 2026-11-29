@@ -19,7 +19,9 @@ See [`promptfoo view`](/docs/usage/command-line#promptfoo-view) for CLI options.
 
 ## Create Eval
 
-When your browser has no saved draft, **Create Eval** loads `promptfooconfig.yaml` or `promptfooconfig.yml` from the server's working directory. Saved drafts take precedence, including an empty draft after **Reset**. Prefer environment references for credentials. Promptfoo filters known credentials and skips preloading configs with inline HTTP requests.
+On a direct local connection, **Create Eval** can preload simple `promptfooconfig.yaml` or `promptfooconfig.yml` files from the viewer's working directory. A saved browser draft takes precedence, including an empty draft after **Reset**.
+
+Automatic loading supports common model IDs, prompts, test variables and basic assertions. Use a direct reference such as `{{ env.OPENAI_API_KEY }}` for the API key. The viewer asks you to **Upload YAML** for other settings, including inline credentials and custom headers. Review the file before uploading it.
 
 ## Keyboard Shortcuts
 

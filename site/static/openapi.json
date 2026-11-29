@@ -839,9 +839,28 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "config": { "type": ["object", "null"], "additionalProperties": {} }
+                    "config": { "type": ["object", "null"], "additionalProperties": {} },
+                    "uploadRequired": { "type": "boolean" }
                   },
                   "required": ["config"]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Local viewer required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": { "type": "string" },
+                    "details": {},
+                    "suggestion": { "type": "string" },
+                    "success": { "type": "boolean", "enum": [false] }
+                  },
+                  "required": ["error"],
+                  "additionalProperties": {}
                 }
               }
             }
