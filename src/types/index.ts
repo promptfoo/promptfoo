@@ -169,15 +169,15 @@ export interface CsvRow {
 
 export type VarMapping = Record<string, string>;
 
-// Exported for:
-// 1. Testing key overlap in merged schemas (see test/types/index.test.ts)
-// 2. External consumers who need to validate grading config independently
 function gradingProviderSchema() {
   return z
     .union([z.string(), z.any(), z.record(z.string(), z.union([z.string(), z.any()])).optional()])
     .optional();
 }
 
+// Exported for:
+// 1. Testing key overlap in merged schemas (see test/types/index.test.ts)
+// 2. External consumers who need to validate grading config independently
 export const GradingConfigSchema = z.object({
   rubricPrompt: z
     .union([

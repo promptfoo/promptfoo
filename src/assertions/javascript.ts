@@ -1,5 +1,4 @@
 import { Parser, type TokenType, tokTypes, type YieldExpression } from 'acorn';
-import { type GradingResult } from '../types/index';
 import invariant from '../util/invariant';
 import { getProcessShim } from '../util/processShim';
 import { isSafeMode, SafeModeError } from '../util/safeMode';
@@ -9,7 +8,7 @@ import {
   normalizeScriptAssertionResult,
 } from './scriptResultNormalization';
 
-import type { AssertionParams } from '../types/index';
+import type { AssertionParams, GradingResult } from '../types/index';
 
 /**
  * Acorn's property-name token context can misclassify following operators.

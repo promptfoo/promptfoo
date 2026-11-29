@@ -26,17 +26,6 @@ import {
 } from '../scheduler/providerCallExecutionContext';
 import { generateSpanId, generateTraceparent } from '../tracing/evaluatorTracing';
 import { getTraceStore } from '../tracing/store';
-import {
-  type ApiProvider,
-  type Assertion,
-  type AssertionType,
-  type AssertionValue,
-  type AtomicTestCase,
-  type CallApiContextParams,
-  type GradingResult,
-  type TraceData,
-  type VarValue,
-} from '../types/index';
 import { isJavascriptFile } from '../util/fileExtensions';
 import invariant from '../util/invariant';
 import { getNunjucksEngine } from '../util/templates';
@@ -111,12 +100,21 @@ import { handleWordCount } from './wordCount';
 import { handleIsXml } from './xml';
 
 import type {
+  ApiProvider,
+  Assertion,
   AssertionOrSet,
   AssertionParams,
+  AssertionType,
+  AssertionValue,
   AssertionValueFunctionContext,
+  AtomicTestCase,
   BaseAssertionTypes,
+  CallApiContextParams,
+  GradingResult,
   ProviderResponse,
   ScoringFunction,
+  TraceData,
+  VarValue,
 } from '../types/index';
 
 const DEFAULT_ASSERTIONS_MAX_CONCURRENCY = 3;

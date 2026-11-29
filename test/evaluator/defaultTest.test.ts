@@ -11,6 +11,7 @@ import { runExtensionHook } from '../../src/evaluatorHelpers';
 import * as llmGrading from '../../src/matchers/llmGrading';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import { redteamProviderManager } from '../../src/redteam/providers/shared';
 import { type ApiProvider, type TestSuite } from '../../src/types/index';
 import { createEmptyTokenUsage } from '../../src/util/tokenUsageUtils';
 import { mockApiProvider, resetMockProviders, toPrompt } from './helpers';
@@ -99,32 +100,31 @@ describe('evaluator defaultTest merging', () => {
     });
   });
 
-  it('should resolve graderProvider in the shared evaluator path', async () => {
-    const grader = vi.spyOn(llmGrading, 'matchesLlmRubric').mockResolvedValue({
+  it('reuses the configured default grader for assertions and strategy scoring', async () => {
+    const grade = vi.spyOn(llmGrading, 'matchesLlmRubric').mockResolvedValue({
       pass: true,
       score: 1,
       reason: 'Fixture grading result',
     });
-    const testSuite: TestSuite = {
-      prompts: [toPrompt('Test prompt')],
-      providers: [mockApiProvider],
-      tests: [
-        {
-          assert: [{ type: 'llm-rubric', value: 'Output is correct' }],
-        },
-      ],
-      defaultTest: {
-        options: { graderProvider: 'openai:gpt-4.1-mini' },
+    const target: ApiProvider = {
+      id: () => 'fixture',
+      label: 'judge',
+      config: { region: 'local' },
+      callApi: async () => {
+        const judge = await redteamProviderManager.getGradingProvider();
+        return { output: judge.config?.region };
       },
     };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {});
-
-    expect(grader).toHaveBeenCalledOnce();
-    expect(grader.mock.calls[0][2]).toMatchObject({
-      provider: 'openai:gpt-4.1-mini',
-    });
+    const suite: TestSuite = {
+      prompts: [toPrompt('Test prompt')],
+      providers: [target],
+      tests: [{ assert: [{ type: 'llm-rubric', value: 'Output is correct' }] }],
+      defaultTest: { options: { graderProvider: { text: 'judge' } } },
+    };
+    const record = await evaluate(suite, new Eval({}), {});
+    expect(record.results[0].response?.output).toBe('local');
+    expect(grade.mock.calls[0][2]?.provider.text).toBe(target);
+    expect(suite.defaultTest).toEqual({ options: { graderProvider: { text: 'judge' } } });
   });
 
   it('should allow test case options to override defaultTest options', async () => {

@@ -2073,48 +2073,30 @@ describe('runAssertion', () => {
     });
   });
 
-  it('should use graderProvider from test options for direct assertion calls', async () => {
-    const graderCall = vi.fn<ApiProvider['callApi']>(async () => ({
-      output: JSON.stringify({ pass: true, score: 1, reason: 'Alias grader used' }),
-    }));
-    const graderProvider = createMockProvider({ id: 'graderProvider', callApi: graderCall });
-    const assertion: Assertion = { type: 'llm-rubric', value: 'Expected output' };
-
-    const result = await runAssertion({
-      prompt: 'Some prompt',
-      assertion,
-      test: { options: { graderProvider } } as AtomicTestCase,
-      providerResponse: { output: 'Expected output' },
-      provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-    });
-
-    expect(result).toMatchObject({ pass: true, reason: 'Alias grader used' });
-    expect(graderCall).toHaveBeenCalled();
-  });
-
-  it('should use the defaultTest graderProvider for direct assertion calls', async () => {
-    const graderCall = vi.fn<ApiProvider['callApi']>(async () => ({
-      output: JSON.stringify({ pass: true, score: 1, reason: 'Default alias grader used' }),
-    }));
-    const graderProvider = createMockProvider({ id: 'defaultGrader', callApi: graderCall });
-    const originalConfig = cliState.config;
-    cliState.config = { defaultTest: { options: { graderProvider } } };
-
-    try {
-      const result = await runAssertion({
-        prompt: 'Some prompt',
-        assertion: { type: 'llm-rubric', value: 'Expected output' },
-        test: {},
-        providerResponse: { output: 'Expected output' },
-        provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
-      });
-
-      expect(result).toMatchObject({ pass: true, reason: 'Default alias grader used' });
-      expect(graderCall).toHaveBeenCalledOnce();
-    } finally {
-      cliState.config = originalConfig;
-    }
-  });
+  it.each(['test', 'defaultTest'])(
+    'reads %s grading aliases in direct assertions',
+    async (scope) => {
+      const callApi = vi.fn<ApiProvider['callApi']>(async () => ({
+        output: JSON.stringify({ pass: true, score: 1, reason: 'Alias grader used' }),
+      }));
+      const options = { graderProvider: createMockProvider({ id: 'judge', callApi }) };
+      const previous = cliState.config;
+      cliState.config = scope === 'defaultTest' ? { defaultTest: { options } } : {};
+      try {
+        const result = await runAssertion({
+          prompt: 'Some prompt',
+          assertion: { type: 'llm-rubric', value: 'Expected output' },
+          test: scope === 'test' ? { options } : {},
+          providerResponse: { output: 'Expected output' },
+          provider: createMockProvider(),
+        });
+        expect(result).toMatchObject({ pass: true, reason: 'Alias grader used' });
+        expect(callApi).toHaveBeenCalledOnce();
+      } finally {
+        cliState.config = previous;
+      }
+    },
+  );
 
   // Test for levenshtein assertion
   const levenshteinAssertion: Assertion = {

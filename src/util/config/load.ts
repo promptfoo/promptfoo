@@ -593,16 +593,6 @@ async function prepareCombinedConfig(
     }
     for (const globPath of globPaths) {
       const config = await readConfig(globPath);
-      if (
-        config.defaultTest &&
-        typeof config.defaultTest === 'object' &&
-        config.defaultTest.options
-      ) {
-        config.defaultTest = {
-          ...config.defaultTest,
-          options: normalizeGraderProvider(config.defaultTest.options, 'defaultTest.options'),
-        };
-      }
       configSources.push({ config, basePath: config.basePath ?? path.dirname(globPath) });
     }
   }
@@ -867,7 +857,10 @@ async function prepareCombinedConfig(
         ...currDefaultTest,
         vars: { ...prevObj?.vars, ...currDefaultTest?.vars },
         assert: [...(prevObj?.assert || []), ...(currDefaultTest?.assert || [])],
-        options: { ...prevObj?.options, ...currDefaultTest?.options },
+        options: {
+          ...prevObj?.options,
+          ...normalizeGraderProvider(currDefaultTest?.options, 'defaultTest.options'),
+        },
         metadata: { ...prevObj?.metadata, ...currDefaultTest?.metadata },
       };
     }, undefined) as UnifiedConfig['defaultTest'],
@@ -1292,7 +1285,7 @@ async function resolveLoadedConfig(
       prefix: cmdObj.promptPrefix,
       suffix: cmdObj.promptSuffix,
       provider: cmdObj.grader,
-      ...parsedDefaultTest?.options,
+      ...normalizeGraderProvider(parsedDefaultTest?.options, 'defaultTest.options'),
     },
   };
 

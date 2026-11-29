@@ -35,6 +35,7 @@ import {
   isApiProvider,
   isProviderOptions,
   isProviderTypeMap,
+  normalizeGraderProvider,
   type ProviderOptions,
 } from '../../types/providers';
 import { isCallerAbortError } from '../../util/fetch/requestSignal';
@@ -238,13 +239,8 @@ class RedteamProviderManager {
       return undefined;
     }
 
-    const options = test.options;
-    invariant(
-      options?.provider === undefined || options.graderProvider === undefined,
-      'Specify only one of defaultTest.options.provider or defaultTest.options.graderProvider',
-    );
-    const grading = options?.graderProvider ?? options?.provider;
-    const textProvider = getTextGradingProvider(grading);
+    const options = normalizeGraderProvider(test.options, 'defaultTest.options');
+    const textProvider = getTextGradingProvider(options?.provider);
     return gradingFirst ? (textProvider ?? test.provider) : (test.provider ?? textProvider);
   }
 
