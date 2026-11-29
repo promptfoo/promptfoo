@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import path from 'node:path';
 
 import { expect, it } from 'vitest';
@@ -10,8 +11,9 @@ it('runs the external assertion from the split-config example', async () => {
   const config = await readConfig(path.join(basePath, 'promptfooconfig.yaml'));
   const tests = await readTests(config.tests, basePath);
   const cereal = tests.find(({ vars }) => vars?.topic === 'fruit loops');
-  const ref = cereal?.assert?.find(({ type }) => type === 'javascript')?.value;
-  const check = await loadCallbackFromFileUrl(String(ref), { basePath });
+  const assertion = cereal?.assert?.find(({ type }) => type === 'javascript');
+  assert(assertion?.type === 'javascript' && typeof assertion.value === 'string');
+  const check = await loadCallbackFromFileUrl(assertion.value, { basePath });
   expect(check('Try Froot Loops')).toBe(true);
   expect(check('Try cereal')).toBe(false);
 });
