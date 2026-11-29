@@ -14,4 +14,4 @@ The echo provider makes this example deterministic and needs no API key. Expect 
 
 To evaluate a model, replace `echo` with your provider and change the prompt to `{{request}}`. Populate or load cases in `tests.cjs`, keeping the expected `kind` in trusted test data. Do not let the model's output choose which checks run.
 
-All emitted assertions are ordinary built-in assertions, so they are retained in saved results. This selects assertions during test loading; it does not skip individual assertions dynamically during grading. Assertions in `defaultTest` still apply to every test unless explicitly disabled. The SQL regex is a small output-format check, not a security boundary or a proof of query behavior.
+The saved results include the selected assertions. Assertions in `defaultTest` still apply unless disabled. The SQL regex checks the format of the output only.
