@@ -888,7 +888,7 @@ describe('file utilities', () => {
     it('should not treat assert keys in data-only test fields as assertions', () => {
       (fs.readFileSync as ReturnType<typeof vi.fn>).mockReturnValue('console.log("hi")');
       const config = {
-        providerOutput: { assert: [{ value: 'file://snippet.js' }] },
+        providerOutput: { assert: [{ type: 'javascript', value: 'file://snippet.js' }] },
         assert: [{ type: 'contains', value: 'file://assert.js' }],
       };
       const result = maybeLoadConfigFromExternalFile(config, 'test-config');

@@ -146,8 +146,6 @@ export function maybeLoadFromExternalFile(
     ? filePath
     : getNunjucksEngineForFilePath().renderString(filePath, {});
 
-  // Parse the file URL to extract file path and function name using existing utility
-  // This handles colon splitting correctly, including Windows drive letters (C:\path)
   const { filePath: cleanPath, functionName } = parseFileUrl(
     renderedFilePath,
     context === 'assertion'
@@ -320,9 +318,8 @@ function getChildContext(
     return key === 'tests' ? 'test-config' : 'general';
   }
   const isAssertionValue =
+    context === undefined &&
     key === 'value' &&
-    'type' in config &&
-    typeof config.type === 'string' &&
     (config.type === 'python' || config.type === 'javascript');
   return isAssertionValue ? 'assertion' : context;
 }
