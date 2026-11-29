@@ -212,7 +212,7 @@ export class GolangProvider implements ApiProvider {
       } catch (error) {
         abortSignal?.throwIfAborted();
         // execFile embeds provider arguments in both the message and error.cmd.
-        const detail = (error as Error).message.replaceAll(jsonArgs, '[REDACTED]');
+        const detail = (error as Error).message.split(jsonArgs).join('[REDACTED]');
         const message = `Error running Golang script: ${detail}`;
         logger.error(message);
         throw new Error(message);
