@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -187,7 +186,9 @@ describe('database', () => {
       expect(fs.existsSync(getDbPath())).toBe(false);
     });
 
-    it('migrates and persists through an authenticated libSQL client', async () => {
+    it('migrates and persists through an authenticated libSQL client', async ({
+      onTestFinished,
+    }) => {
       const { createClient } = await import('@libsql/client/node');
       const actual =
         await vi.importActual<typeof import('@libsql/client/node')>('@libsql/client/node');
@@ -197,13 +198,14 @@ describe('database', () => {
       vi.stubEnv('TURSO_CONNECTION_URL', url);
       vi.stubEnv('TURSO_AUTH_TOKEN', 'fixture');
 
-      // Authenticate at the client boundary and run real SQL against an isolated store.
+      // The server's database outlives individual client connections.
+      const server = actual.createClient({ url: ':memory:' });
+      onTestFinished(() => server.close());
       const connect: typeof createClient = (config) => {
         expect(config).toMatchObject({ url, authToken: 'fixture' });
-        const client = actual.createClient({
-          url: pathToFileURL(path.join(tempConfigDir, 'hosted.db')).href,
-        });
-        Object.defineProperty(client, 'protocol', { value: 'http' });
+        const client = actual.createClient(config);
+        client.execute = server.execute.bind(server);
+        client.migrate = server.migrate.bind(server);
         return client;
       };
 
