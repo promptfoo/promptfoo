@@ -216,7 +216,6 @@ describe('PythonProvider', () => {
       const provider = new PythonProvider('script.py', {
         config: { connection: { opaque: secret } },
       });
-      // with the cache on, so the cache key and caching messages are logged too
       mockIsCacheEnabled.mockReturnValue(true);
       mockGetCache.mockResolvedValue({
         get: vi.fn().mockResolvedValue(null),

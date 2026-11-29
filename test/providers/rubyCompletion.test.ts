@@ -154,15 +154,17 @@ describe('RubyProvider', () => {
       expect(result).toEqual({ output: 'test output', cached: false });
     });
 
-    it('should keep the provider config out of log messages and context', async () => {
+    it('should keep the provider config out of log messages and context', async ({
+      onTestFinished,
+    }) => {
       const secret = 'fake-api-key-for-this-test';
       const spies = (['debug', 'info', 'warn', 'error'] as const).map((level) =>
         vi.spyOn(logger, level),
       );
+      onTestFinished(() => spies.forEach((spy) => spy.mockRestore()));
       const provider = new RubyProvider('script.rb', {
         config: { connection: { opaque: secret } },
       });
-      // with the cache on, so the cache key and caching messages are logged too
       mockIsCacheEnabled.mockReturnValue(true);
       mockGetCache.mockResolvedValue({
         get: vi.fn().mockResolvedValue(null),
@@ -173,7 +175,6 @@ describe('RubyProvider', () => {
       await provider.callApi('test prompt');
 
       const calls = spies.flatMap((spy) => spy.mock.calls);
-      spies.forEach((spy) => spy.mockRestore());
       expect(JSON.stringify(calls)).not.toContain(secret);
     });
 
