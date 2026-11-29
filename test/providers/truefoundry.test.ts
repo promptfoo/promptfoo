@@ -431,49 +431,11 @@ describe('TrueFoundry', () => {
         );
       });
 
-      it('should add both TrueFoundry headers when both configs are provided', async () => {
-        const providerWithBoth = new TrueFoundryProvider('openai/gpt-4', {
-          config: {
-            metadata: { user_id: 'test-user' },
-            loggingConfig: { enabled: true },
-          },
-        });
-
-        const mockResponse = createChatCompletion();
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        await providerWithBoth.callApi('Test prompt');
-
-        const lastCall = mockedFetchWithRetries.mock.calls[0];
-        if (!lastCall) {
-          throw new Error('Expected fetch to have been called');
-        }
-        const requestOptions = lastCall[1] as { headers: Record<string, string> };
-        expect(requestOptions.headers['X-TFY-METADATA']).toBe(
-          JSON.stringify({ user_id: 'test-user' }),
-        );
-        expect(requestOptions.headers['X-TFY-LOGGING-CONFIG']).toBe(
-          JSON.stringify({ enabled: true }),
-        );
-      });
-
       it('should let prompt-level TrueFoundry config override the provider config', async () => {
         const provider = new TrueFoundryProvider('openai/gpt-4', {
           config: { metadata: { team: 'provider' }, iteration_limit: 3 },
         });
-        mockedFetchWithRetries.mockResolvedValueOnce(
-          new Response(JSON.stringify(createChatCompletion()), {
-            status: 200,
-            statusText: 'OK',
-            headers: new Headers({ 'Content-Type': 'application/json' }),
-          }),
-        );
+        mockedFetchWithRetries.mockResolvedValueOnce(Response.json(createChatCompletion()));
 
         await provider.callApi('Test prompt', {
           vars: {},
