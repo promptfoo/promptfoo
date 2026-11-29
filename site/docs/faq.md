@@ -84,7 +84,7 @@ export NO_PROXY=localhost,127.0.0.1,internal.domain.com
 
 Note: Environment variables are specific to your terminal/shell instance. If you need them permanently, add them to your shell's startup file (e.g., `~/.bashrc`, `~/.zshrc`).
 
-GPT-Live and the AWS SDK routes for Bedrock temporarily reject FTP-hosted proxy auto-configuration files (`pac+ftp`) because a failed transfer can terminate the process. Use `pac+https` or an HTTP(S) proxy for these requests. For Bedrock's OpenAI-compatible routes, use an HTTP(S) proxy. Hosts matched by `NO_PROXY` still connect directly.
+If you see `FTP-hosted PAC files are temporarily unsupported`, switch to an HTTP(S) proxy or serve the proxy auto-configuration file over HTTPS (`pac+https`). GPT-Live's WebSocket upgrade and Bedrock's HTTP/1.1 proxy handler reject `pac+ftp` after applying `NO_PROXY` because a failed FTP transfer can terminate the process. Bedrock's OpenAI-compatible routes, Nova Sonic, Nova Reel and Luma Ray use different transports. Do not rely on PAC to proxy those requests.
 
 ### How do I configure SSL certificates and security?
 
