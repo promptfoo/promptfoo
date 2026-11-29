@@ -521,7 +521,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     const isRecognizedReasoningEffortModel =
       !isGPT6Model && (isReasoningModel || capabilityModelName.includes('gpt-oss'));
     const isCustomOpenAi =
-      this.getGenAISystem() === 'openai' && isCustomOpenAiEndpoint(this.getApiUrl(config));
+      this.getGenAISystem() === 'openai' && isCustomOpenAiEndpoint(this.getApiUrl());
     const supportsReasoningEffort =
       isRecognizedReasoningEffortModel || (!isGPT6Model && isCustomOpenAi);
     const hasPassthroughReasoningEffort = Object.prototype.hasOwnProperty.call(
