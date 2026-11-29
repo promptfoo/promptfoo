@@ -91,7 +91,7 @@ export function registerValidatePromptfooConfigTool(server: McpServer) {
         }
 
         if (configParse.success && suiteParse.success) {
-          const remotePluginConfigErrors = validateRedteamRemotePluginConfigSizes(
+          const remotePluginConfigErrors = await validateRedteamRemotePluginConfigSizes(
             configParse.data.redteam,
             testSuite.providers,
             config.redteam?.testGenerationInstructions,

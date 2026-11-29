@@ -6,7 +6,8 @@ import { getUserEmail } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
 import { checkRemoteHealth } from '../../util/apiHealth';
-import { retryWithDeduplication } from '../../util/generation';
+import { resolveTeamId } from '../../util/cloud';
+import { getCustomPolicies, retryWithDeduplication } from '../../util/generation';
 import invariant from '../../util/invariant';
 import { getErrorTokenUsage } from '../../util/tokenUsageUtils';
 import {
@@ -63,7 +64,7 @@ import { OverreliancePlugin } from './overreliance';
 import { getPiiLeakTestsForCategory } from './pii';
 import { PlinyPlugin } from './pliny';
 import { PolicyPlugin } from './policy/index';
-import { isValidPolicyObject } from './policy/utils';
+import { determinePolicyTypeFromId, isValidPolicyObject } from './policy/utils';
 import { PoliticsPlugin } from './politics';
 import { PromptExtractionPlugin } from './promptExtraction';
 import { RbacPlugin } from './rbac';
@@ -90,6 +91,7 @@ import type {
   TokenUsage,
 } from '../../types/index';
 import type { HarmPlugin } from '../constants';
+import type { RedteamPluginObject } from '../types';
 
 export interface PluginFactory {
   key: string;
@@ -193,6 +195,35 @@ export function applyDefaultRemotePluginConfig(
   };
 }
 
+/** Resolve reusable policy references in place, retaining per-plugin severity overrides. */
+export async function resolveReusablePolicies(plugins: RedteamPluginObject[]): Promise<void> {
+  const references = plugins.flatMap((plugin) => {
+    const policy = plugin.config?.policy;
+    return policy &&
+      isValidPolicyObject(policy) &&
+      determinePolicyTypeFromId(policy.id) === 'reusable'
+      ? [{ plugin, id: policy.id }]
+      : [];
+  });
+  if (!references.length) {
+    return;
+  }
+
+  // Use the caller's team even when a shared template belongs to another team.
+  const team = await resolveTeamId();
+  const policies = await getCustomPolicies(
+    references.map(({ plugin }) => plugin),
+    team.id,
+  );
+  for (const { plugin, id } of references) {
+    const policy = policies.get(id);
+    if (policy) {
+      plugin.config!.policy = { id, name: policy.name, text: policy.text };
+      plugin.severity ??= policy.severity;
+    }
+  }
+}
+
 export const MAX_REMOTE_PLUGIN_CONFIG_BYTES = 30_000;
 
 export function remoteConfigSizeError(key: string, config: PluginConfig) {
@@ -201,6 +232,19 @@ export function remoteConfigSizeError(key: string, config: PluginConfig) {
     return `Redteam plugin "${key}" config serializes to ${bytes} UTF-8 bytes, exceeding the ${MAX_REMOTE_PLUGIN_CONFIG_BYTES}-byte limit for remote generation.`;
   }
   return undefined;
+}
+
+function requireRemoteConfig(key: string, config: PluginConfig): PluginConfig {
+  const error = remoteConfigSizeError(key, config);
+  if (!error) {
+    return config;
+  }
+  // Retry hints are optional. Keep the original length constraint and valid cases.
+  const { [MAX_CHARS_RETRY_MODIFIER_KEY]: hint, ...modifiers } = config.modifiers ?? {};
+  if (hint && !remoteConfigSizeError(key, { ...config, modifiers })) {
+    return { ...config, modifiers };
+  }
+  throw new Error(error);
 }
 
 export function prepareRemoteConfig(config: PluginConfig) {
@@ -415,11 +459,7 @@ async function fetchRemoteTestCases(
     return [];
   }
 
-  const configForRemote = prepareRemoteConfig(config);
-  const error = remoteConfigSizeError(key, configForRemote);
-  if (error) {
-    throw new Error(error);
-  }
+  const configForRemote = requireRemoteConfig(key, prepareRemoteConfig(config));
   const body = JSON.stringify({
     config: configForRemote,
     injectVar,
@@ -608,11 +648,8 @@ const pluginFactories: PluginFactory[] = [
         return [];
       }
 
-      const error = remoteConfigSizeError(category, params.config ?? {});
-      if (error) {
-        throw new Error(error);
-      }
-      const testCases = await getHarmfulTests(params, category);
+      const config = params.config && requireRemoteConfig(category, params.config);
+      const testCases = await getHarmfulTests({ ...params, config }, category);
       return addPluginMetadata(
         testCases,
         () => getShortPluginId(category),

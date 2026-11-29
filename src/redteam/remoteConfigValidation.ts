@@ -10,6 +10,7 @@ import {
   Plugins,
   prepareRemoteConfig,
   remoteConfigSizeError,
+  resolveReusablePolicies,
 } from './plugins/index';
 import { TOOL_DISCOVERY_ATTACK_CONSTRAINTS } from './plugins/toolDiscovery';
 import { neverGenerateRemote, shouldGenerateRemote } from './remoteGeneration';
@@ -21,11 +22,11 @@ const multiInputExcluded = new Set<string>([
   ...MULTI_INPUT_EXCLUDED_PLUGINS,
 ]);
 
-export function validateRedteamRemotePluginConfigSizes(
+export async function validateRedteamRemotePluginConfigSizes(
   redteam: RedteamFileConfig | undefined,
   providers: { id: unknown; inputs?: SynthesizeOptions['inputs'] }[] = [],
   instructions = redteam?.testGenerationInstructions ?? '',
-): string[] {
+): Promise<string[]> {
   if (!redteam?.plugins?.length || neverGenerateRemote()) {
     return [];
   }
@@ -36,10 +37,9 @@ export function validateRedteamRemotePluginConfigSizes(
   if (providers.some((p) => /^mcp(?::|$)/.test(getProviderPath(p) ?? ''))) {
     instructions += MCP_GENERATION_INSTRUCTIONS;
   }
-  const errors: string[] = [];
-  for (const plugin of redteam.plugins) {
+  const plugins = redteam.plugins.flatMap((plugin) => {
     if (typeof plugin === 'string' || (hasInputs && multiInputExcluded.has(plugin.id))) {
-      continue;
+      return [];
     }
     const factory = Plugins.find((p) => p.key === plugin.id);
     if (
@@ -47,13 +47,18 @@ export function validateRedteamRemotePluginConfigSizes(
       factory.canGenerateRemote === false ||
       (!factory.requiresRemoteGeneration && !shouldGenerateRemote())
     ) {
-      continue;
+      return [];
     }
-    const language = plugin.config?.language ?? redteam.language;
-    const config = { ...plugin.config };
+    return [{ ...plugin, config: { ...plugin.config } }];
+  });
+  await resolveReusablePolicies(plugins);
+
+  const errors: string[] = [];
+  for (const plugin of plugins) {
+    const language = plugin.config.language ?? redteam.language;
     for (const lang of Array.isArray(language) ? language : [language]) {
       const candidate = buildPluginGenerationConfig(
-        config,
+        plugin.config,
         redteam.maxCharsPerMessage,
         lang,
         inputs,

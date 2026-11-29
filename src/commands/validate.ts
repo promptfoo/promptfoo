@@ -497,7 +497,7 @@ ${z.prettifyError(configParse.error)}`,
       process.exitCode = 1;
       return;
     }
-    const remotePluginConfigErrors = validateRedteamRemotePluginConfigSizes(
+    const remotePluginConfigErrors = await validateRedteamRemotePluginConfigSizes(
       configParse.data.redteam,
       testSuite.providers,
       config.redteam?.testGenerationInstructions,
