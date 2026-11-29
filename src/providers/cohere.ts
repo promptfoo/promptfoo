@@ -2,8 +2,7 @@ import { fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
-import { isCallerAbortError } from '../util/fetch/requestSignal';
-import { getRequestTimeoutMs, throwIfAborted } from './shared';
+import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from './shared';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -625,7 +624,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
 
     return withGenAISpan(
       spanContext,
-      () => this.callApiInternal(prompt, config, options),
+      () => this.callApiInternal(prompt, config, options?.abortSignal),
       extractGenAIResponse,
     );
   }
@@ -633,14 +632,14 @@ export class CohereChatCompletionProvider implements ApiProvider {
   private async callApiInternal(
     prompt: string,
     config: CohereChatOptions,
-    options?: CallApiOptionsParams,
+    signal?: AbortSignal,
   ): Promise<ProviderResponse> {
     if (!this.apiKey) {
       return { error: 'Cohere API key is not set. Please provide a valid apiKey.' };
     }
 
     if (COHERE_V2_CHAT_MODELS.has(this.modelName)) {
-      return this.callV2ChatApi(prompt, config, options);
+      return this.callV2ChatApi(prompt, config, signal);
     }
 
     const defaultParams = {
@@ -689,7 +688,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         getCohereChatApiUrl(this.apiBaseUrl, 'v1'),
         {
           method: 'POST',
-          ...(options?.abortSignal && { signal: options.abortSignal }),
+          ...(signal && { signal }),
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${this.apiKey}`,
@@ -729,7 +728,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
       if (errorMessage) {
         return { error: errorMessage };
       }
-      throwIfAborted(options?.abortSignal);
+      throwIfAborted(signal);
 
       const tokenUsage: TokenUsage = {
         cached: cached ? data.token_count?.total_tokens || 0 : 0,
@@ -760,9 +759,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         tokenUsage,
       };
     } catch (error) {
-      if (isCallerAbortError(error, options?.abortSignal)) {
-        throwIfAborted(options?.abortSignal);
-      }
+      rethrowCallerAbort(error, signal);
       logger.error(`API call error: ${error}`);
       return { error: `API call error: ${error}` };
     }
@@ -771,7 +768,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
   private async callV2ChatApi(
     prompt: string,
     config: CohereChatOptions,
-    options?: CallApiOptionsParams,
+    signal?: AbortSignal,
   ): Promise<ProviderResponse> {
     const defaultParams = {
       temperature: 0.3,
@@ -828,7 +825,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         getCohereChatApiUrl(this.apiBaseUrl, 'v2'),
         {
           method: 'POST',
-          ...(options?.abortSignal && { signal: options.abortSignal }),
+          ...(signal && { signal }),
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${this.apiKey}`,
@@ -874,7 +871,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
       if (errorMessage) {
         return { error: errorMessage };
       }
-      throwIfAborted(options?.abortSignal);
+      throwIfAborted(signal);
 
       let output = getV2Output(data);
       if (output === undefined) {
@@ -904,9 +901,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         ...(metadata ? { metadata } : {}),
       };
     } catch (error) {
-      if (isCallerAbortError(error, options?.abortSignal)) {
-        throwIfAborted(options?.abortSignal);
-      }
+      rethrowCallerAbort(error, signal);
       logger.error(`API call error: ${error}`);
       return { error: `API call error: ${error}` };
     }
