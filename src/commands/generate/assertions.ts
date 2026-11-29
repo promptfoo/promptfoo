@@ -159,6 +159,6 @@ export function generateAssertionsCommand(
       '-i, --instructions [instructions]',
       'Additional instructions to follow while generating assertions',
     )
-    .option('--no-cache', 'Do not read or write results to disk cache', false)
+    .option('--no-cache', 'Do not read or write results to disk cache')
     .action((opts) => doGenerateAssertions({ ...opts, defaultConfig, defaultConfigPath }));
 }

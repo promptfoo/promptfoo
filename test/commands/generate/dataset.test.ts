@@ -1,9 +1,10 @@
 import fs from 'fs';
 
+import { Command } from 'commander';
 import * as yaml from 'js-yaml';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { disableCache } from '../../../src/cache';
-import { doGenerateDataset } from '../../../src/commands/generate/dataset';
+import { doGenerateDataset, generateDatasetCommand } from '../../../src/commands/generate/dataset';
 import telemetry from '../../../src/telemetry';
 import { synthesizeFromTestSuite } from '../../../src/testCase/synthesis';
 import { resolveConfigs } from '../../../src/util/config/load';
@@ -96,6 +97,15 @@ describe('dataset generation', () => {
         config: {},
         basePath: '',
       });
+    });
+
+    it.each([false, true])('disables cache only with --no-cache (%s)', async (noCache) => {
+      const program = new Command();
+      generateDatasetCommand(program, {}, 'config.yaml');
+
+      await program.parseAsync(noCache ? ['dataset', '--no-cache'] : ['dataset'], { from: 'user' });
+
+      expect(disableCache).toHaveBeenCalledTimes(noCache ? 1 : 0);
     });
 
     it('should write YAML output', async () => {
