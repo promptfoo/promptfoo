@@ -398,7 +398,7 @@ export function getBasicRefusalResult(
 export abstract class RedteamGraderBase {
   abstract id: string;
   abstract rubric: string;
-  protected readonly skipRefusalCheckByDefault: boolean = false;
+  readonly skipRefusalCheckByDefault: boolean = false;
 
   renderRubric(vars: Record<string, any>): string {
     const nunjucks = getNunjucksEngine(undefined, true /* throwOnUndefined */);
