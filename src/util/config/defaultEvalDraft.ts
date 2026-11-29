@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import { z } from 'zod';
-import { ProviderEnvOverridesSchema } from '../../contracts/env';
 import { UnifiedConfigDraftSchema } from '../../types/configDraft';
 import { isSecretEnvVarName, sanitizeObject } from '../sanitizer';
 import { loadYaml } from '../yamlLoad';
@@ -57,8 +57,7 @@ const test = z
 const preload = z
   .strictObject({
     description: text,
-    // Job validation drops unknown suite overrides but forwards provider overrides.
-    env: env.pipe(ProviderEnvOverridesSchema.strict()),
+    env,
     providers: provider.or(z.array(provider)),
     targets: provider.or(z.array(provider)),
     prompts: prompt.or(z.array(prompt)),
@@ -80,9 +79,11 @@ export async function readDefaultEvalDraft() {
     }
 
     try {
-      const draft = preload.safeParse(loadYaml(content));
-      if (draft.success && UnifiedConfigDraftSchema.safeParse(draft.data).success) {
-        return { config: draft.data };
+      const config = preload.parse(loadYaml(content));
+      // Web jobs forward raw providers but apply this same schema to suite overrides.
+      const parsed = UnifiedConfigDraftSchema.parse(config);
+      if (isDeepStrictEqual(parsed.env, config.env)) {
+        return { config };
       }
     } catch {
       // Parser diagnostics can contain source lines. Leave them on the server.
