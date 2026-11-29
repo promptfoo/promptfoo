@@ -1,13 +1,15 @@
 const { execFile } = require('node:child_process');
 const path = require('node:path');
 
+const timeout = 2000;
+
 module.exports = function grade(output) {
   return new Promise((resolve, reject) => {
     const child = execFile(
       process.execPath,
       [path.join(__dirname, 'worker.cjs')],
       {
-        timeout: 2000,
+        timeout,
         killSignal: 'SIGKILL',
         maxBuffer: 64 * 1024,
         encoding: 'utf8',
@@ -17,7 +19,7 @@ module.exports = function grade(output) {
           reject(
             new Error(
               error.killed
-                ? 'Grader process exceeded its 2000 ms deadline'
+                ? `Grader process exceeded its ${timeout} ms deadline`
                 : `Grader process failed: ${error.code ?? error.message}`,
             ),
           );
