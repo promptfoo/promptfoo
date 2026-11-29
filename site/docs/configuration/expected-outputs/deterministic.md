@@ -1798,13 +1798,14 @@ tests:
 - **Anthropic** (Claude models)
 - **Vercel AI Gateway** (models accessed through the `vercel:` provider)
 
-The assertion normalizes both the expected value and the returned finish reason with the alias table below, case-insensitively. Custom providers may return either a normalized value or one of the known aliases:
+Any provider that returns `finishReason` can use this assertion. Promptfoo trims both values, ignores case, and treats these aliases as equivalent.
 
-- **OpenAI**: `stop`, `length`, `content_filter`, `tool_calls`; legacy `function_call` → `tool_calls`
-- **Anthropic**: `end_turn` → `stop`, `max_tokens` → `length`, `tool_use` → `tool_calls`, `stop_sequence` → `stop`, `refusal` → `content_filter`
-- **Vercel AI SDK**: `tool-calls` → `tool_calls`, `content-filter` → `content_filter`; `stop`, `length`, `error`, and `other` are unchanged
-
-Other providers and custom providers can use this assertion when their response includes `finishReason`.
+| Value            | Aliases                                                            |
+| ---------------- | ------------------------------------------------------------------ |
+| `stop`           | `end_turn`, `stop_sequence`                                        |
+| `length`         | `max_tokens`, `max_output_tokens`, `model_context_window_exceeded` |
+| `tool_calls`     | `function_call`, `tool_use`, `tool-calls`                          |
+| `content_filter` | `refusal`, `content-filter`                                        |
 
 #### Advanced Usage
 
