@@ -79,7 +79,7 @@ With `@fal-ai/client` 1.11.0 and later, the SDK uses exponential backoff between
 
 ## Configuration
 
-Cache identity follows JSON input values: shared objects (including YAML aliases) and equivalent independently created objects reuse the same result.
+A YAML alias and a copy of its value use the same cached result.
 
 Configure the fal provider in your promptfoo configuration file. Here's an example using [`fal-ai/flux/schnell`](https://fal.ai/models/fal-ai/flux/schnell):
 
