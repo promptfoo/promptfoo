@@ -4,6 +4,8 @@ sidebar_position: 1
 description: 'Run OpenAI evals with Promptfoo. Choose an API, configure models, test structured output and tools, and use images, audio, caching, and compatible endpoints.'
 ---
 
+For a custom OpenAI-compatible Chat Completions endpoint, Promptfoo forwards an explicit `reasoning_effort` even for an unfamiliar model ID. The server determines which values it supports. For these models, `passthrough.reasoning_effort` takes precedence.
+
 import Link from '@docusaurus/Link';
 
 # OpenAI

@@ -81,7 +81,6 @@ import type {
 import type { ProviderOptions } from '../../types/providers';
 import type { McpToolCallEntry } from '../mcp/types';
 import type { OpenAiBillingConfig, OpenAiChatConfig, OpenAiRequestBody } from './config';
-import type { ReasoningEffort } from './types';
 
 export type OpenAiChatCompletionCostData = Partial<
   Pick<OpenAI.Chat.Completions.ChatCompletion, 'created' | 'service_tier' | 'usage'>
@@ -518,19 +517,6 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     const temperature = supportsTemperature
       ? (config.temperature ?? temperatureDefault)
       : undefined;
-    const isRecognizedReasoningEffortModel =
-      !isGPT6Model && (isReasoningModel || capabilityModelName.includes('gpt-oss'));
-    const isCustomOpenAi =
-      this.getGenAISystem() === 'openai' && isCustomOpenAiEndpoint(this.getApiUrl());
-    const supportsReasoningEffort =
-      isRecognizedReasoningEffortModel || (!isGPT6Model && isCustomOpenAi);
-    const hasPassthroughReasoningEffort = Object.prototype.hasOwnProperty.call(
-      config.passthrough ?? {},
-      'reasoning_effort',
-    );
-    const reasoningEffort = supportsReasoningEffort
-      ? (renderVarsInObject(config.reasoning_effort, context?.vars ?? {}) as ReasoningEffort)
-      : undefined;
 
     // --- MCP tool injection logic ---
     const mcpTools = this.mcpClient ? transformMCPToolsToOpenAi(this.mcpClient.getAllTools()) : [];
@@ -549,7 +535,6 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       seed: config.seed,
       ...(maxTokens === undefined ? {} : { max_tokens: maxTokens }),
       ...(maxCompletionTokens === undefined ? {} : { max_completion_tokens: maxCompletionTokens }),
-      ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
       ...(temperature === undefined ? {} : { temperature }),
       ...(config.top_p !== undefined || getEnvString('OPENAI_TOP_P')
         ? { top_p: config.top_p ?? getEnvFloat('OPENAI_TOP_P', 1) }
@@ -612,24 +597,18 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     const body: OpenAiRequestBody<typeof bodyFields> = bodyFields;
     assertOpenAiApiModel(body.model, this.getApiUrl());
 
-    // Handle reasoning_effort and reasoning parameters for reasoning models and
-    // custom OpenAI-compatible endpoints (e.g. Ollama, vLLM, LiteLLM).
-    if (
-      supportsReasoningEffort &&
-      config.reasoning_effort &&
-      (isRecognizedReasoningEffortModel || !hasPassthroughReasoningEffort)
-    ) {
-      body.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars ?? {});
-    } else if (
-      !supportsReasoningEffort &&
-      !isGPT6Model &&
-      this.getGenAISystem() === 'openai' &&
-      config.reasoning_effort &&
-      !hasPassthroughReasoningEffort
-    ) {
-      logger.warn(
-        `Ignoring reasoning_effort for model "${this.modelName}" because it is not recognized as a reasoning model. Configure passthrough.reasoning_effort to force it.`,
-      );
+    if (!isGPT6Model && config.reasoning_effort) {
+      const knownModel = isReasoningModel || capabilityModelName.includes('gpt-oss');
+      // For other models, respect passthrough and check the endpoint that handles the request.
+      const useEndpoint = this.getGenAISystem() === 'openai' && !('reasoning_effort' in body);
+      if (knownModel || (useEndpoint && isCustomOpenAiEndpoint(this.getApiUrl()))) {
+        body.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars ?? {});
+      } else if (useEndpoint) {
+        logger.warn(
+          'Ignoring reasoning_effort for an unrecognized reasoning model. Set passthrough.reasoning_effort to send it explicitly.',
+          { model: body.model },
+        );
+      }
     }
 
     if (config.reasoning && isOSeriesModel) {

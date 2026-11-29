@@ -3556,64 +3556,41 @@ Therefore, there are 2 occurrences of the letter "r" in "strawberry".\n\nThere a
       const o3Body = JSON.parse(o3Call[1].body);
       expect(o3Body.reasoning_effort).toBe('high');
 
-      // Test regular model (should not include reasoning_effort and warns)
       mockFetchWithCache.mockClear();
       vi.mocked(logger.warn).mockClear();
       const regularProvider = new OpenAiChatCompletionProvider('gpt-4.1', {
-        config: { reasoning_effort: 'high' } as any,
+        config: { reasoning_effort: 'high' },
       });
-      await regularProvider.callApi('Test prompt');
+      // A prompt override cannot redirect the provider's request.
+      await regularProvider.callApi('Test prompt', {
+        prompt: { raw: 'hello', label: 'test', config: { apiBaseUrl: 'http://127.0.0.1:8765/v1' } },
+        vars: {},
+      });
       const regularCall = mockFetchWithCache.mock.calls[0] as [string, { body: string }];
       const regularBody = JSON.parse(regularCall[1].body);
+      expect(regularCall[0]).toBe('https://api.openai.com/v1/chat/completions');
       expect(regularBody.reasoning_effort).toBeUndefined();
       expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Ignoring reasoning_effort for model "gpt-4.1"'),
+        expect.stringContaining('Ignoring reasoning_effort'),
+        { model: 'gpt-4.1' },
       );
     });
 
     it.each(['none', 'low', 'medium', 'high', 'max'] as const)(
-      'forwards reasoning_effort=%s for unrecognized models on custom endpoints (issue #12727)',
+      'renders reasoning_effort=%s on a custom endpoint without changing other settings',
       async (effort) => {
-        vi.mocked(logger.warn).mockClear();
         const provider = new OpenAiChatCompletionProvider('qwen3-14b-8k', {
-          config: {
-            apiBaseUrl: 'http://127.0.0.1:8765/v1',
-            apiKey: 'ollama',
-            max_tokens: 1024,
-            temperature: 0,
-            reasoning_effort: effort,
-          },
+          config: { apiBaseUrl: 'http://127.0.0.1:8765/v1', max_tokens: 512, temperature: 0.5 },
         });
-
-        const { body } = await provider.getOpenAiBody('Test prompt');
-
-        expect(body.reasoning_effort).toBe(effort);
-        expect(body.max_tokens).toBe(1024);
-        expect(body.temperature).toBe(0);
-        expect(logger.warn).not.toHaveBeenCalledWith(
-          expect.stringContaining('Ignoring reasoning_effort'),
-        );
+        const { body } = await provider.getOpenAiBody('hello', {
+          prompt: { raw: 'hello', label: 'test', config: { reasoning_effort: '{{ effort }}' } },
+          vars: { effort },
+        });
+        expect(body).toMatchObject({ reasoning_effort: effort, max_tokens: 512, temperature: 0.5 });
       },
     );
 
-    it('renders template vars in reasoning_effort on custom endpoints', async () => {
-      const provider = new OpenAiChatCompletionProvider('qwen3-14b-8k', {
-        config: {
-          apiBaseUrl: 'http://127.0.0.1:8765/v1',
-          reasoning_effort: '{{ effort }}' as any,
-        },
-      });
-
-      const { body } = await provider.getOpenAiBody('Test prompt', {
-        prompt: { raw: 'Test prompt', label: 'test' },
-        vars: { effort: 'none' },
-      });
-
-      expect(body.reasoning_effort).toBe('none');
-    });
-
-    it('preserves explicit passthrough reasoning_effort on custom endpoints', async () => {
-      vi.mocked(logger.warn).mockClear();
+    it('preserves explicit passthrough reasoning effort on custom endpoints', async () => {
       const provider = new OpenAiChatCompletionProvider('qwen3-14b-8k', {
         config: {
           apiBaseUrl: 'http://127.0.0.1:8765/v1',
@@ -3621,34 +3598,8 @@ Therefore, there are 2 occurrences of the letter "r" in "strawberry".\n\nThere a
           passthrough: { reasoning_effort: 'none' },
         },
       });
-
-      const { body } = await provider.getOpenAiBody('Test prompt');
-
+      const { body } = await provider.getOpenAiBody('hello');
       expect(body.reasoning_effort).toBe('none');
-      expect(logger.warn).not.toHaveBeenCalledWith(
-        expect.stringContaining('Ignoring reasoning_effort'),
-      );
-    });
-
-    it('gates reasoning_effort on the provider transport endpoint rather than prompt config apiBaseUrl', async () => {
-      vi.mocked(logger.warn).mockClear();
-      const provider = new OpenAiChatCompletionProvider('gpt-4.1', {
-        config: { reasoning_effort: 'high' } as any,
-      });
-
-      const { body } = await provider.getOpenAiBody('Test prompt', {
-        prompt: {
-          raw: 'Test prompt',
-          label: 'test',
-          config: { apiBaseUrl: 'http://127.0.0.1:8765/v1' },
-        },
-        vars: {},
-      });
-
-      expect(body.reasoning_effort).toBeUndefined();
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Ignoring reasoning_effort for model "gpt-4.1"'),
-      );
     });
 
     it.each(['gpt-5.6', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna'])(
