@@ -1,60 +1,52 @@
 ---
 title: Rapid-MLX
 sidebar_label: Rapid-MLX
-description: 'Use Rapid-MLX with Promptfoo for local inference on Apple Silicon. Configure its OpenAI-compatible endpoint for chat models and model-graded assertions.'
+description: Run a local chat model on Apple silicon with Rapid-MLX. Configure Promptfoo to send requests and grade responses through the same OpenAI-compatible endpoint.
 ---
 
 # Rapid-MLX
 
-[Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) is a local inference server for Apple Silicon with an OpenAI-compatible API at `http://localhost:8000/v1`.
-
-Install and start the server:
+Install [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) on a Mac with Apple silicon and start the server.
 
 ```bash
-brew install rapid-mlx
-# Or: pip install rapid-mlx
+brew install rapid-mlx  # Or use pip install rapid-mlx with Python 3.12+
 rapid-mlx serve qwen3.5-4b-4bit --port 8000
 ```
 
-Optionally add `--api-key your-api-key` to require authentication.
-
-Verify the server and get the model ID:
+In another terminal, check the model ID.
 
 ```bash
 curl http://localhost:8000/v1/models
 ```
 
-If authentication is enabled, add `-H 'Authorization: Bearer your-api-key'`.
-The response reports the full Hugging Face ID, such as `mlx-community/Qwen3.5-4B-MLX-4bit`. Use that ID in your config:
+Use the returned ID after `openai:chat:`. This example reuses the local model as the [grader](/docs/configuration/expected-outputs/model-graded/) for the `llm-rubric` assertion.
 
-```yaml
+```yaml title="promptfooconfig.yaml"
+prompts:
+  - 'What is the capital of France?'
+
 providers:
-  - id: openai:chat:mlx-community/Qwen3.5-4B-MLX-4bit
+  - &local
+    id: openai:chat:mlx-community/Qwen3.5-4B-MLX-4bit
     config:
       apiBaseUrl: http://localhost:8000/v1
-      apiKey: local-placeholder # Use your server key if authentication is enabled
-```
+      apiKey: local-placeholder
+      headers:
+        OpenAI-Organization: ''
+      max_tokens: 10000
+      temperature: 0
+      showThinking: false
 
-You can also set `OPENAI_BASE_URL=http://localhost:8000/v1` instead of `apiBaseUrl`.
-
-To use Rapid-MLX as the grader for model-graded assertions, configure `defaultTest.options.provider`:
-
-```yaml
 defaultTest:
   options:
-    provider:
-      id: openai:chat:mlx-community/Qwen3.5-4B-MLX-4bit
-      config:
-        apiBaseUrl: http://localhost:8000/v1
-        apiKey: local-placeholder
-        temperature: 0
-        max_tokens: 10000
-        showThinking: false
+    provider: *local
 
 tests:
-  - vars:
-      question: 'What is the capital of France?'
-    assert:
+  - assert:
       - type: llm-rubric
-        value: 'The answer identifies Paris as the capital of France.'
+        value: The answer identifies Paris as the capital of France.
 ```
+
+Run `npx promptfoo@latest eval` from the directory containing the file. You can also omit `apiBaseUrl` and set `OPENAI_BASE_URL=http://localhost:8000/v1` as the default endpoint.
+
+The placeholder key and empty organization header prevent the [OpenAI provider](/docs/providers/openai/) from sending inherited credentials to the local server. To require authentication, set `RAPID_MLX_API_KEY` in both terminals before starting Rapid-MLX. Replace `apiKey: local-placeholder` with `apiKeyEnvar: RAPID_MLX_API_KEY` and add `-H "Authorization: Bearer $RAPID_MLX_API_KEY"` to the curl command.
