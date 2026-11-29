@@ -336,23 +336,6 @@ describe('getProviderDescription', () => {
     const provider = createMockProvider({ id: 'openai:gpt-4', label: 'openai:gpt-4' });
     expect(getProviderDescription(provider)).toBe('openai:gpt-4');
   });
-
-  it.each([
-    ['https://api.example.com/v1/chat?api_key=secret', 'https://api.example.com/[REDACTED]'],
-    ['https:/api.example.com/auth/secret', 'https://api.example.com/[REDACTED]'],
-    ['http:api.example.com/auth/secret', 'http://api.example.com/[REDACTED]'],
-    ['n8n:https://user:password@example.com/webhook/secret', 'n8n:https://example.com/[REDACTED]'],
-    ['n8n:https://{{ env.N8N_HOST }}/webhook/secret', 'n8n:[REDACTED]'],
-  ])('limits URL provider descriptions to their origin: %s', (id, expected) => {
-    expect(getProviderDescription(createMockProvider({ id, label: 'custom' }))).toBe(
-      `custom (${expected})`,
-    );
-  });
-
-  it('leaves non-URL ids such as file:// paths unchanged', () => {
-    const provider = createMockProvider({ id: 'file://providers/custom.js', label: 'custom' });
-    expect(getProviderDescription(provider)).toBe('custom (file://providers/custom.js)');
-  });
 });
 
 describe('sanitizeProviderIdForLog', () => {

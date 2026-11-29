@@ -47,32 +47,17 @@ export function getProviderIdentifier(provider: ApiProvider): string {
   return provider.label || provider.id();
 }
 
-/** Format provider references for diagnostics without disclosing command arguments or URL credentials. */
-export function formatProviderReference(ref: string): string {
-  if (/^exec:/i.test(ref)) {
-    return 'exec:[REDACTED]';
-  }
-  const urlIndex = ref.search(/(?:https?|wss?):/i);
-  if (urlIndex < 0) {
-    return ref;
-  }
-  // Webhooks can embed credentials anywhere in the path. Never echo an unparseable template.
-  const url = URL.parse(ref.slice(urlIndex));
-  return ref.slice(0, urlIndex) + (url ? `${url.origin}/[REDACTED]` : '[REDACTED]');
-}
-
 /**
  * Gets a descriptive identifier string for a provider, showing both label and ID when both exist.
  * Useful for error messages to help users debug provider reference issues.
  */
-export function getProviderDescription(provider: Pick<ApiProvider, 'id' | 'label'>): string {
+export function getProviderDescription(provider: ApiProvider): string {
   const label = provider.label;
   const id = provider.id();
-  const displayId = formatProviderReference(id);
   if (label && label !== id) {
-    return `${formatProviderReference(label)} (${displayId})`;
+    return `${label} (${id})`;
   }
-  return displayId;
+  return id;
 }
 
 export function sanitizeProviderIdForLog(providerId: string): string {

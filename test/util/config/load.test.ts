@@ -2182,7 +2182,7 @@ describe('resolveConfigs', () => {
       expect(testSuite.providers.map((provider) => provider.label)).toEqual(['openrouter:free']);
     });
 
-    it('still rejects references that match no configured provider', async () => {
+    it('rejects unknown references without printing excluded provider credentials', async () => {
       vi.mocked(loadApiProviders).mockResolvedValueOnce([
         createMockProvider({ id: 'echo', label: 'openrouter:free' }),
       ]);
@@ -2190,32 +2190,15 @@ describe('resolveConfigs', () => {
       await expect(
         resolveWithTestProviders(
           [
-            { id: 'echo', label: 'gemini' },
+            { id: 'n8n:{{ env.N8N_BASE_URL }}/webhook/private-token' },
             { id: 'echo', label: 'openrouter:free' },
           ],
           ['gemni'],
           { filterProviders: 'openrouter' },
         ),
-      ).rejects.toThrow('references provider "gemni" which does not exist');
-    });
-
-    it('does not print credentials from an excluded provider URL in the error', async () => {
-      vi.mocked(loadApiProviders).mockResolvedValueOnce([
-        createMockProvider({ id: 'echo', label: 'openrouter:free' }),
-      ]);
-
-      const error = await resolveWithTestProviders(
-        [
-          { id: 'https://api.example.com/v1/chat?api_key=SUPERSECRET123' },
-          { id: 'echo', label: 'openrouter:free' },
-        ],
-        ['gemni'],
-        { filterProviders: 'openrouter' },
-      ).catch((err: unknown) => err);
-
-      expect(error).toBeInstanceOf(Error);
-      expect((error as Error).message).toContain('https://api.example.com/[REDACTED]');
-      expect((error as Error).message).not.toContain('SUPERSECRET123');
+      ).rejects.toThrow(
+        /^tests\[0\]\.providers\[0\] does not match any configured provider ID or label\.$/,
+      );
     });
 
     it('filters and accepts ApiProvider instances by their id', async () => {
@@ -2247,7 +2230,7 @@ describe('resolveConfigs', () => {
 
         await expect(
           resolveWithTestProviders(['file://custom.js'], ['file://custom.js'], cmdObj),
-        ).rejects.toThrow('references provider "file://custom.js" which does not exist');
+        ).rejects.toThrow('tests[0].providers[0] does not match');
       },
     );
   });
