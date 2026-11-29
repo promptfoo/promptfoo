@@ -323,12 +323,12 @@ describe('parseFileUrl', () => {
     );
   });
 
-  it('resolves a JavaScript export containing slashes only in assertion references', () => {
-    const reference = 'file://checks.mjs:grade:v2/prod';
-    expect(parseFileUrl(reference)).toEqual({ filePath: 'checks.mjs:grade:v2/prod' });
+  it.each(['grade:v2/prod', 'grade/prod:v2'])('finds the script before the export %s', (name) => {
+    const reference = `file://checks.MJS:${name}`;
+    expect(parseFileUrl(reference)).toEqual({ filePath: `checks.MJS:${name}` });
     expect(parseFileUrl(reference, (candidate) => candidate === 'checks.mjs')).toEqual({
-      filePath: 'checks.mjs',
-      functionName: 'grade:v2/prod',
+      filePath: 'checks.MJS',
+      functionName: name,
     });
   });
 

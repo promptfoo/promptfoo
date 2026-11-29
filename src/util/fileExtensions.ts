@@ -30,15 +30,10 @@ export function parseFileUrl(
     return { filePath };
   }
 
-  const directoryEnd = Math.max(
-    filePath.lastIndexOf('/', lastColon),
-    filePath.lastIndexOf('\\', lastColon),
-  );
-  const firstColon = filePath.indexOf(':', directoryEnd + 1);
-  // A string-named JS export may contain colons. Prefer the literal file,
-  // then the longest existing JS filename, e.g. checks.mjs:grade.js:v2.
-  if (fileExists && firstColon < lastColon) {
-    for (let i = lastColon; i >= firstColon && i > 1; i = filePath.lastIndexOf(':', i - 1)) {
+  // JS export names may contain both slashes and colons. Prefer a literal
+  // file, then the longest existing script path, ignoring a drive-letter colon.
+  if (fileExists && filePath.indexOf(':', 2) < lastColon) {
+    for (let i = lastColon; i > 1; i = filePath.lastIndexOf(':', i - 1)) {
       const candidate = filePath.slice(0, i);
       if (!isJavascriptFile(candidate)) {
         continue;
@@ -46,7 +41,9 @@ export function parseFileUrl(
       if (fileExists(filePath)) {
         return { filePath };
       }
-      if (fileExists(candidate)) {
+      // importModule also accepts a lowercase extension on case-sensitive filesystems.
+      const normalized = candidate.replace(/\.\w+$/, (extension) => extension.toLowerCase());
+      if (fileExists(candidate) || (normalized !== candidate && fileExists(normalized))) {
         return { filePath: candidate, functionName: filePath.slice(i + 1) };
       }
     }
@@ -63,7 +60,7 @@ export function parseFileUrl(
   const rubyEnd = filePath.lastIndexOf('.rb:');
   if (rubyEnd >= 0 && !fileExists?.(filePath)) {
     const method = filePath.slice(rubyEnd + 4);
-    if (!/[\\/]/.test(method) && (!method.includes(':') || method.includes('::'))) {
+    if (!/[:\\/]/.test(method.replaceAll('::', ''))) {
       return { filePath: filePath.slice(0, rubyEnd + 3), functionName: method };
     }
   }
