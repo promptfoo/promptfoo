@@ -26,6 +26,11 @@ function getResultTestKey(result: EvaluateResult): string {
   });
 }
 
+function restoreRuntimeVars(test: TestCase, result: EvaluateResult): TestCase {
+  const runtimeVars = extractRuntimeVars(result.vars);
+  return runtimeVars ? { ...test, vars: { ...test.vars, ...runtimeVars } } : test;
+}
+
 /**
  * Merges defaultTest.vars into a test case's vars for comparison purposes.
  * This mirrors what prepareTests does in the evaluator, ensuring that when
@@ -157,26 +162,7 @@ export async function filterTestsByResults(
     }
 
     if (matchedResult) {
-      // Restore runtime variables from the matched result into the test.
-      // This ensures variables like _conversation and sessionId are available
-      // during re-evaluation, preventing template render errors.
-      const runtimeVars = extractRuntimeVars(matchedResult.vars);
-      if (runtimeVars) {
-        const testWithRuntimeVars: TestCase = {
-          ...test,
-          vars: {
-            ...test.vars,
-            ...runtimeVars,
-          },
-        };
-        logger.debug('[filterTestsByResults] Restored runtime vars for test', {
-          varKeys: Object.keys(runtimeVars),
-        });
-        matchedTests.push(testWithRuntimeVars);
-      } else {
-        logger.debug('[filterTestsByResults] Matched test has no runtime vars to restore');
-        matchedTests.push(test);
-      }
+      matchedTests.push(restoreRuntimeVars(test, matchedResult));
     }
   }
 
@@ -217,6 +203,27 @@ export async function filterTestsByResults(
     if (!result.testCase) {
       logger.debug('[filterTestsByResults] Skipping result without testCase data for extraction');
       continue;
+    }
+
+    // Reordering CSV or JSON rows changes generated labels. Keep the current
+    // definition when the row's variables and provider uniquely identify it.
+    const rowLabel = /^Row #\d+$/;
+    if (rowLabel.test(result.testCase.description ?? '')) {
+      const matches = testSuite.tests.filter((test) => {
+        if (!rowLabel.test(test.description ?? '')) {
+          return false;
+        }
+        const unnamed = { ...test, description: undefined };
+        return (
+          resultIsForTestCase(result, mergeDefaultVars(unnamed, testSuite.defaultTest)) ||
+          resultIsForTestCase(result, unnamed)
+        );
+      });
+      if (matches.length === 1) {
+        matchedTests.push(restoreRuntimeVars(matches[0], result));
+        matchedResultKeys.add(resultKey);
+        continue;
+      }
     }
 
     if (extractedTestFilter && !extractedTestFilter(result.testCase)) {
