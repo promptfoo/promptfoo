@@ -295,7 +295,7 @@ See [`is-sql`](#is-sql) for advanced usage, including specific database types an
 
 ### Cost
 
-The `cost` assertion checks whether the cost reported by the selected provider is at or below a specified threshold. In a [CSV assertion cell](/docs/configuration/test-cases/#csv-with-assertions), write the cost limit explicitly, for example `cost(0.001)`. A bare `cost` cell no longer supplies a limit of 0.75 USD. Missing, negative, or non-finite costs produce an error for both `cost` and `not-cost`.
+The `cost` assertion checks whether the cost reported by the selected provider is at or below a specified threshold. In a [CSV assertion cell](/docs/configuration/test-cases/#csv-with-assertions), write the cost limit explicitly, for example `cost(0.001)`. Missing, negative, or non-finite costs produce an error for both `cost` and `not-cost`.
 
 This requires the provider to return cost information; an unknown cost cannot be checked. Use `--no-cache` when comparing fresh inference costs, because response-cache cost reporting depends on the provider.
 
@@ -1011,7 +1011,7 @@ See [Javascript assertions](/docs/configuration/expected-outputs/javascript).
 
 ### Latency
 
-The `latency` assertion fails if the LLM call takes longer than the specified threshold. Duration is specified in milliseconds.
+The `latency` assertion fails if the LLM call takes longer than the specified threshold. Set the limit in milliseconds. In a [CSV assertion cell](/docs/configuration/test-cases/#csv-with-assertions), use an explicit limit such as `latency(1000)`.
 
 When the provider does not supply latency, Promptfoo measures elapsed provider-call time with a monotonic clock, so wall-clock adjustments do not affect it. Provider-reported latency is used unchanged.
 
