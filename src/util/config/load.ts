@@ -1321,9 +1321,7 @@ async function resolveLoadedConfig(
   const excludedProviders = getExcludedProviders(resolvedProviderConfigs, filteredProviderConfigs);
   validateTestProviderReferences(
     testSuite.tests || [],
-    excludedProviders.length > 0
-      ? [...testSuite.providers, ...excludedProviders]
-      : testSuite.providers,
+    [...testSuite.providers, ...excludedProviders],
     typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined,
     testSuite.scenarios,
   );

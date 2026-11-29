@@ -338,58 +338,15 @@ describe('getProviderDescription', () => {
   });
 
   it.each([
-    { case: 'without a label', label: undefined, prefix: 'https://api.example.com/v1/chat?' },
-    {
-      case: 'with a label',
-      label: 'secure-http',
-      prefix: 'secure-http (https://api.example.com/v1/chat?',
-    },
-  ])('redacts credentials in a URL id $case', ({ label, prefix }) => {
-    const provider = createMockProvider({
-      id: 'https://api.example.com/v1/chat?api_key=SUPERSECRET123',
-      label,
-    });
-
-    const description = getProviderDescription(provider);
-
-    expect(description.startsWith(prefix)).toBe(true);
-    expect(description).not.toContain('SUPERSECRET123');
-  });
-
-  it.each(['abc12345678901234567890', 'private-token/nested-route'])(
-    'redacts URLs embedded in provider-prefixed IDs: %s',
-    (secretPath) => {
-      const description = getProviderDescription(
-        createMockProvider({
-          id: `n8n:https://user:password@example.com/webhook/${secretPath}?key=secret`,
-        }),
-      );
-      expect(description).toContain('n8n:https://');
-      for (const secret of ['user', 'password', ...secretPath.split('/'), 'secret']) {
-        expect(description).not.toContain(secret);
-      }
-    },
-  );
-
-  it('redacts credentials in URL path segments', () => {
-    const provider = createMockProvider({
-      id: 'https://api.example.com/auth/abc12345678901234567890',
-    });
-
-    const description = getProviderDescription(provider);
-
-    expect(description.startsWith('https://api.example.com/auth/')).toBe(true);
-    expect(description).not.toContain('abc12345678901234567890');
-  });
-
-  it.each([
-    'https:/api.example.invalid/v1/chat?api_key=SUPERSECRET123',
-    'http:api.example.invalid/v1/chat?api_key=SUPERSECRET123',
-  ])('redacts credentials in HTTP URL ids without double slashes: %s', (id) => {
-    const description = getProviderDescription(createMockProvider({ id }));
-
-    expect(description).toContain('api.example.invalid/v1/chat');
-    expect(description).not.toContain('SUPERSECRET123');
+    ['https://api.example.com/v1/chat?api_key=secret', 'https://api.example.com/[REDACTED]'],
+    ['https:/api.example.com/auth/secret', 'https://api.example.com/[REDACTED]'],
+    ['http:api.example.com/auth/secret', 'http://api.example.com/[REDACTED]'],
+    ['n8n:https://user:password@example.com/webhook/secret', 'n8n:https://example.com/[REDACTED]'],
+    ['n8n:https://{{ env.N8N_HOST }}/webhook/secret', 'n8n:[REDACTED]'],
+  ])('limits URL provider descriptions to their origin: %s', (id, expected) => {
+    expect(getProviderDescription(createMockProvider({ id, label: 'custom' }))).toBe(
+      `custom (${expected})`,
+    );
   });
 
   it('leaves non-URL ids such as file:// paths unchanged', () => {

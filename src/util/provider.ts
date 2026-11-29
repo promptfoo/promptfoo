@@ -1,6 +1,6 @@
 import { isApiProvider, isProviderOptions, type TestCase } from '../types';
 import { canonicalizeProviderId, normalizeProviderRef } from './providerRef';
-import { sanitizeUrl, sanitizeUrlForLogging } from './sanitizer';
+import { sanitizeUrl } from './sanitizer';
 
 import type { ApiProvider } from '../types/providers';
 
@@ -53,7 +53,12 @@ export function formatProviderReference(ref: string): string {
     return 'exec:[REDACTED]';
   }
   const urlIndex = ref.search(/(?:https?|wss?):/i);
-  return urlIndex >= 0 ? ref.slice(0, urlIndex) + sanitizeUrlForLogging(ref.slice(urlIndex)) : ref;
+  if (urlIndex < 0) {
+    return ref;
+  }
+  // Webhooks can embed credentials anywhere in the path. Never echo an unparseable template.
+  const url = URL.parse(ref.slice(urlIndex));
+  return ref.slice(0, urlIndex) + (url ? `${url.origin}/[REDACTED]` : '[REDACTED]');
 }
 
 /**

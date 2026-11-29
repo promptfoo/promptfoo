@@ -2214,7 +2214,7 @@ describe('resolveConfigs', () => {
       ).catch((err: unknown) => err);
 
       expect(error).toBeInstanceOf(Error);
-      expect((error as Error).message).toContain('https://api.example.com/v1/chat?');
+      expect((error as Error).message).toContain('https://api.example.com/[REDACTED]');
       expect((error as Error).message).not.toContain('SUPERSECRET123');
     });
 

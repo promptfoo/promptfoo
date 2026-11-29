@@ -1,7 +1,11 @@
+import {
+  isApiProvider,
+  type ProviderOptions,
+  type ProviderOptionsMap,
+} from '../../types/providers';
 import { normalizeProviderRef } from '../../util/providerRef';
 
 import type { ApiProvider, CommandLineOptions, TestSuiteConfig } from '../../types/index';
-import type { ProviderOptions, ProviderOptionsMap } from '../../types/providers';
 
 /**
  * Converts an untrusted persisted provider filter into the CLI option shape used by config
@@ -51,21 +55,10 @@ export function getProviderIdAndLabel(
     | ((...args: unknown[]) => unknown),
   index: number,
 ): { id: string; label?: string } {
-  if (hasIdMethod(provider)) {
+  if (isApiProvider(provider)) {
     return { id: provider.id(), label: provider.label };
   }
   return normalizeProviderRef(provider, { index });
-}
-
-/**
- * A JS/TS config can pass ApiProvider instances, whose id is a method rather than a config value.
- */
-function hasIdMethod(provider: unknown): provider is Pick<ApiProvider, 'id' | 'label'> {
-  return (
-    typeof provider === 'object' &&
-    provider !== null &&
-    typeof (provider as { id?: unknown }).id === 'function'
-  );
 }
 
 /**
@@ -117,11 +110,16 @@ export function getExcludedProviders(
   providers: TestSuiteConfig['providers'],
   filteredProviders: TestSuiteConfig['providers'],
 ): Pick<ApiProvider, 'id' | 'label'>[] {
-  if (!Array.isArray(providers) || !Array.isArray(filteredProviders)) {
+  if (
+    providers === filteredProviders ||
+    !Array.isArray(providers) ||
+    !Array.isArray(filteredProviders)
+  ) {
     return [];
   }
+  const selected = new Set(filteredProviders);
   return providers.flatMap((provider, index) => {
-    if (filteredProviders.includes(provider)) {
+    if (selected.has(provider)) {
       return [];
     }
     const { id, label } = getProviderIdAndLabel(provider, index);
