@@ -77,10 +77,6 @@ export function transformMCPToolsToAnthropic(tools: MCPTool[]): Anthropic.Tool[]
 }
 
 export function transformMCPToolsToGoogle(tools: MCPTool[]): GoogleTool[] {
-  if (tools.length === 0) {
-    return [];
-  }
-
   const functionDeclarations: GoogleFunctionDeclaration[] = tools.map((tool) => {
     const schema: MCPToolInputSchema = tool.inputSchema;
     let parameters: GoogleSchema;
@@ -111,7 +107,7 @@ export function transformMCPToolsToGoogle(tools: MCPTool[]): GoogleTool[] {
       parameters,
     };
   });
-  return [{ functionDeclarations }];
+  return functionDeclarations.length ? [{ functionDeclarations }] : [];
 }
 
 export async function transformMCPConfigToClaudeCode(
