@@ -12,18 +12,18 @@ vi.mock('../../src/cache', async (importOriginal) => ({
   fetchWithCache: vi.fn(),
 }));
 afterEach(() => vi.resetAllMocks());
-const providers = () => [
+const nativeProviders = () => [
   new HuggingfaceTextGenerationProvider('fixture', { config: { apiKey: 'fixture-key' } }),
-  new HuggingfaceTextGenerationProvider('fixture', {
-    config: { apiKey: 'fixture-key', chatCompletion: true },
-  }),
   new HuggingfaceTextClassificationProvider('fixture'),
   new HuggingfaceTokenExtractionProvider('fixture'),
 ];
 it.each(['before', 'during'])(
   'cancels generation, delegated chat and classification %s transport',
   async (stage) => {
-    for (const provider of providers()) {
+    const chat = new HuggingfaceTextGenerationProvider('fixture', {
+      config: { apiKey: 'test', chatCompletion: true },
+    });
+    for (const provider of [...nativeProviders(), chat]) {
       vi.mocked(fetchWithCache).mockReset();
       const controller = new AbortController();
       vi.mocked(fetchWithCache).mockImplementation(async (_url, options) => {
@@ -58,3 +58,19 @@ it.each([HuggingfaceTextClassificationProvider, HuggingfaceTokenExtractionProvid
     ).rejects.toMatchObject({ name: 'AbortError', message: 'stop grading' });
   },
 );
+
+it.each(['transport', 'API'])('preserves concurrent %s errors', async (source) => {
+  for (const provider of nativeProviders()) {
+    const controller = new AbortController();
+    vi.mocked(fetchWithCache).mockImplementation(async () => {
+      controller.abort();
+      if (source === 'transport') {
+        throw new SyntaxError('Invalid response');
+      }
+      return createMockFetchResponse({ error: 'Invalid response' }, { status: 503 });
+    });
+    await expect(
+      provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
+    ).resolves.toMatchObject({ error: expect.stringContaining('Invalid response') });
+  }
+});

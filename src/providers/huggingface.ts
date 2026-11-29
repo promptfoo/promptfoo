@@ -1,10 +1,9 @@
 import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import logger from '../logger';
 import { type GenAISpanContext, type GenAISpanResult, withGenAISpan } from '../tracing/genaiTracer';
-import { isCallerAbortError } from '../util/fetch/requestSignal';
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
-import { getRequestTimeoutMs, throwIfAborted } from './shared';
+import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -239,7 +238,7 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
 
     return withGenAISpan(
       spanContext,
-      () => this.callInferenceApi(prompt, options),
+      () => this.callInferenceApi(prompt, options?.abortSignal),
       resultExtractor,
     );
   }
@@ -248,10 +247,7 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
     await this.chatProvider?.cleanup();
   }
 
-  private async callInferenceApi(
-    prompt: string,
-    options?: CallApiOptionsParams,
-  ): Promise<ProviderResponse> {
+  private async callInferenceApi(prompt: string, signal?: AbortSignal): Promise<ProviderResponse> {
     const url = this.config.apiEndpoint
       ? this.config.apiEndpoint
       : `${HF_INFERENCE_API_URL}/models/${this.modelName}`;
@@ -284,7 +280,7 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
             ...(this.getApiKey() ? { Authorization: `Bearer ${this.getApiKey()}` } : {}),
           },
           body: JSON.stringify(params),
-          ...(options?.abortSignal && { signal: options.abortSignal }),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
       );
@@ -297,7 +293,7 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
           error: `API call error: ${data.error}`,
         };
       }
-      throwIfAborted(options?.abortSignal);
+      throwIfAborted(signal);
       const output = data?.generated_text ?? data?.[0]?.generated_text;
       if (typeof output !== 'string') {
         return {
@@ -307,9 +303,7 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
 
       return { output };
     } catch (err) {
-      if (isCallerAbortError(err, options?.abortSignal)) {
-        throwIfAborted(options?.abortSignal);
-      }
+      rethrowCallerAbort(err, signal);
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
@@ -356,7 +350,8 @@ export class HuggingfaceTextClassificationProvider implements ApiProvider {
     prompt: string,
     options?: CallApiOptionsParams,
   ): Promise<ProviderClassificationResponse> {
-    throwIfAborted(options?.abortSignal);
+    const signal = options?.abortSignal;
+    throwIfAborted(signal);
     const params = {
       inputs: prompt,
       parameters: {},
@@ -376,7 +371,7 @@ export class HuggingfaceTextClassificationProvider implements ApiProvider {
             ...(this.getApiKey() ? { Authorization: `Bearer ${this.getApiKey()}` } : {}),
           },
           body: JSON.stringify(params),
-          ...(options?.abortSignal && { signal: options.abortSignal }),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
       );
@@ -386,7 +381,7 @@ export class HuggingfaceTextClassificationProvider implements ApiProvider {
           error: `API call error: ${response.data.error}`,
         };
       }
-      throwIfAborted(options?.abortSignal);
+      throwIfAborted(signal);
       const items = singleRow(response.data);
       if (
         !Array.isArray(items) ||
@@ -413,9 +408,7 @@ export class HuggingfaceTextClassificationProvider implements ApiProvider {
         classification: scores,
       };
     } catch (err) {
-      if (isCallerAbortError(err, options?.abortSignal)) {
-        throwIfAborted(options?.abortSignal);
-      }
+      rethrowCallerAbort(err, signal);
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
@@ -675,7 +668,8 @@ export class HuggingfaceTokenExtractionProvider implements ApiProvider {
     input: string,
     options?: CallApiOptionsParams,
   ): Promise<ProviderClassificationResponse> {
-    throwIfAborted(options?.abortSignal);
+    const signal = options?.abortSignal;
+    throwIfAborted(signal);
     const params = {
       inputs: input,
       parameters: {
@@ -705,7 +699,7 @@ export class HuggingfaceTokenExtractionProvider implements ApiProvider {
             ...(this.getApiKey() ? { Authorization: `Bearer ${this.getApiKey()}` } : {}),
           },
           body: JSON.stringify(params),
-          ...(options?.abortSignal && { signal: options.abortSignal }),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
       );
@@ -715,7 +709,7 @@ export class HuggingfaceTokenExtractionProvider implements ApiProvider {
           error: `API call error: ${response.data.error}`,
         };
       }
-      throwIfAborted(options?.abortSignal);
+      throwIfAborted(signal);
       if (!Array.isArray(response.data)) {
         return {
           error: `Malformed response data: ${response.data}`,
@@ -732,9 +726,7 @@ export class HuggingfaceTokenExtractionProvider implements ApiProvider {
       }
       return { classification: Object.fromEntries(scores) };
     } catch (err) {
-      if (isCallerAbortError(err, options?.abortSignal)) {
-        throwIfAborted(options?.abortSignal);
-      }
+      rethrowCallerAbort(err, signal);
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
