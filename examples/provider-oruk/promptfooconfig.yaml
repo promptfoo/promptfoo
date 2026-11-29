@@ -47,6 +47,7 @@ tests:
               .split(/\s+/)
               .filter(Boolean);
           const ref = normalize(context.vars.reference);
+          if (!ref.length) throw new Error('Provide a nonempty reference transcript');
           const hyp = normalize(output);
           let prev = Array.from({ length: hyp.length + 1 }, (_, j) => j);
           let curr = new Array(hyp.length + 1).fill(0);
@@ -59,7 +60,7 @@ tests:
             [prev, curr] = [curr, prev];
           }
           const edits = prev[hyp.length];
-          const wer = ref.length ? edits / ref.length : 0;
+          const wer = edits / ref.length;
           return {
             pass: wer <= 0.15,
             score: Math.max(0, 1 - wer),
