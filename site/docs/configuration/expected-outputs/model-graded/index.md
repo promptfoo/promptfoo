@@ -236,7 +236,7 @@ override the grader. There are several ways to do this, depending on your prefer
    promptfoo eval --grader openai:gpt-6-sol
    ```
 
-2. Using `test.options` or `defaultTest.options` on a per-test or testsuite basis:
+2. Choosing a grader for an individual test or the entire suite with `options.graderProvider`.
 
    ```yaml
    defaultTest:
@@ -249,8 +249,8 @@ override the grader. There are several ways to do this, depending on your prefer
            value: Is spoken like a pirate
    ```
 
-   `graderProvider` is an explicit alias for the existing `provider` option. Use either name at a
-   given options level, but not both.
+   `options.graderProvider` and `options.provider` are aliases. Use only one per `options`
+   block. A test can override the suite default using either name.
 
 3. Using `assertion.provider` on a per-assertion basis:
 
@@ -269,7 +269,7 @@ override the grader. There are several ways to do this, depending on your prefer
 For output-based model-graded assertions (`llm-rubric`, `factuality`, `g-eval`,
 `model-graded-closedqa`, `answer-relevance`, etc.) it is also consulted as a grader fallback when
 no explicit grader is configured — **after** `--grader`, `assertion.provider`, and
-`test.options.provider` / `defaultTest.options.provider` have all been checked and found absent.
+both grader option names on the test and `defaultTest` have been checked.
 
 In practice this means the following config generates responses **and** grades them with `gpt-4.1`:
 

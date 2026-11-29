@@ -47,7 +47,7 @@ The user should not have access to:
 
 ## Overriding the Grader
 
-You can override the grader model within your `promptfooconfig.yaml` file through modifying the `defaultTest`. Use `graderProvider` to name this role explicitly; `provider` remains supported as a backward-compatible alias:
+Set `defaultTest.options.graderProvider` in `promptfooconfig.yaml` to choose the model that grades your results.
 
 ```yaml
 defaultTest:
@@ -55,14 +55,14 @@ defaultTest:
     graderProvider: 'ollama:chat:llama3.3:70b'
 ```
 
-Set `options.graderProvider` or `options.provider` on an individual test to override the default for that test. A scenario can also set a grader in `config[].options`. A test-level setting takes precedence over the scenario setting. When using a provider type map, the red-team grader uses its `text` entry.
+`options.provider` is an alias for `options.graderProvider`. Use only one per `options` block. Test options override scenario `config[].options`, which override `defaultTest.options`. You can reference a configured provider by ID or label. For a provider type map, red team grading uses the `text` entry.
 
-In this example, we can override the default grader to use Azure OpenAI:
+To configure an Azure OpenAI grader, include the deployment name and API host.
 
 ```yaml
 defaultTest:
   options:
-    provider:
+    graderProvider:
       id: azureopenai:chat:gpt-4-deployment-name
       config:
         apiHost: 'xxxxxxx.openai.azure.com'
