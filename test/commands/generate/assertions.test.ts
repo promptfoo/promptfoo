@@ -157,7 +157,39 @@ describe('assertion generation', () => {
         defaultConfigPath: configPath,
       });
 
-      expect(fs.writeFileSync).toHaveBeenCalledWith(configPath, expect.any(String));
+      expect(fs.writeFileSync).toHaveBeenCalledWith(configPath, 'yaml content');
+    });
+
+    it('preserves JSON when appending generated assertions', async () => {
+      const configPath = 'config.json';
+      const existingAssertion = { type: 'contains', value: 'Hello' };
+      const existingConfig = {
+        prompts: ['Hello {{name}}'],
+        defaultTest: {
+          vars: { name: 'Grace' },
+          assert: [existingAssertion],
+        },
+      };
+      vi.mocked(loadYaml).mockReturnValue(existingConfig);
+
+      await doGenerateAssertions({
+        cache: true,
+        config: configPath,
+        numAssertions: '2',
+        type: 'pi',
+        write: true,
+        defaultConfig: {},
+        defaultConfigPath: undefined,
+      });
+
+      const [, writtenConfig] = vi.mocked(fs.writeFileSync).mock.calls[0];
+      expect(JSON.parse(String(writtenConfig))).toEqual({
+        prompts: ['Hello {{name}}'],
+        defaultTest: {
+          vars: { name: 'Grace' },
+          assert: [existingAssertion, ...mockResults],
+        },
+      });
     });
 
     it('should throw error when no config file found', async () => {

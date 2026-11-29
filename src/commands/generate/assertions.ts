@@ -100,7 +100,10 @@ export async function doGenerateAssertions(options: DatasetGenerateOptions): Pro
       ...existingDefaultTest,
       assert: [...(existingDefaultTest?.assert || []), ...configAddition.assert],
     };
-    await fs.writeFile(configPath, yaml.dump(existingConfig));
+    const updatedConfig = configPath.endsWith('.json')
+      ? `${JSON.stringify(existingConfig, null, 2)}\n`
+      : yaml.dump(existingConfig);
+    await fs.writeFile(configPath, updatedConfig);
     logger.info(`Wrote ${results.length} new test cases to ${configPath}`);
     const runCommand = promptfooCommand('eval');
     logger.info(chalk.green(`Run ${chalk.bold(runCommand)} to run the generated assertions`));
