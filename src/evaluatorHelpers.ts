@@ -86,9 +86,11 @@ export function resolveVariables(
       const protectedSource =
         skipResolveVars?.includes(source) || varsResolvedFromSkipped?.has(source);
       if (protectedSource) {
+        varsResolvedFromSkipped?.add(key);
+      }
+      if (protectedSource && !referencesUndefinedVariables(value, variables)) {
         // Render authored filters and adjacent expressions once, passing register contents as data.
         variables[key] = (engine ?? getNunjucksEngine()).renderString(value, variables);
-        varsResolvedFromSkipped?.add(key);
       } else {
         // Replace one ordinary reference per pass; replacing all can expand recursive aliases exponentially.
         variables[key] = value.replace(match[0], () => String(variables[source]));

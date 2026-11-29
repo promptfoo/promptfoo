@@ -161,6 +161,25 @@ describe('Transformation integration (real transform)', () => {
     expect(results[0].prompt.raw).toBe(payload.path);
   });
 
+  it('keeps independently authored references loadable with a no-op extension', async () => {
+    const path = 'file://README.md';
+    const suite = makeSuite({
+      extensions: ['file://extension.js'],
+      prompts: [{ raw: '{{ doc.path }}', label: 'Test' }],
+      tests: [
+        {
+          vars: { doc: { path } },
+          metadata: { __promptfoo: { varsFileRefs: [referenceHash(path)] } },
+        },
+        { vars: { doc: { path } } },
+      ],
+    });
+
+    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+    expect(results[0].prompt.raw).toBe(path);
+    expect(results[1].prompt.raw).toContain('Promptfoo');
+  });
+
   it('executes an inline function transformVars before rendering the prompt', async () => {
     const capturedPrompts: string[] = [];
     const suite = makeSuite({

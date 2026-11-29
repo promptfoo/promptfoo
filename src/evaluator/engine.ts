@@ -544,27 +544,9 @@ async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> 
     testSuite = { ...testSuite, providerPromptMap: map };
   }
 
-  const suiteRows = (suite: TestSuite) => [
-    getDefaultTest(suite),
-    ...(suite.tests ?? []),
-    ...(suite.scenarios ?? []).flatMap(({ config, tests }) => [
-      ...(config ?? []),
-      ...(tests ?? []),
-    ]),
-  ];
-  const imported = new Set(suiteRows(testSuite).flatMap(importedRefs));
+  const restoreImports = captureSuiteImports(testSuite);
   const { suite } = await runExtensionHook(testSuite.extensions, 'beforeAll', { suite: testSuite });
-  // beforeAll can rebuild and reorder entire tests, dropping their metadata.
-  if (imported.size) {
-    for (const row of suiteRows(suite)) {
-      if (row?.vars) {
-        const refs = collectVarReferences(row.vars)
-          .map(referenceHash)
-          .filter((hash) => imported.has(hash));
-        row.metadata = withImportedRefs(row.metadata, [...refs, ...importedRefs(row)]);
-      }
-    }
-  }
+  restoreImports?.(suite);
   if (seededMap) {
     // Hooks may mutate legacy map arrays. Only changed entries override instance filters;
     // untouched seeds must not merge duplicate providers or exclude newly added prompts.
@@ -1075,6 +1057,42 @@ function withImportedRefs(metadata: AtomicTestCase['metadata'], refs: string[]) 
   return refs.length
     ? { ...metadata, __promptfoo: { ...metadata?.__promptfoo, varsFileRefs: [...new Set(refs)] } }
     : metadata;
+}
+
+// beforeAll can move or rebuild rows and drop their metadata. Preserve imported
+// references without suppressing an independently authored URI in another row.
+function captureSuiteImports(suite: TestSuite) {
+  const rows = (s: TestSuite) => [
+    getDefaultTest(s),
+    ...(s.tests ?? []),
+    ...(s.scenarios ?? []).flatMap(({ config, tests }) => [...(config ?? []), ...(tests ?? [])]),
+  ];
+  const original = rows(suite);
+  const imported = new Set(original.flatMap(importedRefs));
+  if (!imported.size) {
+    return;
+  }
+
+  const matches = (vars: unknown, exclude?: Set<string>) =>
+    collectVarReferences(vars)
+      .map(referenceHash)
+      .filter((hash) => imported.has(hash) && !exclude?.has(hash));
+  const authored = new WeakMap<object, Set<string>>();
+  for (const row of original) {
+    if (row?.vars) {
+      const refs = new Set(matches(row.vars, new Set(importedRefs(row))));
+      authored.set(row, refs);
+      authored.set(row.vars, refs);
+    }
+  }
+  return (updated: TestSuite) => {
+    for (const row of rows(updated)) {
+      if (row?.vars) {
+        const refs = matches(row.vars, authored.get(row) ?? authored.get(row.vars));
+        row.metadata = withImportedRefs(row.metadata, [...refs, ...importedRefs(row)]);
+      }
+    }
+  };
 }
 
 function mergeScenarioTest(

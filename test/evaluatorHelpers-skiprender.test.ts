@@ -3,15 +3,17 @@ import { renderPrompt, setRuntimeFileVarNames } from '../src/evaluatorHelpers';
 
 describe('renderPrompt with skipRenderVars', () => {
   it('preserves register-derived aliases across strategy renders and resolves adjacent names', async () => {
-    const prompt = { raw: '{{ alias }}|{{ greeting }}', label: 'test' };
+    const prompt = { raw: '{{ alias }}|{{ greeting }}|{{ missing }}', label: 'test' };
     const vars = {
       saved: 'file://missing-file',
       alias: '{{ saved }}',
       greeting: '{{ saved }} / {{ name | upper }}',
+      missing: '{{ saved }} / {{ purpose | trim }}',
       name: 'Ada',
     };
     setRuntimeFileVarNames(vars, ['saved']);
-    const expected = 'file://missing-file|file://missing-file / ADA';
+    const expected =
+      'file://missing-file|file://missing-file / ADA|file://missing-file / {{ purpose | trim }}';
     expect(await renderPrompt(prompt, vars)).toBe(expected);
     expect(await renderPrompt(prompt, { ...vars })).toBe(expected);
   });
