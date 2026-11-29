@@ -119,6 +119,8 @@ tests:
 
 These metrics are programmatic tests that are run on LLM output. [See all details](/docs/configuration/expected-outputs/deterministic)
 
+BLEU, GLEU, METEOR, and ROUGE compare finite numeric references as text. Quote a reference if its formatting matters, for example `'1.00'`.
+
 | Assertion Type                                                                                                     | Returns true if...                                                              |
 | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
 | [equals](/docs/configuration/expected-outputs/deterministic/#equality)                                             | output matches exactly                                                          |

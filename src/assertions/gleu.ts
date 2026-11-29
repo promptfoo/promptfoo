@@ -145,10 +145,7 @@ export function handleGleuScore({
   renderedValue,
 }: AssertionParams): GradingResult {
   // Validate inputs
-  const references = getTextReferences(
-    renderedValue,
-    '"gleu" assertion must have a string, number, or array of strings or numbers value',
-  );
+  const references = getTextReferences(renderedValue, 'gleu');
 
   const threshold = assertion.threshold ?? 0.5;
   const score = calculateGleuScore(outputString, references);

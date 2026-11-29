@@ -181,10 +181,7 @@ export function handleBleuScore({
   AssertionParams,
   'assertion' | 'renderedValue' | 'outputString' | 'inverse'
 >): GradingResult {
-  const references = getTextReferences(
-    renderedValue,
-    '"bleu" assertion type must have a string, number, or array of strings or numbers value',
-  );
+  const references = getTextReferences(renderedValue, 'bleu');
 
   const threshold: number = (assertion.threshold as number) ?? 0.5;
   const score = calculateBleuScore(outputString, references);

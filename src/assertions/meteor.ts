@@ -245,10 +245,7 @@ export async function handleMeteorAssertion({
   renderedValue,
 }: AssertionParams): Promise<GradingResult> {
   // Validate inputs
-  const references = getTextReferences(
-    renderedValue,
-    '"meteor" assertion must have a string, number, or array of strings or numbers value',
-  );
+  const references = getTextReferences(renderedValue, 'meteor');
 
   // Get parameters from assertion or use defaults
   const meteorAssertion = assertion as unknown as MeteorAssertion;

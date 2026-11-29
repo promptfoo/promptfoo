@@ -39,10 +39,7 @@ export function handleRougeScore({
   outputString,
   inverse,
 }: AssertionParams): GradingResult {
-  const reference = getTextReference(
-    renderedValue,
-    '"rouge" assertion type must be a string or number value',
-  );
+  const reference = getTextReference(renderedValue, 'rouge');
   const fnName = baseType[baseType.length - 1] as 'n' | 'l' | 's';
 
   // js-rouge rejects blank text, including NEXT LINE (which trim does not remove).

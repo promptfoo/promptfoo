@@ -107,7 +107,7 @@ describe('METEOR matching with the real handler', () => {
     'rejects reference values that are not strings or finite numbers: $value',
     async ({ value }) => {
       await expect(score('cat', value as string)).rejects.toThrow(
-        '"meteor" assertion must have a string, number, or array of strings or numbers value',
+        'Each meteor reference must be a string or finite number',
       );
     },
   );

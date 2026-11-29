@@ -6,46 +6,14 @@ import { getTextReference, getTextReferences } from '../../src/assertions/textRe
 
 import type { AssertionParams } from '../../src/types/index';
 
-const MESSAGE = 'bad reference';
-
-describe('getTextReferences', () => {
-  it('returns strings unchanged', () => {
-    expect(getTextReferences('a b', MESSAGE)).toEqual(['a b']);
-    expect(getTextReferences(['a', 'b'], MESSAGE)).toEqual(['a', 'b']);
-  });
-
-  it('converts finite numbers to their text', () => {
-    expect(getTextReferences(2024, MESSAGE)).toEqual(['2024']);
-    expect(getTextReferences([0, 0.5, -3], MESSAGE)).toEqual(['0', '0.5', '-3']);
-    expect(getTextReferences(['42', 42], MESSAGE)).toEqual(['42', '42']);
-  });
-
-  it('keeps an empty array so callers decide how to handle it', () => {
-    expect(getTextReferences([], MESSAGE)).toEqual([]);
-  });
-
-  it.each([
-    ['NaN', Number.NaN],
-    ['Infinity', Number.POSITIVE_INFINITY],
-    ['boolean', true],
-    ['object', { a: 1 }],
-    ['undefined', undefined],
-    ['array with an object', ['ok', { a: 1 }]],
-  ])('rejects %s', (_label, value) => {
-    expect(() => getTextReferences(value as any, MESSAGE)).toThrow(MESSAGE);
-  });
+it('converts mixed references to text and preserves empty lists', () => {
+  expect(getTextReferences(['42', 0, 0.5, -3], 'bleu')).toEqual(['42', '0', '0.5', '-3']);
+  expect(getTextReferences([], 'bleu')).toEqual([]);
+  expect(() => getTextReference(['single'], 'rouge')).toThrow();
 });
 
-describe('getTextReference', () => {
-  it('accepts a string or finite number', () => {
-    expect(getTextReference('x', MESSAGE)).toBe('x');
-    expect(getTextReference(7, MESSAGE)).toBe('7');
-  });
-
-  it('rejects arrays and non-finite numbers', () => {
-    expect(() => getTextReference(['x'] as any, MESSAGE)).toThrow(MESSAGE);
-    expect(() => getTextReference(Number.NaN, MESSAGE)).toThrow(MESSAGE);
-  });
+it.each([NaN, Infinity, true, {}, undefined])('rejects invalid reference %s', (value) => {
+  expect(() => getTextReferences(['ok', value], 'bleu')).toThrow('finite number');
 });
 
 describe('numeric references in similarity assertions', () => {
@@ -74,10 +42,10 @@ describe('numeric references in similarity assertions', () => {
 
   it('still rejects invalid references', () => {
     expect(() => handleBleuScore(params({ a: 1 }, 'x'))).toThrow(
-      '"bleu" assertion type must have a string, number, or array of strings or numbers value',
+      'Each bleu reference must be a string or finite number',
     );
     expect(() => handleGleuScore(params(true, 'x'))).toThrow(
-      '"gleu" assertion must have a string, number, or array of strings or numbers value',
+      'Each gleu reference must be a string or finite number',
     );
   });
 });

@@ -304,7 +304,7 @@ describe('handleRougeScore', () => {
             ...makeParams('actual text', 'expected text', { baseType }),
             renderedValue: renderedValue as any,
           }),
-        ).toThrow('"rouge" assertion type must be a string or number value');
+        ).toThrow('Each rouge reference must be a string or finite number');
       }
     },
   );

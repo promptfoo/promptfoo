@@ -1,35 +1,14 @@
 import invariant from '../util/invariant';
 
-function toReferenceText(value: unknown): string | undefined {
-  if (typeof value === 'string') {
-    return value;
-  }
-  // YAML and CSV turn values like `2024` or `0.5` into numbers. Compare them as
-  // the text they were written as; non-finite numbers are not valid references.
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return String(value);
-  }
-  return undefined;
-}
-
-/**
- * Normalizes the expected value of a text-similarity assertion (BLEU, GLEU,
- * METEOR) to a list of reference strings. Accepts a string, a finite number, or
- * an array of them.
- */
-export function getTextReferences(value: unknown, message: string): string[] {
-  const items = Array.isArray(value) ? value : [value];
-  const references = items.map(toReferenceText);
+export function getTextReference(value: unknown, assertion: string): string {
   invariant(
-    references.every((reference) => reference !== undefined),
-    message,
+    typeof value === 'string' || Number.isFinite(value),
+    `Each ${assertion} reference must be a string or finite number`,
   );
-  return references as string[];
+  return String(value);
 }
 
-/** Single-reference variant, for assertions such as ROUGE that take one string. */
-export function getTextReference(value: unknown, message: string): string {
-  const reference = toReferenceText(value);
-  invariant(reference !== undefined, message);
-  return reference;
+export function getTextReferences(value: unknown, assertion: string): string[] {
+  const items = Array.isArray(value) ? value : [value];
+  return Array.from(items, (item) => getTextReference(item, assertion));
 }
