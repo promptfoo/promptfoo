@@ -86,16 +86,19 @@ describe('synthesize', () => {
     expect(mockProvider.callApi).toHaveBeenCalledOnce();
   });
 
-  it('keeps a generated Python assertion from a structured questions response', async () => {
+  it('generates a Python assertion without replacing configured provider options', async () => {
     const code = "return {'pass': len(output) > 0, 'score': 1.0}";
-    const mockProvider = createMockProvider({
-      callApi: vi
-        .fn<ApiProvider['callApi']>()
-        .mockResolvedValueOnce({
-          output: { questions: [{ label: 'Nonempty', question: 'Does the answer contain text?' }] },
-        })
-        .mockResolvedValueOnce({ output: code }),
-    });
+    const config = { method: 'POST', body: { input: '{{prompt}}' } };
+    const callApi = vi.fn<ApiProvider['callApi']>();
+    const mockProvider = createMockProvider({ config, callApi });
+    callApi
+      .mockResolvedValueOnce({
+        output: { questions: [{ label: 'Nonempty', question: 'Does the answer contain text?' }] },
+      })
+      .mockImplementationOnce(async () => {
+        expect(mockProvider.config).toEqual({ ...config, maxTokens: 3000 });
+        return { output: code };
+      });
     vi.mocked(loadApiProvider).mockResolvedValue(mockProvider);
     const result = await synthesize({
       provider: 'mock-provider',
