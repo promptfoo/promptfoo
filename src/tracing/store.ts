@@ -75,7 +75,6 @@ function computeDepth(
   depthCache: Map<string, number>,
 ): number {
   const ancestors: string[] = [];
-  const visited = new Set<string>();
   let current: SpanData | undefined = span;
   let depth = -1;
 
@@ -85,13 +84,8 @@ function computeDepth(
       depth = cachedDepth;
       break;
     }
-    if (visited.has(current.spanId)) {
-      // Cyclic ancestry has no finite root depth. Exclude it from depth-limited
-      // queries without discarding unrelated, valid branches of the trace.
-      depth = Infinity;
-      break;
-    }
-    visited.add(current.spanId);
+    // Revisiting a span before unwinding means this path has no finite root depth.
+    depthCache.set(current.spanId, Infinity);
     ancestors.push(current.spanId);
     current = current.parentSpanId ? spanMap.get(current.parentSpanId) : undefined;
   }
@@ -99,7 +93,7 @@ function computeDepth(
   for (let i = ancestors.length - 1; i >= 0; i--) {
     depthCache.set(ancestors[i], ++depth);
   }
-  return depthCache.get(span.spanId)!;
+  return depth;
 }
 
 export class TraceStore {
