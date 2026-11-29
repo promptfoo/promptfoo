@@ -1,9 +1,6 @@
-import { createServer, type Server } from 'http';
-import { AddressInfo } from 'net';
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleWebhook } from '../../src/assertions/webhook';
-import { mockProcessEnv, PROXY_ENV_KEYS } from '../util/utils';
+import { mockProcessEnv } from '../util/utils';
 
 import type { AssertionParams } from '../../src/types/index';
 
@@ -13,39 +10,15 @@ vi.mock('../../src/util/fetch/monkeyPatchFetch', async (importOriginal) => ({
   monkeyPatchFetch: transport,
 }));
 
-const servers: Server[] = [];
-let restoreProxyEnv = () => {};
-
 beforeEach(() => {
-  // Keep loopback requests off any developer/CI proxy that lacks a NO_PROXY
-  // exemption for 127.0.0.1.
-  restoreProxyEnv = mockProcessEnv(
-    Object.fromEntries(PROXY_ENV_KEYS.map((key) => [key, undefined])),
-  );
-  transport.mockImplementation((url: RequestInfo, options?: RequestInit) => fetch(url, options));
-});
-
-afterEach(async () => {
-  restoreProxyEnv();
   transport.mockReset();
+});
+afterEach(() => {
   vi.useRealTimers();
-  for (const server of servers.splice(0)) {
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => (error ? reject(error) : resolve()));
-    });
-  }
 });
 
-async function startServer(handler: Parameters<typeof createServer>[1]): Promise<string> {
-  const server = createServer(handler);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  servers.push(server);
-  const { port } = server.address() as AddressInfo;
-  return `http://127.0.0.1:${port}/webhook`;
-}
-
-function webhookParams(url: string): AssertionParams {
+function webhookParams(): AssertionParams {
+  const url = 'https://example.test/webhook';
   const providerResponse = { output: 'Expected output' };
   return {
     assertion: { type: 'webhook', value: url },
@@ -70,12 +43,9 @@ function webhookParams(url: string): AssertionParams {
 
 describe('handleWebhook', () => {
   it('reads a completed webhook response body', async () => {
-    const url = await startServer((_req, res) => {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ pass: true, reason: 'ok' }));
-    });
+    transport.mockResolvedValue(Response.json({ pass: true, reason: 'ok' }));
 
-    await expect(handleWebhook(webhookParams(url))).resolves.toMatchObject({
+    await expect(handleWebhook(webhookParams())).resolves.toMatchObject({
       pass: true,
       score: 1,
       reason: 'ok',
@@ -100,7 +70,7 @@ describe('handleWebhook', () => {
     );
 
     try {
-      const resultPromise = handleWebhook(webhookParams('http://127.0.0.1/webhook'));
+      const resultPromise = handleWebhook(webhookParams());
       await vi.runAllTimersAsync();
       const result = await resultPromise;
 
@@ -108,7 +78,6 @@ describe('handleWebhook', () => {
       expect(result.reason).toBe('Webhook error: Request timed out after 1000 ms');
     } finally {
       restoreEnv();
-      vi.useRealTimers();
     }
   });
 });

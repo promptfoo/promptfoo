@@ -35,9 +35,6 @@ export async function handleWebhook({
       throw new Error(`Webhook response status: ${response.status}`);
     }
 
-    // The webhook timeout covers the whole response, including the body. Without
-    // this, a server that sends headers and then stalls the body hangs until the
-    // transport's own body timeout.
     const jsonResponse = await readWithResponseDeadline(response, () => response.json());
     invariant(
       typeof jsonResponse?.pass === 'boolean',
