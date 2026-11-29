@@ -27,7 +27,7 @@ tests:
       topic: prompt caching
 ```
 
-The example sends requests to Straitly using `STRAITLY_API_KEY`. The empty header prevents forwarding an inherited OpenAI organization ID. With `omitDefaults`, the model supplies its own temperature and output limit.
+The example sends requests to Straitly using `STRAITLY_API_KEY`. The empty header prevents forwarding an inherited OpenAI organization ID. `omitDefaults` skips promptfoo’s built-in temperature and output limit. Explicit settings, including `OPENAI_TEMPERATURE` and `OPENAI_MAX_TOKENS`, still apply.
 
 To use Straitly for model-graded assertions such as `llm-rubric`, copy the provider entry (including `config`) to `defaultTest.options.provider`.
 
