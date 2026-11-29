@@ -9,7 +9,7 @@ cd config-separate-test-configs
 
 ## Usage
 
-This example shows how you can use paths and wildcards to simplify for `promptfooconfig.yaml`.
+The config loads tests, variables, and a JavaScript assertion from separate files.
 
 Run:
 
