@@ -173,14 +173,14 @@ describe('ElevenLabsHistoryProvider', () => {
   });
 
   describe('callApi - list conversations', () => {
-    it.each([undefined, null, '', ' \t\n '])('omits an unset page size %j', async (limit) => {
+    it.each([undefined, null, '', ' \t\n '])('omits unset pagination options %j', async (limit) => {
       vi.mocked(ElevenLabsClient.prototype.get).mockResolvedValue({ conversations: [] });
       const provider = new ElevenLabsHistoryProvider('elevenlabs:history', {
         config: { agentId: 'agent' },
       });
 
       const response = await provider.callApi('*', {
-        vars: { limit },
+        vars: { limit, cursor: limit },
       } as unknown as CallApiContextParams);
 
       expect(response.error).toBeUndefined();

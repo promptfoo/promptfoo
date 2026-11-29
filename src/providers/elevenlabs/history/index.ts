@@ -151,43 +151,33 @@ export class ElevenLabsHistoryProvider implements ApiProvider {
     });
 
     try {
-      // Build query parameters
       const params = new URLSearchParams({ agent_id: String(agentId) });
       for (const [variable, parameter] of [
         ['startDate', 'call_start_after_unix'],
         ['endDate', 'call_start_before_unix'],
       ]) {
-        const value = context?.vars?.[variable];
-        if (
-          value !== undefined &&
-          value !== null &&
-          !(typeof value === 'string' && value.trim() === '')
-        ) {
-          const isNumeric =
-            typeof value === 'number' ||
-            (typeof value === 'string' && /^[+-]?\d+(?:\.\d+)?$/.test(value.trim()));
-          const seconds = isNumeric ? Number(value) : Date.parse(String(value)) / 1000;
-          if (!Number.isFinite(seconds)) {
-            throw new Error(
-              `Invalid ${variable}: expected an ISO date or Unix timestamp in seconds`,
-            );
-          }
-          params.set(parameter, String(Math.floor(seconds)));
+        const raw = context?.vars?.[variable];
+        const value = String(raw ?? '').trim();
+        if (!value) {
+          continue;
+        }
+        const numeric = typeof raw === 'number' || /^[+-]?\d+(?:\.\d+)?$/.test(value);
+        const seconds = numeric ? Number(value) : Date.parse(value) / 1000;
+        if (!Number.isFinite(seconds)) {
+          throw new Error(`Invalid ${variable}: expected an ISO date or Unix timestamp in seconds`);
+        }
+        params.set(parameter, String(Math.floor(seconds)));
+      }
+      for (const [variable, parameter] of [
+        ['limit', 'page_size'],
+        ['cursor', 'cursor'],
+      ]) {
+        const value = String(context?.vars?.[variable] ?? '').trim();
+        if (value) {
+          params.set(parameter, value);
         }
       }
-      const limit = context?.vars?.limit;
-      if (
-        limit !== undefined &&
-        limit !== null &&
-        !(typeof limit === 'string' && limit.trim() === '')
-      ) {
-        params.set('page_size', String(limit));
-      }
-      if (context?.vars?.cursor !== undefined) {
-        params.set('cursor', String(context.vars.cursor));
-      }
 
-      // Fetch conversations
       const url = `/convai/conversations?${params}`;
       const response = await this.client.get<{
         conversations: ConversationListItem[];
