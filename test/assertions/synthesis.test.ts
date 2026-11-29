@@ -92,6 +92,8 @@ describe('synthesize', () => {
       body: { input: '{{prompt}}' },
       response_format: { type: 'json_object' },
       format: 'json',
+      output_schema: { type: 'object' },
+      passthrough: { format: 'json', response_format: { type: 'json_object' }, seed: 42 },
       generationConfig: { response_mime_type: 'application/json', temperature: 0 },
     };
     const callApi = vi.fn<ApiProvider['callApi']>();
@@ -103,6 +105,7 @@ describe('synthesize', () => {
       .mockImplementationOnce(async () => {
         expect(mockProvider.config).toEqual({
           body: config.body,
+          passthrough: { seed: 42 },
           generationConfig: { temperature: 0 },
           maxTokens: 3000,
         });
@@ -118,6 +121,7 @@ describe('synthesize', () => {
     });
     expect(result).toEqual([{ metric: 'Nonempty', type: 'python', value: code }]);
     expect(mockProvider.config).toBe(config);
+    expect(config.passthrough.format).toBe('json');
     expect(callApi.mock.calls[0][0]).toContain('Only generate a nonempty-answer check.');
     expect(callApi.mock.calls[1][1]?.prompt?.config).toMatchObject({
       response_format: undefined,

@@ -424,6 +424,26 @@ interface GeneratedQuestion {
   question: string;
 }
 
+// Override structured output in request settings, preserving transport and sampling options.
+function plainTextOverrides(config: Record<string, unknown> = {}): Record<string, unknown> {
+  const overrides: Record<string, unknown> = {};
+  for (const key of Object.keys(config)) {
+    const name = key.replaceAll('_', '').toLowerCase();
+    if (/^(format|output(format|schema)|response(format|schema|jsonschema|mimetype))$/.test(name)) {
+      overrides[key] = undefined;
+    } else if (['generationconfig', 'passthrough', 'text', 'outputconfig'].includes(name)) {
+      const nested = config[key];
+      if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+        const changes = plainTextOverrides(nested as Record<string, unknown>);
+        if (Object.keys(changes).length) {
+          overrides[key] = { ...nested, ...changes };
+        }
+      }
+    }
+  }
+  return overrides;
+}
+
 export async function synthesize({
   prompts,
   instructions,
@@ -502,22 +522,7 @@ export async function synthesize({
   }
   // Conversion expects Python or "None", even when question generation requests JSON.
   const originalConfig = providerModel.config;
-  const conversionConfig = {
-    maxTokens: 3000,
-    response_format: undefined,
-    output_format: undefined,
-    format: undefined,
-    responseSchema: undefined,
-    ...(originalConfig?.generationConfig && {
-      generationConfig: {
-        ...originalConfig.generationConfig,
-        response_schema: undefined,
-        response_mime_type: undefined,
-        responseSchema: undefined,
-        responseMimeType: undefined,
-      },
-    }),
-  };
+  const conversionConfig = { ...plainTextOverrides(originalConfig ?? {}), maxTokens: 3000 };
   // Providers like SageMaker read maxTokens from the instance. Only change a locally loaded
   // provider, since the default grading provider is shared and accepts prompt overrides.
   if (provider !== undefined) {
