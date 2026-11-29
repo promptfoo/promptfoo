@@ -631,7 +631,9 @@ Without the `file://` prefix, values are passed as plain strings to your provide
 | Text files              | Loaded as string    | Any use case      |
 | YAML/JSON               | Loaded as JSON text | Structured data   |
 
-Text, JSON, and YAML references nested inside object or array vars are loaded the same way. Nested images, PDFs, and scripts are left as `file://` strings.
+Nested fields in an inline object or array can load `.txt`, `.md`, `.json`, `.jsonl`, `.yaml`, `.yml`, `.csv`, `.tsv`, `.xml`, and `.html` files. Other nested references stay literal. Relative paths start in the directory of the file that declares the test. Arrays of strings expand into separate top-level values unless you disable variable expansion.
+
+When `vars` names a separate YAML file, nested paths start in that file’s directory. JSON and YAML files loaded this way retain their parsed structure.
 
 ### Example: Vision Model Test
 
