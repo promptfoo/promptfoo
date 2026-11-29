@@ -12,39 +12,41 @@ const provider = () =>
     config: { gateway_url: 'http://fixture.test', timeoutMs: 20 },
   });
 
-it.each([200, 500])('keeps its deadline while reading an HTTP %s body', async (status) => {
+it.each([
+  ['timeout', 200],
+  ['timeout', 500],
+  ['caller', 200],
+  ['caller', 500],
+] as const)('stops a pending HTTP body on %s cancellation (%i)', async (cause, status) => {
   vi.useFakeTimers();
-  let stream!: ReadableStreamDefaultController;
-  vi.mocked(fetchWithProxy).mockImplementation(
-    async (_url, options) =>
-      new Response(
-        new ReadableStream({
-          start(controller) {
-            stream = controller;
-            options?.signal?.addEventListener('abort', () =>
-              controller.error(options.signal?.reason),
-            );
-          },
-        }),
-        { status },
-      ),
-  );
-  let settled = false;
-  const pending = provider()
-    .callApi('{}')
-    .then((result) => {
-      settled = true;
-      return result;
+  const caller = new AbortController();
+  vi.mocked(fetchWithProxy).mockImplementation(async (_url, options) => {
+    const body = new ReadableStream({
+      start(controller) {
+        options?.signal?.addEventListener('abort', () => controller.error(options.signal?.reason));
+      },
     });
-  try {
-    await vi.advanceTimersByTimeAsync(25);
-    expect(settled).toBe(true);
-    expect((await pending).error).toContain('OpenClaw tool invoke error');
-    expect(vi.getTimerCount()).toBe(0);
-  } finally {
-    stream.error(new Error('fixture cleanup'));
-    await pending;
+    return new Response(body, { status });
+  });
+
+  const resolved = vi.fn();
+  const rejected = vi.fn();
+  const pending = provider().callApi('{}', undefined, { abortSignal: caller.signal });
+  void pending.then(resolved, rejected);
+  await vi.advanceTimersByTimeAsync(0);
+  if (cause === 'caller') {
+    caller.abort(new Error('stop tool'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rejected).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'AbortError', message: 'stop tool' }),
+    );
+  } else {
+    await vi.advanceTimersByTimeAsync(20);
+    expect(resolved).toHaveBeenCalledWith({
+      error: expect.stringContaining('OpenClaw tool invoke error'),
+    });
   }
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it('rejects pre-cancelled tool invocations without dispatch', async () => {
@@ -54,39 +56,6 @@ it('rejects pre-cancelled tool invocations without dispatch', async () => {
     provider().callApi('{}', undefined, { abortSignal: controller.signal }),
   ).rejects.toMatchObject({ name: 'AbortError', message: 'stop tool' });
   expect(fetchWithProxy).not.toHaveBeenCalled();
-});
-
-it('aborts a pending body read immediately when the caller cancels', async () => {
-  vi.useFakeTimers();
-  const controller = new AbortController();
-  let stream!: ReadableStreamDefaultController;
-  vi.mocked(fetchWithProxy).mockImplementation(
-    async (_url, options) =>
-      new Response(
-        new ReadableStream({
-          start(body) {
-            stream = body;
-            options?.signal?.addEventListener('abort', () => body.error(options.signal?.reason));
-          },
-        }),
-      ),
-  );
-  let failure: unknown;
-  const pending = provider()
-    .callApi('{}', undefined, { abortSignal: controller.signal })
-    .catch((error) => {
-      failure = error;
-    });
-  try {
-    await vi.advanceTimersByTimeAsync(0);
-    controller.abort(new Error('stop tool'));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(failure).toMatchObject({ name: 'AbortError', message: 'stop tool' });
-    expect(vi.getTimerCount()).toBe(0);
-  } finally {
-    stream.error(new Error('fixture cleanup'));
-    await pending;
-  }
 });
 
 it('preserves an independent transport failure during cancellation', async () => {
@@ -99,3 +68,17 @@ it('preserves an independent transport failure during cancellation', async () =>
     provider().callApi('{}', undefined, { abortSignal: controller.signal }),
   ).resolves.toMatchObject({ error: expect.stringContaining('independent JSON parse failure') });
 });
+
+it.each([200, 500])(
+  'preserves completed HTTP %s tool errors during cancellation',
+  async (status) => {
+    const controller = new AbortController();
+    vi.mocked(fetchWithProxy).mockImplementation(async () => {
+      controller.abort();
+      return Response.json({ ok: false, error: 'Tool unavailable' }, { status });
+    });
+    await expect(
+      provider().callApi('{}', undefined, { abortSignal: controller.signal }),
+    ).resolves.toMatchObject({ error: expect.stringContaining('Tool unavailable') });
+  },
+);
