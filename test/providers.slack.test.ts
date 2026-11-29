@@ -579,11 +579,13 @@ describe('SlackProvider', () => {
             { type: 'message', ts: '101.000001', bot_id: 'B123', text: 'Our prompt' },
             { type: 'message', ts: '102.000001', user: 'U123', text: 'New thread reply' },
           ],
+          response_metadata: { next_cursor: responseStrategy === 'timeout' ? '' : 'unused' },
         });
         const pending = provider.callApi('Question');
         await vi.runAllTimersAsync();
         const result = await pending;
         expect(result.output).toBe('New thread reply');
+        expect(mockWebClient.conversations.replies).toHaveBeenCalledTimes(1);
         expect(result.metadata?.threadTs).toBe('100.000001');
         expect(mockWebClient.conversations.history).not.toHaveBeenCalled();
         expect(mockWebClient.conversations.replies).toHaveBeenCalledWith({

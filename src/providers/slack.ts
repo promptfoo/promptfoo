@@ -36,15 +36,6 @@ export interface SlackProviderOptions {
   };
 }
 
-interface SlackMessage {
-  type?: string;
-  user?: string;
-  text?: string;
-  ts?: string;
-  thread_ts?: string;
-  bot_id?: string;
-}
-
 export class SlackProvider implements ApiProvider {
   private client: WebClient;
   private options: SlackProviderOptions;
@@ -174,31 +165,27 @@ export class SlackProvider implements ApiProvider {
     }
   }
 
-  private async getResponses(
-    channel: string,
-    afterTs: string,
-    limit: number,
-  ): Promise<SlackMessage[]> {
+  private async *getResponses(channel: string, afterTs: string, limit: number) {
     const args = { channel, oldest: afterTs, limit };
     const ts = this.options.config?.threadTs;
     if (!ts) {
-      return (await this.client.conversations.history(args)).messages ?? [];
+      const messages = (await this.client.conversations.history(args)).messages ?? [];
+      yield* messages.sort((a, b) => Number(a.ts ?? 0) - Number(b.ts ?? 0));
+      return;
     }
 
-    const replies: SlackMessage[] = [];
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
     do {
       const page = await this.client.conversations.replies({ ...args, ts, cursor });
       // Slack may include the thread parent even with an oldest timestamp.
-      replies.push(...(page.messages ?? []).filter((msg) => Number(msg.ts) > Number(afterTs)));
+      yield* (page.messages ?? []).filter((msg) => Number(msg.ts) > Number(afterTs));
       cursor = page.response_metadata?.next_cursor;
       if (!cursor || seenCursors.has(cursor)) {
         break;
       }
       seenCursors.add(cursor);
     } while (cursor);
-    return replies;
   }
 
   private async collectResponses(
@@ -214,9 +201,7 @@ export class SlackProvider implements ApiProvider {
     const seen = new Set([afterTs]);
 
     while (Date.now() - startTime < timeout) {
-      const messages = await this.getResponses(channel, afterTs, limit);
-      messages.sort((a, b) => Number(a.ts ?? 0) - Number(b.ts ?? 0));
-      for (const msg of messages) {
+      for await (const msg of this.getResponses(channel, afterTs, limit)) {
         if (msg.type !== 'message' || !msg.text || seen.has(msg.ts ?? '')) {
           continue;
         }
