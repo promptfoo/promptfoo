@@ -309,6 +309,18 @@ describe('GolangProvider', () => {
 
     await provider.callApi('hello');
 
+    const execute = mockExecFile.getMockImplementation()!;
+    mockExecFile.mockImplementation((file, args, options, callback) => {
+      if (!file.includes('golang_wrapper')) {
+        return execute(file, args, options, callback);
+      }
+      const cmd = [file, ...args].join(' ');
+      callback(Object.assign(new Error(`Command failed: ${cmd}\nprovider panic`), { cmd }));
+    });
+    const failed = provider.callApi('fail');
+    await expect(failed).rejects.toThrow(/provider panic/);
+    await expect(failed).rejects.not.toThrow(secret);
+
     const calls = (['debug', 'info', 'warn', 'error'] as const).flatMap(
       (level) => vi.mocked(logger[level]).mock.calls,
     );

@@ -105,7 +105,7 @@ export class GolangProvider implements ApiProvider {
 
       const args =
         apiType === 'call_api' ? [prompt, this.options, context] : [prompt, this.options];
-
+      const jsonArgs = safeJsonStringify(args) || '[]';
       logger.debug(`Running Golang script ${absPath} with scriptPath ${this.scriptPath}`);
       const functionName = this.functionName || apiType;
 
@@ -189,7 +189,6 @@ export class GolangProvider implements ApiProvider {
 
         await runCommand(goExecutable, ['build', '-o', executablePath, ...buildFiles], buildDir);
 
-        const jsonArgs = safeJsonStringify(args) || '[]';
         logger.debug(`Running Go executable: ${executablePath}`);
 
         // Execute compiled binary with args (no shell escaping needed)
@@ -212,9 +211,11 @@ export class GolangProvider implements ApiProvider {
         return result;
       } catch (error) {
         abortSignal?.throwIfAborted();
-        logger.error(`Error running Golang script: ${(error as Error).message}`);
-        logger.error('Full error object', { error });
-        throw new Error(`Error running Golang script: ${(error as Error).message}`);
+        // execFile embeds provider arguments in both the message and error.cmd.
+        const detail = (error as Error).message.replaceAll(jsonArgs, '[REDACTED]');
+        const message = `Error running Golang script: ${detail}`;
+        logger.error(message);
+        throw new Error(message);
       } finally {
         // Clean up temporary directory
         if (tempDir) {
