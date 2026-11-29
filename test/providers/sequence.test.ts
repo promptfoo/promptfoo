@@ -101,7 +101,7 @@ describe('SequenceProvider', () => {
   it('does not mark a sequence as cached when only the failing step was cached', async () => {
     const { context } = contextWithSteps(
       { output: 'one', cost: 0.02, tokenUsage: { prompt: 10, completion: 5, total: 15 } },
-      { error: 'parser rejected the cached reply', cost: 0, cached: true },
+      { error: 'parser rejected the cached reply', cached: true },
     );
 
     const result = await sequence(['a', 'b']).callApi('p', context);
@@ -134,8 +134,8 @@ describe('SequenceProvider', () => {
     expect(result.incurredCost).toBeCloseTo(0.02);
   });
 
-  it('leaves cost unset when no step reports one', async () => {
-    const { context } = contextWithSteps({ output: 'one' }, { output: 'two' });
+  it('keeps totals unknown when a fresh step omits its cost', async () => {
+    const { context } = contextWithSteps({ output: 'one', cost: 0.01 }, { output: 'two' });
 
     const result = await sequence(['a', 'b']).callApi('p', context);
 
