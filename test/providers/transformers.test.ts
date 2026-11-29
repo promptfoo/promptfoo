@@ -397,6 +397,16 @@ describe('TransformersTextGenerationProvider', () => {
       expect(mockPipeline).toHaveBeenCalledTimes(2);
     });
 
+    it('shares repeated external weights but distinguishes different buffers', async () => {
+      const first = Uint8Array.of(1).buffer;
+      for (const data of [first, first, Uint8Array.of(2).buffer]) {
+        await new TransformersTextGenerationProvider('model', {
+          config: { sessionOptions: { externalData: [{ path: 'weights.bin', data }] } },
+        }).callApi('Hello');
+      }
+      expect(mockPipeline).toHaveBeenCalledTimes(2);
+    });
+
     it('shares equal session options regardless of key order or generation settings', async () => {
       await new TransformersTextGenerationProvider('model', {
         config: {

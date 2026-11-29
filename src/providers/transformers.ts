@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
+import { serialize } from 'node:v8';
 
-import stringify from 'fast-safe-stringify';
 import logger from '../logger';
 import { providerRegistry } from './providerRegistry';
 import { loadTransformers } from './transformersAvailability';
@@ -162,6 +162,33 @@ interface PipelineEntry {
 // Providers share pipelines until the last owner releases them.
 const pipelineCache = new Map<string, PipelineEntry>();
 
+const optionIds = new WeakMap<object, number>();
+let nextOptionId = 0;
+
+function canonicalizePipelineOption(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizePipelineOption);
+  }
+  if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {
+    return value;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype === Object.prototype || prototype === null) {
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, canonicalizePipelineOption(Reflect.get(value, key))]),
+    );
+  }
+
+  // Reference IDs avoid copying external weights and distinguish opaque device
+  // handles. Serialized Maps cannot collide with the plain objects above.
+  if (!optionIds.has(value)) {
+    optionIds.set(value, nextOptionId++);
+  }
+  return new Map([['reference', optionIds.get(value)]]);
+}
+
 function getPipelineOptions(options: TransformersBaseOptions) {
   const pipelineOptions: Record<string, unknown> = {};
   for (const [source, target] of [
@@ -243,7 +270,7 @@ async function getOrCreatePipeline(
   providerRegistry.register(pipelineCleanup);
   const pipelineOptions = getPipelineOptions(options);
   const cacheKey = createHash('sha256')
-    .update(stringify.stable([task, model, pipelineOptions]))
+    .update(serialize([task, model, canonicalizePipelineOption(pipelineOptions)]))
     .digest('hex');
 
   let entry = pipelineCache.get(cacheKey);

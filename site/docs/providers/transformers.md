@@ -47,7 +47,7 @@ Text generation runs on CPU and is best for testing. For production, consider [O
 
 ### Common Options
 
-Providers with the same task, model, and initialization options share a loaded pipeline. Each call can use different generation or pooling settings.
+Providers with the same task, model, and initialization options share a loaded pipeline. Each call can use different generation or pooling settings. When replacing in-memory model weights, supply a new buffer.
 
 These options apply to both embedding and text generation providers:
 
