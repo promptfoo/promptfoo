@@ -36,7 +36,7 @@ export function isHuggingFaceModel(path: string): boolean {
 /**
  * Parse HuggingFace model path into owner and repo
  * @param path - HuggingFace model path (hf://owner/repo or https://huggingface.co/owner/repo)
- * @returns Object with owner and repo, or null if not a valid HuggingFace path
+ * @returns Owner, repo, and optional revision, or null for an invalid path
  */
 export function parseHuggingFaceModel(
   path: string,
@@ -56,24 +56,18 @@ export function parseHuggingFaceModel(
     let revision: string | undefined;
     if (prefix !== 'hf://' && parts[2] === 'resolve') {
       revision = decodeURIComponent(parts[3] ?? '');
-      if (!revision) {
+    } else {
+      const search = new URL(path).search;
+      // URLSearchParams tolerates malformed escapes and treats literal plus signs as spaces.
+      decodeURIComponent(search);
+      const revisions = new URLSearchParams(search.replaceAll('+', '%2B')).getAll('revision');
+      if (new Set(revisions).size > 1) {
         return null;
       }
-    } else {
-      // Decode explicitly rather than treating '+' as a space, matching ModelAudit.
-      const query = new URL(path).search.slice(1);
-      for (const parameter of query.split('&')) {
-        const separator = parameter.indexOf('=');
-        const key = separator < 0 ? parameter : parameter.slice(0, separator);
-        if (decodeURIComponent(key) !== 'revision') {
-          continue;
-        }
-        const value = separator < 0 ? '' : decodeURIComponent(parameter.slice(separator + 1));
-        if (!value || (revision !== undefined && revision !== value)) {
-          return null;
-        }
-        revision = value;
-      }
+      revision = revisions[0];
+    }
+    if (revision === '' || revision === '.' || revision === '..') {
+      return null;
     }
     return { owner, repo, ...(revision === undefined ? {} : { revision }) };
   } catch {
@@ -91,7 +85,8 @@ export async function fetchHuggingFaceMetadata(
   modelId: string,
   revision?: string,
 ): Promise<HuggingFaceMetadata> {
-  const url = `https://huggingface.co/api/models/${modelId}${revision === undefined ? '' : `/revision/${encodeURIComponent(revision)}`}`;
+  const suffix = revision === undefined ? '' : `/revision/${encodeURIComponent(revision)}`;
+  const url = `https://huggingface.co/api/models/${modelId}${suffix}`;
 
   try {
     logger.debug(`Fetching HuggingFace metadata for ${modelId}`);

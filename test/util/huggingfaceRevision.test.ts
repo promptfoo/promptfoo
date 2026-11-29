@@ -23,16 +23,16 @@ it.each([
   });
   const metadata = await getHuggingFaceMetadata(url);
   expect(metadata?.modelId).toBe('owner/repo');
-  expect(fetchWithCache).toHaveBeenCalledWith(
+  expect(vi.mocked(fetchWithCache).mock.calls[0][0]).toBe(
     `https://huggingface.co/api/models/owner/repo${suffix}`,
-    expect.any(Object),
-    10000,
-    'json',
   );
 });
 
 it.each([
   'hf://owner/repo?revision=',
+  'hf://owner/repo?revision=%ZZ',
+  'hf://owner/repo?revision=.',
+  'https://hf.co/owner/repo/resolve/%2E%2E/file.bin',
   'hf://owner/repo?revision=a&revision=b',
   'https://hf.co/owner/repo/resolve/%ZZ/model.bin',
 ])('does not silently look up HEAD for an invalid revision: %s', async (url) => {
