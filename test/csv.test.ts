@@ -495,6 +495,7 @@ describe('assertionFromString', () => {
   });
 
   it.each([
+    ['similar:cosine(x)', { type: 'similar', value: 'cosine(x)', threshold: 0.8 }],
     ['levenshtein(1e1):hello', { type: 'levenshtein', value: 'hello', threshold: 10 }],
     ['rouge-n(.5):hello', { type: 'rouge-n', value: 'hello', threshold: 0.5 }],
     ['not-similar(5e-1):hello', { type: 'not-similar', value: 'hello', threshold: 0.5 }],
@@ -503,7 +504,7 @@ describe('assertionFromString', () => {
       'javascript(.5):output.length',
       { type: 'javascript', value: 'output.length', threshold: 0.5 },
     ],
-  ])('should parse the numeric threshold in %s', (expected, assertion) => {
+  ])('parses the assertion and threshold in %s', (expected, assertion) => {
     expect(assertionFromString(expected)).toEqual(assertion);
   });
 
