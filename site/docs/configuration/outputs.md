@@ -98,11 +98,11 @@ promptfoo eval --output results.json
 }
 ```
 
-For a CLI JSON export, read rows from `results.results` and per-assertion details from each row's `gradingResult?.componentResults`. JSONL exports contain those rows directly. Component results can themselves contain nested components, such as assertion sets; retain that hierarchy when extracting individual checks.
+Read CLI JSON rows from `results.results`. JSONL stores one row per line. For per-assertion details, read `gradingResult?.componentResults`. Components can nest for assertion sets. Preserve the hierarchy and treat missing grades as ungraded.
 
-For a version-sensitive integration, pin the Promptfoo package version and validate the fields your adapter consumes against representative exports before upgrading. The example above is abbreviated, not a complete schema or a promise that every optional field is present. Preserve missing grader results as missing rather than converting them to score zero.
+`score` and the values in `namedScores` are JavaScript numbers. The `namedScores` map can be absent or `null`. Grading results omit the original decimal text and may lose precision. For exact decimal comparisons, save the source string separately before converting it to a number.
 
-`score` and the values inside `namedScores` are JavaScript numbers; `namedScores` itself is an optional map such as `{"accuracy": 0.5}`, or `null`. The grading result does not retain the original decimal spelling (for example, `0.50` versus `0.5`) or an arbitrary-precision decimal score. Parsing an exported number with a decimal library cannot recover precision already lost during grading. If exact decimal evidence is required, preserve the source string separately, alongside the numeric score, and define the adapter's comparison policy explicitly.
+If your integration depends on these fields, pin the Promptfoo package version and validate representative exports before upgrading.
 
 **Use when:** Integrating with other tools or performing custom analysis.
 
