@@ -34,13 +34,9 @@ export class WebhookProvider implements ApiProvider {
       output?: string;
     }
 
-    let data,
-      cached = false,
-      status: number | undefined,
-      statusText: string | undefined,
-      latencyMs: number | undefined;
+    let response;
     try {
-      ({ data, cached, status, statusText, latencyMs } = await fetchWithCache<WebhookResponse>(
+      response = await fetchWithCache<WebhookResponse>(
         this.webhookUrl,
         {
           method: 'POST',
@@ -51,14 +47,15 @@ export class WebhookProvider implements ApiProvider {
         },
         getRequestTimeoutMs(),
         'json',
-      ));
+      );
     } catch (err) {
       return {
         error: `Webhook call error: ${String(err)}`,
       };
     }
 
-    if (status !== undefined && (status < 200 || status >= 300)) {
+    const { data, cached, status, statusText, latencyMs } = response;
+    if (status < 200 || status >= 300) {
       return {
         error: `Webhook response error: HTTP ${status}${statusText ? ` ${statusText}` : ''}`,
         cached,
