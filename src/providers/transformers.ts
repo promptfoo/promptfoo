@@ -203,27 +203,28 @@ function canonicalizePipelineOption(value: unknown, ancestors = new WeakSet<obje
   return canonical;
 }
 
-function getPipelineCacheKey(
-  task: string,
-  model: string,
-  options: TransformersBaseOptions,
-): string {
-  const device = options.device || 'auto';
-  const dtype = options.dtype || 'auto';
-  const constructionOptions = canonicalizePipelineOption({
-    cacheDir: options.cacheDir || null,
-    localFilesOnly: options.localFilesOnly || false,
-    revision: options.revision || 'main',
-    sessionOptions: options.sessionOptions || {},
-  });
-  const optionsHash = createHash('sha256').update(serialize(constructionOptions)).digest('hex');
-  return `${task}:${model}:${device}:${dtype}:${optionsHash}`;
+function getPipelineOptions(options: TransformersBaseOptions) {
+  const pipelineOptions: Record<string, unknown> = {};
+  for (const [source, target] of [
+    ['device', 'device'],
+    ['dtype', 'dtype'],
+    ['cacheDir', 'cache_dir'],
+    ['localFilesOnly', 'local_files_only'],
+    ['revision', 'revision'],
+    ['sessionOptions', 'session_options'],
+  ] as const) {
+    if (options[source]) {
+      pipelineOptions[target] = source === 'localFilesOnly' ? true : options[source];
+    }
+  }
+
+  return pipelineOptions;
 }
 
 async function initializePipeline(
   task: string,
   model: string,
-  options: TransformersBaseOptions,
+  options: Record<string, unknown>,
   cacheKey: string,
 ): Promise<Pipeline> {
   type PipelineFn = (
@@ -237,6 +238,7 @@ async function initializePipeline(
   const pipelineFn = transformers.pipeline;
 
   const pipelineOptions: Record<string, unknown> = {
+    ...options,
     progress_callback: (progress: {
       status: string;
       name?: string;
@@ -255,20 +257,6 @@ async function initializePipeline(
       }
     },
   };
-
-  // Apply options
-  for (const [source, target] of [
-    ['device', 'device'],
-    ['dtype', 'dtype'],
-    ['cacheDir', 'cache_dir'],
-    ['localFilesOnly', 'local_files_only'],
-    ['revision', 'revision'],
-    ['sessionOptions', 'session_options'],
-  ] as const) {
-    if (options[source]) {
-      pipelineOptions[target] = source === 'localFilesOnly' ? true : options[source];
-    }
-  }
 
   logger.debug(`[Transformers] Loading pipeline: ${task}:${model}`, {
     device: pipelineOptions.device,
@@ -294,13 +282,16 @@ async function getOrCreatePipeline(
   await providerRegistry.useResource(pipelineCleanup, signal);
   providerRegistry.throwIfResourceUseAborted(signal);
   providerRegistry.register(pipelineCleanup);
-  const cacheKey = getPipelineCacheKey(task, model, options);
+  const pipelineOptions = getPipelineOptions(options);
+  const cacheKey = createHash('sha256')
+    .update(serialize([task, model, canonicalizePipelineOption(pipelineOptions)]))
+    .digest('hex');
 
   let entry = pipelineCache.get(cacheKey);
   if (entry) {
     logger.debug(`[Transformers] Using shared pipeline: ${cacheKey}`);
   } else {
-    const initPromise = initializePipeline(task, model, options, cacheKey);
+    const initPromise = initializePipeline(task, model, pipelineOptions, cacheKey);
 
     const newEntry: PipelineEntry = {
       key: cacheKey,
@@ -465,30 +456,23 @@ export class TransformersTextClassificationProvider implements ApiClassification
       if (!Array.isArray(result) || result.length === 0) {
         return { error: 'Transformers.js classifier returned no label probabilities' };
       }
-      const classification: Record<string, number> = {};
+      const scores = new Map<string, number>();
       for (const item of result) {
         if (
           !item ||
           typeof item !== 'object' ||
           typeof item.label !== 'string' ||
           !item.label ||
-          typeof item.score !== 'number' ||
           !Number.isFinite(item.score) ||
           item.score < 0 ||
           item.score > 1 ||
-          Object.prototype.hasOwnProperty.call(classification, item.label)
+          scores.has(item.label)
         ) {
           return { error: 'Transformers.js classifier returned invalid label probabilities' };
         }
-        // Define own properties safely even for model labels such as __proto__.
-        Object.defineProperty(classification, item.label, {
-          value: item.score,
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
+        scores.set(item.label, item.score);
       }
-      return { classification };
+      return { classification: Object.fromEntries(scores) };
     } catch (error) {
       providerRegistry.throwIfResourceUseAborted(options?.abortSignal);
       return handleTransformersError(error as Error, this, 'classification');

@@ -58,9 +58,9 @@ assert:
         dtype: q8
 ```
 
-The provider returns every label's probability, including non-winning classes. Multi-label models such as `Xenova/toxic-bert` return independent probabilities, which need not sum to one. When used as a target, the output is a JSON object mapping labels to probabilities.
+The provider returns every label's probability, including non-winning classes. Multi-label models such as `Xenova/toxic-bert` return independent probabilities, which need not sum to one. When used as a target, the output is a JSON string mapping labels to probabilities.
 
-After downloading the model, set `localFilesOnly: true` to require cached files. Public models need no API key. The SDK truncates input to the model's token limit; this provider accepts a single text, not premise/hypothesis pairs. See the [runnable example](https://github.com/promptfoo/promptfoo/tree/main/examples/local-text-classification).
+After downloading the model, set `localFilesOnly: true` to require cached files. Public models need no API key. Supply one text per call. The SDK truncates it to the model's token limit. See the [runnable example](https://github.com/promptfoo/promptfoo/tree/main/examples/local-text-classification).
 
 ## Configuration
 
