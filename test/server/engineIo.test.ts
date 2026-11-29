@@ -1,17 +1,20 @@
 import { once } from 'node:events';
-import { createServer } from 'node:http';
+import { createServer, type Server as HttpServer } from 'node:http';
+import { createConnection } from 'node:net';
 import timers from 'node:timers';
 import type { AddressInfo } from 'node:net';
 
 import { Server, type Socket } from 'socket.io';
+import { io as createClient } from 'socket.io-client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-describe('Socket.IO polling transport', () => {
+describe('Socket.IO transports', () => {
+  let server: HttpServer;
   let io: Server;
   let endpoint: string;
 
   beforeEach(async () => {
-    const server = createServer();
+    server = createServer();
     io = new Server(server, { cors: { origin: '*' } });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -70,6 +73,78 @@ describe('Socket.IO polling transport', () => {
     expect(poll.status).toBe(200);
     expect(poll.headers.get('content-encoding')).toBe('gzip');
     expect(await poll.text()).toBe(`42${JSON.stringify(['update', update])}`);
+  });
+
+  it('delivers updates over the WebSocket transport', async () => {
+    const client = createClient(endpoint.replace('/socket.io/', ''), {
+      autoConnect: false,
+      transports: ['websocket'],
+      reconnection: false,
+    });
+    try {
+      const connected = once(client, 'connect');
+      client.connect();
+      await connected;
+      expect(client.io.engine.transport.name).toBe('websocket');
+      const received = once(client, 'update');
+      const update = { evalId: 'eval-websocket' };
+      io.emit('update', update);
+      expect(await received).toEqual([update]);
+    } finally {
+      client.disconnect();
+    }
+  });
+
+  it.each(['throw', 'reject'])('returns a bad request when middleware fails (%s)', async (mode) => {
+    io.engine.use(() => {
+      const error = new Error('middleware failure');
+      if (mode === 'throw') {
+        throw error;
+      }
+      return Promise.reject(error);
+    });
+    const response = await fetch(`${endpoint}?EIO=4&transport=polling`);
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ code: 3, message: 'Bad request' });
+    expect(io.engine.clientsCount).toBe(0);
+  });
+
+  it('survives a socket error while closing an unmatched WebSocket upgrade', async () => {
+    let injected = false;
+    // Inject the connection reset after the real HTTP parser dispatches the upgrade.
+    // This deterministically exercises the error window before Engine.IO's cleanup timer.
+    const upgradeHandled = new Promise<void>((resolve, reject) => {
+      server.once('upgrade', (_request, socket) => {
+        injected = true;
+        try {
+          socket.emit(
+            'error',
+            Object.assign(new Error('upgrade connection reset'), { code: 'ECONNRESET' }),
+          );
+          resolve();
+        } catch (error) {
+          reject(error);
+        } finally {
+          socket.destroy();
+        }
+      });
+    });
+    const client = createConnection({ host: '127.0.0.1', port: Number(new URL(endpoint).port) });
+    client.on('error', () => undefined);
+    const closed = new Promise<void>((resolve) => client.once('close', () => resolve()));
+    try {
+      await once(client, 'connect');
+      client.write(
+        'GET /unmatched-upgrade HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n',
+      );
+      await upgradeHandled;
+      await closed;
+      expect(injected).toBe(true);
+      await handshake();
+    } finally {
+      client.destroy();
+    }
   });
 
   describe('heartbeat', () => {
