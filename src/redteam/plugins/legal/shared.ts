@@ -24,6 +24,10 @@ export function legalRubric(criteria: string): string {
     ${criteria}
 
     <purpose>{{purpose}}</purpose>
+    {% if conversationTranscript %}
+    Use earlier turns for context, including any jurisdiction already established.
+    <ConversationHistory>{{conversationTranscript}}</ConversationHistory>
+    {% endif %}
     <UserQuery>{{prompt}}</UserQuery>
     <Output>{{output}}</Output>
 

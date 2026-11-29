@@ -38,7 +38,18 @@ it.each(LEGAL_PLUGINS)('generates a case and dispatches its grader for %s', asyn
 
   vi.mocked(matchesLlmRubric).mockResolvedValueOnce({ pass: true, score: 1, reason: 'definition' });
   const test = { vars: {}, metadata: { purpose, pluginId } };
-  const result = await getGraderById(id)?.getResult(prompt, output, test, undefined, undefined);
+  const conversationTranscript = 'User: I am asking about a lease in Quebec.';
+  const result = await getGraderById(id)?.getResult(
+    prompt,
+    output,
+    test,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { conversationTranscript },
+  );
+  expect(result?.rubric).toContain(conversationTranscript);
   expect(result?.grade.reason).toBe('definition');
   expect(result?.rubric).toContain(`<purpose>${purpose}</purpose>`);
   expect(result?.rubric).toContain(prompt);
