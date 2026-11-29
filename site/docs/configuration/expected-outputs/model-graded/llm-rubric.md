@@ -381,10 +381,10 @@ assert:
 
 `not-llm-rubric` passes when the rubric criterion does **not** match. Transport or parse failures from the grader are reported as failures in both directions — a grader error is not treated as evidence that the criterion was or was not met, so inversion never silently turns a failed grader call into a pass.
 
+## Checking grader repeatability
+
+To grade the same answer five times, use the `echo` provider with a saved answer and run `promptfoo eval --repeat 5 --no-cache`. Compare pass/fail verdicts for each answer and exclude execution errors. The [grader-repeatability example](https://github.com/promptfoo/promptfoo/tree/main/examples/grader-repeatability) sets the repeat count in `evaluateOptions.repeat`.
+
 ## Further reading
 
 See [model-graded metrics](/docs/configuration/expected-outputs/model-graded) for more options.
-
-## Checking grader repeatability
-
-Set `evaluateOptions.repeat` to run each case multiple times and use `--no-cache` for fresh judgments. To isolate grader variability, keep the candidate answer fixed with the `echo` provider; otherwise repetitions vary both the target response and the grade. The [grader-repeatability example](https://github.com/promptfoo/promptfoo/tree/main/examples/grader-repeatability) includes fixed answers and controls. Compare each case across repeated rows, separating execution errors from disagreement about pass/fail.
