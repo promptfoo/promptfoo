@@ -136,6 +136,11 @@ EXAMPLES = {
         (("tests", "test_*.py"), ("tests", "smoke_cli.py")),
         node=True,
     ),
+    "rag-qdrant": Example(
+        "examples/eval-rag-qdrant",
+        ("3.10", "3.14"),
+        ((".", "*_test.py"),),
+    ),
     "image-classification": Example(
         "examples/eval-image-classification",
         ("3.11", "3.14"),
