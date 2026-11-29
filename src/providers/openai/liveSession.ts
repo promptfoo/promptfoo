@@ -1,10 +1,10 @@
 import type { IncomingMessage } from 'node:http';
 
 import { ProxyAgent } from 'proxy-agent';
-import { getProxyForUrl } from 'proxy-from-env';
 import WebSocket from 'ws';
 import { isSecretField, REDACTED, sanitizeObject } from '../../util/sanitizer';
 import { accumulateTokenUsage } from '../../util/tokenUsageUtils';
+import { getProviderProxyForUrl } from '../proxy';
 import { convertG711ToPcm16, convertPcm16ToWav } from './audio';
 import { calculateOpenAIUsageCost } from './billing';
 import { getOpenAICompletionTokenDetails, resolveMaxToolIterations } from './util';
@@ -202,7 +202,7 @@ export class LiveSession {
     return new Promise((resolve) => {
       this.resolve = resolve;
       // Apply HTTP(S)_PROXY and NO_PROXY to the WebSocket upgrade request.
-      const proxyUrl = getProxyForUrl(this.options.url.replace(/^ws/, 'http'));
+      const proxyUrl = getProviderProxyForUrl(this.options.url.replace(/^ws/, 'http'));
       if (proxyUrl) {
         this.proxyAgent = new ProxyAgent({ getProxyForUrl: () => proxyUrl });
       }
