@@ -1175,6 +1175,7 @@ export async function synthesize({
     }
   }
 
+  const configFailures: FailedPluginInfo[] = [];
   const validatePlugin: (plugin: (typeof plugins)[0]) => boolean = (plugin) => {
     if (Object.keys(categories).includes(plugin.id)) {
       return false;
@@ -1182,11 +1183,9 @@ export async function synthesize({
     const registeredPlugin = Plugins.find((p) => p.key === plugin.id);
 
     if (registeredPlugin) {
+      let resolvedPluginConfig: Record<string, any> | undefined;
       try {
-        const resolvedPluginConfig = resolvePluginConfigWithMaxChars(
-          plugin.config,
-          maxCharsPerMessage,
-        );
+        resolvedPluginConfig = resolvePluginConfigWithMaxChars(plugin.config, maxCharsPerMessage);
         registeredPlugin.validate?.({
           language,
           ...resolvedPluginConfig,
@@ -1197,6 +1196,12 @@ export async function synthesize({
           }),
         });
       } catch (error) {
+        if (!resolvedPluginConfig) {
+          const requested = getExpectedPluginTestCount(plugin, language);
+          if (requested > 0) {
+            configFailures.push({ pluginId: getPluginDisplayId(plugin), requested });
+          }
+        }
         logger.warn(`Validation failed for plugin ${plugin.id}: ${error}, skipping plugin.`);
         return false;
       }
@@ -1740,7 +1745,8 @@ export async function synthesize({
   // Calculate failed plugins (those that generated 0 tests when they should have generated some)
   const failedPlugins: FailedPluginInfo[] = Object.entries(pluginResults)
     .filter(([_, { requested, generated }]) => requested > 0 && generated === 0)
-    .map(([pluginId, { requested }]) => ({ pluginId, requested }));
+    .map(([pluginId, { requested }]) => ({ pluginId, requested }))
+    .concat(configFailures);
 
   return {
     purpose,
