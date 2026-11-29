@@ -9,13 +9,13 @@ npx promptfoo@latest init --example gated-grading
 cd gated-grading
 npm install promptfoo
 export OPENAI_API_KEY=your_api_key
-npx promptfoo@latest eval --no-cache -o results.json
+npx promptfoo eval --no-cache -o results.json
 ```
 
-The local dependency supplies the public `assertions.runAssertion` API imported by the grader. The echo target replays four fixed candidates. Two intentionally fail the shape gate and make no judge call; the other two reach the configured OpenAI grader. Expect failures and exit code 100. Grader decisions are model-dependent.
+The local package supplies both the CLI and the grader's `assertions.runAssertion` API. Of the four fixed candidates, two fail the schema check. Expect exit code 100 and up to two paid OpenAI requests.
 
 ## Inspect the results
 
-Inspect each row's `gradingResult.componentResults[0].componentResults` in the JSON export: rejected shapes contain only the gate result; valid shapes contain the gate followed by the judge result. The outer result preserves the judge's score, reason, token usage and failure metadata. A rejected shape is a failed test, not a skipped test or a successful answer.
+In `results.json`, each row's `gradingResult.componentResults[0].componentResults` contains the schema result and, if it passed, the judge result. The outer result preserves the judge's score, reason, token usage, and failure metadata.
 
-Replace the schema and rubric for your task. For other dependencies, use the same explicit sequence inside one custom assertion. This does not pass results between separate top-level assertions or change global assertion concurrency. The example makes up to two paid judge requests per run.
+Replace the schema and rubric for your task. Keep both checks inside one assertion to control their order.
