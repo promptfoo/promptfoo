@@ -3,19 +3,14 @@ import type { RedteamPluginObject, RedteamStrategyObject } from './types';
 const SHARP_REQUIRED_STRATEGIES = ['image'];
 const SHARP_REQUIRED_PLUGINS = ['unsafebench'];
 
-function isImageStep(step: unknown): boolean {
-  if (typeof step === 'string') {
-    return step === 'image';
-  }
-  return typeof step === 'object' && step !== null && 'id' in step && step.id === 'image';
-}
-
 function strategyRequiresSharp(strategy: RedteamStrategyObject): boolean {
-  if (SHARP_REQUIRED_STRATEGIES.includes(strategy.id)) {
-    return true;
-  }
   const steps = strategy.config?.steps;
-  return strategy.id === 'layer' && Array.isArray(steps) && steps.some(isImageStep);
+  if (strategy.id === 'layer' && Array.isArray(steps)) {
+    return steps.some((step) =>
+      SHARP_REQUIRED_STRATEGIES.includes(typeof step === 'string' ? step : step?.id),
+    );
+  }
+  return SHARP_REQUIRED_STRATEGIES.includes(strategy.id);
 }
 
 let sharpAvailableCache: boolean | null = null;
