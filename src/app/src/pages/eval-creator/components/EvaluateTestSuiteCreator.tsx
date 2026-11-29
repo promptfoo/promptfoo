@@ -86,6 +86,9 @@ const EvaluateTestSuiteCreator = () => {
   const [resetKey, setResetKey] = useState(0);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const editorTouched = React.useRef(false);
+  const suggestUpload = React.useEffectEvent(() => {
+    showToast('The server config needs manual review. Use Upload YAML to open it.', 'info');
+  });
 
   const { config, updateConfig, reset } = useStore();
   const { providers = [], prompts = [] } = config;
@@ -107,14 +110,19 @@ const EvaluateTestSuiteCreator = () => {
       if (!response.ok) {
         return;
       }
-      const { config: defaultConfig } = await response.json();
+      const { config: defaultConfig, uploadRequired } = await response.json();
       if (
-        !defaultConfig ||
         controller.signal.aborted ||
         editorTouched.current ||
         localStorage.getItem(EVAL_CONFIG_STORAGE_KEY) !== null ||
         useStore.getState().config !== initialConfig
       ) {
+        return;
+      }
+      if (!defaultConfig) {
+        if (uploadRequired) {
+          suggestUpload();
+        }
         return;
       }
       const validation = validateYamlConfigDraft(defaultConfig);

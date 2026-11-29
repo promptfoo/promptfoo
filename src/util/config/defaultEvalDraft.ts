@@ -1,15 +1,70 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import {
-  type ConfigDraft,
-  normalizeConfigDraft,
-  UnifiedConfigDraftSchema,
-} from '../../types/configDraft';
-import { sanitizeConfigForOutput } from '../sanitizer';
+import { z } from 'zod';
+import { UnifiedConfigDraftSchema } from '../../types/configDraft';
+import { isSecretEnvVarName, sanitizeObject } from '../sanitizer';
 import { loadYaml } from '../yamlLoad';
 
-/** Read the conventional eval YAML without resolving environment references. */
+// Automatic reads must never infer how arbitrary provider settings store credentials.
+// Uploading YAML explicitly in the editor supports the full configuration language.
+const text = z
+  .string()
+  .refine(
+    (value) =>
+      sanitizeObject({ value }, { sanitizeUrls: true, throwOnError: true }).value === value,
+  );
+const model = text.regex(/^[\w.-]+(?::[\w.-][\w./-]*)*$/);
+const endpoint = z.string().regex(/^https?:\/\/[\w.-]+(?::\d+)?(?:\/v\d+)?\/?$/);
+const env = z.record(z.string().regex(/^[A-Z_]\w*_URL$/), endpoint);
+const provider = model.or(
+  z.strictObject({
+    id: model,
+    label: text.optional(),
+    env: env.optional(),
+    config: z
+      .strictObject({
+        temperature: z.number(),
+        max_tokens: z.number(),
+        apiBaseUrl: endpoint.or(z.string().regex(/^{{\s*env\.[A-Z_]\w*_URL\s*}}$/)),
+        apiKey: z.string().regex(/^{{\s*env\.[A-Z_]\w*(?:_KEY|_TOKEN)\s*}}$/),
+        apiKeyEnvar: z.string().regex(/^[A-Z_]\w*(?:_KEY|_TOKEN)$/),
+      })
+      .partial()
+      .optional(),
+  }),
+);
+const prompt = text.or(z.strictObject({ raw: text, label: text.optional(), id: text.optional() }));
+const scalar = z.union([text, z.number(), z.boolean(), z.null()]);
+const test = z
+  .strictObject({
+    description: text,
+    prompts: z.array(text),
+    vars: z.record(
+      text.refine((key) => !isSecretEnvVarName(key)),
+      scalar,
+    ),
+    assert: z.array(
+      z.strictObject({
+        type: z.enum(['contains', 'icontains', 'equals', 'regex', 'is-json', 'llm-rubric']),
+        value: scalar.optional(),
+        threshold: z.number().optional(),
+      }),
+    ),
+  })
+  .partial();
+const preload = z
+  .strictObject({
+    description: text,
+    env,
+    providers: provider.or(z.array(provider)),
+    targets: provider.or(z.array(provider)),
+    prompts: prompt.or(z.array(prompt)),
+    tests: z.array(test),
+    defaultTest: test,
+  })
+  .partial();
+
 export async function readDefaultEvalDraft() {
   for (const extension of ['yaml', 'yml']) {
     let content: string;
@@ -22,24 +77,15 @@ export async function readDefaultEvalDraft() {
       throw error;
     }
 
-    let parsed: unknown;
     try {
-      parsed = loadYaml(content);
+      const draft = preload.safeParse(loadYaml(content));
+      if (draft.success && UnifiedConfigDraftSchema.safeParse(draft.data).success) {
+        return { config: draft.data };
+      }
     } catch {
-      // YAML parser errors can include source lines with credentials.
-      throw new Error('Invalid default eval YAML');
+      // Parser diagnostics can contain source lines. Leave them on the server.
     }
-    if (!UnifiedConfigDraftSchema.safeParse(parsed).success) {
-      throw new Error('Invalid default eval draft');
-    }
-
-    // As in the YAML editor, retain custom provider env names stripped by the schema.
-    const config = normalizeConfigDraft(parsed as ConfigDraft);
-    const { basePath: _basePath, ...draft } = sanitizeConfigForOutput(config, {
-      preserveDraftCredentialReferences: true,
-    });
-    return draft;
+    return { config: null, uploadRequired: true };
   }
-
-  return null;
+  return { config: null };
 }

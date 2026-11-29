@@ -102,6 +102,18 @@ describe('EvaluateTestSuiteCreator', () => {
     expect(await screen.findByText('Ready to run')).toBeInTheDocument();
   });
 
+  it('suggests manual upload when the server declines to share a draft', async () => {
+    useStore.persist.clearStorage();
+    vi.mocked(callApi)
+      .mockResolvedValueOnce(Response.json({ hasCustomConfig: false }))
+      .mockResolvedValueOnce(Response.json({ config: null, uploadRequired: true }));
+
+    render(<EvaluateTestSuiteCreator />);
+    await waitFor(() =>
+      expect(showToastMock).toHaveBeenCalledWith(expect.stringContaining('Upload YAML'), 'info'),
+    );
+  });
+
   it('keeps a saved draft, including an explicitly empty draft', async () => {
     render(<EvaluateTestSuiteCreator />);
 

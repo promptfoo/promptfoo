@@ -223,7 +223,6 @@ export const SECRET_FIELD_NAMES = new Set([
   'keystorecontent',
   'pfx',
   'pfxcontent',
-  'jkscontent',
   'keycontent',
   'certcontent',
 ]);
@@ -798,7 +797,6 @@ export function sanitizeConfigForOutput(
     shouldStripTestVars?: boolean;
     shouldStripMetadata?: boolean;
     shouldStripResponseOutput?: boolean;
-    preserveDraftCredentialReferences?: boolean;
   } = {},
 ): Partial<UnifiedConfig> {
   const safe = sanitizeTracingConfigForPersistence(config);
@@ -825,9 +823,6 @@ export function sanitizeConfigForOutput(
   const sanitized = sanitizeObject(outputConfig, {
     context: 'output config',
     sanitizeUrls: true,
-    draftCredentialEnv: options.preserveDraftCredentialReferences
-      ? collectDraftCredentialEnv(config)
-      : undefined,
     throwOnError: true,
     maxDepth: Number.POSITIVE_INFINITY,
   }) as Partial<UnifiedConfig>;
@@ -1357,84 +1352,6 @@ export function sanitizeUrlEncodedString(value: string): string {
   return changed ? result : value;
 }
 
-const DRAFT_CREDENTIAL_SELECTORS = new Set([
-  'apikeyenvar',
-  'apibearertokenenvar',
-  'cfaigtokenenvar',
-]);
-
-function isDraftCredentialField(key: string): boolean {
-  const normalized = normalizeFieldName(key);
-  return isSecretEnvVarName(normalized) || DRAFT_CREDENTIAL_SELECTORS.has(normalized);
-}
-
-function isCredentialEnvSelector(key: string, value: unknown): value is string {
-  return (
-    DRAFT_CREDENTIAL_SELECTORS.has(normalizeFieldName(key)) &&
-    typeof value === 'string' &&
-    /^[A-Za-z_][A-Za-z0-9_]*$/.test(value) &&
-    !looksLikeSecret(value)
-  );
-}
-
-function collectDraftTemplateEnv(names: Set<string>, value: unknown): void {
-  if (typeof value !== 'string' || (!value.includes('{{') && !value.includes('{%'))) {
-    return;
-  }
-  const references = /\benv\s*(?:\.\s*([A-Za-z_]\w*)|\[\s*['"]([A-Za-z_]\w*)['"]\s*\])/gi;
-  for (const match of value.matchAll(references)) {
-    names.add((match[1] ?? match[2]).toUpperCase());
-  }
-  if (/\benv\b/i.test(value.replace(references, ''))) {
-    throw new Error('Cannot preload dynamic credential references');
-  }
-}
-
-function collectDraftCredentialEnv(config: unknown): ReadonlySet<string> {
-  const names = new Set<string>();
-  const seen = new WeakSet<object>();
-  const pending = [config];
-  while (pending.length) {
-    const value = pending.pop();
-    if (!value || typeof value !== 'object' || seen.has(value)) {
-      continue;
-    }
-    seen.add(value);
-    for (const [key, child] of Object.entries(value)) {
-      // Raw provider requests can embed credentials in the request line, headers, or body.
-      if (key === 'config' && child && typeof child === 'object' && 'request' in child) {
-        const { request } = child;
-        if (typeof request === 'string' && !/^file:\/\/[^\r\n]+$/.test(request)) {
-          throw new Error('Cannot preload a raw HTTP request');
-        }
-      }
-      if (isCredentialEnvSelector(key, child)) {
-        names.add(child.toUpperCase());
-      }
-      if (isDraftCredentialField(key)) {
-        collectDraftTemplateEnv(names, child);
-      }
-      if (key.toLowerCase() === 'headers' && child && typeof child === 'object') {
-        for (const [header, headerValue] of Object.entries(child)) {
-          if (typeof headerValue === 'string' && isCredentialHeader(header, headerValue)) {
-            collectDraftTemplateEnv(names, headerValue);
-          }
-        }
-      }
-      pending.push(child);
-    }
-  }
-  return names;
-}
-
-function isStructuredDraftField(key: string, value: unknown, isSchemaProperties: boolean): boolean {
-  const isRecord = value !== null && typeof value === 'object' && !Array.isArray(value);
-  return (
-    (isSchemaProperties && (isRecord || typeof value === 'boolean')) ||
-    (normalizeFieldName(key) === 'auth' && isRecord)
-  );
-}
-
 /**
  * Sanitize plain object fields
  */
@@ -1444,8 +1361,6 @@ function sanitizePlainObject(
   maxDepth: number,
   sanitizeUrls: boolean,
   isEnvMap: boolean,
-  draftCredentialEnv?: ReadonlySet<string>,
-  isSchemaProperties = false,
 ): any {
   const sanitized: any = {};
   let keySuffix = 0;
@@ -1459,25 +1374,8 @@ function sanitizePlainObject(
     ) {
       key = `${redactedKey}#${++keySuffix}`;
     }
-    if (
-      draftCredentialEnv &&
-      isEnvMap &&
-      (isSecretKey(key) || draftCredentialEnv.has(key.toUpperCase()))
-    ) {
-      continue;
-    }
-    if (draftCredentialEnv && !isEnvMap && isCredentialEnvSelector(key, value)) {
-      sanitized[key] = value;
-    } else if (
-      draftCredentialEnv
-        ? isDraftCredentialField(key) && !isStructuredDraftField(key, value, isSchemaProperties)
-        : isSecretKey(key)
-    ) {
-      if (draftCredentialEnv && isSafeTracingCredentialTemplate(value)) {
-        sanitized[key] = value;
-      } else if (!draftCredentialEnv) {
-        sanitized[key] = REDACTED;
-      }
+    if (isSecretKey(key)) {
+      sanitized[key] = REDACTED;
     } else if (key.toLowerCase() === 'headers' && value && typeof value === 'object') {
       sanitized[key] = Object.fromEntries(
         Object.entries(value).map(([name, item]) => [
@@ -1524,8 +1422,6 @@ function sanitizePlainObject(
         maxDepth,
         sanitizeUrls,
         key === 'env',
-        draftCredentialEnv,
-        Boolean(draftCredentialEnv && key === 'properties' && obj.type === 'object'),
       );
       sanitized[key] =
         typeof sanitizedValue === 'string' &&
@@ -1547,8 +1443,6 @@ function recursiveSanitize(
   maxDepth = MAX_DEPTH,
   sanitizeUrls = false,
   isEnvMap = false,
-  draftCredentialEnv?: ReadonlySet<string>,
-  isSchemaProperties = false,
 ): any {
   if (typeof obj === 'function') {
     return `[Function] ${obj.name}`;
@@ -1573,9 +1467,7 @@ function recursiveSanitize(
 
   // Handle arrays
   if (Array.isArray(obj)) {
-    return obj.map((item) =>
-      recursiveSanitize(item, depth + 1, maxDepth, sanitizeUrls, false, draftCredentialEnv),
-    );
+    return obj.map((item) => recursiveSanitize(item, depth + 1, maxDepth, sanitizeUrls));
   }
 
   // Handle class instances
@@ -1585,15 +1477,7 @@ function recursiveSanitize(
   }
 
   // Handle plain objects
-  return sanitizePlainObject(
-    obj,
-    depth,
-    maxDepth,
-    sanitizeUrls,
-    isEnvMap,
-    draftCredentialEnv,
-    isSchemaProperties,
-  );
+  return sanitizePlainObject(obj, depth, maxDepth, sanitizeUrls, isEnvMap);
 }
 
 /**
@@ -1610,7 +1494,6 @@ export function sanitizeObject(
     maxDepth?: number;
     // Config output and provider configs can carry credentials in any URL string or map key.
     sanitizeUrls?: boolean;
-    draftCredentialEnv?: ReadonlySet<string>;
   } = {},
 ): any {
   const {
@@ -1618,7 +1501,6 @@ export function sanitizeObject(
     throwOnError = false,
     maxDepth = MAX_DEPTH,
     sanitizeUrls = false,
-    draftCredentialEnv,
   } = options;
 
   try {
@@ -1661,7 +1543,7 @@ export function sanitizeObject(
     );
 
     // Apply recursive sanitization with depth limiting
-    return recursiveSanitize(safeObj, 0, maxDepth, sanitizeUrls, false, draftCredentialEnv);
+    return recursiveSanitize(safeObj, 0, maxDepth, sanitizeUrls);
   } catch (error) {
     if (throwOnError) {
       throw error;

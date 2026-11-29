@@ -6,6 +6,7 @@ import { configsTable } from '../../database/tables';
 import logger from '../../logger';
 import { ConfigSchemas } from '../../types/api/configs';
 import { readDefaultEvalDraft } from '../../util/config/defaultEvalDraft';
+import { isLocalHost } from '../middleware/csrfProtection';
 import { sendError } from '../utils/errors';
 import type { Request, Response } from 'express';
 
@@ -14,11 +15,25 @@ export const configsRouter = Router();
 // The local server reads only its conventional eval YAML from the operator's
 // working directory. Requests cannot supply paths or trigger an eval, so this
 // route follows the local server's unthrottled routing policy.
-configsRouter.get('/eval/default/draft', async (_req: Request, res: Response): Promise<void> => {
+configsRouter.get('/eval/default/draft', async (req: Request, res: Response): Promise<void> => {
   res.set('Cache-Control', 'no-store');
+  const origin = req.get('origin');
+  const peer = req.socket.remoteAddress?.replace(/^::ffff:/, '');
+  if (
+    !peer ||
+    !isLocalHost(peer) ||
+    !isLocalHost(req.hostname) ||
+    req.get('forwarded') ||
+    req.get('x-forwarded-host') ||
+    req.get('x-forwarded-for') ||
+    (origin && (!URL.canParse(origin) || !isLocalHost(new URL(origin).hostname))) ||
+    (!origin && req.get('sec-fetch-site') === 'cross-site')
+  ) {
+    res.status(403).json({ error: 'Default drafts are available only in the local viewer' });
+    return;
+  }
   try {
-    const config = await readDefaultEvalDraft();
-    res.json(ConfigSchemas.DefaultEval.Response.parse({ config }));
+    res.json(ConfigSchemas.DefaultEval.Response.parse(await readDefaultEvalDraft()));
   } catch (error) {
     sendError(res, 500, 'Failed to load the default eval draft', error);
   }
