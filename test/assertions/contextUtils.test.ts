@@ -31,20 +31,12 @@ describe('resolveContext', () => {
   });
 
   describe('with context variable', () => {
-    it.each(['', 0, false])(
-      'does not replace explicit context %j with the prompt',
-      async (context) => {
-        await expect(
-          resolveContext(
-            { type: 'context-recall' },
-            { vars: { context }, options: {} },
-            'answer',
-            'The prompt contains the answer',
-            'The prompt contains the answer',
-          ),
-        ).rejects.toThrow('Context is required');
-      },
-    );
+    it.each(['', 0, false])('rejects %j even with a fallback', async (context) => {
+      const test: AtomicTestCase = { vars: { context }, options: {} };
+      await expect(
+        resolveContext({ type: 'context-recall' }, test, 'output', 'prompt', 'prompt'),
+      ).rejects.toThrow('Context is required');
+    });
 
     it('should return context from test.vars.context', async () => {
       const assertion: Assertion = { type: 'context-faithfulness' };
