@@ -68,6 +68,7 @@ export async function readTestFiles(
   pathOrGlobs: string | string[],
   basePath: string = cliState.basePath || '',
   loadedKeys?: Set<string>,
+  expandsArrays = !getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION'),
 ): Promise<Record<string, string | string[] | object>> {
   if (typeof pathOrGlobs === 'string') {
     pathOrGlobs = [pathOrGlobs];
@@ -89,7 +90,7 @@ export async function readTestFiles(
         rawData = maybeLoadConfigFromExternalFile(rawData);
       }
       for (const [key, value] of Object.entries(rawData ?? {})) {
-        const nested = isNestedVar(value, true);
+        const nested = isNestedVar(value, expandsArrays);
         const referenceBase = nested ? path.dirname(p) : cliState.basePath;
         loadedKeys?.delete(key);
         let loaded: unknown = value;
@@ -471,7 +472,7 @@ async function loadTestWithVars(
   const ret: TestCase = { ...testCase, vars: undefined };
   if (typeof testCase.vars === 'string' || Array.isArray(testCase.vars)) {
     const keys = new Set<string>();
-    ret.vars = await readTestFiles(testCase.vars, testBasePath, keys);
+    ret.vars = await readTestFiles(testCase.vars, testBasePath, keys, expandsVarArrays(ret));
     if (keys.size > 0) {
       ret.metadata = {
         ...ret.metadata,

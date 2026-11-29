@@ -1141,6 +1141,9 @@ async function applyInputTransform(
     return;
   }
 
+  const keys = testCase.metadata?.__promptfoo?.varsFileKeys;
+  // A transform may rename an imported value or replace it with an authored reference.
+  const loaded = Array.isArray(keys) ? new Set(keys.map((key) => testCase.vars?.[key])) : undefined;
   const transformedVars = await transform(
     inputTransform,
     testCase.vars,
@@ -1156,6 +1159,17 @@ async function applyInputTransform(
     'Transform function did not return a valid object',
   );
   testCase.vars = { ...testCase.vars, ...transformedVars };
+  if (loaded) {
+    testCase.metadata = {
+      ...testCase.metadata,
+      __promptfoo: {
+        ...testCase.metadata?.__promptfoo,
+        varsFileKeys: Object.keys(testCase.vars ?? {}).filter((key) =>
+          loaded.has(testCase.vars?.[key]),
+        ),
+      },
+    };
+  }
 }
 
 async function buildRunEvalOptions({

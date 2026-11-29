@@ -7,11 +7,11 @@ describe('renderPrompt with skipRenderVars', () => {
     const vars = {
       saved: 'file://missing-file',
       alias: '{{ saved }}',
-      greeting: '{{ saved }} / {{ name }}',
+      greeting: '{{ saved }} / {{ name | upper }}',
       name: 'Ada',
     };
     setRuntimeFileVarNames(vars, ['saved']);
-    const expected = 'file://missing-file|file://missing-file / Ada';
+    const expected = 'file://missing-file|file://missing-file / ADA';
     expect(await renderPrompt(prompt, vars)).toBe(expected);
     expect(await renderPrompt(prompt, { ...vars })).toBe(expected);
   });

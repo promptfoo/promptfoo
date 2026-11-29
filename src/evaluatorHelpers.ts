@@ -61,6 +61,7 @@ export function resolveVariables(
   variables: Record<string, VarValue>,
   skipResolveVars?: string[],
   varsResolvedFromSkipped?: Set<string>,
+  engine?: ReturnType<typeof getNunjucksEngine>,
 ): Record<string, VarValue> {
   let resolved: boolean;
   const regex = /\{\{\s*(\w+)\s*\}\}/; // Matches {{variableName}}, {{ variableName }}, etc.
@@ -85,11 +86,8 @@ export function resolveVariables(
       const protectedSource =
         skipResolveVars?.includes(source) || varsResolvedFromSkipped?.has(source);
       if (protectedSource) {
-        // Render the remaining authored placeholders together before marking the alias as data.
-        // A replacement callback never scans placeholders supplied by the provider.
-        variables[key] = value.replace(/\{\{\s*(\w+)\s*\}\}/g, (placeholder, name: string) =>
-          variables[name] === undefined ? placeholder : String(variables[name]),
-        );
+        // Render authored filters and adjacent expressions once, passing register contents as data.
+        variables[key] = (engine ?? getNunjucksEngine()).renderString(value, variables);
         varsResolvedFromSkipped?.add(key);
       } else {
         // Replace one ordinary reference per pass; replacing all can expand recursive aliases exponentially.
@@ -486,7 +484,7 @@ export async function renderPrompt(
   }
   // Resolve variable mappings
   const varsResolvedFromSkipped = new Set<string>();
-  resolveVariables(vars, skipVars, varsResolvedFromSkipped);
+  resolveVariables(vars, skipVars, varsResolvedFromSkipped, nunjucks);
   // Strategies spread the mutated vars and render again. An alias that now contains
   // runtime text needs the same protection as the original register on that render.
   setRuntimeFileVarNames(vars, varsResolvedFromSkipped);

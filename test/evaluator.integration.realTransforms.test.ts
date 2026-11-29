@@ -111,6 +111,27 @@ describe('Transformation integration (real transform)', () => {
     expect(results.results[0].response?.output).toBe('HELLO WORLD');
   });
 
+  it('keeps imported data literal when transformVars renames it', async () => {
+    const suite = makeSuite({
+      prompts: [{ raw: '{{ copy.path }} {{ payload }}', label: 'Test' }],
+      tests: [
+        {
+          vars: { payload: { path: 'file://missing.txt' } },
+          metadata: { __promptfoo: { varsFileKeys: ['payload'] } },
+          options: {
+            transformVars: (vars) => ({
+              copy: (vars as Record<string, unknown>).payload,
+              payload: 'replacement',
+            }),
+          },
+        },
+      ],
+    });
+    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+    expect(results[0].prompt.raw).toBe('file://missing.txt replacement');
+    expect(results[0].testCase.metadata?.__promptfoo?.varsFileKeys).toEqual(['copy']);
+  });
+
   it('executes an inline function transformVars before rendering the prompt', async () => {
     const capturedPrompts: string[] = [];
     const suite = makeSuite({

@@ -4,7 +4,7 @@ import * as path from 'path';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
-import { readTestFiles } from '../../src/util/testCaseReader';
+import { readTest, readTestFiles } from '../../src/util/testCaseReader';
 
 // Real files on purpose: string arrays in a vars file used to go through the eager
 // loader, which rendered templated paths and expanded globs. These pin that behaviour.
@@ -50,6 +50,15 @@ describe('readTestFiles string array vars', () => {
     const vars = await readTestFiles('vars.yaml', base, keys);
     expect(keys.has('docs')).toBe(true);
     expect(vars.docs).toEqual([[{ path: 'file:///private/canary.txt' }]]);
+  });
+
+  it('resolves unexpanded arrays relative to the vars file', async () => {
+    fs.writeFileSync(path.join(base, 'reports', 'vars.yaml'), 'docs: [file://a.txt]');
+    const row = await readTest(
+      { vars: 'reports/vars.yaml', options: { disableVarExpansion: true } },
+      base,
+    );
+    expect(row.vars?.docs).toEqual(['alpha']);
   });
 
   it('preserves parsed JSON alternatives as structured data', async () => {
