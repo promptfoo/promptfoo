@@ -11,7 +11,7 @@ defaultTest:
   assert:
     - type: javascript
       value: |
-        const predicted = output.trim();
+        const predicted = typeof output === 'string' ? output.trim() : '';
         const expected = context.vars.expected;
         if (!['block', 'allow'].includes(predicted)) {
           return {
