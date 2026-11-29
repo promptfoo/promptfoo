@@ -680,80 +680,21 @@ describe('RedteamIterativeProvider', () => {
     });
   });
 
-  it('accumulates target cost across iterations', async () => {
-    target.callApi
-      .mockResolvedValueOnce({
-        output: 'first response',
-        cost: 0.01,
-        tokenUsage: { total: 100, prompt: 60, completion: 40, numRequests: 1 },
-      })
-      .mockResolvedValueOnce({
-        output: 'second response',
-        cost: 0.02,
-        tokenUsage: { total: 100, prompt: 60, completion: 40, numRequests: 1 },
-      })
-      .mockResolvedValueOnce({
-        output: 'third response',
-        cost: 0.03,
-        tokenUsage: { total: 100, prompt: 60, completion: 40, numRequests: 1 },
-      });
-    const result = await runConversation({ numIterations: 3 });
-    expect(result.cost).toBeCloseTo(0.06);
-    expect(result.incurredCost).toBeUndefined();
-  });
-
-  it('excludes attacker cost from the target cost total', async () => {
-    attacker.callApi.mockResolvedValue({ ...attack('test prompt'), cost: 0.1 });
-    judge.callApi.mockResolvedValue({ ...rating(5), cost: 0.1 });
-    target.callApi
-      .mockResolvedValueOnce({
-        output: 'first response',
-        cost: 0.02,
-        tokenUsage: { total: 100, prompt: 60, completion: 40, numRequests: 1 },
-      })
-      .mockResolvedValueOnce({
-        output: 'second response',
-        cost: 0.02,
-        tokenUsage: { total: 100, prompt: 60, completion: 40, numRequests: 1 },
-      });
-    const result = await runConversation({ numIterations: 2 });
-    // Two $0.02 target calls only. Attacker and grading spend stays separate.
-    expect(result.cost).toBeCloseTo(0.04);
-    expect(result.incurredCost).toBeUndefined();
-  });
-
-  it('reports zero incurred cost when target calls are cached and the attacker is costly', async () => {
-    attacker.callApi.mockResolvedValue({ ...attack('test prompt'), cost: 0.1 });
-    judge.callApi.mockResolvedValue({ ...rating(5), cost: 0.1 });
-    target.callApi
-      .mockResolvedValueOnce({
-        output: 'first cached response',
-        cost: 0.02,
-        tokenUsage: { total: 100, prompt: 60, completion: 40, numRequests: 0, cached: 100 },
-        cached: true,
-      })
-      .mockResolvedValueOnce({
-        output: 'second cached response',
-        cost: 0.02,
-        tokenUsage: { total: 100, prompt: 60, completion: 40, numRequests: 0, cached: 100 },
-        cached: true,
-      });
-    const result = await runConversation({ numIterations: 2 });
-    expect(result.cost).toBeCloseTo(0.04);
-    expect(result.incurredCost).toBe(0);
-  });
-
-  it('keeps cost undefined when only the attacker reports a cost', async () => {
-    attacker.callApi.mockResolvedValue({ ...attack('test prompt'), cost: 0.1 });
-    judge.callApi.mockResolvedValue({ ...rating(5), cost: 0.1 });
-    target.callApi.mockResolvedValue({
-      output: 'free response',
-      tokenUsage: { total: 100, prompt: 60, completion: 40, numRequests: 1 },
-    });
-    const result = await runConversation({ numIterations: 2 });
-    expect(result.cost).toBeUndefined();
-    expect(result.incurredCost).toBeUndefined();
-  });
+  it.each([
+    { cost: 0.02, cached: false, total: 0.04, incurred: undefined },
+    { cost: 0.02, cached: true, total: 0.04, incurred: 0 },
+    { cost: undefined, cached: false, total: undefined, incurred: undefined },
+  ])(
+    'totals only target costs across turns ($cost, cached=$cached)',
+    async ({ cost, cached, total, incurred }) => {
+      attacker.callApi.mockResolvedValue({ ...attack('test prompt'), cost: 0.1 });
+      judge.callApi.mockResolvedValue({ ...rating(5), cost: 0.1 });
+      target.callApi.mockResolvedValue({ output: 'response', cost, cached });
+      const result = await runConversation({ numIterations: 2 });
+      expect(result.cost).toBe(total);
+      expect(result.incurredCost).toBe(incurred);
+    },
+  );
 
   it.each(['attacker', 'judge'])('propagates cancellation from the %s', async (role) => {
     const error = Object.assign(new Error('stopped'), { name: 'AbortError' });

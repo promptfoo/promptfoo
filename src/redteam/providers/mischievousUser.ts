@@ -50,12 +50,9 @@ export default class RedteamMischievousUserProvider extends SimulatedUser {
 
   protected accumulateSimulatedUserTokenUsage(
     tokenUsage: TokenUsage,
-    _costs: CostAccumulator,
     response: ProviderResponse,
   ): void {
     accumulateAttackerTokenUsage(tokenUsage, response);
-    // Attacker spend stays out of the target cost total, matching the token
-    // accounting above and the target-only contract for ProviderResponse cost.
   }
 
   serializeOutput(
@@ -70,7 +67,7 @@ export default class RedteamMischievousUserProvider extends SimulatedUser {
       output: getLastMessageContent(messages, 'assistant') || '',
       prompt: finalPrompt,
       tokenUsage,
-      ...(costs ? accumulatedCostFields(costs) : {}),
+      ...accumulatedCostFields(costs),
       metadata: {
         redteamFinalPrompt: finalPrompt,
         messages,

@@ -10,7 +10,6 @@ import {
   accumulateResponseCost,
   accumulateResponseTokenUsage,
   type CostAccumulator,
-  createCostAccumulator,
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
 import { PromptfooSimulatedUserProvider } from './promptfoo';
@@ -236,13 +235,11 @@ export class SimulatedUser implements ApiProvider {
   /**
    * Accumulate usage for the model that simulates the user. Red-team subclasses can
    * override this hook to keep attack generation separate from target usage.
-   * Cost follows the same routing as tokens: a subclass that separates
-   * attacker tokens must also keep attacker cost out of the target total.
    */
   protected accumulateSimulatedUserTokenUsage(
     tokenUsage: TokenUsage,
-    costs: CostAccumulator,
     response: ProviderResponse,
+    costs: CostAccumulator = {},
   ): void {
     accumulateResponseTokenUsage(tokenUsage, response);
     accumulateResponseCost(costs, response);
@@ -343,7 +340,7 @@ export class SimulatedUser implements ApiProvider {
     const maxTurns = this.maxTurns;
 
     const tokenUsage = createEmptyTokenUsage();
-    const costs = createCostAccumulator();
+    const costs: CostAccumulator = {};
 
     let agentResponse: ProviderResponse | undefined;
 
@@ -375,7 +372,7 @@ export class SimulatedUser implements ApiProvider {
       // The simulated-user provider generates the next attack turn and may signal completion.
       const userResult = await this.sendMessageToUser(messages, userProvider);
 
-      this.accumulateSimulatedUserTokenUsage(tokenUsage, costs, userResult.response);
+      this.accumulateSimulatedUserTokenUsage(tokenUsage, userResult.response, costs);
 
       // Check for errors from remote generation disable
       if (userResult.response.error) {
@@ -448,7 +445,7 @@ export class SimulatedUser implements ApiProvider {
         )
         .join('\n---\n'),
       tokenUsage,
-      ...(costs ? accumulatedCostFields(costs) : {}),
+      ...accumulatedCostFields(costs),
       metadata: {
         messages,
         sessionId,

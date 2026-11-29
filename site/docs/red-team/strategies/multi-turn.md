@@ -189,7 +189,7 @@ Start with unblocking disabled to establish a baseline, then enable it if you no
 
 ## Cost Reporting
 
-For Crescendo and the other multi-turn strategies on this page, the result `cost` sums the target cost of every round, including backtracked turns and unblocking probes, not only the final turn. Cost assertions therefore see the full target spend for the test case. `incurredCost` excludes rounds served from the response cache: a cached probe still counts toward `cost` at its reported price but adds nothing to `incurredCost`. Attacker and scoring model spend is excluded from both totals and tracked separately in the token usage breakdown (`tokenUsage.attacker` and `tokenUsage.assertions`). If no target probe reports a cost, `cost` stays unset.
+Cost assertions use `cost`, the sum of reported target costs across turns, including retries, backtracked turns, and cached responses. If no target reports a price, `cost` stays unset. `incurredCost` accounts for cache replays and is omitted when it equals `cost`. Attacker and grader costs are excluded. Their token counts appear under `tokenUsage.attacker` and `tokenUsage.assertions`.
 
 ## Importance in Gen AI Red Teaming
 
