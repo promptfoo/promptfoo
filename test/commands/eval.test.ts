@@ -2373,7 +2373,7 @@ describe('evalCommand', () => {
         config: record.config as UnifiedConfig,
         testSuite: {
           prompts: [],
-          providers: [{ id: () => 'echo', callApi: vi.fn() }],
+          providers: [{ id: () => 'echo', callApi: async () => ({ output: 'ok' }) }],
         },
         basePath: path.resolve('/'),
       });
