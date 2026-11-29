@@ -821,20 +821,17 @@ export default class Eval {
 
   async *fetchResultsBatched(batchSize: number = 100) {
     if (!this.persisted) {
-      // As in the database path, keep every prompt for a test in the same batch.
-      // In-memory results can arrive out of order when providers run concurrently.
-      const batches = new Map<number, EvalResult[]>();
-      for (const result of this.results) {
-        const key = Math.floor(result.testIdx / batchSize);
-        const batch = batches.get(key);
-        if (batch) {
-          batch.push(result);
-        } else {
-          batches.set(key, [result]);
+      // Results arrive in completion order. Batch by test index as the database does.
+      const results = [...this.results].sort((a, b) => a.testIdx - b.testIdx);
+      let start = 0;
+      while (start < results.length) {
+        const limit = results[start].testIdx + batchSize;
+        let end = start + 1;
+        while (end < results.length && results[end].testIdx < limit) {
+          end++;
         }
-      }
-      for (const key of [...batches.keys()].sort((a, b) => a - b)) {
-        yield batches.get(key)!;
+        yield results.slice(start, end);
+        start = end;
       }
       return;
     }
