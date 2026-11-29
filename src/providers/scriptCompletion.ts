@@ -5,7 +5,6 @@ import path from 'path';
 
 import { getCache, isCacheEnabled } from '../cache';
 import { getProcessEnv } from '../envars';
-import logger from '../logger';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 
@@ -25,16 +24,10 @@ export function stripText(text: string) {
   return text.replace(ANSI_ESCAPE, '');
 }
 
-/**
- * Splits a command line into arguments, shell-style but without running a shell:
- * - whitespace outside quotes separates arguments
- * - `'...'` and `"..."` group text; adjacent segments join (`--a="b c"` -> `--a=b c`)
- * - empty quotes are kept as empty arguments
- * - backslashes are always literal (Windows paths like `"C:\dir\"` work), so a quote
- *   can't be escaped: use the other quote style (`'say "hi"'`)
- * - a quote with no closing match is kept as a literal character
- */
-export function parseScriptParts(scriptPath: string): string[] {
+// Adjacent quoted and unquoted segments form one argument. Backslashes and
+// unmatched quotes are literal, so Windows paths need no extra escaping.
+export function parseScriptCommand(scriptPath: string) {
+  let unsafeToHash = false;
   const parts: string[] = [];
   let current = '';
   let inToken = false;
@@ -44,11 +37,14 @@ export function parseScriptParts(scriptPath: string): string[] {
     if (char === '"' || char === "'") {
       const end = scriptPath.indexOf(char, i + 1);
       if (end !== -1) {
+        unsafeToHash ||=
+          inToken || (end + 1 < scriptPath.length && !/\s/.test(scriptPath[end + 1]));
         current += scriptPath.slice(i + 1, end);
         inToken = true;
         i = end;
         continue;
       }
+      unsafeToHash = true;
     } else if (/\s/.test(char)) {
       if (inToken) {
         parts.push(current);
@@ -64,36 +60,29 @@ export function parseScriptParts(scriptPath: string): string[] {
   if (inToken) {
     parts.push(current);
   }
-  return parts;
+  return { parts, unsafeToHash };
+}
+
+export function parseScriptParts(scriptPath: string): string[] {
+  return parseScriptCommand(scriptPath).parts;
 }
 
 export function getFileHashes(scriptParts: string[], cwd = process.cwd()): string[] {
-  // An attached option may refer to a changing file, including credentials.
-  // Skip caching these commands without reading the attached file.
-  for (const part of scriptParts) {
-    const attachedValues: string[] = [];
-    const equals = part.indexOf('=');
-    if (equals > 0 && equals < part.length - 1) {
-      attachedValues.push(part.slice(equals + 1));
-    }
-    // A single-dash option can carry its value directly: `-f"rules.awk"` is one part, `-frules.awk`.
-    if (part.length > 2 && part[0] === '-' && part[1] !== '-') {
-      attachedValues.push(part.slice(2));
-    }
-    if (attachedValues.some((value) => fs.existsSync(path.resolve(cwd, value)))) {
-      return [];
-    }
+  // Attached values may name credential files. Avoid probing or hashing them.
+  if (scriptParts.some((part) => part.includes('=') || /^-[^-]./s.test(part))) {
+    return [];
+  }
+  if (path.resolve(cwd) !== process.cwd() && scriptParts.some((part) => !path.isAbsolute(part))) {
+    return [];
   }
 
   const fileHashes: string[] = [];
 
   for (const part of scriptParts) {
-    const cleanPart = part.replace(/^['"]|['"]$/g, '');
-    if (fs.existsSync(cleanPart) && fs.statSync(cleanPart).isFile()) {
-      const fileContent = fs.readFileSync(cleanPart);
+    if (fs.existsSync(part) && fs.statSync(part).isFile()) {
+      const fileContent = fs.readFileSync(part);
       const fileHash = crypto.createHash('sha256').update(fileContent).digest('hex');
       fileHashes.push(fileHash);
-      logger.debug(`File hash for ${cleanPart}: ${fileHash}`);
     }
   }
 
@@ -111,11 +100,11 @@ export class ScriptCompletionProvider implements ApiProvider {
   }
 
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
-    const scriptParts = parseScriptParts(this.scriptPath);
-    // Provider env overrides can carry credentials. The child sees them through
-    // options, so removing them from a shared cache key could replay another result.
-    const cacheable = isCacheEnabled() && Object.keys(this.options?.env ?? {}).length === 0;
-    const fileHashes = cacheable ? getFileHashes(scriptParts, this.options?.config.basePath) : [];
+    const { parts: scriptParts, unsafeToHash } = parseScriptCommand(this.scriptPath);
+    // Joined segments can reveal a new file path. Provider env can contain secrets.
+    const cacheable =
+      !unsafeToHash && isCacheEnabled() && Object.keys(this.options?.env ?? {}).length === 0;
+    const fileHashes = cacheable ? getFileHashes(scriptParts, this.options?.config?.basePath) : [];
 
     const cacheKey =
       fileHashes.length > 0
@@ -128,7 +117,6 @@ export class ScriptCompletionProvider implements ApiProvider {
       cachedResult = await cache.get(cacheKey);
 
       if (cachedResult) {
-        logger.debug(`Returning cached result for script ${this.scriptPath}: ${cachedResult}`);
         return { ...JSON.parse(cachedResult as string), cached: true };
       }
     }
@@ -148,26 +136,21 @@ export class ScriptCompletionProvider implements ApiProvider {
         safeJsonStringify(context || {}) as string,
       ]);
       const options = {
-        ...(this.options?.config.basePath && { cwd: this.options.config.basePath }),
+        ...(this.options?.config?.basePath && { cwd: this.options.config.basePath }),
         env: getProcessEnv(),
       };
 
       const child = execFile(command, scriptArgs, options, async (error, stdout, stderr) => {
         if (error) {
-          logger.debug(`Error running script ${this.scriptPath}: ${error.message}`);
           reject(error);
           return;
         }
         const standardOutput = stripText(Buffer.from(stdout).toString('utf8').trim());
         const errorOutput = stripText(Buffer.from(stderr).toString('utf8').trim());
-        if (errorOutput) {
-          logger.debug(`Error output from script ${this.scriptPath}: ${errorOutput}`);
-          if (!standardOutput) {
-            reject(new Error(errorOutput));
-            return;
-          }
+        if (errorOutput && !standardOutput) {
+          reject(new Error(errorOutput));
+          return;
         }
-        logger.debug(`Output from script ${this.scriptPath}: ${standardOutput}`);
         const result = { output: standardOutput };
         if (cacheKey && isCacheEnabled()) {
           const cache = await getCache();

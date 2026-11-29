@@ -6,6 +6,7 @@ import { getProcessEnv } from '../../envars';
 import {
   EXEC_CACHE_VERSION,
   getFileHashes,
+  parseScriptCommand,
   parseScriptParts,
   stripText,
 } from '../../providers/scriptCompletion';
@@ -44,8 +45,9 @@ export const executablePromptFunction = async (
     config: context.config ?? {},
   };
 
-  const scriptParts = parseScriptParts(scriptPath);
-  const fileHashes = isCacheEnabled() ? getFileHashes(scriptParts, context.config?.basePath) : [];
+  const { parts: scriptParts, unsafeToHash } = parseScriptCommand(scriptPath);
+  const fileHashes =
+    !unsafeToHash && isCacheEnabled() ? getFileHashes(scriptParts, context.config?.basePath) : [];
 
   const cacheKey = `exec-prompt:${EXEC_CACHE_VERSION}:${scriptPath}:${fileHashes.join(':')}:${safeJsonStringify(transformedContext)}`;
 

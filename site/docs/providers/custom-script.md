@@ -1,13 +1,13 @@
 ---
 sidebar_label: Custom Scripts
-description: Configure custom shell commands and scripts as LLM providers to test chains, Python frameworks, and unsupported APIs with promptfoo's testing framework
+description: Configure executables and scripts as LLM providers to test chains, Python frameworks, and unsupported APIs with promptfoo's testing framework
 ---
 
 # Custom Scripts
 
-You may use any shell command as an API provider. This is particularly useful when you want to use a language or framework that is not directly supported by promptfoo.
+Use `exec:` to run an executable directly. Enclose arguments in single or double quotes to preserve spaces. Adjacent segments form one argument, so `--name="John Smith"` passes `--name=John Smith`. Empty quotes pass an empty argument. Backslashes are literal.
 
-While Script Providers are particularly useful for evaluating chains, they can generally be used to test your prompts if they are implemented in Python or some other language.
+Promptfoo skips caching for joined segments, attached option values, and provider environment overrides.
 
 :::tip
 **Python users**: there is a dedicated [`python` provider](/docs/providers/python) that you may find easier to use.
@@ -15,15 +15,13 @@ While Script Providers are particularly useful for evaluating chains, they can g
 **Javascript users**: see how to implement [`ApiProvider`](/docs/providers/custom-api).
 :::
 
-To use a script provider, you need to create an executable that takes a prompt as its first argument and returns the result of the API call. The script should be able to be invoked from the command line.
-
 :::note Structured provider responses
 
 An `exec:` provider treats standard output as the response `output`, even when the script prints JSON. It cannot populate top-level fields such as `guardrails`. Use the [Python](/docs/providers/python#implementing-guardrails), [Ruby](/docs/providers/ruby#implementing-guardrails), [JavaScript](/docs/providers/custom-api#guardrail-responses), or [HTTP](/docs/providers/http#guardrails-support) provider when an assertion needs a normalized guardrail response.
 
 :::
 
-Your script receives three arguments:
+Promptfoo appends three arguments after any you specify.
 
 1. **prompt** - The rendered prompt string
 2. **options** - JSON string with provider configuration

@@ -189,37 +189,17 @@ describe('getFileHashes', () => {
     expect(createHashMock).toHaveBeenCalledTimes(2);
   });
 
-  it('skips caching when an attached argument is a file in the child working directory', () => {
-    const cwd = path.resolve('fixture-directory');
-    const attached = path.join(cwd, 'input file.txt');
-    existsSyncMock.mockImplementation((candidate) => candidate === attached);
+  it.each(['--fixture=input file.txt', '-frules.awk'])(
+    'skips attached values without probing files for %s',
+    (option) => {
+      expect(getFileHashes(['script.js', option])).toEqual([]);
+      expect(existsSyncMock).not.toHaveBeenCalled();
+    },
+  );
 
-    expect(getFileHashes(['node', 'script.js', '--fixture=input file.txt'], cwd)).toEqual([]);
-    expect(existsSyncMock).toHaveBeenCalledWith(attached);
+  it('does not hash relative files from a different working directory', () => {
+    expect(getFileHashes(['script.js'], path.resolve('fixture-directory'))).toEqual([]);
     expect(readFileSyncMock).not.toHaveBeenCalled();
-  });
-
-  it('skips caching when a single-dash option has a file attached without a separator', () => {
-    const cwd = path.resolve('fixture-directory');
-    const attached = path.join(cwd, 'rules.awk');
-    existsSyncMock.mockImplementation((candidate) => candidate === attached);
-
-    expect(getFileHashes(['awk', '-frules.awk'], cwd)).toEqual([]);
-    expect(existsSyncMock).toHaveBeenCalledWith(attached);
-    expect(readFileSyncMock).not.toHaveBeenCalled();
-  });
-
-  it('does not skip caching for a single-dash option that has no file attached', () => {
-    const cwd = path.resolve('fixture-directory');
-    existsSyncMock.mockImplementation((candidate) => candidate === 'script.js');
-    statSyncMock.mockReturnValue({ isFile: () => true } as fs.Stats);
-    readFileSyncMock.mockReturnValue('content');
-    createHashMock.mockReturnValue({
-      update: vi.fn().mockReturnThis(),
-      digest: vi.fn().mockReturnValue('script-hash'),
-    } as unknown as crypto.Hash);
-
-    expect(getFileHashes(['script.js', '-v', '-n5'], cwd)).toEqual(['script-hash']);
   });
 
   it('should return an empty array for non-existent files', () => {
@@ -403,18 +383,20 @@ describe('ScriptCompletionProvider', () => {
     expect(execFile).not.toHaveBeenCalled();
   });
 
-  it('bypasses the persistent cache for provider environment overrides', async () => {
+  it.each([
+    new ScriptCompletionProvider('node script.js', {
+      config: {},
+      env: { OPENAI_API_KEY: 'synthetic-fixture' },
+    }),
+    new ScriptCompletionProvider('node script.js "credential".txt'),
+  ])('skips file hashing for sensitive commands', async (scoped) => {
     vi.mocked(cacheModule.isCacheEnabled).mockReturnValue(true);
     vi.mocked(execFile).mockImplementation(function (_cmd, _args, _options, callback) {
       (callback as (error: Error | null, stdout: string, stderr: string) => void)(null, 'ok', '');
       return {} as any;
     });
-    const scoped = new ScriptCompletionProvider('node script.js', {
-      config: {},
-      env: { OPENAI_API_KEY: 'synthetic-fixture' },
-    });
-
     expect((await scoped.callApi('test prompt')).output).toBe('ok');
+    expect(readFileSyncMock).not.toHaveBeenCalled();
     expect(cacheModule.getCache).not.toHaveBeenCalled();
   });
 
@@ -554,19 +536,8 @@ describe('ScriptCompletionProvider', () => {
     it('does not replay a cached result after a quoted short-option file changes', async () => {
       const actualChildProcess =
         await vi.importActual<typeof import('child_process')>('child_process');
-      const actualFs = await vi.importActual<typeof import('fs')>('fs');
       vi.mocked(execFile).mockImplementation(actualChildProcess.execFile as typeof execFile);
-      existsSyncMock.mockImplementation(actualFs.existsSync);
-      statSyncMock.mockImplementation(actualFs.statSync as typeof fs.statSync);
-      readFileSyncMock.mockImplementation(actualFs.readFileSync as typeof fs.readFileSync);
-      const actualCrypto = await vi.importActual<typeof import('crypto')>('crypto');
-      createHashMock.mockImplementation(actualCrypto.createHash);
-      const store = new Map<string, unknown>();
       vi.mocked(cacheModule.isCacheEnabled).mockReturnValue(true);
-      vi.mocked(cacheModule.getCache).mockResolvedValue({
-        get: async (key: string) => store.get(key),
-        set: async (key: string, value: unknown) => store.set(key, value),
-      } as unknown as Awaited<ReturnType<typeof cacheModule.getCache>>);
       const scriptFile = path.join(tempDir, 'cat-option.js');
       const rulesFile = path.join(tempDir, 'rules.txt');
       // Option `-f<file>` is an attached value; the last three arguments are prompt, options and context
@@ -584,6 +555,7 @@ describe('ScriptCompletionProvider', () => {
       expect(first.output).toBe('first');
       expect(second.output).toBe('second');
       expect(second.cached).toBeUndefined();
+      expect(cacheModule.getCache).not.toHaveBeenCalled();
     });
   });
 });
