@@ -401,19 +401,16 @@ docker run -d --name promptfoo_container -p 3000:3000 \
 
 ### Hosted libSQL/Turso Database
 
-By default, promptfoo stores eval data in a local SQLite file. To use a hosted [Turso](https://turso.tech/) (libSQL) database instead, set:
-
-- `TURSO_CONNECTION_URL`: the `libsql://...` URL of your database
-- `TURSO_AUTH_TOKEN`: the auth token for that database (optional for unauthenticated URLs)
-
-Both the running application and Drizzle migrations (`npm run db:migrate`, `npm run db:generate`) use these values. When `TURSO_CONNECTION_URL` is unset, promptfoo keeps using the local `promptfoo.db` described above. Keep the token out of your config file and supply it through your container's secret management:
+To store evals in [Turso](https://turso.tech/), set `TURSO_CONNECTION_URL` in the server environment. If the database requires authentication, supply `TURSO_AUTH_TOKEN` through your secret manager. The app and `npm run db:migrate` use the same credentials.
 
 ```bash
 docker run -d --name promptfoo_container -p 3000:3000 \
   -e TURSO_CONNECTION_URL=libsql://your-db.turso.io \
-  -e TURSO_AUTH_TOKEN=your-token \
+  -e TURSO_AUTH_TOKEN \
   ghcr.io/promptfoo/promptfoo:latest
 ```
+
+Leave `TURSO_CONNECTION_URL` unset to use the local `promptfoo.db`. Switching databases does not copy existing evals.
 
 ### Provider Customization
 

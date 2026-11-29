@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { DefaultLogger, type LogWriter } from 'drizzle-orm/logger';
-import { getEnvBool, getEnvString } from '../envars';
+import { getEnvBool } from '../envars';
 import logger from '../logger';
 import { getConfigDirectoryPath } from '../util/config/manage';
 import { sleep } from '../util/time';
@@ -154,29 +154,17 @@ export function getDbSignalPath() {
   return path.resolve(getConfigDirectoryPath(true /* createIfNotExists */), 'evalLastWritten');
 }
 
-export interface DatabaseCredentials {
-  url: string;
-  authToken?: string;
-  isRemote: boolean;
-}
-
-/**
- * Resolve the libSQL connection details. A hosted Turso/libSQL database is used
- * when TURSO_CONNECTION_URL is set; otherwise the local promptfoo.db is used.
- * Tests always use the shared in-memory database, even when a remote URL is set.
- */
-export function getDatabaseCredentials(isTesting: boolean): DatabaseCredentials {
-  if (isTesting) {
-    return { url: 'file::memory:?cache=shared', isRemote: false };
+// A provider or eval config must never redirect the operator's database token.
+export function getHostedDatabaseCredentials() {
+  const url = process.env.TURSO_CONNECTION_URL?.trim();
+  if (!url) {
+    return undefined;
   }
-
-  const remoteUrl = getEnvString('TURSO_CONNECTION_URL');
-  if (remoteUrl) {
-    const authToken = getEnvString('TURSO_AUTH_TOKEN');
-    return { url: remoteUrl, ...(authToken ? { authToken } : {}), isRemote: true };
+  if (!/^(libsql|https?|wss?):\/\//i.test(url)) {
+    throw new Error('TURSO_CONNECTION_URL must point to a hosted libSQL database');
   }
-
-  return { url: pathToFileURL(getDbPath()).href, isRemote: false };
+  const authToken = process.env.TURSO_AUTH_TOKEN;
+  return { url, ...(authToken && { authToken }) };
 }
 
 async function configureConnection(
@@ -415,32 +403,27 @@ export async function getDb() {
       ]);
       const isTesting = getEnvBool('IS_TESTING');
       // Keep one shared schema across test clients from separate module graphs.
-      const { url: dbUrl, authToken, isRemote } = getDatabaseCredentials(isTesting);
+      const credentials = isTesting
+        ? { url: 'file::memory:?cache=shared' }
+        : (getHostedDatabaseCredentials() ?? { url: pathToFileURL(getDbPath()).href });
       // Operations are already serialized. Reuse the configured connection so
       // every statement and transaction retains its connection-local PRAGMAs.
-      const client = createClient({
-        url: dbUrl,
-        ...(authToken ? { authToken } : {}),
-        concurrency: 1,
-      });
+      const client = createClient({ ...credentials, concurrency: 1 });
       sqliteInstance = client;
       sqliteInstanceIsTesting = isTesting;
       if (isTesting) {
         await registerTestDatabaseClient(client);
       }
 
-      // WAL pragmas are local-file settings and fail on hosted databases.
-      await configureConnection(
-        client.execute.bind(client),
-        5000,
-        isTesting || isRemote ? 'skip' : 'enable',
-      );
+      if (client.protocol === 'file') {
+        await configureConnection(client.execute.bind(client), 5000, isTesting ? 'skip' : 'enable');
+      }
 
       const drizzleLogger = new DefaultLogger({ writer: new DrizzleLogWriter() });
       dbInstance = serializeTopLevelOperations(client, drizzle(client, { logger: drizzleLogger }), {
         // Never reconnect the shared-cache in-memory test database: closing its
         // last connection would drop every table mid-test.
-        reconnectOnLockFailure: !isTesting,
+        reconnectOnLockFailure: !isTesting && client.protocol === 'file',
       });
       return dbInstance;
     })().catch((error) => {
@@ -471,6 +454,7 @@ export async function getDbIfExists() {
     dbInstance ||
     dbPromise ||
     getEnvBool('IS_TESTING') ||
+    getHostedDatabaseCredentials() ||
     fs.statSync(configuredDbPath(), { throwIfNoEntry: false })
   ) {
     return getDb();
@@ -497,7 +481,11 @@ export async function closeDb() {
     const execute = executeForClose ?? sqliteInstance.execute.bind(sqliteInstance);
     try {
       // Attempt to checkpoint WAL file before closing
-      if (!sqliteInstanceIsTesting && !getEnvBool('PROMPTFOO_DISABLE_WAL_MODE', false)) {
+      if (
+        !sqliteInstanceIsTesting &&
+        sqliteInstance.protocol === 'file' &&
+        !getEnvBool('PROMPTFOO_DISABLE_WAL_MODE', false)
+      ) {
         try {
           // Queue behind pending writes, then attempt truncation without waiting on
           // readers. Native busy waits block the JS shutdown watchdog from firing.

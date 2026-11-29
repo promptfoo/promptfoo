@@ -10,8 +10,10 @@ import {
   closeDb,
   DrizzleLogWriter,
   getDb,
+  getDbIfExists,
   getDbPath,
   getDbSignalPath,
+  getHostedDatabaseCredentials,
   isDbOpen,
 } from '../../src/database/index';
 import { getEnvBool } from '../../src/envars';
@@ -154,6 +156,39 @@ describe('database', () => {
     cliState.config = undefined;
     vi.unstubAllEnvs();
     fs.rmSync(tempConfigDir, { force: true, recursive: true });
+  });
+
+  describe('hosted databases', () => {
+    it('uses only process credentials and ignores the token without a URL', () => {
+      cliState.config = { env: { TURSO_CONNECTION_URL: 'libsql://untrusted.example' } };
+      vi.stubEnv('TURSO_AUTH_TOKEN', 'fixture');
+      vi.stubEnv('TURSO_CONNECTION_URL', '');
+      expect(getHostedDatabaseCredentials()).toBeUndefined();
+
+      vi.stubEnv('TURSO_CONNECTION_URL', 'libsql://trusted.example');
+      expect(getHostedDatabaseCredentials()).toEqual({
+        url: 'libsql://trusted.example',
+        authToken: 'fixture',
+      });
+      vi.stubEnv('TURSO_AUTH_TOKEN', '');
+      expect(getHostedDatabaseCredentials()).toEqual({ url: 'libsql://trusted.example' });
+    });
+
+    it('opens and closes a hosted database without local files or connection PRAGMAs', async () => {
+      vi.mocked(getEnvBool).mockReturnValue(false);
+      vi.stubEnv('TURSO_CONNECTION_URL', 'http://127.0.0.1:1');
+      vi.stubEnv('TURSO_AUTH_TOKEN', '');
+      expect(await getDbIfExists()).not.toBeNull();
+      await closeDb();
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(fs.existsSync(getDbPath())).toBe(false);
+    });
+
+    it('keeps tests in memory even with a hosted URL', async () => {
+      vi.stubEnv('TURSO_CONNECTION_URL', 'http://127.0.0.1:1');
+      const db = await getDb();
+      await expect(db.all('SELECT 1 AS value')).resolves.toEqual([{ value: 1 }]);
+    });
   });
 
   describe('getDbPath', () => {
