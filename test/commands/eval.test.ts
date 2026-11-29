@@ -2359,6 +2359,53 @@ describe('evalCommand', () => {
     }
   });
 
+  it.each(['resume', 'retry-errors'] as const)(
+    'writes the explicit final outputs on %s and still finalizes the saved JSONL stream',
+    async (mode) => {
+      const savedOutputPaths = ['original.json', 'original.jsonl'];
+      const record = new Eval({ outputPath: savedOutputPaths });
+      const findById = vi.spyOn(Eval, 'findById').mockResolvedValueOnce(record);
+      const latest = vi.spyOn(Eval, 'latest').mockResolvedValueOnce(record);
+      if (mode === 'retry-errors') {
+        vi.mocked(getErrorResultIds).mockResolvedValueOnce(['saved-error']);
+      }
+      vi.mocked(resolveConfigs).mockResolvedValueOnce({
+        config: record.config as UnifiedConfig,
+        testSuite: {
+          prompts: [],
+          providers: [{ id: () => 'echo', callApi: vi.fn() }],
+        },
+        basePath: path.resolve('/'),
+      });
+      vi.mocked(evaluate).mockImplementationOnce(async (_suite, evalRecord) => evalRecord as Eval);
+
+      try {
+        await doEval(
+          {
+            ...(mode === 'resume' ? { resume: record.id } : { retryErrors: true }),
+            output: ['replay.json', 'original.jsonl', 'replay.jsonl'],
+            share: false,
+            table: false,
+          },
+          {},
+          undefined,
+          {},
+        );
+
+        expect(writeMultipleOutputs).toHaveBeenCalledOnce();
+        expect(writeMultipleOutputs).toHaveBeenCalledWith(
+          ['original.jsonl', 'replay.json', 'replay.jsonl'],
+          record,
+          null,
+        );
+        expect(record.config.outputPath).toEqual(savedOutputPaths);
+      } finally {
+        findById.mockRestore();
+        latest.mockRestore();
+      }
+    },
+  );
+
   it('should return the latest eval when retry-errors finds no error results', async () => {
     const latestEval = new Eval({ prompts: [] } as UnifiedConfig);
     const latestSpy = vi.spyOn(Eval, 'latest').mockResolvedValueOnce(latestEval);
