@@ -177,8 +177,9 @@ function sortObject(obj: any): any {
 
 const WATSONX_SECRET_FIELD_NAMES = new Set(['apiKey', 'apiBearerToken']);
 const WATSONX_CACHE_HASH_KEY = 'promptfoo:watsonx:cache-key:v1';
-// Older responses may contain a cost from another region or an unknown tier priced as zero.
-const WATSONX_RESPONSE_CACHE_VERSION = 'v3';
+// Older responses may contain a cost from another region or an unknown tier priced as zero,
+// or lack the finish reason.
+const WATSONX_RESPONSE_CACHE_VERSION = 'v4';
 
 function hashWatsonXCacheValue(value: unknown): string {
   return crypto
@@ -633,7 +634,7 @@ export class WatsonXProvider implements ApiProvider {
     return withGenAISpan(
       spanContext,
       () => this.callApiInternal(prompt, context, options),
-      extractGenAIResponse,
+      (response) => extractGenAIResponse(response, true),
     );
   }
 
