@@ -166,6 +166,39 @@ describe('dataset generation', () => {
       expect(fs.writeFileSync).toHaveBeenCalledWith(configPath, expect.any(String));
     });
 
+    it('appends generated cases to a JSON config without changing its format', async () => {
+      const configPath = 'config.json';
+      const originalConfig = {
+        description: 'Support prompts',
+        prompts: ['{{var1}}'],
+        providers: ['echo'],
+        tests: 'file://existing-tests.yaml',
+      };
+      vi.mocked(loadYaml).mockReturnValue(originalConfig);
+
+      await doGenerateDataset({
+        cache: true,
+        config: configPath,
+        numPersonas: '5',
+        numTestCasesPerPersona: '3',
+        write: true,
+        defaultConfig: {},
+        defaultConfigPath: configPath,
+      });
+
+      expect(fs.writeFileSync).toHaveBeenCalledWith(
+        configPath,
+        `${JSON.stringify(
+          {
+            ...originalConfig,
+            tests: ['file://existing-tests.yaml', ...mockResults.map((vars) => ({ vars }))],
+          },
+          null,
+          2,
+        )}\n`,
+      );
+    });
+
     it('should throw error when no config file found', async () => {
       await expect(
         doGenerateDataset({

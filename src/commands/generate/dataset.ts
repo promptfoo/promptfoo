@@ -102,7 +102,10 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
       testsArray = [existingTests];
     }
     existingConfig.tests = [...testsArray, ...configAddition.tests];
-    await fs.writeFile(configPath, yaml.dump(existingConfig));
+    const updatedConfig = configPath.endsWith('.json')
+      ? `${JSON.stringify(existingConfig, null, 2)}\n`
+      : yaml.dump(existingConfig);
+    await fs.writeFile(configPath, updatedConfig);
     logger.info(`Wrote ${results.length} new test cases to ${configPath}`);
     const runCommand = promptfooCommand('eval');
     logger.info(chalk.green(`Run ${chalk.bold(runCommand)} to run the generated tests`));
