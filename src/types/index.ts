@@ -79,7 +79,7 @@ export interface ProviderCallQueueRef {
 export * from '../redteam/types';
 export * from './agent';
 export * from './prompts';
-export { isApiProvider, isProviderOptions, normalizeGraderProvider } from './providers';
+export { isApiProvider, isProviderOptions } from './providers';
 export * from './shared';
 export * from './tracing';
 

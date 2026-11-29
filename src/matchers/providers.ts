@@ -15,15 +15,14 @@ import {
   type CallApiContextParams,
   type CallApiOptionsParams,
   type CancellableEmbeddingProvider,
-  type GradingConfig,
   normalizeGraderProvider,
   type ProviderOptions,
   type ProviderResponse,
   type ProviderType,
   type ProviderTypeMap,
-  type TestCase,
-  type VarValue,
-} from '../types/index';
+} from '../types/providers';
+
+import type { GradingConfig, VarValue } from '../types/index';
 
 // These wrappers keep src/matchers' imports of the redteam layer confined to this file.
 // Inlining shouldGenerateRemote (or a context-payload helper) into similarity.ts and
@@ -239,7 +238,7 @@ export async function getGradingProvider(
   } else {
     // No provider specified - check defaultTest providers as fallback
     const defaultTest = cliState.config?.defaultTest;
-    const defaultTestObj = typeof defaultTest === 'object' ? (defaultTest as TestCase) : null;
+    const defaultTestObj = typeof defaultTest === 'object' ? defaultTest : null;
     const gradingProvider = normalizeGraderProvider(
       defaultTestObj?.options,
       'defaultTest.options',
