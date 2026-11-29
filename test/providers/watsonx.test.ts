@@ -892,9 +892,12 @@ describe('WatsonXProvider', () => {
     });
 
     it('omits finishReason when the API returns no stop_reason', async () => {
-      const generationResponse = createWatsonGenerationResponse();
-      delete (generationResponse.result.results[0] as { stop_reason?: string }).stop_reason;
-      mockClient({ generateText: vi.fn().mockResolvedValue(generationResponse) });
+      const { result } = createWatsonGenerationResponse();
+      mockClient({
+        generateText: vi.fn().mockResolvedValue({
+          result: { ...result, results: [{ ...result.results[0], stop_reason: undefined }] },
+        }),
+      });
       vi.mocked(isCacheEnabled).mockReturnValue(false);
 
       const response = await new WatsonXProvider(modelName, { config }).callApi(prompt);
@@ -1669,6 +1672,26 @@ describe('WatsonXChatProvider', () => {
     const response = await new WatsonXChatProvider(modelName, { config }).callApi(prompt);
 
     expect(response.finishReason).toBe(expected);
+  });
+
+  it('omits finishReason when the chat API returns none', async () => {
+    mockClient({
+      generateText: vi.fn(),
+      textChat: vi.fn().mockResolvedValue({
+        result: {
+          choices: [
+            { message: { role: 'assistant', content: 'In progress' }, finish_reason: null },
+          ],
+          usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
+        },
+      }),
+    });
+    vi.mocked(isCacheEnabled).mockReturnValue(false);
+
+    const response = await new WatsonXChatProvider(modelName, { config }).callApi(prompt);
+
+    expect(response.output).toBe('In progress');
+    expect(response).not.toHaveProperty('finishReason');
   });
 
   it('should fall back to user message for plain text', async () => {
