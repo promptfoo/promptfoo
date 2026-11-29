@@ -4648,14 +4648,19 @@ describe('AwsBedrockCompletionProvider', () => {
   });
 
   describe('finishReason on the InvokeModel route', () => {
-    const invokeWith = (responseBody: unknown) => {
+    const claude = 'us.anthropic.claude-sonnet-4-5-20250929-v1:0';
+
+    function invokeWith(model: string, responseBody: unknown) {
       const responseJson = JSON.stringify(responseBody);
       mockInvokeModel.mockResolvedValueOnce({
         body: Object.assign(new TextEncoder().encode(responseJson), {
           transformToString: () => responseJson,
         }),
       });
-    };
+      return new AwsBedrockCompletionProvider(model, { config: { region: 'us-east-1' } }).callApi(
+        'hello',
+      );
+    }
 
     it.each([
       ['max_tokens', 'length'],
@@ -4664,62 +4669,34 @@ describe('AwsBedrockCompletionProvider', () => {
       ['tool_use', 'tool_calls'],
       ['refusal', 'content_filter'],
     ])('maps Claude stop_reason %s to finishReason %s', async (stopReason, expected) => {
-      invokeWith({
+      const response = await invokeWith(claude, {
         type: 'message',
         role: 'assistant',
         content: [{ type: 'text', text: 'Once upon a' }],
         stop_reason: stopReason,
         usage: { input_tokens: 10, output_tokens: 5 },
       });
-      const provider = new AwsBedrockCompletionProvider(
-        'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
-        { config: { region: 'us-east-1' } },
-      );
-
-      const response = await provider.callApi('Tell me a story');
 
       expect(response.output).toBe('Once upon a');
       expect(response.finishReason).toBe(expected);
-    });
-
-    it('passes the finish-reason assertion for a max_tokens Claude response', async () => {
-      invokeWith({
-        type: 'message',
-        role: 'assistant',
-        content: [{ type: 'text', text: 'Once upon a' }],
-        stop_reason: 'max_tokens',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      });
-      const provider = new AwsBedrockCompletionProvider(
-        'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
-        { config: { region: 'us-east-1' } },
-      );
-
-      const response = await provider.callApi('Tell me a story');
-      const grading = handleFinishReason({
-        assertion: { type: 'finish-reason', value: 'length' },
-        renderedValue: 'length',
-        providerResponse: response,
-      } as any);
-
-      expect(grading.pass).toBe(true);
+      expect(
+        handleFinishReason({
+          assertion: { type: 'finish-reason', value: expected },
+          providerResponse: response,
+        } as Parameters<typeof handleFinishReason>[0]).pass,
+      ).toBe(true);
     });
 
     it.each([
       ['length', 'length'],
       ['stop', 'stop'],
     ])('maps Llama stop_reason %s to finishReason %s', async (stopReason, expected) => {
-      invokeWith({
+      const response = await invokeWith('meta.llama3-1-8b-instruct-v1:0', {
         generation: 'hello',
         stop_reason: stopReason,
         prompt_token_count: 3,
         generation_token_count: 1,
       });
-      const provider = new AwsBedrockCompletionProvider('meta.llama3-1-8b-instruct-v1:0', {
-        config: { region: 'us-east-1' },
-      });
-
-      const response = await provider.callApi('hello');
 
       expect(response.output).toBe('hello');
       expect(response.finishReason).toBe(expected);
@@ -4731,46 +4708,31 @@ describe('AwsBedrockCompletionProvider', () => {
       ['tool_use', 'tool_calls'],
       ['content_filtered', 'content_filter'],
     ])('maps Nova stopReason %s to finishReason %s', async (stopReason, expected) => {
-      invokeWith({
+      const response = await invokeWith('amazon.nova-lite-v1:0', {
         output: { message: { role: 'assistant', content: [{ text: 'hi' }] } },
         stopReason,
         usage: { inputTokens: 3, outputTokens: 1, totalTokens: 4 },
       });
-      const provider = new AwsBedrockCompletionProvider('amazon.nova-lite-v1:0', {
-        config: { region: 'us-east-1' },
-      });
-
-      const response = await provider.callApi('hello');
 
       expect(response.output).toBe('hi');
       expect(response.finishReason).toBe(expected);
     });
 
     it('maps Mistral outputs stop_reason to finishReason', async () => {
-      invokeWith({
+      const response = await invokeWith('mistral.mistral-7b-instruct-v0:2', {
         outputs: [{ text: 'bonjour', stop_reason: 'length' }],
         usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
       });
-      const provider = new AwsBedrockCompletionProvider('mistral.mistral-7b-instruct-v0:2', {
-        config: { region: 'us-east-1' },
-      });
-
-      const response = await provider.callApi('hello');
 
       expect(response.output).toBe('bonjour');
       expect(response.finishReason).toBe('length');
     });
 
     it('maps OpenAI-compatible choices finish_reason to finishReason', async () => {
-      invokeWith({
+      const response = await invokeWith('us.xai.grok-4.7', {
         choices: [{ message: { content: 'ok' }, finish_reason: 'tool_calls' }],
         usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
       });
-      const provider = new AwsBedrockCompletionProvider('us.xai.grok-4.7', {
-        config: { region: 'us-east-1' },
-      });
-
-      const response = await provider.callApi('hello');
 
       expect(response.output).toBe('ok');
       expect(response.finishReason).toBe('tool_calls');
@@ -4802,18 +4764,12 @@ describe('AwsBedrockCompletionProvider', () => {
     });
 
     it('omits finishReason when the response carries no stop field', async () => {
-      invokeWith({
+      const response = await invokeWith(claude, {
         type: 'message',
         role: 'assistant',
         content: [{ type: 'text', text: 'no stop field' }],
         usage: { input_tokens: 10, output_tokens: 5 },
       });
-      const provider = new AwsBedrockCompletionProvider(
-        'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
-        { config: { region: 'us-east-1' } },
-      );
-
-      const response = await provider.callApi('Tell me a story');
 
       expect(response.output).toBe('no stop field');
       expect(response.finishReason).toBeUndefined();

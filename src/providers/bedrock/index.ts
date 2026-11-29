@@ -630,12 +630,7 @@ export interface IBedrockModel {
   ) => Promise<any>;
   output: (config: BedrockOptions, responseJson: any) => any;
   tokenUsage?: (responseJson: any, promptText: string) => TokenUsage;
-  /**
-   * Extracts the model's raw stop/finish reason from an InvokeModel response body
-   * (e.g. Claude `stop_reason`, Nova `stopReason`, OpenAI-style
-   * `choices[0].finish_reason`). `callApi` normalizes the raw value with
-   * `normalizeFinishReason` before setting it on the provider response.
-   */
+  /** Raw native reason, normalized for both live and cached responses. */
   finishReason?: (responseJson: any) => string | undefined;
 }
 
@@ -662,24 +657,8 @@ export function addConfigParam(
   }
 }
 
-/**
- * Reads the raw finish reason from an OpenAI-style InvokeModel response body.
- * Shared by every handler whose response carries `choices[0].finish_reason`.
- */
-function getChoicesFinishReason(responseJson: any): string | undefined {
-  const finishReason = responseJson?.choices?.[0]?.finish_reason;
-  return typeof finishReason === 'string' ? finishReason : undefined;
-}
-
-/**
- * Reads the raw stop reason from a DeepSeek R1 InvokeModel response body.
- * R1 is a text-completion model on Bedrock: its native response carries
- * `choices[0].stop_reason` (`stop` or `length`), not the OpenAI-style
- * `finish_reason` used by the chat handlers.
- */
-function getChoicesStopReason(responseJson: any): string | undefined {
-  const stopReason = responseJson?.choices?.[0]?.stop_reason;
-  return typeof stopReason === 'string' ? stopReason : undefined;
+function getChoicesFinishReason(response: any): string | undefined {
+  return response?.choices?.[0]?.finish_reason;
 }
 
 function getOpenAiCompatibleTokenUsage(responseJson: any, _promptText: string): TokenUsage {
@@ -1929,7 +1908,7 @@ ${prompt}
       return undefined;
     },
     tokenUsage: getOpenAiCompatibleTokenUsage,
-    finishReason: getChoicesStopReason,
+    finishReason: (responseJson: any) => responseJson?.choices?.[0]?.stop_reason,
   },
   MISTRAL: {
     params: async (
