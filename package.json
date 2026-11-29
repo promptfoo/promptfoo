@@ -150,7 +150,7 @@
     },
     "launch-editor": "2.14.2",
     "engine.io": {
-      ".": "6.6.11",
+      ".": "6.6.12",
       "ws": "$ws"
     },
     "engine.io-client": {
