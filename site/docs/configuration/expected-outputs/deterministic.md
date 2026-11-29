@@ -1234,8 +1234,6 @@ The assertion will show the slowest spans when a threshold is exceeded, making i
 
 The `trace-error-spans` assertion detects error spans in a trace and ensures the error rate is within acceptable limits. It automatically detects errors through status codes, error attributes, and status messages.
 
-HTTP error detection recognizes `http.response.status_code` and the legacy `http.status_code` attribute. When both are present, the stable `http.response.status_code` value takes precedence.
-
 :::note
 This assertion requires trace data to be available. If tracing is not enabled or trace data is missing, the assertion will throw an error.
 :::
@@ -1267,7 +1265,7 @@ assert:
 
 Error detection methods:
 
-- **Status codes**: HTTP status codes >= 400
+- **Status codes**: HTTP status codes of 400 or higher. For span attributes, `http.response.status_code` takes precedence over the legacy `http.status_code`.
 - **Error attributes**: Checks for `error`, `exception`, `failed`, `failure` attributes
 - **OpenTelemetry standards**: `otel.status_code: ERROR`, `status.code: ERROR`
 - **Status messages**: Messages containing "error", "failed", "exception", "timeout", "abort"
