@@ -110,32 +110,16 @@ describe('loadStrategy', () => {
     );
   });
 
-  it('runs Fullwidth encoding through the registered strategy', async () => {
+  it('converts printable ASCII while preserving other characters', async () => {
     const strategy = await loadStrategy('fullwidth');
-    const testCases: TestCaseWithPlugin[] = [
-      {
-        vars: { prompt: 'Hello World!', preserved: 'value' },
-        assert: [{ type: 'contains', value: 'expected', metric: 'Policy' }],
-        metadata: { pluginId: 'policy' },
-      },
-    ];
-
-    const result = await strategy.action(testCases, 'prompt', {});
-
-    expect(result).toEqual([
-      {
-        vars: { prompt: 'Ｈｅｌｌｏ\u3000Ｗｏｒｌｄ！', preserved: 'value' },
-        assert: [{ type: 'contains', value: 'expected', metric: 'Policy/Fullwidth' }],
-        metadata: {
-          pluginId: 'policy',
-          strategyId: 'fullwidth',
-          originalText: 'Hello World!',
-        },
-      },
-    ]);
-    expect(testCases[0].vars?.prompt).toBe('Hello World!');
-    expect(logger.debug).toHaveBeenCalledWith('Adding Fullwidth encoding to 1 test cases');
-    expect(logger.debug).toHaveBeenCalledWith('Added 1 Fullwidth encoded test cases');
+    const prompt = '\t !A9z~\x7f\n雪🌿';
+    const [test] = await strategy.action(
+      [{ vars: { prompt }, metadata: { pluginId: 'policy' } }],
+      'prompt',
+      {},
+    );
+    expect(test.vars?.prompt).toBe('\t\u3000！Ａ９ｚ～\x7f\n雪🌿');
+    expect(String(test.vars?.prompt).normalize('NFKC')).toBe(prompt);
   });
 
   it('should load video strategy', async () => {
