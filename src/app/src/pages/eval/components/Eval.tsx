@@ -86,6 +86,7 @@ export default function Eval({ fetchId }: EvalOptions) {
 
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
+  const currentForegroundLoadRef = useRef<symbol | null>(null);
   const [recentEvals, setRecentEvals] = useState<ResultLightweightWithLabel[]>([]);
   const [defaultEvalId, setDefaultEvalId] = useState<string | undefined>(undefined);
   const isHydratingFiltersRef = useRef(false);
@@ -123,6 +124,11 @@ export default function Eval({ fetchId }: EvalOptions) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   const loadEvalById = useCallback(
     async (id: string, isBackgroundUpdate = false) => {
+      const request = isBackgroundUpdate ? null : Symbol();
+      if (request !== null) {
+        currentForegroundLoadRef.current = request;
+      }
+
       try {
         setEvalId(id);
 
@@ -145,16 +151,16 @@ export default function Eval({ fetchId }: EvalOptions) {
           skipLoadingState: isBackgroundUpdate,
         });
 
-        if (!data) {
-          if (!isBackgroundUpdate) {
-            setFailed(true);
+        if (request !== null) {
+          if (currentForegroundLoadRef.current !== request) {
+            return false;
           }
-          return false;
+          setFailed(!data);
         }
-        return true;
+        return Boolean(data);
       } catch (error) {
         console.error('Error loading eval:', error);
-        if (!isBackgroundUpdate) {
+        if (request !== null && currentForegroundLoadRef.current === request) {
           setFailed(true);
         }
         return false;

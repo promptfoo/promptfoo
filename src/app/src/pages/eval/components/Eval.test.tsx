@@ -363,6 +363,51 @@ describe('Eval', () => {
     expect(queryByText('Waiting for eval data')).not.toBeInTheDocument();
   });
 
+  it.each(['before', 'after'])(
+    'shows the valid eval when the previous request fails %s navigation',
+    async (order) => {
+      const fetchEvalDataMock = vi.fn((id: string) =>
+        id === 'missing'
+          ? new Promise<null>((resolve) => setTimeout(() => resolve(null), 50))
+          : Promise.resolve({ table: mockTable, config: {}, totalCount: 0, filteredCount: 0 }),
+      );
+      vi.mocked(useTableStore).mockReturnValue({
+        ...baseMockTableStore,
+        fetchEvalData: fetchEvalDataMock,
+      });
+      const { getByTestId, queryByText, rerender } = render(
+        <MemoryRouter>
+          <Eval fetchId="missing" />
+        </MemoryRouter>,
+      );
+
+      if (order === 'before') {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        expect(queryByText('404 Eval not found')).toBeInTheDocument();
+      }
+
+      await act(async () => {
+        rerender(
+          <MemoryRouter>
+            <Eval fetchId="available" />
+          </MemoryRouter>,
+        );
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      if (order === 'after') {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(50);
+        });
+      }
+
+      expect(queryByText('404 Eval not found')).not.toBeInTheDocument();
+      expect(getByTestId('results-view')).toHaveAttribute('data-default-eval-id', 'available');
+    },
+  );
+
   it('should correctly display the most recent eval data when rapidly switching between fetchIds', async () => {
     const fetchEvalDataMock = vi.fn();
     vi.mocked(useTableStore).mockReturnValue({
