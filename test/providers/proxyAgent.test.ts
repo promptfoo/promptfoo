@@ -38,6 +38,8 @@ describe('provider PAC proxies', () => {
     restoreEnv = mockProcessEnv({
       ...Object.fromEntries(PROXY_ENV_KEYS.map((key) => [key, undefined])),
       npm_config_no_proxy: undefined,
+      NPM_CONFIG_NO_PROXY: undefined,
+      REQUEST_TIMEOUT_MS: undefined,
     });
     pacReads = 0;
     upgrades = [];
@@ -74,15 +76,16 @@ describe('provider PAC proxies', () => {
           if (event.type === 'session.start') {
             send({ type: 'session.started', session: { id: 'pac_fixture' } });
           } else if (event.type === 'session.instructions.append') {
-            send({ type: 'session.instructions.appended', client_event_id: event.event_id });
-          } else if (event.type === 'session.commentary.append') {
-            send({ type: 'session.commentary.appended', client_event_id: event.event_id });
+            // Deliver the transcript before the acknowledgment starts the capture timer.
             send({
               type: 'session.output_transcript.delta',
               delta: 'PAC fixture ok',
               start_ms: 0,
               end_ms: 10,
             });
+            send({ type: 'session.instructions.appended', client_event_id: event.event_id });
+          } else if (event.type === 'session.commentary.append') {
+            send({ type: 'session.commentary.appended', client_event_id: event.event_id });
           } else if (event.type === 'session.close') {
             send({ type: 'session.closed', reason: 'close_requested', usage: { seconds: 0.1 } });
           }
