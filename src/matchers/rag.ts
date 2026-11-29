@@ -495,6 +495,7 @@ export async function matchesContextFaithfulness(
   if (start >= 0) {
     const parsedVerdicts = verdicts
       .slice(start + finalAnswer.length)
+      .replace(/^[*_]+/, '')
       .split(/\n|\.(?!\d)/)
       .filter((part) => part.trim() && !/^\d+$/.test(part.trim()))
       .map((part) => part.match(/\b(?:yes|no)\b/)?.[0]);

@@ -425,24 +425,26 @@ describe('matchesContextFaithfulness', () => {
     expect(graderPrompt).not.toContain(rawContext);
   });
 
-  it.each(['No, yesterday the user said yes. Yes.', '1. Yes.\n2. No.', 'Yes\nNo', '1) No\n2) Yes'])(
-    'scores each final verdict once: %s',
-    async (verdicts) => {
-      vi.spyOn(DefaultGradingProvider, 'callApi')
-        .mockReset()
-        .mockResolvedValueOnce(createOutputResponse('Statement 1\nStatement 2'))
-        .mockResolvedValueOnce(
-          createOutputResponse(`Final verdict for each statement in order: ${verdicts}`),
-        );
+  const header = 'Final verdict for each statement in order:';
+  it.each([
+    `${header} No, yesterday the user said yes. Yes.`,
+    `${header} 1. Yes.\n2. No.`,
+    `${header} Yes\nNo`,
+    `${header} 1) No\n2) Yes`,
+    `**${header}**\nYes. No.`,
+  ])('scores each final verdict once: %s', async (verdicts) => {
+    vi.spyOn(DefaultGradingProvider, 'callApi')
+      .mockReset()
+      .mockResolvedValueOnce(createOutputResponse('Statement 1\nStatement 2'))
+      .mockResolvedValueOnce(createOutputResponse(verdicts));
 
-      await expect(
-        matchesContextFaithfulness('Query', 'Output', 'Context', 0.5),
-      ).resolves.toMatchObject({
-        pass: true,
-        score: 0.5,
-      });
-    },
-  );
+    await expect(
+      matchesContextFaithfulness('Query', 'Output', 'Context', 0.5),
+    ).resolves.toMatchObject({
+      pass: true,
+      score: 0.5,
+    });
+  });
 
   it('should reject numbered final-answer output that contains no yes/no verdicts', async () => {
     const callApiSpy = vi.spyOn(DefaultGradingProvider, 'callApi');
