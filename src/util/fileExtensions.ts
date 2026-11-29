@@ -18,7 +18,7 @@ function normalizeFilePath(filePath: string): string {
 /** Split a file:// reference at a script's optional :function suffix. */
 export function parseFileUrl(
   fileUrl: string,
-  assertionFileExists?: (filePath: string) => boolean,
+  fileExists?: (filePath: string) => boolean,
 ): { filePath: string; functionName?: string } {
   if (!fileUrl.startsWith('file://')) {
     throw new Error('URL must start with file://');
@@ -37,16 +37,16 @@ export function parseFileUrl(
   const firstColon = filePath.indexOf(':', directoryEnd + 1);
   // A string-named JS export may contain colons. Prefer the literal file,
   // then the longest existing JS filename, e.g. checks.mjs:grade.js:v2.
-  if (assertionFileExists && firstColon < lastColon) {
+  if (fileExists && firstColon < lastColon) {
     for (let i = lastColon; i >= firstColon && i > 1; i = filePath.lastIndexOf(':', i - 1)) {
       const candidate = filePath.slice(0, i);
       if (!isJavascriptFile(candidate)) {
         continue;
       }
-      if (assertionFileExists(filePath)) {
+      if (fileExists(filePath)) {
         return { filePath };
       }
-      if (assertionFileExists(candidate)) {
+      if (fileExists(candidate)) {
         return { filePath: candidate, functionName: filePath.slice(i + 1) };
       }
     }
@@ -54,15 +54,16 @@ export function parseFileUrl(
 
   const candidate = filePath.slice(0, lastColon);
   const functionName = filePath.slice(lastColon + 1);
-  if (isScriptFilePath(candidate) && !(candidate.endsWith('.rb') && /[\\/]/.test(functionName))) {
+  if (isJavascriptFile(candidate) || candidate.endsWith('.py')) {
     return { filePath: candidate, functionName };
   }
 
-  // Ruby namespace separators belong to the method, e.g. check.rb:Rules::Format.check.
+  // Ruby namespace separators belong to the method. On POSIX the colon can also
+  // be part of a literal filename, e.g. report.rb:2026-05-27.json.
   const rubyEnd = filePath.lastIndexOf('.rb:');
-  if (rubyEnd >= 0) {
+  if (rubyEnd >= 0 && !fileExists?.(filePath)) {
     const method = filePath.slice(rubyEnd + 4);
-    if (method.includes('::') && !/[\\/]/.test(method)) {
+    if (!/[\\/]/.test(method) && (!method.includes(':') || method.includes('::'))) {
       return { filePath: filePath.slice(0, rubyEnd + 3), functionName: method };
     }
   }

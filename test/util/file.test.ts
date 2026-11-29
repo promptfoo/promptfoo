@@ -175,12 +175,12 @@ describe('file utilities', () => {
       expect(maybeLoadFromExternalFile('/path/to/file')).toBe('/path/to/file');
     });
 
-    it('should load JSON files', () => {
+    it.each(['test.json', 'report.rb:2026-05-27.json'])('loads JSON from %s', (filename) => {
       const mockData = { key: 'value' };
       vi.mocked(fs.existsSync).mockReturnValue(true);
       vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(mockData));
 
-      const result = maybeLoadFromExternalFile('file://test.json');
+      const result = maybeLoadFromExternalFile(`file://${filename}`);
       expect(result).toEqual(mockData);
     });
 
@@ -973,6 +973,7 @@ describe('file utilities', () => {
       });
 
       it('should preserve Ruby script references in assertions', () => {
+        vi.mocked(fs.existsSync).mockReturnValue(false);
         const config = {
           assert: [
             {

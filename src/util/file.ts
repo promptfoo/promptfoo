@@ -148,7 +148,7 @@ export function maybeLoadFromExternalFile(
 
   const { filePath: cleanPath, functionName } = parseFileUrl(
     renderedFilePath,
-    context === 'assertion'
+    context === 'assertion' || renderedFilePath.includes('.rb:')
       ? (candidate) => fs.existsSync(path.resolve(cliState.basePath || '', candidate))
       : undefined,
   );
