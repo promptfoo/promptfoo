@@ -17,6 +17,10 @@ See [`promptfoo view`](/docs/usage/command-line#promptfoo-view) for CLI options.
 
 ![promptfoo web viewer](/img/docs/web-ui-viewer.png)
 
+## Create Eval
+
+When your browser has no saved draft, **Create Eval** loads `promptfooconfig.yaml` or `promptfooconfig.yml` from the server's working directory. Saved drafts take precedence, including an empty draft after **Reset**. Prefer environment references for credentials. Promptfoo filters known credentials and skips preloading configs with inline HTTP requests.
+
 ## Keyboard Shortcuts
 
 | Shortcut           | Action                  |
