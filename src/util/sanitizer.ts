@@ -1362,15 +1362,9 @@ const DRAFT_CREDENTIAL_SELECTORS = new Set([
   'cfaigtokenenvar',
 ]);
 
-const DRAFT_PROVIDER_CREDENTIAL_FIELDS = new Set(['cfaigtoken', 'apibearertoken']);
-
 function isDraftCredentialField(key: string): boolean {
   const normalized = normalizeFieldName(key);
-  return (
-    isSecretField(key) ||
-    DRAFT_PROVIDER_CREDENTIAL_FIELDS.has(normalized) ||
-    DRAFT_CREDENTIAL_SELECTORS.has(normalized)
-  );
+  return isSecretEnvVarName(normalized) || DRAFT_CREDENTIAL_SELECTORS.has(normalized);
 }
 
 function isCredentialEnvSelector(key: string, value: unknown): value is string {
@@ -1403,6 +1397,13 @@ function collectDraftCredentialEnv(config: unknown): ReadonlySet<string> {
     }
     seen.add(value);
     for (const [key, child] of Object.entries(value)) {
+      // Raw provider requests can embed credentials in the request line, headers, or body.
+      if (key === 'config' && child && typeof child === 'object' && 'request' in child) {
+        const { request } = child;
+        if (typeof request === 'string' && !/^file:\/\/[^\r\n]+$/.test(request)) {
+          throw new Error('Cannot preload a raw HTTP request');
+        }
+      }
       if (isCredentialEnvSelector(key, child)) {
         names.add(child.toUpperCase());
       }

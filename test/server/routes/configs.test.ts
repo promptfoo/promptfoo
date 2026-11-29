@@ -122,6 +122,9 @@ providers:
   - id: cloudflare:model
     config:
       cfAigToken: cloudflare-token-canary
+      azureClientSecret: azure-token-canary
+      auth_password: auth-token-canary
+      device_token: device-token-canary
   - id: watsonx:model
     config:
       apiBearerToken: watsonx-token-canary
@@ -149,9 +152,12 @@ providers:
 providers:
   - id: openai:gpt-4o-mini
     config:
-      apiBaseUrl: '{{ env.OPENAI_API_BASE_URL }}'
+      apiBaseUrl: '{{ env.GATEWAY_URL }}'
       headers:
         Authorization: 'Bearer {{ env.AWS_PROFILE }}'
+    env:
+      GATEWAY_URL: http://localhost:9000/v1
+      GATEWAY_SECRET: header-secret-canary
 env:
   OPENAI_API_BASE_URL: http://localhost:9000/v1
   AWS_PROFILE: header-secret-canary
@@ -160,9 +166,10 @@ env:
       const res = await request(app).get(endpoint).expect(200);
       expect(res.body.config.env).toEqual({ OPENAI_API_BASE_URL: 'http://localhost:9000/v1' });
       expect(res.body.config.providers[0].config).toEqual({
-        apiBaseUrl: '{{ env.OPENAI_API_BASE_URL }}',
+        apiBaseUrl: '{{ env.GATEWAY_URL }}',
         headers: { Authorization: 'Bearer {{ env.AWS_PROFILE }}' },
       });
+      expect(res.body.config.providers[0].env).toEqual({ GATEWAY_URL: 'http://localhost:9000/v1' });
       expect(res.text).not.toContain('header-secret-canary');
     });
 
@@ -207,15 +214,22 @@ providers:
       await request(app).get(endpoint).expect(200, { config: null });
     });
 
-    it.each(['providers: [fake-invalid-secret', 'providers: 1'])(
-      'returns a generic error for an invalid config',
-      async (content) => {
-        await mockDefaultFiles({ 'promptfooconfig.yaml': content });
-        await request(app)
-          .get(endpoint)
-          .expect(500, { error: 'Failed to load the default eval draft' });
-      },
-    );
+    it.each([
+      'providers: [fake-invalid-secret',
+      'providers: 1',
+      `providers:
+  - id: http
+    config:
+      request: |
+        GET / HTTP/1.1
+        Authorization: Bearer header-canary
+        Cookie: session=cookie-canary`,
+    ])('returns a generic error for an invalid config', async (content) => {
+      await mockDefaultFiles({ 'promptfooconfig.yaml': content });
+      await request(app)
+        .get(endpoint)
+        .expect(500, { error: 'Failed to load the default eval draft' });
+    });
   });
 
   describe('POST /api/configs', () => {
