@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -24,6 +25,8 @@ import { createDeferred, mockProcessEnv } from '../util/utils';
 import type { LockRecoveryProbeResult } from './fixtures/lockRecoveryProbe';
 import type { ShutdownQueueProbeResult } from './fixtures/shutdownQueueProbe';
 import type { WalCheckpointProbeResult } from './fixtures/walCheckpointProbe';
+
+vi.mock('@libsql/client/node', { spy: true });
 
 vi.mock('../../src/envars', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/envars')>();
@@ -182,6 +185,40 @@ describe('database', () => {
       await closeDb();
       expect(logger.warn).not.toHaveBeenCalled();
       expect(fs.existsSync(getDbPath())).toBe(false);
+    });
+
+    it('migrates and persists through an authenticated libSQL client', async () => {
+      const { createClient } = await import('@libsql/client/node');
+      const actual =
+        await vi.importActual<typeof import('@libsql/client/node')>('@libsql/client/node');
+      const { runDbMigrations } = await import('../../src/migrate');
+      const url = 'libsql://database.invalid';
+      vi.mocked(getEnvBool).mockReturnValue(false);
+      vi.stubEnv('TURSO_CONNECTION_URL', url);
+      vi.stubEnv('TURSO_AUTH_TOKEN', 'fixture');
+
+      // Authenticate at the client boundary and run real SQL against an isolated store.
+      const connect: typeof createClient = (config) => {
+        expect(config).toMatchObject({ url, authToken: 'fixture' });
+        const client = actual.createClient({
+          url: pathToFileURL(path.join(tempConfigDir, 'hosted.db')).href,
+        });
+        Object.defineProperty(client, 'protocol', { value: 'http' });
+        return client;
+      };
+
+      vi.mocked(createClient).mockImplementationOnce(connect);
+      await runDbMigrations();
+      const db = await getDb();
+      await db.run("INSERT INTO datasets (id, tests) VALUES ('saved', '[]')");
+      await expect(
+        db.run("INSERT INTO datasets (id, tests) VALUES ('saved', '[]')"),
+      ).rejects.toThrow();
+      await closeDb();
+
+      vi.mocked(createClient).mockImplementationOnce(connect);
+      const reopened = await getDbIfExists();
+      await expect(reopened?.all('SELECT id FROM datasets')).resolves.toEqual([{ id: 'saved' }]);
     });
 
     it('keeps tests in memory even with a hosted URL', async () => {

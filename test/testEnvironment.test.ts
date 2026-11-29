@@ -31,6 +31,8 @@ it('isolates inherited application settings in a fresh backend test worker', () 
           DOTENV_CONFIG_ENCODING: 'utf16le',
           DOTENV_OVERRIDE: 'true',
           DOTENV_CONFIG_OVERRIDE: 'true',
+          TURSO_CONNECTION_URL: 'libsql://host-database.invalid',
+          TURSO_AUTH_TOKEN: 'fixture-token',
           PROMPTFOO_AUTHOR: 'host-author',
           PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true',
           OPENAI_API_BASE_URL: 'https://host-gateway.invalid/v1',
