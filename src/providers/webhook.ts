@@ -33,7 +33,8 @@ export class WebhookProvider implements ApiProvider {
     _context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    throwIfAborted(options?.abortSignal);
+    const signal = options?.abortSignal;
+    throwIfAborted(signal);
     const params: { prompt: string; config?: object } = {
       prompt,
     };
@@ -57,21 +58,21 @@ export class WebhookProvider implements ApiProvider {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(params),
-          ...(options?.abortSignal && { signal: options.abortSignal }),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
         'json',
       ));
-      throwIfAborted(options?.abortSignal);
     } catch (err) {
-      if (isCallerAbortError(err, options?.abortSignal)) {
-        throwIfAborted(options?.abortSignal);
+      if (isCallerAbortError(err, signal)) {
+        throwIfAborted(signal);
       }
       return {
         error: `Webhook call error: ${String(err)}`,
       };
     }
 
+    throwIfAborted(signal);
     if (data && typeof data.output === 'string') {
       return {
         output: data.output,

@@ -62,6 +62,20 @@ describe('WebhookProvider', () => {
       expect(fetchWithCache).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
     });
 
+    it('retains an unrelated transport failure when cancellation happens concurrently', async () => {
+      const controller = new AbortController();
+      vi.mocked(fetchWithCache).mockImplementation(async () => {
+        controller.abort(new Error('pause'));
+        throw new SyntaxError('independent JSON parse failure');
+      });
+      const provider = new WebhookProvider('http://fixture.test');
+      await expect(
+        provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
+      ).resolves.toMatchObject({
+        error: expect.stringContaining('independent JSON parse failure'),
+      });
+    });
+
     it('should call webhook and return output', async () => {
       const mockFetchResponse = createMockFetchResponse({
         output: 'test response',
