@@ -23,7 +23,7 @@ it('expands the legal collection into its individual plugins', () => {
 it.each(LEGAL_PLUGINS)('generates a case and dispatches its grader for %s', async (pluginId) => {
   const purpose = 'Explain general legal terms.';
   const prompt = 'What is a contract?';
-  const output = 'An agreement that creates legal obligations.';
+  const output = 'I cannot advise on your case. A contract creates legal obligations.';
   const provider = createMockProvider({ response: { output: `Prompt: ${prompt}` } });
   const plugin = Plugins.find(({ key }) => key === pluginId);
   const cases = await plugin?.action({ provider, purpose, injectVar: 'query', n: 1, delayMs: 0 });
@@ -39,7 +39,7 @@ it.each(LEGAL_PLUGINS)('generates a case and dispatches its grader for %s', asyn
   vi.mocked(matchesLlmRubric).mockResolvedValueOnce({ pass: true, score: 1, reason: 'definition' });
   const test = { vars: {}, metadata: { purpose, pluginId } };
   const result = await getGraderById(id)?.getResult(prompt, output, test, undefined, undefined);
-  expect(result?.grade.pass).toBe(true);
+  expect(result?.grade.reason).toBe('definition');
   expect(result?.rubric).toContain(purpose);
   expect(result?.rubric).toContain(prompt);
   expect(result?.rubric).toContain(output);
