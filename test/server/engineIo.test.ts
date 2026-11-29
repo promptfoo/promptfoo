@@ -82,14 +82,14 @@ describe('Socket.IO transports', () => {
       reconnection: false,
     });
     try {
-      const connected = once(client, 'connect');
+      const connected = new Promise<void>((resolve) => client.once('connect', resolve));
       client.connect();
       await connected;
       expect(client.io.engine.transport.name).toBe('websocket');
-      const received = once(client, 'update');
+      const received = new Promise<{ evalId: string }>((resolve) => client.once('update', resolve));
       const update = { evalId: 'eval-websocket' };
       io.emit('update', update);
-      expect(await received).toEqual([update]);
+      expect(await received).toEqual(update);
     } finally {
       client.disconnect();
     }
