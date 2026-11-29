@@ -102,34 +102,25 @@ export class LlamaProvider implements ApiProvider {
     }
 
     try {
-      const output = data.content;
-      const finishReason =
-        data.stop_type === 'limit'
-          ? 'length'
-          : data.stop_type === 'eos' || data.stop_type === 'word'
-            ? 'stop'
-            : undefined;
-      const promptTokens = data.tokens_evaluated;
-      const completionTokens = data.tokens_predicted;
-      const tokenUsage =
-        promptTokens !== undefined || completionTokens !== undefined
-          ? {
-              prompt: promptTokens,
-              completion: completionTokens,
-              ...(promptTokens !== undefined && completionTokens !== undefined
-                ? { total: promptTokens + completionTokens }
-                : {}),
-            }
-          : undefined;
-      return withResponseCacheMetadata(
-        {
-          output,
-          ...(finishReason !== undefined && { finishReason }),
-          ...(tokenUsage !== undefined && { tokenUsage }),
-          latencyMs,
-        },
-        cached,
-      );
+      const response: ProviderResponse = { output: data.content, latencyMs };
+      if (data.stop_type === 'limit') {
+        response.finishReason = 'length';
+      } else if (data.stop_type === 'eos' || data.stop_type === 'word') {
+        response.finishReason = 'stop';
+      }
+
+      const { tokens_evaluated: promptTokens, tokens_predicted: completion } = data;
+      if (typeof promptTokens === 'number') {
+        response.tokenUsage = { prompt: promptTokens };
+      }
+      if (typeof completion === 'number') {
+        response.tokenUsage ??= {};
+        response.tokenUsage.completion = completion;
+        if (typeof promptTokens === 'number') {
+          response.tokenUsage.total = promptTokens + completion;
+        }
+      }
+      return withResponseCacheMetadata(response, cached);
     } catch (err) {
       return {
         error: `API response error: ${String(err)}: ${JSON.stringify(data)}`,
