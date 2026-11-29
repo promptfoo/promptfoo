@@ -545,6 +545,48 @@ describe('DownloadMenu', () => {
       expect(button).not.toBeDisabled();
     });
 
+    it('disables the button for a passing test with a skipped provider', () => {
+      const passingRow = createPassingTableRow();
+      vi.mocked(useResultsViewStore).mockReturnValue({
+        table: {
+          head: {
+            ...mockTable.head,
+            prompts: [...mockTable.head.prompts, { provider: 'provider2', label: 'label2' }],
+          },
+          body: [{ ...passingRow, outputs: [null, ...passingRow.outputs] }],
+        },
+        config: mockConfig,
+        evalId: mockEvalId,
+      });
+
+      renderDownloadDialog();
+
+      expect(screen.getByRole('button', { name: 'Download Failed Tests' })).toBeDisabled();
+    });
+
+    it('exports only tests with a failed result when some providers were skipped', async () => {
+      const [failedRow, passingRow] = mockTable.body;
+      vi.mocked(useResultsViewStore).mockReturnValue({
+        table: {
+          head: {
+            ...mockTable.head,
+            prompts: [...mockTable.head.prompts, { provider: 'provider2', label: 'label2' }],
+          },
+          body: [
+            { ...failedRow, outputs: [...failedRow.outputs, null] },
+            { ...passingRow, outputs: [null, ...passingRow.outputs] },
+          ],
+        },
+        config: mockConfig,
+        evalId: mockEvalId,
+      });
+
+      renderDownloadDialog();
+      await userEvent.click(screen.getByRole('button', { name: 'Download Failed Tests' }));
+
+      expect(yaml.load(await readDownloadedBlob())).toMatchObject({ tests: [failedRow.test] });
+    });
+
     it('handles edge case with empty body array', async () => {
       vi.mocked(useResultsViewStore).mockReturnValue({
         table: {
