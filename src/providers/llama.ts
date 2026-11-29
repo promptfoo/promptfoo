@@ -1,7 +1,11 @@
 import { fetchWithCache } from '../cache';
-import { isCallerAbortError } from '../util/fetch/requestSignal';
 import { resolveProviderEnv } from './env';
-import { getRequestTimeoutMs, shouldBustProviderCache, throwIfAborted } from './shared';
+import {
+  getRequestTimeoutMs,
+  rethrowCallerAbort,
+  shouldBustProviderCache,
+  throwIfAborted,
+} from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -60,7 +64,8 @@ export class LlamaProvider implements ApiProvider {
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    throwIfAborted(options?.abortSignal);
+    const signal = options?.abortSignal;
+    throwIfAborted(signal);
     const body = {
       prompt,
       n_predict: this.config?.n_predict ?? 512,
@@ -100,22 +105,20 @@ export class LlamaProvider implements ApiProvider {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(body),
-          ...(options?.abortSignal && { signal: options.abortSignal }),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
         'json',
         shouldBustProviderCache(context),
       ));
-      throwIfAborted(options?.abortSignal);
     } catch (err) {
-      if (isCallerAbortError(err, options?.abortSignal)) {
-        throwIfAborted(options?.abortSignal);
-      }
+      rethrowCallerAbort(err, signal);
       return {
         error: `API call error: ${String(err)}`,
       };
     }
 
+    throwIfAborted(signal);
     try {
       return {
         output: data.content,

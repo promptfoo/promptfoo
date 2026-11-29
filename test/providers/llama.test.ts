@@ -54,29 +54,38 @@ describe('LlamaProvider', () => {
     beforeEach(() => {
       vi.clearAllMocks();
     });
-    it('rejects pre-cancelled calls without starting transport', async () => {
-      const controller = new AbortController();
-      controller.abort(new Error('stopped'));
-      await expect(
-        new LlamaProvider(modelName).callApi(prompt, undefined, {
-          abortSignal: controller.signal,
-        }),
-      ).rejects.toMatchObject({ name: 'AbortError', message: 'stopped' });
-      expect(fetchWithCache).not.toHaveBeenCalled();
-    });
 
-    it('passes cancellation to transport and propagates cancellation', async () => {
+    it.each(['before', 'during', 'late'])('propagates cancellation %s transport', async (stage) => {
       const controller = new AbortController();
       vi.mocked(fetchWithCache).mockImplementation(async (_url, options) => {
         expect(options?.signal).toBe(controller.signal);
-        controller.abort(new Error('stopped in flight'));
-        throw controller.signal.reason;
+        controller.abort(new Error('stopped'));
+        if (stage === 'during') {
+          throw controller.signal.reason;
+        }
+        return createMockFetchResponse({ content: 'late result' });
       });
+      if (stage === 'before') {
+        controller.abort(new Error('stopped'));
+      }
       await expect(
-        new LlamaProvider(modelName).callApi(prompt, undefined, {
-          abortSignal: controller.signal,
-        }),
-      ).rejects.toMatchObject({ name: 'AbortError', message: 'stopped in flight' });
+        new LlamaProvider(modelName).callApi(prompt, undefined, { abortSignal: controller.signal }),
+      ).rejects.toMatchObject({ name: 'AbortError', message: 'stopped' });
+      expect(fetchWithCache).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
+    });
+
+    it('retains an unrelated transport failure when cancellation happens concurrently', async () => {
+      const controller = new AbortController();
+      vi.mocked(fetchWithCache).mockImplementation(async () => {
+        controller.abort(new Error('pause'));
+        throw new SyntaxError('independent JSON parse failure');
+      });
+      const provider = new LlamaProvider('fixture');
+      await expect(
+        provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
+      ).resolves.toMatchObject({
+        error: expect.stringContaining('independent JSON parse failure'),
+      });
     });
 
     it.each([
