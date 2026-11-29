@@ -60,7 +60,7 @@ export function parseFileUrl(
   const rubyEnd = filePath.lastIndexOf('.rb:');
   if (rubyEnd >= 0 && !fileExists?.(filePath)) {
     const method = filePath.slice(rubyEnd + 4);
-    if (!/[:\\/]/.test(method.replaceAll('::', ''))) {
+    if (!/[:\\/]/.test(method.replace(/::/g, ''))) {
       return { filePath: filePath.slice(0, rubyEnd + 3), functionName: method };
     }
   }
