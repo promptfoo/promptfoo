@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process';
-import { createServer, type Server } from 'node:http';
+import http, { createServer, type Server } from 'node:http';
 import { type AddressInfo, createConnection } from 'node:net';
 import type { Duplex } from 'node:stream';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocketServer } from 'ws';
 import { createBedrockRequestHandler } from '../../src/providers/bedrock/util';
 import { OpenAiLiveProvider } from '../../src/providers/openai/live';
@@ -33,6 +33,17 @@ describe('provider PAC proxies', () => {
   let upgrades: string[];
   let connects: string[];
   let tunnels: Set<Duplex>;
+
+  beforeAll(() => {
+    // get-uri uses the global agent, which can retain a proxy from Node startup.
+    const previous = http.globalAgent;
+    const local = new http.Agent();
+    http.globalAgent = local;
+    return () => {
+      http.globalAgent = previous;
+      local.destroy();
+    };
+  });
 
   beforeEach(async () => {
     restoreEnv = mockProcessEnv({
@@ -216,7 +227,7 @@ it('bounds malformed FTP directory listing parsing in the installed PAC dependen
          load = createRequire(load.resolve(name));
        }
        const { parseList } = load('basic-ftp');
-       const bad = '-rw-r--r--r-- 1 ' + 'a '.repeat(100000) + '!';
+       const bad = '-rw-r--r-- 1 ' + 'a '.repeat(100000) + '!';
        const good = '-rw-r--r-- 1 owner group 12 Jan 01 2024 proxy.pac';
        const files = parseList(bad + '\\r\\n' + good);
        if (files.length !== 1 || files[0].name !== 'proxy.pac') process.exit(1);`,
