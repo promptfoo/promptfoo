@@ -177,18 +177,24 @@ export class TraceStore {
         return { stored: true };
       }
 
-      // Each span can bind ten columns. Stay below SQLite's portable 999-parameter
-      // limit, and keep the original all-or-nothing behavior across batches.
+      // Ten parameters per span must fit SQLite's portable limit of 999 per statement.
       const batchSize = 90;
-      await db.transaction(async (tx) => {
-        for (let i = 0; i < spanRecords.length; i += batchSize) {
-          await tx
-            .insert(spansTable)
-            .values(spanRecords.slice(i, i + batchSize))
-            .onConflictDoNothing({ target: [spansTable.traceId, spansTable.spanId] })
-            .run();
+      const insert = (offset: number) =>
+        db
+          .insert(spansTable)
+          .values(spanRecords.slice(offset, offset + batchSize))
+          .onConflictDoNothing({ target: [spansTable.traceId, spansTable.spanId] });
+
+      if (spanRecords.length <= batchSize) {
+        await insert(0).run();
+      } else {
+        // libSQL batches are atomic and retain the connection's lock retry policy.
+        const rest = [];
+        for (let offset = batchSize; offset < spanRecords.length; offset += batchSize) {
+          rest.push(insert(offset));
         }
-      });
+        await db.batch([insert(0), ...rest]);
+      }
       logger.debug(
         `[TraceStore] Successfully added ${spanRecords.length} spans to trace ${traceId}`,
       );

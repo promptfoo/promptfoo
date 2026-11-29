@@ -37,24 +37,24 @@ describe('TraceStore span persistence', () => {
     return traceStore;
   }
 
-  it('persists large span exports without exceeding SQLite parameter limits', async () => {
-    const store = await createTrace('large-export');
-    const spans = Array.from({ length: 12_000 }, (_, i) => ({
+  function makeSpans(length: number) {
+    return Array.from({ length }, (_, i) => ({
       spanId: String(i),
       name: 'operation',
       startTime: i,
     }));
+  }
+
+  it('persists large span exports without exceeding SQLite parameter limits', async () => {
+    const store = await createTrace('large-export');
+    const spans = makeSpans(12_000);
     await store.addSpans('large-export', [...spans, spans[0]]);
     expect(await store.getSpans('large-export')).toHaveLength(12_000);
   });
 
   it('rolls back the entire export if a later batch fails', async () => {
     const store = await createTrace('failed-export');
-    const spans = Array.from({ length: 200 }, (_, i) => ({
-      spanId: String(i),
-      name: 'operation',
-      startTime: i,
-    }));
+    const spans = makeSpans(200);
     spans.push({ spanId: 'invalid', name: 'operation', startTime: Number.NaN });
     await expect(store.addSpans('failed-export', spans)).rejects.toThrow();
     expect(await store.getSpans('failed-export')).toHaveLength(0);
