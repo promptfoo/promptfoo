@@ -631,7 +631,7 @@ Without the `file://` prefix, values are passed as plain strings to your provide
 | Text files              | Loaded as string    | Any use case      |
 | YAML/JSON               | Loaded as JSON text | Structured data   |
 
-Nested fields in an inline object or array can load `.txt`, `.md`, `.json`, `.jsonl`, `.yaml`, `.yml`, `.csv`, `.tsv`, `.xml`, and `.html` files. Other nested references stay literal. Nested paths resolve relative to the file that declares the test. The prompt receives the file contents, and the saved result’s variables retain the `file://` references.
+Nested fields in an inline object or array can load `.txt`, `.md`, `.json`, `.jsonl`, `.yaml`, `.yml`, `.csv`, `.tsv`, `.xml`, and `.html` files. Other nested references stay literal. Transforms and extension hooks can reuse declared references. New nested file paths they create stay literal. Nested paths resolve relative to the file that declares the test. The prompt receives the file contents, and the saved result’s variables retain the `file://` references.
 
 After loading a nested file, an iterative red team strategy can load a scalar `file://` or `package:` reference again only if the variable name and URI match the initial render.
 
