@@ -8,13 +8,12 @@ export function referenceHash(ref: string): string {
   return 'sha256:' + createHash('sha256').update(ref).digest('hex');
 }
 
+export function isVarReference(value: unknown): value is string {
+  return typeof value === 'string' && (value.startsWith('file://') || value.startsWith('package:'));
+}
+
 export function isImportedReference(ref: unknown, hashes?: ReadonlySet<string>): boolean {
-  return Boolean(
-    hashes?.size &&
-      typeof ref === 'string' &&
-      (ref.startsWith('file://') || ref.startsWith('package:')) &&
-      hashes.has(referenceHash(ref)),
-  );
+  return Boolean(hashes?.size && isVarReference(ref) && hashes.has(referenceHash(ref)));
 }
 
 // Expansion historically uses the first element, even for mixed arrays.
@@ -33,8 +32,8 @@ function isContainer(value: unknown): value is object {
 }
 
 export function collectVarReferences(value: unknown, seen = new WeakSet<object>()): string[] {
-  if (typeof value === 'string') {
-    return value.startsWith('file://') || value.startsWith('package:') ? [value] : [];
+  if (isVarReference(value)) {
+    return [value];
   }
   if (!isContainer(value) || seen.has(value)) {
     return [];

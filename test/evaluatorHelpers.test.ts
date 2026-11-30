@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import * as fs from 'fs';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { referenceHash } from '../src/evaluator/varFileReferences';
+import { loadedNestedFiles, referenceHash } from '../src/evaluator/varFileReferences';
 import {
   type AfterEachExtensionHookContext,
   collectFileMetadata,
@@ -389,6 +389,30 @@ describe('evaluatorHelpers', () => {
       const next = { ...vars, doc: { ...original, right: { ...shared } } };
       expect(await renderPrompt(prompt, next)).toBe('report|report|file://report.txt');
       expect(fs.readFileSync).toHaveBeenCalledTimes(1);
+    });
+
+    it('only re-runs scalar loaders already used before a strategy transforms imported data', async () => {
+      const uri = 'file://private.txt';
+      const script = 'package:missing:run';
+      vi.mocked(fs.readFileSync)
+        .mockReturnValueOnce(uri)
+        .mockReturnValueOnce(JSON.stringify({ script }))
+        .mockReturnValueOnce('original')
+        .mockReturnValueOnce('updated');
+      const scalar = 'file://authored.txt';
+      const vars = { doc: { path: 'file://source.txt', json: 'file://source.json' }, scalar };
+      const prompt = toPrompt('{{copy}}|{{script}}|{{scalar}}');
+      await renderPrompt(prompt, vars, undefined, undefined, undefined, new Set(['doc']));
+      const next = {
+        ...vars,
+        scalar,
+        copy: vars.doc.path,
+        script: JSON.parse(vars.doc.json).script,
+      };
+      expect(await renderPrompt(prompt, next)).toBe(`${uri}|${script}|updated`);
+      Reflect.deleteProperty(next, loadedNestedFiles);
+      expect(await renderPrompt(prompt, { ...next, scalar: uri })).toBe(`${uri}|${script}|${uri}`);
+      expect(fs.readFileSync).toHaveBeenCalledTimes(4);
     });
 
     it('should not load file references from runtime or output vars', async () => {

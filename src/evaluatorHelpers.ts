@@ -6,8 +6,10 @@ import { getEnvBool } from './envars';
 import { importModule } from './esm';
 import {
   isImportedReference,
+  isVarReference,
   loadedNestedFiles,
   mapVarFileReferences,
+  referenceHash,
 } from './evaluator/varFileReferences';
 import { getPrompt as getHeliconePrompt } from './integrations/helicone';
 import { getPrompt as getLangfusePrompt } from './integrations/langfuse';
@@ -253,10 +255,12 @@ function detectMimeFromBase64(base64Data: string): string | null {
 // Enumerable symbols survive strategy-level object spreads without changing serialized vars.
 const runtimeFileVarNames = Symbol('runtimeFileVarNames');
 const importedFileRefs = Symbol('importedFileRefs');
+const scalarFileRefs = Symbol('scalarFileRefs');
 
 type FileVars = Record<string, VarValue> & {
   [runtimeFileVarNames]?: ReadonlySet<string>;
   [importedFileRefs]?: ReadonlySet<string>;
+  [scalarFileRefs]?: ReadonlyMap<string, string>;
   [loadedNestedFiles]?: Map<string, { source: unknown; contents: Map<string, string> }>;
 };
 
@@ -329,6 +333,8 @@ export async function renderPrompt(
   const fileVars = vars as FileVars;
   const runtimeVars = fileVars[runtimeFileVarNames] ?? [];
   const imported = fileVars[importedFileRefs];
+  const priorScalars = fileVars[scalarFileRefs];
+  const scalarRefs = nestedFileVarNames?.size ? new Map<string, string>() : undefined;
   const skipVars = [...(skipRenderVars ?? []), ...runtimeVars];
   let basePrompt = prompt.raw;
 
@@ -338,11 +344,17 @@ export async function renderPrompt(
 
   // Load files
   for (const [varName, value] of Object.entries(vars)) {
-    if (isImportedReference(value, imported)) {
+    if (
+      isImportedReference(value, imported) ||
+      (priorScalars && isVarReference(value) && priorScalars.get(varName) !== referenceHash(value))
+    ) {
       skipVars.push(varName);
     }
     if (skipVars.includes(varName) || isRuntimeVar(varName)) {
       continue;
+    }
+    if (scalarRefs && isVarReference(value)) {
+      scalarRefs.set(varName, referenceHash(value));
     }
 
     if (typeof value === 'string' && value.startsWith('file://')) {
@@ -482,6 +494,12 @@ export async function renderPrompt(
     } else if (value !== null && typeof value === 'object') {
       await renderNestedFiles(fileVars, varName, nestedFileVarNames?.has(varName) ?? false);
     }
+  }
+
+  // Transforms can promote nested file contents into scalars. Keep original scalar
+  // permissions for strategy and grader renders, even after dropping the content cache.
+  if (scalarRefs && fileVars[loadedNestedFiles]) {
+    fileVars[scalarFileRefs] = scalarRefs;
   }
 
   // Apply prompt functions
