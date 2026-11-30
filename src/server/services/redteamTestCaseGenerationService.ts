@@ -197,7 +197,7 @@ function resolveMaxTurns(strategyConfigRecord: Record<string, unknown>, maxTurns
   }
   const configMaxTurns = strategyConfigRecord['maxTurns'];
   if (typeof configMaxTurns === 'number') {
-    return Number(configMaxTurns);
+    return configMaxTurns;
   }
   return DEFAULT_MULTI_TURN_MAX_TURNS;
 }

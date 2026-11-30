@@ -183,7 +183,7 @@
     "ibm-cloud-sdk-core": "5.6.2"
   },
   "devDependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.327",
+    "@anthropic-ai/claude-agent-sdk": "0.3.330",
     "@asteasolutions/zod-to-openapi": "^9.1.0",
     "@aws-sdk/client-bedrock-agent-runtime": "^3.1045.0",
     "@aws-sdk/client-bedrock-runtime": "^3.1045.0",
@@ -191,7 +191,7 @@
     "@aws-sdk/client-sagemaker-runtime": "^3.1045.0",
     "@aws-sdk/credential-provider-sso": "^3.972.16",
     "@aws/bedrock-token-generator": "^1.1.0",
-    "@biomejs/biome": "2.6.7",
+    "@biomejs/biome": "2.6.8",
     "@fal-ai/client": "~1.11.0",
     "@ibm-cloud/watsonx-ai": "^1.7.17",
     "@langfuse/client": "^6.1.0",
@@ -250,10 +250,10 @@
     "@fal-ai/client": "~1.11.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@modelcontextprotocol/server-filesystem": "2.3.0",
-    "@opencode-ai/sdk": "^1.19.4",
+    "@opencode-ai/sdk": "^1.19.6",
     "@smithy/node-http-handler": "^4.4.14",
     "google-auth-library": "^11.3.4",
-    "hono": "^4.13.18",
+    "hono": "^4.13.19",
     "natural": "^8.2.6",
     "node-sql-parser": "^5.4.0",
     "pdf-parse": "^2.4.5",
@@ -261,7 +261,7 @@
     "sharp": "^0.35.5"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.10.0",
+    "@anthropic-ai/sdk": "1.12.0",
     "@apidevtools/json-schema-ref-parser": "^16.0.5",
     "@hono/node-server": "2.1.9",
     "@inquirer/checkbox": "^5.2.8",
