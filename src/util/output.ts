@@ -150,9 +150,17 @@ async function collectJsonlResultsAfterPersistenceFailure(streams: string[], eva
   const finalResults = new Map<string, EvaluateResult>();
   const put = (result: EvaluateResult) => finalResults.set(getResultIndexKey(result), result);
 
+  const unreadable = new Map<string, unknown>();
   for (const stream of streams) {
-    for (const result of await readStreamedJsonlResults(stream)) {
-      put(result);
+    let target = stream;
+    try {
+      target = await resolveJsonlOutputPath(stream);
+      for (const result of await readStreamedJsonlResults(target)) {
+        put(result);
+      }
+    } catch (error) {
+      // Never replace a stream whose rows could not be recovered.
+      unreadable.set(path.resolve(target), error);
     }
   }
   for await (const batchResults of evalRecord.fetchResultsBatched()) {
@@ -166,7 +174,7 @@ async function collectJsonlResultsAfterPersistenceFailure(streams: string[], eva
   for (const result of evalRecord.getFinalJsonlResults()) {
     put(result);
   }
-  return Array.from(finalResults.values());
+  return { rows: Array.from(finalResults.values()), unreadable };
 }
 
 async function getExistingFileMode(outputPath: string): Promise<number | undefined> {
@@ -537,7 +545,17 @@ export async function writeOutput(
   outputPath: string,
   evalRecord: Eval,
   shareableUrl: string | null,
-  options: OutputOptions & { recoveredJsonl?: EvaluateResult[] } = {},
+  options: OutputOptions = {},
+) {
+  return writeReport(outputPath, evalRecord, shareableUrl, options);
+}
+
+async function writeReport(
+  outputPath: string,
+  evalRecord: Eval,
+  shareableUrl: string | null,
+  options: OutputOptions,
+  recovery?: Awaited<ReturnType<typeof collectJsonlResultsAfterPersistenceFailure>>,
 ) {
   if (outputPath.match(/^https:\/\/docs\.google\.com\/spreadsheets\//)) {
     const table = await evalRecord.getTable();
@@ -653,10 +671,14 @@ export async function writeOutput(
       await fsPromises.mkdir(path.dirname(jsonlOutputPath), { recursive: true });
     }
     const outputMode = await getExistingFileMode(jsonlOutputPath);
-    const recoveredResults = evalRecord.resultPersistenceFailed
-      ? (options.recoveredJsonl ??
-        (await collectJsonlResultsAfterPersistenceFailure([jsonlOutputPath], evalRecord)))
-      : undefined;
+    if (evalRecord.resultPersistenceFailed) {
+      recovery ??= await collectJsonlResultsAfterPersistenceFailure([jsonlOutputPath], evalRecord);
+      const target = path.resolve(jsonlOutputPath);
+      if (recovery.unreadable.has(target)) {
+        throw recovery.unreadable.get(target);
+      }
+    }
+    const recoveredResults = recovery?.rows;
     const tempOutputPath = path.join(
       path.dirname(jsonlOutputPath),
       `.promptfoo-${randomUUID()}.tmp`,
@@ -753,7 +775,7 @@ export async function writeMultipleOutputs(
   shareableUrl: string | null,
 ) {
   // Recover once from the original streams before rewriting any JSONL destination.
-  let recovery: Promise<EvaluateResult[]> | undefined;
+  let recovery: ReturnType<typeof collectJsonlResultsAfterPersistenceFailure> | undefined;
   const results = await Promise.allSettled(
     outputPaths.map(async (outputPath) => {
       if (evalRecord.resultPersistenceFailed && getOutputFileFormat(outputPath) === 'jsonl') {
@@ -761,9 +783,7 @@ export async function writeMultipleOutputs(
           getJsonlOutputPaths(evalRecord.config.outputPath),
           evalRecord,
         );
-        return writeOutput(outputPath, evalRecord, shareableUrl, {
-          recoveredJsonl: await recovery,
-        });
+        return writeReport(outputPath, evalRecord, shareableUrl, {}, await recovery);
       }
       return writeOutput(outputPath, evalRecord, shareableUrl);
     }),
