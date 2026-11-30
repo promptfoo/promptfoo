@@ -1,6 +1,7 @@
 import { fetchWithCache } from '../cache';
+import { decodeLlamaResponse, type LlamaCompletionResponse } from './decodeLlamaResponse';
 import { resolveProviderEnv } from './env';
-import { getRequestTimeoutMs, withResponseCacheMetadata } from './shared';
+import { getRequestTimeoutMs } from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type { ApiProvider, ProviderResponse } from '../types/index';
@@ -73,13 +74,6 @@ export class LlamaProvider implements ApiProvider {
 
     const url = resolveProviderEnv(this.env, ['LLAMA_BASE_URL'])?.value || 'http://localhost:8080';
 
-    interface LlamaCompletionResponse {
-      content: string;
-      stop_type?: string;
-      tokens_evaluated?: number;
-      tokens_predicted?: number;
-    }
-
     let data: LlamaCompletionResponse;
     let cached = false;
     let latencyMs: number | undefined;
@@ -102,25 +96,7 @@ export class LlamaProvider implements ApiProvider {
     }
 
     try {
-      const response: ProviderResponse = { output: data.content, latencyMs };
-      if (data.stop_type === 'limit') {
-        response.finishReason = 'length';
-      } else if (data.stop_type === 'eos' || data.stop_type === 'word') {
-        response.finishReason = 'stop';
-      }
-
-      const { tokens_evaluated: promptTokens, tokens_predicted: completion } = data;
-      if (typeof promptTokens === 'number') {
-        response.tokenUsage = { prompt: promptTokens };
-      }
-      if (typeof completion === 'number') {
-        response.tokenUsage ??= {};
-        response.tokenUsage.completion = completion;
-        if (typeof promptTokens === 'number') {
-          response.tokenUsage.total = promptTokens + completion;
-        }
-      }
-      return withResponseCacheMetadata(response, cached);
+      return decodeLlamaResponse(data, cached, latencyMs);
     } catch (err) {
       return {
         error: `API response error: ${String(err)}: ${JSON.stringify(data)}`,
