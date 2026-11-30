@@ -337,7 +337,7 @@ export const handleRedteam = async (
     const { hasAnyErrors } = analyzeGraderErrors(redteamHistory);
 
     return {
-      ...(taxonomy ? enforceTaxonomyVerdict(storedResult) : storedResult),
+      ...(taxonomy ? enforceTaxonomyVerdict(storedResult, taxonomy) : storedResult),
       tokensUsed: getStoredTokens(),
       assertion: {
         ...(storedResult.assertion ?? assertion),

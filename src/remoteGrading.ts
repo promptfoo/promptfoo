@@ -124,7 +124,7 @@ export async function doRemoteGrading(
     if (!verifiedFindings) {
       delete metadata.taxonomy;
     }
-    return enforceTaxonomyVerdict({
+    const grade = {
       pass: result.pass,
       score: result.score,
       reason: result.reason,
@@ -145,7 +145,8 @@ export async function doRemoteGrading(
             }
           : undefined,
       metadata: cached ? { ...metadata, cachedResponse: true } : result.metadata && metadata,
-    });
+    };
+    return enforceTaxonomyVerdict(grade, taxonomy);
   } catch (error) {
     throw new Error(`Could not perform remote grading: ${error}`);
   }

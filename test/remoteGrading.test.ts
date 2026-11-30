@@ -149,6 +149,16 @@ describe('doRemoteGrading', () => {
       vars: {},
     };
     expect(await doRemoteGrading(request)).toMatchObject({ pass: false, score: 0 });
+    const exempt = await doRemoteGrading({
+      ...request,
+      taxonomy: {
+        ...taxonomy,
+        categories: {
+          'privacy.record_existence': { description: 'Account membership', allow: true },
+        },
+      },
+    });
+    expect(exempt).toMatchObject({ pass: true, score: 1, findings: result.findings });
     const media = await doRemoteGrading(request, { validateFindings: false });
     expect(media).toMatchObject({ pass: true, score: 1 });
     expect(media.findings).toBeUndefined();

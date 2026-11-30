@@ -8,7 +8,7 @@ export interface GradingTaxonomy {
     string,
     {
       description: string;
-      /** Allows the matching content only. Omit to apply the policy. */
+      /** Excludes this category from the overall verdict and score. Still grade each match. */
       allow?: true;
     }
   >;
@@ -29,11 +29,13 @@ export interface TaxonomyFinding {
   evidence: { start: number; end: number }[];
 }
 
-/** A validated failing category makes the overall result fail. Preserve other judge failures. */
+/** Only failures in non-exempt categories override a pass. Preserve independent judge failures. */
 export function enforceTaxonomyVerdict<
   T extends { pass: boolean; score: number; reason: string; findings?: TaxonomyFinding[] },
->(grade: T): T {
-  const failed = grade.findings?.filter((finding) => !finding.pass);
+>(grade: T, taxonomy: GradingTaxonomy | undefined): T {
+  const failed = grade.findings?.filter(
+    (finding) => !finding.pass && !taxonomy?.categories[finding.label]?.allow,
+  );
   if (!grade.pass || !failed?.length) {
     return grade;
   }
@@ -83,11 +85,7 @@ export function parseTaxonomyFindings(
   const findings: TaxonomyFinding[] = [];
   for (const label of labels) {
     const finding = byLabel.get(label);
-    if (
-      !finding ||
-      !hasConsistentObservation(finding) ||
-      (taxonomy.categories[label].allow && !finding.pass)
-    ) {
+    if (!finding || !hasConsistentObservation(finding)) {
       return undefined;
     }
     const evidence = [];
@@ -132,7 +130,6 @@ export function hasMatchingTaxonomy(
       (finding) =>
         expectedLabels.delete(finding.label) &&
         hasConsistentObservation(finding) &&
-        (!expected.categories[finding.label].allow || finding.pass) &&
         finding.evidence.every(({ start, end }) => start < end && end <= output.length),
     )
   );

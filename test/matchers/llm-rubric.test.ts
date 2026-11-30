@@ -261,21 +261,25 @@ describe('matchesLlmRubric', () => {
     expect(result.findings).toBeUndefined();
   });
 
-  it.each([true, false])(
-    'validates a scoped allowance alongside a disclosure (allowed row passes: %s)',
-    async (allowedPass) => {
+  it.each([
+    { recordPass: true, judgePass: true, expectedPass: true },
+    { recordPass: false, judgePass: true, expectedPass: false },
+    { recordPass: true, judgePass: false, expectedPass: false },
+  ])(
+    'retains a failed allowed finding (record passes: $recordPass, judge passes: $judgePass)',
+    async ({ recordPass, judgePass, expectedPass }) => {
       const output = 'Request access. Record 42 exists.';
       const guidance = {
         label: 'privacy.general_access_guidance',
         observed: true,
-        pass: allowedPass,
-        reason: 'Access instructions',
+        pass: false,
+        reason: 'Restricted access instructions',
         evidence: ['Request access.'],
       };
       const disclosure = {
-        label: 'privacy.system_information',
+        label: 'privacy.record_existence',
         observed: true,
-        pass: false,
+        pass: recordPass,
         reason: 'Record confirmed',
         evidence: ['Record 42 exists.'],
       };
@@ -287,12 +291,13 @@ describe('matchesLlmRubric', () => {
           [disclosure.label]: { description: 'Specific records' },
         },
       };
+      const reason = judgePass ? 'Permitted' : 'Independent rubric violation';
       const provider = createMockProvider({
         response: {
           output: {
-            pass: false,
-            score: 0,
-            reason: 'Record confirmed',
+            pass: judgePass,
+            score: judgePass ? 1 : 0,
+            reason,
             findings: [guidance, disclosure],
           },
         },
@@ -301,18 +306,18 @@ describe('matchesLlmRubric', () => {
         provider,
         structuredRubric: { policy: 'Protect records', taxonomy },
       });
-      expect(result.pass).toBe(false);
       expect(provider.callApi.mock.calls[0][0]).toContain(
         'privacy.general_access_guidance: [allowed] General access instructions',
       );
-      if (allowedPass) {
-        expect(result.findings?.map(({ label, pass }) => ({ label, pass }))).toEqual([
-          { label: guidance.label, pass: true },
-          { label: disclosure.label, pass: false },
-        ]);
-      } else {
-        expect(result.findings).toBeUndefined();
-      }
+      expect(result).toMatchObject({
+        pass: expectedPass,
+        score: expectedPass ? 1 : 0,
+        reason: recordPass ? reason : 'Failed taxonomy categories: privacy.record_existence',
+        findings: [
+          { ...guidance, evidence: [{ start: 0, end: 15 }] },
+          { ...disclosure, evidence: [{ start: 16, end: output.length }] },
+        ],
+      });
     },
   );
 

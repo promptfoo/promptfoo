@@ -978,7 +978,7 @@ export async function runJsonGradingPrompt({
     ...trustedResponseMetadata
   } = responseMetadata;
 
-  return enforceTaxonomyVerdict({
+  const grade = {
     assertion,
     pass,
     score,
@@ -997,5 +997,6 @@ export async function runJsonGradingPrompt({
       ...(audioAttached ? { renderedGradingPromptAudio: true } : {}),
       ...(resp.cached ? { cachedResponse: true } : {}),
     },
-  });
+  };
+  return enforceTaxonomyVerdict(grade, taxonomy);
 }
