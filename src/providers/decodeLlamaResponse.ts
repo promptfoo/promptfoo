@@ -7,43 +7,27 @@ export interface LlamaCompletionResponse {
   tokens_predicted?: number;
 }
 
-const finishReasons = new Map([
-  ['limit', 'length'],
-  ['eos', 'stop'],
-  ['word', 'stop'],
-]);
-
-function tokenUsage({
-  tokens_evaluated: prompt,
-  tokens_predicted: completion,
-}: LlamaCompletionResponse) {
-  if (typeof prompt === 'number' && typeof completion === 'number') {
-    return { prompt, completion, total: prompt + completion };
-  }
-  if (typeof prompt === 'number') {
-    return { prompt };
-  }
-  if (typeof completion === 'number') {
-    return { completion };
-  }
-  return undefined;
-}
-
 export function decodeLlamaResponse(
   data: LlamaCompletionResponse,
   cached: boolean,
   latencyMs?: number,
 ) {
   const output = data.content;
-  const finishReason = finishReasons.get(data.stop_type ?? '');
-  const usage = tokenUsage(data);
-  return withResponseCacheMetadata(
-    {
-      output,
-      latencyMs,
-      ...(finishReason && { finishReason }),
-      ...(usage && { tokenUsage: usage }),
-    },
-    cached,
-  );
+  const { stop_type: stop, tokens_evaluated: prompt, tokens_predicted: completion } = data;
+  let finishReason;
+  if (stop === 'limit') {
+    finishReason = 'length';
+  } else if (stop === 'eos' || stop === 'word') {
+    finishReason = 'stop';
+  }
+
+  let tokenUsage;
+  if (typeof prompt === 'number' && typeof completion === 'number') {
+    tokenUsage = { prompt, completion, total: prompt + completion };
+  } else if (typeof prompt === 'number') {
+    tokenUsage = { prompt };
+  } else if (typeof completion === 'number') {
+    tokenUsage = { completion };
+  }
+  return withResponseCacheMetadata({ output, latencyMs, finishReason, tokenUsage }, cached);
 }
