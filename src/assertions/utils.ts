@@ -46,7 +46,7 @@ export function getFinalTest(test: TestCase, assertion: Assertion) {
   }
   ret.options = {
     ...ret.options,
-    provider: assertion.provider ?? grader,
+    provider: assertion.provider || grader,
     rubricPrompt: assertion.rubricPrompt || ret.options?.rubricPrompt,
   };
   return Object.freeze(ret);

@@ -249,7 +249,7 @@ class RedteamProviderManager {
 
     const options = normalizeGraderProvider(test.options, 'defaultTest.options');
     const textProvider = getTextGradingProvider(options?.provider);
-    return gradingFirst ? (textProvider ?? test.provider) : (test.provider ?? textProvider);
+    return gradingFirst ? textProvider || test.provider : test.provider || textProvider;
   }
 
   private resolveProviderCandidate({

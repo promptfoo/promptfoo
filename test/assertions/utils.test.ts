@@ -186,12 +186,13 @@ describe('getFinalTest', () => {
     expect(result.options?.provider).toBe(testProvider);
   });
 
-  it('normalizes graderProvider for direct assertion calls', () => {
+  it('inherits graderProvider when the assertion provider is empty', () => {
     const testProvider = createMockProvider('testProvider');
-    const result = getFinalTest(
-      { options: { graderProvider: testProvider } } as TestCase,
-      createStringAssertion('equals', 'expected value'),
-    );
+    const result = getFinalTest({ options: { graderProvider: testProvider } } as TestCase, {
+      type: 'llm-rubric',
+      value: 'expected value',
+      provider: '',
+    });
 
     expect(result.options?.provider).toBe(testProvider);
     expect(result.options).not.toHaveProperty('graderProvider');
