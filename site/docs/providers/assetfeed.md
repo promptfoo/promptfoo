@@ -15,7 +15,7 @@ description: Configure AssetFeed OCR and embedding models in promptfoo using the
 
 ## Setup
 
-Create a key at [assetfeed.com/api-keys](https://assetfeed.com/api-keys) and set `ASSETFEED_API_KEY` in your shell, or load it from a file with `--env-file`. Plans and credits are listed at [assetfeed.com/pricing](https://assetfeed.com/pricing).
+Create a key at [assetfeed.com/api-keys](https://assetfeed.com/api-keys) and set `ASSETFEED_API_KEY` in your shell, or load it from a file with `--env-file`. Plans and credits are listed at [assetfeed.com/pricing](https://assetfeed.com/pricing). Free accounts get 100 credits a month; requests paid for with free-plan credits may be stored for up to 24 months and used to train AssetFeed models ([inference data policy](https://assetfeed.com/inference-data-policy)).
 
 ```yaml
 providers:
