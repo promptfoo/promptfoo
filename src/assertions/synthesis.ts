@@ -237,6 +237,15 @@ const OUTPUT_CONSTRAINTS = new Set([
   'stopsequences',
 ]);
 
+const OUTPUT_CONFIG_KEYS = new Set([
+  'extrabody',
+  'generationconfig',
+  'outputconfig',
+  'passthrough',
+  'text',
+  'toolconfig',
+]);
+
 // Agent providers also use `tools` for permission lists and presets.
 function hasToolDeclarations(value: unknown): boolean {
   const tools = typeof value === 'string' ? [value] : value;
@@ -275,20 +284,13 @@ function plainTextOverrides(config: Record<string, unknown>): Record<string, unk
     ) {
       overrides[key] = undefined;
     } else if (
-      [
-        'generationconfig',
-        'passthrough',
-        'extrabody',
-        'text',
-        'outputconfig',
-        'toolconfig',
-      ].includes(name)
+      OUTPUT_CONFIG_KEYS.has(name) &&
+      typeof nested === 'object' &&
+      !Array.isArray(nested)
     ) {
-      if (typeof nested === 'object' && !Array.isArray(nested)) {
-        const changes = plainTextOverrides(nested as Record<string, unknown>);
-        if (Object.keys(changes).length) {
-          overrides[key] = { ...nested, ...changes };
-        }
+      const changes = plainTextOverrides(nested as Record<string, unknown>);
+      if (Object.keys(changes).length) {
+        overrides[key] = { ...nested, ...changes };
       }
     }
   }
