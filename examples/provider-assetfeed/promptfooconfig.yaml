@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: AssetFeed OCR and embedding models
 
-# promptfoo reads a `file://` image var and turns it into a base64 data URL.
+# The `image` var is a public image URL. A local `file://` image also works: promptfoo turns it into a base64 data URL.
 prompts:
   - |
     [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "{{image}}"}}]}]
@@ -30,7 +30,7 @@ defaultTest:
 
 tests:
   - vars:
-      image: file://receipt.png
+      image: https://assetfeed.github.io/samples/receipt.png
     assert:
       - type: icontains
         value: 'TOTAL'
