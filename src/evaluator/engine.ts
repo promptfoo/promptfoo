@@ -1150,6 +1150,7 @@ async function buildRunEvalOptions({
 }): Promise<RunEvalOptions[]> {
   const runEvalOptions: RunEvalOptions[] = [];
   const configuredProviderMap = buildConfiguredProviderMap(testSuite.providers);
+
   // Strategies can request the default grader without a test. Resolve references
   // in the evaluation's scoped config too, never in the persisted config.
   const defaultTest = getDefaultTest(testSuite);

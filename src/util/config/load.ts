@@ -34,10 +34,9 @@ import {
   type UnifiedConfig,
   UnifiedConfigSchema,
 } from '../../types/index';
-import { isApiProvider } from '../../types/providers';
+import { isApiProvider, normalizeGraderProvider } from '../../types/providers';
 import { maybeLoadFromExternalFile, pathExists } from '../../util/file';
 import { isJavascriptFile } from '../../util/fileExtensions';
-import { normalizeGraderProvider } from '../../util/gradingProvider';
 import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
 import { PromptSchema } from '../../validators/prompts';

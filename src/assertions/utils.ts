@@ -11,6 +11,14 @@ import type { Assertion, TestCase } from '../types/index';
 
 const clone = Clone();
 
+export function getDefaultGradingTest() {
+  const test = cliState.config?.defaultTest;
+  if (typeof test !== 'object' || test?.options?.graderProvider === undefined) {
+    return test;
+  }
+  return { ...test, options: normalizeGraderProvider(test.options, 'defaultTest.options') };
+}
+
 export function getFinalTest(test: TestCase, assertion: Assertion) {
   // Keep live providers out of the deep copy: their clients can contain cycles.
   const { provider: target, ...fields } = test;

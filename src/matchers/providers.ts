@@ -1,3 +1,4 @@
+import { getDefaultGradingTest } from '../assertions/utils';
 import cliState from '../cliState';
 import logger from '../logger';
 import { loadApiProvider } from '../providers/index';
@@ -10,19 +11,20 @@ import {
   runProviderCallWithAbort,
 } from '../scheduler/providerCallExecutionContext';
 import { createProviderRateLimitOptions, isRateLimitWrapped } from '../scheduler/providerWrapper';
-import {
-  type ApiProvider,
-  type CallApiContextParams,
-  type CallApiOptionsParams,
-  type CancellableEmbeddingProvider,
-  normalizeGraderProvider,
-  type ProviderOptions,
-  type ProviderResponse,
-  type ProviderType,
-  type ProviderTypeMap,
-} from '../types/providers';
 
-import type { GradingConfig, VarValue } from '../types/index';
+import type {
+  ApiProvider,
+  CallApiContextParams,
+  CallApiOptionsParams,
+  CancellableEmbeddingProvider,
+  GradingConfig,
+  ProviderOptions,
+  ProviderResponse,
+  ProviderType,
+  ProviderTypeMap,
+  TestCase,
+  VarValue,
+} from '../types/index';
 
 // These wrappers keep src/matchers' imports of the redteam layer confined to this file.
 // Inlining shouldGenerateRemote (or a context-payload helper) into similarity.ts and
@@ -237,13 +239,13 @@ export async function getGradingProvider(
     }
   } else {
     // No provider specified - check defaultTest providers as fallback
-    const defaultTest = cliState.config?.defaultTest;
-    const defaultTestObj = typeof defaultTest === 'object' ? defaultTest : null;
-    const gradingProvider = normalizeGraderProvider(
-      defaultTestObj?.options,
-      'defaultTest.options',
-    )?.provider;
-    const fallbackProviders = [defaultTestObj?.provider, gradingProvider?.text, gradingProvider];
+    const defaultTest = getDefaultGradingTest();
+    const defaultTestObj = typeof defaultTest === 'object' ? (defaultTest as TestCase) : null;
+    const fallbackProviders = [
+      defaultTestObj?.provider || undefined,
+      defaultTestObj?.options?.provider?.text || undefined,
+      defaultTestObj?.options?.provider || undefined,
+    ];
 
     const cfg = fallbackProviders.find((candidateProvider) => {
       if (!candidateProvider) {
