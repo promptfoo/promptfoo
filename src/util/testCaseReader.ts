@@ -93,37 +93,37 @@ export async function readTestFiles(
     return data;
   }
 
-  const ret: Record<string, string | string[] | object> = {};
-  for (const pathOrGlob of pathOrGlobs) {
-    const resolvedPath = path.resolve(basePath, pathOrGlob);
-
-    const paths = globSync(resolvedPath, {
-      windowsPathsNoEscape: true,
-    });
-
-    for (const p of paths) {
-      let rawData = loadYaml(await fsPromises.readFile(p, 'utf-8'));
-      // A vars file may itself be a single file:// reference to the real mapping.
-      const loadedFromFileRef = typeof rawData === 'string' && rawData.startsWith('file://');
-      if (typeof rawData === 'string') {
-        rawData = maybeLoadConfigFromExternalFile(rawData);
-      }
-      for (const [key, value] of Object.entries(rawData ?? {})) {
-        const scalarDepth = expandsArrays && isVarAlternatives(value) ? 1 : 0;
-        const loaded = loadedFromFileRef
-          ? rememberImported(value)
-          : await mapVarFileReferences(value, (reference, depth) => {
-              const base = depth > scalarDepth ? path.dirname(p) : cliState.basePath;
-              return rememberImported(maybeLoadConfigFromExternalFile(reference, undefined, base));
-            });
-        Object.defineProperty(ret, key, {
-          value: loaded,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+  // Resolve only the final declaration of each variable. Overridden imports
+  // must not block a surviving loader that happens to use the same URI.
+  const sources = new Map<string, { value: unknown; directory: string; imported: boolean }>();
+  for (const pattern of pathOrGlobs) {
+    const paths = globSync(path.resolve(basePath, pattern), { windowsPathsNoEscape: true });
+    for (const file of paths) {
+      const raw = loadYaml(await fsPromises.readFile(file, 'utf-8'));
+      const imported = typeof raw === 'string' && raw.startsWith('file://');
+      const data = typeof raw === 'string' ? maybeLoadConfigFromExternalFile(raw) : raw;
+      const directory = path.dirname(file);
+      for (const [key, value] of Object.entries(data ?? {})) {
+        sources.set(key, { value, directory, imported });
       }
     }
+  }
+
+  const ret: Record<string, string | string[] | object> = {};
+  for (const [key, { value, directory, imported }] of sources) {
+    const scalarDepth = expandsArrays && isVarAlternatives(value) ? 1 : 0;
+    const loaded = imported
+      ? rememberImported(value)
+      : await mapVarFileReferences(value, (reference, depth) => {
+          const base = depth > scalarDepth ? directory : cliState.basePath;
+          return rememberImported(maybeLoadConfigFromExternalFile(reference, undefined, base));
+        });
+    Object.defineProperty(ret, key, {
+      value: loaded,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return ret;
 }

@@ -56,6 +56,23 @@ describe('readTestFiles string array vars', () => {
     expect(vars.docs).toEqual(['package:pkg:run', [{ path: 'file:///private/canary.txt' }]]);
   });
 
+  it('keeps import markers only for the surviving declarations across vars files', async () => {
+    cliState.basePath = base;
+    fs.writeFileSync(path.join(base, 'data.json'), '{"ref":"package:pkg:run"}');
+    fs.writeFileSync(path.join(base, 'first.yaml'), 'item: file://data.json');
+    fs.writeFileSync(path.join(base, 'second.yaml'), 'item: package:pkg:run');
+
+    const authored = await readTest({ vars: ['first.yaml', 'second.yaml'] }, base);
+    expect(authored.vars?.item).toBe('package:pkg:run');
+    expect(authored.metadata?.__promptfoo?.varsFileRefs).toBeUndefined();
+
+    const imported = await readTest({ vars: ['second.yaml', 'first.yaml'] }, base);
+    expect(imported.vars?.item).toEqual({ ref: 'package:pkg:run' });
+    expect(imported.metadata?.__promptfoo?.varsFileRefs).toEqual([
+      referenceHash('package:pkg:run'),
+    ]);
+  });
+
   it('resolves unexpanded arrays relative to the vars file', async () => {
     fs.writeFileSync(path.join(base, 'reports', 'vars.yaml'), 'docs: [file://a.txt]');
     const row = await readTest(

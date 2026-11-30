@@ -23,24 +23,6 @@ import { loadYaml } from './yamlLoad';
 
 import type { NunjucksFilterMap, OutputFile, VarValue } from '../types';
 
-const textExtensions = new Set([
-  '.txt',
-  '.md',
-  '.json',
-  '.jsonl',
-  '.yaml',
-  '.yml',
-  '.csv',
-  '.tsv',
-  '.xml',
-  '.html',
-]);
-
-export function nestedTextPath(reference: string): string | undefined {
-  const { filePath } = parseFileUrl(reference);
-  return textExtensions.has(path.extname(filePath).toLowerCase()) ? filePath : undefined;
-}
-
 const loadedFileMimeTypes = Symbol('loadedFileMimeTypes');
 type VarsWithFileMimeTypes = Record<string, unknown> & {
   [loadedFileMimeTypes]?: ReadonlyMap<string, string>;
@@ -104,6 +86,24 @@ export async function pathExists(filePath: string): Promise<boolean> {
     }
     throw err;
   }
+}
+
+const textExtensions = new Set([
+  '.txt',
+  '.md',
+  '.json',
+  '.jsonl',
+  '.yaml',
+  '.yml',
+  '.csv',
+  '.tsv',
+  '.xml',
+  '.html',
+]);
+
+export function nestedTextPath(reference: string): string | undefined {
+  const { filePath } = parseFileUrl(reference);
+  return textExtensions.has(path.extname(filePath).toLowerCase()) ? filePath : undefined;
 }
 
 /**
