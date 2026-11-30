@@ -231,6 +231,16 @@ describe('Transformation integration (real transform)', () => {
     expect(results[1].prompt.raw).toBe('file://missing.txt|');
   });
 
+  it('lets remote rows expand authored scalar defaults', async () => {
+    const suite = makeSuite({
+      defaultTest: { vars: { name: ['file://README.md', 'file://LICENSE'] } },
+      tests: [{ vars: {}, metadata: { __promptfoo: { remote: true } } }],
+    });
+    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+    expect(results[0].prompt.raw).toContain('Promptfoo');
+    expect(results[1].prompt.raw).toContain('Permission is hereby granted');
+  });
+
   it('preserves remote origins when hooks reorder rows, unpack JSON and drop metadata', async () => {
     const doc = { path: 'file://README.md' };
     const local = { vars: { doc } };

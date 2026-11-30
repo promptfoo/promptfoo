@@ -1334,7 +1334,7 @@ export async function runEvalInternal(
     rateLimitRegistry,
   }: RunEvalOptions,
   orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> & {
-    defaultFileRefs?: ReadonlyMap<string, string>;
+    defaultFileRefs?: ReadonlySet<string>;
   } = { abortSignal },
 ): Promise<EvaluateResult[]> {
   provider.delay ??= delay ?? getEnvInt('PROMPTFOO_DELAY_MS', 0);
@@ -1371,7 +1371,7 @@ export async function runEvalInternal(
     state.vars,
     Object.keys(registers ?? {}),
     test.metadata?.__promptfoo?.remote
-      ? (orchestrationOptions.defaultFileRefs ?? new Map())
+      ? (orchestrationOptions.defaultFileRefs ?? new Set())
       : undefined,
   );
   const varsFileRefs = test.metadata?.__promptfoo?.varsFileRefs;

@@ -129,6 +129,7 @@ import {
   isVarReference,
   protectSavedVars,
   referenceHash,
+  scalarPermission,
 } from './varFileReferences';
 
 import type {
@@ -2294,7 +2295,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   registers: EvalRegisters;
   fileWriters: EvaluatorResultWriter[];
   rateLimitRegistry: RateLimitRegistry | undefined;
-  private readonly defaultFileRefs = new Map<string, string>();
+  private readonly defaultFileRefs = new Set<string>();
   private readonly comparisonProviders = new Map<string, ComparisonProviders>();
   private readonly currentResultKeys = new Set<string>();
   private readonly retryErrorResultIds = new Set(
@@ -2309,11 +2310,14 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     this.testSuite = testSuite;
     // Snapshot scalar defaults before hooks or dataset transforms can edit them.
     const defaults = getDefaultTest(testSuite);
-    if (!defaults?.metadata?.__promptfoo?.remote) {
+    if (defaults?.vars && !defaults.metadata?.__promptfoo?.remote) {
       const imported = new Set(importedRefs(defaults));
-      for (const [name, value] of Object.entries(defaults?.vars ?? {})) {
-        if (isVarReference(value) && !isImportedReference(value, imported)) {
-          this.defaultFileRefs.set(name, referenceHash(value));
+      const expand = expandsVarArrays(defaults);
+      for (const [name, value] of Object.entries(defaults.vars)) {
+        for (const ref of expand && isVarAlternatives(value) ? value : [value]) {
+          if (isVarReference(ref) && !isImportedReference(ref, imported)) {
+            this.defaultFileRefs.add(scalarPermission(name, ref));
+          }
         }
       }
     }

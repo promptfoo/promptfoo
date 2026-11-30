@@ -9,7 +9,7 @@ import {
   isVarReference,
   loadedNestedFiles,
   mapVarFileReferences,
-  referenceHash,
+  scalarPermission,
 } from './evaluator/varFileReferences';
 import { getPrompt as getHeliconePrompt } from './integrations/helicone';
 import { getPrompt as getLangfusePrompt } from './integrations/langfuse';
@@ -260,7 +260,7 @@ const scalarFileRefs = Symbol('scalarFileRefs');
 type FileVars = Record<string, VarValue> & {
   [runtimeFileVarNames]?: ReadonlySet<string>;
   [importedFileRefs]?: ReadonlySet<string>;
-  [scalarFileRefs]?: { allowed: ReadonlyMap<string, string>; nested?: boolean };
+  [scalarFileRefs]?: { allowed: ReadonlySet<string>; nested?: boolean };
   [loadedNestedFiles]?: Map<string, { source: unknown; contents: Map<string, string> }>;
 };
 
@@ -298,7 +298,7 @@ async function renderNestedFiles(vars: FileVars, name: string, load: boolean) {
 export function setRuntimeFileVarNames(
   vars: FileVars,
   names: Iterable<string>,
-  permittedScalars?: ReadonlyMap<string, string>,
+  permittedScalars?: ReadonlySet<string>,
 ): void {
   if (permittedScalars) {
     vars[scalarFileRefs] = { allowed: permittedScalars };
@@ -341,7 +341,7 @@ export async function renderPrompt(
   const runtimeVars = fileVars[runtimeFileVarNames] ?? [];
   const imported = fileVars[importedFileRefs];
   const priorScalars = fileVars[scalarFileRefs];
-  const scalarRefs = nestedFileVarNames?.size ? new Map<string, string>() : undefined;
+  const scalarInputs = nestedFileVarNames?.size ? new Map<string, string>() : undefined;
   const skipVars = [...(skipRenderVars ?? []), ...runtimeVars];
   let basePrompt = prompt.raw;
 
@@ -356,15 +356,15 @@ export async function renderPrompt(
       (priorScalars &&
         typeof value === 'string' &&
         (priorScalars.nested || isVarReference(value)) &&
-        priorScalars.allowed.get(varName) !== referenceHash(value))
+        !priorScalars.allowed.has(scalarPermission(varName, value)))
     ) {
       skipVars.push(varName);
     }
     if (skipVars.includes(varName) || isRuntimeVar(varName)) {
       continue;
     }
-    if (scalarRefs && isVarReference(value)) {
-      scalarRefs.set(varName, referenceHash(value));
+    if (typeof value === 'string') {
+      scalarInputs?.set(varName, value);
     }
 
     if (typeof value === 'string' && value.startsWith('file://')) {
@@ -545,24 +545,26 @@ export async function renderPrompt(
   // Resolve variable mappings
   const varsResolvedFromSkipped = new Set<string>();
   resolveVariables(vars, skipVars, varsResolvedFromSkipped, nunjucks);
-  // Strategies spread the mutated vars and render again. An alias that now contains
-  // runtime text needs the same protection as the original register on that render.
-  setRuntimeFileVarNames(vars, varsResolvedFromSkipped);
-  // Keep original loaders and resolved template aliases. On replay a strategy
-  // can copy nested file contents into new variables, which must stay literal.
-  if (scalarRefs && fileVars[loadedNestedFiles]) {
-    for (const [key, value] of Object.entries(vars)) {
+  // A strategy can restore an original template or reuse its resolved alias.
+  // Never authorize a loader or protected payload produced by resolution.
+  if (scalarInputs && fileVars[loadedNestedFiles]) {
+    const allowed = new Set<string>();
+    for (const [key, source] of scalarInputs) {
+      allowed.add(scalarPermission(key, source));
+      const value = vars[key];
       if (
+        value !== source &&
         typeof value === 'string' &&
+        !isVarReference(source) &&
         !isVarReference(value) &&
-        !scalarRefs.has(key) &&
-        !skipVars.includes(key) &&
         !varsResolvedFromSkipped.has(key)
       ) {
-        scalarRefs.set(key, referenceHash(value));
+        allowed.add(scalarPermission(key, value));
       }
     }
-    fileVars[scalarFileRefs] = { allowed: scalarRefs, nested: true };
+    fileVars[scalarFileRefs] = { allowed, nested: true };
+  } else if (!priorScalars?.nested) {
+    setRuntimeFileVarNames(vars, varsResolvedFromSkipped);
   }
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {

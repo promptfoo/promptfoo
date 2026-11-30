@@ -12,6 +12,10 @@ export function referenceHash(ref: string): string {
   return 'sha256:' + createHash('sha256').update(ref).digest('hex');
 }
 
+export function scalarPermission(name: string, value: string): string {
+  return name + ':' + referenceHash(value);
+}
+
 export function isVarReference(value: unknown): value is string {
   return typeof value === 'string' && (value.startsWith('file://') || value.startsWith('package:'));
 }

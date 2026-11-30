@@ -371,13 +371,17 @@ describe('evaluatorHelpers', () => {
         copy: '{{alias}}',
         indexed: '{{payload[0]}}',
         chained: '{{indexed}}',
+        name: 'Ada',
+        greeting: 'Hello {{name}}',
       };
-      const prompt = toPrompt('{{payload[0]}}|{{alias}}|{{copy}}|{{chained}}');
-      const expected = [text, text, text, text].join('|');
+      const prompt = toPrompt('{{payload[0]}}|{{alias}}|{{copy}}|{{chained}}|{{greeting}}');
+      const expected = [text, text, text, text, 'Hello Ada'].join('|');
       expect(
         await renderPrompt(prompt, vars, undefined, undefined, undefined, new Set(['payload'])),
       ).toBe(expected);
       expect(await renderPrompt(prompt, { ...vars })).toBe(expected);
+      const restored = { ...vars, alias: '{{payload}}', greeting: 'Hello {{name}}' };
+      expect(await renderPrompt(prompt, restored)).toBe(expected);
       const next = { ...vars, promoted: vars.payload[0] };
       Reflect.deleteProperty(next, loadedNestedFiles);
       expect(await renderPrompt(toPrompt('{{promoted}}'), next)).toBe(text);
