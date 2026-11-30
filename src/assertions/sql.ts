@@ -131,13 +131,26 @@ async function createSqlParser() {
   return new SqlParser();
 }
 
+function hasSqlStatement(
+  parser: InstanceType<SqlParserConstructor>,
+  sql: string,
+  opt: sqlParserOption,
+) {
+  try {
+    const ast = parser.astify(sql, opt);
+    // Comments and semicolons can produce empty or nested empty arrays.
+    return !Array.isArray(ast) || ast.flat().length > 0;
+  } catch {
+    return false;
+  }
+}
+
 export const handleIsSql = async ({
   assertion,
   renderedValue,
   outputString,
   inverse,
 }: AssertionParams): Promise<GradingResult> => {
-  let pass = false;
   let databaseType: string = 'MySQL';
   let allowedTables: string[] | undefined;
   let allowedColumns: string[] | undefined;
@@ -163,8 +176,12 @@ export const handleIsSql = async ({
 
   const failureReasons: string[] = [];
 
-  // Additional validations for cases not correctly detected by node-sql-parser
   const normalizedSql = outputString.trim();
+  if (!hasSqlStatement(sqlParser, outputString, opt)) {
+    failureReasons.push(
+      `SQL statement does not conform to the provided ${databaseType} database syntax.`,
+    );
+  }
   if (/`/.test(normalizedSql) && (normalizedSql.match(/`/g)?.length ?? 0) % 2 !== 0) {
     failureReasons.push(
       `SQL statement does not conform to the provided ${databaseType} database syntax.`,
@@ -186,33 +203,11 @@ export const handleIsSql = async ({
     );
   }
 
-  try {
-    const ast = sqlParser.astify(outputString, opt);
-    // Comments produce [], and empty semicolon statements can produce nested
-    // empty arrays. Parsing successfully does not imply a statement exists.
-    if (Array.isArray(ast) && ast.flat().length === 0) {
-      failureReasons.push(
-        `SQL statement does not conform to the provided ${databaseType} database syntax.`,
-      );
-    }
-    pass = !inverse;
-  } catch {
-    pass = inverse;
-    failureReasons.push(
-      `SQL statement does not conform to the provided ${databaseType} database syntax.`,
-    );
-  }
-
-  if (failureReasons.length > 0) {
-    pass = inverse;
-  }
-
   if (allowedTables) {
     opt.type = 'table';
     try {
       sqlParser.whiteListCheck(outputString, allowedTables, opt);
     } catch (err) {
-      pass = inverse;
       const error = err as Error;
       // Extract actual tables from SQL for better error message
       let actualTables: string[] = [];
@@ -249,7 +244,6 @@ export const handleIsSql = async ({
     try {
       sqlParser.whiteListCheck(outputString, normalizedAllowedColumns, opt);
     } catch (err) {
-      pass = inverse;
       const error = err as Error;
       // Extract actual columns from SQL for better error message
       let actualColumns: string[] = [];
@@ -271,7 +265,8 @@ export const handleIsSql = async ({
     }
   }
 
-  if (inverse && pass === false && failureReasons.length === 0) {
+  const pass = inverse ? failureReasons.length > 0 : failureReasons.length === 0;
+  if (inverse && !pass) {
     failureReasons.push('The output SQL statement is valid');
   }
 
