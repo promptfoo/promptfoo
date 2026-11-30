@@ -64,6 +64,8 @@ For development, run setup and use the local CLI from the Promptfoo repository r
 ```sh
 bash examples/integration-halobench/setup.sh
 export PROMPTFOO_PYTHON="$PWD/examples/integration-halobench/.halobench-caisi/.venv/bin/python"
+export HALOBENCH_MODEL='openai/<your-tool-capable-model-id>'
+# Supply OPENAI_API_KEY securely in the environment.
 npm run local -- eval -c examples/integration-halobench/promptfooconfig.yaml --no-cache --no-share
 ```
 
