@@ -2,6 +2,8 @@
 
 The config loads tests, variables, and a JavaScript assertion from separate files.
 
+## Usage
+
 Set `OPENAI_API_KEY` in your environment, then run the example.
 
 ```bash
