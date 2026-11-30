@@ -2162,6 +2162,15 @@ Therefore, there are 2 occurrences of the letter "r" in "strawberry".\n\nThere a
 
         expect(callback).toHaveBeenCalledExactlyOnceWith('{"location":"New York"}');
         expect(result.output).toBe('Sunny');
+        expect(result.metadata?.toolCalls).toEqual([
+          {
+            name: 'get_weather',
+            input: { location: 'New York' },
+            output: 'Sunny',
+            is_error: false,
+          },
+        ]);
+        expect(result.metadata?.toolCallsComplete).toBeUndefined();
         expect(result.error).toBeUndefined();
         expect(result.tokenUsage).toMatchObject({ prompt: 10, completion: 5, total: 15 });
       },
@@ -2315,6 +2324,112 @@ Therefore, there are 2 occurrences of the letter "r" in "strawberry".\n\nThere a
         expect(result.output).toBe(expectedOutput);
       },
     );
+
+    it.each(['{not json', '', 'null'])(
+      'records callback arguments %j without changing the callback input',
+      async (args) => {
+        mockFetchWithCache.mockResolvedValue(
+          createMockFetchResponse({
+            choices: [
+              {
+                message: {
+                  content: null,
+                  tool_calls: [
+                    { id: 'call_weather', function: { name: 'get_weather', arguments: args } },
+                  ],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+          }),
+        );
+        const callback = vi.fn().mockResolvedValue('Sunny');
+        const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
+          config: { functionToolCallbacks: { get_weather: callback } },
+        });
+
+        const result = await provider.callApi('Weather?');
+
+        expect(callback).toHaveBeenCalledExactlyOnceWith(args);
+        expect(result.metadata?.toolCalls).toEqual([
+          {
+            id: 'call_weather',
+            name: 'get_weather',
+            input: args === 'null' ? null : args,
+            output: 'Sunny',
+            is_error: false,
+          },
+        ]);
+      },
+    );
+
+    it('records MCP and callback calls together in execution order', async () => {
+      mockFetchWithCache.mockResolvedValue(
+        createMockFetchResponse({
+          choices: [
+            {
+              message: {
+                content: null,
+                tool_calls: [
+                  { id: 'mcp_id', function: { name: 'read_file', arguments: '{}' } },
+                  { id: 'callback_id', function: { name: 'get_weather', arguments: '{}' } },
+                ],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+        }),
+      );
+      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
+        config: { functionToolCallbacks: { get_weather: vi.fn().mockResolvedValue('Sunny') } },
+      });
+      (provider as any).mcpClient = {
+        getAllTools: vi.fn().mockReturnValue([{ name: 'read_file' }]),
+        callTool: vi.fn().mockResolvedValue({ content: '# Title' }),
+      };
+
+      const result = await provider.callApi('Read and check the weather');
+
+      expect(result.metadata?.toolCalls).toEqual([
+        { id: 'mcp_id', name: 'read_file', input: {}, output: '# Title', is_error: false },
+        { id: 'callback_id', name: 'get_weather', input: {}, output: 'Sunny', is_error: false },
+      ]);
+      expect(result.metadata?.toolCallsComplete).toBeUndefined();
+    });
+
+    it('records failed function callbacks without changing the fallback output', async () => {
+      const functionCall = {
+        id: 'call_weather',
+        type: 'function',
+        function: { name: 'get_weather', arguments: '{bad json' },
+      };
+      mockFetchWithCache.mockResolvedValue(
+        createMockFetchResponse({
+          choices: [{ message: { content: null, tool_calls: [functionCall] } }],
+          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+        }),
+      );
+      const callback = vi.fn().mockRejectedValue(new Error('Weather unavailable'));
+      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
+        config: { functionToolCallbacks: { get_weather: callback } },
+      });
+
+      const result = await provider.callApi('What is the weather?');
+
+      expect(callback).toHaveBeenCalledExactlyOnceWith('{bad json');
+      expect(result.output).toEqual([functionCall]);
+      expect(result.metadata?.toolCalls).toEqual([
+        {
+          id: 'call_weather',
+          name: 'get_weather',
+          input: '{bad json',
+          output: expect.stringContaining('Weather unavailable'),
+          is_error: true,
+        },
+      ]);
+      expect(result.metadata?.toolCallsComplete).toBeUndefined();
+      expect(result.error).toBeUndefined();
+    });
 
     it('publishes executed MCP tool calls as metadata.toolCalls', async () => {
       mockFetchWithCache.mockResolvedValue(
