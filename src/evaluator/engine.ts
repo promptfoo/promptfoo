@@ -123,6 +123,7 @@ import {
 } from './runEval';
 import {
   collectVarReferences,
+  expandsVarArrays,
   isImportedReference,
   isVarAlternatives,
   protectSavedVars,
@@ -1065,10 +1066,14 @@ function authoredRefs(test: Partial<AtomicTestCase>) {
   return hashes;
 }
 
-function withImportedRefs(metadata: AtomicTestCase['metadata'], refs: string[]) {
-  return refs.length
-    ? { ...metadata, __promptfoo: { ...metadata?.__promptfoo, varsFileRefs: [...new Set(refs)] } }
-    : metadata;
+function withImportedRefs(
+  metadata: AtomicTestCase['metadata'],
+  refs: string[],
+): AtomicTestCase['metadata'] {
+  return {
+    ...metadata,
+    __promptfoo: { ...metadata?.__promptfoo, varsFileRefs: [...new Set(refs)] },
+  };
 }
 
 function restoreRemote(test: Partial<AtomicTestCase>) {
@@ -1085,7 +1090,7 @@ function inheritImports(
   child: Partial<AtomicTestCase>,
 ) {
   const refs = importedRefs(parent);
-  if (!refs.length) {
+  if (!parent?.metadata?.__promptfoo?.varsFileRefs) {
     return child.metadata;
   }
   const inherited = Object.entries(parent?.vars ?? {})
@@ -1094,10 +1099,7 @@ function inheritImports(
   const surviving = new Set(collectVarReferences(inherited).map(referenceHash));
   const hashes = [...importedRefs(child), ...refs.filter((hash) => surviving.has(hash))];
   // An empty list also shadows the parent's metadata during the default merge.
-  return {
-    ...child.metadata,
-    __promptfoo: { ...child.metadata?.__promptfoo, varsFileRefs: [...new Set(hashes)] },
-  };
+  return withImportedRefs(child.metadata, hashes);
 }
 
 // beforeAll can move or rebuild rows and drop their metadata. Preserve imported
@@ -1125,42 +1127,57 @@ function captureSuiteImports(suite: TestSuite) {
     collectVarReferences(vars)
       .map(referenceHash)
       .filter((hash) => imported.has(hash) && !exclude?.has(hash));
-  const authored = new Map<unknown, Set<string>>();
+  const origins = new Map<unknown, { allowed: Set<string>; refs?: string[] }>();
   for (const row of original) {
     if (row) {
-      const refs = authoredRefs(row);
-      authored.set(row, refs);
+      const refs = row.metadata?.__promptfoo?.varsFileRefs;
+      const origin = {
+        allowed: authoredRefs(row),
+        refs: Array.isArray(refs) ? refs.slice() : undefined,
+      };
+      origins.set(row, origin);
       if (row.vars) {
-        authored.set(row.vars, refs);
+        origins.set(row.vars, origin);
       }
     }
   }
-  const origins = original.map((row) => importedRefs(row).slice());
+  const hasImports = original.some((row) => origins.get(row)?.refs);
   return (updated: TestSuite) => {
     const current = rows(updated);
-    // Python hooks serialize the suite. Only reuse positions if every row
-    // retains its variables AND original import markers in the same order.
+    // Python serializes the suite. Recover unchanged rows only when all
+    // origins remain in order, even if another row's variables changed.
     const roundTrip =
       current.length === original.length &&
       current.every(
         (row, i) =>
           Boolean(row?.metadata?.__promptfoo?.remote) === remote.has(original[i]) &&
-          isDeepStrictEqual(importedRefs(row), origins[i]) &&
-          isDeepStrictEqual(row?.vars, original[i]?.vars),
+          isDeepStrictEqual(
+            row?.metadata?.__promptfoo?.varsFileRefs,
+            origins.get(original[i])?.refs,
+          ),
       );
     for (const [index, row] of current.entries()) {
       if (row) {
-        const previous = roundTrip ? original[index] : undefined;
-        const allowed =
-          authored.get(row) ?? authored.get(row.vars) ?? (previous && authored.get(previous));
+        const previous =
+          roundTrip && isDeepStrictEqual(row.vars, original[index]?.vars)
+            ? original[index]
+            : undefined;
+        const origin = origins.get(row) ?? origins.get(row.vars) ?? origins.get(previous);
+        const allowed = origin?.allowed;
         const refs = matches(row.vars, allowed);
-        row.metadata = withImportedRefs(row.metadata, [...refs, ...importedRefs(row)]);
+        if (refs.length || origin?.refs || (!origin && hasImports)) {
+          row.metadata = withImportedRefs(row.metadata, [...refs, ...importedRefs(row)]);
+        }
         // An unidentifiable replacement may carry remote data, including JSON
         // whose file references only become visible during a later transform.
         if (remote.size && (remote.has(row) || remote.has(row.vars) || !allowed)) {
           restoreRemote(row);
         }
-        protectSavedVars(row, false, allowed);
+        // Defaults and scenarios can feed multiple rows with different options.
+        const expands =
+          Boolean(origin && index > 0 && index <= (updated.tests?.length ?? 0)) &&
+          expandsVarArrays(row, getDefaultTest(updated));
+        protectSavedVars(row, expands, allowed ?? new Set());
       }
     }
   };
@@ -1206,19 +1223,19 @@ async function prepareTestVariables(
   testSuite: TestSuite,
 ): Promise<Set<string>> {
   const varNames = new Set<string>();
-  const inputTransformDefault = getDefaultTest(testSuite)?.options?.transformVars;
+  const defaults = getDefaultTest(testSuite);
 
   for (const testCase of tests) {
-    testCase.metadata = inheritImports(getDefaultTest(testSuite), testCase);
+    testCase.metadata = inheritImports(defaults, testCase);
     testCase.vars = {
-      ...(getDefaultTest(testSuite)?.vars || {}),
+      ...(defaults?.vars || {}),
       ...testCase?.vars,
     };
     if (!testCase.vars) {
       continue;
     }
 
-    await applyInputTransform(testCase, inputTransformDefault);
+    await applyInputTransform(testCase, defaults);
     if (testCase.metadata?.__promptfoo?.remote) {
       protectSavedVars(testCase);
     }
@@ -1232,9 +1249,9 @@ async function prepareTestVariables(
 
 async function applyInputTransform(
   testCase: AtomicTestCase,
-  inputTransformDefault: NonNullable<AtomicTestCase['options']>['transformVars'] | undefined,
+  defaults: ReturnType<typeof getDefaultTest>,
 ) {
-  const inputTransform = testCase.options?.transformVars || inputTransformDefault;
+  const inputTransform = testCase.options?.transformVars || defaults?.options?.transformVars;
   if (!inputTransform) {
     return;
   }
@@ -1255,7 +1272,7 @@ async function applyInputTransform(
     'Transform function did not return a valid object',
   );
   testCase.vars = { ...testCase.vars, ...transformedVars };
-  protectSavedVars(testCase, false, authored);
+  protectSavedVars(testCase, expandsVarArrays(testCase, defaults), authored);
 }
 
 async function buildRunEvalOptions({
@@ -1407,10 +1424,9 @@ function appendRunEvalOptionsForTestCase({
 }) {
   const promptPrefix = testCase.options?.prefix || getDefaultTest(testSuite)?.options?.prefix || '';
   const promptSuffix = testCase.options?.suffix || getDefaultTest(testSuite)?.options?.suffix || '';
-  const varCombinations =
-    getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
-      ? [testCase.vars]
-      : generateVarCombinations(testCase.vars || {}, new Set(importedRefs(testCase)));
+  const varCombinations = expandsVarArrays(testCase)
+    ? generateVarCombinations(testCase.vars || {}, new Set(importedRefs(testCase)))
+    : [testCase.vars];
 
   const globalRepeat = normalizeRepeatCount(options.repeat);
   const testRepeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);
@@ -2578,7 +2594,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite: TestSuite;
     },
   ) {
-    const refs = importedRefs(evalStep.test).slice();
+    const refs =
+      evalStep.test.metadata?.__promptfoo?.varsFileRefs && importedRefs(evalStep.test).slice();
     const remote = evalStep.test.metadata?.__promptfoo?.remote;
     const authored = testSuite.extensions?.length ? authoredRefs(evalStep.test) : undefined;
     const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
@@ -2588,7 +2605,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     if (remote && !evalStep.test.metadata?.__promptfoo?.remote) {
       restoreRemote(evalStep.test);
     }
-    if (refs.length) {
+    if (refs) {
       evalStep.test.metadata = withImportedRefs(evalStep.test.metadata, [
         ...refs,
         ...importedRefs(evalStep.test),

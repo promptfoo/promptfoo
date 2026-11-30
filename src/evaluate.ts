@@ -228,7 +228,9 @@ async function createRuntimeTestSuite(
     defaultTest: defaultTest as TestSuite['defaultTest'],
     scenarios: testSuiteConfig.scenarios as Scenario[],
     providers: loadedProviders,
-    tests: await readTests(testSuiteConfig.tests, testSuiteConfig.basePath, testSuiteConfig.env),
+    tests: await cliState.withConfig({ ...cliState.config, defaultTest }, () =>
+      readTests(testSuiteConfig.tests, testSuiteConfig.basePath, testSuiteConfig.env),
+    ),
     nunjucksFilters: await readFilters(
       testSuiteConfig.nunjucksFilters || {},
       testSuiteConfig.basePath,

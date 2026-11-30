@@ -54,15 +54,16 @@ describe('readTestFiles string array vars', () => {
       path.join(base, 'reports', 'payload.json'),
       JSON.stringify({ path: 'file:///private/canary.txt' }),
     );
-    const hashes = new Set<string>();
     fs.writeFileSync(
       path.join(base, 'vars.yaml'),
       'docs:\n  - package:pkg:run\n  - file://reports/*.json\n',
     );
     cliState.basePath = base;
-    const vars = await readTestFiles('vars.yaml', base, hashes);
-    expect([...hashes]).toEqual([referenceHash('file:///private/canary.txt')]);
-    expect(vars.docs).toEqual(['package:pkg:run', [{ path: 'file:///private/canary.txt' }]]);
+    const { vars, metadata } = await readTest({ vars: 'vars.yaml' }, base);
+    expect(metadata?.__promptfoo?.varsFileRefs).toEqual([
+      referenceHash('file:///private/canary.txt'),
+    ]);
+    expect(vars?.docs).toEqual(['package:pkg:run', [{ path: 'file:///private/canary.txt' }]]);
   });
 
   it('keeps import markers only for the surviving declarations across vars files', async () => {
@@ -82,13 +83,14 @@ describe('readTestFiles string array vars', () => {
     ]);
   });
 
-  it('resolves unexpanded arrays relative to the vars file', async () => {
+  it('inherits disabled expansion when resolving arrays relative to the vars file', async () => {
     fs.writeFileSync(path.join(base, 'reports', 'vars.yaml'), 'docs: [file://a.txt]');
-    const row = await readTest(
-      { vars: 'reports/vars.yaml', options: { disableVarExpansion: true } },
-      base,
+    const defaultTest = { options: { disableVarExpansion: true } };
+    const row = await cliState.withConfig({ defaultTest }, () =>
+      readTest({ vars: 'reports/vars.yaml' }, base),
     );
     expect(row.vars?.docs).toEqual(['alpha']);
+    expect(row.metadata?.__promptfoo?.varsFileRefs).toEqual([]);
   });
 
   it('preserves script callbacks and vars globs in structured data', async () => {

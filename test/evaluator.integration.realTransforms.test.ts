@@ -157,6 +157,18 @@ describe('Transformation integration (real transform)', () => {
     expect(results[0].prompt.raw).toContain('Promptfoo');
   });
 
+  it('expands transformed scalar paths only for authored data', async () => {
+    const vars = { data: '["file://README.md"]' };
+    const suite = makeSuite({
+      defaultTest: { options: { transformVars: '({ docs: JSON.parse(vars.data) })' } },
+      prompts: [{ raw: '{{ docs }}', label: 'Test' }],
+      tests: [{ vars }, { vars, metadata: { __promptfoo: { varsFileRefs: [] } } }],
+    });
+    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+    expect(results[0].prompt.raw).toContain('Promptfoo');
+    expect(results[1].prompt.raw).toBe('file://README.md');
+  });
+
   it('keeps web replay variables literal through transforms and persistence', async () => {
     const path = 'file://README.md';
     const record = await evaluateWithSource(
@@ -224,6 +236,22 @@ describe('Transformation integration (real transform)', () => {
     expect(results[0].prompt.raw).toBe(doc.path);
     expect(results[0].testCase.metadata?.__promptfoo?.remote).toBe(true);
     expect(results[1].prompt.raw).toContain('Promptfoo');
+  });
+
+  it('preserves an unchanged local row when a serialized hook edits a remote row', async () => {
+    const suite = makeSuite({
+      extensions: ['file://extension.py'],
+      tests: [
+        { vars: { name: 'file://README.md' } },
+        { vars: { name: 'remote' }, metadata: { __promptfoo: { remote: true } } },
+      ],
+    });
+    const tests = JSON.parse(JSON.stringify(suite.tests));
+    tests[1].vars.name = 'file://missing.txt';
+    vi.mocked(runExtensionHook).mockResolvedValueOnce({ suite: { ...suite, tests } });
+    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+    expect(results[0].prompt.raw).toContain('Promptfoo');
+    expect(results[1].prompt.raw).toBe('Hello file://missing.txt');
   });
 
   it('inherits only imported defaults that survive a variable override', async () => {

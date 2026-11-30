@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 
+import { getEnvBool } from '../envars';
+
 import type { TestCase } from '../types/index';
 
 export const loadedNestedFiles = Symbol('loadedNestedFiles');
@@ -16,6 +18,16 @@ export function isVarReference(value: unknown): value is string {
 
 export function isImportedReference(ref: unknown, hashes?: ReadonlySet<string>): boolean {
   return Boolean(hashes?.size && isVarReference(ref) && hashes.has(referenceHash(ref)));
+}
+
+export function expandsVarArrays(
+  row: Pick<TestCase, 'options'>,
+  defaults?: Pick<TestCase, 'options'> | string,
+) {
+  const disabled =
+    row.options?.disableVarExpansion ??
+    (typeof defaults === 'object' && defaults?.options?.disableVarExpansion);
+  return !disabled && !getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION');
 }
 
 // Expansion historically uses the first element, even for mixed arrays.
@@ -56,15 +68,15 @@ export function protectSavedVars(
   const values = Object.values(test.vars ?? {}).flatMap((value) =>
     expand && isVarAlternatives(value) ? value : [value],
   );
+  const origin = test.metadata?.__promptfoo;
   const hashes = collectVarReferences(
-    test.metadata?.__promptfoo?.remote === true
+    origin?.remote === true || (authored && origin?.varsFileRefs)
       ? values
       : values.filter((value) => typeof value === 'object'),
   )
     .map(referenceHash)
     .filter((hash) => !authored?.has(hash));
   if (hashes.length) {
-    const origin = test.metadata?.__promptfoo;
     const existing = Array.isArray(origin?.varsFileRefs) ? origin.varsFileRefs : [];
     test.metadata = {
       ...test.metadata,

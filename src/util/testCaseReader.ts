@@ -13,6 +13,7 @@ import { getEnvBool, getEnvString } from '../envars';
 import { importModule } from '../esm';
 import {
   collectVarReferences,
+  expandsVarArrays,
   isImportedReference,
   isVarAlternatives,
   mapVarFileReferences,
@@ -91,17 +92,19 @@ function fileFieldContext(parent: object, key: string): 'assertion' | 'vars' | u
 export async function readTestFiles(
   pathOrGlobs: string | string[],
   basePath: string = cliState.basePath || '',
-  importedRefs?: Set<string>,
-  expandsArrays = !getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION'),
+  imports?: { hashes?: Set<string> },
+  expandsArrays = expandsVarArrays({}, cliState.config?.defaultTest),
 ): Promise<Record<string, string | string[] | object>> {
   if (typeof pathOrGlobs === 'string') {
     pathOrGlobs = [pathOrGlobs];
   }
 
   function rememberImported(data: unknown) {
-    if (importedRefs) {
+    if (imports) {
+      // Encoded data can reveal references only after a transform.
+      imports.hashes ??= new Set();
       for (const ref of collectVarReferences(data)) {
-        importedRefs.add(referenceHash(ref));
+        imports.hashes.add(referenceHash(ref));
       }
     }
     return data;
@@ -515,12 +518,17 @@ async function loadTestWithVars(
 ): Promise<TestCase> {
   const ret: TestCase = { ...testCase, vars: undefined };
   if (typeof testCase.vars === 'string' || Array.isArray(testCase.vars)) {
-    const hashes = new Set<string>();
-    ret.vars = await readTestFiles(testCase.vars, testBasePath, hashes, expandsVarArrays(ret));
-    if (hashes.size > 0) {
+    const imports: { hashes?: Set<string> } = {};
+    ret.vars = await readTestFiles(
+      testCase.vars,
+      testBasePath,
+      imports,
+      expandsVarArrays(ret, cliState.config?.defaultTest),
+    );
+    if (imports.hashes) {
       ret.metadata = {
         ...ret.metadata,
-        __promptfoo: { ...ret.metadata?.__promptfoo, varsFileRefs: [...hashes] },
+        __promptfoo: { ...ret.metadata?.__promptfoo, varsFileRefs: [...imports.hashes] },
       };
     }
   } else {
@@ -561,10 +569,6 @@ function absoluteVarsFileReference(value: string, basePath: string): string {
       ? referencePath.slice(1)
       : referencePath;
   return `file://${path.resolve(basePath, localPath)}`;
-}
-
-function expandsVarArrays(row: TestCase): boolean {
-  return !getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') && !row.options?.disableVarExpansion;
 }
 
 export { protectSavedVars };
@@ -610,7 +614,7 @@ export async function resolveVarPaths(test: TestCase, nestedBase: string, scalar
   const refs = test.metadata?.__promptfoo?.varsFileRefs;
   const imported = new Set<string>(Array.isArray(refs) ? refs : []);
   const vars = { ...test.vars };
-  const expands = expandsVarArrays(test);
+  const expands = expandsVarArrays(test, cliState.config?.defaultTest);
   const replayOptions: EvalRuntimeOptions | undefined = cliState.config?.evaluateOptions;
   for (const [key, value] of Object.entries(vars)) {
     if (key === '_conversation') {
@@ -1144,7 +1148,9 @@ function collectNestedFileReferences(
         if (!isRemoteTestCase(row)) {
           for (const value of Object.values(row.vars)) {
             const alternatives =
-              expandsVarArrays(row) && isVarAlternatives(value) ? value : [value];
+              expandsVarArrays(row, cliState.config?.defaultTest) && isVarAlternatives(value)
+                ? value
+                : [value];
             for (const item of alternatives) {
               const directory = typeof item === 'string' ? basePath : path.dirname(testsFile);
               varsFiles.push(...collectConfigFileReferences(item, directory));
