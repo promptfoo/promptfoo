@@ -1783,7 +1783,7 @@ describe('writeOutput', () => {
     expect(fsPromises.rename).toHaveBeenCalledWith(expect.stringMatching(/\.tmp$/), outputPath);
   });
 
-  it('keeps newly streamed retry rows ahead of stale persisted rows after a save failure', async () => {
+  it('recovers redirected and original reports from the same stream after a retry save fails', async () => {
     const outputPath = 'output.jsonl';
     const staleResult: EvaluateResult = {
       success: false,
@@ -1807,7 +1807,7 @@ describe('writeOutput', () => {
       score: 1,
       response: { output: 'fresh streamed retry' },
     };
-    const eval_ = new Eval({});
+    const eval_ = new Eval({ outputPath });
     eval_.recordResultPersistenceFailure(retriedResult);
     vi.mocked(fsPromises.readFile).mockResolvedValue(
       `${JSON.stringify(staleResult)}\n${JSON.stringify(retriedResult)}\n`,
@@ -1816,9 +1816,12 @@ describe('writeOutput', () => {
       yield [staleResult as any];
     });
 
-    await writeOutput(outputPath, eval_, null);
+    await writeMultipleOutputs([outputPath, 'redirected.jsonl'], eval_, null);
+    expect(fsPromises.readFile).toHaveBeenCalledExactlyOnceWith(outputPath, 'utf8');
+    expect(fsPromises.appendFile).toHaveBeenCalledTimes(2);
 
     const written = vi.mocked(fsPromises.appendFile).mock.calls[0][1] as string;
+    expect(vi.mocked(fsPromises.appendFile).mock.calls[1][1]).toBe(written);
     expect(
       written
         .trim()

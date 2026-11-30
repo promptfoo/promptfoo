@@ -28,7 +28,11 @@ import {
 import { streamEvalCsv } from './eval/evalTableUtils';
 import invariant from './invariant';
 import { writeJunitXmlOutput } from './junit';
-import { getOutputFileFormat, SUPPORTED_OUTPUT_FILE_FORMATS } from './outputFormats';
+import {
+  getJsonlOutputPaths,
+  getOutputFileFormat,
+  SUPPORTED_OUTPUT_FILE_FORMATS,
+} from './outputFormats';
 import { sanitizeConfigForOutput, sanitizeRuntimeOptions } from './sanitizer';
 import { getNunjucksEngine } from './templates';
 
@@ -139,20 +143,17 @@ async function readStreamedJsonlResults(outputPath: string): Promise<EvaluateRes
   return results;
 }
 
-// Rebuild the JSONL rows after a mid-run persistence failure by merging three sources,
-// keyed by `testIdx:promptIdx` with later sources winning:
-//   1. the rows already streamed to disk (the base, including any that failed to persist),
-//   2. the canonical database rows (skipping keys that failed to persist — the DB copy is
-//      missing or stale for those), then
-//   3. the in-memory final rows captured after the failure (timeout / deferred-grading
-//      updates that never streamed), which are authoritative.
-async function collectJsonlResultsAfterPersistenceFailure(outputPath: string, evalRecord: Eval) {
+// Merge the original streams and confirmed database writes by test and prompt.
+// Unsaved replacements and their final grading supersede stale database rows.
+async function collectJsonlResultsAfterPersistenceFailure(streams: string[], evalRecord: Eval) {
   const stripFlags = getStripFlags(evalRecord.config.env);
   const finalResults = new Map<string, EvaluateResult>();
   const put = (result: EvaluateResult) => finalResults.set(getResultIndexKey(result), result);
 
-  for (const result of await readStreamedJsonlResults(outputPath)) {
-    put(result);
+  for (const stream of streams) {
+    for (const result of await readStreamedJsonlResults(stream)) {
+      put(result);
+    }
   }
   for await (const batchResults of evalRecord.fetchResultsBatched()) {
     for (const result of batchResults) {
@@ -536,7 +537,7 @@ export async function writeOutput(
   outputPath: string,
   evalRecord: Eval,
   shareableUrl: string | null,
-  options: OutputOptions = {},
+  options: OutputOptions & { recoveredJsonl?: EvaluateResult[] } = {},
 ) {
   if (outputPath.match(/^https:\/\/docs\.google\.com\/spreadsheets\//)) {
     const table = await evalRecord.getTable();
@@ -653,7 +654,8 @@ export async function writeOutput(
     }
     const outputMode = await getExistingFileMode(jsonlOutputPath);
     const recoveredResults = evalRecord.resultPersistenceFailed
-      ? await collectJsonlResultsAfterPersistenceFailure(jsonlOutputPath, evalRecord)
+      ? (options.recoveredJsonl ??
+        (await collectJsonlResultsAfterPersistenceFailure([jsonlOutputPath], evalRecord)))
       : undefined;
     const tempOutputPath = path.join(
       path.dirname(jsonlOutputPath),
@@ -750,8 +752,21 @@ export async function writeMultipleOutputs(
   evalRecord: Eval,
   shareableUrl: string | null,
 ) {
+  // Recover once from the original streams before rewriting any JSONL destination.
+  let recovery: Promise<EvaluateResult[]> | undefined;
   const results = await Promise.allSettled(
-    outputPaths.map((outputPath) => writeOutput(outputPath, evalRecord, shareableUrl)),
+    outputPaths.map(async (outputPath) => {
+      if (evalRecord.resultPersistenceFailed && getOutputFileFormat(outputPath) === 'jsonl') {
+        recovery ??= collectJsonlResultsAfterPersistenceFailure(
+          getJsonlOutputPaths(evalRecord.config.outputPath),
+          evalRecord,
+        );
+        return writeOutput(outputPath, evalRecord, shareableUrl, {
+          recoveredJsonl: await recovery,
+        });
+      }
+      return writeOutput(outputPath, evalRecord, shareableUrl);
+    }),
   );
   const errors = results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []));
   if (errors.length > 0) {

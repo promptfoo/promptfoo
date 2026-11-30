@@ -50,12 +50,12 @@ import { filterTests } from '../util/eval/filterTests';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
 import { generateEvalSummary } from '../util/eval/summary';
 import {
+  getJsonlOutputPaths,
   printBorder,
   setupEnv,
   warnOnDegradedJsonlRecovery,
   writeMultipleOutputs,
 } from '../util/index';
-import { getOutputFileFormat } from '../util/outputFormats';
 import { promptfooCommand } from '../util/promptfooCommand';
 import { checkProviderApiKeys } from '../util/provider';
 import { shouldShareResults } from '../util/sharing';
@@ -102,27 +102,6 @@ function runtimeTagsForEval(
   };
 
   return Object.keys(tags).length > 0 ? tags : undefined;
-}
-
-function resolveFinalOutputPaths(
-  outputPath: UnifiedConfig['outputPath'],
-  replayOutputs?: string[],
-) {
-  const configuredPaths = (Array.isArray(outputPath) ? outputPath : [outputPath]).filter(
-    (p): p is string => typeof p === 'string' && p.length > 0,
-  );
-  const requestedPaths = replayOutputs?.filter(Boolean);
-  if (!requestedPaths?.length) {
-    return configuredPaths;
-  }
-
-  // A replay can pick new final reports, but still needs to finish any existing JSONL stream.
-  return [
-    ...new Set([
-      ...configuredPaths.filter((p) => getOutputFileFormat(p) === 'jsonl'),
-      ...requestedPaths,
-    ]),
-  ];
 }
 
 async function resolveReplayConfigs(
@@ -538,9 +517,7 @@ async function doEvalWithEnv(
 
       logger.info(`Found ${retryErrorResultIds.length} ERROR results to retry`);
 
-      // NOTE (v0.121.0): ERROR results are deleted AFTER successful retry, not before.
-      // Previously, deletion happened before evaluate(), causing data loss if retry failed.
-      // Now we delete AFTER successful retry to preserve ERROR results for re-retry on failure.
+      // Keep each old error until its replacement is saved.
       logger.info(
         `🔄 Running evaluation with resume mode to retry ${retryErrorResultIds.length} test cases...`,
       );
@@ -999,26 +976,15 @@ async function doEvalWithEnv(
         isRedteam: Boolean(config.redteam),
       });
 
-      // Post-evaluation cleanup for retry-errors mode
-      // SUCCESS: Now it's safe to delete the old ERROR results and recalculate metrics
-      // Skip if evaluation was paused - no point cleaning up incomplete retry
+      // Paused retries still need their original error rows.
       if (retryErrors && cliState._retryErrorResultIds && !paused) {
-        const errorResultIds = cliState._retryErrorResultIds;
         try {
-          await deleteErrorResults(errorResultIds);
+          await deleteErrorResults(cliState._retryErrorResultIds, ret);
           await recalculatePromptMetrics(ret);
-          logger.debug(
-            `Cleaned up ${errorResultIds.length} old ERROR results after successful retry`,
-          );
         } catch (cleanupError) {
-          // Cleanup failure is non-fatal - retry itself succeeded
-          logger.warn('Post-retry cleanup had issues. Retry results are saved.', {
-            error: cleanupError,
-          });
+          logger.warn('Could not finish retry cleanup', { error: cleanupError });
         } finally {
-          // Clear the stored error result IDs
           delete cliState._retryErrorResultIds;
-          // Clear retry mode flags
           cliState.retryMode = false;
         }
       }
@@ -1097,13 +1063,13 @@ async function doEvalWithEnv(
       logger.info('Skipping table output because there are more than 500 tests.');
     }
 
-    // JSONL rows are streamed (already redacted) during evaluation, then the file is
-    // rewritten from the completed eval so rows that were never streamed — timeout rows
-    // and deferred max-score/select-best grading — are reflected on disk.
-    const paths = resolveFinalOutputPaths(
-      config.outputPath,
-      resumeEval ? cmdObj.output : undefined,
-    );
+    // Replay can redirect reports, but existing JSONL streams also need final grading.
+    const requested = resumeEval ? cmdObj.output?.filter(Boolean) : undefined;
+    const paths = requested?.length
+      ? [...new Set([...getJsonlOutputPaths(config.outputPath), ...requested])]
+      : [config.outputPath]
+          .flat()
+          .filter((p): p is string => typeof p === 'string' && p.length > 0);
 
     const isRedteam = Boolean(config.redteam);
     const duration = Math.round((Date.now() - startTime) / 1000);
