@@ -90,6 +90,8 @@ describe('synthesize', () => {
     const code = "return {'pass': len(output) > 0, 'score': 1.0}";
     const config = {
       body: { input: '{{prompt}}' },
+      thinking: { type: 'enabled', budget_tokens: 1024 },
+      showThinking: true,
       response_format: { type: 'json_object' },
       format: 'json',
       output_schema: { type: 'object' },
@@ -106,6 +108,8 @@ describe('synthesize', () => {
       .mockImplementationOnce(async () => {
         expect(mockProvider.config).toEqual({
           body: config.body,
+          thinking: config.thinking,
+          showThinking: false,
           extra_body: { output_config: { effort: 'low' }, top_k: 5 },
           passthrough: { seed: 42 },
           generationConfig: { temperature: 0 },
@@ -126,7 +130,9 @@ describe('synthesize', () => {
     expect(config.passthrough.format).toBe('json');
     expect(config.extra_body.output_config.format.type).toBe('json_schema');
     expect(callApi.mock.calls[0][0]).toContain('Only generate a nonempty-answer check.');
+    expect(callApi.mock.calls[0][1]?.prompt?.config).toEqual({ showThinking: false });
     expect(callApi.mock.calls[1][1]?.prompt?.config).toMatchObject({
+      showThinking: false,
       response_format: undefined,
       maxTokens: 3000,
     });

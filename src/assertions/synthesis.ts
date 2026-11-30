@@ -484,7 +484,12 @@ export async function synthesize({
     newQuestionsPrompt = `${newQuestionsPrompt}\n${instructions}`;
   }
   logger.debug(`Generated questions prompt:\n${newQuestionsPrompt}`);
-  const resp = await providerModel.callApi(newQuestionsPrompt);
+  // These parsers need the final answer, even when the provider uses extended thinking.
+  const questionConfig = { showThinking: false };
+  const resp = await providerModel.callApi(newQuestionsPrompt, {
+    prompt: { raw: newQuestionsPrompt, label: 'Generate questions', config: questionConfig },
+    vars: {},
+  });
   logger.debug(`Received questions response:\n${resp.output}`);
   invariant(typeof resp.output !== 'undefined', 'resp.output must be defined');
   const output = typeof resp.output === 'string' ? resp.output : JSON.stringify(resp.output);
@@ -523,7 +528,11 @@ export async function synthesize({
   }
   // Conversion expects Python or "None", even when question generation requests JSON.
   const originalConfig = providerModel.config;
-  const conversionConfig = { ...plainTextOverrides(originalConfig ?? {}), maxTokens: 3000 };
+  const conversionConfig = {
+    ...plainTextOverrides(originalConfig ?? {}),
+    ...questionConfig,
+    maxTokens: 3000,
+  };
   // Providers like SageMaker read maxTokens from the instance. Only change a locally loaded
   // provider, since the default grading provider is shared and accepts prompt overrides.
   if (provider !== undefined) {
