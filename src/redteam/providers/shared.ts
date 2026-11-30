@@ -181,6 +181,55 @@ export function getTextGradingProvider(
   return isProviderTypeMap(grading) ? grading.text : grading;
 }
 
+function resolveConfiguredProvider(
+  provider: RedteamFileConfig['provider'] | undefined,
+): RedteamFileConfig['provider'] | undefined {
+  if (typeof provider !== 'string') {
+    if (isProviderOptions(provider) && Object.keys(provider).length === 1) {
+      return resolveConfiguredProvider(provider.id);
+    }
+    return provider;
+  }
+
+  const configuredProviders = cliState.selectedProviderConfigs ?? cliState.config?.providers;
+  const configs = Array.isArray(configuredProviders) ? configuredProviders : [configuredProviders];
+  for (const config of configs) {
+    if (typeof config === 'string') {
+      if (config === provider) {
+        return config;
+      }
+      continue;
+    }
+    if (isApiProvider(config)) {
+      if (config.id() === provider || config.label === provider) {
+        return config;
+      }
+      continue;
+    }
+    if (isProviderOptions(config)) {
+      if (config.id === provider || config.label === provider) {
+        return config;
+      }
+      continue;
+    }
+    if (!config || typeof config !== 'object' || Array.isArray(config)) {
+      continue;
+    }
+
+    for (const [id, options] of Object.entries(config)) {
+      if (!options || typeof options !== 'object' || Array.isArray(options)) {
+        continue;
+      }
+      const configured = { ...options, id: 'id' in options && options.id ? options.id : id };
+      if (configured.id === provider || configured.label === provider) {
+        return configured as ProviderOptions;
+      }
+    }
+  }
+
+  return provider;
+}
+
 class RedteamProviderManager {
   private provider: ApiProvider | undefined;
   private providerSpec: LoadableRedteamProvider | undefined;
@@ -241,7 +290,8 @@ class RedteamProviderManager {
 
     const options = normalizeGraderProvider(test.options, 'defaultTest.options');
     const textProvider = getTextGradingProvider(options?.provider);
-    return gradingFirst ? (textProvider ?? test.provider) : (test.provider ?? textProvider);
+    const provider = gradingFirst ? (textProvider ?? test.provider) : (test.provider ?? textProvider);
+    return gradingFirst ? resolveConfiguredProvider(provider) : provider;
   }
 
   private resolveProviderCandidate({
