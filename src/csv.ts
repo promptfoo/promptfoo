@@ -5,13 +5,9 @@ import { isJavascriptFile } from './util/fileExtensions';
 import invariant from './util/invariant';
 import { parseCommaSeparatedValues } from './validation/parseCommaSeparatedValues';
 
-import type { Assertion, AssertionType, BaseAssertionTypes, CsvRow, TestCase } from './types/index';
+import type { Assertion, AssertionType, CsvRow, TestCase } from './types/index';
 
 const DEFAULT_SEMANTIC_SIMILARITY_THRESHOLD = 0.8;
-
-// A decimal numeric literal, e.g. `5`, `0.5`, `.5` or `1e1`.
-const NUMBER_PATTERN = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`;
-const NUMBER_REGEX = new RegExp(`^${NUMBER_PATTERN}$`);
 
 let _assertionRegex: RegExp | null = null;
 function getAssertionRegex(): RegExp {
@@ -28,6 +24,9 @@ function getAssertionRegex(): RegExp {
   }
   return _assertionRegex;
 }
+
+const NUMBER_PATTERN = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`;
+const NUMBER_REGEX = new RegExp(`^${NUMBER_PATTERN}$`);
 
 /**
  * Parse a CSV cell into a finite number, returning `undefined` when the cell is empty
@@ -90,20 +89,11 @@ export function assertionFromString(expected: string): Assertion {
 
   const regexMatch = expected.match(getAssertionRegex());
 
-  if (regexMatch) {
-    const [_, notPrefix, type, thresholdStr, value] = regexMatch as [
-      string,
-      string,
-      BaseAssertionTypes,
-      string,
-      // Note: whether value is defined depends on the type of assertion.
-      string?,
-    ];
-    const fullType: AssertionType = notPrefix ? `not-${type}` : type;
-    const threshold = parseFiniteNumber(thresholdStr);
-    if (thresholdStr !== undefined && threshold === undefined) {
-      return { type: 'equals', value: expected };
-    }
+  // The grammar accepts arbitrarily large exponents, which can overflow to Infinity.
+  const threshold = regexMatch?.[3] === undefined ? undefined : Number(regexMatch[3]);
+  if (regexMatch && (threshold === undefined || Number.isFinite(threshold))) {
+    const [, notPrefix, type, , value] = regexMatch;
+    const fullType = notPrefix ? `not-${type}` : type;
 
     if (
       type === 'contains-all' ||
