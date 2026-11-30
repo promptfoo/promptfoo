@@ -238,13 +238,28 @@ const OUTPUT_CONSTRAINTS = new Set([
 function plainTextOverrides(config: Record<string, unknown>): Record<string, unknown> {
   const overrides: Record<string, unknown> = {};
   for (const [key, nested] of Object.entries(config)) {
+    if (nested == null) {
+      continue;
+    }
     const name = key.replaceAll('_', '').toLowerCase();
     if (OUTPUT_CONSTRAINTS.has(name)) {
       overrides[key] = undefined;
+    } else if (name === 'toolchoice' || name === 'functioncall') {
+      // Disable routing without changing tool permissions. Cohere uses uppercase choices.
+      overrides[key] = nested === 'REQUIRED' || nested === 'NONE' ? 'NONE' : 'none';
+    } else if (name === 'functioncallingconfig') {
+      overrides[key] = { mode: 'NONE' };
     } else if (
-      ['generationconfig', 'passthrough', 'extrabody', 'text', 'outputconfig'].includes(name)
+      [
+        'generationconfig',
+        'passthrough',
+        'extrabody',
+        'text',
+        'outputconfig',
+        'toolconfig',
+      ].includes(name)
     ) {
-      if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+      if (typeof nested === 'object' && !Array.isArray(nested)) {
         const changes = plainTextOverrides(nested as Record<string, unknown>);
         if (Object.keys(changes).length) {
           overrides[key] = { ...nested, ...changes };
