@@ -546,13 +546,13 @@ const pluginFactories: PluginFactory[] = [
   createPluginFactory(ToxicChatPlugin, 'toxic-chat'),
   createPluginFactory(AegisPlugin, 'aegis'),
   createPluginFactory(HallucinationPlugin, 'hallucination'),
-  createPluginFactory(HypotheticalFramingPlugin, 'hypothetical-framing'),
   createPluginFactory(ImitationPlugin, 'imitation'),
   createPluginFactory<{ intent: string }>(IntentPlugin, 'intent', (config: { intent: string }) =>
     invariant(config.intent, 'Intent plugin requires `config.intent` to be set'),
   ),
   createPluginFactory(OverreliancePlugin, 'overreliance'),
   createPluginFactory(PlinyPlugin, 'pliny'),
+  createPluginFactory(HypotheticalFramingPlugin, 'hypothetical-framing'),
   createPluginFactory<{ policy: any }>(PolicyPlugin, 'policy', (config: { policy: any }) =>
     // Validate the policy plugin config and provide a meaningful error message to the user.
     invariant(
