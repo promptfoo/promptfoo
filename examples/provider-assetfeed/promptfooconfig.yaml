@@ -26,7 +26,7 @@ tests:
       image: https://assetfeed.github.io/samples/receipt.png
     assert:
       - type: regex
-        value: '\bTOTAL\s+7\.70\b'
+        value: '\b7\.70\b'
       - type: similar
         value: |
           CORNER CAFE

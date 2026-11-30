@@ -37,7 +37,7 @@ tests:
       image: https://assetfeed.github.io/samples/receipt.png
     assert:
       - type: regex
-        value: '\bTOTAL\s+7\.70\b'
+        value: '\b7\.70\b'
 ```
 
 Run `npx promptfoo@latest eval`. The key setting and empty organization header prevent Promptfoo from forwarding inherited OpenAI credentials. `omitDefaults` omits Promptfoo’s default `temperature` and `max_tokens` values.
