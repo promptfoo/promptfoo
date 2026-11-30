@@ -486,14 +486,21 @@ export async function synthesize({
   logger.debug(`Generated questions prompt:\n${newQuestionsPrompt}`);
   // These parsers need the final answer, even when the provider uses extended thinking.
   const questionConfig = { showThinking: false };
-  const resp = await providerModel.callApi(newQuestionsPrompt, {
-    prompt: { raw: newQuestionsPrompt, label: 'Generate questions', config: questionConfig },
-    vars: {},
-  });
-  logger.debug(`Received questions response:\n${resp.output}`);
-  invariant(typeof resp.output !== 'undefined', 'resp.output must be defined');
-  const output = typeof resp.output === 'string' ? resp.output : JSON.stringify(resp.output);
-  const respObjects = extractJsonObjects(output);
+  async function requestAnswer(prompt: string, label: string, config: Record<string, unknown>) {
+    const { output } = await providerModel.callApi(prompt, {
+      prompt: { raw: prompt, label, config },
+      vars: {},
+    });
+    invariant(typeof output !== 'undefined', 'resp.output must be defined');
+    // Full-text generators prepend the prompt, including example questions and Python.
+    return typeof output === 'string' && output.startsWith(prompt)
+      ? output.slice(prompt.length)
+      : output;
+  }
+
+  const reply = await requestAnswer(newQuestionsPrompt, 'Generate questions', questionConfig);
+  logger.debug(`Received questions response:\n${reply}`);
+  const respObjects = extractJsonObjects(typeof reply === 'string' ? reply : JSON.stringify(reply));
   invariant(
     respObjects.length >= 1,
     `Expected at least one JSON object in the response for questions, got ${respObjects.length}`,
@@ -541,11 +548,7 @@ export async function synthesize({
   const assertions = await Promise.all(
     questions.map(async (q) => {
       const pythonConvertPrompt = convertQuestionToPythonPrompt(prompts, q.question);
-      const resp = await providerModel.callApi(pythonConvertPrompt, {
-        prompt: { raw: pythonConvertPrompt, label: q.label, config: conversionConfig },
-        vars: {},
-      });
-      const output: string = resp.output;
+      const output: string = await requestAnswer(pythonConvertPrompt, q.label, conversionConfig);
       if (progressBar) {
         progressBar.increment();
       }

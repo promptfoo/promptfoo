@@ -20,19 +20,14 @@ describe('synthesize', () => {
   });
 
   it('should generate assertions based on config prompts and existing assertions', async () => {
-    let i = 0;
+    // Full-text providers echo the prompt, including its sample questions.
     const mockProvider = createMockProvider({
-      id: 'mock-provider',
-      callApi: vi.fn<ApiProvider['callApi']>().mockImplementation(() => {
-        if (i === 0) {
-          i++;
-          return Promise.resolve({
-            output:
-              '{"questions": [{"label": "metric1", "question" : "test question", "question_source": "IMPLIED_IN_INSTRUCTIONS", "question_type": "CORE_FOR_APPLICATION" }]}',
-          });
-        }
-        return Promise.resolve({ output: 'None' });
-      }),
+      callApi: vi
+        .fn<ApiProvider['callApi']>()
+        .mockImplementationOnce(async (prompt) => ({
+          output: prompt + '{"questions":[{"label":"metric1","question":"test question"}]}',
+        }))
+        .mockImplementationOnce(async (prompt) => ({ output: prompt + 'None' })),
     });
     vi.mocked(loadApiProvider).mockResolvedValue(mockProvider);
     const result = await synthesize({
@@ -105,7 +100,7 @@ describe('synthesize', () => {
       .mockResolvedValueOnce({
         output: { questions: [{ label: 'Nonempty', question: 'Does the answer contain text?' }] },
       })
-      .mockImplementationOnce(async () => {
+      .mockImplementationOnce(async (prompt) => {
         expect(mockProvider.config).toEqual({
           body: config.body,
           thinking: config.thinking,
@@ -115,7 +110,7 @@ describe('synthesize', () => {
           generationConfig: { temperature: 0 },
           maxTokens: 3000,
         });
-        return { output: code };
+        return { output: prompt + code };
       });
     vi.mocked(loadApiProvider).mockResolvedValue(mockProvider);
     const result = await synthesize({
