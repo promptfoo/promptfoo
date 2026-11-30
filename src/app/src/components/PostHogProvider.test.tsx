@@ -1,6 +1,7 @@
 import { useContext } from 'react';
 
 import { useUserStore } from '@app/stores/userStore';
+import { mockBrowserProperty } from '@app/tests/browserMocks';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import posthog from 'posthog-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -41,7 +42,6 @@ describe('PostHogProvider', () => {
   });
 
   afterEach(() => {
-    vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     vi.resetModules();
   });
@@ -52,8 +52,7 @@ describe('PostHogProvider', () => {
       vi.stubEnv('VITE_POSTHOG_KEY', 'test-posthog-key');
       vi.stubEnv('VITE_POSTHOG_HOST', 'https://test.posthog.com');
       vi.stubEnv('VITE_PROMPTFOO_DISABLE_TELEMETRY', flag);
-      const fetch = vi.fn();
-      vi.stubGlobal('fetch', fetch);
+      const fetch = mockBrowserProperty(globalThis, 'fetch', vi.fn());
       const { PostHogProvider } = await import('./PostHogProvider');
 
       render(
@@ -88,8 +87,7 @@ describe('PostHogProvider', () => {
       vi.stubEnv('DEV', false);
       vi.stubEnv('VITE_PUBLIC_BASENAME', '/promptfoo/');
       vi.stubEnv('VITE_PUBLIC_PROMPTFOO_REMOTE_API_BASE_URL', 'https://other.example');
-      const fetch = vi.fn(respond);
-      vi.stubGlobal('fetch', fetch);
+      const fetch = mockBrowserProperty(globalThis, 'fetch', vi.fn(respond));
       const { PostHogProvider } = await import('./PostHogProvider');
 
       await act(async () => {
@@ -106,7 +104,11 @@ describe('PostHogProvider', () => {
     });
 
     it('should initialize PostHog, fetch user data, and provide context when telemetry is enabled', async () => {
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ enabled: true })));
+      mockBrowserProperty(
+        globalThis,
+        'fetch',
+        vi.fn().mockResolvedValue(Response.json({ enabled: true })),
+      );
       const { PostHogProvider } = await import('./PostHogProvider');
       const { PostHogContext } = await import('./PostHogContext');
 
