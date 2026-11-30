@@ -5,7 +5,7 @@ import { isJavascriptFile } from './util/fileExtensions';
 import invariant from './util/invariant';
 import { parseCommaSeparatedValues } from './validation/parseCommaSeparatedValues';
 
-import type { Assertion, AssertionType, CsvRow, TestCase } from './types/index';
+import type { Assertion, AssertionType, BaseAssertionTypes, CsvRow, TestCase } from './types/index';
 
 const DEFAULT_SEMANTIC_SIMILARITY_THRESHOLD = 0.8;
 
@@ -92,7 +92,8 @@ export function assertionFromString(expected: string): Assertion {
   // The grammar accepts arbitrarily large exponents, which can overflow to Infinity.
   const threshold = regexMatch?.[3] === undefined ? undefined : Number(regexMatch[3]);
   if (regexMatch && (threshold === undefined || Number.isFinite(threshold))) {
-    const [, notPrefix, type, , value] = regexMatch;
+    const [, notPrefix, name, , value] = regexMatch;
+    const type = name as BaseAssertionTypes;
     const fullType = notPrefix ? `not-${type}` : type;
 
     if (
