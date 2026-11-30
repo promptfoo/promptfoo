@@ -222,12 +222,24 @@ export function generateNewQuestionsPrompt(
       </existing_assertions>`;
 }
 
-// Clear output constraints for Python conversion while preserving other request settings.
+const OUTPUT_CONSTRAINTS = new Set([
+  'format',
+  'outputformat',
+  'outputschema',
+  'responseformat',
+  'responsejsonschema',
+  'responsemimetype',
+  'responseschema',
+  'stop',
+  'stopsequences',
+]);
+
+// Allow multiline Python or None while preserving other request settings.
 function plainTextOverrides(config: Record<string, unknown>): Record<string, unknown> {
   const overrides: Record<string, unknown> = {};
   for (const [key, nested] of Object.entries(config)) {
     const name = key.replaceAll('_', '').toLowerCase();
-    if (/^(format|output(format|schema)|response(format|schema|jsonschema|mimetype))$/.test(name)) {
+    if (OUTPUT_CONSTRAINTS.has(name)) {
       overrides[key] = undefined;
     } else if (
       ['generationconfig', 'passthrough', 'extrabody', 'text', 'outputconfig'].includes(name)

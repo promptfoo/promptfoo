@@ -85,14 +85,24 @@ describe('synthesize', () => {
     const code = "return {'pass': len(output) > 0, 'score': 1.0}";
     const config = {
       body: { input: '{{prompt}}' },
+      stop: ['\n'],
+      max_tokens: 64,
       thinking: { type: 'enabled', budget_tokens: 1024 },
       showThinking: true,
       response_format: { type: 'json_object' },
       format: 'json',
       output_schema: { type: 'object' },
-      extra_body: { output_config: { format: { type: 'json_schema' }, effort: 'low' }, top_k: 5 },
+      extra_body: {
+        stop_sequences: ['\n'],
+        output_config: { format: { type: 'json_schema' }, effort: 'low' },
+        top_k: 5,
+      },
       passthrough: { format: 'json', response_format: { type: 'json_object' }, seed: 42 },
-      generationConfig: { response_mime_type: 'application/json', temperature: 0 },
+      generationConfig: {
+        response_mime_type: 'application/json',
+        temperature: 0,
+        stopSequences: ['\n'],
+      },
     };
     const callApi = vi.fn<ApiProvider['callApi']>();
     const mockProvider = createMockProvider({ config, callApi });
@@ -108,6 +118,7 @@ describe('synthesize', () => {
           extra_body: { output_config: { effort: 'low' }, top_k: 5 },
           passthrough: { seed: 42 },
           generationConfig: { temperature: 0 },
+          max_tokens: 64,
           maxTokens: 3000,
         });
         return { output: prompt + code };
