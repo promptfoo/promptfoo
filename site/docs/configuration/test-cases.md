@@ -637,6 +637,8 @@ After loading a nested file, an iterative red team strategy can load a scalar `f
 
 When you resume or retry an evaluation saved before nested file support, nested paths in the saved variables stay literal. To load those files, run the original config again.
 
+The web viewer keeps nested file references literal when running a suite and treats all `file://` and `package:` variables as literal text when replaying an edited prompt.
+
 A top-level array whose first item is a string expands into separate test cases unless you disable variable expansion. Scalar file paths resolve relative to the config directory, even when other items in the array are objects. Paths inside those objects follow the nested path rule.
 
 When `vars` names a separate YAML file, nested paths start in that file’s directory. JSON and YAML files loaded this way retain their parsed structure.
