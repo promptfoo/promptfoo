@@ -1,8 +1,8 @@
-import { protectSavedVars } from '../../evaluator/varFileReferences';
 import logger from '../../logger';
 import Eval from '../../models/eval';
 import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
 import { readOutput, resultIsForTestCase } from '../../util/index';
+import { protectSavedVars } from '../testCaseReader';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
 

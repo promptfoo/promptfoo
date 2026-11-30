@@ -540,6 +540,8 @@ function expandsVarArrays(row: TestCase): boolean {
   return !getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') && !row.options?.disableVarExpansion;
 }
 
+export { protectSavedVars };
+
 // Old snapshots inlined vars files without recording their origin. Protect those
 // references before rebasing paths or running extension hooks.
 export function configForReplay(record: {
