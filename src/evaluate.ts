@@ -20,7 +20,7 @@ import {
   resolveConfiguredProviderReference,
 } from './util/gradingProvider';
 import { readFilters, warnOnDegradedJsonlRecovery, writeMultipleOutputs } from './util/index';
-import { readTestConfig, readTests } from './util/testCaseReader';
+import { configForReplay, readTestConfig, readTests } from './util/testCaseReader';
 import { INLINE_FUNCTION_LABEL, TRANSFORM_KEYS } from './util/transform';
 
 import type {
@@ -320,7 +320,12 @@ export async function evaluateWithSource(
   options: InternalEvaluateOptions = {},
 ) {
   const { prompts: _prompts, providers: _providers, ...config } = testSuite;
-  return cliState.withConfig(config, () =>
+  // Browser requests can contain saved or imported variables without their original row metadata.
+  const web = options.eventSource === 'web';
+  if (web) {
+    options = { ...options, nestedFileVars: false };
+  }
+  return cliState.withConfig(web ? configForReplay({ config }) : config, () =>
     cliState.withBasePath(path.resolve(testSuite.basePath ?? ''), () =>
       cliState.withEnv(testSuite.env ?? {}, () =>
         providerRegistry.withEvaluation(() => evaluateWithEnv(testSuite, options)),
@@ -350,7 +355,10 @@ async function evaluateWithEnv(testSuite: EvaluateTestSuite, options: InternalEv
   );
   const recordOptions = {
     author: getAuthor(suiteAuthor),
-    runtimeOptions: { ...unifiedConfig.evaluateOptions, nestedFileVars: true },
+    runtimeOptions: {
+      ...unifiedConfig.evaluateOptions,
+      nestedFileVars: options.nestedFileVars ?? true,
+    },
   };
   const evalRecord = testSuiteConfig.writeLatestResults
     ? await Eval.create(unifiedConfig, constructedTestSuite.prompts, recordOptions)

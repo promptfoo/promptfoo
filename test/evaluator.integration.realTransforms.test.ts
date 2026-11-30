@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { evaluateWithSource } from '../src/evaluate';
 import { evaluate } from '../src/evaluator';
 import { referenceHash } from '../src/evaluator/varFileReferences';
 import { runExtensionHook } from '../src/evaluatorHelpers';
@@ -139,6 +140,32 @@ describe('Transformation integration (real transform)', () => {
     });
     const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
     expect(results[0].prompt.raw).toBe('file://README.md package:unknown:run replacement');
+  });
+
+  it('keeps web replay variables literal through transforms and persistence', async () => {
+    const path = 'file://README.md';
+    const record = await evaluateWithSource(
+      {
+        providers: ['echo'],
+        prompts: ['{{ doc.path }} {{ copy }}'],
+        tests: [
+          {
+            vars: { doc: { path } },
+            options: { transformVars: '({ copy: vars.doc.path })' },
+          },
+          {
+            vars: { doc: { path }, copy: 'package:missing:run' },
+            metadata: { __promptfoo: { remote: true } },
+          },
+        ],
+      },
+      { eventSource: 'web', maxConcurrency: 1 },
+    );
+    expect(record.results.map((result) => result.response?.output)).toEqual([
+      `${path} ${path}`,
+      `${path} package:missing:run`,
+    ]);
+    expect(record.runtimeOptions?.nestedFileVars).toBe(false);
   });
 
   it('keeps imported references literal when extensions replace tests and drop metadata', async () => {

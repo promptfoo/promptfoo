@@ -110,11 +110,15 @@ export async function readTestFiles(
   }
 
   const ret: Record<string, string | string[] | object> = {};
+  const runtime: EvalRuntimeOptions | undefined = cliState.config?.evaluateOptions;
   for (const [key, { value, directory, imported }] of sources) {
     const scalarDepth = expandsArrays && isVarAlternatives(value) ? 1 : 0;
     const loaded = imported
       ? rememberImported(value)
       : await mapVarFileReferences(value, (reference, depth) => {
+          if (depth > scalarDepth && runtime?.nestedFileVars === false) {
+            return rememberImported(reference);
+          }
           const base = depth > scalarDepth ? directory : cliState.basePath;
           return rememberImported(maybeLoadConfigFromExternalFile(reference, undefined, base));
         });
@@ -540,7 +544,9 @@ export function protectSavedVars(test: TestCase, expand = false): void {
   const values = Object.values(test.vars ?? {}).flatMap((value) =>
     expand && isVarAlternatives(value) ? value : [value],
   );
-  const refs = collectVarReferences(values.filter((value) => typeof value === 'object'));
+  const refs = collectVarReferences(
+    isRemoteTestCase(test) ? values : values.filter((value) => typeof value === 'object'),
+  );
   if (refs.length) {
     const origin = test.metadata?.__promptfoo;
     const existing = Array.isArray(origin?.varsFileRefs) ? origin.varsFileRefs : [];
