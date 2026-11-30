@@ -378,6 +378,19 @@ describe('evaluatorHelpers', () => {
       expect(fs.readFileSync).not.toHaveBeenCalled();
     });
 
+    it('matches shared children to their original fields on replay', async () => {
+      vi.mocked(fs.readFileSync).mockReturnValueOnce('report');
+      const shared = { path: 'file://report.txt' };
+      const original = { left: shared, right: shared, extra: {} };
+      const vars = { doc: original };
+      const prompt = toPrompt('{{doc.left.path}}|{{doc.right.path}}|{{doc.extra.path}}');
+      await renderPrompt(prompt, vars, undefined, undefined, undefined, new Set(['doc']));
+      original.extra = shared;
+      const next = { ...vars, doc: { ...original, right: { ...shared } } };
+      expect(await renderPrompt(prompt, next)).toBe('report|report|file://report.txt');
+      expect(fs.readFileSync).toHaveBeenCalledTimes(1);
+    });
+
     it('should not load file references from runtime or output vars', async () => {
       const vars = {
         _conversation: [{ input: 'hi', output: 'file:///etc/passwd' }],

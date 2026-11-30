@@ -257,33 +257,38 @@ const importedFileRefs = Symbol('importedFileRefs');
 type FileVars = Record<string, VarValue> & {
   [runtimeFileVarNames]?: ReadonlySet<string>;
   [importedFileRefs]?: ReadonlySet<string>;
-  [loadedNestedFiles]?: Map<string, Map<string, string>>;
+  [loadedNestedFiles]?: Map<string, { source: unknown; contents: Map<string, string> }>;
 };
 
-function nestedFileResolver(vars: FileVars, name: string, load: boolean) {
-  const files = load ? new Map<string, string>() : vars[loadedNestedFiles]?.get(name);
-  if (!files) {
-    return;
-  }
+async function renderNestedFiles(vars: FileVars, name: string, load: boolean) {
+  const value = vars[name];
+  const imported = vars[importedFileRefs];
   if (load) {
-    (vars[loadedNestedFiles] ??= new Map()).set(name, files);
-  }
-  return async (ref: string, keys: string[]) => {
-    const filePath = nestedTextPath(ref);
-    if (!filePath || isImportedReference(ref, vars[importedFileRefs])) {
+    const contents = new Map<string, string>();
+    // Snapshot the original fields so later transforms can safely recreate or mutate them.
+    const source = await mapVarFileReferences(value, async (ref) => {
+      const filePath = nestedTextPath(ref);
+      if (filePath && !contents.has(ref) && !isImportedReference(ref, imported)) {
+        const text = await fs.readFile(path.resolve(cliState.basePath || '', filePath), 'utf8');
+        contents.set(
+          ref,
+          /\.ya?ml$/i.test(filePath) ? JSON.stringify(loadYaml(text)) : text.trim(),
+        );
+      }
       return ref;
+    });
+    if (contents.size) {
+      (vars[loadedNestedFiles] ??= new Map()).set(name, { source, contents });
     }
-    // Iterative transforms can recreate the same field. Reuse its contents
-    // without authorizing file reads for any strategy-generated values.
-    const slot = JSON.stringify([...keys, ref]);
-    if (!load) {
-      return files.get(slot) ?? ref;
-    }
-    const text = await fs.readFile(path.resolve(cliState.basePath || '', filePath), 'utf8');
-    const content = /\.ya?ml$/i.test(filePath) ? JSON.stringify(loadYaml(text)) : text.trim();
-    files.set(slot, content);
-    return content;
-  };
+  }
+  const files = vars[loadedNestedFiles]?.get(name);
+  if (files) {
+    vars[name] = (await mapVarFileReferences(
+      value,
+      (ref) => (isImportedReference(ref, imported) ? ref : (files.contents.get(ref) ?? ref)),
+      files.source,
+    )) as VarValue;
+  }
 }
 
 export function setRuntimeFileVarNames(vars: FileVars, names: Iterable<string>): void {
@@ -475,11 +480,7 @@ export async function renderPrompt(
       }
       vars[varName] = javascriptOutput.output;
     } else if (value !== null && typeof value === 'object') {
-      const load = nestedFileVarNames?.has(varName) ?? false;
-      const resolve = nestedFileResolver(fileVars, varName, load);
-      if (resolve) {
-        vars[varName] = (await mapVarFileReferences(value, resolve)) as VarValue;
-      }
+      await renderNestedFiles(fileVars, varName, nestedFileVarNames?.has(varName) ?? false);
     }
   }
 

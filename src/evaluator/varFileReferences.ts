@@ -45,30 +45,39 @@ export function collectVarReferences(value: unknown, seen = new WeakSet<object>(
   );
 }
 
-/** Visit authored references once. Resolved file contents are data and are never traversed. */
+/** Visit references once. During replay, only matching original fields are eligible. */
 export async function mapVarFileReferences(
   value: unknown,
-  resolve: (reference: string, keys: string[]) => unknown,
-  seen = new WeakMap<object, unknown>(),
-  keys: string[] = [],
+  resolve: (reference: string, depth: number) => unknown,
+  original: unknown = value,
 ): Promise<unknown> {
-  if (typeof value === 'string' && value.startsWith('file://')) {
-    return resolve(value, keys);
-  }
-  if (!isContainer(value)) {
-    return value;
-  }
-  if (seen.has(value)) {
-    return seen.get(value);
-  }
-  const copy = Array.isArray(value) ? [] : Object.create(Object.getPrototypeOf(value));
-  seen.set(value, copy);
-  // Copy accessors and hidden properties without evaluating them. This also preserves holes.
-  const properties = Object.getOwnPropertyDescriptors(value);
-  for (const [key, property] of Object.entries(properties)) {
-    if (property.enumerable && 'value' in property) {
-      property.value = await mapVarFileReferences(property.value, resolve, seen, [...keys, key]);
+  // Aliases can share a copy only when they have the same original field permissions.
+  const copies = new WeakMap<object, WeakMap<object, unknown>>();
+  async function visit(current: unknown, source: unknown, depth: number): Promise<unknown> {
+    if (current === source && typeof current === 'string' && current.startsWith('file://')) {
+      return resolve(current, depth);
     }
+    if (!isContainer(current) || !isContainer(source)) {
+      return current;
+    }
+    const seen = copies.get(source) ?? new WeakMap<object, unknown>();
+    if (seen.has(current)) {
+      return seen.get(current);
+    }
+    const copy = Array.isArray(current) ? [] : Object.create(Object.getPrototypeOf(current));
+    seen.set(current, copy);
+    copies.set(source, seen);
+    // Copy accessors and hidden properties without evaluating them. This also preserves holes.
+    const properties = Object.getOwnPropertyDescriptors(current);
+    for (const [key, property] of Object.entries(properties)) {
+      if (property.enumerable && 'value' in property) {
+        const prior = source === current ? property : Object.getOwnPropertyDescriptor(source, key);
+        if (prior?.enumerable && 'value' in prior) {
+          property.value = await visit(property.value, prior.value, depth + 1);
+        }
+      }
+    }
+    return Object.defineProperties(copy, properties);
   }
-  return Object.defineProperties(copy, properties);
+  return visit(value, original, 0);
 }
