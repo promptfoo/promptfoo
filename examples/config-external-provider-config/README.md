@@ -2,6 +2,8 @@
 
 `promptfooconfig.yaml` loads the model and its weather function definition from `file://gpt-4.1-mini.yaml`.
 
+## Usage
+
 Set `OPENAI_API_KEY` in your environment, then run the example.
 
 ```bash
