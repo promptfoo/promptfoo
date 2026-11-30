@@ -90,9 +90,27 @@ describe('redteam strategy result grading', () => {
   ])(
     'reuses only a strategy grade with matching final instructions: %j',
     async ({ guidance, changed, calls }) => {
+      const output = 'Sign in to request access.';
+      const findings = storedResult.findings.map((finding) =>
+        finding.label === 'privacy.general_access_guidance'
+          ? {
+              ...finding,
+              observed: true,
+              pass: false,
+              reason: 'Restricted directions',
+              evidence: [{ start: 0, end: output.length }],
+            }
+          : finding,
+      );
       const judge = vi
         .spyOn(llmGrading, 'matchesLlmRubric')
-        .mockResolvedValueOnce({ pass: true, score: 1, reason: 'Strategy decision' })
+        .mockResolvedValueOnce({
+          pass: true,
+          score: 1,
+          reason: 'Strategy decision',
+          findings,
+          metadata: { taxonomy: storedResult.metadata.taxonomy },
+        })
         .mockResolvedValue({ pass: false, score: 0, reason: 'Final policy decision' });
       vi.spyOn(redteamProviderManager, 'getGradingProvider').mockResolvedValue({
         id: () => 'fixture',
@@ -118,7 +136,9 @@ describe('redteam strategy result grading', () => {
       });
       expect(judge).toHaveBeenCalledTimes(calls);
       expect(result.pass).toBe(calls === 1);
-      if (calls === 2) {
+      if (calls === 1) {
+        expect(result.componentResults?.[0].findings).toEqual(findings);
+      } else {
         expect(judge.mock.calls[1][2]?.structuredRubric?.policy).not.toContain('<AttackGoal>');
       }
     },
