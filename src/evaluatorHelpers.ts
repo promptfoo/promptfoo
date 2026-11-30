@@ -260,7 +260,7 @@ const scalarFileRefs = Symbol('scalarFileRefs');
 type FileVars = Record<string, VarValue> & {
   [runtimeFileVarNames]?: ReadonlySet<string>;
   [importedFileRefs]?: ReadonlySet<string>;
-  [scalarFileRefs]?: ReadonlyMap<string, string>;
+  [scalarFileRefs]?: { allowed: ReadonlyMap<string, string>; nested?: boolean };
   [loadedNestedFiles]?: Map<string, { source: unknown; contents: Map<string, string> }>;
 };
 
@@ -298,10 +298,10 @@ async function renderNestedFiles(vars: FileVars, name: string, load: boolean) {
 export function setRuntimeFileVarNames(
   vars: FileVars,
   names: Iterable<string>,
-  remote = false,
+  permittedScalars?: ReadonlyMap<string, string>,
 ): void {
-  if (remote) {
-    vars[scalarFileRefs] = new Map();
+  if (permittedScalars) {
+    vars[scalarFileRefs] = { allowed: permittedScalars };
   }
   const combined = new Set([...(vars[runtimeFileVarNames] ?? []), ...names]);
   if (combined.size) {
@@ -353,7 +353,10 @@ export async function renderPrompt(
   for (const [varName, value] of Object.entries(vars)) {
     if (
       isImportedReference(value, imported) ||
-      (priorScalars && isVarReference(value) && priorScalars.get(varName) !== referenceHash(value))
+      (priorScalars &&
+        typeof value === 'string' &&
+        (priorScalars.nested || isVarReference(value)) &&
+        priorScalars.allowed.get(varName) !== referenceHash(value))
     ) {
       skipVars.push(varName);
     }
@@ -500,13 +503,10 @@ export async function renderPrompt(
       vars[varName] = javascriptOutput.output;
     } else if (value !== null && typeof value === 'object') {
       await renderNestedFiles(fileVars, varName, nestedFileVarNames?.has(varName) ?? false);
+      if (priorScalars?.nested || fileVars[loadedNestedFiles]?.has(varName)) {
+        skipVars.push(varName);
+      }
     }
-  }
-
-  // Transforms can promote nested file contents into scalars. Keep original scalar
-  // permissions for strategy and grader renders, even after dropping the content cache.
-  if (scalarRefs && fileVars[loadedNestedFiles]) {
-    fileVars[scalarFileRefs] = scalarRefs;
   }
 
   // Apply prompt functions
@@ -548,6 +548,22 @@ export async function renderPrompt(
   // Strategies spread the mutated vars and render again. An alias that now contains
   // runtime text needs the same protection as the original register on that render.
   setRuntimeFileVarNames(vars, varsResolvedFromSkipped);
+  // Keep original loaders and resolved template aliases. On replay a strategy
+  // can copy nested file contents into new variables, which must stay literal.
+  if (scalarRefs && fileVars[loadedNestedFiles]) {
+    for (const [key, value] of Object.entries(vars)) {
+      if (
+        typeof value === 'string' &&
+        !isVarReference(value) &&
+        !scalarRefs.has(key) &&
+        !skipVars.includes(key) &&
+        !varsResolvedFromSkipped.has(key)
+      ) {
+        scalarRefs.set(key, referenceHash(value));
+      }
+    }
+    fileVars[scalarFileRefs] = { allowed: scalarRefs, nested: true };
+  }
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {
     const portKeyResult = await getPortkeyPrompt(prompt.raw.slice('portkey://'.length), vars);

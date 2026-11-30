@@ -126,6 +126,7 @@ import {
   expandsVarArrays,
   isImportedReference,
   isVarAlternatives,
+  isVarReference,
   protectSavedVars,
   referenceHash,
 } from './varFileReferences';
@@ -1226,6 +1227,9 @@ async function prepareTestVariables(
   const defaults = getDefaultTest(testSuite);
 
   for (const testCase of tests) {
+    if (testCase.metadata?.__promptfoo?.remote) {
+      protectSavedVars(testCase);
+    }
     testCase.metadata = inheritImports(defaults, testCase);
     testCase.vars = {
       ...(defaults?.vars || {}),
@@ -1236,9 +1240,6 @@ async function prepareTestVariables(
     }
 
     await applyInputTransform(testCase, defaults);
-    if (testCase.metadata?.__promptfoo?.remote) {
-      protectSavedVars(testCase);
-    }
     for (const varName of Object.keys(testCase.vars)) {
       varNames.add(varName);
     }
@@ -2293,6 +2294,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   registers: EvalRegisters;
   fileWriters: EvaluatorResultWriter[];
   rateLimitRegistry: RateLimitRegistry | undefined;
+  private readonly defaultFileRefs = new Map<string, string>();
   private readonly comparisonProviders = new Map<string, ComparisonProviders>();
   private readonly currentResultKeys = new Set<string>();
   private readonly retryErrorResultIds = new Set(
@@ -2305,6 +2307,16 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     runtime: EvaluatorRuntime<TEvaluation, TResult>,
   ) {
     this.testSuite = testSuite;
+    // Snapshot scalar defaults before hooks or dataset transforms can edit them.
+    const defaults = getDefaultTest(testSuite);
+    if (!defaults?.metadata?.__promptfoo?.remote) {
+      const imported = new Set(importedRefs(defaults));
+      for (const [name, value] of Object.entries(defaults?.vars ?? {})) {
+        if (isVarReference(value) && !isImportedReference(value, imported)) {
+          this.defaultFileRefs.set(name, referenceHash(value));
+        }
+      }
+    }
     this.store = store;
     this.options = options;
     this.stats = {
@@ -2621,7 +2633,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         deferGrading,
         providerCallQueue: deferGrading ? providerCallQueue : undefined,
       },
-      { abortSignal: deferredGradingAbortSignal, pauseSignal: this.options.pauseSignal },
+      {
+        abortSignal: deferredGradingAbortSignal,
+        pauseSignal: this.options.pauseSignal,
+        defaultFileRefs: this.defaultFileRefs,
+      },
     );
     onRowsReady?.();
     return rows;

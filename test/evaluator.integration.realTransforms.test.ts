@@ -215,6 +215,22 @@ describe('Transformation integration (real transform)', () => {
     expect(results[0].prompt.raw).toBe(payload.path);
   });
 
+  it('lets remote rows inherit scalar defaults without redirecting their loaders', async () => {
+    const metadata = { __promptfoo: { remote: true } };
+    const suite = makeSuite({
+      defaultTest: { vars: { doc: 'file://README.md' } },
+      prompts: [{ raw: '{{doc}}|{{copy}}', label: 'Test' }],
+      tests: [
+        { vars: {}, metadata, options: { transformVars: '({copy: vars.doc})' } },
+        { vars: { doc: 'file://missing.txt' }, metadata },
+      ],
+    });
+    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+    expect(results[0].prompt.raw).toContain('Promptfoo');
+    expect(results[0].prompt.raw.endsWith('|file://README.md')).toBe(true);
+    expect(results[1].prompt.raw).toBe('file://missing.txt|');
+  });
+
   it('preserves remote origins when hooks reorder rows, unpack JSON and drop metadata', async () => {
     const doc = { path: 'file://README.md' };
     const local = { vars: { doc } };

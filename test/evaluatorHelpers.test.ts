@@ -362,6 +362,27 @@ describe('evaluatorHelpers', () => {
       expect(fs.readFileSync).toHaveBeenCalledTimes(2);
     });
 
+    it('keeps nested file text literal through aliases and repeated renders', async () => {
+      const text = '{{ 7 * 7 }}';
+      vi.mocked(fs.readFileSync).mockReturnValueOnce(text);
+      const vars = {
+        payload: ['file://payload.txt'],
+        alias: '{{payload}}',
+        copy: '{{alias}}',
+        indexed: '{{payload[0]}}',
+        chained: '{{indexed}}',
+      };
+      const prompt = toPrompt('{{payload[0]}}|{{alias}}|{{copy}}|{{chained}}');
+      const expected = [text, text, text, text].join('|');
+      expect(
+        await renderPrompt(prompt, vars, undefined, undefined, undefined, new Set(['payload'])),
+      ).toBe(expected);
+      expect(await renderPrompt(prompt, { ...vars })).toBe(expected);
+      const next = { ...vars, promoted: vars.payload[0] };
+      Reflect.deleteProperty(next, loadedNestedFiles);
+      expect(await renderPrompt(toPrompt('{{promoted}}'), next)).toBe(text);
+    });
+
     it('reuses only the same nested field and URI on a strategy re-render', async () => {
       const uri = 'file://report.txt';
       vi.mocked(fs.readFileSync).mockReturnValueOnce('report').mockReturnValueOnce('report');

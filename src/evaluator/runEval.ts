@@ -1333,9 +1333,9 @@ export async function runEvalInternal(
     providerCallQueue,
     rateLimitRegistry,
   }: RunEvalOptions,
-  orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> = {
-    abortSignal,
-  },
+  orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> & {
+    defaultFileRefs?: ReadonlyMap<string, string>;
+  } = { abortSignal },
 ): Promise<EvaluateResult[]> {
   provider.delay ??= delay ?? getEnvInt('PROMPTFOO_DELAY_MS', 0);
   invariant(
@@ -1370,7 +1370,9 @@ export async function runEvalInternal(
   setRuntimeFileVarNames(
     state.vars,
     Object.keys(registers ?? {}),
-    test.metadata?.__promptfoo?.remote,
+    test.metadata?.__promptfoo?.remote
+      ? (orchestrationOptions.defaultFileRefs ?? new Map())
+      : undefined,
   );
   const varsFileRefs = test.metadata?.__promptfoo?.varsFileRefs;
   if (Array.isArray(varsFileRefs)) {
