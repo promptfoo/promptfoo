@@ -250,7 +250,7 @@
     "@fal-ai/client": "~1.11.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@modelcontextprotocol/server-filesystem": "2.3.0",
-    "@opencode-ai/sdk": "^1.19.4",
+    "@opencode-ai/sdk": "^1.19.6",
     "@smithy/node-http-handler": "^4.4.14",
     "google-auth-library": "^11.3.4",
     "hono": "^4.13.18",
