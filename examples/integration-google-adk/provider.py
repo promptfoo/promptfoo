@@ -31,6 +31,8 @@ from agent import APP_NAME, build_conversational_app, build_workflow_app
 DEFAULT_MODEL = "gemini-2.5-flash"
 DEFAULT_USER_ID = "promptfoo-user"
 DEFAULT_OTLP_ENDPOINT = "http://localhost:4318"
+# Older OpenTelemetry releases supported by ADK do not bound traceparent parsing.
+_MAX_TRACEPARENT_LENGTH = 512
 
 _logger = logging.getLogger(__name__)
 
@@ -116,7 +118,11 @@ def _ensure_tracer_provider(otlp_endpoint: str) -> TracerProvider:
 def _provider_span(context: dict[str, Any], otlp_endpoint: str) -> Iterator[None]:
     provider = _ensure_tracer_provider(otlp_endpoint)
     tracer = trace.get_tracer("promptfoo.google-adk.example", "1.0.0")
-    parent_context = extract({"traceparent": context.get("traceparent", "")})
+    traceparent = context.get("traceparent")
+    carrier = {}
+    if isinstance(traceparent, str) and len(traceparent) <= _MAX_TRACEPARENT_LENGTH:
+        carrier["traceparent"] = traceparent
+    parent_context = extract(carrier)
     token = otel_context.attach(parent_context)
     try:
         with tracer.start_as_current_span(
