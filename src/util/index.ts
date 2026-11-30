@@ -21,7 +21,6 @@ export {
   readOutput,
   setLoadedFileMimeTypes,
 } from './file';
-export { normalizeFinishReason } from './finishReason';
 // Output operations
 export {
   createOutputMetadata,
