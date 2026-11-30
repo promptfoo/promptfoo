@@ -75,6 +75,19 @@ function isRemoteTestCase(test: TestCaseWithVarsFile): boolean {
   return test.metadata?.__promptfoo?.remote === true;
 }
 
+// Keep the eager config loader's callback and glob rules when visiting
+// individual fields relative to their declaring vars file.
+function fileFieldContext(parent: object, key: string): 'assertion' | 'vars' | undefined {
+  if (
+    key === 'value' &&
+    'type' in parent &&
+    (parent.type === 'javascript' || parent.type === 'python')
+  ) {
+    return 'assertion';
+  }
+  return key === 'vars' ? 'vars' : undefined;
+}
+
 export async function readTestFiles(
   pathOrGlobs: string | string[],
   basePath: string = cliState.basePath || '',
@@ -96,7 +109,15 @@ export async function readTestFiles(
 
   // Resolve only the final declaration of each variable. Overridden imports
   // must not block a surviving loader that happens to use the same URI.
-  const sources = new Map<string, { value: unknown; directory: string; imported: boolean }>();
+  const sources = new Map<
+    string,
+    {
+      value: unknown;
+      directory: string;
+      imported: boolean;
+      field: ReturnType<typeof fileFieldContext>;
+    }
+  >();
   for (const pattern of pathOrGlobs) {
     const paths = globSync(path.resolve(basePath, pattern), { windowsPathsNoEscape: true });
     for (const file of paths) {
@@ -105,7 +126,8 @@ export async function readTestFiles(
       const data = typeof raw === 'string' ? maybeLoadConfigFromExternalFile(raw) : raw;
       const directory = path.dirname(file);
       for (const [key, value] of Object.entries(data ?? {})) {
-        sources.set(key, { value, directory, imported });
+        const field = fileFieldContext(Object(data), key);
+        sources.set(key, { value, directory, imported, field });
       }
     }
   }
@@ -113,17 +135,22 @@ export async function readTestFiles(
   const ret: Record<string, string | string[] | object> = {};
   const runtime: (EvalRuntimeOptions & { webVars?: boolean }) | undefined =
     cliState.config?.evaluateOptions;
-  for (const [key, { value, directory, imported }] of sources) {
+  for (const [key, { value, directory, imported, field }] of sources) {
     const scalarDepth = expandsArrays && isVarAlternatives(value) ? 1 : 0;
     const loaded = imported
       ? rememberImported(value)
-      : await mapVarFileReferences(value, (reference, depth) => {
-          if (depth > scalarDepth && runtime?.webVars) {
-            return rememberImported(reference);
-          }
-          const base = depth > scalarDepth ? directory : cliState.basePath;
-          return rememberImported(maybeLoadConfigFromExternalFile(reference, undefined, base));
-        });
+      : await mapVarFileReferences(
+          value,
+          (reference, depth, context = field) => {
+            if (depth > scalarDepth && runtime?.webVars) {
+              return rememberImported(reference);
+            }
+            const base = depth > scalarDepth ? directory : cliState.basePath;
+            return rememberImported(maybeLoadConfigFromExternalFile(reference, context, base));
+          },
+          value,
+          fileFieldContext,
+        );
     Object.defineProperty(ret, key, {
       value: loaded,
       enumerable: true,

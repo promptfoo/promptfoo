@@ -48,39 +48,51 @@ export function collectVarReferences(value: unknown, seen = new WeakSet<object>(
 
 // Saved data without an authored config row must not gain nested loaders on replay.
 // Scalar paths and expanded string alternatives predate nested file support.
-export function protectSavedVars(test: TestCase, expand = false): void {
+export function protectSavedVars(
+  test: TestCase,
+  expand = false,
+  authored?: ReadonlySet<string>,
+): void {
   const values = Object.values(test.vars ?? {}).flatMap((value) =>
     expand && isVarAlternatives(value) ? value : [value],
   );
-  const refs = collectVarReferences(
+  const hashes = collectVarReferences(
     test.metadata?.__promptfoo?.remote === true
       ? values
       : values.filter((value) => typeof value === 'object'),
-  );
-  if (refs.length) {
+  )
+    .map(referenceHash)
+    .filter((hash) => !authored?.has(hash));
+  if (hashes.length) {
     const origin = test.metadata?.__promptfoo;
     const existing = Array.isArray(origin?.varsFileRefs) ? origin.varsFileRefs : [];
     test.metadata = {
       ...test.metadata,
       __promptfoo: {
         ...origin,
-        varsFileRefs: [...new Set([...existing, ...refs.map(referenceHash)])],
+        varsFileRefs: [...new Set([...existing, ...hashes])],
       },
     };
   }
 }
 
 /** Visit references once. During replay, only matching original fields are eligible. */
-export async function mapVarFileReferences(
+export async function mapVarFileReferences<Context>(
   value: unknown,
-  resolve: (reference: string, depth: number) => unknown,
+  resolve: (reference: string, depth: number, context?: Context) => unknown,
   original: unknown = value,
+  fieldContext?: (parent: object, key: string) => Context | undefined,
 ): Promise<unknown> {
   // Aliases can share a copy only when they have the same original field permissions.
   const copies = new WeakMap<object, WeakMap<object, unknown>>();
-  async function visit(current: unknown, source: unknown, depth: number): Promise<unknown> {
+  async function visit(
+    current: unknown,
+    source: unknown,
+    depth: number,
+    context?: Context,
+  ): Promise<unknown> {
     if (current === source && typeof current === 'string' && current.startsWith('file://')) {
-      return resolve(current, depth);
+      return resolve(current, depth, context);
     }
     if (!isContainer(current) || !isContainer(source)) {
       return current;
@@ -98,7 +110,8 @@ export async function mapVarFileReferences(
       if (property.enumerable && 'value' in property) {
         const prior = source === current ? property : Object.getOwnPropertyDescriptor(source, key);
         if (prior?.enumerable && 'value' in prior) {
-          property.value = await visit(property.value, prior.value, depth + 1);
+          const child = fieldContext?.(current, key) ?? context;
+          property.value = await visit(property.value, prior.value, depth + 1, child);
         }
       }
     }

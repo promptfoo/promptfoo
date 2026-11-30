@@ -142,6 +142,21 @@ describe('Transformation integration (real transform)', () => {
     expect(results[0].prompt.raw).toBe('file://README.md package:unknown:run replacement');
   });
 
+  it('loads copied nested references but keeps decoded file paths literal', async () => {
+    const suite = makeSuite({
+      prompts: [{ raw: '{{ doc.path }}|{{ copy.path }}', label: 'Test' }],
+      tests: [
+        {
+          vars: { raw: '{"path":"file://missing.txt"}', original: { path: 'file://README.md' } },
+          options: { transformVars: '({ doc: JSON.parse(vars.raw), copy: vars.original })' },
+        },
+      ],
+    });
+    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+    expect(results[0].prompt.raw).toMatch(/^file:\/\/missing\.txt\|/);
+    expect(results[0].prompt.raw).toContain('Promptfoo');
+  });
+
   it('keeps web replay variables literal through transforms and persistence', async () => {
     const path = 'file://README.md';
     const record = await evaluateWithSource(

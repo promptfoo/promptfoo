@@ -91,6 +91,18 @@ describe('readTestFiles string array vars', () => {
     expect(row.vars?.docs).toEqual(['alpha']);
   });
 
+  it('preserves script callbacks and vars globs in structured data', async () => {
+    const spec = {
+      assert: [
+        { type: 'javascript', value: 'file://callback.js' },
+        { type: 'python', value: 'file://callback.py' },
+      ],
+      vars: { path: 'file://reports/*.txt' },
+    };
+    const data = { ...spec.assert[0], vars: spec.vars, spec };
+    expect(await read(JSON.stringify(data))).toEqual(data);
+  });
+
   it('retains vars-file loading for extensionless and log files', async () => {
     fs.writeFileSync(path.join(base, 'report.log'), 'records');
     fs.writeFileSync(path.join(base, 'notes'), 'more');

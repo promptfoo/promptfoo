@@ -548,7 +548,7 @@ async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> 
 
   const restoreImports = captureSuiteImports(testSuite);
   const { suite } = await runExtensionHook(testSuite.extensions, 'beforeAll', { suite: testSuite });
-  restoreImports?.(suite);
+  restoreImports(suite);
   if (seededMap) {
     // Hooks may mutate legacy map arrays. Only changed entries override instance filters;
     // untouched seeds must not merge duplicate providers or exclude newly added prompts.
@@ -1055,6 +1055,16 @@ function importedRefs(test?: Partial<AtomicTestCase>): string[] {
   return Array.isArray(refs) ? refs : [];
 }
 
+// A transform or hook may decode file contents. Only pre-existing references
+// can authorize nested loads in the values it returns.
+function authoredRefs(test: Partial<AtomicTestCase>) {
+  const hashes = new Set(collectVarReferences(test.vars).map(referenceHash));
+  for (const hash of importedRefs(test)) {
+    hashes.delete(hash);
+  }
+  return hashes;
+}
+
 function withImportedRefs(metadata: AtomicTestCase['metadata'], refs: string[]) {
   return refs.length
     ? { ...metadata, __promptfoo: { ...metadata?.__promptfoo, varsFileRefs: [...new Set(refs)] } }
@@ -1110,9 +1120,6 @@ function captureSuiteImports(suite: TestSuite) {
     }
   }
   const imported = new Set(original.flatMap(importedRefs));
-  if (!imported.size && !remote.size) {
-    return;
-  }
 
   const matches = (vars: unknown, exclude?: Set<string>) =>
     collectVarReferences(vars)
@@ -1121,7 +1128,7 @@ function captureSuiteImports(suite: TestSuite) {
   const authored = new Map<unknown, Set<string>>();
   for (const row of original) {
     if (row) {
-      const refs = new Set(matches(row.vars, new Set(importedRefs(row))));
+      const refs = authoredRefs(row);
       authored.set(row, refs);
       if (row.vars) {
         authored.set(row.vars, refs);
@@ -1153,6 +1160,7 @@ function captureSuiteImports(suite: TestSuite) {
         if (remote.size && (remote.has(row) || remote.has(row.vars) || !allowed)) {
           restoreRemote(row);
         }
+        protectSavedVars(row, false, allowed);
       }
     }
   };
@@ -1231,6 +1239,7 @@ async function applyInputTransform(
     return;
   }
 
+  const authored = authoredRefs(testCase);
   const transformedVars = await transform(
     inputTransform,
     testCase.vars,
@@ -1246,6 +1255,7 @@ async function applyInputTransform(
     'Transform function did not return a valid object',
   );
   testCase.vars = { ...testCase.vars, ...transformedVars };
+  protectSavedVars(testCase, false, authored);
 }
 
 async function buildRunEvalOptions({
@@ -2570,6 +2580,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   ) {
     const refs = importedRefs(evalStep.test).slice();
     const remote = evalStep.test.metadata?.__promptfoo?.remote;
+    const authored = testSuite.extensions?.length ? authoredRefs(evalStep.test) : undefined;
     const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
       test: evalStep.test,
     });
@@ -2582,6 +2593,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         ...refs,
         ...importedRefs(evalStep.test),
       ]);
+    }
+    if (authored) {
+      protectSavedVars(evalStep.test, false, authored);
     }
 
     const rows = await runEvalInternal(
