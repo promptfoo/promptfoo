@@ -71,8 +71,8 @@ export class WebhookProvider implements ApiProvider {
         error: `Webhook call error: ${String(err)}`,
       };
     }
-
     throwIfAborted(signal);
+
     if (data && typeof data.output === 'string') {
       return {
         output: data.output,
