@@ -53,7 +53,7 @@ import {
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
 import { transform } from '../util/transform';
-import { collectVarReferences } from './varFileReferences';
+import { collectVarReferences, loadedNestedFiles } from './varFileReferences';
 import type winston from 'winston';
 
 import type {
@@ -341,6 +341,7 @@ function getEvalRuntimeVars({
 function omitEvalRuntimeVars(vars: Vars): Vars {
   // Keep non-serialized metadata needed by assertion and grader providers.
   const result: Vars = { ...vars };
+  Reflect.deleteProperty(result, loadedNestedFiles);
   for (const key of EVAL_RUNTIME_VAR_KEYS) {
     delete result[key];
   }

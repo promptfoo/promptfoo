@@ -4,7 +4,11 @@ import * as path from 'path';
 import cliState from './cliState';
 import { getEnvBool } from './envars';
 import { importModule } from './esm';
-import { isImportedReference, mapVarFileReferences } from './evaluator/varFileReferences';
+import {
+  isImportedReference,
+  loadedNestedFiles,
+  mapVarFileReferences,
+} from './evaluator/varFileReferences';
 import { getPrompt as getHeliconePrompt } from './integrations/helicone';
 import { getPrompt as getLangfusePrompt } from './integrations/langfuse';
 import { getPrompt as getPortkeyPrompt } from './integrations/portkey';
@@ -242,15 +246,6 @@ function detectMimeFromBase64(base64Data: string): string | null {
   return null;
 }
 
-async function loadNestedText(reference: string): Promise<string> {
-  const filePath = nestedTextPath(reference);
-  if (!filePath) {
-    return reference;
-  }
-  const text = await fs.readFile(path.resolve(cliState.basePath || '', filePath), 'utf8');
-  return /\.ya?ml$/i.test(filePath) ? JSON.stringify(loadYaml(text)) : text.trim();
-}
-
 // Enumerable symbols survive strategy-level object spreads without changing serialized vars.
 const runtimeFileVarNames = Symbol('runtimeFileVarNames');
 const importedFileRefs = Symbol('importedFileRefs');
@@ -258,7 +253,34 @@ const importedFileRefs = Symbol('importedFileRefs');
 type FileVars = Record<string, VarValue> & {
   [runtimeFileVarNames]?: ReadonlySet<string>;
   [importedFileRefs]?: ReadonlySet<string>;
+  [loadedNestedFiles]?: Map<string, Map<string, string>>;
 };
+
+function nestedFileResolver(vars: FileVars, name: string, load: boolean) {
+  const files = load ? new Map<string, string>() : vars[loadedNestedFiles]?.get(name);
+  if (!files) {
+    return;
+  }
+  if (load) {
+    (vars[loadedNestedFiles] ??= new Map()).set(name, files);
+  }
+  return async (ref: string, keys: string[]) => {
+    const filePath = nestedTextPath(ref);
+    if (!filePath || isImportedReference(ref, vars[importedFileRefs])) {
+      return ref;
+    }
+    // Iterative transforms can recreate the same field. Reuse its contents
+    // without authorizing file reads for any strategy-generated values.
+    const slot = JSON.stringify([...keys, ref]);
+    if (!load) {
+      return files.get(slot) ?? ref;
+    }
+    const text = await fs.readFile(path.resolve(cliState.basePath || '', filePath), 'utf8');
+    const content = /\.ya?ml$/i.test(filePath) ? JSON.stringify(loadYaml(text)) : text.trim();
+    files.set(slot, content);
+    return content;
+  };
+}
 
 export function setRuntimeFileVarNames(vars: FileVars, names: Iterable<string>): void {
   const combined = new Set([...(vars[runtimeFileVarNames] ?? []), ...names]);
@@ -295,12 +317,16 @@ export async function renderPrompt(
 ): Promise<string> {
   const nunjucks = getNunjucksEngine(nunjucksFilters);
   const loadedMimeTypes = setLoadedFileMimeTypes(vars);
-  const runtimeVars = (vars as FileVars)[runtimeFileVarNames] ?? [];
-  const imported = (vars as FileVars)[importedFileRefs];
+  const fileVars = vars as FileVars;
+  const runtimeVars = fileVars[runtimeFileVarNames] ?? [];
+  const imported = fileVars[importedFileRefs];
   const skipVars = [...(skipRenderVars ?? []), ...runtimeVars];
   let basePrompt = prompt.raw;
 
-  const resolved = new WeakMap<object, unknown>();
+  const resolved = nestedFileVarNames && new WeakMap<object, unknown>();
+  if (nestedFileVarNames) {
+    delete fileVars[loadedNestedFiles];
+  }
 
   // Load files
   for (const [varName, value] of Object.entries(vars)) {
@@ -445,12 +471,12 @@ export async function renderPrompt(
         );
       }
       vars[varName] = javascriptOutput.output;
-    } else if (nestedFileVarNames?.has(varName) && value !== null && typeof value === 'object') {
-      vars[varName] = (await mapVarFileReferences(
-        value,
-        (ref) => (isImportedReference(ref, imported) ? ref : loadNestedText(ref)),
-        resolved,
-      )) as VarValue;
+    } else if (value !== null && typeof value === 'object') {
+      const load = nestedFileVarNames?.has(varName) ?? false;
+      const resolve = nestedFileResolver(fileVars, varName, load);
+      if (resolve) {
+        vars[varName] = (await mapVarFileReferences(value, resolve, resolved)) as VarValue;
+      }
     }
   }
 

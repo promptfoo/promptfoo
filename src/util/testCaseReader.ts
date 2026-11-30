@@ -114,8 +114,8 @@ export async function readTestFiles(
     const scalarDepth = expandsArrays && isVarAlternatives(value) ? 1 : 0;
     const loaded = imported
       ? rememberImported(value)
-      : await mapVarFileReferences(value, (reference, depth) => {
-          const base = depth > scalarDepth ? directory : cliState.basePath;
+      : await mapVarFileReferences(value, (reference, keys) => {
+          const base = keys.length > scalarDepth ? directory : cliState.basePath;
           return rememberImported(maybeLoadConfigFromExternalFile(reference, undefined, base));
         });
     Object.defineProperty(ret, key, {
@@ -594,8 +594,8 @@ async function resolveVarPaths(test: TestCase, nestedBase: string, scalarBase?: 
       continue;
     }
     const scalarDepth = expands && isVarAlternatives(value) ? 1 : 0;
-    vars[key] = (await mapVarFileReferences(value, (reference, depth) => {
-      const nested = depth > scalarDepth;
+    vars[key] = (await mapVarFileReferences(value, (reference, keys) => {
+      const nested = keys.length > scalarDepth;
       if (nested && replayOptions?.nestedFileVars === false) {
         return reference;
       }

@@ -362,6 +362,19 @@ describe('evaluatorHelpers', () => {
       expect(fs.readFileSync).toHaveBeenCalledTimes(2);
     });
 
+    it('reuses only the same nested field and URI on a strategy re-render', async () => {
+      const uri = 'file://report.txt';
+      vi.mocked(fs.readFileSync).mockReturnValueOnce('report');
+      const vars = { cfg: { path: uri } };
+      const prompt = toPrompt('{{cfg.path}}|{{cfg.extra}}|{{other.path}}');
+      await renderPrompt(prompt, vars, undefined, undefined, undefined, new Set(['cfg']));
+      const next = { ...vars, cfg: { path: uri, extra: uri }, other: { path: uri } };
+      expect(await renderPrompt(prompt, next)).toBe(`report|${uri}|${uri}`);
+      next.cfg.path = 'file://missing.txt';
+      expect(await renderPrompt(prompt, next)).toBe(`file://missing.txt|${uri}|${uri}`);
+      expect(fs.readFileSync).toHaveBeenCalledTimes(1);
+    });
+
     it('should not load file references from runtime or output vars', async () => {
       const vars = {
         _conversation: [{ input: 'hi', output: 'file:///etc/passwd' }],

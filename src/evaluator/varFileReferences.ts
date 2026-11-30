@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 
+export const loadedNestedFiles = Symbol('loadedNestedFiles');
+
 // Replay metadata must identify imported references through renames and expansion without
 // persisting the original URI, which can contain credentials or private paths.
 export function referenceHash(ref: string): string {
@@ -46,12 +48,12 @@ export function collectVarReferences(value: unknown, seen = new WeakSet<object>(
 /** Visit authored references once. Resolved file contents are data and are never traversed. */
 export async function mapVarFileReferences(
   value: unknown,
-  resolve: (reference: string, depth: number) => unknown,
+  resolve: (reference: string, keys: string[]) => unknown,
   seen = new WeakMap<object, unknown>(),
-  depth = 0,
+  keys: string[] = [],
 ): Promise<unknown> {
   if (typeof value === 'string' && value.startsWith('file://')) {
-    return resolve(value, depth);
+    return resolve(value, keys);
   }
   if (!isContainer(value)) {
     return value;
@@ -63,9 +65,9 @@ export async function mapVarFileReferences(
   seen.set(value, copy);
   // Copy accessors and hidden properties without evaluating them. This also preserves holes.
   const properties = Object.getOwnPropertyDescriptors(value);
-  for (const property of Object.values(properties)) {
+  for (const [key, property] of Object.entries(properties)) {
     if (property.enumerable && 'value' in property) {
-      property.value = await mapVarFileReferences(property.value, resolve, seen, depth + 1);
+      property.value = await mapVarFileReferences(property.value, resolve, seen, [...keys, key]);
     }
   }
   return Object.defineProperties(copy, properties);
