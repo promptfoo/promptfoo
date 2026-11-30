@@ -633,6 +633,8 @@ Without the `file://` prefix, values are passed as plain strings to your provide
 
 Nested fields in an inline object or array can load `.txt`, `.md`, `.json`, `.jsonl`, `.yaml`, `.yml`, `.csv`, `.tsv`, `.xml`, and `.html` files. Other nested references stay literal. Nested paths resolve relative to the file that declares the test. The prompt receives the file contents, and the saved result’s variables retain the `file://` references.
 
+After loading a nested file, an iterative red team strategy can load a scalar `file://` or `package:` reference again only if the variable name and URI match the initial render.
+
 When you resume or retry an evaluation saved before nested file support, nested paths in the saved variables stay literal. To load those files, run the original config again.
 
 A top-level array whose first item is a string expands into separate test cases unless you disable variable expansion. Scalar file paths resolve relative to the config directory, even when other items in the array are objects. Paths inside those objects follow the nested path rule.
