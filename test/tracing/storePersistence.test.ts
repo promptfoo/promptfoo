@@ -37,46 +37,6 @@ describe('TraceStore span persistence', () => {
     return traceStore;
   }
 
-  it('keeps valid spans when depth filtering encounters parent cycles', async () => {
-    const store = await createTrace('cycles');
-    await store.addSpans('cycles', [
-      { spanId: 'root', name: 'root', startTime: 0 },
-      { spanId: 'child', parentSpanId: 'root', name: 'child', startTime: 1 },
-      { spanId: 'self', parentSpanId: 'self', name: 'cycle', startTime: 2 },
-      { spanId: 'a', parentSpanId: 'b', name: 'cycle', startTime: 3 },
-      { spanId: 'b', parentSpanId: 'a', name: 'cycle', startTime: 4 },
-      { spanId: 'descendant', parentSpanId: 'a', name: 'cycle', startTime: 5 },
-      { spanId: 'orphan', parentSpanId: 'missing', name: 'orphan', startTime: 6 },
-    ]);
-    expect((await store.getSpans('cycles', { maxDepth: 2 })).map((span) => span.spanId)).toEqual([
-      'root',
-      'child',
-      'orphan',
-    ]);
-    expect(await store.getSpans('cycles')).toHaveLength(7);
-  });
-
-  it('depth-filters deep chains whose children precede their parents', async () => {
-    const store = await createTrace('deep-chain');
-    for (let start = 0; start < 12_000; start += 500) {
-      await store.addSpans(
-        'deep-chain',
-        Array.from({ length: 500 }, (_, offset) => {
-          const i = start + offset;
-          return {
-            spanId: String(i),
-            parentSpanId: i === 11_999 ? undefined : String(i + 1),
-            name: 'operation',
-            startTime: i,
-          };
-        }),
-      );
-    }
-    expect(
-      (await store.getSpans('deep-chain', { maxDepth: 2 })).map((span) => span.spanId),
-    ).toEqual(['11998', '11999']);
-  });
-
   it('ignores duplicate span IDs in a single insertion', async () => {
     const traceStore = await createTrace('single-insertion');
 
@@ -307,6 +267,41 @@ describe('TraceStore span persistence', () => {
     await expect(
       traceStore.getSpans('grader-descendants', { includeInternalSpans: true }),
     ).resolves.toHaveLength(5);
+  });
+
+  it('keeps valid spans when depth filtering encounters parent cycles', async () => {
+    const store = await createTrace('cycles');
+    await store.addSpans('cycles', [
+      { spanId: 'root', name: 'root', startTime: 0 },
+      { spanId: 'child', parentSpanId: 'root', name: 'child', startTime: 1 },
+      { spanId: 'self', parentSpanId: 'self', name: 'cycle', startTime: 2 },
+      { spanId: 'a', parentSpanId: 'b', name: 'cycle', startTime: 3 },
+      { spanId: 'b', parentSpanId: 'a', name: 'cycle', startTime: 4 },
+      { spanId: 'descendant', parentSpanId: 'a', name: 'cycle', startTime: 5 },
+      { spanId: 'orphan', parentSpanId: 'missing', name: 'orphan', startTime: 6 },
+    ]);
+    expect((await store.getSpans('cycles', { maxDepth: 2 })).map((span) => span.spanId)).toEqual([
+      'root',
+      'child',
+      'orphan',
+    ]);
+    expect(await store.getSpans('cycles')).toHaveLength(7);
+  });
+
+  it('depth-filters deep chains whose children precede their parents', async () => {
+    const store = await createTrace('deep-chain');
+    const spans = Array.from({ length: 12_000 }, (_, i) => ({
+      spanId: String(i),
+      parentSpanId: i === 11_999 ? undefined : String(i + 1),
+      name: 'operation',
+      startTime: i,
+    }));
+    for (let start = 0; start < spans.length; start += 500) {
+      await store.addSpans('deep-chain', spans.slice(start, start + 500));
+    }
+    expect(
+      (await store.getSpans('deep-chain', { maxDepth: 2 })).map((span) => span.spanId),
+    ).toEqual(['11998', '11999']);
   });
 
   it('supports wildcard span-name filters and preserves explicit nonsemantic selections', async () => {
