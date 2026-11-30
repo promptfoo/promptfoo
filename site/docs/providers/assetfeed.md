@@ -1,23 +1,28 @@
 ---
 title: AssetFeed
 sidebar_label: AssetFeed
-description: Configure AssetFeed OCR and embedding models in promptfoo using the OpenAI-compatible provider, with image inputs and similarity assertions.
+description: Extract text from images with AssetFeed OCR and use AssetFeed embeddings to compare the result with a reference in a Promptfoo similarity assertion.
 ---
 
 # AssetFeed
 
-[AssetFeed](https://assetfeed.com) serves an OCR model and an embedding model through an OpenAI-compatible API. Use promptfoo's [OpenAI provider](/docs/providers/openai/) with AssetFeed's endpoint and API key. You can try both models in the browser at [assetfeed.com/models](https://assetfeed.com/models).
-
-| Model                          | Use                                        | Page                                                                       |
-| ------------------------------ | ------------------------------------------ | -------------------------------------------------------------------------- |
-| `assetfeed/assetfeed-ocr-v1`   | Text from images, through chat completions | [assetfeed.com/models/ocr](https://assetfeed.com/models/ocr)               |
-| `assetfeed/assetfeed-embed-v1` | Embeddings, 1024, 512 or 256 dimensions    | [assetfeed.com/models/embeddings](https://assetfeed.com/models/embeddings) |
+Use the [OpenAI provider](/docs/providers/openai/) for AssetFeed OCR and embeddings. The [receipt example](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-assetfeed) checks the total and scores the similarity of the transcription to a reference.
 
 ## Setup
 
-Create a key at [assetfeed.com/api-keys](https://assetfeed.com/api-keys) and set `ASSETFEED_API_KEY` in your shell, or load it from a file with `--env-file`. Plans and credits are listed at [assetfeed.com/pricing](https://assetfeed.com/pricing). Free accounts get 100 credits a month; requests paid for with free-plan credits may be stored for up to 24 months and used to train AssetFeed models ([inference data policy](https://assetfeed.com/inference-data-policy)).
+Create an [AssetFeed API key](https://assetfeed.com/api-keys) and set `ASSETFEED_API_KEY` in your environment. To load the key from a file, add `--env-file .env` to the eval command.
 
-```yaml
+AssetFeed may keep requests paid for with free-plan credits for up to 24 months and use them to train models. See its [inference data policy](https://assetfeed.com/inference-data-policy).
+
+## OCR
+
+Use an `image_url` part in a chat prompt. This example reads a public sample receipt.
+
+```yaml title="promptfooconfig.yaml"
+prompts:
+  - |
+    [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "{{image}}"}}]}]
+
 providers:
   - id: openai:chat:assetfeed/assetfeed-ocr-v1
     config:
@@ -26,34 +31,22 @@ providers:
       headers:
         OpenAI-Organization: ''
       omitDefaults: true
-```
-
-`apiBaseUrl` overrides OpenAI endpoint environment variables. `apiKeyEnvar` selects only `ASSETFEED_API_KEY`; a missing key does not fall back to `OPENAI_API_KEY`. The empty `OpenAI-Organization` header overrides any inherited `OPENAI_ORGANIZATION` value. `omitDefaults: true` leaves out promptfoo's default `temperature` and `max_tokens`.
-
-## OCR
-
-`assetfeed-ocr-v1` returns the text in the images of a chat message. Send the images as `image_url` parts, either as `http(s)` URLs or as base64 data URLs. A request can hold up to 8 images of up to 15 MB each, in png, jpeg, webp or gif format. The model does not stream.
-
-Use a JSON chat prompt and a variable for the image. Promptfoo reads a `file://` image variable and turns it into a base64 data URL:
-
-```yaml
-prompts:
-  - |
-    [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "{{image}}"}}]}]
 
 tests:
   - vars:
-      image: file://receipt.png
+      image: https://assetfeed.github.io/samples/receipt.png
     assert:
-      - type: icontains
-        value: TOTAL
+      - type: regex
+        value: '\bTOTAL\s+7\.70\b'
 ```
 
-For an image that is already online, set the variable to its `https://` URL instead.
+Run `npx promptfoo@latest eval`. The key setting and empty organization header prevent Promptfoo from forwarding inherited OpenAI credentials. `omitDefaults` omits Promptfoo’s default `temperature` and `max_tokens` values.
+
+For a local image, set `image: file://receipt.png`. Promptfoo sends the file contents to AssetFeed as a base64 data URL. See the [OCR API reference](https://assetfeed.com/models/ocr/api) for supported formats and size limits.
 
 ## Embeddings
 
-Use `assetfeed-embed-v1` for [similarity assertions](/docs/configuration/expected-outputs/similar/):
+To use AssetFeed for [`similar` assertions](/docs/configuration/expected-outputs/similar/), set the embedding provider under `defaultTest.options`.
 
 ```yaml
 defaultTest:
@@ -66,18 +59,8 @@ defaultTest:
           apiKeyEnvar: ASSETFEED_API_KEY
           headers:
             OpenAI-Organization: ''
+          passthrough:
+            dimensions: 512
 ```
 
-The model takes up to 64 inputs per request. Queries are truncated at 512 tokens and documents at 1024 tokens. To set the vector size or the AssetFeed `input_type` field (`query` or `document`), put them under `passthrough`:
-
-```yaml
-config:
-  passthrough:
-    dimensions: 512
-```
-
-API reference: [assetfeed.com/models/embeddings/api](https://assetfeed.com/models/embeddings/api).
-
-## Example
-
-The [provider-assetfeed example](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-assetfeed) reads a receipt image with the OCR model and grades the text with AssetFeed embeddings, using the same API key.
+The default vector has 1,024 dimensions. The example requests 512 through `passthrough`, which also accepts `input_type` (`query` or `document`). AssetFeed truncates queries at 512 tokens and documents at 1,024 tokens. See the [embeddings API reference](https://assetfeed.com/models/embeddings/api).

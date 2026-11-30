@@ -1,16 +1,13 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: AssetFeed OCR and embedding models
+description: Check receipt text with AssetFeed OCR and embeddings
 
-# The `image` var is a public image URL. A local `file://` image also works: promptfoo turns it into a base64 data URL.
 prompts:
   - |
     [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "{{image}}"}}]}]
 
-# The OCR model and the embedding grader run on a single `ASSETFEED_API_KEY`.
 providers:
   - id: openai:chat:assetfeed/assetfeed-ocr-v1
-    label: 'assetfeed-ocr-v1'
-    config:
+    config: &assetfeed
       apiBaseUrl: https://api.assetfeed.com/api/v1/models
       apiKeyEnvar: ASSETFEED_API_KEY
       headers:
@@ -22,20 +19,14 @@ defaultTest:
     provider:
       embedding:
         id: openai:embedding:assetfeed/assetfeed-embed-v1
-        config:
-          apiBaseUrl: https://api.assetfeed.com/api/v1/models
-          apiKeyEnvar: ASSETFEED_API_KEY
-          headers:
-            OpenAI-Organization: ''
+        config: *assetfeed
 
 tests:
   - vars:
       image: https://assetfeed.github.io/samples/receipt.png
     assert:
-      - type: icontains
-        value: 'TOTAL'
-      - type: icontains
-        value: '7.70'
+      - type: regex
+        value: '\bTOTAL\s+7\.70\b'
       - type: similar
         value: |
           CORNER CAFE
