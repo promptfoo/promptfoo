@@ -5,9 +5,9 @@ import { getCache, isCacheEnabled } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
-import { normalizeFinishReason } from '../util/finishReason';
 import invariant from '../util/invariant';
 import { createEmptyTokenUsage } from '../util/tokenUsageUtils';
+import { finishReasonFields } from './finishReason';
 import { getRequestTimeoutMs, parseChatPrompt } from './shared';
 import { loadWatsonXDependency } from './watsonx-availability';
 import type { WatsonXAI as WatsonXAIClient } from '@ibm-cloud/watsonx-ai';
@@ -143,13 +143,12 @@ function convertResponse(response: z.infer<typeof TextGenResponseSchema>): Provi
     prompt: promptTokens,
     completion: completionTokens,
   };
-  const finishReason = normalizeFinishReason(firstResult.stop_reason);
 
   const providerResponse: ProviderResponse = {
     error: undefined,
     output: firstResult.generated_text || '',
     tokenUsage,
-    ...(finishReason && { finishReason }),
+    ...finishReasonFields(firstResult.stop_reason),
     cost: undefined,
     cached: undefined,
     logProbs: undefined,
@@ -863,7 +862,6 @@ export class WatsonXChatProvider extends WatsonXProvider {
   private convertChatResponse(result: any): ProviderResponse {
     const choice = result?.choices?.[0];
     const message = choice?.message;
-    const finishReason = normalizeFinishReason(choice?.finish_reason);
 
     return {
       output: message?.tool_calls?.length
@@ -874,7 +872,7 @@ export class WatsonXChatProvider extends WatsonXProvider {
         completion: result?.usage?.completion_tokens,
         total: result?.usage?.total_tokens,
       },
-      ...(finishReason && { finishReason }),
+      ...finishReasonFields(choice?.finish_reason),
     };
   }
 }
