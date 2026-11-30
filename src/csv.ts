@@ -5,13 +5,11 @@ import { isJavascriptFile } from './util/fileExtensions';
 import invariant from './util/invariant';
 import { parseCommaSeparatedValues } from './validation/parseCommaSeparatedValues';
 
-import type { Assertion, AssertionType, BaseAssertionTypes, CsvRow, TestCase } from './types/index';
+import type { Assertion, AssertionType, CsvRow, TestCase } from './types/index';
 
 const DEFAULT_SEMANTIC_SIMILARITY_THRESHOLD = 0.8;
 
 let _assertionRegex: RegExp | null = null;
-const NUMBER = /[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/;
-const FINITE_NUMBER_PATTERN = new RegExp(`^${NUMBER.source}$`);
 function getAssertionRegex(): RegExp {
   if (!_assertionRegex) {
     // Longer names must be tried first. `similar` is a prefix of `similar:cosine`,
@@ -21,11 +19,14 @@ function getAssertionRegex(): RegExp {
       .sort((a, b) => b.length - a.length)
       .join('|');
     _assertionRegex = new RegExp(
-      `^(not-)?(${assertionTypesRegex})(?:\\(\\s*(${NUMBER.source})\\s*\\))?(?::([\\s\\S]*))?$`,
+      `^(not-)?(${assertionTypesRegex})(?:\\(\\s*(${NUMBER_PATTERN})\\s*\\))?(?::([\\s\\S]*))?$`,
     );
   }
   return _assertionRegex;
 }
+
+const NUMBER_PATTERN = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`;
+const NUMBER_REGEX = new RegExp(`^${NUMBER_PATTERN}$`);
 
 /**
  * Parse a CSV cell into a finite number, returning `undefined` when the cell is empty
@@ -35,7 +36,7 @@ function getAssertionRegex(): RegExp {
  */
 function parseFiniteNumber(value: string | undefined): number | undefined {
   const trimmed = value?.trim() ?? '';
-  if (!FINITE_NUMBER_PATTERN.test(trimmed)) {
+  if (!NUMBER_REGEX.test(trimmed)) {
     return undefined;
   }
   const parsed = Number(trimmed);
@@ -87,20 +88,12 @@ export function assertionFromString(expected: string): Assertion {
   }
 
   const regexMatch = expected.match(getAssertionRegex());
-  const thresholdStr = regexMatch?.[3];
-  const threshold = parseFiniteNumber(thresholdStr);
 
-  // An exponent can match the grammar but overflow to Infinity.
-  if (regexMatch && (thresholdStr === undefined || threshold !== undefined)) {
-    const [_, notPrefix, type, _thresholdStr, value] = regexMatch as [
-      string,
-      string,
-      BaseAssertionTypes,
-      string,
-      // Note: whether value is defined depends on the type of assertion.
-      string?,
-    ];
-    const fullType: AssertionType = notPrefix ? `not-${type}` : type;
+  // The grammar accepts arbitrarily large exponents, which can overflow to Infinity.
+  const threshold = regexMatch?.[3] === undefined ? undefined : Number(regexMatch[3]);
+  if (regexMatch && (threshold === undefined || Number.isFinite(threshold))) {
+    const [, notPrefix, type, , value] = regexMatch;
+    const fullType = notPrefix ? `not-${type}` : type;
 
     if (
       type === 'contains-all' ||
