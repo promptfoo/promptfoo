@@ -639,6 +639,8 @@ A top-level array whose first item is a string expands into separate test cases 
 
 When `vars` names a separate YAML file, nested paths start in that file’s directory. JSON and YAML files loaded this way retain their parsed structure.
 
+Promptfoo treats `file://` and `package:` references inside the data loaded by these paths as literal text. An identical reference in another variable of the same test also stays literal during prompt rendering.
+
 ### Example: Vision Model Test
 
 ```yaml
