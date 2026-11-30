@@ -161,6 +161,8 @@ assert:
 
 The same shape works under `defaultTest.options.provider` and `test.options.provider`.
 
+To check grader repeatability, use `echo` to return a fixed answer and run `promptfoo eval --repeat 5 --no-cache`. Exclude execution and grader errors before comparing verdicts for each answer. See the [grader repeatability example](https://github.com/promptfoo/promptfoo/tree/main/examples/grader-repeatability).
+
 Provider precedence is exact: `assertion.provider` overrides `test.options.provider`, which
 overrides `defaultTest.options.provider`. If your default grader is a full object with `config`, do
 not add a shorthand `provider: openai:chat:...` on the assertion unless you also repeat the full
@@ -380,10 +382,6 @@ assert:
 ```
 
 `not-llm-rubric` passes when the rubric criterion does **not** match. Transport or parse failures from the grader are reported as failures in both directions — a grader error is not treated as evidence that the criterion was or was not met, so inversion never silently turns a failed grader call into a pass.
-
-## Checking grader repeatability
-
-To grade the same answer five times, use the `echo` provider with a saved answer and run `promptfoo eval --repeat 5 --no-cache`. Compare pass/fail verdicts for each answer and exclude execution errors. The [grader-repeatability example](https://github.com/promptfoo/promptfoo/tree/main/examples/grader-repeatability) sets the repeat count in `evaluateOptions.repeat`.
 
 ## Further reading
 
