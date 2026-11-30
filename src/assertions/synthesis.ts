@@ -222,6 +222,25 @@ export function generateNewQuestionsPrompt(
       </existing_assertions>`;
 }
 
+// Clear output constraints for Python conversion while preserving other request settings.
+function plainTextOverrides(config: Record<string, unknown>): Record<string, unknown> {
+  const overrides: Record<string, unknown> = {};
+  for (const [key, nested] of Object.entries(config)) {
+    const name = key.replaceAll('_', '').toLowerCase();
+    if (/^(format|output(format|schema)|response(format|schema|jsonschema|mimetype))$/.test(name)) {
+      overrides[key] = undefined;
+    } else if (['generationconfig', 'passthrough', 'text', 'outputconfig'].includes(name)) {
+      if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+        const changes = plainTextOverrides(nested as Record<string, unknown>);
+        if (Object.keys(changes).length) {
+          overrides[key] = { ...nested, ...changes };
+        }
+      }
+    }
+  }
+  return overrides;
+}
+
 export function convertQuestionToPythonPrompt(prompts: string[], question: string) {
   return dedent`
     You are a specialized system that analyzes an LLM evaluation question and generates a Python function to automatically check LLM responses against the specific criterion. 
@@ -422,26 +441,6 @@ export function convertQuestionToPythonPrompt(prompts: string[], question: strin
 interface GeneratedQuestion {
   label: string;
   question: string;
-}
-
-// Override structured output in request settings, preserving transport and sampling options.
-function plainTextOverrides(config: Record<string, unknown> = {}): Record<string, unknown> {
-  const overrides: Record<string, unknown> = {};
-  for (const key of Object.keys(config)) {
-    const name = key.replaceAll('_', '').toLowerCase();
-    if (/^(format|output(format|schema)|response(format|schema|jsonschema|mimetype))$/.test(name)) {
-      overrides[key] = undefined;
-    } else if (['generationconfig', 'passthrough', 'text', 'outputconfig'].includes(name)) {
-      const nested = config[key];
-      if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
-        const changes = plainTextOverrides(nested as Record<string, unknown>);
-        if (Object.keys(changes).length) {
-          overrides[key] = { ...nested, ...changes };
-        }
-      }
-    }
-  }
-  return overrides;
 }
 
 export async function synthesize({
