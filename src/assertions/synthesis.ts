@@ -229,7 +229,9 @@ function plainTextOverrides(config: Record<string, unknown>): Record<string, unk
     const name = key.replaceAll('_', '').toLowerCase();
     if (/^(format|output(format|schema)|response(format|schema|jsonschema|mimetype))$/.test(name)) {
       overrides[key] = undefined;
-    } else if (['generationconfig', 'passthrough', 'text', 'outputconfig'].includes(name)) {
+    } else if (
+      ['generationconfig', 'passthrough', 'extrabody', 'text', 'outputconfig'].includes(name)
+    ) {
       if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
         const changes = plainTextOverrides(nested as Record<string, unknown>);
         if (Object.keys(changes).length) {

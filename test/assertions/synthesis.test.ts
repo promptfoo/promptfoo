@@ -93,6 +93,7 @@ describe('synthesize', () => {
       response_format: { type: 'json_object' },
       format: 'json',
       output_schema: { type: 'object' },
+      extra_body: { output_config: { format: { type: 'json_schema' }, effort: 'low' }, top_k: 5 },
       passthrough: { format: 'json', response_format: { type: 'json_object' }, seed: 42 },
       generationConfig: { response_mime_type: 'application/json', temperature: 0 },
     };
@@ -105,6 +106,7 @@ describe('synthesize', () => {
       .mockImplementationOnce(async () => {
         expect(mockProvider.config).toEqual({
           body: config.body,
+          extra_body: { output_config: { effort: 'low' }, top_k: 5 },
           passthrough: { seed: 42 },
           generationConfig: { temperature: 0 },
           maxTokens: 3000,
@@ -122,6 +124,7 @@ describe('synthesize', () => {
     expect(result).toEqual([{ metric: 'Nonempty', type: 'python', value: code }]);
     expect(mockProvider.config).toBe(config);
     expect(config.passthrough.format).toBe('json');
+    expect(config.extra_body.output_config.format.type).toBe('json_schema');
     expect(callApi.mock.calls[0][0]).toContain('Only generate a nonempty-answer check.');
     expect(callApi.mock.calls[1][1]?.prompt?.config).toMatchObject({
       response_format: undefined,
