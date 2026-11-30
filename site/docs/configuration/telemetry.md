@@ -28,12 +28,14 @@ An event is recorded when:
 
 Telemetry events include package version and whether the command is running in CI. When account information is present in the local promptfoo config, hosted telemetry also includes the promptfoo user ID, email address, cloud login status, and authentication method.
 
-Telemetry does not include prompts, model outputs, test cases, provider API keys, or full configuration files.
+CLI usage events exclude prompts, model outputs, test cases, provider API keys, and full configuration files.
 
-To disable telemetry, set the following environment variable:
+The local web UI (`promptfoo view`) uses PostHog to track page URLs and interactions. It associates events with your Promptfoo user ID and email address when available. When session recording is active, recordings can include text displayed on the page, such as prompts and test variables.
+
+To disable telemetry, set this environment variable before starting `promptfoo`. If `promptfoo view` is already running, restart it and reload the page. The web UI then skips PostHog initialization, including session recording.
 
 ```sh
-PROMPTFOO_DISABLE_TELEMETRY=1
+export PROMPTFOO_DISABLE_TELEMETRY=1
 ```
 
 ## Updates
