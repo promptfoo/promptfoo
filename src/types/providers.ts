@@ -242,6 +242,42 @@ export function isProviderOptions(provider: any): provider is ProviderOptions {
   );
 }
 
+// Index loaded providers and config references consistently. IDs win over labels
+// regardless of input order. The null prototype allows arbitrary provider names.
+export function buildConfiguredProviderMap<T extends ProviderConfig>(
+  providers: T[],
+): Record<string, T> {
+  const map: Record<string, T> = Object.create(null);
+  for (const provider of providers) {
+    if (typeof provider === 'string') {
+      map[provider] = provider;
+      continue;
+    }
+
+    let id: string | undefined;
+    let label: string | undefined;
+    if (isApiProvider(provider) || isProviderOptions(provider)) {
+      id = typeof provider.id === 'function' ? provider.id() : provider.id;
+      label = provider.label;
+    } else if (provider && typeof provider === 'object') {
+      // The loader accepts single-key maps and needs the path even for a custom ID.
+      const entries = Object.entries(provider);
+      if (entries.length === 1) {
+        const [path, options] = entries[0];
+        id = options?.id || path;
+        label = options?.label;
+      }
+    }
+    if (id !== undefined) {
+      map[id] = provider;
+    }
+    if (label) {
+      map[label] ??= provider;
+    }
+  }
+  return map;
+}
+
 export function normalizeGraderProvider<T extends { provider?: unknown; graderProvider?: unknown }>(
   options: T | undefined,
   path: string,

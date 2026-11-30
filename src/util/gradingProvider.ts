@@ -1,5 +1,6 @@
 import {
   type ApiProvider,
+  buildConfiguredProviderMap,
   GRADING_PROVIDER_TYPE_KEYS,
   isApiProvider,
   isProviderTypeMap,
@@ -7,26 +8,14 @@ import {
   type ProviderTypeMap,
 } from '../types/providers';
 
-export { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap, normalizeGraderProvider };
+export {
+  buildConfiguredProviderMap,
+  GRADING_PROVIDER_TYPE_KEYS,
+  isProviderTypeMap,
+  normalizeGraderProvider,
+};
 
 type ProviderTypeValue = NonNullable<ProviderTypeMap[keyof ProviderTypeMap]>;
-
-// Build a lookup of configured providers by both id() and label, with a
-// null prototype so '__proto__'/'constructor' keys cannot pollute lookups.
-// IDs are added first; labels only fill keys an ID has not already claimed,
-// so a label collision can never silently shadow another provider's ID.
-export function buildConfiguredProviderMap(providers: ApiProvider[]): Record<string, ApiProvider> {
-  const providerMap: Record<string, ApiProvider> = Object.create(null);
-  for (const provider of providers) {
-    providerMap[provider.id()] = provider;
-  }
-  for (const provider of providers) {
-    if (provider.label && !Object.prototype.hasOwnProperty.call(providerMap, provider.label)) {
-      providerMap[provider.label] = provider;
-    }
-  }
-  return providerMap;
-}
 
 function getConfiguredProvider(
   id: string,

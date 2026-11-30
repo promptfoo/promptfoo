@@ -32,10 +32,12 @@ import {
   type VarValue,
 } from '../../types/index';
 import {
+  buildConfiguredProviderMap,
   isApiProvider,
   isProviderOptions,
   isProviderTypeMap,
   normalizeGraderProvider,
+  type ProviderConfig,
   type ProviderOptions,
 } from '../../types/providers';
 import { isCallerAbortError } from '../../util/fetch/requestSignal';
@@ -109,9 +111,7 @@ export interface RedteamProviderSelection {
   persistableId?: string;
 }
 
-export type RedteamProviderLoader = (
-  providers: LoadableRedteamProvider[],
-) => Promise<ApiProvider[]>;
+export type RedteamProviderLoader = (providers: ProviderConfig[]) => Promise<ApiProvider[]>;
 
 const defaultRedteamProviderLoader: RedteamProviderLoader = async (providers) => {
   const { loadApiProviders } = await import('../../providers');
@@ -149,30 +149,27 @@ async function loadRedteamProvider({
   preferSmallModel = false,
   purpose = 'redteam',
 }: {
-  provider?: RedteamFileConfig['provider'];
+  provider?: ProviderConfig;
   jsonOnly?: boolean;
   preferSmallModel?: boolean;
   purpose?: 'redteam' | 'grading';
 } = {}) {
-  let ret;
-  const redteamProvider = provider;
-  if (isApiProvider(redteamProvider)) {
-    logger.debug(`Using ${purpose} provider: ${redteamProvider}`);
-    ret = redteamProvider;
-  } else if (typeof redteamProvider === 'string' || isProviderOptions(redteamProvider)) {
-    logger.debug(`Loading ${purpose} provider`, { provider: redteamProvider });
-    ret = (await redteamProviderLoader([redteamProvider]))[0];
-  } else {
-    const defaultModel = preferSmallModel ? ATTACKER_MODEL_SMALL : ATTACKER_MODEL;
-    logger.debug(`Using default ${purpose} provider: ${defaultModel}`);
-    ret = new OpenAiChatCompletionProvider(defaultModel, {
-      config: {
-        temperature: TEMPERATURE,
-        response_format: jsonOnly ? { type: 'json_object' } : undefined,
-      },
-    });
+  if (isApiProvider(provider)) {
+    logger.debug(`Using ${purpose} provider: ${provider}`);
+    return provider;
   }
-  return ret;
+  if (provider != null) {
+    logger.debug(`Loading ${purpose} provider`, { provider });
+    return (await redteamProviderLoader([provider]))[0];
+  }
+  const defaultModel = preferSmallModel ? ATTACKER_MODEL_SMALL : ATTACKER_MODEL;
+  logger.debug(`Using default ${purpose} provider: ${defaultModel}`);
+  return new OpenAiChatCompletionProvider(defaultModel, {
+    config: {
+      temperature: TEMPERATURE,
+      response_format: jsonOnly ? { type: 'json_object' } : undefined,
+    },
+  });
 }
 
 export function getTextGradingProvider(
@@ -181,53 +178,15 @@ export function getTextGradingProvider(
   return isProviderTypeMap(grading) ? grading.text : grading;
 }
 
-function resolveConfiguredProvider(
-  provider: RedteamFileConfig['provider'] | undefined,
-): RedteamFileConfig['provider'] | undefined {
-  if (typeof provider !== 'string') {
-    if (isProviderOptions(provider) && Object.keys(provider).length === 1) {
-      return resolveConfiguredProvider(provider.id);
-    }
+function resolveConfiguredProvider(provider: RedteamFileConfig['provider']) {
+  const name =
+    isProviderOptions(provider) && Object.keys(provider).length === 1 ? provider.id : provider;
+  if (typeof name !== 'string') {
     return provider;
   }
 
-  const configuredProviders = cliState.selectedProviderConfigs ?? cliState.config?.providers;
-  const configs = Array.isArray(configuredProviders) ? configuredProviders : [configuredProviders];
-  for (const config of configs) {
-    if (typeof config === 'string') {
-      if (config === provider) {
-        return config;
-      }
-      continue;
-    }
-    if (isApiProvider(config)) {
-      if (config.id() === provider || config.label === provider) {
-        return config;
-      }
-      continue;
-    }
-    if (isProviderOptions(config)) {
-      if (config.id === provider || config.label === provider) {
-        return config;
-      }
-      continue;
-    }
-    if (!config || typeof config !== 'object' || Array.isArray(config)) {
-      continue;
-    }
-
-    for (const [id, options] of Object.entries(config)) {
-      if (!options || typeof options !== 'object' || Array.isArray(options)) {
-        continue;
-      }
-      const configured = { ...options, id: 'id' in options && options.id ? options.id : id };
-      if (configured.id === provider || configured.label === provider) {
-        return configured as ProviderOptions;
-      }
-    }
-  }
-
-  return provider;
+  const configs = cliState.selectedProviderConfigs ?? cliState.config?.providers ?? [];
+  return buildConfiguredProviderMap(Array.isArray(configs) ? configs : [configs])[name] ?? name;
 }
 
 class RedteamProviderManager {
@@ -290,8 +249,7 @@ class RedteamProviderManager {
 
     const options = normalizeGraderProvider(test.options, 'defaultTest.options');
     const textProvider = getTextGradingProvider(options?.provider);
-    const provider = gradingFirst ? (textProvider ?? test.provider) : (test.provider ?? textProvider);
-    return gradingFirst ? resolveConfiguredProvider(provider) : provider;
+    return gradingFirst ? (textProvider ?? test.provider) : (test.provider ?? textProvider);
   }
 
   private resolveProviderCandidate({
@@ -497,7 +455,7 @@ class RedteamProviderManager {
     }
 
     // 3) Try defaultTest config chain (grading-first)
-    const cfg = this.getDefaultTestProvider(true);
+    const cfg = resolveConfiguredProvider(this.getDefaultTestProvider(true));
 
     if (cfg) {
       const loaded = await loadRedteamProvider({ provider: cfg, jsonOnly, purpose: 'grading' });

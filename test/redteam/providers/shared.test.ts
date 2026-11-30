@@ -577,7 +577,7 @@ describe('shared redteam provider utilities', () => {
         expect(mockedLoadApiProviders).toHaveBeenCalledWith(['from-defaultTest-provider']);
       });
 
-      it('resolves defaultTest grader aliases to configured provider options', async () => {
+      it.each(['options', 'map'])('resolves defaultTest grader aliases for %s', async (kind) => {
         redteamProviderManager.clearProvider();
         const grader = createMockProvider({ id: 'configured-grader' });
         mockedLoadApiProviders.mockResolvedValue([grader]);
@@ -586,13 +586,14 @@ describe('shared redteam provider utilities', () => {
           label: 'grader-alias',
           config: { temperature: 0 },
         };
+        const spec = kind === 'map' ? { echo: configuredProvider } : configuredProvider;
         setCliStateConfig({
-          providers: [configuredProvider],
+          providers: [spec],
           defaultTest: { options: { graderProvider: 'grader-alias' } },
         });
 
         expect(await redteamProviderManager.getGradingProvider()).toBe(grader);
-        expect(mockedLoadApiProviders).toHaveBeenCalledWith([configuredProvider]);
+        expect(mockedLoadApiProviders).toHaveBeenCalledWith([spec]);
       });
 
       it.each(['provider', 'graderProvider'])(
