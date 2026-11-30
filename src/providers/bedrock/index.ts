@@ -2,7 +2,7 @@ import dedent from 'dedent';
 import { getCache, isCacheEnabled } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
-import { maybeLoadToolsFromExternalFile, normalizeFinishReason } from '../../util/index';
+import { maybeLoadToolsFromExternalFile } from '../../util/index';
 import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import {
   clampMaxTokensForThinkingBudget,
@@ -18,6 +18,7 @@ import {
   parseMessages,
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
+import { finishReasonFields } from '../finishReason';
 import { parseChatPrompt } from '../shared';
 import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
 import {
@@ -2863,12 +2864,11 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       if (cachedResponse) {
         logger.debug(`Returning cached response for ${prompt}: ${cachedResponse}`);
         const cachedOutput = JSON.parse(cachedResponse as string);
-        const finishReason = normalizeFinishReason(model.finishReason?.(cachedOutput));
         return {
           output: model.output(mergedConfig, cachedOutput),
           tokenUsage: createEmptyTokenUsage(),
           cached: true,
-          ...(finishReason ? { finishReason } : {}),
+          ...finishReasonFields(model.finishReason?.(cachedOutput)),
         };
       }
     }
@@ -3008,13 +3008,11 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
           : undefined,
       );
 
-      const finishReason = normalizeFinishReason(model.finishReason?.(output));
-
       return {
         output: model.output(mergedConfig, output),
         tokenUsage,
         cost,
-        ...(finishReason ? { finishReason } : {}),
+        ...finishReasonFields(model.finishReason?.(output)),
         ...(output['amazon-bedrock-guardrailAction']
           ? {
               guardrails: {
