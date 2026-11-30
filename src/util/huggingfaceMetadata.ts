@@ -78,6 +78,7 @@ export function parseHuggingFaceModel(
 /**
  * Fetch metadata from HuggingFace Hub API
  * @param modelId - Model ID in format "owner/repo" (e.g., "meta-llama/Llama-2-7b-hf")
+ * @param revision - Optional branch, tag, or commit to look up
  * @returns HuggingFace metadata including Git SHA and last modified time
  * @throws Error if API request fails or model not found
  */
@@ -85,14 +86,13 @@ export async function fetchHuggingFaceMetadata(
   modelId: string,
   revision?: string,
 ): Promise<HuggingFaceMetadata> {
-  const suffix = revision === undefined ? '' : `/revision/${encodeURIComponent(revision)}`;
-  const url = `https://huggingface.co/api/models/${modelId}${suffix}`;
+  const url = `https://huggingface.co/api/models/${modelId}`;
 
   try {
     logger.debug(`Fetching HuggingFace metadata for ${modelId}`);
 
     const response = await fetchWithCache<any>(
-      url,
+      revision === undefined ? url : `${url}/revision/${encodeURIComponent(revision)}`,
       {
         method: 'GET',
         headers: {
