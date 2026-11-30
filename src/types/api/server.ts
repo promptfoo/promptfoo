@@ -147,9 +147,6 @@ export const ServerSchemas = {
     Request: DatasetGenerateRequestSchema,
     Response: DatasetGenerateResponseSchema,
   },
-  TelemetryStatus: {
-    Response: z.object({ enabled: z.boolean() }),
-  },
   Telemetry: {
     Request: TelemetryEventSchema,
     Response: TelemetryResponseSchema,

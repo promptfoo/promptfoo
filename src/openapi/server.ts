@@ -359,15 +359,6 @@ export function createServerOpenApiRegistry() {
   });
 
   register({
-    method: 'get',
-    path: '/api/telemetry',
-    operationId: 'getTelemetryStatus',
-    tags: ['Telemetry'],
-    summary: 'Check whether the server allows web UI telemetry',
-    responses: { 200: jsonResponse(ServerSchemas.TelemetryStatus.Response) },
-  });
-
-  register({
     method: 'post',
     path: '/api/telemetry',
     operationId: 'recordTelemetry',

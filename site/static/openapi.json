@@ -568,25 +568,6 @@
       }
     },
     "/api/telemetry": {
-      "get": {
-        "operationId": "getTelemetryStatus",
-        "tags": ["Telemetry"],
-        "summary": "Check whether the server allows web UI telemetry",
-        "responses": {
-          "200": {
-            "description": "Successful response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": { "enabled": { "type": "boolean" } },
-                  "required": ["enabled"]
-                }
-              }
-            }
-          }
-        }
-      },
       "post": {
         "operationId": "recordTelemetry",
         "tags": ["Telemetry"],
@@ -5093,7 +5074,10 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "properties": { "email": { "type": ["string", "null"], "format": "email" } },
+                  "properties": {
+                    "email": { "type": ["string", "null"], "format": "email" },
+                    "telemetryEnabled": { "type": "boolean" }
+                  },
                   "required": ["email"]
                 }
               }

@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../../src/server/server';
 import { promptCacheService } from '../../../src/server/services/promptCacheService';
 import { setupTestServer } from '../../util/testServer';
-import { mockProcessEnv } from '../../util/utils';
 
 vi.mock('../../../src/globalConfig/cloud', () => ({
   cloudConfig: {
@@ -51,9 +50,6 @@ vi.mock('../../../src/telemetry', async (importOriginal) => {
   return {
     ...actual,
     default: {
-      get disabled() {
-        return actual.default.disabled;
-      },
       record: vi.fn(),
     },
   };
@@ -385,27 +381,6 @@ describe('inline server API DTO validation', () => {
       {},
     );
   });
-
-  it.each([
-    ['1', false],
-    ['true', false],
-    ['0', true],
-    [undefined, true],
-  ] as const)(
-    'reports the runtime telemetry setting for %s without caching',
-    async (flag, enabled) => {
-      const restoreEnv = mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: flag });
-      try {
-        const response = await api.get('/api/telemetry');
-        expect(response.status).toBe(200);
-        expect(response.headers['cache-control']).toBe('no-store');
-        expect(response.body).toEqual({ enabled });
-        expect(mockedTelemetry.record).not.toHaveBeenCalled();
-      } finally {
-        restoreEnv();
-      }
-    },
-  );
 
   it('validates telemetry request bodies and parses success DTOs', async () => {
     mockedTelemetry.record.mockReturnValue(undefined);

@@ -410,7 +410,6 @@ const smokeCases: SmokeCase[] = [
     body: { prompts: [] },
     expectedStatus: 400,
   },
-  { method: 'get', openApiPath: '/api/telemetry', path: '/api/telemetry', expectedStatus: 200 },
   {
     method: 'post',
     openApiPath: '/api/telemetry',
