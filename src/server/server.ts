@@ -341,6 +341,11 @@ export function createApp() {
   app.use('/api/traces', tracesRouter);
   app.use('/api/version', versionRouter);
 
+  app.get('/api/telemetry', (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(ServerSchemas.TelemetryStatus.Response.parse({ enabled: !telemetry.disabled }));
+  });
+
   app.post('/api/telemetry', async (req: Request, res: Response): Promise<void> => {
     const result = ServerSchemas.Telemetry.Request.safeParse(req.body);
 
