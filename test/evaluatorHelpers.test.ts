@@ -364,15 +364,18 @@ describe('evaluatorHelpers', () => {
 
     it('reuses only the same nested field and URI on a strategy re-render', async () => {
       const uri = 'file://report.txt';
-      vi.mocked(fs.readFileSync).mockReturnValueOnce('report');
-      const vars = { cfg: { path: uri } };
-      const prompt = toPrompt('{{cfg.path}}|{{cfg.extra}}|{{other.path}}');
-      await renderPrompt(prompt, vars, undefined, undefined, undefined, new Set(['cfg']));
-      const next = { ...vars, cfg: { path: uri, extra: uri }, other: { path: uri } };
-      expect(await renderPrompt(prompt, next)).toBe(`report|${uri}|${uri}`);
+      vi.mocked(fs.readFileSync).mockReturnValueOnce('report').mockReturnValueOnce('report');
+      const shared = { path: uri };
+      const vars = { cfg: shared, alias: shared };
+      const prompt = toPrompt('{{cfg.path}}|{{alias.path}}|{{cfg.extra}}|{{other.path}}');
+      await renderPrompt(prompt, vars, undefined, undefined, undefined, new Set(['cfg', 'alias']));
+      vi.mocked(fs.readFileSync).mockClear();
+      const recreated = { path: uri, extra: uri };
+      const next = { ...vars, cfg: recreated, alias: recreated, other: recreated };
+      expect(await renderPrompt(prompt, next)).toBe(`report|report|${uri}|${uri}`);
       next.cfg.path = 'file://missing.txt';
-      expect(await renderPrompt(prompt, next)).toBe(`file://missing.txt|${uri}|${uri}`);
-      expect(fs.readFileSync).toHaveBeenCalledTimes(1);
+      expect(await renderPrompt(prompt, next)).toBe(`file://missing.txt|report|${uri}|${uri}`);
+      expect(fs.readFileSync).not.toHaveBeenCalled();
     });
 
     it('should not load file references from runtime or output vars', async () => {

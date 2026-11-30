@@ -36,7 +36,11 @@ import {
 } from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
-import { extractVariablesFromTemplate, getNunjucksEngine } from './util/templates';
+import {
+  analyzeTemplateReference,
+  extractVariablesFromTemplate,
+  getNunjucksEngine,
+} from './util/templates';
 import { transform } from './util/transform';
 import { loadYaml } from './util/yamlLoad';
 
@@ -104,7 +108,7 @@ export function resolveVariables(
   for (const [key, [placeholder, source]] of deferred) {
     const value = variables[key] as string;
     variables[key] =
-      autoWrapRawIfPartialNunjucks(value) === value &&
+      analyzeTemplateReference(value, source).parsed &&
       !referencesUndefinedVariables(value, variables)
         ? (engine ?? getNunjucksEngine()).renderString(value, variables)
         : value.replace(placeholder, () => String(variables[source]));
@@ -323,7 +327,6 @@ export async function renderPrompt(
   const skipVars = [...(skipRenderVars ?? []), ...runtimeVars];
   let basePrompt = prompt.raw;
 
-  const resolved = nestedFileVarNames && new WeakMap<object, unknown>();
   if (nestedFileVarNames) {
     delete fileVars[loadedNestedFiles];
   }
@@ -475,7 +478,7 @@ export async function renderPrompt(
       const load = nestedFileVarNames?.has(varName) ?? false;
       const resolve = nestedFileResolver(fileVars, varName, load);
       if (resolve) {
-        vars[varName] = (await mapVarFileReferences(value, resolve, resolved)) as VarValue;
+        vars[varName] = (await mapVarFileReferences(value, resolve)) as VarValue;
       }
     }
   }
