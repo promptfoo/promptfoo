@@ -214,14 +214,20 @@ export default function VertexConfiguration({
           const incomplete =
             !nextId.includes(':') ||
             VERTEX_RESPONSES_PREFIX.startsWith(nextId) ||
-            sourceId.startsWith(nextId);
+            (sourceId.startsWith(nextId) &&
+              (sourceId.startsWith('vertex:') ||
+                getVertexTokenRoute(nextId, config) === undefined));
           if (incomplete) {
             setModelDraft({ id: value, sourceId, nativeId: currentDraft?.nativeId });
             updateCustomTarget('id', value);
             return true;
           }
           const leavingNative = sourceId.startsWith('vertex:') && !nextId.startsWith('vertex:');
-          if (leavingNative || currentDraft?.nativeId) {
+          if (
+            leavingNative ||
+            currentDraft?.nativeId ||
+            (!sourceId.startsWith('vertex:') && hasTokenLimitField)
+          ) {
             setModelDraft({
               id: value,
               sourceId: nextId,

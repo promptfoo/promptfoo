@@ -47,10 +47,12 @@ function Editor({
   initial,
   validate,
   mode,
+  providerType,
 }: {
   initial: ProviderOptions;
   validate?: boolean;
   mode?: 'eval' | 'redteam';
+  providerType?: string;
 }) {
   const [target, setTarget] = useState(initial);
   const [error, setError] = useState<string | null>(null);
@@ -60,7 +62,7 @@ function Editor({
         mode={mode}
         provider={target}
         setProvider={setTarget}
-        providerType={getProviderEditorType(initial.id)}
+        providerType={providerType ?? getProviderEditorType(initial.id)}
         validateAll={validate}
         setError={setError}
       />
@@ -70,11 +72,20 @@ function Editor({
   );
 }
 
-function renderEditor(initial: ProviderOptions, validate = false, mode?: 'eval' | 'redteam') {
+function renderEditor(
+  initial: ProviderOptions,
+  validate = false,
+  mode?: 'eval' | 'redteam',
+  providerType?: string,
+) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
-  flushSync(() => root?.render(<Editor initial={initial} validate={validate} mode={mode} />));
+  flushSync(() =>
+    root?.render(
+      <Editor initial={initial} validate={validate} mode={mode} providerType={providerType} />,
+    ),
+  );
 }
 
 afterEach(() => {
@@ -1259,3 +1270,101 @@ it.each([
     await expect.element(page.getByTestId('validation-error')).toBeEmptyDOMElement();
   },
 );
+
+it.each(['vertex', 'google'])(
+  'preserves the caret during an external model edit in the %s editor',
+  async (family) => {
+    renderEditor({ id: `${family}:gemini-3.8-flash`, config: { max_tokens: 64 } }, false, 'eval');
+    const model = page.getByLabelText('Model ID', { exact: false });
+    await model.fill('openai:chat:gpt-5-mini');
+    await model.click();
+    await userEvent.keyboard('{End}' + '{ArrowLeft}'.repeat('-mini'.length));
+    await userEvent.keyboard('.6');
+    const expected = 'openai:chat:gpt-5.6-mini';
+    await expect.element(model, { timeout: 1500 }).toHaveValue(expected);
+    const input = model.element() as HTMLInputElement;
+    expect(input.selectionStart).toBe(expected.indexOf('-mini'));
+    expect(input.selectionEnd).toBe(expected.indexOf('-mini'));
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).id).toBe(expected);
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(64);
+  },
+);
+
+it.each([false, true])(
+  'uses the configured bare Chat model in a retained Vertex editor (remounted=%s)',
+  async (remounted) => {
+    renderEditor(
+      {
+        id: remounted ? 'openai:chat:gpt-6-luna' : 'vertex:claude-sonnet-5-5',
+        config: {
+          model: 'gpt-4.1',
+          max_tokens: 64,
+          ...(remounted ? { max_completion_tokens: 64 } : {}),
+        },
+      },
+      false,
+      'eval',
+      'vertex',
+    );
+    const model = page.getByLabelText('Model ID', { exact: false });
+    if (!remounted) {
+      await model.fill('openai:chat:gpt-6-luna');
+    }
+    await model.fill('openai:chat');
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await page.getByLabelText('Max Tokens').fill('80');
+    const saved = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+    expect(saved.id).toBe('openai:chat');
+    expect(saved.config.max_tokens).toBe(80);
+  },
+);
+
+it('uses the default bare Chat model after shortening an external ID in the Vertex editor', async () => {
+  renderEditor({ id: 'vertex:gemini-3.8-flash', config: { maxOutputTokens: 64 } }, false, 'eval');
+  const model = page.getByLabelText('Model ID', { exact: false });
+  await model.fill('openai:chat:gpt-6-luna');
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  const cap = page.getByLabelText('Max Tokens');
+  await cap.fill('32');
+  await model.fill('openai:chat:gpt-4.1');
+  await cap.fill('64');
+  await model.fill('openai:chat');
+  await cap.fill('72');
+  expect(
+    JSON.parse(page.getByTestId('saved-target').element().textContent!).config
+      .max_completion_tokens,
+  ).toBe(72);
+});
+
+it('retains the source cap while typing an unrecognized external prefix in the Vertex editor', async () => {
+  renderEditor({ id: 'vertex:gemini-3.8-flash', config: { maxOutputTokens: 64 } }, false, 'eval');
+  const model = page.getByLabelText('Model ID', { exact: false });
+  await model.fill('openai:chat:gpt-6-luna');
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  const cap = page.getByLabelText('Max Tokens');
+  await cap.fill('32');
+  await model.fill('openai:cha');
+  await expect.element(cap).toHaveValue(32);
+  await cap.fill('72');
+  await model.fill('openai:chat');
+  expect(
+    JSON.parse(page.getByTestId('saved-target').element().textContent!).config
+      .max_completion_tokens,
+  ).toBe(72);
+});
+
+it('transfers the displayed external reasoning cap after the Vertex editor remounts', async () => {
+  renderEditor(
+    { id: 'openai:chat:o3', config: { max_tokens: 16, max_completion_tokens: 48 } },
+    false,
+    'eval',
+    'vertex',
+  );
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(48);
+  await page.getByLabelText('Model ID', { exact: false }).fill('openai:responses:gpt-6-luna');
+  expect(
+    JSON.parse(page.getByTestId('saved-target').element().textContent!).config.max_output_tokens,
+  ).toBe(48);
+});

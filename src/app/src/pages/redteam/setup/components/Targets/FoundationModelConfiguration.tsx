@@ -289,6 +289,8 @@ const FoundationModelConfiguration = ({
   const handleModelIdChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const newId = e.target.value;
     if (onModelIdChange?.(newId)) {
+      setModelDraft({ modelId: newId, providerId: newId });
+      lastEditedTarget.current = { id: newId, providerType };
       return;
     }
     const providerId =
