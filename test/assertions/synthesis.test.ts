@@ -19,15 +19,23 @@ describe('synthesize', () => {
     vi.mocked(loadApiProvider).mockReset();
   });
 
-  it('should generate assertions based on config prompts and existing assertions', async () => {
+  it.each([
+    { tools: [] },
+    { tools: ['Read'] },
+    { tools: [{ type: 'function', function: { name: 'lookup' } }], tool_choice: 'none' },
+  ])('keeps tool restrictions while generating assertions', async (config) => {
     // Full-text providers echo the prompt, including its sample questions.
     const mockProvider = createMockProvider({
+      config,
       callApi: vi
         .fn<ApiProvider['callApi']>()
         .mockImplementationOnce(async (prompt) => ({
           output: prompt + '{"questions":[{"label":"metric1","question":"test question"}]}',
         }))
-        .mockImplementationOnce(async (prompt) => ({ output: prompt + 'None' })),
+        .mockImplementationOnce(async (prompt) => {
+          expect(mockProvider.config).toMatchObject(config);
+          return { output: prompt + 'None' };
+        }),
     });
     vi.mocked(loadApiProvider).mockResolvedValue(mockProvider);
     const result = await synthesize({
@@ -104,7 +112,7 @@ describe('synthesize', () => {
       stop: ['\n'],
       max_tokens: 64,
       tools: [{ type: 'function', function: { name: 'questions' } }],
-      tool_choice: 'required',
+      tool_choice: { type: 'auto' },
       functionToolCallbacks: { questions: (args: string) => args },
       toolConfig: { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: ['questions'] } },
       thinking: { type: 'enabled', budget_tokens: 1024 },
@@ -133,10 +141,8 @@ describe('synthesize', () => {
       .mockImplementationOnce(async (prompt) => {
         expect(mockProvider.config).toEqual({
           body: config.body,
-          tools: config.tools,
-          tool_choice: 'none',
           functionToolCallbacks: config.functionToolCallbacks,
-          toolConfig: { functionCallingConfig: { mode: 'NONE' } },
+          toolConfig: {},
           thinking: config.thinking,
           showThinking: false,
           extra_body: { output_config: { effort: 'low' }, top_k: 5 },
@@ -157,7 +163,7 @@ describe('synthesize', () => {
     });
     expect(result).toEqual([{ metric: 'Nonempty', type: 'python', value: code }]);
     expect(mockProvider.config).toBe(config);
-    expect(config.tool_choice).toBe('required');
+    expect(config.tool_choice).toEqual({ type: 'auto' });
     expect(config.passthrough.format).toBe('json');
     expect(config.extra_body.output_config.format.type).toBe('json_schema');
     expect(callApi.mock.calls[0][0]).toContain('Only generate a nonempty-answer check.');

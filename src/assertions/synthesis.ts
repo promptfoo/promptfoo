@@ -224,8 +224,11 @@ export function generateNewQuestionsPrompt(
 
 const OUTPUT_CONSTRAINTS = new Set([
   'format',
+  'functioncall',
+  'functions',
   'outputformat',
   'outputschema',
+  'paralleltoolcalls',
   'responseformat',
   'responsejsonschema',
   'responsemimetype',
@@ -233,6 +236,26 @@ const OUTPUT_CONSTRAINTS = new Set([
   'stop',
   'stopsequences',
 ]);
+
+// Agent providers also use `tools` for permission lists and presets.
+function hasToolDeclarations(value: unknown): boolean {
+  const tools = typeof value === 'string' ? [value] : value;
+  return (
+    Array.isArray(tools) &&
+    tools.length > 0 &&
+    tools.every((tool) =>
+      typeof tool === 'string' ? tool.startsWith('file://') : tool && typeof tool === 'object',
+    )
+  );
+}
+
+function toolsDisabled(choice: unknown): boolean {
+  if (choice && typeof choice === 'object') {
+    const { mode, type } = choice as Record<string, unknown>;
+    choice = mode ?? type;
+  }
+  return choice === 'none' || choice === 'NONE';
+}
 
 // Allow multiline Python or None while preserving other request settings.
 function plainTextOverrides(config: Record<string, unknown>): Record<string, unknown> {
@@ -242,13 +265,15 @@ function plainTextOverrides(config: Record<string, unknown>): Record<string, unk
       continue;
     }
     const name = key.replaceAll('_', '').toLowerCase();
-    if (OUTPUT_CONSTRAINTS.has(name)) {
+    // Preserve explicit denials. An MCP client can inject tools independently of this config.
+    if (
+      OUTPUT_CONSTRAINTS.has(name) ||
+      ((name === 'toolchoice' || name === 'functioncallingconfig') && !toolsDisabled(nested)) ||
+      (name === 'tools' &&
+        hasToolDeclarations(nested) &&
+        !toolsDisabled(config.tool_choice ?? config.toolChoice))
+    ) {
       overrides[key] = undefined;
-    } else if (name === 'toolchoice' || name === 'functioncall') {
-      // Disable routing without changing tool permissions. Cohere uses uppercase choices.
-      overrides[key] = nested === 'REQUIRED' || nested === 'NONE' ? 'NONE' : 'none';
-    } else if (name === 'functioncallingconfig') {
-      overrides[key] = { mode: 'NONE' };
     } else if (
       [
         'generationconfig',
