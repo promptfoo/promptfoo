@@ -1,18 +1,11 @@
 # config-separate-test-configs (Separate Test Configs)
 
-You can run this example with:
+The config loads tests, variables, and a JavaScript assertion from separate files.
+
+Set `OPENAI_API_KEY` in your environment, then run the example.
 
 ```bash
 npx promptfoo@latest init --example config-separate-test-configs
 cd config-separate-test-configs
-```
-
-## Usage
-
-The config loads tests, variables, and a JavaScript assertion from separate files.
-
-Run:
-
-```bash
-promptfoo eval
+npx promptfoo@latest eval
 ```

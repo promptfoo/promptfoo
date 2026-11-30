@@ -10,6 +10,7 @@ it('runs the external assertion from the split-config example', async () => {
   const basePath = path.resolve(__dirname, '../../examples/config-separate-test-configs');
   const config = await readConfig(path.join(basePath, 'promptfooconfig.yaml'));
   const tests = await readTests(config.tests, basePath);
+  expect(tests.filter(({ vars }) => vars?.topic === 'time travel')).toHaveLength(1);
   const cereal = tests.find(({ vars }) => vars?.topic === 'fruit loops');
   const assertion = cereal?.assert?.find(({ type }) => type === 'javascript');
   assert(assertion?.type === 'javascript' && typeof assertion.value === 'string');
