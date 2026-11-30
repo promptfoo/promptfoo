@@ -690,17 +690,45 @@ describe('evaluateOptions behavior', () => {
       }
     });
 
+    it('keeps transform-only legacy snapshots from loading nested files', async () => {
+      const saved = new Eval(
+        {
+          providers: ['echo'],
+          prompts: ['{{ doc.path }}'],
+          defaultTest: { options: { transformVars: '({ doc: { path: "file://README.md" } })' } },
+        },
+        { id: 'eval-replay-transform', persisted: true },
+      );
+      const spy = vi.spyOn(Eval, 'findById').mockResolvedValue(saved);
+      try {
+        const command = { table: false, resume: saved.id };
+        await doEval(command, {}, undefined, {});
+        const [suite, , options] = evaluateMock.mock.calls.at(-1)!;
+        const { evaluate } =
+          await vi.importActual<typeof evaluatorModule>('../../../src/evaluator');
+        const record = await evaluate(suite, new Eval({}), options);
+        expect(record.results[0].response?.output).toBe('file://README.md');
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     it.each([true, false])('replays nested paths with legacy snapshot = %s', async (legacy) => {
-      const file = path.join(tmpDir, 'nested.txt');
+      const cases = path.join(tmpDir, 'cases');
+      fs.mkdirSync(cases, { recursive: true });
+      const file = path.join(cases, 'nested.txt');
       const ref = `file://${file}`;
       fs.writeFileSync(file, 'contents');
       const arrayFile = path.join(tmpDir, 'alternative.txt');
       fs.writeFileSync(arrayFile, 'expanded');
       const alternative = `file://${arrayFile}`;
+      writeTempConfig(cases, 'default.yaml', {
+        vars: { data: { path: 'file://nested.txt' }, doc: ['file://alternative.txt'] },
+      });
       const config = writeTempConfig(tmpDir, 'nested.yaml', {
         providers: ['echo'],
         prompts: ['{{ data.path }} {{ doc }}'],
-        defaultTest: { vars: { data: { path: ref }, doc: [alternative] } },
+        defaultTest: 'file://cases/default.yaml',
         tests: [{ vars: {} }, { vars: {}, options: { disableVarExpansion: true } }],
       });
       await doEval({ table: false, write: false, config: [config] }, {}, undefined, {});

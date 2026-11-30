@@ -27,7 +27,7 @@ import { runPython } from '../python/pythonUtils';
 import telemetry from '../telemetry';
 import { isApiProvider } from '../types/providers';
 import { parseAzureBlobUri, readAzureBlobText, sanitizeAzureBlobUriForError } from './azureBlob';
-import { maybeLoadConfigFromExternalFile, nestedTextPath } from './file';
+import { maybeLoadConfigFromExternalFile, maybeLoadFromExternalFile, nestedTextPath } from './file';
 import { isJavascriptFile } from './fileExtensions';
 import { renderEnvOnlyInObject } from './render';
 import { collectConfigTests } from './sanitizer';
@@ -570,9 +570,6 @@ export function configForReplay(record: {
   const savedRows = collectConfigTests(config).filter((row): row is TestCase =>
     Boolean(row && typeof row === 'object' && 'vars' in row && typeof row.vars === 'object'),
   );
-  if (!savedRows.length) {
-    return config;
-  }
   for (const row of savedRows) {
     protectSavedVars(row, true);
   }
@@ -580,8 +577,13 @@ export function configForReplay(record: {
   return { ...config, evaluateOptions };
 }
 
-async function resolveVarPaths(test: TestCase, nestedBase: string, scalarBase?: string) {
-  if (!test.vars) {
+export async function resolveVarPaths(test: TestCase, nestedBase: string, scalarBase?: string) {
+  if (
+    !test.vars ||
+    typeof test.vars !== 'object' ||
+    Array.isArray(test.vars) ||
+    isRemoteTestCase(test)
+  ) {
     return;
   }
   const refs = test.metadata?.__promptfoo?.varsFileRefs;
@@ -620,6 +622,10 @@ async function readTestWithEnv(
   sourceBasePath = basePath,
   nestedBasePath = sourceBasePath,
 ): Promise<TestCase> {
+  if (isDefaultTest && typeof test === 'string' && test.startsWith('file://')) {
+    nestedBasePath = path.dirname(absoluteVarsFileReference(test, basePath).slice(7));
+    test = await maybeLoadFromExternalFile(test);
+  }
   if (typeof test === 'object' && isRemoteTestCase(test)) {
     return test as TestCase;
   }

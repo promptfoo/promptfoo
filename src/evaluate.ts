@@ -14,14 +14,13 @@ import { providerRegistry } from './providers/providerRegistry';
 import { createShareableUrl, isSharingEnabled } from './share';
 import { isApiProvider } from './types/providers';
 import { isTransformFunction } from './types/transform';
-import { maybeLoadFromExternalFile } from './util/file';
 import {
   buildConfiguredProviderMap,
   isProviderTypeMap,
   resolveConfiguredProviderReference,
 } from './util/gradingProvider';
 import { readFilters, warnOnDegradedJsonlRecovery, writeMultipleOutputs } from './util/index';
-import { readTests } from './util/testCaseReader';
+import { readTestConfig, readTests } from './util/testCaseReader';
 import { INLINE_FUNCTION_LABEL, TRANSFORM_KEYS } from './util/transform';
 
 import type {
@@ -221,7 +220,7 @@ async function createRuntimeTestSuite(
   const defaultTest =
     typeof testSuiteConfig.defaultTest === 'string' &&
     testSuiteConfig.defaultTest.startsWith('file://')
-      ? await maybeLoadFromExternalFile(testSuiteConfig.defaultTest)
+      ? await readTestConfig(testSuiteConfig.defaultTest, testSuiteConfig.basePath, true)
       : testSuiteConfig.defaultTest;
 
   return {
