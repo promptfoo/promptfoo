@@ -47,8 +47,6 @@ Text generation runs on CPU and is best for testing. For production, consider [O
 
 ### Common Options
 
-Providers with the same task, model, and initialization options share a loaded pipeline. Each call can use different generation or pooling settings. When replacing in-memory model weights, supply a new buffer.
-
 These options apply to both embedding and text generation providers:
 
 | Option           | Description                                                                                                                             | Default        |
@@ -59,6 +57,8 @@ These options apply to both embedding and text generation providers:
 | `localFilesOnly` | Skip downloads, use cached models only                                                                                                  | `false`        |
 | `revision`       | Model version/branch                                                                                                                    | `'main'`       |
 | `sessionOptions` | ONNX runtime session options, passed through as `session_options`                                                                       | -              |
+
+Providers with the same task, model, and initialization options share a loaded pipeline. Each call can use different generation or pooling settings.
 
 ### Embedding Options
 
@@ -134,6 +134,7 @@ assert:
 ## Performance
 
 - **Caching:** Pipelines are cached after first load. Initial model download may take time, but subsequent runs are fast.
+- **External weights:** In-memory external weight buffers use reference identity. Use a new buffer or start a new eval when changing their contents.
 - **Quantization:** Use `dtype: q4` or `dtype: q8` for faster inference and lower memory. Use `dtype: q4f16` for WebGPU-optimized quantization.
 - **WebGPU:** v4 includes a WebGPU runtime written in C++ with improved performance. Use `device: webgpu` on supported systems.
 - **Concurrency:** For limited RAM, use `promptfoo eval -j 1` to run serially.
