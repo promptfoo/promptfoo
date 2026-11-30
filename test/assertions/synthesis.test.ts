@@ -81,6 +81,22 @@ describe('synthesize', () => {
     expect(mockProvider.callApi).toHaveBeenCalledOnce();
   });
 
+  it('rejects Python truncated by the configured token limit', async () => {
+    const config = { max_tokens: 64 };
+    const callApi = vi
+      .fn<ApiProvider['callApi']>()
+      .mockResolvedValueOnce({
+        output: { questions: [{ label: 'Size', question: 'Is it short?' }] },
+      })
+      .mockResolvedValueOnce({ output: 'return len(', finishReason: 'length' });
+    const provider = createMockProvider({ config, callApi });
+    vi.mocked(loadApiProvider).mockResolvedValue(provider);
+    await expect(
+      synthesize({ provider: 'mock-provider', prompts: ['Answer'], tests: [] }),
+    ).rejects.toThrow(/Increase the provider's output token limit/);
+    expect(provider.config).toBe(config);
+  });
+
   it('generates a Python assertion without replacing configured provider options', async () => {
     const code = "return {'pass': len(output) > 0, 'score': 1.0}";
     const config = {

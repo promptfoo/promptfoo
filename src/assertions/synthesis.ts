@@ -499,10 +499,14 @@ export async function synthesize({
   // These parsers need the final answer, even when the provider uses extended thinking.
   const questionConfig = { showThinking: false };
   async function requestAnswer(prompt: string, label: string, config: Record<string, unknown>) {
-    const { output } = await providerModel.callApi(prompt, {
+    const { output, finishReason } = await providerModel.callApi(prompt, {
       prompt: { raw: prompt, label, config },
       vars: {},
     });
+    invariant(
+      finishReason !== 'length',
+      "Assertion synthesis received a truncated response. Increase the provider's output token limit or shorten the prompt.",
+    );
     invariant(typeof output !== 'undefined', 'resp.output must be defined');
     // Full-text generators prepend the prompt, including example questions and Python.
     return typeof output === 'string' && output.startsWith(prompt)
