@@ -325,7 +325,8 @@ export async function evaluateWithSource(
   if (web) {
     options = { ...options, nestedFileVars: false };
   }
-  return cliState.withConfig(web ? configForReplay({ config }) : config, () =>
+  const effectiveConfig = web ? configForReplay({ config, runtimeOptions: options }) : config;
+  return cliState.withConfig(effectiveConfig, () =>
     cliState.withBasePath(path.resolve(testSuite.basePath ?? ''), () =>
       cliState.withEnv(testSuite.env ?? {}, () =>
         providerRegistry.withEvaluation(() => evaluateWithEnv(testSuite, options)),

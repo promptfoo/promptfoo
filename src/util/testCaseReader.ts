@@ -16,6 +16,7 @@ import {
   isImportedReference,
   isVarAlternatives,
   mapVarFileReferences,
+  protectSavedVars,
   referenceHash,
 } from '../evaluator/varFileReferences';
 import { fetchCsvFromGoogleSheet } from '../googleSheets';
@@ -110,13 +111,14 @@ export async function readTestFiles(
   }
 
   const ret: Record<string, string | string[] | object> = {};
-  const runtime: EvalRuntimeOptions | undefined = cliState.config?.evaluateOptions;
+  const runtime: (EvalRuntimeOptions & { webVars?: boolean }) | undefined =
+    cliState.config?.evaluateOptions;
   for (const [key, { value, directory, imported }] of sources) {
     const scalarDepth = expandsArrays && isVarAlternatives(value) ? 1 : 0;
     const loaded = imported
       ? rememberImported(value)
       : await mapVarFileReferences(value, (reference, depth) => {
-          if (depth > scalarDepth && runtime?.nestedFileVars === false) {
+          if (depth > scalarDepth && runtime?.webVars) {
             return rememberImported(reference);
           }
           const base = depth > scalarDepth ? directory : cliState.basePath;
@@ -538,28 +540,6 @@ function expandsVarArrays(row: TestCase): boolean {
   return !getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') && !row.options?.disableVarExpansion;
 }
 
-// Saved data without an authored config row must not gain nested loaders on replay.
-// Scalar paths and expanded string alternatives predate nested file support.
-export function protectSavedVars(test: TestCase, expand = false): void {
-  const values = Object.values(test.vars ?? {}).flatMap((value) =>
-    expand && isVarAlternatives(value) ? value : [value],
-  );
-  const refs = collectVarReferences(
-    isRemoteTestCase(test) ? values : values.filter((value) => typeof value === 'object'),
-  );
-  if (refs.length) {
-    const origin = test.metadata?.__promptfoo;
-    const existing = Array.isArray(origin?.varsFileRefs) ? origin.varsFileRefs : [];
-    test.metadata = {
-      ...test.metadata,
-      __promptfoo: {
-        ...origin,
-        varsFileRefs: [...new Set([...existing, ...refs.map(referenceHash)])],
-      },
-    };
-  }
-}
-
 // Old snapshots inlined vars files without recording their origin. Protect those
 // references before rebasing paths or running extension hooks.
 export function configForReplay(record: {
@@ -579,7 +559,13 @@ export function configForReplay(record: {
   for (const row of savedRows) {
     protectSavedVars(row, true);
   }
-  const evaluateOptions = { ...config.evaluateOptions, nestedFileVars: false };
+  // An absent marker predates inline nested loading, but separate vars files
+  // already loaded their contents. Web jobs explicitly opt out of both.
+  const evaluateOptions = {
+    ...config.evaluateOptions,
+    nestedFileVars: false,
+    ...(runtimeOptions?.nestedFileVars === false && { webVars: true }),
+  };
   return { ...config, evaluateOptions };
 }
 

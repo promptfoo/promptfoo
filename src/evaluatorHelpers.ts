@@ -295,7 +295,14 @@ async function renderNestedFiles(vars: FileVars, name: string, load: boolean) {
   }
 }
 
-export function setRuntimeFileVarNames(vars: FileVars, names: Iterable<string>): void {
+export function setRuntimeFileVarNames(
+  vars: FileVars,
+  names: Iterable<string>,
+  remote = false,
+): void {
+  if (remote) {
+    vars[scalarFileRefs] = new Map();
+  }
   const combined = new Set([...(vars[runtimeFileVarNames] ?? []), ...names]);
   if (combined.size) {
     vars[runtimeFileVarNames] = combined;

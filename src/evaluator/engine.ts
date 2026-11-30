@@ -125,6 +125,7 @@ import {
   collectVarReferences,
   isImportedReference,
   isVarAlternatives,
+  protectSavedVars,
   referenceHash,
 } from './varFileReferences';
 
@@ -1060,6 +1061,13 @@ function withImportedRefs(metadata: AtomicTestCase['metadata'], refs: string[]) 
     : metadata;
 }
 
+function restoreRemote(test: Partial<AtomicTestCase>) {
+  test.metadata = {
+    ...test.metadata,
+    __promptfoo: { ...test.metadata?.__promptfoo, remote: true },
+  };
+}
+
 // Overrides replace entire variables. Only inherit import markers from values
 // that survive, including when the override uses the same URI as a loader.
 function inheritImports(
@@ -1091,8 +1099,18 @@ function captureSuiteImports(suite: TestSuite) {
     ...(s.scenarios ?? []).flatMap(({ config, tests }) => [...(config ?? []), ...(tests ?? [])]),
   ];
   const original = rows(suite);
+  const remote = new Set<unknown>();
+  for (const row of original) {
+    if (row?.metadata?.__promptfoo?.remote) {
+      protectSavedVars(row);
+      remote.add(row);
+      if (row.vars) {
+        remote.add(row.vars);
+      }
+    }
+  }
   const imported = new Set(original.flatMap(importedRefs));
-  if (!imported.size) {
+  if (!imported.size && !remote.size) {
     return;
   }
 
@@ -1100,12 +1118,14 @@ function captureSuiteImports(suite: TestSuite) {
     collectVarReferences(vars)
       .map(referenceHash)
       .filter((hash) => imported.has(hash) && !exclude?.has(hash));
-  const authored = new WeakMap<object, Set<string>>();
+  const authored = new Map<unknown, Set<string>>();
   for (const row of original) {
-    if (row?.vars) {
+    if (row) {
       const refs = new Set(matches(row.vars, new Set(importedRefs(row))));
       authored.set(row, refs);
-      authored.set(row.vars, refs);
+      if (row.vars) {
+        authored.set(row.vars, refs);
+      }
     }
   }
   const origins = original.map((row) => importedRefs(row).slice());
@@ -1117,16 +1137,22 @@ function captureSuiteImports(suite: TestSuite) {
       current.length === original.length &&
       current.every(
         (row, i) =>
+          Boolean(row?.metadata?.__promptfoo?.remote) === remote.has(original[i]) &&
           isDeepStrictEqual(importedRefs(row), origins[i]) &&
           isDeepStrictEqual(row?.vars, original[i]?.vars),
       );
     for (const [index, row] of current.entries()) {
-      if (row?.vars) {
+      if (row) {
         const previous = roundTrip ? original[index] : undefined;
         const allowed =
           authored.get(row) ?? authored.get(row.vars) ?? (previous && authored.get(previous));
         const refs = matches(row.vars, allowed);
         row.metadata = withImportedRefs(row.metadata, [...refs, ...importedRefs(row)]);
+        // An unidentifiable replacement may carry remote data, including JSON
+        // whose file references only become visible during a later transform.
+        if (remote.size && (remote.has(row) || remote.has(row.vars) || !allowed)) {
+          restoreRemote(row);
+        }
       }
     }
   };
@@ -1185,6 +1211,9 @@ async function prepareTestVariables(
     }
 
     await applyInputTransform(testCase, inputTransformDefault);
+    if (testCase.metadata?.__promptfoo?.remote) {
+      protectSavedVars(testCase);
+    }
     for (const varName of Object.keys(testCase.vars)) {
       varNames.add(varName);
     }
@@ -2540,10 +2569,14 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     },
   ) {
     const refs = importedRefs(evalStep.test).slice();
+    const remote = evalStep.test.metadata?.__promptfoo?.remote;
     const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
       test: evalStep.test,
     });
     evalStep.test = beforeEachOut.test;
+    if (remote && !evalStep.test.metadata?.__promptfoo?.remote) {
+      restoreRemote(evalStep.test);
+    }
     if (refs.length) {
       evalStep.test.metadata = withImportedRefs(evalStep.test.metadata, [
         ...refs,

@@ -31,13 +31,17 @@ import { withGraderSpan, withTestCaseSpan, withTracedProviderCall } from '../tra
 import { fetchTraceContext } from '../tracing/traceContext';
 import {
   type AtomicTestCase,
+  type EvalConversations,
   type EvaluateResult,
   type GradingResult,
   type Prompt,
   type ProviderResponse,
+  type RateLimitRegistryRef,
   ResultFailureReason,
   type RunEvalOptions,
+  type ScoringFunction,
   type TestSuite,
+  type Vars,
 } from '../types/index';
 import { type ApiProvider, isApiProvider } from '../types/providers';
 import { isAbortError } from '../util/fetch/errors';
@@ -56,12 +60,6 @@ import { transform } from '../util/transform';
 import { collectVarReferences, loadedNestedFiles } from './varFileReferences';
 import type winston from 'winston';
 
-import type {
-  EvalConversations,
-  RateLimitRegistryRef,
-  ScoringFunction,
-  Vars,
-} from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 import type { CallApiContextParams, CallApiOptionsParams } from '../types/providers';
 
@@ -1369,7 +1367,11 @@ export async function runEvalInternal(
           ),
         );
   Object.assign(state.vars, registers);
-  setRuntimeFileVarNames(state.vars, Object.keys(registers ?? {}));
+  setRuntimeFileVarNames(
+    state.vars,
+    Object.keys(registers ?? {}),
+    test.metadata?.__promptfoo?.remote,
+  );
   const varsFileRefs = test.metadata?.__promptfoo?.varsFileRefs;
   if (Array.isArray(varsFileRefs)) {
     setImportedFileRefs(state.vars, varsFileRefs);

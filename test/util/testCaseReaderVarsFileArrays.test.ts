@@ -5,7 +5,7 @@ import * as path from 'path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { referenceHash } from '../../src/evaluator/varFileReferences';
-import { readTest, readTestFiles } from '../../src/util/testCaseReader';
+import { configForReplay, readTest, readTestFiles } from '../../src/util/testCaseReader';
 
 // Real files on purpose: string arrays in a vars file used to go through the eager
 // loader, which rendered templated paths and expanded globs. These pin that behaviour.
@@ -38,6 +38,15 @@ describe('readTestFiles string array vars', () => {
   it('loads each alternative next to an expanded glob', async () => {
     const vars = await read('docs:\n  - file://reports/a.txt\n  - file://reports/*.txt\n');
     expect(vars.docs).toEqual(['alpha', expect.arrayContaining(['alpha', 'beta'])]);
+  });
+
+  it('preserves the separate vars-file loader for legacy SDK snapshots', async () => {
+    const path = 'file://reports/a.txt';
+    for (const nestedFileVars of [undefined, false]) {
+      const config = configForReplay({ config: {}, runtimeOptions: { nestedFileVars } });
+      const vars = await cliState.withConfig(config, () => read(`doc: { path: ${path} }`));
+      expect(vars.doc).toEqual({ path: nestedFileVars === false ? path : 'alpha' });
+    }
   });
 
   it('marks only imported references in mixed package and glob alternatives', async () => {

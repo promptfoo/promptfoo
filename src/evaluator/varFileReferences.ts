@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 
+import type { TestCase } from '../types/index';
+
 export const loadedNestedFiles = Symbol('loadedNestedFiles');
 
 // Replay metadata must identify imported references through renames and expansion without
@@ -42,6 +44,30 @@ export function collectVarReferences(value: unknown, seen = new WeakSet<object>(
   return Object.values(Object.getOwnPropertyDescriptors(value)).flatMap((property) =>
     property.enumerable && 'value' in property ? collectVarReferences(property.value, seen) : [],
   );
+}
+
+// Saved data without an authored config row must not gain nested loaders on replay.
+// Scalar paths and expanded string alternatives predate nested file support.
+export function protectSavedVars(test: TestCase, expand = false): void {
+  const values = Object.values(test.vars ?? {}).flatMap((value) =>
+    expand && isVarAlternatives(value) ? value : [value],
+  );
+  const refs = collectVarReferences(
+    test.metadata?.__promptfoo?.remote === true
+      ? values
+      : values.filter((value) => typeof value === 'object'),
+  );
+  if (refs.length) {
+    const origin = test.metadata?.__promptfoo;
+    const existing = Array.isArray(origin?.varsFileRefs) ? origin.varsFileRefs : [];
+    test.metadata = {
+      ...test.metadata,
+      __promptfoo: {
+        ...origin,
+        varsFileRefs: [...new Set([...existing, ...refs.map(referenceHash)])],
+      },
+    };
+  }
 }
 
 /** Visit references once. During replay, only matching original fields are eligible. */

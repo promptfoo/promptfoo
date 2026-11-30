@@ -188,6 +188,29 @@ describe('Transformation integration (real transform)', () => {
     expect(results[0].prompt.raw).toBe(payload.path);
   });
 
+  it('preserves remote origins when hooks reorder rows, unpack JSON and drop metadata', async () => {
+    const doc = { path: 'file://README.md' };
+    const local = { vars: { doc } };
+    const remote = {
+      vars: { data: JSON.stringify(doc) },
+      metadata: { __promptfoo: { remote: true } },
+    };
+    const suite = makeSuite({
+      extensions: ['file://extension.js'],
+      prompts: [{ raw: '{{ doc.path }}', label: 'Test' }],
+      tests: [local, remote],
+    });
+    vi.mocked(runExtensionHook)
+      .mockResolvedValueOnce({ suite: { ...suite, tests: [{ vars: remote.vars }, local] } })
+      .mockResolvedValueOnce({
+        test: { vars: { doc: JSON.parse(remote.vars.data), copy: 'package:unknown:run' } },
+      });
+    const { results } = await evaluate(suite, new Eval({}), { maxConcurrency: 1 });
+    expect(results[0].prompt.raw).toBe(doc.path);
+    expect(results[0].testCase.metadata?.__promptfoo?.remote).toBe(true);
+    expect(results[1].prompt.raw).toContain('Promptfoo');
+  });
+
   it('inherits only imported defaults that survive a variable override', async () => {
     const path = 'file://README.md';
     const suite = makeSuite({
