@@ -574,9 +574,10 @@ describe('assertionFromString', () => {
     ['similar(1e309):hello', 'similar'],
     ['levenshtein(-1e309):hello', 'levenshtein'],
     ['javascript(1e309):output.length', 'javascript'],
-  ])('warns without logging cell contents and falls back to equality for %s', (value, type) => {
+  ])('warns once per type without logging cell contents for %s', (value, type) => {
     expect(assertionFromString(value)).toEqual({ type: 'equals', value });
-    expect(logger.warn).toHaveBeenCalledWith(expect.any(String), { type });
+    assertionFromString(`${type}(invalid):secret`);
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith(expect.any(String), { type });
     expect(JSON.stringify(vi.mocked(logger.warn).mock.calls)).not.toContain('secret');
   });
 

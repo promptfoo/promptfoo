@@ -5,7 +5,7 @@ import { isJavascriptFile } from './util/fileExtensions';
 import invariant from './util/invariant';
 import { parseCommaSeparatedValues } from './validation/parseCommaSeparatedValues';
 
-import type { Assertion, AssertionType, CsvRow, TestCase } from './types/index';
+import type { Assertion, AssertionType, BaseAssertionTypes, CsvRow, TestCase } from './types/index';
 
 const DEFAULT_SEMANTIC_SIMILARITY_THRESHOLD = 0.8;
 
@@ -144,14 +144,11 @@ export function assertionFromString(expected: string): Assertion {
     }
   }
 
-  const type = /^(?:not-)?([\w:-]+)\([^)]*\)(?::|$)/.exec(expected)?.[1];
-  if (type && BaseAssertionTypesSchema.safeParse(type).success) {
-    // Deduplicate by assertion type so cell contents never enter the logs or cache.
-    const key = `invalid-threshold:${type}`;
-    if (!uniqueErrorMessages.has(key)) {
-      uniqueErrorMessages.add(key);
-      logger.warn('Invalid assertion threshold. Treating the cell as literal text.', { type });
-    }
+  const candidate = /^(?:not-)?([\w:-]+)\([^)]*\)(?::|$)/.exec(expected)?.[1];
+  const type = candidate && BaseAssertionTypesSchema.safeParse(candidate).data;
+  if (type && !warnedThresholds.has(type)) {
+    warnedThresholds.add(type);
+    logger.warn('Invalid assertion threshold. Treating the cell as literal text.', { type });
   }
 
   // Default to equality
@@ -161,6 +158,7 @@ export function assertionFromString(expected: string): Assertion {
   };
 }
 
+const warnedThresholds = new Set<BaseAssertionTypes>();
 const uniqueErrorMessages = new Set<string>();
 
 export function testCaseFromCsvRow(row: CsvRow): TestCase {
