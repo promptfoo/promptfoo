@@ -49,6 +49,100 @@ function useEvaluationTimers() {
 }
 
 describeEvaluator('evaluator execution control', () => {
+  it.each([false, true])(
+    'restores only prior completed conversation turns (retryMode=%s)',
+    async (retryMode) => {
+      let recovering = false;
+      const callApi = vi.fn(async (prompt: string) => {
+        const turn = prompt.split('now=').at(-1);
+        if (turn === 'a2' && retryMode && !recovering) {
+          return { error: 'retryable transport failure' };
+        }
+        return turn === 'a1'
+          ? { output: 'history-a1' }
+          : { output: 'scored-output', conversationOutput: `history-${turn}` };
+      });
+      const target: ApiProvider = { id: () => 'conversation-resume-target', callApi };
+      const suite: TestSuite = {
+        providers: [target],
+        prompts: [
+          toPrompt('{% for item in _conversation %}{{ item.output }};{% endfor %}now={{ turn }}'),
+        ],
+        tests: [
+          {
+            vars: { turn: 'a1' },
+            metadata: { conversationId: 'a' },
+            assert: [{ type: 'equals', value: 'deliberate assertion failure' }],
+          },
+          { vars: { turn: 'b1' }, metadata: { conversationId: 'b' } },
+          { vars: { turn: 'a2' }, metadata: { conversationId: 'a' } },
+          { vars: { turn: 'a3' }, metadata: { conversationId: 'a' } },
+          { vars: { turn: 'b2' }, metadata: { conversationId: 'b' } },
+          { vars: { turn: 'a4' }, metadata: { conversationId: 'a' } },
+        ],
+      };
+      const evalRecord = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      await evaluate({ ...suite, tests: suite.tests!.slice(0, retryMode ? 4 : 2) }, evalRecord, {});
+
+      const saved = await Eval.findById(evalRecord.id);
+      expect(saved).toBeDefined();
+      recovering = true;
+      callApi.mockClear();
+      cliState.resume = true;
+      cliState.retryMode = retryMode;
+      try {
+        await evaluate(suite, saved!, {});
+      } finally {
+        cliState.resume = false;
+        cliState.retryMode = false;
+      }
+
+      expect(callApi.mock.calls.map(([prompt]) => prompt)).toEqual(
+        retryMode
+          ? ['history-a1;now=a2', 'history-b1;now=b2', 'history-a1;history-a2;history-a3;now=a4']
+          : [
+              'history-a1;now=a2',
+              'history-a1;history-a2;now=a3',
+              'history-b1;now=b2',
+              'history-a1;history-a2;history-a3;now=a4',
+            ],
+      );
+    },
+  );
+
+  it('stops before sending a conversation whose saved output was transformed', async () => {
+    const callApi = vi.fn(async (prompt: string) => ({ output: prompt }));
+    const target: ApiProvider = { id: () => 'transformed-conversation-target', callApi };
+    const suite: TestSuite = {
+      providers: [target],
+      prompts: [toPrompt('{% for item in _conversation %}{{ item.output }}{% endfor %}{{ turn }}')],
+      tests: [
+        {
+          vars: { turn: 'a1' },
+          metadata: { conversationId: 'a' },
+          options: { transform: 'output + " postprocessed"' },
+        },
+        { vars: { turn: 'b1' }, metadata: { conversationId: 'b' } },
+        { vars: { turn: 'b2' }, metadata: { conversationId: 'b' } },
+        { vars: { turn: 'a2' }, metadata: { conversationId: 'a' } },
+      ],
+    };
+    const evalRecord = await Eval.create({}, suite.prompts, { id: randomUUID() });
+    await evaluate({ ...suite, tests: suite.tests!.slice(0, 2) }, evalRecord, {});
+
+    const saved = await Eval.findById(evalRecord.id);
+    callApi.mockClear();
+    cliState.resume = true;
+    try {
+      await expect(evaluate(suite, saved!, {})).rejects.toThrow(
+        'a saved turn only has transformed output',
+      );
+    } finally {
+      cliState.resume = false;
+    }
+    expect(callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['b1b2']);
+  });
+
   it('evaluates with provider delay', async () => {
     const started = createDeferred<void>();
     const provider: ApiProvider = {
