@@ -1,11 +1,28 @@
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, writeSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 
 import type { InMemoryEvaluation } from '../../../src/evaluator/inMemoryStore';
 import type { EvaluatorRuntime } from '../../../src/evaluator/runtime';
 import type { EvaluateResult, TestSuite } from '../../../src/types/index';
+
+const startedAt = performance.now();
+function reportPhase(phase: string): void {
+  const resources = process.getActiveResourcesInfo();
+  const timers = resources.filter((type) => type === 'Timeout' || type === 'Immediate').length;
+  const network = resources.filter((type) =>
+    ['TCPSocketWrap', 'TCPServerWrap', 'ConnectWrap', 'TLSWrap', 'UDPWrap'].includes(type),
+  ).length;
+  // Resource counts identify the phase without exposing handles, paths or application data.
+  writeSync(
+    2,
+    `[explicit-runtime] ${phase} elapsedMs=${Math.round(performance.now() - startedAt)} timers=${timers} network=${network} other=${resources.length - timers - network}\n`,
+  );
+}
+reportPhase('fixture-start');
+process.once('beforeExit', () => reportPhase('before-exit'));
+process.once('exit', () => reportPhase('exit'));
 
 // This process has no Vitest setup, migrations, model-backed store, or default Node runtime.
 registerHooks({
@@ -17,8 +34,10 @@ registerHooks({
   },
 });
 
+reportPhase('imports-start');
 const { evaluate } = await import('../../../src/evaluator/engine');
 const { InMemoryEvaluationStore } = await import('../../../src/evaluator/inMemoryStore');
+reportPhase('imports-complete');
 
 function record(id: string): InMemoryEvaluation {
   return {
@@ -85,10 +104,12 @@ function suite(id: string): TestSuite {
 
 const first = record('first');
 const second = record('second');
+reportPhase('evaluations-start');
 const [firstReturned, secondReturned] = await Promise.all([
   evaluate(suite('first'), first, { eventSource: 'library' }, runtime('first')),
   evaluate(suite('second'), second, { eventSource: 'library' }, runtime('second')),
 ]);
+reportPhase('evaluations-complete');
 assert.equal(firstReturned, first);
 assert.equal(secondReturned, second);
 for (const evaluation of [first, second]) {
@@ -111,6 +132,7 @@ resolvedRuntime.resolveRuntimeTestSuite = (input) => {
 };
 const resolved = record('resolved');
 await evaluate(original, resolved, { eventSource: 'library' }, resolvedRuntime);
+reportPhase('resolver-complete');
 assert.equal(resolved.results[0].response?.output, 'resolved');
 assert.deepEqual(original.tests, [{ vars: { value: 'original' } }]);
 
@@ -140,6 +162,7 @@ function databaseFiles(directory: string): string[] {
 }
 assert.deepEqual(databaseFiles(configDir), []);
 assert.equal(process.exitCode, undefined);
+reportPhase('assertions-complete');
 console.log(
   JSON.stringify({
     standalone: true,
