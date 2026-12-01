@@ -723,7 +723,6 @@ describe('AwsBedrockConverseProvider', () => {
         },
       });
 
-      await (provider as any).initializationPromise;
       await provider.cleanup();
 
       expect(mcpMocks.mockConstructor).toHaveBeenCalledWith(mcpConfig);
@@ -810,8 +809,7 @@ describe('AwsBedrockConverseProvider', () => {
         createMcpOptions(),
       );
 
-      // callApi awaits initializationPromise internally, which forces the .catch
-      // handler in the constructor to run and populate mcpInitError. No manual
+      // callApi observes the eager session startup failure. No manual
       // microtask flush needed.
       const result = await provider.callApi('hi');
       expect(result.error).toContain('MCP initialization failed');
@@ -1088,6 +1086,42 @@ describe('AwsBedrockConverseProvider', () => {
       expect(result.output).toContain('MCP Tool Result (list_resources)');
       expect(result.output).toContain('local result');
       expect(result.output).not.toContain('"type":"tool_use"');
+    });
+
+    it.each([0, 1])('keeps MCP tools when waiter %i is cancelled during startup', async (index) => {
+      const { providerRegistry } = await import('../../../src/providers/providerRegistry');
+      let connect!: () => void;
+      mcpMocks.mockInitialize.mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          connect = resolve;
+        }),
+      );
+      mockSend.mockResolvedValue(createMockConverseResponse('ok'));
+      const provider = new AwsBedrockConverseProvider(
+        'anthropic.claude-3-5-sonnet-20241022-v2:0',
+        createMcpOptions(),
+      );
+      const controller = new AbortController();
+      const calls = [0, 1].map((waiter) =>
+        providerRegistry.withEvaluation(() =>
+          providerRegistry.withProvider(
+            provider,
+            () => provider.callApi('hi'),
+            waiter === index ? controller.signal : undefined,
+          ),
+        ),
+      );
+      // Let both calls join the same handshake before cancelling one.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      controller.abort(new Error('cancelled'));
+      connect();
+      const results = await Promise.all(calls);
+      expect(results[index].error).toContain('cancelled');
+      expect(results[1 - index].output).toBe('ok');
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      expect(mockSend.mock.calls[0][0]).toMatchObject({
+        input: { toolConfig: { tools: [{ toolSpec: { name: 'list_resources' } }] } },
+      });
     });
 
     it('should register with providerRegistry before awaiting MCP init', async () => {

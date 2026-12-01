@@ -1693,7 +1693,7 @@ describe('OpenAI Realtime Provider', () => {
       idleErrorHandler(new Error('idle disconnect'));
 
       expect(provider.persistentConnection).toBeNull();
-      expect((provider as any).connectionReady).toBeNull();
+      expect(provider['connection'].phase).toBe('disconnected');
     });
 
     it('rejects when handler exceeds toolCallTimeout', async () => {
@@ -2380,7 +2380,7 @@ describe('OpenAI Realtime Provider', () => {
       // cleanup helper to clear connectionReady so the next call reconnects.
       provider.cleanup();
       expect(provider.persistentConnection).toBeNull();
-      expect((provider as any).connectionReady).toBeNull();
+      expect(provider['connection'].phase).toBe('disconnected');
 
       // The next persistent turn must construct a new WebSocket. The mock
       // constructor was registered in the outer beforeEach; reset its call
@@ -2450,7 +2450,7 @@ describe('OpenAI Realtime Provider', () => {
       expect(result.error).toMatch(/closed mid-turn|code=1011/i);
       // tearDown must run so the next turn reconnects.
       expect(provider.persistentConnection).toBeNull();
-      expect((provider as any).connectionReady).toBeNull();
+      expect(provider['connection'].phase).toBe('disconnected');
     });
 
     it('rejects the in-flight turn and tears down state when the response times out', async () => {
@@ -2497,7 +2497,7 @@ describe('OpenAI Realtime Provider', () => {
         expect(ws.removeListener).toHaveBeenCalledWith('message', expect.any(Function));
         expect(ws.close).toHaveBeenCalled();
         expect(provider.persistentConnection).toBeNull();
-        expect((provider as any).connectionReady).toBeNull();
+        expect(provider['connection'].phase).toBe('disconnected');
         expect(provider.previousItemId).toBeNull();
         expect(provider.assistantMessageIds).toEqual([]);
       } finally {
@@ -2565,7 +2565,36 @@ describe('OpenAI Realtime Provider', () => {
       const result = await responsePromise;
       expect(result.error).toMatch(/closed before OPEN/i);
       expect(provider.persistentConnection).toBeNull();
-      expect((provider as any).connectionReady).toBeNull();
+      expect(provider['connection'].phase).toBe('disconnected');
+    });
+
+    it('drops late tool output when a persistent turn closes and a new socket takes over', async () => {
+      const tool = createDeferredString();
+      const provider = new OpenAiRealtimeProvider('gpt-realtime', {
+        config: {
+          modalities: ['text'],
+          maintainContext: true,
+          tools: [createRealtimeTool('lookup')],
+          functionCallHandler: () => tool.promise,
+        },
+      });
+      provider.persistentConnection = createPersistentMockWebSocket();
+      const turn = provider.persistentWebSocketRequest('lookup');
+      await flushMicrotasks();
+      const handler = lastMessageHandler();
+      emitUserItem(handler);
+      emitFunctionCall(handler, 'lookup');
+      emitResponseDone(handler);
+      await flushMicrotasks();
+      mockHandlers.close.at(-1)!(1011, Buffer.from('disconnected'));
+      await expect(turn).rejects.toThrow(/closed mid-turn/);
+
+      const replacement = createPersistentMockWebSocket();
+      provider.persistentConnection = replacement;
+      tool.resolve('late output');
+      await flushMicrotasks();
+      expect(replacement.send).not.toHaveBeenCalled();
+      provider.cleanup();
     });
 
     it('records redacted output in functionCallResults when the handler throws', async () => {
@@ -2773,12 +2802,12 @@ describe('OpenAI Realtime Provider', () => {
       (MockWebSocket as any).mockClear();
     });
 
-    const simulateMinimalFlow = () => {
+    const simulateMinimalFlow = async () => {
       const messageHandlers = mockHandlers.message;
       const lastHandler = messageHandlers[messageHandlers.length - 1];
 
       // Simulate server creating user item so client will proceed
-      lastHandler(
+      await lastHandler(
         Buffer.from(
           JSON.stringify({
             type: 'conversation.item.created',
@@ -2796,11 +2825,11 @@ describe('OpenAI Realtime Provider', () => {
       lastHandler(Buffer.from(JSON.stringify(createResponseDoneUsage(1, 1, 0))));
     };
 
-    const simulateGaFlow = () => {
+    const simulateGaFlow = async () => {
       const messageHandlers = mockHandlers.message;
       const lastHandler = messageHandlers[messageHandlers.length - 1];
 
-      lastHandler(
+      await lastHandler(
         Buffer.from(
           JSON.stringify({
             type: 'conversation.item.added',
