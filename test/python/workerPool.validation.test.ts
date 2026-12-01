@@ -100,10 +100,10 @@ describe('Python pool executable validation', () => {
     vi.useRealTimers();
   });
 
-  it('probes once before starting all workers in a pool', async () => {
+  it('shares executable validation and workers across concurrent starts of one pool', async () => {
     const pool = new PythonWorkerPool('fixture.py', 'call_api', 4, 'fixture-python');
     pools.push(pool);
-    await pool.initialize();
+    await Promise.all([pool.initialize(), pool.initialize()]);
     expect(execFileAsync).toHaveBeenCalledTimes(1);
     expect(shells).toHaveLength(4);
     expect(shells.every((shell) => shell.options.pythonPath === 'fixture-python')).toBe(true);
@@ -375,6 +375,7 @@ describe('Python pool executable validation', () => {
       settled = true;
       return error;
     });
+    await vi.advanceTimersByTimeAsync(0);
     const process = shells[0];
     const kill = vi.spyOn(process, 'kill').mockImplementation(() => {});
     try {

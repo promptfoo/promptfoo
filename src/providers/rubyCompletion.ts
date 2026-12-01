@@ -53,8 +53,9 @@ export class RubyProvider implements ApiProvider {
 
   private scriptPath: string;
   private functionName: string | null;
-  private isInitialized: boolean = false;
-  private initializationPromise: Promise<void> | null = null;
+  private state: { phase: 'idle' | 'ready' } | { phase: 'loading'; pending: Promise<void> } = {
+    phase: 'idle',
+  };
   public id: () => string;
   public label: string | undefined;
 
@@ -84,33 +85,24 @@ export class RubyProvider implements ApiProvider {
    * @returns A promise that resolves when all file references have been processed
    */
   public async initialize(): Promise<void> {
-    // If already initialized, return immediately
-    if (this.isInitialized) {
+    if (this.state.phase === 'ready') {
       return;
     }
-
-    // If initialization is in progress, return the existing promise
-    if (this.initializationPromise != null) {
-      return this.initializationPromise;
+    if (this.state.phase === 'loading') {
+      return this.state.pending;
     }
-
-    // Start initialization and store the promise
-    this.initializationPromise = (async () => {
-      try {
-        this.config = await processConfigFileReferences(
-          this.config,
-          this.options?.config.basePath || '',
-        );
-        this.isInitialized = true;
+    const pending = processConfigFileReferences(this.config, this.options?.config.basePath || '')
+      .then((config) => {
+        this.config = config;
+        this.state = { phase: 'ready' };
         logger.debug(`Initialized Ruby provider ${this.id()}`);
-      } catch (error) {
-        // Reset the initialization promise so future calls can retry
-        this.initializationPromise = null;
+      })
+      .catch((error) => {
+        this.state = { phase: 'idle' };
         throw error;
-      }
-    })();
-
-    return this.initializationPromise;
+      });
+    this.state = { phase: 'loading', pending };
+    return pending;
   }
 
   /**
@@ -129,7 +121,7 @@ export class RubyProvider implements ApiProvider {
     abortSignal?: AbortSignal,
   ): Promise<any> {
     abortSignal?.throwIfAborted();
-    if (!this.isInitialized) {
+    if (this.state.phase !== 'ready') {
       await this.initialize();
     }
 

@@ -39,13 +39,38 @@ function describeExit(pythonProcess: PythonShell): string {
     : `exit code ${pythonProcess.exitCode ?? 'unknown'}`;
 }
 
+type WorkerState =
+  | { phase: 'idle' | 'failed' }
+  | { phase: 'starting'; startup: Promise<void>; process?: PythonShell }
+  | { phase: 'ready' | 'draining'; process: PythonShell }
+  | { phase: 'shutdown'; failed: boolean };
+
+type RequestState =
+  | { phase: 'idle' | 'preparing' | 'finishing' }
+  | {
+      phase: 'dispatched';
+      responseFile: string;
+      resolve: (result: unknown) => void;
+      reject: (error: Error) => void;
+    };
+
 export class PythonWorker {
-  private process: PythonShell | null = null;
-  private ready: boolean = false;
-  private busy: boolean = false;
-  private dead: boolean = false;
-  /** Set by shutdown() and never cleared, so nothing can restart a shut-down worker. */
-  private shuttingDown: boolean = false;
+  private state: WorkerState = { phase: 'idle' };
+  // Request cleanup can overlap a crash and the replacement process becoming ready.
+  private request: RequestState = { phase: 'idle' };
+
+  private get pendingRequest() {
+    return this.request.phase === 'dispatched' ? this.request : null;
+  }
+
+  private get process(): PythonShell | null {
+    return 'process' in this.state ? (this.state.process ?? null) : null;
+  }
+
+  private get shuttingDown(): boolean {
+    return this.state.phase === 'shutdown';
+  }
+
   /** Crashes and failed restarts since the last completed request. */
   private crashCount: number = 0;
   private stderrLogger = new PythonStderrLogger('Python worker stderr: ');
@@ -54,11 +79,6 @@ export class PythonWorker {
   private readonly processClosed = new WeakMap<PythonShell, Promise<void>>();
   /** Stops still in progress, including a timed-out process being replaced. */
   private readonly pendingStops = new Set<Promise<void>>();
-  private pendingRequest: {
-    responseFile: string;
-    resolve: (result: unknown) => void;
-    reject: (error: Error) => void;
-  } | null = null;
   private requestTimeout: NodeJS.Timeout | null = null;
   private shutdownPromise: Promise<void> | null = null;
 
@@ -75,22 +95,40 @@ export class PythonWorker {
   ) {}
 
   async initialize(validatedPythonPath?: string): Promise<void> {
-    return this.startWorker(validatedPythonPath);
+    switch (this.state.phase) {
+      case 'shutdown':
+        throw new Error('Worker shutting down');
+      case 'failed':
+        throw new Error('Worker has failed');
+      case 'ready':
+        return;
+      case 'draining':
+        await this.processClosed.get(this.state.process);
+        return this.initialize(validatedPythonPath);
+      case 'starting':
+        return this.state.startup;
+      case 'idle': {
+        const startup = this.startWorker(validatedPythonPath).catch((error) => {
+          if (this.state.phase === 'starting' && this.state.startup === startup) {
+            this.state = { phase: 'idle' };
+          }
+          throw error;
+        });
+        this.state = { phase: 'starting', startup };
+        return startup;
+      }
+    }
   }
 
   private async startWorker(validatedPythonPath?: string): Promise<void> {
-    if (this.shuttingDown || this.dead) {
-      throw new Error(this.shuttingDown ? 'Worker shutting down' : 'Worker has failed');
-    }
     const wrapperPath = path.join(getWrapperDir('python'), 'persistent_wrapper.py');
 
     // Validate and resolve Python path using smart detection (tries python3, then python)
-    const resolvedPythonPath =
-      validatedPythonPath ??
-      (await validatePythonPath(this.pythonPath || 'python', typeof this.pythonPath === 'string'));
+    const resolvedPythonPath = await (validatedPythonPath ??
+      validatePythonPath(this.pythonPath || 'python', typeof this.pythonPath === 'string'));
 
     // shutdown() may have run while the Python path was being validated.
-    if (this.shuttingDown) {
+    if (this.state.phase !== 'starting') {
       throw new Error('Worker shutting down');
     }
 
@@ -101,7 +139,7 @@ export class PythonWorker {
       args: [this.scriptPath, this.functionName],
       stdio: ['pipe', 'pipe', 'pipe'],
     });
-    this.process = pythonProcess;
+    this.state.process = pythonProcess;
     let markClosed: () => void = () => {};
     this.processClosed.set(
       pythonProcess,
@@ -122,8 +160,7 @@ export class PythonWorker {
 
     // Listen for READY signal
     return new Promise((resolve, reject) => {
-      let becameReady = false;
-      let closed = false;
+      let processPhase: 'starting' | 'running' | 'closed' = 'starting';
       let startupError: Error | undefined;
       let drainTimer: NodeJS.Timeout | undefined;
 
@@ -139,36 +176,40 @@ export class PythonWorker {
 
       pythonProcess.on('message', (message: string) => {
         if (message.trim() === 'READY') {
-          if (this.process !== pythonProcess) {
+          if (
+            this.process !== pythonProcess ||
+            this.state.phase !== 'starting' ||
+            hasExited(pythonProcess)
+          ) {
             return; // Stopped before it finished starting
           }
           clearTimeout(readyTimeout);
-          becameReady = true;
-          this.ready = true;
+          processPhase = 'running';
+          this.state = { phase: 'ready', process: pythonProcess };
           logger.debug(`Python worker ready for ${this.scriptPath}`);
           // Notify pool that worker is ready (triggers queue processing)
           this.onStateChange?.();
           resolve();
-        } else if (message.startsWith('DONE|')) {
+        } else if (processPhase === 'running' && message.startsWith('DONE|')) {
           this.handleDone(message.slice('DONE|'.length));
         }
       });
 
       pythonProcess.on('error', (err) => {
-        if (startupError) {
+        if (startupError || processPhase === 'closed') {
           return;
         }
         clearTimeout(readyTimeout);
-        if (becameReady) {
+        if (processPhase === 'running') {
           logger.error(`Python worker process error: ${err}`);
           return;
         }
         startupError = err;
         if (pythonProcess.childProcess.pid === undefined) {
           if (this.process === pythonProcess) {
-            this.process = null;
+            this.state = { phase: 'idle' };
           }
-          closed = true;
+          processPhase = 'closed';
           markClosed();
           reject(err);
         } else {
@@ -177,10 +218,11 @@ export class PythonWorker {
       });
 
       const handleClose = () => {
-        if (closed) {
+        if (processPhase === 'closed') {
           return;
         }
-        closed = true;
+        const becameReady = processPhase === 'running';
+        processPhase = 'closed';
         clearTimeout(readyTimeout);
         clearTimeout(drainTimer);
         pythonProcess.stdin?.off('error', onStdinError);
@@ -190,7 +232,7 @@ export class PythonWorker {
         // current process closing on its own is a crash.
         const crashed = this.process === pythonProcess;
         if (crashed) {
-          this.process = null;
+          this.state = { phase: 'idle' };
         }
 
         if (!becameReady) {
@@ -226,11 +268,11 @@ export class PythonWorker {
       pythonProcess.childProcess.once('exit', () => {
         // Stop dispatching to a process that has already exited, even while its output
         // streams drain; requests queue for the restarted process instead.
-        if (this.process === pythonProcess) {
-          this.ready = false;
+        if (this.process === pythonProcess && this.state.phase === 'ready') {
+          this.state = { phase: 'draining', process: pythonProcess };
         }
         drainTimer = setTimeout(() => {
-          if (!closed) {
+          if (processPhase !== 'closed') {
             pythonProcess.stdout?.destroy();
             pythonProcess.stderr?.destroy();
             handleClose();
@@ -257,16 +299,16 @@ export class PythonWorker {
       throw new Error('Worker shutting down');
     }
 
-    if (!this.ready || !this.process) {
+    if (this.state.phase !== 'ready') {
       throw new Error('Worker not ready');
     }
 
-    if (this.busy) {
+    if (this.isBusy()) {
       throw new Error('Worker is busy');
     }
 
-    this.busy = true;
-    const pythonProcess = this.process;
+    this.request = { phase: 'preparing' };
+    const pythonProcess = this.state.process;
     const request = new AbortController();
     const execution = this.executeCall(functionName, args, pythonProcess, request.signal);
     try {
@@ -278,9 +320,9 @@ export class PythonWorker {
         pending !== null && this.process === pythonProcess && !hasExited(pythonProcess);
       if (replace) {
         // Keep the request's files until the process can no longer write them.
-        this.pendingRequest = null;
+        this.request = { phase: 'finishing' };
         await this.stopProcess(pythonProcess);
-        if (!this.shuttingDown && !this.dead) {
+        if (!this.shuttingDown && !this.hasFailed()) {
           this.restart();
         }
         pending.reject(request.signal.reason);
@@ -291,7 +333,7 @@ export class PythonWorker {
       } else {
         void execution.catch(() => {});
       }
-      this.busy = false;
+      this.request = { phase: 'idle' };
       if (this.requestTimeout) {
         clearTimeout(this.requestTimeout);
         this.requestTimeout = null;
@@ -319,7 +361,7 @@ export class PythonWorker {
       // The process may have crashed, timed out, or been shut down while the request
       // files were being written.
       signal.throwIfAborted();
-      if (this.process !== pythonProcess || !this.ready || hasExited(pythonProcess)) {
+      if (this.process !== pythonProcess || !this.isReady() || hasExited(pythonProcess)) {
         if (this.shuttingDown) {
           throw new Error('Worker shutting down');
         }
@@ -335,7 +377,7 @@ export class PythonWorker {
       // Using pipe (|) delimiter to avoid conflicts with Windows drive letters (C:)
       const command = `CALL|${functionName}|${requestFile}|${responseFile}`;
       await new Promise<unknown>((resolve, reject) => {
-        this.pendingRequest = { responseFile, resolve, reject };
+        this.request = { phase: 'dispatched', responseFile, resolve, reject };
         pythonProcess.send(command);
       });
 
@@ -439,8 +481,11 @@ export class PythonWorker {
 
   private async endProcess(pythonProcess: PythonShell): Promise<void> {
     if (this.process === pythonProcess) {
-      this.process = null;
-      this.ready = false;
+      if (this.state.phase === 'starting') {
+        delete this.state.process;
+      } else {
+        this.state = { phase: 'idle' };
+      }
     }
     const closed = this.processClosed.get(pythonProcess) ?? Promise.resolve();
 
@@ -489,7 +534,7 @@ export class PythonWorker {
   private rejectPendingRequest(error: Error): void {
     if (this.pendingRequest) {
       this.pendingRequest.reject(error);
-      this.pendingRequest = null;
+      this.request = { phase: 'finishing' };
     }
   }
 
@@ -497,7 +542,7 @@ export class PythonWorker {
     const normalizedResponseFile = responseFile.replace(/[\r\n]+$/, '');
     if (this.pendingRequest?.responseFile === normalizedResponseFile) {
       this.pendingRequest.resolve(undefined);
-      this.pendingRequest = null;
+      this.request = { phase: 'finishing' };
       // A completed call resets the crash streak; its response-file read keeps the deadline.
       this.crashCount = 0;
       return;
@@ -511,7 +556,6 @@ export class PythonWorker {
   }
 
   private handleCrash(pythonProcess: PythonShell): void {
-    this.ready = false;
     this.crashCount++;
     const exit = describeExit(pythonProcess);
     this.rejectPendingRequest(new Error(`Worker crashed (${exit})`));
@@ -527,8 +571,8 @@ export class PythonWorker {
   }
 
   private restart(): void {
-    this.startWorker().catch((err) => {
-      if (this.shuttingDown || this.dead) {
+    this.initialize().catch((err) => {
+      if (this.shuttingDown || this.hasFailed()) {
         return;
       }
       // A failed restart counts like a crash, so a transient startup failure is retried
@@ -549,24 +593,23 @@ export class PythonWorker {
 
   private markDead(message: string): void {
     logger.error(message);
-    this.dead = true;
-    this.ready = false;
+    this.state = { phase: 'failed' };
     this.rejectPendingRequest(new Error('Worker crashed and could not be restarted'));
     // Let the pool fail queued requests instead of waiting for a worker that won't return.
     this.onStateChange?.();
   }
 
   isReady(): boolean {
-    return this.ready;
+    return this.state.phase === 'ready';
   }
 
   isBusy(): boolean {
-    return this.busy;
+    return this.request.phase !== 'idle';
   }
 
   /** True once the worker has given up restarting and will never serve requests again. */
   hasFailed(): boolean {
-    return this.dead;
+    return this.state.phase === 'failed' || (this.state.phase === 'shutdown' && this.state.failed);
   }
 
   async shutdown(): Promise<void> {
@@ -575,12 +618,10 @@ export class PythonWorker {
   }
 
   private async shutdownWorker(): Promise<void> {
-    const wasBusy = this.busy;
-    const wasReady = this.ready;
-    this.shuttingDown = true;
-    this.ready = false;
+    const wasBusy = this.isBusy();
+    const wasReady = this.isReady();
     const pythonProcess = this.process;
-    this.process = null;
+    this.state = { phase: 'shutdown', failed: this.hasFailed() };
     if (pythonProcess) {
       try {
         if (!wasBusy && wasReady && !hasExited(pythonProcess)) {
@@ -599,6 +640,6 @@ export class PythonWorker {
     await Promise.all(this.pendingStops);
     // Only release request temp files after Python can no longer write them.
     this.rejectPendingRequest(new Error('Worker shutting down'));
-    this.busy = false;
+    this.request = { phase: 'idle' };
   }
 }

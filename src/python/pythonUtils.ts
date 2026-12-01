@@ -257,11 +257,8 @@ export async function runPython<T = unknown>(
       const child = pyshell.childProcess;
       const signal = options.abortSignal;
       const stderrLogger = new PythonStderrLogger();
-      let childClosed = false;
-      let settled = false;
-      let shellEnded = false;
-      let shellFailed = false;
-      let stopRequested = false;
+      let childPhase: 'running' | 'stopping' | 'closed' | 'settled' = 'running';
+      let shellPhase: 'pending' | 'finished' = 'pending';
       let killTimer: NodeJS.Timeout | undefined;
       let failure: { error: unknown } | undefined;
       let exitFailure: Error | undefined;
@@ -275,10 +272,10 @@ export async function runPython<T = unknown>(
       const finish = () => {
         // SDK end/close and kill acceptance do not prove the child has closed.
         // Spawn failure can emit error/child close without an SDK end callback.
-        if (settled || !childClosed || (!shellEnded && !shellFailed)) {
+        if (childPhase !== 'closed' || shellPhase === 'pending') {
           return;
         }
-        settled = true;
+        childPhase = 'settled';
         signal?.removeEventListener('abort', onAbort);
         clearTimeout(killTimer);
         child.removeListener('close', onClose);
@@ -295,12 +292,12 @@ export async function runPython<T = unknown>(
         }
       };
       const onError = (error: Error) => {
-        shellFailed = true;
+        shellPhase = 'finished';
         rememberFailure(error);
         finish();
       };
       const onClose = (code: number | null, exitSignal: NodeJS.Signals | null) => {
-        childClosed = true;
+        childPhase = 'closed';
         // Stop escalation and detach the caller as soon as the owned child closes.
         signal?.removeEventListener('abort', onAbort);
         clearTimeout(killTimer);
@@ -312,18 +309,18 @@ export async function runPython<T = unknown>(
         finish();
       };
       const stopChild = () => {
-        if (childClosed || stopRequested) {
+        if (childPhase !== 'running') {
           return;
         }
-        stopRequested = true;
+        childPhase = 'stopping';
         try {
           child.kill('SIGTERM');
         } catch (error) {
           rememberFailure(error);
         }
-        if (!childClosed) {
+        if (childPhase === 'stopping') {
           killTimer = setTimeout(() => {
-            if (!childClosed) {
+            if (childPhase === 'stopping') {
               try {
                 child.kill('SIGKILL');
               } catch (error) {
@@ -335,7 +332,7 @@ export async function runPython<T = unknown>(
         }
       };
       const onAbort = () => {
-        if (!childClosed) {
+        if (childPhase === 'running') {
           rememberFailure(signal!.reason);
           stopChild();
         }
@@ -348,7 +345,7 @@ export async function runPython<T = unknown>(
         pyshell.stderr?.on('data', onStderr);
         signal?.addEventListener('abort', onAbort, { once: true });
         pyshell.end((error) => {
-          shellEnded = true;
+          shellPhase = 'finished';
           if (error) {
             rememberFailure(error);
           }
@@ -359,7 +356,7 @@ export async function runPython<T = unknown>(
           onAbort();
         }
       } catch (error) {
-        shellFailed = true;
+        shellPhase = 'finished';
         rememberFailure(error);
         stopChild();
         finish();

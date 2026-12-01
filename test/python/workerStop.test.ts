@@ -13,8 +13,7 @@ vi.mock('../../src/logger', () => ({
 }));
 
 type TestableWorker = {
-  process: unknown;
-  ready: boolean;
+  state: { phase: 'ready'; process: unknown };
   stopProcess(pythonProcess: unknown): Promise<void>;
 };
 
@@ -45,8 +44,7 @@ describe('PythonWorker process termination', () => {
       kill,
     };
     const testable = worker as unknown as TestableWorker;
-    testable.process = pythonProcess;
-    testable.ready = true;
+    testable.state = { phase: 'ready', process: pythonProcess };
     return { testable, pythonProcess, kill, end };
   };
 

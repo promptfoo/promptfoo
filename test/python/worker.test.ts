@@ -36,11 +36,12 @@ type TestablePythonWorker = {
   flushStderr(): void;
   handleDone(responseFile: string): void;
   handleStderr(data: Buffer | string): void;
-  pendingRequest: {
+  request: {
+    phase: string;
     responseFile: string;
     resolve: (result: unknown) => void;
     reject: (error: Error) => void;
-  } | null;
+  };
 };
 
 function createTestableWorker() {
@@ -85,9 +86,8 @@ describe('PythonWorker shutdown during startup or execution', () => {
       const processEvents = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null });
       const child = { kill: vi.fn(), send: vi.fn(), childProcess: processEvents };
       Object.assign(worker, {
-        process: child,
-        ready,
-        busy,
+        state: { phase: ready ? 'ready' : 'starting', process: child },
+        request: { phase: busy ? 'preparing' : 'idle' },
         processClosed: new WeakMap([
           [child, new Promise<void>((resolve) => processEvents.once('close', resolve))],
         ]),
@@ -363,11 +363,11 @@ describe('PythonWorker completion markers', () => {
     const responseFile = path.join(os.tmpdir(), 'response.json');
     const resolve = vi.fn();
 
-    worker.pendingRequest = { responseFile, resolve, reject: vi.fn() };
+    worker.request = { phase: 'dispatched', responseFile, resolve, reject: vi.fn() };
     worker.handleDone(`${responseFile}\r`);
 
     expect(resolve).toHaveBeenCalledOnce();
-    expect(worker.pendingRequest).toBeNull();
+    expect(worker.request).toEqual({ phase: 'finishing' });
   });
 });
 

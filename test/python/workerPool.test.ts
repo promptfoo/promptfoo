@@ -459,7 +459,7 @@ def call_api(prompt, options, context):
 describe('PythonWorkerPool worker failures', () => {
   type FakeWorkerState = { ready: boolean; busy: boolean; dead: boolean };
   type TestablePool = {
-    isInitialized: boolean;
+    state: { phase: 'ready' };
     processQueue(): void;
     queue: unknown[];
     workers: unknown[];
@@ -477,7 +477,7 @@ describe('PythonWorkerPool worker failures', () => {
     const pool = new PythonWorkerPool('/scripts/provider.py', 'call_api', workers.length);
     const testable = pool as unknown as TestablePool;
     testable.workers = workers;
-    testable.isInitialized = true;
+    testable.state = { phase: 'ready' };
     return { pool, testable };
   };
 
