@@ -8,10 +8,43 @@ export interface GradingTaxonomy {
     string,
     {
       description: string;
-      /** Excludes this category from the overall verdict and score. Still grade each match. */
-      allow?: true;
+      /** Whether failures count toward the overall grade (default true). Always report findings. */
+      enforced?: boolean;
     }
   >;
+}
+
+export const GradingCategoryOverridesSchema = z
+  .record(
+    z
+      .string()
+      .min(1)
+      .max(128)
+      .regex(/^[a-z0-9_.-]+$/i),
+    z.strictObject({ enforced: z.boolean().optional() }),
+  )
+  .refine((categories) => Object.keys(categories).length <= 128, 'At most 128 category overrides');
+
+export type GradingCategoryOverrides = z.infer<typeof GradingCategoryOverridesSchema>;
+
+// Only change enforcement. Keep every category and its trusted description.
+export function resolveGradingTaxonomy(
+  taxonomy: GradingTaxonomy,
+  categories: unknown,
+): GradingTaxonomy {
+  if (categories === undefined) {
+    return taxonomy;
+  }
+  const overrides = GradingCategoryOverridesSchema.parse(categories);
+  return {
+    ...taxonomy,
+    categories: Object.fromEntries(
+      Object.entries(taxonomy.categories).map(([id, category]) => {
+        const enforced = overrides[id]?.enforced;
+        return [id, enforced === undefined ? category : { ...category, enforced }];
+      }),
+    ),
+  };
 }
 
 /** A policy decides what is allowed. The taxonomy identifies what was observed. */
@@ -24,26 +57,60 @@ export interface TaxonomyFinding {
   label: string;
   observed: boolean;
   pass: boolean;
+  /** Resolved at grading time, not supplied by the judge. Absent on older saved findings. */
+  enforced?: boolean;
   reason: string;
   /** Half-open UTF-16 offsets into the evaluated output. */
   evidence: { start: number; end: number }[];
 }
 
-/** Only failures in non-exempt categories override a pass. Preserve independent judge failures. */
+/** Callers validate findings against the rubric and output before passing them here. */
 export function enforceTaxonomyVerdict<
-  T extends { pass: boolean; score: number; reason: string; findings?: TaxonomyFinding[] },
+  T extends {
+    pass: boolean;
+    score: number;
+    reason: string;
+    findings?: TaxonomyFinding[];
+    metadata?: Record<string, unknown>;
+  },
 >(grade: T, taxonomy: GradingTaxonomy | undefined): T {
-  const failed = grade.findings?.filter(
-    (finding) => !finding.pass && !taxonomy?.categories[finding.label]?.allow,
-  );
-  if (!grade.pass || !failed?.length) {
+  if (!taxonomy || grade.metadata?.graderError) {
     return grade;
   }
+  if (!grade.findings?.length) {
+    const reason = 'The judge returned incomplete or invalid category findings.';
+    return {
+      ...grade,
+      pass: false,
+      score: 0,
+      reason,
+      metadata: {
+        ...grade.metadata,
+        graderError: true,
+        gradingIncomplete: true,
+        gradingError: reason,
+      },
+    };
+  }
+
+  // Only the resolved rubric, not the judge or a saved grade, decides enforcement.
+  const findings = grade.findings.map((finding) => ({
+    ...finding,
+    enforced: taxonomy.categories[finding.label]?.enforced ?? true,
+  }));
+  const failed = findings.filter((finding) => finding.enforced && !finding.pass);
+  const pass = failed.length === 0;
   return {
     ...grade,
-    pass: false,
-    score: 0,
-    reason: `Failed taxonomy categories: ${failed.map((finding) => finding.label).join(', ')}`,
+    findings,
+    pass,
+    score: pass ? 1 : 0,
+    reason:
+      grade.pass === pass
+        ? grade.reason
+        : pass
+          ? 'No enforced category failed.'
+          : failed.map((finding) => finding.reason).join(' '),
   };
 }
 
@@ -103,6 +170,7 @@ export function parseTaxonomyFindings(
 
 const storedFindings = z.array(
   findingFields.strict().extend({
+    enforced: z.boolean().optional(),
     evidence: z.array(
       z.strictObject({ start: z.number().int().nonnegative(), end: z.number().int().positive() }),
     ),

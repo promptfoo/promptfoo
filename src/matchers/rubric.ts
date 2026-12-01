@@ -998,5 +998,5 @@ export async function runJsonGradingPrompt({
       ...(resp.cached ? { cachedResponse: true } : {}),
     },
   };
-  return enforceTaxonomyVerdict(grade, taxonomy);
+  return enforceTaxonomyVerdict(grade, evidenceOutput === undefined ? undefined : taxonomy);
 }

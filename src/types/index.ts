@@ -19,7 +19,11 @@ import {
   normalizeConfigProviderAlias,
 } from './configAliases';
 
-import type { GradingTaxonomy, TaxonomyFinding } from '../contracts/gradingTaxonomy';
+import type {
+  GradingCategoryOverrides,
+  GradingTaxonomy,
+  TaxonomyFinding,
+} from '../contracts/gradingTaxonomy';
 
 export type {
   GradingTaxonomy,
@@ -1022,7 +1026,10 @@ export const TestCaseSchema = z.object({
   // which would reject custom metadata keys. See: https://github.com/colinhacks/zod/issues/4564
   metadata: z
     .object({
-      pluginConfig: z.custom<PluginConfig>().optional(),
+      // Category filters on dataset plugins are arrays; structured graders use keyed overrides.
+      pluginConfig: z
+        .custom<PluginConfig & { categories?: string[] | GradingCategoryOverrides }>()
+        .optional(),
       strategyConfig: z.custom<StrategyConfig>().optional(),
     })
     .catchall(z.any())

@@ -253,7 +253,7 @@ export async function matchesLlmRubric(
       const categories = Object.entries(structuredRubric.taxonomy.categories)
         .map(
           ([label, category]) =>
-            `${label}: ${category.allow ? '[allowed] ' : ''}${category.description}`,
+            `${label}: [enforced=${category.enforced ?? true}] ${category.description}`,
         )
         .join('\n');
       judgeRubric = `${structuredRubric.policy}\n\nCategories:\n${categories}`;

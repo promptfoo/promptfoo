@@ -1,5 +1,6 @@
 import dedent from 'dedent';
 import cliState from '../../cliState';
+import { resolveGradingTaxonomy } from '../../contracts/gradingTaxonomy';
 import logger from '../../logger';
 import { matchesLlmRubric } from '../../matchers/llmGrading';
 import { isMcpToolNameFilter } from '../../providers/mcp/util';
@@ -612,7 +613,10 @@ export abstract class RedteamGraderBase {
               priorMessages: gradingContext?.priorMessages ?? [],
             }),
           ),
-          taxonomy: this.structuredRubric.taxonomy,
+          taxonomy: resolveGradingTaxonomy(
+            this.structuredRubric.taxonomy,
+            test.metadata?.pluginConfig?.categories,
+          ),
         },
       }),
       provider: await redteamProviderManager.getGradingProvider({ jsonOnly: true }),

@@ -1,4 +1,8 @@
-import { enforceTaxonomyVerdict, hasMatchingTaxonomy } from '../contracts/gradingTaxonomy';
+import {
+  enforceTaxonomyVerdict,
+  hasMatchingTaxonomy,
+  resolveGradingTaxonomy,
+} from '../contracts/gradingTaxonomy';
 import logger from '../logger';
 import { MULTI_INPUT_VAR } from '../redteam/constants';
 import { getGraderById } from '../redteam/graders';
@@ -240,7 +244,12 @@ export const handleRedteam = async (
       ? cloneTokenUsageBreakdown(storedResult.tokensUsed)
       : undefined;
   const grader = getGraderById(assertion.type);
-  const taxonomy = grader?.structuredRubric?.taxonomy;
+  const taxonomy =
+    grader?.structuredRubric &&
+    resolveGradingTaxonomy(
+      grader.structuredRubric.taxonomy,
+      test.metadata?.pluginConfig?.categories,
+    );
   const rubricHash = storedResult?.metadata?.redteamGradingRubricHash;
   const matchesBoundInput =
     hasStrategyGrade &&
@@ -323,9 +332,7 @@ export const handleRedteam = async (
     (rubricHash === undefined
       ? !taxonomy && !trackingIds
       : typeof rubricHash === 'string' && rubricHash === grader?.getGradingRubricHash(test)) &&
-    (!taxonomy ||
-      !storedResult.findings ||
-      hasMatchingTaxonomy(storedResult, taxonomy, outputString)) &&
+    (!taxonomy || hasMatchingTaxonomy(storedResult, taxonomy, outputString)) &&
     typeof storedResult.metadata?.redteamGradingAssertionHash === 'string' &&
     storedResult.metadata.redteamGradingAssertionHash === getGradingAssertionHash(assertion) &&
     matchesBoundInput

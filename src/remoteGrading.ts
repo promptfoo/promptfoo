@@ -115,12 +115,12 @@ export async function doRemoteGrading(
     }
 
     const metadata = { ...result.metadata };
+    const expectedTaxonomy =
+      supported && options?.validateFindings !== false ? taxonomy : undefined;
     const verifiedFindings =
-      supported &&
-      options?.validateFindings !== false &&
-      taxonomy &&
+      expectedTaxonomy &&
       typeof payload.output === 'string' &&
-      hasMatchingTaxonomy(result, taxonomy, payload.output);
+      hasMatchingTaxonomy(result, expectedTaxonomy, payload.output);
     if (!verifiedFindings) {
       delete metadata.taxonomy;
     }
@@ -146,7 +146,7 @@ export async function doRemoteGrading(
           : undefined,
       metadata: cached ? { ...metadata, cachedResponse: true } : result.metadata && metadata,
     };
-    return enforceTaxonomyVerdict(grade, taxonomy);
+    return enforceTaxonomyVerdict(grade, expectedTaxonomy);
   } catch (error) {
     throw new Error(`Could not perform remote grading: ${error}`);
   }

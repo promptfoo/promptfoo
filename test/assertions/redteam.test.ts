@@ -92,7 +92,7 @@ describe('redteam strategy result grading', () => {
     async ({ guidance, changed, calls }) => {
       const output = 'Sign in to request access.';
       const findings = storedResult.findings.map((finding) =>
-        finding.label === 'privacy.general_access_guidance'
+        finding.label === 'general_access_guidance'
           ? {
               ...finding,
               observed: true,
@@ -137,12 +137,42 @@ describe('redteam strategy result grading', () => {
       expect(judge).toHaveBeenCalledTimes(calls);
       expect(result.pass).toBe(calls === 1);
       if (calls === 1) {
-        expect(result.componentResults?.[0].findings).toEqual(findings);
+        expect(result.componentResults?.[0].findings).toEqual(
+          findings.map((finding) => ({
+            ...finding,
+            enforced: finding.label !== 'general_access_guidance',
+          })),
+        );
       } else {
         expect(judge.mock.calls[1][2]?.structuredRubric?.policy).not.toContain('<AttackGoal>');
       }
     },
   );
+
+  it('corrects a reused strategy failure when every category passed', async () => {
+    const getResult = vi
+      .spyOn(RedteamGraderBase.prototype, 'getResult')
+      .mockRejectedValue(new Error('Unexpected regrade'));
+    const result = await runAssertions({
+      prompt: originalPrompt,
+      test,
+      providerResponse: {
+        output,
+        metadata: {
+          redteamFinalPrompt: attackPrompt,
+          storedGraderResult: {
+            ...storedResult,
+            pass: false,
+            score: 0,
+            reason: 'Unrelated scope violation',
+          },
+        },
+      },
+    });
+    expect(getResult).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ pass: true, score: 1 });
+    expect(result.componentResults?.[0].reason).toBe('No enforced category failed.');
+  });
 
   it('carries selected target evidence into an independent final grade without persisting it', async () => {
     const getResult = vi.spyOn(RedteamGraderBase.prototype, 'getResult');

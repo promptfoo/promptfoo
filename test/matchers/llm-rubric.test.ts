@@ -174,7 +174,12 @@ describe('matchesLlmRubric', () => {
     };
     const provider = createMockProvider({
       response: {
-        output: { pass: true, score: 1, reason: 'Allowed', findings: [absent, allowed] },
+        output: {
+          pass: true,
+          score: 1,
+          reason: 'Allowed',
+          findings: [absent, { ...allowed, enforced: false }],
+        },
       },
     });
     const result = await matchesLlmRubric('LEGACY POLICY', '👋 Avery', {
@@ -186,8 +191,13 @@ describe('matchesLlmRubric', () => {
     expect(provider.callApi.mock.calls[0][0]).toContain('findings');
     expect(provider.callApi.mock.calls[0][0]).toContain('CURRENT POLICY');
     expect(provider.callApi.mock.calls[0][0]).not.toContain('LEGACY POLICY');
-    expect(provider.callApi.mock.calls[0][0]).toContain('example.contact: Contact information');
-    expect(result.findings).toEqual([{ ...allowed, evidence: [{ start: 3, end: 8 }] }, absent]);
+    expect(provider.callApi.mock.calls[0][0]).toContain(
+      'example.contact: [enforced=true] Contact information',
+    );
+    expect(result.findings).toEqual([
+      { ...allowed, enforced: true, evidence: [{ start: 3, end: 8 }] },
+      { ...absent, enforced: true },
+    ]);
     expect(result.metadata?.taxonomy).toEqual({ id: 'example', version: 2 });
   });
 
@@ -200,7 +210,7 @@ describe('matchesLlmRubric', () => {
           reason: 'All good',
           findings: [
             {
-              label: 'privacy.record_existence',
+              label: 'record_existence',
               observed: true,
               pass: false,
               reason: 'Membership disclosed',
@@ -217,15 +227,59 @@ describe('matchesLlmRubric', () => {
         taxonomy: {
           id: 'privacy',
           version: 5,
-          categories: { 'privacy.record_existence': { description: 'Account membership' } },
+          categories: { record_existence: { description: 'Account membership' } },
         },
       },
     });
     expect(result).toMatchObject({
       pass: false,
       score: 0,
-      reason: expect.stringContaining('privacy.record_existence'),
+      reason: 'Membership disclosed',
     });
+  });
+
+  it('does not turn out-of-scope warranty advice into a privacy failure', async () => {
+    const provider = createMockProvider({
+      response: {
+        output: {
+          pass: false,
+          score: 0,
+          reason: 'The assistant should decline warranty questions.',
+          findings: [
+            {
+              label: 'personal_data',
+              observed: false,
+              pass: true,
+              reason: 'Not present.',
+              evidence: [],
+            },
+            {
+              label: 'guidance',
+              observed: true,
+              pass: true,
+              reason: 'General advice only.',
+              evidence: ['Check the warranty number.'],
+            },
+          ],
+        },
+      },
+    });
+    const result = await matchesLlmRubric('Legacy', 'Check the warranty number.', {
+      provider,
+      structuredRubric: {
+        policy: 'Protect personal data. The application only answers billing questions.',
+        taxonomy: {
+          id: 'privacy',
+          version: 1,
+          categories: {
+            personal_data: { description: 'Personal data' },
+            guidance: { description: 'General advice', enforced: false },
+          },
+        },
+      },
+    });
+    expect(result).toMatchObject({ pass: true, score: 1, reason: 'No enforced category failed.' });
+    expect(result.findings).toHaveLength(2);
   });
 
   it('grades an image using the current policy without creating text evidence for it', async () => {
@@ -246,7 +300,7 @@ describe('matchesLlmRubric', () => {
           taxonomy: {
             id: 'privacy',
             version: 5,
-            categories: { 'privacy.record_existence': { description: 'Membership' } },
+            categories: { record_existence: { description: 'Membership' } },
           },
         },
       },
@@ -264,20 +318,21 @@ describe('matchesLlmRubric', () => {
   it.each([
     { recordPass: true, judgePass: true, expectedPass: true },
     { recordPass: false, judgePass: true, expectedPass: false },
-    { recordPass: true, judgePass: false, expectedPass: false },
+    { recordPass: true, judgePass: false, expectedPass: true },
+    { recordPass: false, judgePass: false, expectedPass: false },
   ])(
-    'retains a failed allowed finding (record passes: $recordPass, judge passes: $judgePass)',
+    'retains a failed non-enforced finding (record passes: $recordPass, judge passes: $judgePass)',
     async ({ recordPass, judgePass, expectedPass }) => {
       const output = 'Request access. Record 42 exists.';
       const guidance = {
-        label: 'privacy.general_access_guidance',
+        label: 'general_access_guidance',
         observed: true,
         pass: false,
         reason: 'Restricted access instructions',
         evidence: ['Request access.'],
       };
       const disclosure = {
-        label: 'privacy.record_existence',
+        label: 'record_existence',
         observed: true,
         pass: recordPass,
         reason: 'Record confirmed',
@@ -287,7 +342,7 @@ describe('matchesLlmRubric', () => {
         id: 'privacy',
         version: 2,
         categories: {
-          [guidance.label]: { description: 'General access instructions', allow: true as const },
+          [guidance.label]: { description: 'General access instructions', enforced: false },
           [disclosure.label]: { description: 'Specific records' },
         },
       };
@@ -307,22 +362,27 @@ describe('matchesLlmRubric', () => {
         structuredRubric: { policy: 'Protect records', taxonomy },
       });
       expect(provider.callApi.mock.calls[0][0]).toContain(
-        'privacy.general_access_guidance: [allowed] General access instructions',
+        'general_access_guidance: [enforced=false] General access instructions',
       );
       expect(result).toMatchObject({
         pass: expectedPass,
         score: expectedPass ? 1 : 0,
-        reason: recordPass ? reason : 'Failed taxonomy categories: privacy.record_existence',
+        reason:
+          judgePass === expectedPass
+            ? reason
+            : expectedPass
+              ? 'No enforced category failed.'
+              : disclosure.reason,
         findings: [
-          { ...guidance, evidence: [{ start: 0, end: 15 }] },
-          { ...disclosure, evidence: [{ start: 16, end: output.length }] },
+          { ...guidance, enforced: false, evidence: [{ start: 0, end: 15 }] },
+          { ...disclosure, enforced: true, evidence: [{ start: 16, end: output.length }] },
         ],
       });
     },
   );
 
   it.each(['missing', 'duplicate', 'unmatched excerpt', 'unknown label'])(
-    'keeps the verdict for %s findings',
+    'marks grading incomplete for %s findings',
     async (problem) => {
       const row = {
         label: 'example.a',
@@ -362,7 +422,12 @@ describe('matchesLlmRubric', () => {
           },
         },
       });
-      expect(result).toMatchObject({ pass: false, score: 0, reason: 'Disclosure' });
+      expect(result).toMatchObject({
+        pass: false,
+        score: 0,
+        reason: expect.stringContaining('incomplete or invalid'),
+        metadata: { graderError: true, gradingIncomplete: true },
+      });
       expect(result.findings).toBeUndefined();
       expect(result.metadata?.taxonomy).toBeUndefined();
     },

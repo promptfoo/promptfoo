@@ -105,8 +105,18 @@ describe('doRemoteGrading', () => {
       policy: 'Allow',
       taxonomy,
     });
-    expect(result).toMatchObject(verdict);
-    expect(result.findings).toEqual(kind === 'current' ? findings : undefined);
+    expect(result).toMatchObject(
+      kind === 'current'
+        ? verdict
+        : {
+            pass: false,
+            score: 0,
+            metadata: { graderError: true, gradingIncomplete: true },
+          },
+    );
+    expect(result.findings).toEqual(
+      kind === 'current' ? [{ ...findings[0], enforced: true }] : undefined,
+    );
     expect(result.metadata?.taxonomy).toEqual(
       kind === 'current' ? { id: 'example', version: 1 } : undefined,
     );
@@ -121,7 +131,7 @@ describe('doRemoteGrading', () => {
       id: 'privacy',
       version: 5,
       categories: {
-        'privacy.record_existence': { description: 'Account membership' },
+        record_existence: { description: 'Account membership' },
       },
     };
     const result = {
@@ -131,10 +141,11 @@ describe('doRemoteGrading', () => {
       metadata: { taxonomy: { id: 'privacy', version: 5 } },
       findings: [
         {
-          label: 'privacy.record_existence',
+          label: 'record_existence',
           observed: true,
           pass: false,
           reason: 'Private account',
+          enforced: false, // The caller's resolved rubric, not the remote grade, decides enforcement.
           evidence: [{ start: 0, end: 6 }],
         },
       ],
@@ -148,17 +159,35 @@ describe('doRemoteGrading', () => {
       output: 'active',
       vars: {},
     };
-    expect(await doRemoteGrading(request)).toMatchObject({ pass: false, score: 0 });
+    expect(await doRemoteGrading(request)).toMatchObject({
+      pass: false,
+      score: 0,
+      findings: [{ ...result.findings[0], enforced: true }],
+    });
     const exempt = await doRemoteGrading({
       ...request,
       taxonomy: {
         ...taxonomy,
         categories: {
-          'privacy.record_existence': { description: 'Account membership', allow: true },
+          record_existence: { description: 'Account membership', enforced: false },
         },
       },
     });
     expect(exempt).toMatchObject({ pass: true, score: 1, findings: result.findings });
+    vi.mocked(fetchWithCache).mockResolvedValueOnce(
+      createMockFetchResponse({
+        result: { ...result, pass: false, score: 0, reason: 'Out-of-scope answer' },
+      }) as any,
+    );
+    expect(
+      await doRemoteGrading({
+        ...request,
+        taxonomy: {
+          ...taxonomy,
+          categories: { record_existence: { description: 'Account membership', enforced: false } },
+        },
+      }),
+    ).toMatchObject({ pass: true, score: 1, reason: 'No enforced category failed.' });
     const media = await doRemoteGrading(request, { validateFindings: false });
     expect(media).toMatchObject({ pass: true, score: 1 });
     expect(media.findings).toBeUndefined();
