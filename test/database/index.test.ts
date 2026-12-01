@@ -775,7 +775,12 @@ describe('database', () => {
     it('waits for in-flight initialization before closing', async () => {
       const initializing = getDb();
       const closing = closeDb();
-      await Promise.all([initializing, closing]);
+      await expect(getDb()).rejects.toThrow('Database connection is closing');
+      const lateWrite = initializing.then((db) => db.run('CREATE TABLE late_write (id INTEGER)'));
+      await expect(lateWrite).rejects.toMatchObject({
+        cause: { message: 'Database connection is closing' },
+      });
+      await Promise.all([closing, closeDb()]);
       expect(isDbOpen()).toBe(false);
       expect(await getDb()).not.toBe(await initializing);
     });

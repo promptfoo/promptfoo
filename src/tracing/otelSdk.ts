@@ -19,9 +19,12 @@ import type { OtelConfig } from './otelConfig';
 
 const require = createRequire(import.meta.url);
 
-// Singleton instances
-let provider: TracerProvider | null = null;
-let initialized = false;
+type SdkState =
+  | { phase: 'stopped' }
+  | { phase: 'running'; provider: TracerProvider }
+  | { phase: 'stopping'; pending: Promise<void> };
+
+let sdk: SdkState = { phase: 'stopped' };
 
 // Use a global symbol to track handlers across module resets (important for tests)
 const OTEL_HANDLERS_KEY = Symbol.for('promptfoo.otelHandlers');
@@ -58,7 +61,7 @@ function getHandlers(): OtelHandlers {
  * @param config - OTEL configuration
  */
 export function initializeOtel(config: OtelConfig): void {
-  if (initialized) {
+  if (sdk.phase !== 'stopped') {
     logger.debug('[OtelSdk] Already initialized, skipping');
     return;
   }
@@ -104,12 +107,12 @@ export function initializeOtel(config: OtelConfig): void {
   }
 
   // Create trace provider with resource and span processors
-  provider = new TracerProvider({ ...traceOptionsFromEnv(), resource, spanProcessors });
+  const provider = new TracerProvider({ ...traceOptionsFromEnv(), resource, spanProcessors });
 
   // Register the provider globally
   registerTracerProvider(provider, new W3CTraceContextPropagator());
 
-  initialized = true;
+  sdk = { phase: 'running', provider };
   logger.info('[OtelSdk] OpenTelemetry SDK initialized successfully');
 
   // Set up graceful shutdown
@@ -163,10 +166,21 @@ export function initializeOtel(config: OtelConfig): void {
  * Flushes any pending spans and releases resources.
  */
 export async function shutdownOtel(): Promise<void> {
-  if (!initialized || !provider) {
+  if (sdk.phase === 'stopped') {
     return;
   }
+  if (sdk.phase === 'stopping') {
+    return sdk.pending;
+  }
 
+  const pending = shutdownProvider(sdk.provider).finally(() => {
+    sdk = { phase: 'stopped' };
+  });
+  sdk = { phase: 'stopping', pending };
+  return pending;
+}
+
+async function shutdownProvider(provider: TracerProvider): Promise<void> {
   logger.debug('[OtelSdk] Shutting down OpenTelemetry SDK');
 
   try {
@@ -175,8 +189,6 @@ export async function shutdownOtel(): Promise<void> {
   } catch (error) {
     logger.error('[OtelSdk] Error shutting down OpenTelemetry SDK', { error });
   } finally {
-    provider = null;
-    initialized = false;
     /**
      * Clean up shutdown handlers.
      * Called during shutdown to prevent duplicate registrations on reinit.
@@ -202,14 +214,17 @@ export async function shutdownOtel(): Promise<void> {
  * Useful before process exit to ensure all spans are exported.
  */
 export async function flushOtel(): Promise<void> {
-  if (!initialized || !provider) {
+  if (sdk.phase === 'stopped') {
     return;
+  }
+  if (sdk.phase === 'stopping') {
+    return sdk.pending;
   }
 
   logger.debug('[OtelSdk] Flushing pending spans');
 
   try {
-    await provider.forceFlush();
+    await sdk.provider.forceFlush();
     logger.debug('[OtelSdk] Spans flushed successfully');
   } catch (error) {
     logger.error('[OtelSdk] Error flushing spans', { error });
@@ -220,5 +235,5 @@ export async function flushOtel(): Promise<void> {
  * Check if OTEL SDK is initialized and enabled.
  */
 export function isOtelInitialized(): boolean {
-  return initialized;
+  return sdk.phase !== 'stopped';
 }
