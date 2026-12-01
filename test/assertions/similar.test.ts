@@ -29,7 +29,8 @@ function createSimilarityParams(output: string) {
   };
 }
 
-vi.mock('../../src/matchers/similarity', () => ({
+vi.mock('../../src/matchers/similarity', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/matchers/similarity')>()),
   matchesSimilarity: vi.fn().mockImplementation(async (expected, output, _threshold, inverse) => {
     if (inverse) {
       return {
