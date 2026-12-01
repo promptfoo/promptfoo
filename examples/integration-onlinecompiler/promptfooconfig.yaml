@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Model-written programs graded by running them
+prompts:
+  - |
+    Write a complete {{language}} program for this task. It reads from standard input and prints only the answer.
+
+    {{task}}
+
+    Reply with the program in a single fenced code block and nothing else.
+providers:
+  - openai:gpt-6-luna
+  - anthropic:messages:claude-sonnet-5-5
+defaultTest:
+  assert:
+    - type: python
+      value: file://onlinecompiler_assert.py
+tests: file://tests.yaml
