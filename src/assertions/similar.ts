@@ -1,5 +1,7 @@
+import { normalizeMatcherTokenUsage } from '../matchers/shared';
 import { matchesSimilarity } from '../matchers/similarity';
 import invariant from '../util/invariant';
+import { accumulateTokenUsage } from '../util/tokenUsageUtils';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
@@ -41,6 +43,7 @@ export const handleSimilar = async ({
   }
 
   if (Array.isArray(renderedValue)) {
+    const tokensUsed = normalizeMatcherTokenUsage(undefined);
     // `not-similar` is the negation of the positive "similar to at least one"
     // semantics, so it must pass only when the output is dissimilar to EVERY
     // value. Fail (return early) on the first value the output is too similar
@@ -65,10 +68,12 @@ export const handleSimilar = async ({
         metric,
         providerCallContext,
       );
+      accumulateTokenUsage(tokensUsed, result.tokensUsed);
       if (inverse ? !result.pass : result.pass) {
         return {
           assertion,
           ...result,
+          tokensUsed,
         };
       }
       if (inverse && (!closestResult || result.score < closestResult.score)) {
@@ -83,6 +88,7 @@ export const handleSimilar = async ({
       return {
         assertion,
         ...closestResult,
+        tokensUsed,
       };
     }
     return {
@@ -90,6 +96,7 @@ export const handleSimilar = async ({
       pass: false,
       score: maxScore,
       reason: `None of the provided values met the similarity threshold`,
+      tokensUsed,
     };
   } else {
     return {
