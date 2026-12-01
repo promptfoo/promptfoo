@@ -31,6 +31,7 @@ describe('PostHogProvider', () => {
 
     vi.mocked(useUserStore).mockReturnValue({
       email: 'test@example.com',
+      telemetryEnabled: true,
       userId: 'user-123',
       fetchEmail: mockFetchEmail,
       fetchUserId: mockFetchUserId,
@@ -63,11 +64,22 @@ describe('PostHogProvider', () => {
     expect(posthog.init).not.toHaveBeenCalled();
   });
 
-  describe('when telemetry is enabled', () => {
+  describe('when the build allows telemetry', () => {
     beforeEach(() => {
       vi.stubEnv('VITE_POSTHOG_KEY', 'test-posthog-key');
       vi.stubEnv('VITE_POSTHOG_HOST', 'https://test.posthog.com');
       vi.stubEnv('VITE_PROMPTFOO_DISABLE_TELEMETRY', 'false');
+    });
+
+    it('skips PostHog until the server enables telemetry', async () => {
+      vi.mocked(useUserStore).mockReturnValue({
+        fetchEmail: mockFetchEmail,
+        fetchUserId: mockFetchUserId,
+        telemetryEnabled: false,
+      });
+      const { PostHogProvider } = await import('./PostHogProvider');
+      render(<PostHogProvider>Page content</PostHogProvider>);
+      expect(posthog.init).not.toHaveBeenCalled();
     });
 
     it('should initialize PostHog, fetch user data, and provide context when telemetry is enabled', async () => {
