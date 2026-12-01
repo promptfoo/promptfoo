@@ -1,7 +1,8 @@
-import { matchesSimilarity, sumSimilarityTokenUsage } from '../matchers/similarity';
+import { matchesSimilarity } from '../matchers/similarity';
 import invariant from '../util/invariant';
+import { accumulateAssertionResultTokenUsage, DEFAULT_TOKENS_USED } from './assertionsResult';
 
-import type { AssertionParams, GradingResult, TokenUsage } from '../types/index';
+import type { AssertionParams, GradingResult } from '../types/index';
 
 export const handleSimilar = async ({
   assertion,
@@ -41,7 +42,23 @@ export const handleSimilar = async ({
   }
 
   if (Array.isArray(renderedValue)) {
-    const comparisonUsage: (TokenUsage | undefined)[] = [];
+    const tokensUsed: NonNullable<GradingResult['tokensUsed']> = { ...DEFAULT_TOKENS_USED };
+    let allComparisonsCached = true;
+    const withUsage = (result: Omit<GradingResult, 'assertion'>): GradingResult => {
+      const { metadata, ...grade } = result;
+      const { cachedResponse: _cachedResponse, ...remainingMetadata } = metadata ?? {};
+      return {
+        ...grade,
+        assertion,
+        tokensUsed,
+        ...((allComparisonsCached || Object.keys(remainingMetadata).length > 0) && {
+          metadata: {
+            ...remainingMetadata,
+            ...(allComparisonsCached && { cachedResponse: true }),
+          },
+        }),
+      };
+    };
     // `not-similar` is the negation of the positive "similar to at least one"
     // semantics, so it must pass only when the output is dissimilar to EVERY
     // value. Fail (return early) on the first value the output is too similar
@@ -66,13 +83,10 @@ export const handleSimilar = async ({
         metric,
         providerCallContext,
       );
-      comparisonUsage.push(result.tokensUsed);
+      accumulateAssertionResultTokenUsage(tokensUsed, result);
+      allComparisonsCached &&= result.metadata?.cachedResponse === true;
       if (inverse ? !result.pass : result.pass) {
-        return {
-          assertion,
-          ...result,
-          tokensUsed: sumSimilarityTokenUsage(comparisonUsage),
-        };
+        return withUsage(result);
       }
       if (inverse && (!closestResult || result.score < closestResult.score)) {
         closestResult = result;
@@ -83,19 +97,13 @@ export const handleSimilar = async ({
     if (inverse) {
       // renderedValue is non-empty (invariant above), so closestResult is set.
       invariant(closestResult, 'Similarity result missing');
-      return {
-        assertion,
-        ...closestResult,
-        tokensUsed: sumSimilarityTokenUsage(comparisonUsage),
-      };
+      return withUsage(closestResult);
     }
-    return {
-      assertion,
+    return withUsage({
       pass: false,
       score: maxScore,
-      reason: `None of the provided values met the similarity threshold`,
-      tokensUsed: sumSimilarityTokenUsage(comparisonUsage),
-    };
+      reason: 'None of the provided values met the similarity threshold',
+    });
   } else {
     return {
       assertion,

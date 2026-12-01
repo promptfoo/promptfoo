@@ -186,14 +186,6 @@ async function calculateProviderSimilarity(
   );
 }
 
-export function sumSimilarityTokenUsage(usageByComparison: (TokenUsage | undefined)[]): TokenUsage {
-  const tokensUsed = normalizeMatcherTokenUsage(undefined);
-  for (const usage of usageByComparison) {
-    accumulateTokenUsage(tokensUsed, usage);
-  }
-  return tokensUsed;
-}
-
 export async function matchesSimilarity(
   expected: string,
   output: string,
