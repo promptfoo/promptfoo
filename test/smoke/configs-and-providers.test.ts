@@ -33,6 +33,77 @@ describe('Config Format Smoke Tests', () => {
     }
   });
 
+  it('scores a package provider and assertion installed outside the suite', () => {
+    const directory = fs.mkdtempSync(path.join(OUTPUT_DIR, 'package-fallback-'));
+    const suite = path.join(directory, 'suite');
+    const prefix = path.join(directory, 'runtime');
+    const extension = path.join(prefix, 'node_modules', 'smoke-extension');
+    const output = path.join(directory, 'results.json');
+    fs.mkdirSync(path.join(suite, 'evals'), { recursive: true });
+    fs.mkdirSync(extension, { recursive: true });
+    fs.writeFileSync(
+      path.join(extension, 'package.json'),
+      JSON.stringify({
+        name: 'smoke-extension',
+        type: 'module',
+        exports: { './provider': './provider.js', './assertion': './assertion.js' },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(extension, 'provider.js'),
+      "export class Echo { id() { return 'package-smoke'; } async callApi(prompt) { return { output: prompt }; } }",
+    );
+    fs.writeFileSync(
+      path.join(extension, 'assertion.js'),
+      "export function check(output) { return { pass: output === 'hello', score: Number(output === 'hello'), reason: 'package assertion ran' }; }",
+    );
+    fs.writeFileSync(
+      path.join(suite, 'evals', 'promptfooconfig.yaml'),
+      [
+        "prompts: ['{{message}}']",
+        "providers: ['package:smoke-extension/provider:Echo']",
+        'tests:',
+        '  - vars: {message: hello}',
+        '    assert:',
+        '      - type: javascript',
+        "        value: 'package:smoke-extension/assertion:check'",
+      ].join('\n'),
+    );
+
+    const result = runCli(
+      [
+        'eval',
+        '-c',
+        'evals/promptfooconfig.yaml',
+        '-o',
+        output,
+        '--no-cache',
+        '--no-share',
+        '--no-write',
+      ],
+      {
+        cwd: suite,
+        env: {
+          PROMPTFOO_CONFIG_DIR: path.join(directory, 'state'),
+          PROMPTFOO_DISABLE_TELEMETRY: '1',
+          PROMPTFOO_DISABLE_UPDATE: '1',
+          PROMPTFOO_PACKAGE_FALLBACK_DIR: prefix,
+        },
+      },
+    );
+
+    expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+    const rows = JSON.parse(fs.readFileSync(output, 'utf8')).results.results;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      success: true,
+      score: 1,
+      response: { output: 'hello' },
+      gradingResult: { componentResults: [{ pass: true, reason: 'package assertion ran' }] },
+    });
+    expect(fs.existsSync(path.join(suite, 'node_modules'))).toBe(false);
+  });
+
   it.each(['js', 'mjs'])(
     'loads .%s configs with extensionless helper imports in a fresh CLI',
     (ext) => {

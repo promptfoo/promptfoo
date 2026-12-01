@@ -52,6 +52,51 @@ describe('loadFromPackage', () => {
     vi.clearAllMocks();
   });
 
+  describe('with a package fallback directory', () => {
+    const fallbackDir = path.resolve('shared-extensions');
+
+    beforeEach(() => {
+      vi.stubEnv('PROMPTFOO_PACKAGE_FALLBACK_DIR', fallbackDir);
+      return () => vi.unstubAllEnvs();
+    });
+
+    it('resolves a package subpath in the fallback directory after a local miss', async () => {
+      const packageName = '@example/extensions/providers';
+      const entry = path.join(fallbackDir, 'node_modules', '@example', 'extensions', 'provider.js');
+      const exported = vi.fn();
+      vi.mocked(resolvePackageEntryPoint).mockReturnValueOnce(null).mockReturnValueOnce(entry);
+      vi.mocked(importModule).mockResolvedValue({ getVariable: exported });
+
+      await expect(
+        loadFromPackage(`package:${packageName}:${mockFunctionName}`, mockBasePath),
+      ).resolves.toBe(exported);
+      expect(resolvePackageEntryPoint).toHaveBeenNthCalledWith(
+        1,
+        packageName,
+        path.resolve(mockBasePath),
+      );
+      expect(resolvePackageEntryPoint).toHaveBeenNthCalledWith(2, packageName, fallbackDir);
+      expect(importModule).toHaveBeenCalledWith(entry);
+    });
+
+    it('keeps the suite package ahead of the fallback directory', async () => {
+      const entry = path.join(mockBasePath, 'node_modules', mockPackageName, 'index.js');
+      vi.mocked(resolvePackageEntryPoint).mockReturnValue(entry);
+      vi.mocked(importModule).mockResolvedValue({ getVariable: true });
+
+      await expect(loadFromPackage(mockProviderPath, mockBasePath)).resolves.toBe(true);
+      expect(resolvePackageEntryPoint).toHaveBeenCalledTimes(1);
+    });
+
+    it('identifies both searched directories if the package is missing', async () => {
+      vi.mocked(resolvePackageEntryPoint).mockReturnValue(null);
+
+      await expect(loadFromPackage(mockProviderPath, mockBasePath)).rejects.toThrow(
+        `Package not found: ${mockPackageName}. Make sure it's installed in ${mockBasePath} or ${fallbackDir}`,
+      );
+    });
+  });
+
   it('should successfully parse a valid package', async () => {
     const mockFunction = vi.fn();
 

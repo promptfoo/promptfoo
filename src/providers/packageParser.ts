@@ -23,11 +23,13 @@ export async function loadFromPackage(packageInstancePath: string, basePath: str
     );
   }
 
-  // Resolve the package path using exsolve-based resolver
-  // This handles ESM-only packages with restrictive exports fields
-  const filePath = resolvePackageEntryPoint(packageName, path.resolve(basePath));
+  const fallbackDir = process.env.PROMPTFOO_PACKAGE_FALLBACK_DIR;
+  const filePath =
+    resolvePackageEntryPoint(packageName, path.resolve(basePath)) ??
+    (fallbackDir ? resolvePackageEntryPoint(packageName, path.resolve(fallbackDir)) : null);
   if (!filePath) {
-    throw new Error(`Package not found: ${packageName}. Make sure it's installed in ${basePath}`);
+    const searched = fallbackDir ? `${basePath} or ${path.resolve(fallbackDir)}` : basePath;
+    throw new Error(`Package not found: ${packageName}. Make sure it's installed in ${searched}`);
   }
 
   // Then, try to import the module

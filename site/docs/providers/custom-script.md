@@ -45,3 +45,7 @@ promptfoo eval -p prompt1.txt prompt2.txt -o results.csv  -v vars.csv -r 'exec: 
 In the above example, `chain.py` is a Python script that takes a prompt as an argument, executes an LLM chain, and outputs the result.
 
 For a more in-depth example of a script provider, see the [LLM Chain](/docs/configuration/testing-llm-chains#using-a-script-provider) example.
+
+## Resolving npm package references
+
+Promptfoo resolves `package:<package-name>:<export>` references from the evaluation configuration's directory. If CI installs shared extensions into a separate npm prefix, set `PROMPTFOO_PACKAGE_FALLBACK_DIR` to that prefix (the parent of its `node_modules`). Promptfoo searches the prefix only when the package cannot be resolved from the configuration directory. Relative paths are resolved from the current working directory. Use a prefix you trust, since Promptfoo loads and executes code from packages there.
