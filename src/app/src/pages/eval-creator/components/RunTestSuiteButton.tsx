@@ -19,6 +19,11 @@ import type { CreateJobResponse, GetJobResponse } from '@promptfoo/types/api/eva
 
 const POLL_TIMEOUT_MS = 30_000;
 
+type RunState =
+  | { phase: 'idle' | 'starting' | 'complete' }
+  | { phase: 'running'; percent: number }
+  | { phase: 'failed'; message: string };
+
 const RunTestSuiteButton = () => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -37,9 +42,8 @@ const RunTestSuiteButton = () => {
     tracing,
     extensions,
   } = config;
-  const [isRunning, setIsRunning] = useState(false);
-  const [progressPercent, setProgressPercent] = useState(0);
-  const [runError, setRunError] = useState<string | null>(null);
+  const [run, setRun] = useState<RunState>({ phase: 'idle' });
+  const isRunning = run.phase === 'starting' || run.phase === 'running';
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pollAbortRef = useRef<AbortController | null>(null);
   const isMountedRef = useRef(true);
@@ -73,9 +77,7 @@ const RunTestSuiteButton = () => {
     testCount === 0;
 
   const runTestSuite = async () => {
-    setIsRunning(true);
-    setRunError(null);
-    setProgressPercent(0);
+    setRun({ phase: 'starting' });
 
     const sourceEvalId =
       location.state &&
@@ -105,8 +107,7 @@ const RunTestSuiteButton = () => {
       }
 
       const message = error instanceof Error ? error.message : 'An unknown error occurred';
-      setIsRunning(false);
-      setRunError(message);
+      setRun({ phase: 'failed', message });
       showToast(`An error occurred: ${message}`, 'error');
     };
 
@@ -129,12 +130,11 @@ const RunTestSuiteButton = () => {
       }
 
       clearPollInterval();
-      let isPolling = false;
+      setRun({ phase: 'running', percent: 0 });
       const intervalId = setInterval(async () => {
-        if (isPolling) {
+        if (pollAbortRef.current) {
           return;
         }
-        isPolling = true;
         const controller = new AbortController();
         pollAbortRef.current = controller;
         const timeout = setTimeout(() => {
@@ -144,13 +144,7 @@ const RunTestSuiteButton = () => {
           const progressResponse = await callApi(`/eval/job/${job.id}/`, {
             signal: controller.signal,
           });
-          if (!isMountedRef.current) {
-            clearPollInterval();
-            return;
-          }
-
           if (!progressResponse.ok) {
-            clearPollInterval();
             throw new Error(`HTTP error! status: ${progressResponse.status}`);
           }
 
@@ -160,30 +154,28 @@ const RunTestSuiteButton = () => {
             return;
           }
 
+          if (progressData.status === 'error') {
+            throw new Error(progressData.logs?.join('\n') || 'Job failed');
+          }
           if (progressData.status === 'complete') {
             clearPollInterval();
-            setIsRunning(false);
+            setRun({ phase: 'complete' });
             if (progressData.evalId) {
               navigate(EVAL_ROUTES.DETAIL(progressData.evalId));
             }
-          } else if (progressData.status === 'error') {
-            clearPollInterval();
-            setIsRunning(false);
-            throw new Error(progressData.logs?.join('\n') || 'Job failed');
-          } else {
-            const percent =
-              progressData.total === 0
-                ? 0
-                : Math.round((progressData.progress / progressData.total) * 100);
-            setProgressPercent(percent);
+            return;
           }
+          const percent =
+            progressData.total === 0
+              ? 0
+              : Math.round((progressData.progress / progressData.total) * 100);
+          setRun({ phase: 'running', percent });
         } catch (error) {
           clearPollInterval();
           handleRunError(controller.signal.aborted ? controller.signal.reason : error);
         } finally {
           clearTimeout(timeout);
           pollAbortRef.current = null;
-          isPolling = false;
         }
       }, 1000);
       pollIntervalRef.current = intervalId;
@@ -202,16 +194,16 @@ const RunTestSuiteButton = () => {
         {isRunning ? (
           <span className="flex items-center gap-2" role="status" aria-live="polite">
             <Spinner className="size-4" />
-            {progressPercent.toFixed(0)}% complete
+            {run.phase === 'running' ? run.percent : 0}% complete
           </span>
         ) : (
           'Run Eval'
         )}
       </Button>
-      {runError && (
+      {run.phase === 'failed' && (
         <Alert variant="destructive">
           <AlertContent>
-            <AlertDescription>{runError}</AlertDescription>
+            <AlertDescription>{run.message}</AlertDescription>
           </AlertContent>
         </Alert>
       )}

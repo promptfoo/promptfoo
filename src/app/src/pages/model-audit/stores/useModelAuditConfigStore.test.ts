@@ -15,9 +15,7 @@ describe('useModelAuditConfigStore', () => {
       recentScans: [],
       paths: [],
       scanOptions: { blacklist: [], timeout: 3600 },
-      isScanning: false,
-      scanResults: null,
-      error: null,
+      scan: { phase: 'idle', results: null },
       installationStatus: {
         checking: false,
         installed: null,
@@ -167,10 +165,10 @@ describe('useModelAuditConfigStore', () => {
       const { result } = renderHook(() => useModelAuditConfigStore());
 
       act(() => {
-        result.current.setIsScanning(true);
+        result.current.beginScan();
       });
 
-      expect(result.current.isScanning).toBe(true);
+      expect(result.current.scan.phase).toBe('running');
     });
 
     it('should set scan results and clear error', () => {
@@ -182,17 +180,16 @@ describe('useModelAuditConfigStore', () => {
       };
 
       act(() => {
-        result.current.setError('Some error');
+        result.current.failScan(result.current.beginScan(), 'Some error');
       });
 
-      expect(result.current.error).toBe('Some error');
+      expect(result.current.scan).toMatchObject({ phase: 'failed', error: 'Some error' });
 
       act(() => {
-        result.current.setScanResults(mockResults as any);
+        result.current.completeScan(result.current.beginScan(), mockResults as any);
       });
 
-      expect(result.current.scanResults).toEqual(mockResults);
-      expect(result.current.error).toBeNull();
+      expect(result.current.scan).toEqual({ phase: 'complete', results: mockResults });
     });
 
     it('should start a new scan with a fresh draft', () => {
@@ -200,19 +197,16 @@ describe('useModelAuditConfigStore', () => {
 
       act(() => {
         result.current.setPaths([{ path: '/test/model.bin', type: 'file', name: 'model.bin' }]);
-        result.current.setIsScanning(true);
-        result.current.setError('Some error');
-        result.current.setScanResults({ path: '/test', success: true, issues: [] } as any);
-      });
-
-      act(() => {
+        const oldRun = result.current.beginScan();
         result.current.startNewScan();
+        expect(
+          result.current.completeScan(oldRun, { path: '/test', success: true, issues: [] } as any),
+        ).toBe(false);
+        result.current.failScan(oldRun, 'late failure');
       });
 
       expect(result.current.paths).toEqual([]);
-      expect(result.current.isScanning).toBe(false);
-      expect(result.current.error).toBeNull();
-      expect(result.current.scanResults).toBeNull();
+      expect(result.current.scan).toEqual({ phase: 'idle', results: null });
     });
   });
 
