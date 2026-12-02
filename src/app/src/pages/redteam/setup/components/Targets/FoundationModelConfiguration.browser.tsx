@@ -1708,3 +1708,65 @@ it.each([
     );
   },
 );
+
+it.each([
+  'bedrock:responses:openai.gpt-6-luna',
+  'bedrock:openai.gpt-6-luna',
+  'bedrock:completion:openai.gpt-6-luna',
+  'bedrock:converse:openai.gpt-6-luna',
+])('saves and reopens the existing output cap for unclassified destination %s', async (id) => {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  const config = { max_tokens: 64, max_output_tokens: 128, region: 'us-east-1', temperature: 0.25 };
+  flushSync(() =>
+    root?.render(
+      <SavedProviderEditor
+        initial={{ id: 'vertex:claude-sonnet-5-5', label: 'Existing cap', config }}
+      />,
+    ),
+  );
+  await page.getByRole('button', { name: 'Edit Existing cap' }).click();
+  await page.getByLabelText('Model ID', { exact: false }).fill(id);
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    id,
+    label: 'Existing cap',
+    config,
+  });
+  await page.getByRole('button', { name: 'Edit Existing cap' }).click();
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  expect((page.getByLabelText('Max Output Tokens').element() as HTMLInputElement).value).toBe(
+    '128',
+  );
+});
+
+it.each([
+  { source: 'undefined', method: 'paste' },
+  { source: 'null', method: 'paste' },
+  { source: 'undefined', method: 'type' },
+])(
+  'preserves a dormant native cap when the $source source returns by $method',
+  async ({ source, method }) => {
+    const config = {
+      generationConfig: { maxOutputTokens: 64, topP: 0.8 },
+      temperature: 0.2,
+      ...(source === 'null' ? { max_tokens: null, max_output_tokens: null } : {}),
+    };
+    renderEditor({ id: 'vertex:claude-sonnet-5-5', config }, false, 'redteam');
+    const model = page.getByLabelText('Model ID', { exact: false });
+    await model.fill('openai:responses:gpt-6-luna');
+    if (method === 'type') {
+      await model.fill('');
+      await userEvent.type(model, 'vertex:gemini-3.8-flash');
+    } else {
+      await model.fill('vertex:gemini-3.8-flash');
+    }
+    await userEvent.tab();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
+      config,
+    );
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+  },
+);

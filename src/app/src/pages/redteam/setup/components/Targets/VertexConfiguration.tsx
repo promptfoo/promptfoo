@@ -117,10 +117,10 @@ export default function VertexConfiguration({
 
   const returnToNative = (nextId: string) => {
     const limit = getTransferLimit();
-    updateCustomTarget(
-      'config',
-      withVertexTokenLimit({ ...selectedTarget, id: nextId }, limit ?? undefined),
-    );
+    // An uncapped source must not clear settings retained for the native target.
+    if (limit != null) {
+      updateCustomTarget('config', withVertexTokenLimit({ ...selectedTarget, id: nextId }, limit));
+    }
     setModelDraft({ id: nextId, sourceId: nextId });
   };
 

@@ -59,6 +59,98 @@ async function replaceText(
 
 describe('VertexConfiguration', () => {
   it.each([
+    { source: 'undefined', method: 'paste' },
+    { source: 'null', method: 'paste' },
+    { source: 'undefined', method: 'type' },
+    { source: 'undefined', method: 'remount' },
+    { source: 'defined', method: 'paste' },
+    { source: 'nested clear', method: 'paste' },
+    { source: 'top-level clear', method: 'paste' },
+  ])(
+    'preserves destination settings on a $source native return by $method',
+    async ({ source, method }) => {
+      const user = userEvent.setup();
+      const siblings = { temperature: 0.2, passthrough: { seed: 7 } };
+      const nested = { maxOutputTokens: 64, topP: 0.8 };
+      const initial = {
+        id: source === 'top-level clear' ? 'vertex:gemini-3.8-flash' : 'vertex:claude-sonnet-5-5',
+        config: {
+          ...siblings,
+          generationConfig: source === 'top-level clear' ? { topP: 0.8 } : nested,
+          ...(source === 'null' ? { max_tokens: null, max_output_tokens: null } : {}),
+          ...(source === 'defined' ? { max_tokens: 80 } : {}),
+          ...(source === 'top-level clear' ? { maxOutputTokens: 64 } : {}),
+        },
+      };
+      const editor = render(<Editor initial={initial} />);
+      await replaceText(user, screen.getByLabelText(/Model ID/), 'openai:responses:gpt-6-luna');
+      if (source.endsWith('clear')) {
+        await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+        const cap = screen.getByLabelText('Max Output Tokens');
+        if (source === 'nested clear') {
+          await replaceText(user, cap, '80');
+        }
+        await user.clear(cap);
+      }
+      const externalConfig = savedTarget().config;
+      if (method === 'remount') {
+        const retained = savedTarget();
+        editor.unmount();
+        render(<Editor initial={retained} />);
+      }
+      const model = screen.getByLabelText(/Model ID/);
+      if (method === 'type') {
+        await user.clear(model);
+        await user.type(model, 'vertex:gemini-3.8-flash');
+      } else {
+        await replaceText(user, model, 'vertex:gemini-3.8-flash');
+      }
+      await user.tab();
+      expect(savedTarget().config).toEqual(
+        source === 'defined'
+          ? { ...externalConfig, generationConfig: { ...nested, maxOutputTokens: 80 } }
+          : externalConfig,
+      );
+      expect(getVertexTokenLimit(savedTarget())).toBe(
+        source === 'top-level clear' ? undefined : source === 'defined' ? 80 : 64,
+      );
+    },
+  );
+
+  it.each([
+    'bedrock:responses:openai.gpt-6-luna',
+    'bedrock:openai.gpt-6-luna',
+    'bedrock:completion:openai.gpt-6-luna',
+    'bedrock:converse:openai.gpt-6-luna',
+  ])('preserves an unclassified destination output cap when switching to %s', async (id) => {
+    const user = userEvent.setup();
+    const config = {
+      max_tokens: 64,
+      max_output_tokens: 128,
+      region: 'us-east-1',
+      temperature: 0.25,
+    };
+    render(<Editor initial={{ id: 'vertex:claude-sonnet-5-5', config }} />);
+    await replaceText(user, screen.getByLabelText(/Model ID/), id);
+    expect(savedTarget()).toEqual({ id, config });
+  });
+
+  it.each([
+    'bedrock:responses:openai.gpt-6-luna',
+    'bedrock:openai.gpt-6-luna',
+    'bedrock:completion:openai.gpt-6-luna',
+    'bedrock:converse:openai.gpt-6-luna',
+  ])('preserves a shared source/output alias for the unclassified destination %s', (id) => {
+    const source = {
+      id: 'openai:responses:gpt-6-luna',
+      config: { max_output_tokens: 64, max_completion_tokens: 32, passthrough: { seed: 7 } },
+    };
+    const original = structuredClone(source);
+    expect(transferVertexTokenLimit(source, id, 64)).toEqual({ ...source.config, max_tokens: 64 });
+    expect(source).toEqual(original);
+  });
+
+  it.each([
     { name: 'bare default', id: 'openai:chat', config: {}, key: 'max_completion_tokens' },
     { name: 'empty suffix', id: 'openai:chat:', config: {}, key: 'max_completion_tokens' },
     {

@@ -298,11 +298,14 @@ export function transferVertexTokenLimit(source: ProviderOptions, id: string, va
         ? 'max_completion_tokens'
         : 'max_tokens';
   const config = { ...source.config };
-  // Match the foundation editor's migration: keep only the destination's normal
-  // cap. Explicit passthrough overrides and other provider settings stay intact.
-  delete config.max_tokens;
-  delete config.max_completion_tokens;
-  delete config.max_output_tokens;
+  const [family, api] = id.split(':');
+  // Known routes and Azure's ordinary Chat fallback migrate the normal cap.
+  // Unclassified destinations may still use another alias, so retain those settings.
+  if (route !== undefined || ((family === 'azure' || family === 'azureopenai') && api === 'chat')) {
+    delete config.max_tokens;
+    delete config.max_completion_tokens;
+    delete config.max_output_tokens;
+  }
   return { ...config, [key]: value };
 }
 
