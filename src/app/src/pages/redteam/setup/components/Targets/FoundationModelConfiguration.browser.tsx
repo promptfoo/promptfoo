@@ -2746,3 +2746,79 @@ it.each(['paste', 'type'])(
     expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
   },
 );
+
+it.each([
+  { top: 128, method: 'paste' },
+  { top: 128, method: 'type' },
+  { top: undefined, method: 'paste' },
+  { top: undefined, method: 'type' },
+])('saves Google fallback $top after a $method native Vertex draft', async ({ top, method }) => {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  const config = {
+    ...(top !== undefined && { maxOutputTokens: top }),
+    generationConfig: { maxOutputTokens: 64, topP: 0.8 },
+    seed: 7,
+    projectId: 'fixture-project',
+    region: 'global',
+  };
+  flushSync(() =>
+    root?.render(
+      <SavedProviderEditor
+        initial={{ id: 'google:gemini-3.8-flash', label: 'Foundation native draft', config }}
+      />,
+    ),
+  );
+  await page.getByRole('button', { name: 'Edit Foundation native draft' }).click();
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+  const model = page.getByLabelText('Model ID', { exact: false });
+  if (method === 'paste') {
+    await model.fill('vertex:gemini-4-argon');
+  } else {
+    await model.fill('');
+    await userEvent.type(model, 'vertex:gemini-4-argon');
+  }
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    id: 'vertex:gemini-4-argon',
+    label: 'Foundation native draft',
+    config,
+  });
+  await page.getByRole('button', { name: 'Edit Foundation native draft' }).click();
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+});
+
+it('saves and reopens a completed Foundation native-other draft after blur', async () => {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  const config = {
+    generationConfig: { maxOutputTokens: 64, topP: 0.8 },
+    seed: 7,
+    projectId: 'fixture-project',
+    region: 'global',
+  };
+  flushSync(() =>
+    root?.render(
+      <SavedProviderEditor
+        initial={{ id: 'google:gemini-3.8-flash', label: 'Completed native draft', config }}
+      />,
+    ),
+  );
+  await page.getByRole('button', { name: 'Edit Completed native draft' }).click();
+  const model = page.getByLabelText('Model ID', { exact: false });
+  await model.fill('');
+  await userEvent.type(model, 'vertex:chat-bison');
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    id: 'vertex:chat-bison',
+    label: 'Completed native draft',
+    config: { ...config, maxOutputTokens: 64 },
+  });
+  await page.getByRole('button', { name: 'Edit Completed native draft' }).click();
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+});

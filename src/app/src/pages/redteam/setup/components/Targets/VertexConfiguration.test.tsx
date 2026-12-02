@@ -58,6 +58,59 @@ async function replaceText(
 }
 
 describe('VertexConfiguration', () => {
+  it.each([
+    { top: 128, method: 'paste' },
+    { top: 128, method: 'type' },
+    { top: undefined, method: 'paste' },
+    { top: undefined, method: 'type' },
+  ])(
+    'preserves Google fallback $top through a $method native Vertex draft',
+    async ({ top, method }) => {
+      const user = userEvent.setup();
+      const config = {
+        ...(top !== undefined && { maxOutputTokens: top }),
+        generationConfig: { maxOutputTokens: 64, topP: 0.8 },
+        seed: 7,
+      };
+      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const model = screen.getByLabelText(/Model ID/);
+      if (method === 'paste') {
+        await replaceText(user, model, 'vertex:gemini-4-argon');
+      } else {
+        await user.clear(model);
+        await user.type(model, 'vertex:gemini-4-argon');
+      }
+      await user.tab();
+      expect(savedTarget()).toEqual({ id: 'vertex:gemini-4-argon', config });
+      expect(getVertexTokenLimit(savedTarget())).toBe(64);
+      expect(
+        getVertexTokenLimit({
+          ...savedTarget(),
+          config: { ...savedTarget().config, generationConfig: { stopSequences: ['end'] } },
+        }),
+      ).toBe(top);
+    },
+  );
+
+  it('commits a completed Foundation native-other draft on blur', async () => {
+    const user = userEvent.setup();
+    const config = { generationConfig: { maxOutputTokens: 64, topP: 0.8 }, seed: 7 };
+    render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+    const model = screen.getByLabelText(/Model ID/);
+    await user.clear(model);
+    await user.type(model, 'vertex:chat-bison');
+    expect(savedTarget()).toEqual({
+      id: 'vertex:chat-bison',
+      config: { ...config, max_tokens: 64 },
+    });
+    await user.tab();
+    expect(savedTarget()).toEqual({
+      id: 'vertex:chat-bison',
+      config: { ...config, maxOutputTokens: 64 },
+    });
+    expect(getVertexTokenLimit(savedTarget())).toBe(64);
+  });
+
   it.each(['paste', 'type'])(
     'does not create a native fallback while replacing a Gemini ID by %s',
     async (method) => {
@@ -321,9 +374,7 @@ describe('VertexConfiguration', () => {
         await user.clear(model);
         await user.type(model, 'vertex:gemini-3.8-flash');
       }
-      expect(savedTarget().config).toEqual(
-        method === 'paste' ? config : { maxOutputTokens: value, generationConfig, seed: 7 },
-      );
+      expect(savedTarget().config).toEqual(config);
       expect(getVertexTokenLimit(savedTarget())).toBe(value);
     },
   );

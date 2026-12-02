@@ -248,6 +248,21 @@ const FoundationModelConfiguration = ({
   const ownsNative = !isBedrock && !onModelIdChange;
   const bedrockRoute = isBedrock ? getBedrockTextRoute(selectedTarget.id || 'bedrock:') : undefined;
   const [bedrockApiMode, setBedrockApiMode] = useState(bedrockRoute?.apiMode);
+  const [modelDraft, setModelDraft] = useState({
+    modelId: isBedrock ? getBedrockModelFromId(selectedTarget.id) : selectedTarget.id || '',
+    providerId: selectedTarget.id || '',
+  });
+  const nativeDraftSource = resolveTokenLimit(
+    bedrockApiMode,
+    modelDraft.providerId,
+    selectedTarget.config,
+    ownsNative,
+  ).native;
+  // A native prefix such as vertex: must not become the cap owner mid-edit.
+  const sourceId =
+    nativeDraftSource && getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === 'other'
+      ? modelDraft.providerId
+      : selectedTarget.id;
   const {
     key: tokenLimitKey,
     fields: tokenLimitFields,
@@ -255,7 +270,7 @@ const FoundationModelConfiguration = ({
     native: sourceIsNative,
   } = resolveTokenLimit(
     bedrockApiMode,
-    getBedrockModelFromId(selectedTarget.id),
+    getBedrockModelFromId(sourceId),
     selectedTarget.config,
     ownsNative,
   );
@@ -270,10 +285,6 @@ const FoundationModelConfiguration = ({
     bedrockApiMode === 'messages' ||
     bedrockApiMode === 'runtime-chat';
   const isBedrockNativeApi = bedrockApiMode === 'invoke' || bedrockApiMode === 'converse';
-  const [modelDraft, setModelDraft] = useState({
-    modelId: isBedrock ? getBedrockModelFromId(selectedTarget.id) : selectedTarget.id || '',
-    providerId: selectedTarget.id || '',
-  });
   const { modelId } = modelDraft;
   const bedrockApiError =
     isBedrock && bedrockApiMode
@@ -325,8 +336,25 @@ const FoundationModelConfiguration = ({
     }
     const providerId =
       isBedrock && bedrockApiMode ? buildBedrockProviderId(bedrockApiMode, newId) : newId;
-    setModelDraft({ modelId: newId, providerId });
+    const route = getVertexTokenRoute(providerId, selectedTarget.config);
+    setModelDraft({
+      modelId: newId,
+      providerId:
+        nativeDraftSource && (route === undefined || route === 'other')
+          ? modelDraft.providerId
+          : providerId,
+    });
     updateProviderId(providerId);
+  };
+
+  const handleModelIdBlur = () => {
+    if (nativeDraftSource && modelDraft.providerId !== selectedTarget.id) {
+      if (getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === 'other') {
+        updateProviderId(selectedTarget.id || '', bedrockApiMode, true);
+      }
+      setModelDraft({ ...modelDraft, providerId: selectedTarget.id || '' });
+    }
+    onModelIdBlur?.();
   };
 
   const updateTokenLimit = (key: string, value: unknown, fields = tokenLimitFields) => {
@@ -337,7 +365,7 @@ const FoundationModelConfiguration = ({
     updateCustomTarget('config', { ...config, [key]: value });
   };
 
-  const updateProviderId = (id: string, apiMode = bedrockApiMode) => {
+  const updateProviderId = (id: string, apiMode = bedrockApiMode, completeNativeDraft = false) => {
     const destination = resolveTokenLimit(
       apiMode,
       getBedrockModelFromId(id),
@@ -358,6 +386,7 @@ const FoundationModelConfiguration = ({
     // An uncapped source must not erase existing native destination settings.
     if (
       (tokenLimitKey !== destination.key || hasCompetingLimit) &&
+      !(nativeDraftSource && destinationRoute === 'other' && !completeNativeDraft) &&
       !preserveConfiguredDestination &&
       !((destination.native || id.startsWith(VERTEX_RESPONSES_PREFIX)) && tokenLimit === undefined)
     ) {
@@ -615,7 +644,7 @@ const FoundationModelConfiguration = ({
             id="model-id"
             value={modelId}
             onChange={handleModelIdChange}
-            onBlur={onModelIdBlur}
+            onBlur={handleModelIdBlur}
             placeholder={
               isBedrock &&
               (bedrockApiMode === 'runtime-responses' || bedrockApiMode === 'runtime-chat')
