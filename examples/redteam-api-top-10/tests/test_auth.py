@@ -20,6 +20,8 @@ class TokenValidationTest(unittest.TestCase):
                     self.subTest(level=level),
                     patch.object(auth, "SECURITY_AUTH", level),
                 ):
+                    payload_json.loads.reset_mock()
                     with self.assertRaises(HTTPException) as error:
                         auth.validate_token(token)
                     self.assertEqual(error.exception.status_code, 401)
+                    payload_json.loads.assert_called()
