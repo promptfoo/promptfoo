@@ -232,6 +232,38 @@ describe('ProviderConfigEditor', () => {
   );
 
   describe('validate method', () => {
+    it.each([
+      { name: 'object without primitive conversion', value: { toString: null }, valid: false },
+      { name: 'array', value: [64], valid: false },
+      { name: 'boolean', value: true, valid: false },
+      { name: 'null', value: null, valid: true },
+      { name: 'undefined', value: undefined, valid: true },
+      { name: 'empty string', value: '', valid: false },
+      { name: 'positive numeric string', value: '64', valid: true },
+      { name: 'zero numeric string', value: '0', valid: false },
+      { name: 'negative numeric string', value: '-1', valid: false },
+      { name: 'template', value: '{{ token_budget }}', valid: true },
+      { name: 'fraction', value: 1.5, valid: true },
+      { name: 'infinity', value: Infinity, valid: true },
+      { name: 'NaN', value: NaN, valid: true },
+    ])('validates an imported Google cap safely: $name', ({ value, valid }) => {
+      const setError = vi.fn();
+      let validate: (() => boolean) | undefined;
+      renderWithProviders(
+        <ProviderConfigEditor
+          provider={{ id: 'google:gemini-3.8-flash', config: { maxOutputTokens: value } }}
+          setProvider={vi.fn()}
+          setError={setError}
+          providerType="google"
+          onValidationRequest={(validator) => {
+            validate = validator;
+          }}
+        />,
+      );
+      expect(validate?.()).toBe(valid);
+      expect(setError).toHaveBeenLastCalledWith(valid ? null : 'Max tokens must be greater than 0');
+    });
+
     it('should return true from validate() for a valid http provider', () => {
       const mockSetProvider = vi.fn();
       const mockSetError = vi.fn();

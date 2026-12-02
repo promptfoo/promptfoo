@@ -348,7 +348,12 @@ const FoundationModelConfiguration = ({
   };
 
   const handleModelIdBlur = () => {
-    if (nativeDraftSource && modelDraft.providerId !== selectedTarget.id) {
+    if (
+      nativeDraftSource &&
+      modelDraft.providerId !== selectedTarget.id &&
+      !modelDraft.providerId.startsWith(selectedTarget.id || '') &&
+      !VERTEX_RESPONSES_PREFIX.startsWith(selectedTarget.id || '')
+    ) {
       if (getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === 'other') {
         updateProviderId(selectedTarget.id || '', bedrockApiMode, true);
       }

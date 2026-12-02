@@ -484,7 +484,10 @@ function ProviderConfigEditor({
       ) {
         // Keep Foundation's positive-value rule on the native field actually shown.
         const limit = getVertexTokenLimit(structuredProvider);
-        if (limit != null && Number(limit) <= 0) {
+        if (
+          limit != null &&
+          ((typeof limit !== 'number' && typeof limit !== 'string') || Number(limit) <= 0)
+        ) {
           errors.push('Max tokens must be greater than 0');
         }
       } else if (

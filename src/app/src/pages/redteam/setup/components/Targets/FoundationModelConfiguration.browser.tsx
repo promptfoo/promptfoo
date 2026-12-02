@@ -2822,3 +2822,67 @@ it('saves and reopens a completed Foundation native-other draft after blur', asy
   await page.getByRole('button', { name: /Advanced Configuration/ }).click();
   expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
 });
+
+it.each([128, undefined])(
+  'saves Google fallback %s after blurring an incomplete Vertex namespace',
+  async (top) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const config = {
+      ...(top !== undefined && { maxOutputTokens: top }),
+      generationConfig: { maxOutputTokens: 64, topP: 0.8 },
+      seed: 7,
+    };
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{ id: 'google:gemini-3.8-flash', label: 'Interrupted native draft', config }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: 'Edit Interrupted native draft' }).click();
+    const model = page.getByLabelText('Model ID', { exact: false });
+    await model.fill('');
+    await userEvent.type(model, 'vertex:');
+    await userEvent.tab();
+    await model.click();
+    await userEvent.keyboard('{End}gemini-4-argon');
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      id: 'vertex:gemini-4-argon',
+      label: 'Interrupted native draft',
+      config,
+    });
+    await page.getByRole('button', { name: 'Edit Interrupted native draft' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+  },
+);
+
+it('recovers an imported Google cap after a controlled Save validation error', async () => {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  const initial = JSON.parse(
+    '{"id":"google:gemini-3.8-flash","label":"Imported native cap","config":{"maxOutputTokens":{"toString":null},"seed":7}}',
+  );
+  flushSync(() => root?.render(<SavedProviderEditor initial={initial} />));
+  await page.getByRole('button', { name: 'Edit Imported native cap' }).click();
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  const cap = page.getByLabelText('Max Tokens');
+  expect((cap.element() as HTMLInputElement).value).toBe('');
+  const save = page.getByRole('button', { name: 'Save Changes' });
+  await save.click();
+  expect((save.element() as HTMLButtonElement).disabled).toBe(true);
+  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual(initial);
+  await cap.fill('80');
+  await save.click();
+  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    ...initial,
+    config: { maxOutputTokens: 80, seed: 7 },
+  });
+  await page.getByRole('button', { name: 'Edit Imported native cap' }).click();
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('80');
+});

@@ -58,6 +58,34 @@ async function replaceText(
 }
 
 describe('VertexConfiguration', () => {
+  it.each([128, undefined])(
+    'retains Google fallback %s across blur at an incomplete Vertex namespace',
+    async (top) => {
+      const user = userEvent.setup();
+      const config = {
+        ...(top !== undefined && { maxOutputTokens: top }),
+        generationConfig: { maxOutputTokens: 64, topP: 0.8 },
+        seed: 7,
+      };
+      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const model = screen.getByLabelText(/Model ID/);
+      await user.clear(model);
+      await user.type(model, 'vertex:');
+      await user.tab();
+      await user.click(model);
+      await user.keyboard('{End}gemini-4-argon');
+      await user.tab();
+      expect(savedTarget()).toEqual({ id: 'vertex:gemini-4-argon', config });
+      expect(getVertexTokenLimit(savedTarget())).toBe(64);
+      expect(
+        getVertexTokenLimit({
+          ...savedTarget(),
+          config: { ...savedTarget().config, generationConfig: { stopSequences: ['end'] } },
+        }),
+      ).toBe(top);
+    },
+  );
+
   it.each([
     { top: 128, method: 'paste' },
     { top: 128, method: 'type' },
