@@ -160,7 +160,7 @@ describeIfBuildExists('Library Exports', () => {
       ).toBe(true);
       expect(
         contractsModule.HttpProviderConfigInputSchema.safeParse({ method: 'POST' }).success,
-      ).toBe(false);
+      ).toBe(true);
       expect(
         contractsModule.HttpAuthInputSchema.safeParse({ type: 'api_key', value: 'key' }).success,
       ).toBe(false);
@@ -222,7 +222,7 @@ describeIfBuildExists('Library Exports', () => {
       ).toBe(true);
       expect(
         contractsModule.HttpProviderConfigInputSchema.safeParse({ method: 'POST' }).success,
-      ).toBe(false);
+      ).toBe(true);
       expect(
         contractsModule.HttpAuthInputSchema.safeParse({ type: 'api_key', value: 'key' }).success,
       ).toBe(false);

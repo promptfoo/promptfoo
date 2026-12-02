@@ -44,7 +44,7 @@ export const HttpTokenEstimationInputSchema = z.strictObject({
 
 export const HttpProviderConfigFieldsSchema = z.strictObject({
   body: BodySchema.optional().describe(
-    'Request payload or template/file reference; object keys and JSON payloads are intentionally open',
+    'Optional request payload or template/file reference. Omit or use an empty string for no body. Object keys and JSON payloads are intentionally open',
   ),
   headers: StringMapSchema.optional().describe(
     'HTTP headers; names are open and values support templates',
@@ -122,12 +122,7 @@ export const HttpProviderConfigFieldsSchema = z.strictObject({
 });
 
 const RequestModeSchema = z.union([
-  z.object({ request: z.string().min(1), multipart: z.never().optional() }),
-  z.object({
-    body: z.union([JsonObjectSchema, z.string().min(1), z.array(JsonValueSchema)]),
-    multipart: z.never().optional(),
-  }),
-  z.object({ method: z.literal('GET'), multipart: z.never().optional() }),
+  z.object({ multipart: z.never().optional() }),
   z.object({
     multipart: HttpMultipartInputSchema,
     method: z
@@ -165,11 +160,9 @@ export const HttpProviderConfigInputSchema: z.ZodType<
   .union([
     HttpProviderConfigFieldsSchema.extend(RequestModeSchema.options[0].shape),
     HttpProviderConfigFieldsSchema.extend(RequestModeSchema.options[1].shape),
-    HttpProviderConfigFieldsSchema.extend(RequestModeSchema.options[2].shape),
-    HttpProviderConfigFieldsSchema.extend(RequestModeSchema.options[3].shape),
   ])
   .describe(
-    'Complete serializable HTTP provider configuration. Supply a body, raw request, multipart upload, or literal GET method. Files, credentials, templates and response transforms are resolved only during execution',
+    'Complete serializable HTTP provider configuration. Files, credentials, templates and response transforms are resolved only during execution',
   );
 
 export const HttpProviderConfigInputJsonSchema = z.toJSONSchema(HttpProviderConfigInputSchema, {
