@@ -1713,48 +1713,47 @@ Third line`;
       );
     });
 
-    it('should convert OpenAI-style function format', async () => {
-      const provider = new AwsBedrockConverseProvider('anthropic.claude-3-5-sonnet-20241022-v2:0', {
-        config: {
-          region: 'us-east-1',
-          tools: [
-            {
-              type: 'function',
-              function: {
-                name: 'search',
-                description: 'Search the web',
-                parameters: {
-                  type: 'object',
-                  properties: { query: { type: 'string' } },
+    it.each(['Search the web', ''])(
+      'converts an OpenAI tool with description %j',
+      async (description) => {
+        const provider = new AwsBedrockConverseProvider(
+          'anthropic.claude-3-5-sonnet-20241022-v2:0',
+          {
+            config: {
+              region: 'us-east-1',
+              tools: [
+                {
+                  type: 'function',
+                  function: {
+                    name: 'search',
+                    description,
+                    parameters: {
+                      type: 'object',
+                      properties: { query: { type: 'string' } },
+                    },
+                  },
                 },
-              },
+              ],
             },
-          ],
-        },
-      });
+          },
+        );
 
-      mockSend.mockResolvedValueOnce(createMockConverseResponse('Test'));
+        mockSend.mockResolvedValueOnce(createMockConverseResponse('Test'));
 
-      await provider.callApi('Search for cats');
+        await provider.callApi('Search for cats');
 
-      const { ConverseCommand } = (await import(
-        '@aws-sdk/client-bedrock-runtime'
-      )) as unknown as MockBedrockModule;
-      expect(ConverseCommand).toHaveBeenCalledWith(
-        expect.objectContaining({
-          toolConfig: expect.objectContaining({
-            tools: expect.arrayContaining([
-              expect.objectContaining({
-                toolSpec: expect.objectContaining({
-                  name: 'search',
-                  description: 'Search the web',
-                }),
-              }),
-            ]),
-          }),
-        }),
-      );
-    });
+        const { ConverseCommand } = (await import(
+          '@aws-sdk/client-bedrock-runtime'
+        )) as unknown as MockBedrockModule;
+        const tool = ConverseCommand.mock.calls.at(-1)?.[0].toolConfig.tools[0].toolSpec;
+        expect(tool.name).toBe('search');
+        if (description) {
+          expect(tool.description).toBe(description);
+        } else {
+          expect(tool).not.toHaveProperty('description');
+        }
+      },
+    );
 
     it('should handle tool choice options', async () => {
       const provider = new AwsBedrockConverseProvider('anthropic.claude-3-5-sonnet-20241022-v2:0', {

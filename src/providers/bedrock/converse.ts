@@ -170,7 +170,7 @@ function convertToolsToConverseFormat(tools: BedrockConverseToolConfig[]): Tool[
       return {
         toolSpec: {
           name: tool.function.name,
-          description: tool.function.description,
+          ...(tool.function.description ? { description: tool.function.description } : {}),
           inputSchema: {
             json: (tool.function.parameters || { type: 'object', properties: {} }) as DocumentType,
           },
