@@ -28,7 +28,7 @@ import {
 } from '../constants';
 import { SetupSection } from '../SetupSection';
 import BedrockAuthentication from './BedrockAuthentication';
-import { getVertexTokenLimit } from './helpers';
+import { getVertexTokenLimit, getVertexTokenRoute, withVertexTokenLimit } from './helpers';
 import ModelTokenLimitField from './ModelTokenLimitField';
 
 import type { ProviderOptions } from '../../types';
@@ -70,11 +70,17 @@ function resolveTokenLimit(
   config?: ProviderOptions['config'],
 ) {
   const isVertexResponses = !mode && modelId.startsWith(VERTEX_RESPONSES_PREFIX);
+  const openAiChatRoute =
+    !mode && modelId.startsWith('openai:') ? getVertexTokenRoute(modelId, config) : undefined;
   const openAiField = mode
     ? undefined
     : isVertexResponses
       ? 'max_output_tokens'
-      : getOpenAiTokenLimitField(modelId, config);
+      : openAiChatRoute === 'gpt6-chat' || openAiChatRoute === 'max_completion_tokens'
+        ? 'max_completion_tokens'
+        : openAiChatRoute === 'max_tokens'
+          ? undefined
+          : getOpenAiTokenLimitField(modelId, config);
   const key =
     openAiField ??
     (mode === 'responses' || mode === 'runtime-responses'
@@ -812,11 +818,7 @@ const FoundationModelConfiguration = ({
                 value={tokenLimit}
                 onChange={(value) => {
                   if (providerType === 'vertex' && value === undefined) {
-                    updateTokenLimit(tokenLimitKey, value, [
-                      'max_tokens',
-                      'max_completion_tokens',
-                      'max_output_tokens',
-                    ]);
+                    updateCustomTarget('config', withVertexTokenLimit(selectedTarget, undefined));
                   } else if (hasAlternateTokenLimit) {
                     updateTokenLimit(tokenLimitKey, value);
                   } else {

@@ -247,6 +247,7 @@ export function withVertexTokenLimit(target: ProviderOptions, value: number | st
   delete config.max_tokens;
   delete config.max_completion_tokens;
   delete config.max_output_tokens;
+  delete config.maxOutputTokens;
   if (route === 'gpt6-chat' || route === 'azure-gpt6-chat' || route === 'azure-generated-chat') {
     delete passthrough?.max_tokens;
     delete passthrough?.max_completion_tokens;
@@ -257,7 +258,6 @@ export function withVertexTokenLimit(target: ProviderOptions, value: number | st
     delete passthrough?.[key];
     return config;
   }
-  delete config.maxOutputTokens;
   if (route === 'llama') {
     delete generationConfig?.maxOutputTokens;
   }

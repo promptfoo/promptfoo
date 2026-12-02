@@ -3,12 +3,19 @@ import { useState } from 'react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
+import FoundationModelConfiguration from './FoundationModelConfiguration';
 import { getVertexTokenLimit, transferVertexTokenLimit } from './helpers';
 import VertexConfiguration from './VertexConfiguration';
 
 import type { ProviderOptions } from '../../types';
 
-function Editor({ initial }: { initial: ProviderOptions }) {
+function Editor({
+  initial,
+  foundation = false,
+}: {
+  initial: ProviderOptions;
+  foundation?: boolean;
+}) {
   const [target, setTarget] = useState(initial);
 
   const updateTarget = (field: string, value: unknown) => {
@@ -22,7 +29,15 @@ function Editor({ initial }: { initial: ProviderOptions }) {
 
   return (
     <>
-      <VertexConfiguration selectedTarget={target} updateCustomTarget={updateTarget} />
+      {foundation ? (
+        <FoundationModelConfiguration
+          selectedTarget={target}
+          updateCustomTarget={updateTarget}
+          providerType="openai"
+        />
+      ) : (
+        <VertexConfiguration selectedTarget={target} updateCustomTarget={updateTarget} />
+      )}
       <output data-testid="saved-vertex-target">{JSON.stringify(target)}</output>
     </>
   );
@@ -43,6 +58,159 @@ async function replaceText(
 }
 
 describe('VertexConfiguration', () => {
+  it.each([
+    { name: 'bare default', id: 'openai:chat', config: {}, key: 'max_completion_tokens' },
+    { name: 'empty suffix', id: 'openai:chat:', config: {}, key: 'max_completion_tokens' },
+    {
+      name: 'blank configured model',
+      id: 'openai:chat',
+      config: { model: '   ' },
+      key: 'max_completion_tokens',
+    },
+    {
+      name: 'invalid configured model',
+      id: 'openai:chat',
+      config: { model: {} },
+      key: 'max_completion_tokens',
+    },
+    {
+      name: 'configured GPT-5',
+      id: 'openai:chat',
+      config: { model: 'gpt-5' },
+      key: 'max_completion_tokens',
+    },
+    { name: 'explicit GPT-5', id: 'openai:chat:gpt-5', config: {}, key: 'max_completion_tokens' },
+    { name: 'shorthand GPT-5', id: 'openai:gpt-5', config: {}, key: 'max_completion_tokens' },
+    { name: 'shorthand o1', id: 'openai:o1', config: {}, key: 'max_completion_tokens' },
+    { name: 'explicit o1', id: 'openai:chat:o1', config: {}, key: 'max_completion_tokens' },
+    {
+      name: 'fine-tuned reasoning model',
+      id: 'openai:chat:ft:gpt-5:fixture',
+      config: {},
+      key: 'max_completion_tokens',
+    },
+    {
+      name: 'configured ordinary model',
+      id: 'openai:chat',
+      config: { model: 'gpt-4.1' },
+      key: 'max_tokens',
+    },
+    {
+      name: 'explicit model before config',
+      id: 'openai:chat:gpt-4.1',
+      config: { model: 'gpt-6-sol' },
+      key: 'max_tokens',
+    },
+    {
+      name: 'passthrough reasoning model',
+      id: 'openai:chat:gpt-4.1',
+      config: { passthrough: { model: 'gpt-5', seed: 7 } },
+      key: 'max_completion_tokens',
+    },
+    {
+      name: 'passthrough ordinary model',
+      id: 'openai:chat:gpt-6-luna',
+      config: { passthrough: { model: 'gpt-4.1', seed: 7 } },
+      key: 'max_tokens',
+    },
+    {
+      name: 'invalid passthrough model',
+      id: 'openai:chat',
+      config: { passthrough: { model: {}, seed: 7 } },
+      key: 'max_completion_tokens',
+    },
+  ])(
+    'reopens the normal OpenAI cap for $name after leaving the Vertex editor',
+    async ({ id, config, key }) => {
+      const user = userEvent.setup();
+      const env = { OPENAI_API_BASE_URL: 'https://compat.example/v1' };
+      render(<Editor foundation initial={{ id, env, config: { ...config, [key]: 64 } }} />);
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      const cap = screen.getByLabelText('Max Tokens');
+      expect(cap).toHaveValue(64);
+      await replaceText(user, cap, '80');
+      expect(savedTarget()).toEqual({ id, env, config: { ...config, [key]: 80 } });
+      await user.clear(cap);
+      expect(savedTarget()).toEqual({ id, env, config });
+    },
+  );
+
+  it.each(['openai:chat', 'openai:chat:gpt-5'])(
+    'edits and clears the legacy normal-field fallback when reopening %s',
+    async (id) => {
+      const user = userEvent.setup();
+      render(<Editor foundation initial={{ id, config: { max_tokens: 64, temperature: 0.2 } }} />);
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      const cap = screen.getByLabelText('Max Tokens');
+      expect(cap).toHaveValue(64);
+      await replaceText(user, cap, '80');
+      expect(savedTarget().config).toEqual({ max_completion_tokens: 80, temperature: 0.2 });
+      await user.clear(cap);
+      expect(savedTarget().config).toEqual({ temperature: 0.2 });
+    },
+  );
+
+  it.each([
+    { external: 'openai:chat:gpt-6-luna', destination: 'google:gemini-3.8-flash', remount: false },
+    { external: 'openai:chat:gpt-6-luna', destination: 'vertex:gemini-3.8-flash', remount: true },
+    {
+      external: 'openai:responses:gpt-6-luna',
+      destination: 'google:gemini-3.8-flash',
+      remount: false,
+    },
+    { external: 'azure:chat:gpt-5', destination: 'google:gemini-3.8-flash', remount: true },
+  ])(
+    'keeps the cleared top-level Gemini cap unset after $external (remount=$remount)',
+    async ({ external, destination, remount }) => {
+      const user = userEvent.setup();
+      const siblings = {
+        temperature: 0.2,
+        generationConfig: { temperature: 0.4 },
+        passthrough: { seed: 7 },
+      };
+      const editor = render(
+        <Editor
+          initial={{ id: 'vertex:gemini-3.8-flash', config: { ...siblings, maxOutputTokens: 64 } }}
+        />,
+      );
+      await replaceText(user, screen.getByLabelText(/Model ID/), external);
+      if (remount) {
+        const retained = savedTarget();
+        editor.unmount();
+        render(<Editor initial={retained} />);
+      }
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      await user.clear(
+        screen.getByLabelText(
+          external.includes(':responses:') ? 'Max Output Tokens' : 'Max Tokens',
+        ),
+      );
+      expect(savedTarget().config).toEqual(siblings);
+      await replaceText(user, screen.getByLabelText(/Model ID/), destination);
+      expect(getVertexTokenLimit(savedTarget())).toBeUndefined();
+      expect(savedTarget().config).toEqual(siblings);
+    },
+  );
+
+  it.each([
+    { generationConfig: { maxOutputTokens: 64, temperature: 0.4 } },
+    { passthrough: { generationConfig: { maxOutputTokens: 64, temperature: 0.4 }, seed: 7 } },
+    { passthrough: { generation_config: { max_output_tokens: 64, temperature: 0.4 }, seed: 7 } },
+  ])(
+    'preserves existing nested Gemini settings when clearing an external cap: %j',
+    async (config) => {
+      const user = userEvent.setup();
+      render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+      await replaceText(user, screen.getByLabelText(/Model ID/), 'openai:chat:gpt-6-luna');
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      await user.clear(screen.getByLabelText('Max Tokens'));
+      expect(savedTarget().config).toEqual(config);
+      await replaceText(user, screen.getByLabelText(/Model ID/), 'google:gemini-3.8-flash');
+      expect(savedTarget().config).toEqual(config);
+      expect(getVertexTokenLimit(savedTarget())).toBe(64);
+    },
+  );
+
   it.each([
     'openai:chat:gpt-6-luna',
     'azure:chat:gpt-6-luna',
