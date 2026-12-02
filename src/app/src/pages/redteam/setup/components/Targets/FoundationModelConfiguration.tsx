@@ -347,7 +347,12 @@ const FoundationModelConfiguration = ({
         (sourceIsOpenAi || id.startsWith('openai:'))
       ) {
         // Unknown OpenAI IDs and partial edits may still use a retained alias.
-        updateCustomTarget('config', transferVertexTokenLimit(selectedTarget, id, tokenLimit));
+        const config = transferVertexTokenLimit(selectedTarget, id, tokenLimit);
+        // Carry explicit null through partial IDs instead of activating a legacy fallback.
+        updateCustomTarget(
+          'config',
+          tokenLimit === null ? { ...config, [destination.key]: null } : config,
+        );
       } else {
         updateTokenLimit(destination.key, tokenLimit, destination.fields);
       }
@@ -842,6 +847,14 @@ const FoundationModelConfiguration = ({
                 onChange={(value) => {
                   if (providerType === 'vertex' && value === undefined) {
                     updateCustomTarget('config', withVertexTokenLimit(selectedTarget, undefined));
+                  } else if (value === undefined && !isBedrock) {
+                    // A saved provider can reopen without its original Vertex editor context.
+                    updateTokenLimit(tokenLimitKey, undefined, [
+                      'max_tokens',
+                      'max_completion_tokens',
+                      'max_output_tokens',
+                      'maxOutputTokens',
+                    ]);
                   } else if (hasAlternateTokenLimit) {
                     updateTokenLimit(tokenLimitKey, value);
                   } else {

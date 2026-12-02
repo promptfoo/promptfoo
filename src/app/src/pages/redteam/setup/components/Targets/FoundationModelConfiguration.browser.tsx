@@ -1900,3 +1900,168 @@ it.each([null, '{{ token_budget }}', 1.5, Infinity, NaN])(
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   },
 );
+
+it.each([
+  'openai:chat:gpt-6-luna',
+  'azure:chat:gpt-6-luna',
+  'anthropic:messages:claude-sonnet-5-5',
+])('clears a naturally produced native cap after saving and reopening as %s', async (external) => {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  const siblings = {
+    temperature: 0.25,
+    generationConfig: { temperature: 0.4 },
+    passthrough: { seed: 7 },
+  };
+  flushSync(() =>
+    root?.render(
+      <SavedProviderEditor
+        initial={{
+          id: 'vertex:gemini-3.8-flash',
+          label: 'Reopened native cap',
+          config: siblings,
+        }}
+      />,
+    ),
+  );
+  await page.getByRole('button', { name: 'Edit Reopened native cap' }).click();
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await page.getByLabelText('Max Tokens').fill('80');
+  await page.getByLabelText('Model ID', { exact: false }).fill(external);
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  const saved = page.getByTestId('saved-target');
+  expect(JSON.parse(saved.element().textContent!).config).toEqual({
+    ...siblings,
+    maxOutputTokens: 80,
+    [external.startsWith('anthropic:') ? 'max_tokens' : 'max_completion_tokens']: 80,
+  });
+  await page.getByRole('button', { name: 'Edit Reopened native cap' }).click();
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('80');
+  await page.getByLabelText('Max Tokens').fill('');
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  expect(JSON.parse(saved.element().textContent!).config).toEqual(siblings);
+  await page.getByRole('button', { name: 'Edit Reopened native cap' }).click();
+  await page.getByLabelText('Model ID', { exact: false }).fill('vertex:gemini-3.8-flash');
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  expect(JSON.parse(saved.element().textContent!).config).toEqual(siblings);
+  await page.getByRole('button', { name: 'Edit Reopened native cap' }).click();
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('');
+});
+
+it.each(['openai:openai/gpt-5', 'openai:chat:openai/gpt-5'])(
+  'clears a naturally entered cap after saving the namespaced ID %s',
+  async (destination) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const config = { temperature: 0.25, seed: 7 };
+    const env = { OPENAI_API_BASE_URL: 'https://compat.example/v1' };
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{
+            id: 'openai:chat:gpt-5',
+            label: 'Clear namespace cap',
+            config,
+            env,
+          }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: 'Edit Clear namespace cap' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await page.getByLabelText('Max Tokens').fill('80');
+    await page.getByLabelText('Model ID', { exact: false }).fill(destination);
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    const saved = page.getByTestId('saved-target');
+    expect(JSON.parse(saved.element().textContent!).config).toEqual({
+      ...config,
+      max_completion_tokens: 80,
+      ...(destination === 'openai:openai/gpt-5' ? { max_tokens: 80 } : {}),
+    });
+    await page.getByRole('button', { name: 'Edit Clear namespace cap' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await page.getByLabelText('Max Tokens').fill('');
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(saved.element().textContent!)).toEqual({
+      id: destination,
+      label: 'Clear namespace cap',
+      config,
+      env,
+    });
+    await page.getByRole('button', { name: 'Edit Clear namespace cap' }).click();
+    await page.getByLabelText('Model ID', { exact: false }).fill('openai:chat:gpt-5');
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(saved.element().textContent!).config).toEqual(config);
+    await page.getByRole('button', { name: 'Edit Clear namespace cap' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('');
+  },
+);
+
+it.each([
+  { method: 'paste', openRouter: false },
+  { method: 'type', openRouter: false },
+  { method: 'paste', openRouter: true },
+  { method: 'type', openRouter: true },
+])(
+  'saves explicit null after replacing a model ID ($method, OpenRouter=$openRouter)',
+  async ({ method, openRouter }) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const env = openRouter ? { OPENAI_API_BASE_URL: 'https://openrouter.ai/api/v1' } : {};
+    const config = { max_completion_tokens: null, max_tokens: 32, temperature: 0.25, seed: 7 };
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{
+            id: 'openai:chat:gpt-6-luna',
+            label: 'Explicit null cap',
+            config,
+            env,
+          }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: 'Edit Explicit null cap' }).click();
+    const model = page.getByLabelText('Model ID', { exact: false });
+    if (method === 'type') {
+      await model.fill('');
+      await userEvent.type(model, 'openai:chat:gpt-6-sol');
+    } else {
+      await model.fill('openai:chat:gpt-6-sol');
+    }
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      id: 'openai:chat:gpt-6-sol',
+      label: 'Explicit null cap',
+      env,
+      config: { max_completion_tokens: null, temperature: 0.25, seed: 7 },
+    });
+    await page.getByRole('button', { name: 'Edit Explicit null cap' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('');
+  },
+);
+
+it('keeps Bedrock alternate API settings when its normal output cap is cleared', async () => {
+  const siblings = {
+    maxOutputTokens: 80,
+    max_completion_tokens: 32,
+    max_tokens: 16,
+    passthrough: { max_output_tokens: 24, seed: 7 },
+  };
+  renderEditor({
+    id: 'bedrock:responses:openai.gpt-6-luna',
+    config: { ...siblings, max_output_tokens: 64, max_tokens: 16 },
+  });
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await page.getByLabelText('Max Output Tokens').fill('');
+  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
+    siblings,
+  );
+});

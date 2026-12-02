@@ -59,6 +59,111 @@ async function replaceText(
 
 describe('VertexConfiguration', () => {
   it.each([
+    { value: null, method: 'paste' },
+    { value: null, method: 'type' },
+    { value: undefined, method: 'paste' },
+    { value: undefined, method: 'type' },
+    { value: 64, method: 'paste' },
+    { value: 64, method: 'type' },
+  ])(
+    'preserves the normal $value cap while replacing a model ID by $method',
+    async ({ value, method }) => {
+      const user = userEvent.setup();
+      const siblings = { temperature: 0.25, seed: 7 };
+      render(
+        <Editor
+          foundation
+          initial={{
+            id: 'openai:chat:gpt-6-luna',
+            config: { ...siblings, max_completion_tokens: value, max_tokens: 32 },
+          }}
+        />,
+      );
+      const model = screen.getByLabelText(/Model ID/);
+      if (method === 'type') {
+        await user.clear(model);
+        await user.type(model, 'openai:chat:gpt-6-sol');
+      } else {
+        await replaceText(user, model, 'openai:chat:gpt-6-sol');
+      }
+      await user.tab();
+      expect(savedTarget().config).toEqual({
+        ...siblings,
+        max_completion_tokens: value === undefined ? 32 : value,
+      });
+    },
+  );
+
+  it('preserves a configured cap when typing from an unknown source with a null legacy field', async () => {
+    const user = userEvent.setup();
+    render(
+      <Editor
+        foundation
+        initial={{
+          id: 'openai:openai/gpt-5',
+          config: { max_tokens: null, max_completion_tokens: 64, seed: 7 },
+        }}
+      />,
+    );
+    const model = screen.getByLabelText(/Model ID/);
+    await user.clear(model);
+    await user.type(model, 'openai:chat:gpt-5');
+    expect(savedTarget().config).toEqual({ max_completion_tokens: 64, seed: 7 });
+  });
+
+  it('clears all top-level aliases from a normal unknown OpenAI field without changing raw overrides', async () => {
+    const user = userEvent.setup();
+    const siblings = {
+      temperature: 0.25,
+      generationConfig: { maxOutputTokens: 40, topP: 0.8 },
+      passthrough: { max_tokens: 24, max_completion_tokens: 48, seed: 7 },
+    };
+    render(
+      <Editor
+        foundation
+        initial={{
+          id: 'openai:openai/gpt-5',
+          config: {
+            ...siblings,
+            max_tokens: 80,
+            max_completion_tokens: 80,
+            max_output_tokens: 32,
+            maxOutputTokens: 64,
+          },
+        }}
+      />,
+    );
+    await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+    await user.clear(screen.getByLabelText('Max Tokens'));
+    expect(savedTarget().config).toEqual(siblings);
+    await replaceText(user, screen.getByLabelText(/Model ID/), 'openai:chat:gpt-5');
+    expect(savedTarget().config).toEqual(siblings);
+  });
+
+  it.each([
+    { generationConfig: { maxOutputTokens: 64, temperature: 0.4 } },
+    { passthrough: { generationConfig: { maxOutputTokens: 64, temperature: 0.4 }, seed: 7 } },
+    { passthrough: { generation_config: { max_output_tokens: 64, temperature: 0.4 }, seed: 7 } },
+  ])(
+    'preserves nested native settings when a standalone Foundation cap is cleared: %j',
+    async (config) => {
+      const user = userEvent.setup();
+      render(
+        <Editor
+          foundation
+          initial={{
+            id: 'openai:chat:gpt-6-luna',
+            config: { ...config, max_completion_tokens: 80 },
+          }}
+        />,
+      );
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      await user.clear(screen.getByLabelText('Max Tokens'));
+      expect(savedTarget().config).toEqual(config);
+    },
+  );
+
+  it.each([
     { imported: false, method: 'paste' },
     { imported: false, method: 'type' },
     { imported: true, method: 'paste' },
