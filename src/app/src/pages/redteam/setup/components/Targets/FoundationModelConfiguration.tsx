@@ -32,6 +32,7 @@ import {
   getVertexTokenLimit,
   getVertexTokenRoute,
   transferVertexTokenLimit,
+  usesNativeGoogleTokenLimit,
   withVertexTokenLimit,
 } from './helpers';
 import ModelTokenLimitField from './ModelTokenLimitField';
@@ -75,6 +76,7 @@ function resolveTokenLimit(
   config?: ProviderOptions['config'],
 ) {
   const isVertexResponses = !mode && modelId.startsWith(VERTEX_RESPONSES_PREFIX);
+  const isNativeGoogle = !mode && usesNativeGoogleTokenLimit(modelId);
   const openAiChatRoute =
     !mode && modelId.startsWith('openai:') ? getVertexTokenRoute(modelId, config) : undefined;
   const openAiField = mode
@@ -86,8 +88,9 @@ function resolveTokenLimit(
         : openAiChatRoute === 'max_tokens'
           ? undefined
           : getOpenAiTokenLimitField(modelId, config);
+  const providerField = isNativeGoogle ? 'maxOutputTokens' : openAiField;
   const key =
-    openAiField ??
+    providerField ??
     (mode === 'responses' || mode === 'runtime-responses'
       ? 'max_output_tokens'
       : mode === 'runtime-chat' || (mode === 'invoke' && modelId.includes('openai.gpt-oss'))
@@ -97,7 +100,7 @@ function resolveTokenLimit(
   const fields =
     mode === 'converse'
       ? ['maxTokens', 'max_tokens']
-      : openAiField || key === 'max_completion_tokens'
+      : providerField || key === 'max_completion_tokens'
         ? [key, 'max_tokens']
         : [key];
   // Match Converse's nullish fallback without changing explicit null on the other APIs.
@@ -107,11 +110,12 @@ function resolveTokenLimit(
   return {
     key,
     fields,
-    value: isVertexResponses
-      ? getVertexTokenLimit({ id: modelId, config: config ?? {} })
-      : source === undefined
-        ? undefined
-        : config?.[source],
+    value:
+      isVertexResponses || isNativeGoogle
+        ? getVertexTokenLimit({ id: modelId, config: config ?? {} })
+        : source === undefined
+          ? undefined
+          : config?.[source],
   };
 }
 

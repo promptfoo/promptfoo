@@ -2204,3 +2204,232 @@ it.each([
     });
   },
 );
+
+it.each([
+  'google:gemini-3.8-flash',
+  'google:interactions:gemini-4-hydrogen',
+  'google:live:gemini-3.8-live',
+])('reopens, edits and clears the effective native cap after saving %s', async (destination) => {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  const siblings = { temperature: 0.25, generationConfig: { temperature: 0.4 } };
+  flushSync(() =>
+    root?.render(
+      <SavedProviderEditor
+        initial={{ id: 'vertex:gemini-3.8-flash', label: 'Google owner cap', config: siblings }}
+      />,
+    ),
+  );
+  await page.getByRole('button', { name: 'Edit Google owner cap' }).click();
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await page.getByLabelText('Max Tokens').fill('64');
+  await page.getByLabelText('Model ID', { exact: false }).fill(destination);
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  const saved = page.getByTestId('saved-target');
+  expect(JSON.parse(saved.element().textContent!).config).toEqual({
+    ...siblings,
+    maxOutputTokens: 64,
+  });
+  await page.getByRole('button', { name: 'Edit Google owner cap' }).click();
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+  await page.getByLabelText('Max Tokens').fill('128');
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  expect(JSON.parse(saved.element().textContent!).config).toEqual({
+    ...siblings,
+    maxOutputTokens: 128,
+  });
+  await page.getByRole('button', { name: 'Edit Google owner cap' }).click();
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('128');
+  await page.getByLabelText('Max Tokens').fill('');
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  expect(JSON.parse(saved.element().textContent!).config).toEqual(siblings);
+});
+
+it.each([
+  { destination: 'openai:chat:gpt-6-luna', method: 'paste', key: 'max_completion_tokens' },
+  { destination: 'openai:chat:gpt-6-luna', method: 'type', key: 'max_completion_tokens' },
+  { destination: 'openai:responses:gpt-6-luna', method: 'paste', key: 'max_output_tokens' },
+  { destination: 'openai:responses:gpt-6-luna', method: 'type', key: 'max_output_tokens' },
+])(
+  'keeps a reopened Google edit when switching to $destination by $method',
+  async ({ destination, method, key }) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const env = {
+      GOOGLE_API_HOST: 'google.example',
+      OPENAI_API_BASE_URL: 'https://compat.example/v1',
+    };
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{
+            id: 'google:gemini-3.8-flash',
+            label: 'Google onward cap',
+            env,
+            config: { maxOutputTokens: 64, temperature: 0.25 },
+          }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: 'Edit Google onward cap' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await page.getByLabelText('Max Tokens').fill('128');
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    const saved = page.getByTestId('saved-target');
+    expect(JSON.parse(saved.element().textContent!).config).toEqual({
+      maxOutputTokens: 128,
+      temperature: 0.25,
+    });
+    await page.getByRole('button', { name: 'Edit Google onward cap' }).click();
+    const model = page.getByLabelText('Model ID', { exact: false });
+    if (method === 'paste') {
+      await model.fill(destination);
+    } else {
+      await model.fill('');
+      await userEvent.type(model, destination);
+    }
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(saved.element().textContent!)).toEqual({
+      id: destination,
+      label: 'Google onward cap',
+      env,
+      config: { [key]: 128, temperature: 0.25 },
+    });
+  },
+);
+
+it.each([
+  {
+    id: 'google:gemini-3.8-flash',
+    config: {
+      maxOutputTokens: 16,
+      generationConfig: { maxOutputTokens: 32, temperature: 0.4 },
+      passthrough: { generationConfig: { maxOutputTokens: 64, topP: 0.8 }, seed: 7 },
+    },
+    edited: {
+      maxOutputTokens: 16,
+      generationConfig: { maxOutputTokens: 32, temperature: 0.4 },
+      passthrough: { generationConfig: { maxOutputTokens: 128, topP: 0.8 }, seed: 7 },
+    },
+    cleared: {
+      generationConfig: { temperature: 0.4 },
+      passthrough: { generationConfig: { topP: 0.8 }, seed: 7 },
+    },
+  },
+  {
+    id: 'google:interactions:gemini-4-hydrogen',
+    config: {
+      maxOutputTokens: 16,
+      generationConfig: { max_output_tokens: 32, temperature: 0.4 },
+      passthrough: { generation_config: { max_output_tokens: 64, top_p: 0.8 }, seed: 7 },
+    },
+    edited: {
+      maxOutputTokens: 16,
+      generationConfig: { max_output_tokens: 32, temperature: 0.4 },
+      passthrough: { generation_config: { max_output_tokens: 128, top_p: 0.8 }, seed: 7 },
+    },
+    cleared: {
+      generationConfig: { temperature: 0.4 },
+      passthrough: { generation_config: { top_p: 0.8 }, seed: 7 },
+    },
+  },
+  {
+    id: 'google:live:gemini-3.8-live',
+    config: {
+      maxOutputTokens: 16,
+      generationConfig: { maxOutputTokens: 64, topP: 0.8 },
+      passthrough: { generationConfig: { maxOutputTokens: 90 }, seed: 7 },
+    },
+    edited: {
+      maxOutputTokens: 16,
+      generationConfig: { maxOutputTokens: 128, topP: 0.8 },
+      passthrough: { generationConfig: { maxOutputTokens: 90 }, seed: 7 },
+    },
+    cleared: {
+      generationConfig: { topP: 0.8 },
+      passthrough: { generationConfig: { maxOutputTokens: 90 }, seed: 7 },
+    },
+  },
+])(
+  'uses the existing native layer ownership in a reopened $id editor',
+  async ({ id, config, edited, cleared }) => {
+    renderEditor({ id, config }, false, 'eval');
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    const cap = page.getByLabelText('Max Tokens');
+    expect((cap.element() as HTMLInputElement).value).toBe('64');
+    await cap.fill('128');
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
+      edited,
+    );
+    await cap.fill('');
+    await userEvent.tab();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
+      cleared,
+    );
+  },
+);
+
+it.each([0, -1])('keeps the existing positive rule on the visible Google cap %s', async (value) => {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  const config = { maxOutputTokens: 64, max_tokens: 64 };
+  flushSync(() =>
+    root?.render(
+      <SavedProviderEditor
+        initial={{ id: 'google:gemini-3.8-flash', label: 'Google validation', config }}
+      />,
+    ),
+  );
+  await page.getByRole('button', { name: 'Edit Google validation' }).click();
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await page.getByLabelText('Max Tokens').fill(String(value));
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
+    config,
+  );
+  await expect.element(page.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+});
+
+it.each([
+  { value: 64, raw: -1 },
+  { value: null, raw: undefined },
+  { value: '{{ limit }}', raw: undefined },
+  { value: 64.5, raw: undefined },
+])(
+  'preserves allowed Google value $value independently of dormant raw $raw',
+  async ({ value, raw }) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const config = { maxOutputTokens: value, ...(raw === undefined ? {} : { max_tokens: raw }) };
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{ id: 'google:gemini-3.8-flash', label: 'Allowed Google cap', config }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: 'Edit Allowed Google cap' }).click();
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
+      config,
+    );
+  },
+);
+
+it('preserves an explicit custom editor choice for a known Google ID', async () => {
+  renderEditor(
+    { id: 'google:gemini-3.8-flash', config: { maxOutputTokens: -1 } },
+    true,
+    'eval',
+    'custom',
+  );
+  await expect.element(page.getByLabelText('Max Tokens')).not.toBeInTheDocument();
+  expect(page.getByTestId('validation-error').element().textContent).toBe('');
+});

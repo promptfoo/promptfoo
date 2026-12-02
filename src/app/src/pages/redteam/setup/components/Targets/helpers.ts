@@ -83,6 +83,14 @@ export function isVertexTextTarget(id = '') {
   return id.startsWith('vertex:') && !/^vertex:(?:embeddings?|video)(?::|$)/.test(id);
 }
 
+export function usesNativeGoogleTokenLimit(id = '') {
+  if (!id.startsWith('google:')) {
+    return false;
+  }
+  const route = getVertexTokenRoute(id);
+  return route === 'gemini' || route === 'interactions' || route === 'live';
+}
+
 function tokenField(container: VertexConfig, key: TokenKey, fallback?: VertexCap) {
   const value: VertexCap = container[key] === undefined ? fallback : container[key];
   return { container, key, value };

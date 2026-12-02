@@ -59,6 +59,96 @@ async function replaceText(
 
 describe('VertexConfiguration', () => {
   it.each([
+    { destination: 'openai:chat:gpt-6-luna', method: 'paste', key: 'max_completion_tokens' },
+    { destination: 'openai:chat:gpt-6-luna', method: 'type', key: 'max_completion_tokens' },
+    { destination: 'openai:responses:gpt-6-luna', method: 'paste', key: 'max_output_tokens' },
+    { destination: 'openai:responses:gpt-6-luna', method: 'type', key: 'max_output_tokens' },
+  ])(
+    'transfers the visible saved Google cap to $destination by $method',
+    async ({ destination, method, key }) => {
+      const user = userEvent.setup();
+      render(
+        <Editor
+          foundation
+          initial={{
+            id: 'google:gemini-3.8-flash',
+            config: { maxOutputTokens: 128, max_tokens: 32, temperature: 0.25 },
+          }}
+        />,
+      );
+      const model = screen.getByLabelText(/Model ID/);
+      if (method === 'paste') {
+        await replaceText(user, model, destination);
+      } else {
+        await user.clear(model);
+        await user.type(model, destination);
+      }
+      expect(savedTarget().config).toEqual({ [key]: 128, temperature: 0.25 });
+    },
+  );
+
+  it.each([
+    { id: 'google:gemini-3.8-flash', generationConfig: { maxOutputTokens: 64, topP: 0.8 } },
+    {
+      id: 'google:interactions:gemini-4-hydrogen',
+      generationConfig: { max_output_tokens: 64, top_p: 0.8 },
+    },
+    { id: 'google:live:gemini-3.8-live', generationConfig: { maxOutputTokens: 64, topP: 0.8 } },
+  ])(
+    'uses the effective nested $id cap when leaving the Foundation editor',
+    async ({ id, generationConfig }) => {
+      const user = userEvent.setup();
+      render(
+        <Editor
+          foundation
+          initial={{ id, config: { maxOutputTokens: 16, max_tokens: 32, generationConfig } }}
+        />,
+      );
+      await replaceText(user, screen.getByLabelText(/Model ID/), 'openai:chat:gpt-6-luna');
+      expect(savedTarget().config).toEqual({ generationConfig, max_completion_tokens: 64 });
+    },
+  );
+
+  it.each(['paste', 'type'])(
+    'preserves explicit Google null when switching to OpenAI by %s',
+    async (method) => {
+      const user = userEvent.setup();
+      render(
+        <Editor
+          foundation
+          initial={{
+            id: 'google:gemini-3.8-flash',
+            config: { maxOutputTokens: null, max_tokens: 32, seed: 7 },
+          }}
+        />,
+      );
+      const model = screen.getByLabelText(/Model ID/);
+      if (method === 'paste') {
+        await replaceText(user, model, 'openai:chat:gpt-6-luna');
+      } else {
+        await user.clear(model);
+        await user.type(model, 'openai:chat:gpt-6-luna');
+      }
+      expect(savedTarget().config).toEqual({ max_completion_tokens: null, seed: 7 });
+    },
+  );
+
+  it('keeps unknown Google IDs on the existing Foundation fallback', async () => {
+    const user = userEvent.setup();
+    render(
+      <Editor
+        foundation
+        initial={{
+          id: 'google:embedding:text-embedding-004',
+          config: { max_tokens: 32, maxOutputTokens: 64 },
+        }}
+      />,
+    );
+    await replaceText(user, screen.getByLabelText(/Model ID/), 'openai:chat:gpt-6-luna');
+    expect(savedTarget().config).toEqual({ max_completion_tokens: 32, maxOutputTokens: 64 });
+  });
+
+  it.each([
     { destination: 'meta/llama-4-maverick-17b-128e-instruct-maas', method: 'paste' },
     { destination: 'meta/llama-4-maverick-17b-128e-instruct-maas', method: 'type' },
     { destination: 'chat-bison', method: 'paste' },
