@@ -464,32 +464,46 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const promptConfig = context?.prompt?.config;
+    // Presence uses !== undefined, matching the merge clearers below, so an
+    // empty-string endpoint override still counts as prompt-selected and cannot
+    // fail open onto the ambient endpoint with the provider key.
+    const promptSelectsEndpoint =
+      promptConfig?.apiBaseUrl !== undefined || promptConfig?.apiHost !== undefined;
+    // Naming an environment variable does not supply a prompt-owned credential:
+    // a prompt-supplied apiKeyEnvar reads operator environment state, so it is
+    // honoured only alongside a trusted provider-level endpoint. With a
+    // prompt-level endpoint it is ignored, and only a literal prompt apiKey
+    // counts as the prompt's own credential.
+    const promptEnvSelectorTrusted = !promptSelectsEndpoint;
     const config: DecisionsOptions = {
       ...this.config,
       ...(promptConfig?.apiBaseUrl !== undefined && { apiHost: undefined }),
       ...(promptConfig?.apiHost !== undefined && { apiBaseUrl: undefined }),
-      ...(promptConfig?.apiKeyEnvar !== undefined && { apiKey: undefined }),
+      ...(promptEnvSelectorTrusted &&
+        promptConfig?.apiKeyEnvar !== undefined && { apiKey: undefined }),
       ...(promptConfig?.apiKey !== undefined && { apiKeyEnvar: undefined }),
       ...promptConfig,
     };
+    if (promptSelectsEndpoint && promptConfig?.apiKey === undefined) {
+      // Drop the prompt's env selector (spread above) so getApiKey cannot
+      // resolve arbitrary operator environment values for this endpoint.
+      config.apiKeyEnvar = this.config.apiKeyEnvar;
+    }
     // A prompt-level endpoint selects this call's destination, so provider credential
     // headers must not follow the request unless the prompt supplies its own headers.
-    if (
-      (promptConfig?.apiBaseUrl !== undefined || promptConfig?.apiHost !== undefined) &&
-      promptConfig?.headers === undefined &&
-      config.headers
-    ) {
+    // The sanitized object is always explicit: an explicit `headers: undefined` in
+    // the prompt config would otherwise clobber the merged headers and let
+    // getOpenAiRequestHeaders fall back to the provider headers.
+    if (promptSelectsEndpoint && promptConfig?.headers === undefined) {
       config.headers = Object.fromEntries(
-        Object.entries(config.headers).filter(([name, value]) => !isCredentialHeader(name, value)),
+        Object.entries(this.config.headers ?? {}).filter(
+          ([name, value]) => !isCredentialHeader(name, value),
+        ),
       );
     }
     // Likewise, the provider or ambient API key is only sent to a prompt-level
-    // endpoint when the prompt supplies its own key source for that endpoint.
-    const suppressApiKey = Boolean(
-      (promptConfig?.apiBaseUrl || promptConfig?.apiHost) &&
-        !promptConfig?.apiKey &&
-        !promptConfig?.apiKeyEnvar,
-    );
+    // endpoint when the prompt supplies its own literal key for that endpoint.
+    const suppressApiKey = promptSelectsEndpoint && !promptConfig?.apiKey;
     const label = context?.prompt?.label;
     if (context?.isGrading) {
       if (label === 'llm-rubric') {
