@@ -3278,3 +3278,94 @@ it.each(['paste', 'type'])(
     expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
   },
 );
+
+it.each(
+  [
+    {
+      source: 'google:gemini-3.8-flash',
+      id: 'google:gemma-4-31b-it',
+      config: { maxOutputTokens: 64 },
+      expected: { maxOutputTokens: 64 },
+    },
+    {
+      source: 'google:gemini-3.8-flash',
+      id: 'palm:gemini-3.8-flash',
+      config: { maxOutputTokens: 64 },
+      expected: { maxOutputTokens: 64 },
+    },
+    {
+      source: 'google:gemini-3.8-flash',
+      id: 'google:chat-bison',
+      config: { generationConfig: { maxOutputTokens: 64, topP: 0.8 } },
+      expected: { maxOutputTokens: 64, generationConfig: { maxOutputTokens: 64, topP: 0.8 } },
+    },
+    {
+      source: 'vertex:claude-sonnet-5-5',
+      id: 'openai:gpt-5.4-pro',
+      config: { max_tokens: 64, max_output_tokens: 128 },
+      expected: { max_output_tokens: 64 },
+    },
+    {
+      source: 'openai:responses:gpt-6-luna',
+      id: 'openai:chat:gpt-6-luna',
+      config: { max_output_tokens: null, max_completion_tokens: 128 },
+      expected: { max_completion_tokens: null },
+    },
+    {
+      source: 'openai:chat:gpt-6-luna',
+      id: 'openai:responses:gpt-6-luna',
+      config: { max_completion_tokens: null, max_output_tokens: 128 },
+      expected: { max_output_tokens: null },
+    },
+    {
+      source: 'openai:chat:gpt-6-luna',
+      id: 'vertex:claude-sonnet-5-5',
+      config: {
+        max_tokens: 64,
+        max_completion_tokens: null,
+        max_output_tokens: 256,
+        maxOutputTokens: 512,
+      },
+      expected: { max_tokens: null, max_output_tokens: 256, maxOutputTokens: 512 },
+    },
+  ].flatMap((row) => ['paste', 'type'].map((method) => ({ ...row, method }))),
+)(
+  'saves the canonical provider family owner for $id by $method',
+  async ({ source, id, config, expected, method }) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const label = 'Provider family owner';
+    flushSync(() => root?.render(<SavedProviderEditor initial={{ id: source, label, config }} />));
+    await page.getByRole('button', { name: `Edit ${label}` }).click();
+    const input = page.getByLabelText('Model ID', { exact: false });
+    if (method === 'type') {
+      await input.fill('');
+      await userEvent.type(input, id);
+    } else {
+      await input.fill(id);
+    }
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      id,
+      label,
+      config: expected,
+    });
+    await page.getByRole('button', { name: `Edit ${label}` }).click();
+    // The existing palm alias reopens in the custom editor; preserve that editor choice.
+    if (!id.startsWith('palm:')) {
+      await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+      const cap = page.getByLabelText(
+        id.startsWith('openai:responses:') || id === 'openai:gpt-5.4-pro'
+          ? 'Max Output Tokens'
+          : 'Max Tokens',
+      );
+      const value = id.startsWith('vertex:')
+        ? '512'
+        : Object.values(expected).includes(64)
+          ? '64'
+          : '';
+      expect((cap.element() as HTMLInputElement).value).toBe(value);
+    }
+  },
+);

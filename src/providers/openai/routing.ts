@@ -1,5 +1,26 @@
 import { isGpt6Model } from './gpt6';
 
+// These groups occupy their original positions in the Responses catalog. Unlike
+// the shared Chat/Responses models, their implicit provider IDs select Responses.
+export const OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS = {
+  gpt5Pro: ['gpt-5-pro', 'gpt-5-pro-2025-10-06'],
+  gpt52Pro: ['gpt-5.2-pro', 'gpt-5.2-pro-2025-12-11'],
+  gpt53Codex: ['gpt-5.3-codex'],
+  gpt55Pro: ['gpt-5.5-pro', 'gpt-5.5-pro-2026-04-23'],
+  gpt54Pro: ['gpt-5.4-pro', 'gpt-5.4-pro-2026-03-05'],
+  o1Pro: ['o1-pro', 'o1-pro-2025-03-19'],
+  o3Pro: ['o3-pro', 'o3-pro-2025-06-10'],
+  gpt5CodexMini: ['gpt-5-codex-mini'],
+} as const;
+
+const OPENAI_RESPONSES_DEFAULT_MODELS = new Set<string>(
+  Object.values(OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS).flat(),
+);
+
+export function isOpenAiResponsesOnlyModel(modelName: string): boolean {
+  return OPENAI_RESPONSES_DEFAULT_MODELS.has(modelName);
+}
+
 export function shouldDefaultToOpenAiResponses(modelName: string): boolean {
   // Some compatible gateways spell the legacy GPT-3.5 family as GPT-35.
   if (/^gpt-35(?:-|$)/.test(modelName)) {

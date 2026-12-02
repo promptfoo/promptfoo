@@ -1,5 +1,9 @@
 import { getGpt6Variant, isGpt6Model } from './openai/gpt6';
-import { isOpenAiReasoningModel, shouldDefaultToOpenAiResponses } from './openai/routing';
+import {
+  isOpenAiReasoningModel,
+  isOpenAiResponsesOnlyModel,
+  shouldDefaultToOpenAiResponses,
+} from './openai/routing';
 import { isOpenRouterEndpoint } from './openrouterBilling';
 
 export const GEMINI_ROBOTICS_STANDARD_MODEL = 'gemini-robotics-er-2-preview';
@@ -11,6 +15,51 @@ export const NATIVE_GOOGLE_INTERACTIONS_MODELS = new Set([
   'gemini-3.5-transcribe',
   GEMINI_ROBOTICS_STANDARD_MODEL,
 ]);
+
+const GENERATE_CONTENT_MODEL_PREFIXES = ['gemini', 'gemma', 'codegemma', 'paligemma'];
+
+export function usesGenerateContentApi(modelName: string): boolean {
+  return GENERATE_CONTENT_MODEL_PREFIXES.some((prefix) => modelName.startsWith(prefix));
+}
+
+/** Dispatch metadata only; the Google factory still validates model availability. */
+export function getGoogleProviderRoute(providerPath: string) {
+  const [family, service, ...rest] = providerPath.split(':');
+  if ((family !== 'google' && family !== 'palm') || service === undefined) {
+    return undefined;
+  }
+  if (service === 'decisions' || providerPath === `${family}:gemini-decision-1`) {
+    return {
+      api: 'decisions' as const,
+      modelName: service === 'decisions' ? rest.join(':') : service,
+      explicitService: service === 'decisions',
+    };
+  }
+  if (rest.length > 0) {
+    const modelName = rest.join(':');
+    switch (service) {
+      case 'interactions':
+      case 'live':
+      case 'image':
+      case 'video':
+        return { api: service, modelName, explicitService: true };
+      case 'embedding':
+      case 'embeddings':
+        return { api: 'embedding' as const, modelName, explicitService: true };
+    }
+  }
+  // Unrecognized service prefixes also use the raw second segment. In particular,
+  // google:chat:<model> currently constructs the legacy model named "chat".
+  const modelName = service;
+  const api = NATIVE_GOOGLE_INTERACTIONS_MODELS.has(modelName)
+    ? 'interactions'
+    : modelName.includes('-image') || modelName === 'gemini-nano-banana-2.1'
+      ? 'gemini-image'
+      : usesGenerateContentApi(modelName)
+        ? 'generate-content'
+        : 'generate-message';
+  return { api, modelName, explicitService: false } as const;
+}
 
 const NON_BASE_MODEL_PROVIDERS = ['http', 'ws', 'mcp', 'n8n', 'https', 'webhook', 'file', 'exec'];
 
@@ -26,7 +75,10 @@ export function getOpenAiTokenLimitField(
   const [family, subtype = '', deployment] = providerId.split(':', 3);
   const isAzure = family === 'azure' || family === 'azureopenai';
   if (
-    (family === 'openai' && (subtype === 'responses' || shouldDefaultToOpenAiResponses(subtype))) ||
+    (family === 'openai' &&
+      (subtype === 'responses' ||
+        shouldDefaultToOpenAiResponses(subtype) ||
+        isOpenAiResponsesOnlyModel(subtype))) ||
     (isAzure && subtype === 'responses')
   ) {
     return 'max_output_tokens';

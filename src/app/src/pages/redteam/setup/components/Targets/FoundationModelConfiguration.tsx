@@ -269,7 +269,7 @@ const FoundationModelConfiguration = ({
   const responsesDraftSource =
     ownsNative && modelDraft.providerId.startsWith(VERTEX_RESPONSES_PREFIX);
   const retainedDraftSource =
-    nativeDraftSource || ordinaryOpenAiDraftSource || responsesDraftSource;
+    ownsNative && getVertexTokenRoute(modelDraft.providerId, selectedTarget.config) !== undefined;
   // A temporary ID must not select a dormant field as the source cap.
   const sourceId = retainedDraftSource ? modelDraft.providerId : selectedTarget.id;
   const {
@@ -352,6 +352,7 @@ const FoundationModelConfiguration = ({
         retainedDraftSource &&
         ((route === undefined && !isAzureChatProviderId(providerId)) ||
           route === 'other' ||
+          route === 'google-legacy' ||
           isModelLessOpenAiChat(providerId) ||
           (ordinaryOpenAiDraftSource && modelDraft.providerId.startsWith(providerId)))
           ? modelDraft.providerId
@@ -417,7 +418,8 @@ const FoundationModelConfiguration = ({
     );
     const preserveConfiguredDestination =
       destination.value !== undefined &&
-      ((retainedDraftSource && tokenLimit === undefined) ||
+      (destinationRoute === 'google-legacy' ||
+        (retainedDraftSource && tokenLimit === undefined) ||
         (!apiMode &&
           selectedTarget.id?.startsWith('openai:') &&
           getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === undefined &&
@@ -430,7 +432,7 @@ const FoundationModelConfiguration = ({
       (tokenLimitKey !== destination.key ||
         hasCompetingLimit ||
         (completeDraft &&
-          destinationRoute === 'other' &&
+          (destinationRoute === 'other' || destinationRoute === 'google-legacy') &&
           destination.value === undefined &&
           tokenLimit != null)) &&
       !(
@@ -438,6 +440,7 @@ const FoundationModelConfiguration = ({
         !completeDraft &&
         (!destinationIsKnown ||
           destinationRoute === 'other' ||
+          destinationRoute === 'google-legacy' ||
           isModelLessOpenAiChat(id) ||
           (ordinaryOpenAiDraftSource && modelDraft.providerId.startsWith(id)))
       ) &&

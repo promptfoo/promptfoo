@@ -4,7 +4,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
-import { getVertexTokenLimit, transferVertexTokenLimit } from './helpers';
+import { getVertexTokenLimit, getVertexTokenRoute, transferVertexTokenLimit } from './helpers';
 import VertexConfiguration from './VertexConfiguration';
 
 import type { ProviderOptions } from '../../types';
@@ -58,6 +58,225 @@ async function replaceText(
 }
 
 describe('VertexConfiguration', () => {
+  it.each(
+    ['google', 'palm'].flatMap((family) => ['paste', 'type'].map((method) => ({ family, method }))),
+  )(
+    'preserves the native image provider family cap for $family by $method',
+    async ({ family, method }) => {
+      const user = userEvent.setup();
+      const config = { maxOutputTokens: 128, generationConfig: { maxOutputTokens: 64, topP: 0.8 } };
+      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const input = screen.getByLabelText(/Model ID/);
+      const id = `${family}:gemini-3.1-flash-image`;
+      if (method === 'type') {
+        await user.clear(input);
+        await user.type(input, id);
+      } else {
+        await replaceText(user, input, id);
+      }
+      await user.tab();
+      expect(savedTarget()).toEqual({ id, config });
+      expect(getVertexTokenLimit(savedTarget())).toBe(64);
+    },
+  );
+
+  it.each([
+    'google:image:imagen-3.0-generate-002',
+    'palm:video:veo-3.1-generate-preview',
+    'google:embedding:gemini-embedding-001',
+  ])('keeps non-text provider family %s outside native cap migration', (id) => {
+    expect(getVertexTokenRoute(id)).toBeUndefined();
+  });
+
+  it.each(
+    [
+      {
+        source: 'openai:responses:gpt-6-luna',
+        sourceKey: 'max_output_tokens',
+        destination: 'openai:chat:gpt-6-luna',
+        key: 'max_completion_tokens',
+      },
+      {
+        source: 'openai:gpt-6-luna',
+        sourceKey: 'max_output_tokens',
+        destination: 'openai:chat:gpt-6-luna',
+        key: 'max_completion_tokens',
+      },
+      {
+        source: 'openai:chat:gpt-6-luna',
+        sourceKey: 'max_completion_tokens',
+        destination: 'openai:responses:gpt-6-luna',
+        key: 'max_output_tokens',
+      },
+      ...['azure', 'azureopenai'].flatMap((family) => [
+        {
+          source: `${family}:chat:gpt-6-luna`,
+          sourceKey: 'max_completion_tokens',
+          destination: 'openai:responses:gpt-6-luna',
+          key: 'max_output_tokens',
+        },
+        {
+          source: `${family}:responses:gpt-6-luna`,
+          sourceKey: 'max_output_tokens',
+          destination: 'openai:chat:gpt-6-luna',
+          key: 'max_completion_tokens',
+        },
+      ]),
+    ].flatMap((row) => ['paste', 'type'].map((method) => ({ ...row, method }))),
+  )(
+    'retains the provider family null owner from $source by $method',
+    async ({ source, sourceKey, destination, key, method }) => {
+      const user = userEvent.setup();
+      render(
+        <Editor foundation initial={{ id: source, config: { [sourceKey]: null, [key]: 128 } }} />,
+      );
+      const input = screen.getByLabelText(/Model ID/);
+      if (method === 'type') {
+        await user.clear(input);
+        await user.type(input, destination);
+      } else {
+        await replaceText(user, input, destination);
+      }
+      await user.tab();
+      expect(savedTarget()).toEqual({ id: destination, config: { [key]: null } });
+    },
+  );
+
+  it.each(['paste', 'type'])(
+    'preserves the provider family Claude fallback after a null source by %s',
+    async (method) => {
+      const user = userEvent.setup();
+      render(
+        <Editor
+          foundation
+          initial={{
+            id: 'openai:chat:gpt-6-luna',
+            config: {
+              max_tokens: 64,
+              max_completion_tokens: null,
+              max_output_tokens: 256,
+              maxOutputTokens: 512,
+            },
+          }}
+        />,
+      );
+      const input = screen.getByLabelText(/Model ID/);
+      const id = 'vertex:claude-sonnet-5-5';
+      if (method === 'type') {
+        await user.clear(input);
+        await user.type(input, id);
+      } else {
+        await replaceText(user, input, id);
+      }
+      await user.tab();
+      expect(savedTarget()).toEqual({
+        id,
+        config: { max_tokens: null, max_output_tokens: 256, maxOutputTokens: 512 },
+      });
+      expect(getVertexTokenLimit(savedTarget())).toBe(512);
+    },
+  );
+
+  it.each(
+    [
+      {
+        source: 'google:gemini-3.8-flash',
+        id: 'google:gemma-4-31b-it',
+        config: { maxOutputTokens: 64 },
+        expected: { maxOutputTokens: 64 },
+      },
+      {
+        source: 'google:gemini-3.8-flash',
+        id: 'palm:gemini-3.8-flash',
+        config: { maxOutputTokens: 64 },
+        expected: { maxOutputTokens: 64 },
+      },
+      {
+        source: 'vertex:claude-sonnet-5-5',
+        id: 'openai:gpt-5.4-pro',
+        config: { max_tokens: 64, max_output_tokens: 128 },
+        expected: { max_output_tokens: 64 },
+      },
+    ].flatMap((row) => ['paste', 'type'].map((method) => ({ ...row, method }))),
+  )(
+    'uses the canonical provider family cap for $id by $method',
+    async ({ source, id, config, expected, method }) => {
+      const user = userEvent.setup();
+      render(<Editor foundation={source.startsWith('google:')} initial={{ id: source, config }} />);
+      const input = screen.getByLabelText(/Model ID/);
+      if (method === 'type') {
+        await user.clear(input);
+        await user.type(input, id);
+      } else {
+        await replaceText(user, input, id);
+      }
+      await user.tab();
+      expect(savedTarget()).toEqual({ id, config: expected });
+    },
+  );
+
+  it.each(
+    ['google:gemma-4-31b-it', 'palm:gemini-3.8-flash', 'google:chat-bison'].flatMap((id) =>
+      ['paste', 'type'].map((method) => ({ id, method })),
+    ),
+  )('preserves configured provider family layers for $id by $method', async ({ id, method }) => {
+    const user = userEvent.setup();
+    const config = { maxOutputTokens: 128, generationConfig: { maxOutputTokens: 64, topP: 0.8 } };
+    render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+    const input = screen.getByLabelText(/Model ID/);
+    if (method === 'type') {
+      await user.clear(input);
+      await user.type(input, id);
+    } else {
+      await replaceText(user, input, id);
+    }
+    await user.tab();
+    expect(savedTarget()).toEqual({ id, config });
+    expect(getVertexTokenLimit(savedTarget())).toBe(id.endsWith('chat-bison') ? 128 : 64);
+  });
+
+  it.each(['paste', 'type'])(
+    'commits a missing provider family legacy cap on blur by %s',
+    async (method) => {
+      const user = userEvent.setup();
+      const config = { generationConfig: { maxOutputTokens: 64, topP: 0.8 } };
+      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const input = screen.getByLabelText(/Model ID/);
+      const id = 'google:chat-bison';
+      if (method === 'type') {
+        await user.clear(input);
+        await user.type(input, id);
+      } else {
+        await replaceText(user, input, id);
+      }
+      await user.tab();
+      expect(savedTarget()).toEqual({ id, config: { ...config, maxOutputTokens: 64 } });
+    },
+  );
+
+  it.each(['paste', 'type'])(
+    'preserves a configured provider family legacy null by %s',
+    async (method) => {
+      const user = userEvent.setup();
+      const config = {
+        maxOutputTokens: null,
+        generationConfig: { maxOutputTokens: 64, topP: 0.8 },
+      };
+      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const input = screen.getByLabelText(/Model ID/);
+      const id = 'google:chat-bison';
+      if (method === 'type') {
+        await user.clear(input);
+        await user.type(input, id);
+      } else {
+        await replaceText(user, input, id);
+      }
+      await user.tab();
+      expect(savedTarget()).toEqual({ id, config });
+      expect(getVertexTokenLimit(savedTarget())).toBeNull();
+    },
+  );
+
   it.each([
     { model: 'gpt-5', method: 'paste' },
     { model: 'gpt-5', method: 'type' },
@@ -1827,11 +2046,19 @@ describe('VertexConfiguration', () => {
     const cap = screen.getByLabelText('Max Tokens');
     expect(cap).toHaveValue(expected);
     await replaceText(user, cap, '72');
-    expect(savedTarget().config.generationConfig).toEqual({
-      maxOutputTokens: 72,
-      ...(expected === 64 && { max_output_tokens: 32 }),
-      temperature: 0.4,
-    });
+    if (id === 'google:chat:gemini-omni-flash-preview') {
+      // The factory keeps the raw service segment: legacy model "chat" reads top-level only.
+      expect(savedTarget().config).toEqual({
+        maxOutputTokens: 72,
+        generationConfig: { maxOutputTokens: 64, max_output_tokens: 32, temperature: 0.4 },
+      });
+    } else {
+      expect(savedTarget().config.generationConfig).toEqual({
+        maxOutputTokens: 72,
+        ...(expected === 64 && { max_output_tokens: 32 }),
+        temperature: 0.4,
+      });
+    }
     await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'responses');
     expect(savedTarget().config.max_output_tokens).toBe(72);
   });

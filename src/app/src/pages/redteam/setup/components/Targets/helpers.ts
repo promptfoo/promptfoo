@@ -1,9 +1,9 @@
 import {
   getAzureChatTokenRoute,
+  getGoogleProviderRoute,
   getOpenAiChatTokenRoute,
   getOpenAiTokenLimitField,
   isOpenRouterEndpointConfig,
-  NATIVE_GOOGLE_INTERACTIONS_MODELS,
 } from '@promptfoo/providers/constants';
 import { DEFAULT_OPENAI_TARGET_ID, VERTEX_RESPONSES_PREFIX } from '../constants';
 
@@ -18,7 +18,7 @@ export function usesResponsesTokenLimit(id = '') {
 }
 
 function getNativeModelId(id: string) {
-  return id.replace(/^(?:vertex|google):(?:chat:)?/, '');
+  return id.replace(/^(?:vertex|google|palm):(?:chat:)?/, '');
 }
 
 export function isNativeModelIdPrefix(id = '', prefix = '') {
@@ -37,19 +37,28 @@ export function getVertexTokenRoute(id = '', config?: VertexConfig) {
   if (usesResponsesTokenLimit(id)) {
     return 'responses';
   }
-  if (id.startsWith('google:interactions:') || id.startsWith('vertex:interactions:')) {
+  const google = getGoogleProviderRoute(id);
+  if (google) {
+    switch (google.api) {
+      case 'interactions':
+      case 'live':
+        return google.api;
+      case 'generate-content':
+      case 'gemini-image':
+        return 'gemini';
+      case 'generate-message':
+        return 'google-legacy';
+      default:
+        return undefined;
+    }
+  }
+  if (id.startsWith('vertex:interactions:')) {
     return 'interactions';
   }
-  if (id.startsWith('google:live:') || id.startsWith('vertex:live:')) {
+  if (id.startsWith('vertex:live:')) {
     return 'live';
   }
   if (!isVertexTextTarget(id)) {
-    if (id.startsWith('google:') && NATIVE_GOOGLE_INTERACTIONS_MODELS.has(id.slice(7))) {
-      return 'interactions';
-    }
-    if (/^google:(?:chat:)?gemini-/.test(id)) {
-      return 'gemini';
-    }
     if (isOpenAiChatProviderId(id) || /^openai:(?:gpt-\d|o[134])/.test(id)) {
       const configuredModel =
         typeof config?.model === 'string' && config.model.trim() ? config.model : undefined;
@@ -99,11 +108,13 @@ export function isVertexTextTarget(id = '') {
 }
 
 export function usesNativeGoogleTokenLimit(id = '') {
-  if (!id.startsWith('google:')) {
+  if (!getGoogleProviderRoute(id)) {
     return false;
   }
   const route = getVertexTokenRoute(id);
-  return route === 'gemini' || route === 'interactions' || route === 'live';
+  return (
+    route === 'gemini' || route === 'interactions' || route === 'live' || route === 'google-legacy'
+  );
 }
 
 export function isAzureChatProviderId(id = '') {
@@ -191,6 +202,8 @@ function getVertexTokenField(
           : config,
         'max_output_tokens',
       );
+    case 'google-legacy':
+      return tokenField(config, 'maxOutputTokens');
     case 'claude':
       return max_tokens || maxOutputTokens === undefined ? tokenField(config, 'max_tokens') : top;
     case 'llama':
@@ -320,7 +333,15 @@ export function transferVertexTokenLimit(source: ProviderOptions, id: string, va
   }
   const target = { ...source, id };
   const route = getVertexTokenRoute(id, source.config);
-  if (route === 'gemini' || route === 'interactions' || route === 'live') {
+  if (route === 'google-legacy' && getVertexTokenLimit(target) !== undefined) {
+    return source.config;
+  }
+  if (
+    route === 'gemini' ||
+    route === 'interactions' ||
+    route === 'live' ||
+    route === 'google-legacy'
+  ) {
     return getVertexTokenLimit(target) === value
       ? source.config
       : withVertexTokenLimit(target, value);

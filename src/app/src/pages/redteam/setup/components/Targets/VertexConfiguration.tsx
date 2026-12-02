@@ -229,7 +229,8 @@ export default function VertexConfiguration({
             (sourceId.startsWith('vertex:') || hasTokenLimitField) &&
             !id.startsWith('vertex:') &&
             id.includes(':') &&
-            getVertexTokenRoute(id, config) === undefined &&
+            (getVertexTokenRoute(id, config) === undefined ||
+              getVertexTokenRoute(id, config) === 'google-legacy') &&
             !isAzureChatProviderId(id) &&
             !isNativeModelIdPrefix(sourceId, id)
           ) {
@@ -293,7 +294,8 @@ export default function VertexConfiguration({
                 getVertexTokenRoute(nextId, config) === undefined)) ||
             ((sourceId.startsWith('vertex:') || hasTokenLimitField) &&
               !nextId.startsWith('vertex:') &&
-              getVertexTokenRoute(nextId, config) === undefined &&
+              (getVertexTokenRoute(nextId, config) === undefined ||
+                getVertexTokenRoute(nextId, config) === 'google-legacy') &&
               !isAzureChatProviderId(nextId));
           if (incomplete) {
             setModelDraft({ id: value, sourceId, nativeId: currentDraft?.nativeId });
