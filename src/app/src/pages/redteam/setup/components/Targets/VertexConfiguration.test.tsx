@@ -59,6 +59,64 @@ async function replaceText(
 
 describe('VertexConfiguration', () => {
   it.each([
+    { imported: false, method: 'paste' },
+    { imported: false, method: 'type' },
+    { imported: true, method: 'paste' },
+    { imported: true, method: 'type' },
+  ])(
+    'preserves canonical caps across an unclassified OpenAI ID (imported=$imported, $method)',
+    async ({ imported, method }) => {
+      const user = userEvent.setup();
+      const known = 'openai:chat:gpt-5';
+      const unknown = 'openai:openai/gpt-5';
+      const config = { max_completion_tokens: 64, temperature: 0.25, seed: 7 };
+      const env = { OPENAI_API_BASE_URL: 'https://compat.example/v1' };
+      render(<Editor foundation initial={{ id: imported ? unknown : known, config, env }} />);
+      const model = screen.getByLabelText(/Model ID/);
+      const destination = imported ? known : unknown;
+      if (method === 'type') {
+        await user.clear(model);
+        await user.type(model, destination);
+      } else {
+        await replaceText(user, model, destination);
+      }
+      await user.tab();
+      expect(savedTarget()).toEqual({
+        id: destination,
+        env,
+        config: imported ? config : { ...config, max_tokens: 64 },
+      });
+      if (!imported) {
+        await replaceText(user, model, known);
+        expect(savedTarget()).toEqual({ id: known, env, config });
+      }
+    },
+  );
+
+  it('preserves a configured destination cap when an unknown OpenAI source has an explicit null', async () => {
+    const user = userEvent.setup();
+    const config = { max_tokens: null, max_completion_tokens: 64, temperature: 0.25 };
+    render(<Editor foundation initial={{ id: 'openai:openai/gpt-5', config }} />);
+    await replaceText(user, screen.getByLabelText(/Model ID/), 'openai:chat:gpt-5');
+    expect(savedTarget().config).toEqual(config);
+  });
+
+  it.each(['azure', 'azureopenai'])(
+    'retains existing %s Chat fallback migration semantics',
+    async (family) => {
+      const user = userEvent.setup();
+      render(
+        <Editor
+          foundation
+          initial={{ id: `${family}:chat:gpt-5`, config: { max_completion_tokens: 32 } }}
+        />,
+      );
+      await replaceText(user, screen.getByLabelText(/Model ID/), `${family}:chat:gpt-6-luna`);
+      expect(savedTarget().config).toEqual({});
+    },
+  );
+
+  it.each([
     { source: 'undefined', method: 'paste' },
     { source: 'null', method: 'paste' },
     { source: 'undefined', method: 'type' },

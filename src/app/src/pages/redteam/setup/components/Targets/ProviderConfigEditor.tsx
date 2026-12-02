@@ -455,11 +455,11 @@ function ProviderConfigEditor({
         errors.push('Temperature must be between 0 and 2');
       }
       const responsesLimit = usesResponsesTokenLimit(provider.id);
+      const tokenRoute = getVertexTokenRoute(provider.id, structuredProvider.config);
       if (
         provider.id?.startsWith(VERTEX_RESPONSES_PREFIX) ||
         (editorKind === 'vertex' &&
-          (provider.id?.startsWith('vertex:') ||
-            getVertexTokenRoute(provider.id, structuredProvider.config) !== undefined))
+          (provider.id?.startsWith('vertex:') || tokenRoute !== undefined))
       ) {
         const limit = getVertexTokenLimit(structuredProvider);
         if (limit != null) {
@@ -475,6 +475,19 @@ function ProviderConfigEditor({
           ) {
             errors.push('Max tokens must be greater than 0 and a whole number');
           }
+        }
+      } else if (
+        editorKind === 'foundation' &&
+        provider.id?.startsWith('openai:') &&
+        (tokenRoute === 'gpt6-chat' || tokenRoute === 'max_completion_tokens')
+      ) {
+        // Validate the normal field shown by Foundation, not a passthrough override.
+        const limit =
+          provider.config?.max_completion_tokens === undefined
+            ? provider.config?.max_tokens
+            : provider.config.max_completion_tokens;
+        if (limit != null && limit <= 0) {
+          errors.push('Max tokens must be greater than 0');
         }
       } else if (provider.config?.max_tokens !== undefined && provider.config.max_tokens <= 0) {
         errors.push('Max tokens must be greater than 0');

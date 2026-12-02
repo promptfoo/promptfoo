@@ -28,7 +28,12 @@ import {
 } from '../constants';
 import { SetupSection } from '../SetupSection';
 import BedrockAuthentication from './BedrockAuthentication';
-import { getVertexTokenLimit, getVertexTokenRoute, withVertexTokenLimit } from './helpers';
+import {
+  getVertexTokenLimit,
+  getVertexTokenRoute,
+  transferVertexTokenLimit,
+  withVertexTokenLimit,
+} from './helpers';
 import ModelTokenLimitField from './ModelTokenLimitField';
 
 import type { ProviderOptions } from '../../types';
@@ -322,12 +327,30 @@ const FoundationModelConfiguration = ({
     const hasCompetingLimit = [...tokenLimitFields, ...destination.fields].some(
       (field) => field !== destination.key && selectedTarget.config?.[field] !== undefined,
     );
+    const sourceIsOpenAi = selectedTarget.id?.startsWith('openai:');
+    const destinationRoute = getVertexTokenRoute(id, selectedTarget.config);
+    const preserveConfiguredDestination =
+      !apiMode &&
+      sourceIsOpenAi &&
+      getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === undefined &&
+      tokenLimit == null &&
+      destination.value !== undefined;
     // An uncapped source must not erase an existing Vertex Responses configuration.
     if (
       (tokenLimitKey !== destination.key || hasCompetingLimit) &&
+      !preserveConfiguredDestination &&
       !(id.startsWith(VERTEX_RESPONSES_PREFIX) && tokenLimit === undefined)
     ) {
-      updateTokenLimit(destination.key, tokenLimit, destination.fields);
+      if (
+        !apiMode &&
+        destinationRoute === undefined &&
+        (sourceIsOpenAi || id.startsWith('openai:'))
+      ) {
+        // Unknown OpenAI IDs and partial edits may still use a retained alias.
+        updateCustomTarget('config', transferVertexTokenLimit(selectedTarget, id, tokenLimit));
+      } else {
+        updateTokenLimit(destination.key, tokenLimit, destination.fields);
+      }
     }
     lastEditedTarget.current = { id, providerType };
     updateCustomTarget('id', id);

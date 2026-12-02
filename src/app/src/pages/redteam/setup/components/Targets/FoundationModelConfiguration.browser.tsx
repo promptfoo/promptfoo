@@ -1770,3 +1770,133 @@ it.each([
     expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
   },
 );
+
+it.each([
+  { imported: false, explicit: false, method: 'paste' },
+  { imported: false, explicit: false, method: 'type' },
+  { imported: false, explicit: true, method: 'paste' },
+  { imported: false, explicit: true, method: 'type' },
+  { imported: true, explicit: false, method: 'paste' },
+  { imported: true, explicit: false, method: 'type' },
+])(
+  'saves and returns without losing an OpenAI cap (imported=$imported, explicit=$explicit, $method)',
+  async ({ imported, explicit, method }) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const known = 'openai:chat:gpt-5';
+    const unknown = 'openai:openai/gpt-5';
+    const config = { max_completion_tokens: 64, temperature: 0.25, seed: 7 };
+    const env = { OPENAI_API_BASE_URL: 'https://compat.example/v1' };
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{ id: imported ? unknown : known, label: 'Namespace cap', env, config }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: 'Edit Namespace cap' }).click();
+    const model = page.getByLabelText('Model ID', { exact: false });
+    const destination = imported ? known : explicit ? 'openai:chat:openai/gpt-5' : unknown;
+    if (method === 'type') {
+      await model.fill('');
+      await userEvent.type(model, destination);
+    } else {
+      await model.fill(destination);
+    }
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    const saved = page.getByTestId('saved-target');
+    expect(JSON.parse(saved.element().textContent!)).toEqual({
+      id: destination,
+      label: 'Namespace cap',
+      env,
+      config: imported || explicit ? config : { ...config, max_tokens: 64 },
+    });
+    await page.getByRole('button', { name: 'Edit Namespace cap' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+    if (!imported && !explicit) {
+      await page.getByLabelText('Model ID', { exact: false }).fill(known);
+      await page.getByRole('button', { name: 'Save Changes' }).click();
+      expect(JSON.parse(saved.element().textContent!)).toEqual({
+        id: known,
+        label: 'Namespace cap',
+        env,
+        config,
+      });
+    }
+  },
+);
+
+it.each([
+  { name: 'negative bare Chat', id: 'openai:chat', value: -1, reject: true },
+  { name: 'zero bare Chat', id: 'openai:chat', value: 0, reject: true },
+  { name: 'negative GPT-5', id: 'openai:chat:gpt-5', value: -1, reject: true },
+  { name: 'negative GPT-6', id: 'openai:chat:gpt-6-luna', value: -1, reject: true },
+  {
+    name: 'invalid normal with valid raw override',
+    id: 'openai:chat:gpt-5',
+    value: -1,
+    raw: 64,
+    reject: true,
+  },
+  {
+    name: 'valid normal with invalid raw override',
+    id: 'openai:chat:gpt-5',
+    value: 64,
+    raw: -1,
+    reject: false,
+  },
+])(
+  'validates the visible normal completion cap on Save: $name',
+  async ({ id, value, raw, reject }) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const config = {
+      max_completion_tokens: 64,
+      ...(raw === undefined ? {} : { passthrough: { max_completion_tokens: raw } }),
+    };
+    flushSync(() =>
+      root?.render(<SavedProviderEditor initial={{ id, label: 'Validate cap', config }} />),
+    );
+    await page.getByRole('button', { name: 'Edit Validate cap' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await page.getByLabelText('Max Tokens').fill(String(value));
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
+      reject ? config : { ...config, max_completion_tokens: value },
+    );
+    if (reject) {
+      await expect.element(page.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+      expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe(
+        String(value),
+      );
+    } else {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    }
+  },
+);
+
+it.each([null, '{{ token_budget }}', 1.5, Infinity, NaN])(
+  'preserves the existing allowed normal completion value %s on Save',
+  async (value) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const config = { max_completion_tokens: value };
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{ id: 'openai:chat:gpt-5', label: 'Optional cap', config }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: 'Edit Optional cap' }).click();
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
+      JSON.parse(JSON.stringify(config)),
+    );
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  },
+);
