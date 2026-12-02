@@ -2115,7 +2115,7 @@ it.each([
       ...(layer === 'nested'
         ? {
             generationConfig: { maxOutputTokens: 64, topP: 0.8 },
-            [method === 'paste' ? 'max_tokens' : 'maxOutputTokens']: 64,
+            max_tokens: 64,
           }
         : { maxOutputTokens: 64 }),
     });
@@ -2703,3 +2703,46 @@ it('clears a typed native fallback before saving an onward OpenAI provider', asy
   await page.getByRole('button', { name: 'Save Changes' }).click();
   expect(JSON.parse(saved.element().textContent!).config).toEqual({ generationConfig, seed: 7 });
 });
+
+it.each(['paste', 'type'])(
+  'saves a same-family Vertex %s edit without inventing a prompt fallback',
+  async (method) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const config = {
+      projectId: 'fixture-project',
+      region: 'global',
+      seed: 7,
+      generationConfig: { maxOutputTokens: 64, topP: 0.8 },
+    };
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{
+            id: 'vertex:gemini-3.8-flash',
+            label: 'Native draft cap',
+            config,
+          }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: 'Edit Native draft cap' }).click();
+    const model = page.getByLabelText('Model ID', { exact: false });
+    if (method === 'paste') {
+      await model.fill('vertex:chat:gemini-4-argon');
+    } else {
+      await model.fill('');
+      await userEvent.type(model, 'vertex:chat:gemini-4-argon');
+    }
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      id: 'vertex:chat:gemini-4-argon',
+      label: 'Native draft cap',
+      config,
+    });
+    await page.getByRole('button', { name: 'Edit Native draft cap' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+  },
+);

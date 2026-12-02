@@ -115,6 +115,29 @@ export default function VertexConfiguration({
       : sourceLimit;
   };
 
+  const fillMissingNativeLimit = (nextId: string, complete = false) => {
+    if (
+      isVertexTextTarget(sourceId) &&
+      isVertexTextTarget(nextId) &&
+      getVertexTokenRoute(sourceId, config) !== getVertexTokenRoute(nextId, config) &&
+      getVertexTokenLimit({ ...selectedTarget, id: nextId }) === undefined
+    ) {
+      const limit = getTransferLimit();
+      if (limit != null) {
+        // A temporary native "other" route must not create a fallback while typing.
+        // Return true to keep the source draft until a family is known or the input blurs.
+        if (!complete && getVertexTokenRoute(nextId, config) === 'other') {
+          return true;
+        }
+        updateCustomTarget(
+          'config',
+          withVertexTokenLimit({ ...selectedTarget, id: nextId }, limit),
+        );
+      }
+    }
+    return false;
+  };
+
   const returnToNative = (nextId: string) => {
     const limit = getTransferLimit();
     // An uncapped source must not clear settings retained for the native target.
@@ -191,6 +214,17 @@ export default function VertexConfiguration({
             !VERTEX_RESPONSES_PREFIX.startsWith(id)
           ) {
             returnToNative(id);
+          } else if (
+            currentDraft &&
+            sourceId !== id &&
+            isVertexTextTarget(sourceId) &&
+            isVertexTextTarget(id) &&
+            getVertexTokenRoute(id, config) === 'other' &&
+            !sourceId.startsWith(id) &&
+            !VERTEX_RESPONSES_PREFIX.startsWith(id)
+          ) {
+            fillMissingNativeLimit(id, true);
+            setModelDraft({ id, sourceId: id, nativeId: currentDraft.nativeId });
           }
           modelEditLimit.current = undefined;
         }}
@@ -261,20 +295,10 @@ export default function VertexConfiguration({
             updateCustomTarget('id', value);
             return true;
           }
-          if (
-            isVertexTextTarget(sourceId) &&
-            isVertexTextTarget(nextId) &&
-            getVertexTokenRoute(sourceId, config) !== getVertexTokenRoute(nextId, config) &&
-            getVertexTokenLimit({ ...selectedTarget, id: nextId }) === undefined
-          ) {
-            const limit = getTransferLimit();
-            // Fill a missing native-family cap without replacing configured destination limits.
-            if (limit != null) {
-              updateCustomTarget(
-                'config',
-                withVertexTokenLimit({ ...selectedTarget, id: nextId }, limit),
-              );
-            }
+          if (fillMissingNativeLimit(nextId)) {
+            setModelDraft({ id: value, sourceId, nativeId: currentDraft?.nativeId });
+            updateCustomTarget('id', value);
+            return true;
           }
           setModelDraft({ id: value, sourceId: nextId, nativeId: currentDraft?.nativeId });
           modelEditLimit.current = undefined;

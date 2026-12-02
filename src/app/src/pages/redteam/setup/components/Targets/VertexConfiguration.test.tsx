@@ -58,6 +58,59 @@ async function replaceText(
 }
 
 describe('VertexConfiguration', () => {
+  it.each(['paste', 'type'])(
+    'does not create a native fallback while replacing a Gemini ID by %s',
+    async (method) => {
+      const user = userEvent.setup();
+      const config = { generationConfig: { maxOutputTokens: 64, topP: 0.8 }, seed: 7 };
+      render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+      const model = screen.getByLabelText(/Model ID/);
+      if (method === 'paste') {
+        await replaceText(user, model, 'vertex:chat:gemini-4-argon');
+      } else {
+        await user.clear(model);
+        await user.type(model, 'vertex:chat:gemini-4-argon');
+      }
+      await user.tab();
+      expect(savedTarget()).toEqual({ id: 'vertex:chat:gemini-4-argon', config });
+      expect(getVertexTokenLimit(savedTarget())).toBe(64);
+      // Prompt generationConfig replaces the provider layer; no fallback was configured.
+      expect(
+        getVertexTokenLimit({
+          ...savedTarget(),
+          config: { ...savedTarget().config, generationConfig: { stopSequences: ['end'] } },
+        }),
+      ).toBeUndefined();
+    },
+  );
+
+  it.each([
+    { destination: 'vertex:chat-bison', method: 'paste' },
+    { destination: 'vertex:chat-bison', method: 'type' },
+    { destination: 'vertex:custom-text-model', method: 'type' },
+  ])(
+    'commits a missing native cap for $destination only on blur after $method',
+    async ({ destination, method }) => {
+      const user = userEvent.setup();
+      const config = { generationConfig: { maxOutputTokens: 64, topP: 0.8 }, seed: 7 };
+      render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+      const model = screen.getByLabelText(/Model ID/);
+      if (method === 'paste') {
+        await replaceText(user, model, destination);
+      } else {
+        await user.clear(model);
+        await user.type(model, destination);
+      }
+      expect(savedTarget()).toEqual({ id: destination, config });
+      await user.tab();
+      expect(savedTarget()).toEqual({
+        id: destination,
+        config: { ...config, maxOutputTokens: 64 },
+      });
+      expect(getVertexTokenLimit(savedTarget())).toBe(64);
+    },
+  );
+
   it.each([
     { legacy: false, method: 'paste' },
     { legacy: true, method: 'paste' },
@@ -401,6 +454,7 @@ describe('VertexConfiguration', () => {
         await user.clear(model);
         await user.type(model, `vertex:${destination}`);
       }
+      await user.tab();
       expect(savedTarget().config).toEqual({ ...config, maxOutputTokens: 64 });
       expect(getVertexTokenLimit(savedTarget())).toBe(64);
     },
@@ -420,6 +474,7 @@ describe('VertexConfiguration', () => {
     const config = { generationConfig, temperature: 0.25 };
     render(<Editor initial={{ id, config }} />);
     await replaceText(user, screen.getByLabelText(/Model ID/), 'vertex:chat-bison');
+    await user.tab();
     expect(savedTarget().config).toEqual({ ...config, maxOutputTokens: 64 });
   });
 
@@ -478,7 +533,7 @@ describe('VertexConfiguration', () => {
       expect(savedTarget().config).toEqual({
         projectId: 'fixture-project',
         generationConfig: { maxOutputTokens: 64, topP: 0.8 },
-        [method === 'paste' ? 'max_tokens' : 'maxOutputTokens']: 64,
+        [method === 'type with blur' ? 'maxOutputTokens' : 'max_tokens']: 64,
       });
       expect(screen.getByLabelText('Max Tokens')).toHaveValue(64);
       await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'responses');
