@@ -73,7 +73,7 @@ describe('agent fsOperations', () => {
   it('rejects writes through dangling symlinks that escape the root', async () => {
     const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-fs-outside-'));
     const outsideTarget = path.join(outsideDir, 'escaped.js');
-    await fs.symlink(outsideTarget, path.join(rootDir, 'escape.js'));
+    await fs.symlink(outsideTarget, path.join(rootDir, 'escape.js'), 'file');
 
     try {
       await expect(writeFile('escape.js', 'escaped', rootDir)).rejects.toThrow(

@@ -75,6 +75,7 @@ describe('isPathWithinDir', () => {
     await fs.symlink(
       path.join(outsideDir, 'created-later.js'),
       path.join(workspace, 'dangling-symlink'),
+      'file',
     );
 
     await expect(isPathWithinDir('dangling-symlink', workspace)).resolves.toBe(false);
