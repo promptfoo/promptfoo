@@ -32,6 +32,10 @@ factory are excluded, including implicit Omni, Robotics, transcription, Live Tra
 image routes. `google:chat:<model>` is not a supported GenerateContent alias in the
 current factory. Future routing changes must update these route tests.
 
+Tool files can be specified directly (e.g. `file://tools.json`) or selected by a
+template (e.g. `{{ toolFile }}`), individually or in a list. The provider renders
+these references at runtime before loading the files.
+
 Embedded MCP uses the client-only contract; standalone provider transforms and
 `defaultArgs` are not accepted. Set `enabled: true` to enable the runtime client.
 

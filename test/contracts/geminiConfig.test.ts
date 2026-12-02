@@ -16,6 +16,7 @@ describe('portable Gemini configuration', () => {
   const cases: [unknown, boolean][] = [
     [{ id: 'google:gemini-omni-1.1-flash-preview' }, true],
     [{ id: 'vertex:gemini-omni-1.1-flash' }, true],
+    [{ id: 'vertex:gemini-2.5-flash', config: { tools: ['{{ toolFile }}'] } }, true],
     [{ id: 'vertex:chat:gemini-omni-1.1-flash' }, true],
     ...[
       { tools: { googleSearch: {} } },
@@ -32,6 +33,11 @@ describe('portable Gemini configuration', () => {
         tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }],
       },
       { tools: ['file://one.json', 'file://two.yaml'] },
+      { tools: '{{ toolFile }}' },
+      { tools: '{{ directory }}/{{ name }}.json' },
+      { tools: '{{ scheme }}://tools.json' },
+      { tools: 'file:{{ path }}' },
+      { tools: ['file://{{ name }}.yaml', '{{toolFile}}'] },
       { generationConfig: { context: 'context', examples: [{ input: 'in', output: 'out' }] } },
       { generationConfig: { response_schema: { type: 'object' } } },
       // generationConfig is sent verbatim, so Gemini fields without a typed entry stay open.
@@ -162,6 +168,11 @@ describe('portable Gemini configuration', () => {
         ],
       },
       { tools: [{ type: 'function', function: { name: 'lookup' } }, { googleSearch: {} }] },
+      { tools: 'tools.json' },
+      { tools: 'https://example.com/{{ name }}.json' },
+      { tools: '{{   }}' },
+      { tools: '{{ toolFile' },
+      { tools: ['{{ toolFile }}', 'plain text'] },
       { temperature: 'hot' },
       { maxOutputToken: 10 },
       { projectId: 'wrong-service' },
