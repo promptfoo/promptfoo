@@ -14,6 +14,7 @@ import {
   isAzureChatProviderId,
   isNativeModelIdPrefix,
   isVertexTextTarget,
+  normalizeTokenLimitForTransfer,
   transferVertexTokenLimit,
   usesResponsesTokenLimit,
   withVertexTokenLimit,
@@ -110,11 +111,7 @@ export default function VertexConfiguration({
     const sourceLimit = hasTokenLimitField
       ? getVertexTokenLimit(capTarget)
       : (config?.[foundationKey] ?? config?.max_tokens);
-    return typeof sourceLimit === 'string' &&
-      sourceLimit.trim() !== '' &&
-      Number.isSafeInteger(Number(sourceLimit))
-      ? Number(sourceLimit)
-      : sourceLimit;
+    return normalizeTokenLimitForTransfer(sourceLimit);
   };
 
   const fillMissingNativeLimit = (nextId: string, complete = false) => {

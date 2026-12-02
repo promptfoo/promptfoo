@@ -11,6 +11,14 @@ import type { ProviderOptions } from '../../types';
 
 type VertexCap = number | string | null | undefined;
 
+// Convert nonblank safe-integer strings for cap transfers; leave templates unchanged.
+// Callers decide which migrations require normalization.
+export function normalizeTokenLimitForTransfer(value: VertexCap): VertexCap {
+  return typeof value === 'string' && value.trim() !== '' && Number.isSafeInteger(Number(value))
+    ? Number(value)
+    : value;
+}
+
 export function usesResponsesTokenLimit(id = '') {
   return (
     id.startsWith(VERTEX_RESPONSES_PREFIX) || getOpenAiTokenLimitField(id) === 'max_output_tokens'

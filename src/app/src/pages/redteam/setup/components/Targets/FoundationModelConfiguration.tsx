@@ -35,6 +35,7 @@ import {
   isAzureChatProviderId,
   isNativeModelIdPrefix,
   isVertexTextTarget,
+  normalizeTokenLimitForTransfer,
   transferVertexTokenLimit,
   usesNativeGoogleTokenLimit,
   withVertexTokenLimit,
@@ -350,7 +351,8 @@ const FoundationModelConfiguration = ({
       modelId: newId,
       providerId:
         retainedDraftSource &&
-        ((route === undefined && !isAzureChatProviderId(providerId)) ||
+        (tokenLimit === undefined ||
+          (route === undefined && !isAzureChatProviderId(providerId)) ||
           route === 'other' ||
           route === 'google-legacy' ||
           isModelLessOpenAiChat(providerId) ||
@@ -447,6 +449,10 @@ const FoundationModelConfiguration = ({
       !preserveConfiguredDestination &&
       !((destination.native || id.startsWith(VERTEX_RESPONSES_PREFIX)) && tokenLimit === undefined)
     ) {
+      const transferLimit =
+        sourceIsNative && tokenLimitKey !== destination.key
+          ? normalizeTokenLimitForTransfer(tokenLimit)
+          : tokenLimit;
       if (
         !apiMode &&
         !destinationIsKnown &&
@@ -455,7 +461,7 @@ const FoundationModelConfiguration = ({
           (sourceIsNative && hasNativeTokenLimitFallback(sourceTarget)))
       ) {
         // Partial IDs can still need a retained alias or inactive native fallback.
-        const config = transferVertexTokenLimit(selectedTarget, id, tokenLimit);
+        const config = transferVertexTokenLimit(selectedTarget, id, transferLimit);
         // Carry explicit null through partial IDs instead of activating a legacy fallback.
         updateCustomTarget(
           'config',
@@ -470,10 +476,10 @@ const FoundationModelConfiguration = ({
         }
         updateCustomTarget(
           'config',
-          withVertexTokenLimit({ ...selectedTarget, id, config }, tokenLimit),
+          withVertexTokenLimit({ ...selectedTarget, id, config }, transferLimit),
         );
       } else {
-        updateTokenLimit(destination.key, tokenLimit, migrationFields);
+        updateTokenLimit(destination.key, transferLimit, migrationFields);
       }
     }
     lastEditedTarget.current = { id, providerType };

@@ -58,6 +58,98 @@ async function replaceText(
 }
 
 describe('VertexConfiguration', () => {
+  it.each(['paste', 'type'])('preserves ordinary OpenAI numeric strings by %s', async (method) => {
+    const user = userEvent.setup();
+    render(
+      <Editor
+        foundation
+        initial={{ id: 'openai:chat:gpt-6-luna', config: { max_completion_tokens: '128' } }}
+      />,
+    );
+    const input = screen.getByLabelText(/Model ID/);
+    const id = 'openai:responses:gpt-6-luna';
+    if (method === 'type') {
+      await user.clear(input);
+      await user.type(input, id);
+    } else {
+      await replaceText(user, input, id);
+    }
+    await user.tab();
+    expect(savedTarget()).toEqual({ id, config: { max_output_tokens: '128' } });
+  });
+
+  it('preserves Bedrock numeric strings during an API switch', async () => {
+    const user = userEvent.setup();
+    const updates: [string, unknown][] = [];
+    render(
+      <FoundationModelConfiguration
+        selectedTarget={{ id: 'bedrock:openai.gpt-oss-120b-1:0', config: { max_tokens: '128' } }}
+        updateCustomTarget={(field, value) => {
+          updates.push([field, value]);
+        }}
+        providerType="bedrock"
+      />,
+    );
+    await user.selectOptions(screen.getByLabelText(/Bedrock API/i), 'responses');
+    expect(updates).toContainEqual(['config', { max_output_tokens: '128' }]);
+  });
+
+  it.each(['paste', 'type'])(
+    'keeps the uncapped owner until a Responses-only ID completes by %s',
+    async (method) => {
+      const user = userEvent.setup();
+      const config = { max_completion_tokens: 64, max_output_tokens: 128 };
+      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const input = screen.getByLabelText(/Model ID/);
+      const id = 'openai:gpt-5.4-pro';
+      if (method === 'type') {
+        await user.clear(input);
+        await user.type(input, id);
+      } else {
+        await replaceText(user, input, id);
+      }
+      await user.tab();
+      expect(savedTarget()).toEqual({ id, config });
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      expect(screen.getByLabelText('Max Output Tokens')).toHaveValue(128);
+    },
+  );
+
+  it.each(
+    [
+      { id: 'openai:responses:gpt-6-luna', value: '128', key: 'max_output_tokens', expected: 128 },
+      { id: 'vertex:claude-sonnet-5-5', value: '128', key: 'max_tokens', expected: 128 },
+      {
+        id: 'openai:responses:gpt-6-luna',
+        value: '{{ budget }}',
+        key: 'max_output_tokens',
+        expected: '{{ budget }}',
+      },
+      { id: 'google:gemini-4-argon', value: '128', key: 'maxOutputTokens', expected: '128' },
+      { id: 'vertex:gemini-4-argon', value: '128', key: 'maxOutputTokens', expected: '128' },
+    ].flatMap((row) => ['paste', 'type'].map((method) => ({ ...row, method }))),
+  )(
+    'preserves numeric-string migration semantics for $id ($method, $value)',
+    async ({ id, value, key, expected, method }) => {
+      const user = userEvent.setup();
+      render(
+        <Editor
+          foundation
+          initial={{ id: 'google:gemini-3.8-flash', config: { maxOutputTokens: value } }}
+        />,
+      );
+      const input = screen.getByLabelText(/Model ID/);
+      if (method === 'type') {
+        await user.clear(input);
+        await user.type(input, id);
+      } else {
+        await replaceText(user, input, id);
+      }
+      await user.tab();
+      expect(savedTarget()).toEqual({ id, config: { [key]: expected } });
+    },
+  );
+
   it.each(
     ['google', 'palm'].flatMap((family) => ['paste', 'type'].map((method) => ({ family, method }))),
   )(

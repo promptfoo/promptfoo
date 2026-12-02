@@ -3369,3 +3369,50 @@ it.each(
     }
   },
 );
+
+it.each(
+  [
+    {
+      id: 'openai:gpt-5.4-pro',
+      config: { max_completion_tokens: 64, max_output_tokens: 128 },
+      expected: { max_completion_tokens: 64, max_output_tokens: 128 },
+    },
+    {
+      id: 'openai:responses:gpt-6-luna',
+      config: { maxOutputTokens: '128' },
+      expected: { max_output_tokens: 128 },
+    },
+  ].flatMap((row) => ['paste', 'type'].map((method) => ({ ...row, method }))),
+)(
+  'saves the uncapped owner and numeric-string migration contract for $id by $method',
+  async ({ id, config, expected, method }) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const label = 'Uncapped owner';
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor initial={{ id: 'google:gemini-3.8-flash', label, config }} />,
+      ),
+    );
+    await page.getByRole('button', { name: `Edit ${label}` }).click();
+    const input = page.getByLabelText('Model ID', { exact: false });
+    if (method === 'type') {
+      await input.fill('');
+      await userEvent.type(input, id);
+    } else {
+      await input.fill(id);
+    }
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      id,
+      label,
+      config: expected,
+    });
+    await page.getByRole('button', { name: `Edit ${label}` }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Output Tokens').element() as HTMLInputElement).value).toBe(
+      '128',
+    );
+  },
+);
