@@ -226,7 +226,7 @@ export default function VertexConfiguration({
           // user finishes it before choosing which retained config layer to update.
           if (
             currentDraft &&
-            sourceId.startsWith('vertex:') &&
+            (sourceId.startsWith('vertex:') || hasTokenLimitField) &&
             !id.startsWith('vertex:') &&
             id.includes(':') &&
             getVertexTokenRoute(id, config) === undefined &&
@@ -291,7 +291,7 @@ export default function VertexConfiguration({
             (isNativeModelIdPrefix(sourceId, nextId) &&
               (sourceId.startsWith('vertex:') ||
                 getVertexTokenRoute(nextId, config) === undefined)) ||
-            (sourceId.startsWith('vertex:') &&
+            ((sourceId.startsWith('vertex:') || hasTokenLimitField) &&
               !nextId.startsWith('vertex:') &&
               getVertexTokenRoute(nextId, config) === undefined &&
               !isAzureChatProviderId(nextId));

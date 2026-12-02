@@ -58,6 +58,94 @@ async function replaceText(
 }
 
 describe('VertexConfiguration', () => {
+  it.each([
+    { model: 'gpt-5', method: 'paste' },
+    { model: 'gpt-5', method: 'type' },
+    { model: 'gpt-4.1', method: 'paste' },
+    { model: 'gpt-4.1', method: 'type' },
+  ])(
+    'preserves a dormant Google completion cap for $model by $method',
+    async ({ model, method }) => {
+      const user = userEvent.setup();
+      const config = { max_completion_tokens: 64 };
+      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const input = screen.getByLabelText(/Model ID/);
+      const id = `openai:chat:${model}`;
+      if (method === 'type') {
+        await user.clear(input);
+        await user.type(input, id);
+      } else {
+        await replaceText(user, input, id);
+      }
+      await user.tab();
+      expect(savedTarget()).toEqual({ id, config });
+    },
+  );
+
+  it.each(['openai:chat', 'openai:chat:'])(
+    'commits a dormant Google completion cap when choosing %s on blur',
+    async (id) => {
+      const user = userEvent.setup();
+      const config = { max_completion_tokens: 64 };
+      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const input = screen.getByLabelText(/Model ID/);
+      await user.clear(input);
+      await user.type(input, id);
+      await user.tab();
+      expect(savedTarget()).toEqual({ id, config });
+      await user.click(screen.getByText('Advanced Configuration'));
+      expect(screen.getByLabelText('Max Tokens')).toHaveValue(64);
+    },
+  );
+
+  it.each([
+    { completion: undefined, method: 'paste' },
+    { completion: undefined, method: 'type' },
+    { completion: null, method: 'paste' },
+    { completion: null, method: 'type' },
+    { completion: 72, method: 'paste' },
+    { completion: 72, method: 'type' },
+  ])(
+    'keeps a known external owner over dormant native caps ($method, completion=$completion)',
+    async ({ completion, method }) => {
+      const user = userEvent.setup();
+      const config = {
+        max_tokens: 48,
+        maxOutputTokens: 128,
+        generationConfig: { maxOutputTokens: 64 },
+        ...(completion !== undefined && { max_completion_tokens: completion }),
+      };
+      render(<Editor initial={{ id: 'openai:chat:gpt-5', config }} />);
+      const input = screen.getByLabelText(/Model ID/);
+      const id = 'google:gemini-3.8-flash';
+      if (method === 'type') {
+        await user.clear(input);
+        await user.type(input, id);
+      } else {
+        await replaceText(user, input, id);
+      }
+      await user.tab();
+      expect(savedTarget()).toEqual({
+        id,
+        config: { ...config, generationConfig: { maxOutputTokens: completion ?? 64 } },
+      });
+      await user.click(screen.getByText('Advanced Configuration'));
+      expect(screen.getByLabelText('Max Tokens')).toHaveValue(completion ?? 64);
+    },
+  );
+
+  it('commits a completed unknown destination from a known external owner on blur', async () => {
+    const user = userEvent.setup();
+    const config = { max_completion_tokens: 72, max_tokens: 48, maxOutputTokens: 128 };
+    render(<Editor initial={{ id: 'openai:chat:gpt-5', config }} />);
+    const input = screen.getByLabelText(/Model ID/);
+    const id = 'anthropic:messages:claude-sonnet-5-5';
+    await user.clear(input);
+    await user.type(input, id);
+    await user.tab();
+    expect(savedTarget()).toEqual({ id, config: { ...config, max_tokens: 72 } });
+  });
+
   it('keeps the draft origin while the optional Chat selector has no final colon', async () => {
     const user = userEvent.setup();
     const config = { generationConfig: { maxOutputTokens: 64, topP: 0.8 } };

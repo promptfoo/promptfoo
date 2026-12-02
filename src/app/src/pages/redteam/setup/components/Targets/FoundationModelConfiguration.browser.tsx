@@ -3211,3 +3211,70 @@ it.each([
     expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
   },
 );
+
+it.each([
+  { model: 'gpt-5', method: 'paste' },
+  { model: 'gpt-5', method: 'type' },
+  { model: 'gpt-4.1', method: 'paste' },
+  { model: 'gpt-4.1', method: 'type' },
+])('saves a dormant Google completion cap for $model by $method', async ({ model, method }) => {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  const config = { max_completion_tokens: 64 };
+  flushSync(() =>
+    root?.render(
+      <SavedProviderEditor
+        initial={{ id: 'google:gemini-3.8-flash', label: 'Dormant Google cap', config }}
+      />,
+    ),
+  );
+  await page.getByRole('button', { name: 'Edit Dormant Google cap' }).click();
+  const input = page.getByLabelText('Model ID', { exact: false });
+  const id = `openai:chat:${model}`;
+  if (method === 'type') {
+    await input.fill('');
+    await userEvent.type(input, id);
+  } else {
+    await input.fill(id);
+  }
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    id,
+    label: 'Dormant Google cap',
+    config,
+  });
+  await page.getByRole('button', { name: 'Edit Dormant Google cap' }).click();
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe(
+    model === 'gpt-5' ? '64' : '',
+  );
+});
+
+it.each(['paste', 'type'])(
+  'retains a known external owner over dormant native caps after remount by %s',
+  async (method) => {
+    const config = {
+      max_tokens: 48,
+      maxOutputTokens: 128,
+      generationConfig: { maxOutputTokens: 64 },
+    };
+    renderEditor({ id: 'openai:chat:gpt-5', config }, false, 'redteam', 'vertex');
+    const input = page.getByLabelText('Model ID', { exact: false });
+    const id = 'google:gemini-3.8-flash';
+    if (method === 'type') {
+      await input.fill('');
+      await userEvent.type(input, id);
+    } else {
+      await input.fill(id);
+    }
+    await userEvent.tab();
+    const saved = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+    expect(saved).toEqual({ id, config });
+    flushSync(() => root?.unmount());
+    container?.remove();
+    renderEditor(saved, false, 'redteam', 'vertex');
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+  },
+);

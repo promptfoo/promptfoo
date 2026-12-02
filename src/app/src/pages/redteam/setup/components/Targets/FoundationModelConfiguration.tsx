@@ -228,6 +228,8 @@ const getBedrockApiError = (apiMode: BedrockApiMode, modelId: string): string | 
   return undefined;
 };
 
+const isModelLessOpenAiChat = (id?: string) => id === 'openai:chat' || id === 'openai:chat:';
+
 const isServerConfigured = (server: MCPServerConfig): boolean =>
   Boolean(server.command || server.path || server.url);
 
@@ -350,6 +352,7 @@ const FoundationModelConfiguration = ({
         retainedDraftSource &&
         ((route === undefined && !isAzureChatProviderId(providerId)) ||
           route === 'other' ||
+          isModelLessOpenAiChat(providerId) ||
           (ordinaryOpenAiDraftSource && modelDraft.providerId.startsWith(providerId)))
           ? modelDraft.providerId
           : providerId,
@@ -401,7 +404,8 @@ const FoundationModelConfiguration = ({
     const sourceFields =
       nativeDraftSource &&
       sourceId !== selectedTarget.id &&
-      getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === undefined &&
+      (getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === undefined ||
+        isModelLessOpenAiChat(selectedTarget.id)) &&
       destinationIsKnown &&
       !destination.native &&
       hasNativeTokenLimitFallback(sourceTarget)
@@ -412,14 +416,15 @@ const FoundationModelConfiguration = ({
       (field) => field !== destination.key && selectedTarget.config?.[field] !== undefined,
     );
     const preserveConfiguredDestination =
-      !apiMode &&
-      selectedTarget.id?.startsWith('openai:') &&
-      getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === undefined &&
-      tokenLimit == null &&
-      (!retainedDraftSource ||
-        resolveTokenLimit(apiMode, selectedTarget.id, selectedTarget.config, ownsNative).value ===
-          tokenLimit) &&
-      destination.value !== undefined;
+      destination.value !== undefined &&
+      ((retainedDraftSource && tokenLimit === undefined) ||
+        (!apiMode &&
+          selectedTarget.id?.startsWith('openai:') &&
+          getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === undefined &&
+          tokenLimit == null &&
+          (!retainedDraftSource ||
+            resolveTokenLimit(apiMode, selectedTarget.id, selectedTarget.config, ownsNative)
+              .value === tokenLimit)));
     // An uncapped source must not erase existing native destination settings.
     if (
       (tokenLimitKey !== destination.key ||
@@ -433,6 +438,7 @@ const FoundationModelConfiguration = ({
         !completeDraft &&
         (!destinationIsKnown ||
           destinationRoute === 'other' ||
+          isModelLessOpenAiChat(id) ||
           (ordinaryOpenAiDraftSource && modelDraft.providerId.startsWith(id)))
       ) &&
       !preserveConfiguredDestination &&
