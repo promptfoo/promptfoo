@@ -27,6 +27,18 @@ describe('portable Bedrock Converse configuration', () => {
   const cases: [unknown, boolean][] = [
     ...[
       { tools: [{ name: 'lookup', parameters: { type: 'object' } }] },
+      { tools: [{ name: 'empty', parameters: {} }, { name: 'omitted' }] },
+      {
+        tools: [{ name: 'lookup', input_schema: { type: 'object', additionalProperties: false } }],
+      },
+      {
+        tools: [
+          {
+            type: 'function',
+            function: { name: 'lookup', strict: false, parameters: { type: 'object' } },
+          },
+        ],
+      },
       { tools: ['file://one.json', 'file://two.yaml'] },
       {
         tools: [
@@ -151,6 +163,11 @@ describe('portable Bedrock Converse configuration', () => {
       ...[null, [], {}, { type: 'string' }].map((json) => ({
         tools: [{ toolSpec: { name: 'lookup', inputSchema: { json } } }],
       })),
+      ...[null, [], { properties: {} }, { type: 'string' }, { type: 'array' }].flatMap((schema) => [
+        { tools: [{ type: 'function', function: { name: 'lookup', parameters: schema } }] },
+        { tools: [{ name: 'lookup', parameters: schema }] },
+        { tools: [{ name: 'lookup', input_schema: schema }] },
+      ]),
       { tools: [{ type: 'function', function: { name: 'lookup', strict: 'true' } }] },
       { streaming: true },
       { thinking: { type: 'enabled' } },

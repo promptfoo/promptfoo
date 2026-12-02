@@ -147,11 +147,26 @@ export interface BedrockConverseToolConfig {
     name: string;
     description?: string;
     parameters?: Record<string, unknown>;
+    strict?: boolean;
   };
-  // Support for Anthropic format
+  // Support for Anthropic and shorthand formats
   name?: string;
   description?: string;
   input_schema?: Record<string, unknown>;
+  parameters?: Record<string, unknown>;
+}
+
+// File and prompt tools can reach the converter without portable config validation.
+function converseToolInput(schema: Record<string, unknown> = {}): DocumentType {
+  if (schema && typeof schema === 'object' && !Array.isArray(schema)) {
+    if (schema.type === 'object') {
+      return schema as DocumentType;
+    }
+    if (Object.keys(schema).length === 0) {
+      return { type: 'object', properties: {} };
+    }
+  }
+  throw new Error('Bedrock Converse tool input schemas must declare type: object');
 }
 
 /**
@@ -171,37 +186,22 @@ function convertToolsToConverseFormat(tools: BedrockConverseToolConfig[]): Tool[
         toolSpec: {
           name: tool.function.name,
           ...(tool.function.description ? { description: tool.function.description } : {}),
-          inputSchema: {
-            json: (tool.function.parameters || { type: 'object', properties: {} }) as DocumentType,
-          },
+          ...(tool.function.strict === undefined ? {} : { strict: tool.function.strict }),
+          inputSchema: { json: converseToolInput(tool.function.parameters) },
         },
-      } as Tool;
+      };
     }
 
-    // Shorthand tool format (has 'name' and 'parameters' but no 'input_schema')
-    if (tool.name && 'parameters' in tool && !('input_schema' in tool)) {
-      return {
-        toolSpec: {
-          name: tool.name,
-          description: tool.description,
-          inputSchema: {
-            json: (tool.parameters || { type: 'object', properties: {} }) as DocumentType,
-          },
-        },
-      } as Tool;
-    }
-
-    // Anthropic format (has 'name' and 'input_schema')
+    // Anthropic input_schema takes precedence over shorthand parameters.
     if (tool.name) {
+      const schema = 'input_schema' in tool ? tool.input_schema : tool.parameters;
       return {
         toolSpec: {
           name: tool.name,
           description: tool.description,
-          inputSchema: {
-            json: (tool.input_schema || {}) as DocumentType,
-          },
+          inputSchema: { json: converseToolInput(schema) },
         },
-      } as Tool;
+      };
     }
 
     throw new Error(`Invalid tool configuration: ${JSON.stringify(tool)}`);

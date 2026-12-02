@@ -18,11 +18,14 @@ endpoint, guardrails, sampling aliases, thinking, Nova reasoning, service tiers,
 MCP, the three tool formats, tool choices, and callback strings. The config does
 not toggle streaming; streaming uses a separate runtime entry point.
 Tool files and template strings are retained for execution. Native Converse tools
-accept an optional boolean `toolSpec.strict`. Their `inputSchema.json` must declare
-`type: object`; nested schema keywords and `additionalModelRequestFields` remain
-open JSON. Runtime callback functions are excluded. No defaults, credentials,
-file reads or SDK initialization occur in the portable layer; omitted credentials
-retain the runtime provider chain.
+require `type: object` in `toolSpec.inputSchema.json`. OpenAI `function.parameters`,
+Anthropic `input_schema`, and shorthand `parameters` follow the same rule, but may
+be omitted or set to `{}` for no-argument tools. The provider supplies an empty
+object schema at runtime in those cases. It maps OpenAI `function.strict` to
+`toolSpec.strict` when supplied. Nested schema keywords and
+`additionalModelRequestFields` remain open JSON. Runtime callback functions are
+excluded. No defaults, credentials, file reads or SDK initialization occur in the
+portable layer; omitted credentials retain the runtime provider chain.
 
 Model-specific thinking/sampling restrictions remain runtime decisions. The schema
 does not add fields from pending PR #11568 (such as request metadata or output

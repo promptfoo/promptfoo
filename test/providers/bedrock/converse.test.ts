@@ -1713,6 +1713,50 @@ Third line`;
       );
     });
 
+    it('preserves explicit OpenAI strict flags and supplies object schemas for no-argument tools', async () => {
+      const provider = new AwsBedrockConverseProvider('anthropic.claude-3-5-sonnet-20241022-v2:0', {
+        config: {
+          region: 'us-east-1',
+          tools: [
+            { type: 'function', function: { name: 'strict', strict: true, parameters: {} } },
+            { type: 'function', function: { name: 'loose', strict: false } },
+            { type: 'function', function: { name: 'unspecified' } },
+            { name: 'anthropic', input_schema: {} },
+            { name: 'shorthand', parameters: {} },
+            { name: 'noArgs' },
+          ],
+        },
+      });
+      mockSend.mockResolvedValueOnce(createMockConverseResponse('Test'));
+      await provider.callApi('Synthetic tool test');
+      const { ConverseCommand } = (await import(
+        '@aws-sdk/client-bedrock-runtime'
+      )) as unknown as MockBedrockModule;
+      const tools = ConverseCommand.mock.calls.at(-1)?.[0].toolConfig.tools;
+      const inputSchema = { json: { type: 'object', properties: {} } };
+      expect(tools).toEqual([
+        { toolSpec: { name: 'strict', strict: true, inputSchema } },
+        { toolSpec: { name: 'loose', strict: false, inputSchema } },
+        { toolSpec: { name: 'unspecified', inputSchema } },
+        { toolSpec: { name: 'anthropic', inputSchema } },
+        { toolSpec: { name: 'shorthand', inputSchema } },
+        { toolSpec: { name: 'noArgs', inputSchema } },
+      ]);
+      expect(tools[2].toolSpec).not.toHaveProperty('strict');
+    });
+
+    it.each([
+      { type: 'function' as const, function: { name: 'lookup', parameters: { type: 'array' } } },
+      { name: 'lookup', input_schema: { type: 'string' } },
+      { name: 'lookup', parameters: { properties: {} } },
+    ])('rejects an invalid resolved tool schema before sending: %j', async (tool) => {
+      const provider = new AwsBedrockConverseProvider('anthropic.claude-3-5-sonnet-20241022-v2:0', {
+        config: { region: 'us-east-1', tools: [tool] },
+      });
+      await expect(provider.callApi('Synthetic tool test')).rejects.toThrow('type: object');
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+
     it.each(['Search the web', ''])(
       'converts an OpenAI tool with description %j',
       async (description) => {

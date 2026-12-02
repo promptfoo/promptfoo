@@ -5,6 +5,8 @@ import { McpClientConfigInputSchema } from './mcp.js';
 
 const JsonObject = z.record(z.string(), z.json());
 const ToolInputSchema = z.object({ type: z.literal('object') }).catchall(z.json());
+// The converter supplies an empty object schema for no-argument tools.
+const OptionalToolInput = z.union([ToolInputSchema, z.strictObject({})]).optional();
 const NamedTool = z.strictObject({ name: z.string() });
 const Tool = z.union([
   z.strictObject({
@@ -20,15 +22,15 @@ const Tool = z.union([
     function: z.strictObject({
       name: z.string(),
       description: z.string().optional(),
-      parameters: JsonObject.optional(),
+      parameters: OptionalToolInput,
       strict: z.boolean().optional(),
     }),
   }),
   z.strictObject({
     name: z.string(),
     description: z.string().optional(),
-    input_schema: JsonObject.optional(),
-    parameters: JsonObject.optional(),
+    input_schema: OptionalToolInput,
+    parameters: OptionalToolInput,
   }),
 ]);
 const ToolChoice = z.union([z.enum(['auto', 'any', 'none']), z.strictObject({ tool: NamedTool })]);
