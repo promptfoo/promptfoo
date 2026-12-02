@@ -270,7 +270,10 @@ export default function VertexConfiguration({
             const limit = getTransferLimit();
             // Fill a missing native-family cap without replacing configured destination limits.
             if (limit != null) {
-              updateCustomTarget('config', transferVertexTokenLimit(capTarget, nextId, limit));
+              updateCustomTarget(
+                'config',
+                withVertexTokenLimit({ ...selectedTarget, id: nextId }, limit),
+              );
             }
           }
           setModelDraft({ id: value, sourceId: nextId, nativeId: currentDraft?.nativeId });

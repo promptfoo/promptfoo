@@ -58,6 +58,77 @@ async function replaceText(
 }
 
 describe('VertexConfiguration', () => {
+  it.each([
+    { destination: 'meta/llama-4-maverick-17b-128e-instruct-maas', method: 'paste' },
+    { destination: 'meta/llama-4-maverick-17b-128e-instruct-maas', method: 'type' },
+    { destination: 'chat-bison', method: 'paste' },
+    { destination: 'chat-bison', method: 'type' },
+  ])(
+    'writes a supported native cap when switching to $destination by $method',
+    async ({ destination, method }) => {
+      const user = userEvent.setup();
+      const config =
+        destination === 'chat-bison'
+          ? { generationConfig: { maxOutputTokens: 64, topP: 0.8 } }
+          : { passthrough: { generationConfig: { maxOutputTokens: 64, topP: 0.8 }, seed: 7 } };
+      render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+      const model = screen.getByLabelText(/Model ID/);
+      if (method === 'paste') {
+        await replaceText(user, model, `vertex:${destination}`);
+      } else {
+        await user.clear(model);
+        await user.type(model, `vertex:${destination}`);
+      }
+      expect(savedTarget().config).toEqual({ ...config, maxOutputTokens: 64 });
+      expect(getVertexTokenLimit(savedTarget())).toBe(64);
+    },
+  );
+
+  it.each([
+    {
+      id: 'vertex:interactions:gemini-omni-flash-preview',
+      generationConfig: { max_output_tokens: 64, top_p: 0.8 },
+    },
+    {
+      id: 'vertex:meta/llama-4-maverick-17b-128e-instruct-maas',
+      generationConfig: { maxOutputTokens: 64, topP: 0.8 },
+    },
+  ])('writes the PaLM native cap from a nested $id source', async ({ id, generationConfig }) => {
+    const user = userEvent.setup();
+    const config = { generationConfig, temperature: 0.25 };
+    render(<Editor initial={{ id, config }} />);
+    await replaceText(user, screen.getByLabelText(/Model ID/), 'vertex:chat-bison');
+    expect(savedTarget().config).toEqual({ ...config, maxOutputTokens: 64 });
+  });
+
+  it.each([
+    { destination: 'meta/llama-4-maverick-17b-128e-instruct-maas', cap: 32 },
+    { destination: 'meta/llama-4-maverick-17b-128e-instruct-maas', cap: null },
+    { destination: 'chat-bison', cap: 32 },
+    { destination: 'chat-bison', cap: null },
+  ])('preserves configured native $destination cap $cap', async ({ destination, cap }) => {
+    const user = userEvent.setup();
+    const config = {
+      maxOutputTokens: cap,
+      passthrough: { generationConfig: { maxOutputTokens: 64, topP: 0.8 } },
+    };
+    render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+    await replaceText(user, screen.getByLabelText(/Model ID/), `vertex:${destination}`);
+    expect(savedTarget().config).toEqual(config);
+    expect(getVertexTokenLimit(savedTarget())).toBe(cap);
+  });
+
+  it.each(['meta/llama-4-maverick-17b-128e-instruct-maas', 'chat-bison'])(
+    'keeps the existing Claude-origin legacy cap shape when switching to %s',
+    async (destination) => {
+      const user = userEvent.setup();
+      const config = { max_tokens: 64, temperature: 0.25 };
+      render(<Editor initial={{ id: 'vertex:claude-sonnet-4-5-latest', config }} />);
+      await replaceText(user, screen.getByLabelText(/Model ID/), `vertex:${destination}`);
+      expect(savedTarget().config).toEqual(config);
+    },
+  );
+
   it.each(['paste', 'type', 'type with blur'])(
     'carries an edited nested Gemini cap to an uncapped native Claude model by %s',
     async (method) => {
@@ -85,7 +156,7 @@ describe('VertexConfiguration', () => {
       expect(savedTarget().config).toEqual({
         projectId: 'fixture-project',
         generationConfig: { maxOutputTokens: 64, topP: 0.8 },
-        max_tokens: 64,
+        [method === 'paste' ? 'max_tokens' : 'maxOutputTokens']: 64,
       });
       expect(screen.getByLabelText('Max Tokens')).toHaveValue(64);
       await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'responses');

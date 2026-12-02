@@ -2113,7 +2113,10 @@ it.each([
       region: 'global',
       temperature: 0.25,
       ...(layer === 'nested'
-        ? { generationConfig: { maxOutputTokens: 64, topP: 0.8 }, max_tokens: 64 }
+        ? {
+            generationConfig: { maxOutputTokens: 64, topP: 0.8 },
+            [method === 'paste' ? 'max_tokens' : 'maxOutputTokens']: 64,
+          }
         : { maxOutputTokens: 64 }),
     });
     await page.getByRole('button', { name: 'Edit Native family cap' }).click();
@@ -2137,5 +2140,67 @@ it.each([
     expect((page.getByLabelText('Max Output Tokens').element() as HTMLInputElement).value).toBe(
       '64',
     );
+  },
+);
+
+it.each([
+  { destination: 'meta/llama-4-maverick-17b-128e-instruct-maas', method: 'paste' },
+  { destination: 'meta/llama-4-maverick-17b-128e-instruct-maas', method: 'type' },
+  { destination: 'chat-bison', method: 'paste' },
+  { destination: 'chat-bison', method: 'type' },
+])(
+  'saves a supported native destination cap for $destination by $method',
+  async ({ destination, method }) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const config = {
+      projectId: 'fixture-project',
+      region: 'us-east5',
+      temperature: 0.25,
+      ...(destination === 'chat-bison'
+        ? { generationConfig: { maxOutputTokens: 64, topP: 0.8 } }
+        : { passthrough: { generationConfig: { maxOutputTokens: 64, topP: 0.8 }, seed: 7 } }),
+    };
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{ id: 'vertex:gemini-3.8-flash', label: 'Native destination cap', config }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: 'Edit Native destination cap' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+    const model = page.getByLabelText('Model ID', { exact: false });
+    if (method === 'paste') {
+      await model.fill(`vertex:${destination}`);
+    } else {
+      await model.fill('');
+      await userEvent.type(model, `vertex:${destination}`);
+    }
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    const saved = page.getByTestId('saved-target');
+    expect(JSON.parse(saved.element().textContent!)).toEqual({
+      id: `vertex:${destination}`,
+      label: 'Native destination cap',
+      config: { ...config, maxOutputTokens: 64 },
+    });
+    await page.getByRole('button', { name: 'Edit Native destination cap' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+    await page.getByLabelText('Vertex AI API').selectOptions('responses');
+    await page.getByLabelText('Model ID', { exact: false }).fill('gpt-6-luna');
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(saved.element().textContent!)).toEqual({
+      id: 'vertex:responses:gpt-6-luna',
+      label: 'Native destination cap',
+      config: {
+        region: 'global',
+        projectId: 'fixture-project',
+        max_output_tokens: 64,
+        store: false,
+      },
+    });
   },
 );
