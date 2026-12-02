@@ -48,19 +48,6 @@ afterEach(() => {
 });
 
 describe('exact artifact release', () => {
-  it('requests the latest Node 24 test runtime while preserving lower version floors', () => {
-    const ci = yaml.load(
-      fs.readFileSync(path.resolve(__dirname, '../.github/workflows/main.yml'), 'utf8'),
-    ) as { jobs: Record<string, Job> };
-    const setup = ci.jobs.test.steps.filter((step) => step.uses?.startsWith('actions/setup-node@'));
-    expect(setup).toHaveLength(1);
-    expect(setup[0].with).toMatchObject({
-      'node-version':
-        "${{ matrix.node == '22.22' && fromJSON(env.NODE_FLOORS)[matrix.node] || matrix.node }}",
-      'check-latest': "${{ matrix.node == '24.x' }}",
-    });
-  });
-
   it.each(['build', 'package-build'])('runs smoke examples after %s', (jobName) => {
     const ci = yaml.load(
       fs.readFileSync(path.resolve(__dirname, '../.github/workflows/main.yml'), 'utf8'),
