@@ -53,7 +53,7 @@ export function getVertexTokenRoute(id = '', config?: VertexConfig) {
         : 'max_tokens';
     }
     if (getOpenAiTokenLimitField(id, config) === 'max_completion_tokens') {
-      return 'gpt6-chat';
+      return 'azure-gpt6-chat';
     }
     return undefined;
   }
@@ -125,17 +125,20 @@ function getVertexTokenField(
   // Older drafts used max_tokens. Editing a legacy-only draft writes a supported field.
   const top = tokenField(config, 'maxOutputTokens', max_tokens);
   switch (route) {
-    case 'gpt6-chat': {
+    case 'gpt6-chat':
+    case 'azure-gpt6-chat': {
       // resolveGpt6ChatOutputCap selects a field before applying null suppression.
       const normal = tokenField(config, 'max_completion_tokens');
       const raw = tokenField(passthrough ?? {}, 'max_tokens');
       // Match explicit provider endpoint precedence without reading server environment state.
       const apiHost = config.apiHost || (!config.apiBaseUrl && env?.OPENAI_API_HOST);
-      const openRouter = isOpenRouterEndpoint(
-        apiHost
-          ? `https://${apiHost}/v1`
-          : config.apiBaseUrl || env?.OPENAI_API_BASE_URL || env?.OPENAI_BASE_URL || '',
-      );
+      const openRouter =
+        route === 'gpt6-chat' &&
+        isOpenRouterEndpoint(
+          apiHost
+            ? `https://${apiHost}/v1`
+            : config.apiBaseUrl || env?.OPENAI_API_BASE_URL || env?.OPENAI_BASE_URL || '',
+        );
       return (
         [
           tokenField(passthrough ?? {}, 'max_completion_tokens'),
@@ -233,7 +236,7 @@ export function withVertexTokenLimit(target: ProviderOptions, value: number | st
     return config;
   }
 
-  if (route === 'gpt6-chat') {
+  if (route === 'gpt6-chat' || route === 'azure-gpt6-chat') {
     delete config.max_tokens;
     delete config.max_completion_tokens;
     delete passthrough?.max_tokens;
@@ -285,7 +288,7 @@ export function transferVertexTokenLimit(source: ProviderOptions, id: string, va
   const key =
     route === 'responses'
       ? 'max_output_tokens'
-      : route === 'max_completion_tokens' || route === 'gpt6-chat'
+      : route === 'max_completion_tokens' || route === 'gpt6-chat' || route === 'azure-gpt6-chat'
         ? 'max_completion_tokens'
         : 'max_tokens';
   return { ...source.config, [key]: value };

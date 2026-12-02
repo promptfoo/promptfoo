@@ -83,6 +83,9 @@ export default function VertexConfiguration({
   const { id, config } = selectedTarget;
   const isResponses = id.startsWith(VERTEX_RESPONSES_PREFIX);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
+  const modelEditLimit = useRef<{ value: ReturnType<typeof getVertexTokenLimit> } | undefined>(
+    undefined,
+  );
   const [modelDraft, setModelDraft] = useState<{
     id: string;
     sourceId: string;
@@ -98,6 +101,9 @@ export default function VertexConfiguration({
   );
 
   const getTransferLimit = () => {
+    if (modelEditLimit.current) {
+      return modelEditLimit.current.value;
+    }
     const foundationKey = getOpenAiTokenLimitField(sourceId, config) ?? 'max_tokens';
     const sourceLimit = hasTokenLimitField
       ? getVertexTokenLimit(capTarget)
@@ -121,6 +127,7 @@ export default function VertexConfiguration({
   const switchRoute = (nextId: string) => {
     const nextIsResponses = nextId.startsWith(VERTEX_RESPONSES_PREFIX);
     const limit = getTransferLimit();
+    modelEditLimit.current = undefined;
     setModelDraft(undefined);
     const { projectId, credentials, keyFilename, googleAuthOptions, scopes } = config ?? {};
     // Retain the Google OAuth identity, but don't copy keys, endpoints, or tools.
@@ -185,8 +192,12 @@ export default function VertexConfiguration({
           ) {
             returnToNative(id);
           }
+          modelEditLimit.current = undefined;
         }}
         onModelIdChange={(value) => {
+          // Intermediate IDs can select inactive config fields. Keep the source cap
+          // until this input edit ends, including a typed prefix completed by paste.
+          modelEditLimit.current ??= { value: getTransferLimit() };
           const nextId = value.trim();
           // Retain the last native model while the user types an incomplete ID,
           // even if the field loses focus between keystrokes.
@@ -248,6 +259,7 @@ export default function VertexConfiguration({
             return true;
           }
           setModelDraft({ id: value, sourceId: nextId, nativeId: currentDraft?.nativeId });
+          modelEditLimit.current = undefined;
           return false;
         }}
       />

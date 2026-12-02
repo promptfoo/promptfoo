@@ -582,6 +582,138 @@ describe('VertexConfiguration', () => {
   });
 
   it.each([
+    {
+      id: 'azure:chat:gpt-6-luna',
+      env: { OPENAI_API_BASE_URL: 'https://openrouter.ai/api/v1' },
+      overrides: {},
+    },
+    {
+      id: 'azureopenai:chat:gpt-6-luna',
+      env: { OPENAI_API_BASE_URL: 'https://openrouter.ai/api/v1' },
+      overrides: {},
+    },
+    {
+      id: 'azure:chat:custom-deployment',
+      env: {},
+      overrides: { modelName: 'gpt-6-luna', apiBaseUrl: 'https://openrouter.ai/api/v1' },
+    },
+    { id: 'azure:chat:gpt-6-luna', env: {}, overrides: {} },
+  ])(
+    'keeps Azure cap precedence for a retained $id target: $overrides',
+    async ({ id, env, overrides }) => {
+      const user = userEvent.setup();
+      const config = {
+        ...overrides,
+        max_tokens: 64,
+        max_completion_tokens: 64,
+        passthrough: { max_tokens: 32, user: 'fixture' },
+      };
+      render(<Editor initial={{ id: 'vertex:claude-sonnet-5-5', config, env }} />);
+      await replaceText(user, screen.getByLabelText(/Model ID/), id);
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      const cap = screen.getByLabelText('Max Tokens');
+      expect(cap).toHaveValue(64);
+      await replaceText(user, cap, '72');
+      expect(savedTarget().config).toEqual({ ...config, max_completion_tokens: 72 });
+      await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'responses');
+      expect(savedTarget().config.max_output_tokens).toBe(72);
+    },
+  );
+
+  it('edits and clears the Azure passthrough completion cap', async () => {
+    const user = userEvent.setup();
+    render(
+      <Editor
+        initial={{
+          id: 'azure:chat:gpt-6-luna',
+          env: { OPENAI_API_BASE_URL: 'https://openrouter.ai/api/v1' },
+          config: {
+            max_tokens: 16,
+            max_completion_tokens: 64,
+            passthrough: { max_tokens: 32, max_completion_tokens: 48, user: 'fixture' },
+          },
+        }}
+      />,
+    );
+    await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+    const cap = screen.getByLabelText('Max Tokens');
+    expect(cap).toHaveValue(48);
+    await replaceText(user, cap, '72');
+    expect(savedTarget().config.passthrough).toEqual({
+      max_tokens: 32,
+      max_completion_tokens: 72,
+      user: 'fixture',
+    });
+    await user.clear(cap);
+    expect(savedTarget().config).toEqual({ passthrough: { user: 'fixture' } });
+  });
+
+  it.each(['paste', 'type', 'type then paste suffix', 'type then replace', 'replace twice'])(
+    'preserves the source cap across one model ID edit using %s',
+    async (method) => {
+      const user = userEvent.setup();
+      render(
+        <Editor
+          initial={{
+            id: 'vertex:claude-sonnet-5-5',
+            config: { max_tokens: 64, passthrough: { max_tokens: 32 } },
+          }}
+        />,
+      );
+      const model = screen.getByLabelText(/Model ID/);
+      const destination = 'openai:chat:gpt-6-luna';
+      if (method === 'paste') {
+        await replaceText(user, model, destination);
+      } else if (method === 'replace twice') {
+        await replaceText(user, model, 'openai:chat:gpt-4.1');
+        await replaceText(user, model, destination);
+      } else {
+        await user.clear(model);
+        if (method === 'type') {
+          await user.type(model, destination);
+        } else {
+          await user.type(model, 'openai:chat:g');
+          if (method === 'type then paste suffix') {
+            await user.paste('pt-6-luna');
+          } else {
+            await replaceText(user, model, destination);
+          }
+        }
+      }
+      expect(savedTarget().id).toBe(destination);
+      expect(savedTarget().config.max_completion_tokens).toBe(64);
+      expect(savedTarget().config.passthrough.max_tokens).toBe(32);
+      await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'responses');
+      expect(savedTarget().config.max_output_tokens).toBe(64);
+    },
+  );
+
+  it.each([false, true])(
+    'uses the current cap for a new model edit after blur (edit=%s)',
+    async (edit) => {
+      const user = userEvent.setup();
+      render(
+        <Editor
+          initial={{
+            id: 'vertex:claude-sonnet-5-5',
+            config: { max_tokens: 64, passthrough: { max_tokens: 32 } },
+          }}
+        />,
+      );
+      const model = screen.getByLabelText(/Model ID/);
+      await replaceText(user, model, 'openai:chat:gpt-4.1');
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      const cap = screen.getByLabelText('Max Tokens');
+      expect(cap).toHaveValue(32);
+      if (edit) {
+        await replaceText(user, cap, '72');
+      }
+      await replaceText(user, model, 'openai:chat:gpt-6-luna');
+      expect(savedTarget().config.max_completion_tokens).toBe(edit ? 72 : 32);
+    },
+  );
+
+  it.each([
     { env: { OPENAI_API_HOST: 'openrouter.ai/api' }, endpoint: {}, expected: 64 },
     {
       env: { OPENAI_API_BASE_URL: 'https://openrouter.ai/api/v1' },

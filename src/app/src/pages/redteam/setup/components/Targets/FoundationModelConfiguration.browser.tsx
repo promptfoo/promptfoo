@@ -946,6 +946,46 @@ it('transfers the active implicit Interactions cap from a retained Vertex editor
   expect(target.config.max_output_tokens).toBe(64);
 });
 
+it('edits the Azure cap despite an OpenRouter provider env override', async () => {
+  renderEditor(
+    {
+      id: 'vertex:claude-sonnet-5-5',
+      env: { OPENAI_API_BASE_URL: 'https://openrouter.ai/api/v1' },
+      config: { max_tokens: 64, passthrough: { max_tokens: 32 } },
+    },
+    false,
+    'eval',
+  );
+  await page.getByLabelText('Model ID', { exact: false }).fill('azure:chat:gpt-6-luna');
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  const cap = page.getByLabelText('Max Tokens');
+  await expect.element(cap, { timeout: 1500 }).toHaveValue(64);
+  await cap.fill('72');
+  const target = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+  expect(target.config.max_completion_tokens).toBe(72);
+  expect(target.config.passthrough.max_tokens).toBe(32);
+});
+
+it('preserves the Claude cap while typing a GPT-6 Chat ID', async () => {
+  renderEditor(
+    {
+      id: 'vertex:claude-sonnet-5-5',
+      config: { max_tokens: 64, passthrough: { max_tokens: 32 } },
+    },
+    false,
+    'eval',
+  );
+  const model = page.getByLabelText('Model ID', { exact: false });
+  await model.fill('');
+  await userEvent.type(model, 'openai:chat:gpt-6-luna');
+  const target = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+  expect(target.config.max_completion_tokens).toBe(64);
+  await page.getByLabelText('Vertex AI API').selectOptions('responses');
+  expect(
+    JSON.parse(page.getByTestId('saved-target').element().textContent!).config.max_output_tokens,
+  ).toBe(64);
+});
+
 it.each([
   {
     layer: 'top-level',
