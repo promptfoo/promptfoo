@@ -135,6 +135,9 @@ assert.equal(contracts.OpenAiProviderOptionsInputSchema.safeParse({ id: 'openai:
 assert.equal(contracts.OpenAiProviderOptionsInputSchema.safeParse({ id: 'openai:chat:test', config: { temperature: 'warm' } }).success, false);
 assert.equal(contracts.AzureProviderOptionsInputSchema.safeParse({ id: 'azureopenai:chat:deployment', config: { temperature: 0 } }).success, true);
 assert.equal(contracts.AnthropicProviderOptionsInputSchema.safeParse({ id: 'anthropic:messages:test', config: { thinking: { type: 'enabled' } } }).success, false);
+assert.equal(contracts.VertexResponsesProviderOptionsInputSchema.safeParse({ id: 'vertex:responses:test', config: { projectId: 'project', region: 'global' } }).success, true);
+assert.equal(contracts.VertexResponsesProviderOptionsInputSchema.safeParse({ id: 'vertex:responses:test', config: { apiKey: 'not-oauth' } }).success, false);
+assert.equal(contracts.VertexResponsesProviderOptionsInputJsonSchema.$schema, 'http://json-schema.org/draft-07/schema#');
 assert.deepEqual(contracts.McpClientConfigInputSchema.parse({server: {command: 'fixture'}}), {server: {command: 'fixture'}});
 assert.equal(contracts.LiteLLMProviderOptionsInputSchema.safeParse({ id: 'litellm:chat:proxy/model:v2', config: { temperature: 0 } }).success, true);
 assert.equal(contracts.LiteLLMProviderOptionsInputSchema.safeParse({ id: 'litellm:embedding:test', config: { temperature: 0 } }).success, false);
@@ -166,6 +169,9 @@ const invalidAnthropic: contracts.AnthropicProviderOptionsInput = { id: 'anthrop
 const litellm: contracts.LiteLLMProviderOptionsInput = { id: 'litellm:proxy/model:v2', config: { apiKeyEnvar: 'LITELLM_API_KEY', temperature: 0 } };
 // @ts-expect-error LiteLLM sampling fields retain their numeric type.
 const invalidLitellm: contracts.LiteLLMProviderOptionsInput = { id: 'litellm:chat:test', config: { temperature: 'warm' } };
+const vertexResponses: contracts.VertexResponsesProviderOptionsInput = { id: 'vertex:responses:test', config: { projectId: 'project', max_output_tokens: 32 } };
+// @ts-expect-error Google Cloud Responses does not take an API key.
+const invalidVertexResponses: contracts.VertexResponsesProviderOptionsInput = { id: 'vertex:responses:test', config: { apiKey: 'not-oauth' } };
 contracts.PromptSchema.parse(prompt);
 contracts.GetUserResponseSchema.parse(user);
 // @ts-expect-error Public declarations must retain the required string prompt body.
@@ -178,7 +184,7 @@ const mcpProvider: contracts.McpConfigInput = { ...mcpClient, defaultArgs: { nes
 const invalidClient: contracts.McpClientConfigInput = { defaultArgs: {session: 'ignored'} };
 // @ts-expect-error Portable tool arguments must be JSON values.
 const invalidDefaults: contracts.McpConfigInput = { defaultArgs: { callback() {} } };
-void [response, invalid, invalidBlob, openai, invalidOpenai, azure, anthropic, invalidAnthropic, litellm, invalidLitellm, mcpClient, mcpProvider, invalidClient, invalidDefaults];
+void [response, invalid, invalidBlob, openai, invalidOpenai, azure, anthropic, invalidAnthropic, litellm, invalidLitellm, vertexResponses, invalidVertexResponses, mcpClient, mcpProvider, invalidClient, invalidDefaults];
 `;
   fs.writeFileSync(
     path.join(consumer, 'types.mts'),
