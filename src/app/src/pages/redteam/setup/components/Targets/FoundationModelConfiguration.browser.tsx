@@ -3416,3 +3416,86 @@ it.each(
     );
   },
 );
+
+it.each(['paste', 'type'])('saves an ordinary Chat null to Responses by %s', async (method) => {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  const initial = {
+    id: 'openai:chat:gpt-4.1',
+    config: { max_tokens: null, max_output_tokens: 128 },
+  };
+  flushSync(() => root?.render(<SavedProviderEditor initial={initial} />));
+  await page.getByRole('button', { name: `Edit ${initial.id}` }).click();
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  await expect.element(page.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual(initial);
+  const input = page.getByLabelText('Model ID', { exact: false });
+  const id = 'openai:responses:gpt-6-luna';
+  if (method === 'type') {
+    await input.fill('');
+    await userEvent.type(input, id);
+  } else {
+    await input.fill(id);
+  }
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    id,
+    label: id,
+    config: { max_output_tokens: null },
+  });
+  await page.getByRole('button', { name: `Edit ${id}` }).click();
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  expect((page.getByLabelText('Max Output Tokens').element() as HTMLInputElement).value).toBe('');
+});
+
+it.each(['azure', 'azureopenai'])(
+  'saves and reopens the Azure effective-model cap for %s',
+  async (family) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const label = 'Azure effective model';
+    const passthrough = { model: 'gpt-6-luna' };
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{
+            id: 'vertex:claude-sonnet-5-5',
+            label,
+            config: { max_tokens: 64, passthrough },
+          }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: `Edit ${label}` }).click();
+    const id = `${family}:chat:deployment`;
+    await page.getByLabelText('Model ID', { exact: false }).fill(id);
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      id,
+      label,
+      config: { max_completion_tokens: 64, passthrough },
+    });
+    await page.getByRole('button', { name: `Edit ${label}` }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+    await page.getByLabelText('Max Tokens').fill('128');
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      id,
+      label,
+      config: { max_completion_tokens: 128, passthrough },
+    });
+    await page.getByRole('button', { name: `Edit ${label}` }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('128');
+    await page.getByLabelText('Max Tokens').fill('');
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      id,
+      label,
+      config: { passthrough },
+    });
+  },
+);

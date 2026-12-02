@@ -492,8 +492,10 @@ function ProviderConfigEditor({
         }
       } else if (
         editorKind === 'foundation' &&
-        provider.id?.startsWith('openai:') &&
-        (tokenRoute === 'gpt6-chat' || tokenRoute === 'max_completion_tokens')
+        ((provider.id?.startsWith('openai:') &&
+          (tokenRoute === 'gpt6-chat' || tokenRoute === 'max_completion_tokens')) ||
+          tokenRoute === 'azure-gpt6-chat' ||
+          tokenRoute === 'azure-generated-chat')
       ) {
         // Validate the normal field shown by Foundation, not a passthrough override.
         const limit =

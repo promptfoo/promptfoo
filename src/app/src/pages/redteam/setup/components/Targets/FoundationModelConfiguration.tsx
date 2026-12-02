@@ -86,15 +86,20 @@ function resolveTokenLimit(
     !mode &&
     (usesNativeGoogleTokenLimit(modelId) ||
       (ownsNative && isVertexTextTarget(modelId) && !isVertexResponses));
-  const openAiChatRoute =
-    !mode && modelId.startsWith('openai:') ? getVertexTokenRoute(modelId, config) : undefined;
+  const chatRoute =
+    !mode && (modelId.startsWith('openai:') || isAzureChatProviderId(modelId))
+      ? getVertexTokenRoute(modelId, config)
+      : undefined;
   const openAiField = mode
     ? undefined
     : isVertexResponses
       ? 'max_output_tokens'
-      : openAiChatRoute === 'gpt6-chat' || openAiChatRoute === 'max_completion_tokens'
+      : chatRoute === 'gpt6-chat' ||
+          chatRoute === 'max_completion_tokens' ||
+          chatRoute === 'azure-gpt6-chat' ||
+          chatRoute === 'azure-generated-chat'
         ? 'max_completion_tokens'
-        : openAiChatRoute === 'max_tokens'
+        : chatRoute === 'max_tokens' || isAzureChatProviderId(modelId)
           ? undefined
           : getOpenAiTokenLimitField(modelId, config);
   const providerField = isNative
@@ -423,12 +428,10 @@ const FoundationModelConfiguration = ({
       (destinationRoute === 'google-legacy' ||
         (retainedDraftSource && tokenLimit === undefined) ||
         (!apiMode &&
+          !retainedDraftSource &&
           selectedTarget.id?.startsWith('openai:') &&
           getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === undefined &&
-          tokenLimit == null &&
-          (!retainedDraftSource ||
-            resolveTokenLimit(apiMode, selectedTarget.id, selectedTarget.config, ownsNative)
-              .value === tokenLimit)));
+          tokenLimit == null));
     // An uncapped source must not erase existing native destination settings.
     if (
       (tokenLimitKey !== destination.key ||

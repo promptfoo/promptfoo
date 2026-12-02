@@ -232,6 +232,42 @@ describe('ProviderConfigEditor', () => {
   );
 
   describe('validate method', () => {
+    it.each(
+      ['azure', 'azureopenai'].flatMap((family) => [
+        { family, normal: -1, passthrough: 64, valid: false },
+        { family, normal: 64, passthrough: -1, valid: true },
+        { family, normal: null, passthrough: 64, valid: true },
+        { family, normal: '{{ budget }}', passthrough: 64, valid: true },
+      ]),
+    )(
+      'validates the visible Azure normal cap for $family ($normal, $passthrough)',
+      ({ family, normal, passthrough, valid }) => {
+        const setError = vi.fn();
+        let validate: (() => boolean) | undefined;
+        renderWithProviders(
+          <ProviderConfigEditor
+            provider={{
+              id: `${family}:chat:deployment`,
+              config: {
+                max_completion_tokens: normal,
+                passthrough: { model: 'gpt-6-luna', max_completion_tokens: passthrough },
+              },
+            }}
+            setProvider={vi.fn()}
+            setError={setError}
+            providerType="azure"
+            onValidationRequest={(validator) => {
+              validate = validator;
+            }}
+          />,
+        );
+        expect(validate?.()).toBe(valid);
+        expect(setError).toHaveBeenLastCalledWith(
+          valid ? null : 'Max tokens must be greater than 0',
+        );
+      },
+    );
+
     it.each([
       { name: 'object without primitive conversion', value: { toString: null }, valid: false },
       { name: 'array', value: [64], valid: false },

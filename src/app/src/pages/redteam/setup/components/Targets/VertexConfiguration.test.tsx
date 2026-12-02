@@ -58,6 +58,79 @@ async function replaceText(
 }
 
 describe('VertexConfiguration', () => {
+  it.each(['paste', 'type'])(
+    'keeps an ordinary Chat null when migrating to Responses by %s',
+    async (method) => {
+      const user = userEvent.setup();
+      render(
+        <Editor
+          foundation
+          initial={{
+            id: 'openai:chat:gpt-4.1',
+            config: { max_tokens: null, max_output_tokens: 128 },
+          }}
+        />,
+      );
+      const input = screen.getByLabelText(/Model ID/);
+      const id = 'openai:responses:gpt-6-luna';
+      if (method === 'type') {
+        await user.clear(input);
+        await user.type(input, id);
+      } else {
+        await replaceText(user, input, id);
+      }
+      await user.tab();
+      expect(savedTarget()).toEqual({ id, config: { max_output_tokens: null } });
+    },
+  );
+
+  it.each([
+    {
+      id: 'azure:chat:deployment',
+      config: { passthrough: { model: 'gpt-6-luna' } },
+      key: 'max_completion_tokens',
+    },
+    {
+      id: 'azureopenai:chat:deployment',
+      config: { modelName: 'gpt-6-luna' },
+      key: 'max_completion_tokens',
+    },
+    {
+      id: 'azure:chat:deployment',
+      config: { modelName: 'gpt-6-astra', passthrough: { model: 'gpt-6-luna' } },
+      key: 'max_completion_tokens',
+    },
+    {
+      id: 'azureopenai:chat:deployment',
+      config: { modelName: 'gpt-6-luna', passthrough: { model: 'gpt-6-astra' } },
+      key: 'max_completion_tokens',
+    },
+    {
+      id: 'azure:chat:gpt-6-luna',
+      config: { passthrough: { model: 'gpt-4.1' } },
+      key: 'max_tokens',
+    },
+    {
+      id: 'azureopenai:chat:deployment',
+      config: { modelName: 'gpt-6-luna', passthrough: { model: {} } },
+      key: 'max_completion_tokens',
+    },
+    { id: 'azure:chat:gpt-5', config: {}, key: 'max_tokens' },
+  ])(
+    'reopens the Azure effective-model normal field for $id with $config',
+    async ({ id, config, key }) => {
+      const user = userEvent.setup();
+      render(<Editor foundation initial={{ id, config: { ...config, [key]: 64 } }} />);
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      const cap = screen.getByLabelText('Max Tokens');
+      expect(cap).toHaveValue(64);
+      await replaceText(user, cap, '128');
+      expect(savedTarget()).toEqual({ id, config: { ...config, [key]: 128 } });
+      await user.clear(cap);
+      expect(savedTarget()).toEqual({ id, config });
+    },
+  );
+
   it.each(['paste', 'type'])('preserves ordinary OpenAI numeric strings by %s', async (method) => {
     const user = userEvent.setup();
     render(
