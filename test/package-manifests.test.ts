@@ -214,6 +214,7 @@ const KNOWN_BAD_RELEASES = new Map([
   ['csv-parse', '<7.0.2'], // GHSA-8cw4-87c7-c6xx
   ['dompurify', '<=3.4.16'], // GHSA-c6gr-qvv4-5v3f, GHSA-mrv2-3pqr-j5jr, GHSA-cg2g-xh64-v4q7
   ['drizzle-orm', '<0.45.2 || >=1.0.0-beta.2 <1.0.0-beta.20'], // GHSA-gpj5-g38j-94v9
+  ['express-rate-limit', '>=8.0.0 <8.0.2 || 8.1.0 || >=8.2.0 <8.2.2'], // GHSA-46wh-pxpv-q5gq
   ['extract-zip', '<=2.0.1'], // GHSA-jmr9-qjv8-65gv, GHSA-7pqw-9j4j-h8q3
   ['fast-uri', '<2.4.8 || >=3.0.0 <3.1.9 || >=4.0.0 <4.2.3'], // GHSA-w74x-v6f9-j3xg, GHSA-wjr9-j795-jxcr, GHSA-xhq7-xmqj-769h, GHSA-333x-w4r6-6crp
   ['fast-xml-builder', '<=1.3.1'], // GHSA-g62r-xqpr-7fwx, GHSA-h3p6-m7c4-2ccm; depth and enabled sanitizer fixes.
@@ -486,6 +487,9 @@ describe('package manifests', () => {
       'site/package.json',
       'src/app/package.json',
       'code-scan-action/package.json',
+      'examples/provider-http/auth-signature/package.json',
+      'examples/provider-http/auth-signature-jks/package.json',
+      'examples/provider-http/auth-signature-pfx/package.json',
     ].flatMap((manifestPath) => {
       const manifest = readPackageJson<PackageManifest>(manifestPath);
       const profiles = [{ name: manifestPath, manifest }];
