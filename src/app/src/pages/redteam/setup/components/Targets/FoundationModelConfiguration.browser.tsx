@@ -2619,3 +2619,87 @@ it.each([false, true])(
     );
   },
 );
+
+it.each([
+  { legacy: false, method: 'paste' },
+  { legacy: true, method: 'paste' },
+  { legacy: false, method: 'type' },
+  { legacy: true, method: 'type' },
+])(
+  'saves a same-Google prompt fallback after $method (legacy=$legacy)',
+  async ({ legacy, method }) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const config = {
+      maxOutputTokens: 128,
+      generationConfig: { maxOutputTokens: 64, topP: 0.8 },
+      seed: 7,
+    };
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{
+            id: 'google:gemini-3.8-flash',
+            label: 'Prompt fallback',
+            config: { ...config, ...(legacy && { max_tokens: 32 }) },
+          }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: 'Edit Prompt fallback' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+    const model = page.getByLabelText('Model ID', { exact: false });
+    if (method === 'paste') {
+      await model.fill('google:gemini-4-argon');
+    } else {
+      await model.fill('');
+      await userEvent.type(model, 'google:gemini-4-argon');
+    }
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      id: 'google:gemini-4-argon',
+      label: 'Prompt fallback',
+      config,
+    });
+    await page.getByRole('button', { name: 'Edit Prompt fallback' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+  },
+);
+
+it('clears a typed native fallback before saving an onward OpenAI provider', async () => {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  const generationConfig = { maxOutputTokens: 64, topP: 0.8 };
+  flushSync(() =>
+    root?.render(
+      <SavedProviderEditor
+        initial={{
+          id: 'google:gemini-3.8-flash',
+          label: 'Onward fallback',
+          config: { maxOutputTokens: 128, generationConfig, seed: 7 },
+        }}
+      />,
+    ),
+  );
+  await page.getByRole('button', { name: 'Edit Onward fallback' }).click();
+  const model = page.getByLabelText('Model ID', { exact: false });
+  await model.fill('');
+  await userEvent.type(model, 'openai:chat:gpt-6-luna');
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  const saved = page.getByTestId('saved-target');
+  expect(JSON.parse(saved.element().textContent!).config).toEqual({
+    maxOutputTokens: 128,
+    generationConfig,
+    seed: 7,
+    max_completion_tokens: 64,
+  });
+  await page.getByRole('button', { name: 'Edit Onward fallback' }).click();
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await page.getByLabelText('Max Tokens').fill('');
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  expect(JSON.parse(saved.element().textContent!).config).toEqual({ generationConfig, seed: 7 });
+});

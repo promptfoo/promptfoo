@@ -59,6 +59,116 @@ async function replaceText(
 
 describe('VertexConfiguration', () => {
   it.each([
+    { legacy: false, method: 'paste' },
+    { legacy: true, method: 'paste' },
+    { legacy: false, method: 'type' },
+    { legacy: true, method: 'type' },
+  ])(
+    'preserves a prompt fallback during a same-Google $method ID edit (legacy=$legacy)',
+    async ({ legacy, method }) => {
+      const user = userEvent.setup();
+      const config = {
+        maxOutputTokens: 128,
+        generationConfig: { maxOutputTokens: 64, topP: 0.8 },
+        seed: 7,
+      };
+      render(
+        <Editor
+          foundation
+          initial={{
+            id: 'google:gemini-3.8-flash',
+            config: { ...config, ...(legacy && { max_tokens: 32 }) },
+          }}
+        />,
+      );
+      const model = screen.getByLabelText(/Model ID/);
+      if (method === 'paste') {
+        await replaceText(user, model, 'google:gemini-4-argon');
+      } else {
+        await user.clear(model);
+        await user.type(model, 'google:gemini-4-argon');
+      }
+      expect(savedTarget()).toEqual({ id: 'google:gemini-4-argon', config });
+      expect(getVertexTokenLimit(savedTarget())).toBe(64);
+    },
+  );
+
+  it.each([
+    { top: 64, nested: 64 },
+    { top: null, nested: 64 },
+    { top: 128, nested: null },
+  ])(
+    'preserves native fallback $top behind selected nested $nested while typing',
+    async ({ top, nested }) => {
+      const user = userEvent.setup();
+      const config = {
+        maxOutputTokens: top,
+        generationConfig: { maxOutputTokens: nested, topP: 0.8 },
+        seed: 7,
+      };
+      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const model = screen.getByLabelText(/Model ID/);
+      await user.clear(model);
+      await user.type(model, 'google:gemini-4-argon');
+      expect(savedTarget().config).toEqual(config);
+      expect(getVertexTokenLimit(savedTarget())).toBe(nested);
+    },
+  );
+
+  it('preserves a native fallback behind an empty overriding layer while typing', async () => {
+    const user = userEvent.setup();
+    const config = {
+      maxOutputTokens: 128,
+      passthrough: { generationConfig: { temperature: 0.4 }, seed: 7 },
+    };
+    render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+    expect(getVertexTokenLimit(savedTarget())).toBeUndefined();
+    const model = screen.getByLabelText(/Model ID/);
+    await user.clear(model);
+    await user.type(model, 'google:gemini-4-argon');
+    expect(savedTarget().config).toEqual(config);
+    expect(getVertexTokenLimit(savedTarget())).toBeUndefined();
+  });
+
+  it.each(['paste', 'type'])(
+    'clears a retained native fallback after an onward OpenAI %s edit',
+    async (method) => {
+      const user = userEvent.setup();
+      const generationConfig = { maxOutputTokens: 64, topP: 0.8 };
+      render(
+        <Editor
+          foundation
+          initial={{
+            id: 'google:gemini-3.8-flash',
+            config: { maxOutputTokens: 128, generationConfig, seed: 7 },
+          }}
+        />,
+      );
+      const model = screen.getByLabelText(/Model ID/);
+      if (method === 'paste') {
+        await replaceText(user, model, 'openai:chat:gpt-6-luna');
+      } else {
+        await user.clear(model);
+        await user.type(model, 'openai:chat:gpt-6-luna');
+      }
+      expect(savedTarget().config).toEqual({
+        ...(method === 'type' && { maxOutputTokens: 128 }),
+        generationConfig,
+        max_completion_tokens: 64,
+        seed: 7,
+      });
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      await user.clear(screen.getByLabelText('Max Tokens'));
+      await user.tab();
+      expect(savedTarget().config).toEqual({ generationConfig, seed: 7 });
+      await replaceText(user, model, 'google:gemini-4-argon');
+      expect(savedTarget().config).toEqual({ generationConfig, seed: 7 });
+      // Normal external clears retain nested native settings, as before.
+      expect(getVertexTokenLimit(savedTarget())).toBe(64);
+    },
+  );
+
+  it.each([
     { value: 128, method: 'paste' },
     { value: 128, method: 'type' },
     { value: null, method: 'paste' },
@@ -131,6 +241,7 @@ describe('VertexConfiguration', () => {
       );
       await replaceText(user, screen.getByLabelText(/Model ID/), destination);
       expect(savedTarget().config).toEqual({
+        maxOutputTokens: 128,
         generationConfig: { maxOutputTokens: value, topP: 0.8 },
         seed: 7,
       });

@@ -208,6 +208,15 @@ export function getVertexTokenLimit({ id, config, env }: ProviderOptions): Verte
   return route && getVertexTokenField(route, config ?? {}, env).value;
 }
 
+// A prompt can replace the selected native layer and expose this top-level fallback.
+export function hasNativeTokenLimitFallback({ id, config, env }: ProviderOptions) {
+  if (config?.maxOutputTokens === undefined) {
+    return false;
+  }
+  const field = getVertexTokenField(getVertexTokenRoute(id, config), config, env);
+  return field.container !== config || field.key !== 'maxOutputTokens';
+}
+
 export function withVertexTokenLimit(target: ProviderOptions, value: VertexCap) {
   const config = structuredClone(target.config ?? {});
   const { generationConfig, passthrough } = config;

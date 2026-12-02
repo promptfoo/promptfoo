@@ -31,6 +31,7 @@ import BedrockAuthentication from './BedrockAuthentication';
 import {
   getVertexTokenLimit,
   getVertexTokenRoute,
+  hasNativeTokenLimitFallback,
   isVertexTextTarget,
   transferVertexTokenLimit,
   usesNativeGoogleTokenLimit,
@@ -251,6 +252,7 @@ const FoundationModelConfiguration = ({
     key: tokenLimitKey,
     fields: tokenLimitFields,
     value: tokenLimit,
+    native: sourceIsNative,
   } = resolveTokenLimit(
     bedrockApiMode,
     getBedrockModelFromId(selectedTarget.id),
@@ -362,9 +364,11 @@ const FoundationModelConfiguration = ({
       if (
         !apiMode &&
         destinationRoute === undefined &&
-        (sourceIsOpenAi || id.startsWith('openai:'))
+        (sourceIsOpenAi ||
+          id.startsWith('openai:') ||
+          (sourceIsNative && hasNativeTokenLimitFallback(selectedTarget)))
       ) {
-        // Unknown OpenAI IDs and partial edits may still use a retained alias.
+        // Partial IDs can still need a retained alias or inactive native fallback.
         const config = transferVertexTokenLimit(selectedTarget, id, tokenLimit);
         // Carry explicit null through partial IDs instead of activating a legacy fallback.
         updateCustomTarget(
@@ -374,7 +378,9 @@ const FoundationModelConfiguration = ({
       } else if (destination.native) {
         const config = { ...selectedTarget.config };
         for (const field of [...tokenLimitFields, ...destination.fields]) {
-          delete config[field];
+          if (field !== destination.key) {
+            delete config[field];
+          }
         }
         updateCustomTarget(
           'config',
