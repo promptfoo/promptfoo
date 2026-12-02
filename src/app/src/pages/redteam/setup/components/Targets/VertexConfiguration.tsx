@@ -261,6 +261,18 @@ export default function VertexConfiguration({
             updateCustomTarget('id', value);
             return true;
           }
+          if (
+            isVertexTextTarget(sourceId) &&
+            isVertexTextTarget(nextId) &&
+            getVertexTokenRoute(sourceId, config) !== getVertexTokenRoute(nextId, config) &&
+            getVertexTokenLimit({ ...selectedTarget, id: nextId }) === undefined
+          ) {
+            const limit = getTransferLimit();
+            // Fill a missing native-family cap without replacing configured destination limits.
+            if (limit != null) {
+              updateCustomTarget('config', transferVertexTokenLimit(capTarget, nextId, limit));
+            }
+          }
           setModelDraft({ id: value, sourceId: nextId, nativeId: currentDraft?.nativeId });
           modelEditLimit.current = undefined;
           return false;

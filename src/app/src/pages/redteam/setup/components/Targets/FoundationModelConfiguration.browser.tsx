@@ -2065,3 +2065,77 @@ it('keeps Bedrock alternate API settings when its normal output cap is cleared',
     siblings,
   );
 });
+
+it.each([
+  { layer: 'nested', method: 'paste' },
+  { layer: 'nested', method: 'type' },
+  { layer: 'top', method: 'paste' },
+  { layer: 'top', method: 'type' },
+])(
+  'saves an edited $layer native cap through Claude and Responses by $method',
+  async ({ layer, method }) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const initialConfig = {
+      projectId: 'fixture-project',
+      region: 'global',
+      temperature: 0.25,
+      ...(layer === 'nested'
+        ? { generationConfig: { maxOutputTokens: 32, topP: 0.8 } }
+        : { maxOutputTokens: 32 }),
+    };
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{
+            id: 'vertex:gemini-3.8-flash',
+            label: 'Native family cap',
+            config: initialConfig,
+          }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: 'Edit Native family cap' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await page.getByLabelText('Max Tokens').fill('64');
+    const model = page.getByLabelText('Model ID', { exact: false });
+    if (method === 'paste') {
+      await model.fill('vertex:claude-sonnet-4-5-latest');
+    } else {
+      await model.fill('');
+      await userEvent.type(model, 'vertex:claude-sonnet-4-5-latest');
+    }
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    const saved = page.getByTestId('saved-target');
+    expect(JSON.parse(saved.element().textContent!).config).toEqual({
+      projectId: 'fixture-project',
+      region: 'global',
+      temperature: 0.25,
+      ...(layer === 'nested'
+        ? { generationConfig: { maxOutputTokens: 64, topP: 0.8 }, max_tokens: 64 }
+        : { maxOutputTokens: 64 }),
+    });
+    await page.getByRole('button', { name: 'Edit Native family cap' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+    await page.getByLabelText('Vertex AI API').selectOptions('responses');
+    await page.getByLabelText('Model ID', { exact: false }).fill('gpt-6-luna');
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(saved.element().textContent!)).toEqual({
+      id: 'vertex:responses:gpt-6-luna',
+      label: 'Native family cap',
+      config: {
+        region: 'global',
+        projectId: 'fixture-project',
+        max_output_tokens: 64,
+        store: false,
+      },
+    });
+    await page.getByRole('button', { name: 'Edit Native family cap' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Output Tokens').element() as HTMLInputElement).value).toBe(
+      '64',
+    );
+  },
+);

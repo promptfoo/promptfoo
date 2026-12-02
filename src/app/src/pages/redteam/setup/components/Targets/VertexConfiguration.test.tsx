@@ -58,6 +58,95 @@ async function replaceText(
 }
 
 describe('VertexConfiguration', () => {
+  it.each(['paste', 'type', 'type with blur'])(
+    'carries an edited nested Gemini cap to an uncapped native Claude model by %s',
+    async (method) => {
+      const user = userEvent.setup();
+      const siblings = {
+        projectId: 'fixture-project',
+        generationConfig: { maxOutputTokens: 32, topP: 0.8 },
+      };
+      render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config: siblings }} />);
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      await replaceText(user, screen.getByLabelText('Max Tokens'), '64');
+      const model = screen.getByLabelText(/Model ID/);
+      const destination = 'vertex:claude-sonnet-4-5-latest';
+      if (method === 'paste') {
+        await replaceText(user, model, destination);
+      } else {
+        await user.clear(model);
+        await user.type(model, 'vertex:c');
+        if (method === 'type with blur') {
+          await user.tab();
+        }
+        await user.type(model, 'laude-sonnet-4-5-latest');
+      }
+      await user.tab();
+      expect(savedTarget().config).toEqual({
+        projectId: 'fixture-project',
+        generationConfig: { maxOutputTokens: 64, topP: 0.8 },
+        max_tokens: 64,
+      });
+      expect(screen.getByLabelText('Max Tokens')).toHaveValue(64);
+      await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'responses');
+      expect(savedTarget().config).toEqual({
+        region: 'global',
+        projectId: 'fixture-project',
+        max_output_tokens: 64,
+        store: false,
+      });
+    },
+  );
+
+  it.each([
+    { destination: 'raw', method: 'paste' },
+    { destination: 'raw', method: 'type' },
+    { destination: 'top', method: 'paste' },
+    { destination: 'top', method: 'type' },
+    { destination: 'null', method: 'paste' },
+    { destination: 'null', method: 'type' },
+  ])(
+    'preserves a configured native $destination cap when switching families by $method',
+    async ({ destination, method }) => {
+      const user = userEvent.setup();
+      const config = {
+        generationConfig: { maxOutputTokens: 56, topP: 0.8 },
+        ...(destination === 'top'
+          ? { maxOutputTokens: 34 }
+          : { max_tokens: destination === 'null' ? null : 48 }),
+      };
+      render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+      const model = screen.getByLabelText(/Model ID/);
+      if (method === 'paste') {
+        await replaceText(user, model, 'vertex:claude-sonnet-4-5-latest');
+      } else {
+        await user.clear(model);
+        await user.type(model, 'vertex:claude-sonnet-4-5-latest');
+      }
+      await user.tab();
+      expect(savedTarget().config).toEqual(config);
+      expect(getVertexTokenLimit(savedTarget())).toBe(
+        destination === 'null' ? null : destination === 'top' ? 34 : 48,
+      );
+    },
+  );
+
+  it.each([undefined, null])(
+    'leaves an uncapped native family transition unchanged for %s',
+    async (value) => {
+      const user = userEvent.setup();
+      const config = {
+        generationConfig: {
+          temperature: 0.4,
+          ...(value === null ? { maxOutputTokens: null } : {}),
+        },
+      };
+      render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+      await replaceText(user, screen.getByLabelText(/Model ID/), 'vertex:claude-sonnet-4-5-latest');
+      expect(savedTarget().config).toEqual(config);
+    },
+  );
+
   it.each([
     { value: null, method: 'paste' },
     { value: null, method: 'type' },
