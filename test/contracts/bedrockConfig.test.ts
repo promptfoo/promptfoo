@@ -31,7 +31,20 @@ describe('portable Bedrock Converse configuration', () => {
       {
         tools: [
           { type: 'function', function: { name: 'a', strict: true } },
-          { toolSpec: { name: 'b', inputSchema: { json: { type: 'object' } } } },
+          {
+            toolSpec: {
+              name: 'b',
+              strict: true,
+              inputSchema: {
+                json: {
+                  type: 'object',
+                  properties: { query: { type: 'string' } },
+                  required: ['query'],
+                  additionalProperties: false,
+                },
+              },
+            },
+          },
         ],
       },
       { toolChoice: 'none' },
@@ -128,6 +141,16 @@ describe('portable Bedrock Converse configuration', () => {
       { maxToken: 100 },
       { tools: [{ toolSpec: { description: 'missing name' } }] },
       { tools: [{ toolSpec: { name: 'missingInputSchema' } }] },
+      {
+        tools: [
+          {
+            toolSpec: { name: 'lookup', strict: 'true', inputSchema: { json: { type: 'object' } } },
+          },
+        ],
+      },
+      ...[null, [], {}, { type: 'string' }].map((json) => ({
+        tools: [{ toolSpec: { name: 'lookup', inputSchema: { json } } }],
+      })),
       { tools: [{ type: 'function', function: { name: 'lookup', strict: 'true' } }] },
       { streaming: true },
       { thinking: { type: 'enabled' } },

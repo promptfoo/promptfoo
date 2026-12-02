@@ -3456,6 +3456,7 @@ Third line`;
               toolSpec: {
                 name: 'native_tool',
                 description: 'A native Converse API tool',
+                strict: true,
                 inputSchema: {
                   json: { type: 'object', properties: {} },
                 },
@@ -3479,6 +3480,7 @@ Third line`;
               expect.objectContaining({
                 toolSpec: expect.objectContaining({
                   name: 'native_tool',
+                  strict: true,
                 }),
               }),
             ]),

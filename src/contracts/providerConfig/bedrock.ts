@@ -4,13 +4,15 @@ import { InputsInputSchema } from '../shared.js';
 import { McpClientConfigInputSchema } from './mcp.js';
 
 const JsonObject = z.record(z.string(), z.json());
+const ToolInputSchema = z.object({ type: z.literal('object') }).catchall(z.json());
 const NamedTool = z.strictObject({ name: z.string() });
 const Tool = z.union([
   z.strictObject({
     toolSpec: z.strictObject({
       name: z.string(),
       description: z.string().optional(),
-      inputSchema: z.strictObject({ json: z.json() }),
+      inputSchema: z.strictObject({ json: ToolInputSchema }),
+      strict: z.boolean().optional(),
     }),
   }),
   z.strictObject({

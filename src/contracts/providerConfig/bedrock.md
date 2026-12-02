@@ -17,10 +17,12 @@ Coverage follows the current runtime: AWS credentials/profile/bearer key, region
 endpoint, guardrails, sampling aliases, thinking, Nova reasoning, service tiers,
 MCP, the three tool formats, tool choices, and callback strings. The config does
 not toggle streaming; streaming uses a separate runtime entry point.
-Tool files and template strings are retained for execution. Open JSON is intentional
-in tool input schemas and `additionalModelRequestFields`. Runtime callback functions
-are excluded. No defaults, credentials, file reads or SDK initialization occur in
-the portable layer; omitted credentials retain the runtime provider chain.
+Tool files and template strings are retained for execution. Native Converse tools
+accept an optional boolean `toolSpec.strict`. Their `inputSchema.json` must declare
+`type: object`; nested schema keywords and `additionalModelRequestFields` remain
+open JSON. Runtime callback functions are excluded. No defaults, credentials,
+file reads or SDK initialization occur in the portable layer; omitted credentials
+retain the runtime provider chain.
 
 Model-specific thinking/sampling restrictions remain runtime decisions. The schema
 does not add fields from pending PR #11568 (such as request metadata or output

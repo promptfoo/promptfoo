@@ -139,6 +139,7 @@ export interface BedrockConverseToolConfig {
     inputSchema?: {
       json: DocumentType;
     };
+    strict?: boolean;
   };
   // Support for OpenAI-compatible format
   type?: 'function';
