@@ -84,4 +84,11 @@ describe('agent fsOperations', () => {
       await fs.rm(outsideDir, { recursive: true, force: true });
     }
   });
+
+  it('writes new files inside the root', async () => {
+    const resolved = await writeFile('nested/new.js', 'export default 1;', rootDir);
+
+    expect(resolved).toBe(path.join(rootDir, 'nested', 'new.js'));
+    await expect(fs.readFile(resolved, 'utf8')).resolves.toBe('export default 1;');
+  });
 });
