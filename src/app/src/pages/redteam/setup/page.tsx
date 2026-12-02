@@ -139,7 +139,7 @@ export default function RedTeamSetupPage() {
   const { config, setFullConfig, resetConfig } = useRedTeamConfig();
   const { targetConfigError: targetDraftError, targetConfigRevision } =
     useRedTeamTargetConfigValidation();
-  const targetConfigError = targetDraftError ?? getVertexResponsesModelIdError(config.target?.id);
+  const targetConfigError = targetDraftError ?? getVertexResponsesModelIdError(config.target);
 
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [loadDialogOpen, setLoadDialogOpen] = useState(false);

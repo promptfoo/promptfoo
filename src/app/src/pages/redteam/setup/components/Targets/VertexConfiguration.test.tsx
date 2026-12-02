@@ -72,8 +72,14 @@ describe('VertexConfiguration', () => {
     await user.type(screen.getByLabelText(/Model ID/), 'gpt-6-luna');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(savedTarget()).toEqual({
-      id: 'vertex:responses:gpt-6-luna',
-      config: { ...shared, region: 'global', max_output_tokens: 48, store: false },
+      id: 'vertex:responses',
+      config: {
+        model: 'gpt-6-luna',
+        ...shared,
+        region: 'global',
+        max_output_tokens: 48,
+        store: false,
+      },
     });
 
     await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'vertex');
@@ -98,6 +104,24 @@ describe('VertexConfiguration', () => {
     expect(savedTarget()).toEqual({
       id: 'vertex:responses:gpt-6-luna',
       config: { region: 'global', store: false },
+    });
+  });
+
+  it('edits a configured model without changing the route and flags conflicting overrides', async () => {
+    const user = userEvent.setup();
+    render(
+      <Editor
+        initial={{ id: 'vertex:responses', config: { model: 'a', passthrough: { model: 'b' } } }}
+      />,
+    );
+    const model = screen.getByLabelText(/Model ID/);
+    expect(model).toHaveValue('a');
+    expect(screen.getByRole('alert')).toHaveTextContent('passthrough.model');
+    await replaceText(user, model, 'vertex:responses:b');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(savedTarget()).toEqual({
+      id: 'vertex:responses',
+      config: { model: 'b', passthrough: { model: 'b' } },
     });
   });
 

@@ -112,6 +112,7 @@ export {
   VertexResponsesProviderOptionsInputJsonSchema,
   VertexResponsesProviderOptionsInputSchema,
 } from './providerConfig/vertexResponses.js';
+export { vertexResponsesModelError } from './providerConfig/vertexResponsesModel.js';
 export * from './providers.js';
 export * from './shared.js';
 export * from './transform.js';
