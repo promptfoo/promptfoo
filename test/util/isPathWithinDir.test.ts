@@ -71,6 +71,16 @@ describe('isPathWithinDir', () => {
     await expect(isPathWithinDir('evil-symlink', workspace)).resolves.toBe(false);
   });
 
+  it('should allow symlinks that resolve inside directory', async () => {
+    await fs.symlink(
+      path.join(workspace, 'file.txt'),
+      path.join(workspace, 'inside-symlink'),
+      'file',
+    );
+
+    await expect(isPathWithinDir('inside-symlink', workspace)).resolves.toBe(true);
+  });
+
   it('should reject dangling symlinks that point outside directory', async () => {
     await fs.symlink(
       path.join(outsideDir, 'created-later.js'),
