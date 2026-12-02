@@ -9,7 +9,7 @@ dependencies = [
     "anthropic>=2.3,<3",
     "mcp>=2.2.0,<3",
     "pydantic>=2.13.5,<3",
-    "pyjwt>=2.14.0,<3",
+    "pyjwt>=2.15.0,<3",
     "python-dotenv>=1.2.3,<2",
 ]
 
