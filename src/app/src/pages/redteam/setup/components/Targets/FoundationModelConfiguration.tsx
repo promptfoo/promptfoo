@@ -811,7 +811,13 @@ const FoundationModelConfiguration = ({
                 min={isBedrock ? 0 : 1}
                 value={tokenLimit}
                 onChange={(value) => {
-                  if (hasAlternateTokenLimit) {
+                  if (providerType === 'vertex' && value === undefined) {
+                    updateTokenLimit(tokenLimitKey, value, [
+                      'max_tokens',
+                      'max_completion_tokens',
+                      'max_output_tokens',
+                    ]);
+                  } else if (hasAlternateTokenLimit) {
                     updateTokenLimit(tokenLimitKey, value);
                   } else {
                     updateCustomTarget(tokenLimitKey, value);

@@ -144,7 +144,11 @@ function getVertexTokenField(
       return (
         [
           tokenField(passthrough ?? {}, 'max_completion_tokens'),
-          ...(openRouter ? [raw, normal] : [normal, raw]),
+          // Display the native raw fallback, but edit the normal field so the
+          // saved cap is also visible when reopening in the foundation editor.
+          ...(openRouter
+            ? [raw, normal]
+            : [tokenField(config, 'max_completion_tokens', raw.value)]),
           tokenField(config, 'max_tokens'),
         ].find((field) => field.value !== undefined) ?? normal
       );
@@ -238,24 +242,21 @@ export function withVertexTokenLimit(target: ProviderOptions, value: number | st
     return config;
   }
 
+  // An explicit clear must not leave a dormant top-level alias that a later
+  // model/API switch can revive. Keep each route's raw and nested field rules.
+  delete config.max_tokens;
+  delete config.max_completion_tokens;
+  delete config.max_output_tokens;
   if (route === 'gpt6-chat' || route === 'azure-gpt6-chat' || route === 'azure-generated-chat') {
-    delete config.max_tokens;
-    delete config.max_completion_tokens;
     delete passthrough?.max_tokens;
     delete passthrough?.max_completion_tokens;
     return config;
   }
   if (route === 'responses' || route === 'max_tokens' || route === 'max_completion_tokens') {
     const key = route === 'responses' ? 'max_output_tokens' : route;
-    delete config[key];
     delete passthrough?.[key];
-    if (!isVertexTextTarget(target.id)) {
-      // The foundation editor otherwise revives this legacy alias on reopen.
-      delete config.max_tokens;
-    }
     return config;
   }
-  delete config.max_tokens;
   delete config.maxOutputTokens;
   if (route === 'llama') {
     delete generationConfig?.maxOutputTokens;
@@ -296,7 +297,13 @@ export function transferVertexTokenLimit(source: ProviderOptions, id: string, va
           route === 'azure-generated-chat'
         ? 'max_completion_tokens'
         : 'max_tokens';
-  return { ...source.config, [key]: value };
+  const config = { ...source.config };
+  // Match the foundation editor's migration: keep only the destination's normal
+  // cap. Explicit passthrough overrides and other provider settings stay intact.
+  delete config.max_tokens;
+  delete config.max_completion_tokens;
+  delete config.max_output_tokens;
+  return { ...config, [key]: value };
 }
 
 export function getVertexResponsesModelIdError(providerId?: string): string | null {

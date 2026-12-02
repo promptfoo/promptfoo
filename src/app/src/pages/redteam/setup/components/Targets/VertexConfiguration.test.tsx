@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { getVertexTokenLimit } from './helpers';
+import { getVertexTokenLimit, transferVertexTokenLimit } from './helpers';
 import VertexConfiguration from './VertexConfiguration';
 
 import type { ProviderOptions } from '../../types';
@@ -43,6 +43,162 @@ async function replaceText(
 }
 
 describe('VertexConfiguration', () => {
+  it.each([
+    'openai:chat:gpt-6-luna',
+    'azure:chat:gpt-6-luna',
+    'azureopenai:chat:gpt-6-luna',
+    'azure:chat:gpt-6.2-astra',
+  ])('writes a normal completion cap when editing the native raw fallback for %s', async (id) => {
+    const user = userEvent.setup();
+    render(
+      <Editor
+        initial={{
+          id: 'vertex:claude-sonnet-5-5',
+          config: { passthrough: { max_tokens: 32, seed: 7 } },
+        }}
+      />,
+    );
+    await replaceText(user, screen.getByLabelText(/Model ID/), id);
+    await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+    const cap = screen.getByLabelText('Max Tokens');
+    expect(cap).toHaveValue(32);
+    await replaceText(user, cap, '72');
+    expect(savedTarget().config).toEqual({
+      max_completion_tokens: 72,
+      passthrough: { max_tokens: 32, seed: 7 },
+    });
+    expect(cap).toHaveValue(72);
+  });
+
+  it.each(['openai', 'azure', 'azureopenai'])(
+    'clears an imported dormant cap after editing an uncapped %s target',
+    async (family) => {
+      const user = userEvent.setup();
+      const { unmount } = render(
+        <Editor
+          initial={{ id: 'vertex:claude-sonnet-5-5', config: { max_completion_tokens: 32 } }}
+        />,
+      );
+      await replaceText(user, screen.getByLabelText(/Model ID/), `${family}:chat:gpt-4.1`);
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      const cap = screen.getByLabelText('Max Tokens');
+      expect(cap).toHaveValue(null);
+      await replaceText(user, cap, '64');
+      const retained = savedTarget();
+      unmount();
+      render(<Editor initial={retained} />);
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      await user.clear(screen.getByLabelText('Max Tokens'));
+      await replaceText(user, screen.getByLabelText(/Model ID/), `${family}:chat:gpt-6-luna`);
+      expect(savedTarget().config).toEqual({});
+      expect(screen.getByLabelText('Max Tokens')).toHaveValue(null);
+    },
+  );
+
+  it('clears an imported dormant Responses cap after editing and remounting GPT-6 Chat', async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(
+      <Editor initial={{ id: 'vertex:claude-sonnet-5-5', config: { max_output_tokens: 32 } }} />,
+    );
+    await replaceText(user, screen.getByLabelText(/Model ID/), 'openai:chat:gpt-6-luna');
+    await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+    await replaceText(user, screen.getByLabelText('Max Tokens'), '64');
+    const retained = savedTarget();
+    unmount();
+    render(<Editor initial={retained} />);
+    await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+    await user.clear(screen.getByLabelText('Max Tokens'));
+    await replaceText(user, screen.getByLabelText(/Model ID/), 'openai:responses:gpt-6-luna');
+    expect(savedTarget().config).toEqual({});
+    expect(screen.getByLabelText('Max Output Tokens')).toHaveValue(null);
+  });
+
+  it('retains destination aliases when an uncapped source has not been edited or cleared', () => {
+    const source = {
+      id: 'vertex:claude-sonnet-5-5',
+      config: { max_completion_tokens: 32, max_output_tokens: 48, passthrough: { seed: 7 } },
+    };
+    expect(transferVertexTokenLimit(source, 'openai:chat:gpt-6-luna', undefined)).toBe(
+      source.config,
+    );
+  });
+
+  it.each([
+    { family: 'azure', clear: false },
+    { family: 'azureopenai', clear: false },
+    { family: 'azure', clear: true },
+    { family: 'azureopenai', clear: true },
+  ])(
+    'removes the stale completion cap before editing $family GPT-5 (clear=$clear)',
+    async ({ family, clear }) => {
+      const user = userEvent.setup();
+      const { unmount } = render(
+        <Editor initial={{ id: 'vertex:claude-sonnet-5-5', config: { max_tokens: 64 } }} />,
+      );
+      const model = screen.getByLabelText(/Model ID/);
+      await replaceText(user, model, `${family}:chat:gpt-6-luna`);
+      await replaceText(user, model, `${family}:chat:gpt-5`);
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      const cap = screen.getByLabelText('Max Tokens');
+      expect(cap).toHaveValue(64);
+      if (clear) {
+        await user.clear(cap);
+      } else {
+        await replaceText(user, cap, '80');
+      }
+      const saved = savedTarget();
+      expect(saved.config).toEqual(clear ? {} : { max_tokens: 80 });
+      unmount();
+      render(<Editor initial={saved} />);
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      expect(screen.getByLabelText('Max Tokens')).toHaveValue(clear ? null : 80);
+    },
+  );
+
+  it.each(['openai', 'azure'])(
+    'keeps a cleared cap unset through a %s reasoning/ordinary round trip',
+    async (family) => {
+      const user = userEvent.setup();
+      render(<Editor initial={{ id: 'vertex:claude-sonnet-5-5', config: { max_tokens: 64 } }} />);
+      const model = screen.getByLabelText(/Model ID/);
+      await replaceText(user, model, `${family}:chat:gpt-6-luna`);
+      await replaceText(user, model, 'openai:responses:gpt-6-luna');
+      await replaceText(user, model, `${family}:chat:gpt-4.1`);
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      const cap = screen.getByLabelText('Max Tokens');
+      expect(cap).toHaveValue(64);
+      await user.clear(cap);
+      await replaceText(user, model, `${family}:chat:gpt-6-luna`);
+      expect(savedTarget().config).toEqual({});
+      expect(cap).toHaveValue(null);
+    },
+  );
+
+  it.each([
+    ['azure:chat:gpt-5', 'max_tokens'],
+    ['azure:chat:gpt-6-luna', 'max_completion_tokens'],
+    ['openai:responses:gpt-6-luna', 'max_output_tokens'],
+  ])('transfers only the normal cap to %s while retaining explicit overrides', (id, key) => {
+    const siblings = {
+      temperature: 0.2,
+      generationConfig: { maxOutputTokens: 40, seed: 7 },
+      passthrough: {
+        max_tokens: 80,
+        max_completion_tokens: 96,
+        max_output_tokens: 112,
+        user: 'fixture',
+      },
+    };
+    const source = {
+      id: 'vertex:claude-sonnet-5-5',
+      env: { OPENAI_API_BASE_URL: 'https://example.test/v1' },
+      config: { ...siblings, max_tokens: 64, max_completion_tokens: 32, max_output_tokens: 16 },
+    };
+    const original = structuredClone(source);
+    expect(transferVertexTokenLimit(source, id, 64)).toEqual({ ...siblings, [key]: 64 });
+    expect(source).toEqual(original);
+  });
+
   it('preserves Google OAuth identity and maps the token limit in both directions', async () => {
     const user = userEvent.setup();
     const shared = {
@@ -615,7 +771,8 @@ describe('VertexConfiguration', () => {
       const cap = screen.getByLabelText('Max Tokens');
       expect(cap).toHaveValue(64);
       await replaceText(user, cap, '72');
-      expect(savedTarget().config).toEqual({ ...config, max_completion_tokens: 72 });
+      const { max_tokens: _legacyCap, ...migratedConfig } = config;
+      expect(savedTarget().config).toEqual({ ...migratedConfig, max_completion_tokens: 72 });
       await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'responses');
       expect(savedTarget().config.max_output_tokens).toBe(72);
     },
@@ -758,11 +915,7 @@ describe('VertexConfiguration', () => {
       const cap = screen.getByLabelText('Max Tokens');
       expect(cap).toHaveValue(shared ? 32 : null);
       await replaceText(user, cap, '72');
-      expect(savedTarget().config).toEqual(
-        shared
-          ? { ...config, passthrough: { ...config.passthrough, max_tokens: 72 } }
-          : { ...config, max_completion_tokens: 72 },
-      );
+      expect(savedTarget().config).toEqual({ ...config, max_completion_tokens: 72 });
       await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'responses');
       expect(savedTarget().config.max_output_tokens).toBe(72);
     },
@@ -902,8 +1055,9 @@ describe('VertexConfiguration', () => {
       const cap = screen.getByLabelText('Max Tokens');
       expect(cap).toHaveValue(expected);
       await replaceText(user, cap, '72');
+      const { max_tokens: _legacyCap, ...migratedConfig } = config;
       expect(savedTarget().config).toEqual({
-        ...config,
+        ...migratedConfig,
         ...(expected === 64
           ? { passthrough: { max_tokens: 72, user: 'fixture' } }
           : { max_completion_tokens: 72 }),

@@ -5,6 +5,7 @@ import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 
 import { TooltipProvider } from '@app/components/ui/tooltip';
+import { ProvidersListSection } from '@app/pages/eval-creator/components/ProvidersListSection';
 import { afterEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { DEFAULT_BEDROCK_TARGET_ID } from '../constants';
@@ -85,6 +86,18 @@ function renderEditor(
     root?.render(
       <Editor initial={initial} validate={validate} mode={mode} providerType={providerType} />,
     ),
+  );
+}
+
+function SavedProviderEditor({ initial }: { initial: ProviderOptions }) {
+  const [providers, setProviders] = useState<
+    Parameters<typeof ProvidersListSection>[0]['providers']
+  >([initial]);
+  return (
+    <TooltipProvider>
+      <ProvidersListSection providers={providers} onChange={setProviders} />
+      <output data-testid="saved-target">{JSON.stringify(providers[0])}</output>
+    </TooltipProvider>
   );
 }
 
@@ -916,7 +929,12 @@ it('transfers the active Chat cap when its OpenRouter endpoint is a provider env
   renderEditor({ id: 'vertex:gemini-3.8-flash', config, env }, false, 'eval');
   await page.getByLabelText('Model ID', { exact: false }).fill('openai:chat');
   const saved = page.getByTestId('saved-target');
-  expect(JSON.parse(saved.element().textContent!)).toEqual({ id: 'openai:chat', config, env });
+  const { max_tokens: _legacyCap, ...migratedConfig } = config;
+  expect(JSON.parse(saved.element().textContent!)).toEqual({
+    id: 'openai:chat',
+    config: migratedConfig,
+    env,
+  });
   await page.getByRole('button', { name: /Advanced Configuration/ }).click();
   await expect.element(page.getByRole('spinbutton', { name: 'Max Tokens' })).toHaveValue(64);
   await page.getByLabelText('Vertex AI API').selectOptions('responses');
@@ -1487,3 +1505,117 @@ it('edits the Azure Astra completion cap instead of an ignored raw cap', async (
   expect(saved.config.max_completion_tokens).toBe(72);
   expect(saved.config.passthrough.max_tokens).toBe(32);
 });
+
+it.each([
+  { family: 'azure', clear: false },
+  { family: 'azureopenai', clear: true },
+])(
+  'reopens the edited $family GPT-5 cap without a stale completion alias (clear=$clear)',
+  async ({ family, clear }) => {
+    renderEditor({ id: 'vertex:claude-sonnet-5-5', config: { max_tokens: 64 } }, false, 'eval');
+    const model = page.getByLabelText('Model ID', { exact: false });
+    await model.fill(`${family}:chat:gpt-6-luna`);
+    await model.fill(`${family}:chat:gpt-5`);
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await page.getByLabelText('Max Tokens').fill(clear ? '' : '80');
+    const saved = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+    expect(saved.config).toEqual(clear ? {} : { max_tokens: 80 });
+    flushSync(() => root?.unmount());
+    container?.remove();
+    renderEditor(saved, false, 'eval');
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    const reopened = page.getByLabelText('Max Tokens');
+    await expect.element(reopened).toHaveValue(clear ? null : 80);
+    await reopened.fill('90');
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual({
+      max_tokens: 90,
+    });
+  },
+);
+
+it('clears an imported dormant completion cap after editing and remounting ordinary Chat', async () => {
+  renderEditor(
+    { id: 'vertex:claude-sonnet-5-5', config: { max_completion_tokens: 32 } },
+    false,
+    'redteam',
+  );
+  await page.getByLabelText('Model ID', { exact: false }).fill('openai:chat:gpt-4.1');
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await page.getByLabelText('Max Tokens').fill('64');
+  const retained = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+  flushSync(() => root?.unmount());
+  container?.remove();
+  renderEditor(retained, false, 'redteam', 'vertex');
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await page.getByLabelText('Max Tokens').fill('');
+  await page.getByLabelText('Model ID', { exact: false }).fill('openai:chat:gpt-6-luna');
+  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual({});
+  await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(null);
+});
+
+it('clears an imported dormant Responses cap after editing and remounting GPT-6 Chat', async () => {
+  renderEditor(
+    { id: 'vertex:claude-sonnet-5-5', config: { max_output_tokens: 32 } },
+    false,
+    'redteam',
+  );
+  await page.getByLabelText('Model ID', { exact: false }).fill('openai:chat:gpt-6-luna');
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await page.getByLabelText('Max Tokens').fill('64');
+  const retained = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+  flushSync(() => root?.unmount());
+  container?.remove();
+  renderEditor(retained, false, 'redteam', 'vertex');
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await page.getByLabelText('Max Tokens').fill('');
+  await page.getByLabelText('Model ID', { exact: false }).fill('openai:responses:gpt-6-luna');
+  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual({});
+  await expect.element(page.getByLabelText('Max Output Tokens')).toHaveValue(null);
+});
+
+it.each(['openai', 'azure'])(
+  'saves and reopens an edited native %s raw fallback in the actual provider dialog',
+  async (family) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{
+            id: 'vertex:claude-sonnet-5-5',
+            label: 'Raw fallback',
+            config: { passthrough: { max_tokens: 32, seed: 7 } },
+          }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: 'Edit Raw fallback' }).click();
+    await page.getByLabelText('Model ID', { exact: false }).fill(`${family}:chat:gpt-6-luna`);
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(32);
+    await page.getByLabelText('Max Tokens').fill('72');
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    const saved = page.getByTestId('saved-target');
+    expect(JSON.parse(saved.element().textContent!).config).toEqual({
+      max_completion_tokens: 72,
+      passthrough: { max_tokens: 32, seed: 7 },
+    });
+    await page.getByRole('button', { name: 'Edit Raw fallback' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(72);
+    await page.getByLabelText('Max Tokens').fill('90');
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(saved.element().textContent!).config).toEqual({
+      max_completion_tokens: 90,
+      passthrough: { max_tokens: 32, seed: 7 },
+    });
+    await page.getByRole('button', { name: 'Edit Raw fallback' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await page.getByLabelText('Max Tokens').fill('');
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(saved.element().textContent!).config).toEqual({
+      passthrough: { max_tokens: 32, seed: 7 },
+    });
+  },
+);
