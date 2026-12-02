@@ -1,4 +1,5 @@
 import {
+  getAzureChatTokenRoute,
   getOpenAiChatTokenRoute,
   getOpenAiTokenLimitField,
   isOpenRouterEndpointConfig,
@@ -46,8 +47,13 @@ export function getVertexTokenRoute(id = '', config?: VertexConfig) {
         typeof config?.passthrough?.model === 'string' ? config.passthrough.model : modelId;
       return getOpenAiChatTokenRoute(chatModel);
     }
-    if (getOpenAiTokenLimitField(id, config) === 'max_completion_tokens') {
-      return 'azure-gpt6-chat';
+    const [family, api, ...deployment] = id.split(':');
+    if ((family === 'azure' || family === 'azureopenai') && api === 'chat') {
+      const modelName =
+        typeof config?.passthrough?.model === 'string'
+          ? config.passthrough.model
+          : (config?.modelName ?? deployment.join(':'));
+      return getAzureChatTokenRoute(modelName);
     }
     return undefined;
   }
@@ -119,6 +125,16 @@ function getVertexTokenField(
   // Older drafts used max_tokens. Editing a legacy-only draft writes a supported field.
   const top = tokenField(config, 'maxOutputTokens', max_tokens);
   switch (route) {
+    case 'azure-generated-chat': {
+      // Azure's legacy Astra and unknown GPT-6 models use a generated completion
+      // cap. Only a completion passthrough overrides it; typed null falls back.
+      if (Object.prototype.hasOwnProperty.call(passthrough ?? {}, 'max_completion_tokens')) {
+        return tokenField(passthrough, 'max_completion_tokens');
+      }
+      return config.max_completion_tokens == null && max_tokens != null
+        ? tokenField(config, 'max_tokens')
+        : tokenField(config, 'max_completion_tokens');
+    }
     case 'gpt6-chat':
     case 'azure-gpt6-chat': {
       // resolveGpt6ChatOutputCap selects a field before applying null suppression.
@@ -222,7 +238,7 @@ export function withVertexTokenLimit(target: ProviderOptions, value: number | st
     return config;
   }
 
-  if (route === 'gpt6-chat' || route === 'azure-gpt6-chat') {
+  if (route === 'gpt6-chat' || route === 'azure-gpt6-chat' || route === 'azure-generated-chat') {
     delete config.max_tokens;
     delete config.max_completion_tokens;
     delete passthrough?.max_tokens;
@@ -274,7 +290,10 @@ export function transferVertexTokenLimit(source: ProviderOptions, id: string, va
   const key =
     route === 'responses'
       ? 'max_output_tokens'
-      : route === 'max_completion_tokens' || route === 'gpt6-chat' || route === 'azure-gpt6-chat'
+      : route === 'max_completion_tokens' ||
+          route === 'gpt6-chat' ||
+          route === 'azure-gpt6-chat' ||
+          route === 'azure-generated-chat'
         ? 'max_completion_tokens'
         : 'max_tokens';
   return { ...source.config, [key]: value };

@@ -234,10 +234,13 @@ export default function VertexConfiguration({
             return true;
           }
           const leavingNative = sourceId.startsWith('vertex:') && !nextId.startsWith('vertex:');
+          // A remounted external editor has no native breadcrumb. Take ownership
+          // as soon as a partial ID becomes a recognized destination again.
           if (
             leavingNative ||
             currentDraft?.nativeId ||
-            (!sourceId.startsWith('vertex:') && hasTokenLimitField)
+            (!sourceId.startsWith('vertex:') &&
+              (hasTokenLimitField || getVertexTokenRoute(nextId, config) !== undefined))
           ) {
             setModelDraft({
               id: value,

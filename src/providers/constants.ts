@@ -1,4 +1,4 @@
-import { isGpt6Model } from './openai/gpt6';
+import { getGpt6Variant, isGpt6Model } from './openai/gpt6';
 import { isOpenAiReasoningModel, shouldDefaultToOpenAiResponses } from './openai/routing';
 import { isOpenRouterEndpoint } from './openrouterBilling';
 
@@ -51,6 +51,18 @@ export function getOpenAiChatTokenRoute(
   return typeof modelName === 'string' && isOpenAiReasoningModel(modelName)
     ? 'max_completion_tokens'
     : 'max_tokens';
+}
+
+/** Match Azure's generated completion cap versus its shared GPT-6 cap resolver. */
+export function getAzureChatTokenRoute(
+  modelName: unknown,
+): 'azure-gpt6-chat' | 'azure-generated-chat' | undefined {
+  const model = typeof modelName === 'string' ? modelName.toLowerCase() : '';
+  if (!isGpt6Model(model)) {
+    return undefined;
+  }
+  const variant = getGpt6Variant(model);
+  return variant !== undefined && variant !== 'astra' ? 'azure-gpt6-chat' : 'azure-generated-chat';
 }
 
 /** Classify explicit endpoint options without reading server environment state. */

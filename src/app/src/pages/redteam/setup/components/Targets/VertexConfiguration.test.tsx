@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
+import { getVertexTokenLimit } from './helpers';
 import VertexConfiguration from './VertexConfiguration';
 
 import type { ProviderOptions } from '../../types';
@@ -685,6 +686,141 @@ describe('VertexConfiguration', () => {
       expect(savedTarget().config.passthrough.max_tokens).toBe(32);
       await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'responses');
       expect(savedTarget().config.max_output_tokens).toBe(64);
+    },
+  );
+
+  it.each(['paste', 'type', 'partial blur', 'bare Chat'])(
+    'preserves an external source cap after remount using %s',
+    async (method) => {
+      const user = userEvent.setup();
+      const { unmount } = render(
+        <Editor
+          initial={{
+            id: 'vertex:claude-sonnet-5-5',
+            config: { max_tokens: 64, max_completion_tokens: 32 },
+          }}
+        />,
+      );
+      await replaceText(user, screen.getByLabelText(/Model ID/), 'openai:responses:gpt-6-luna');
+      const retained = savedTarget();
+      expect(retained.config.max_output_tokens).toBe(64);
+      unmount();
+      render(<Editor initial={retained} />);
+      const model = screen.getByLabelText(/Model ID/);
+      const destination = method === 'bare Chat' ? 'openai:chat' : 'openai:chat:gpt-6-luna';
+      if (method === 'paste') {
+        await replaceText(user, model, destination);
+      } else {
+        await user.clear(model);
+        await user.type(model, 'openai:ch');
+        if (method === 'partial blur') {
+          await user.tab();
+        }
+        await user.type(model, destination.slice('openai:ch'.length));
+      }
+      await user.tab();
+      expect(savedTarget().id).toBe(destination);
+      expect(savedTarget().config.max_completion_tokens).toBe(64);
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      expect(screen.getByLabelText('Max Tokens')).toHaveValue(64);
+    },
+  );
+
+  it.each([
+    { id: 'azure:chat:gpt-6-astra', shared: false },
+    { id: 'azureopenai:chat:GPT-6-ASTRA', shared: false },
+    { id: 'azure:chat:gpt-6-luna', shared: true },
+    { id: 'azure:chat:gpt-6.2-astra', shared: true },
+    { id: 'azure:chat:gpt-6-unknown', shared: false },
+    {
+      id: 'azure:chat:deployment',
+      modelName: 'gpt-6-luna',
+      model: 'gpt-6-astra',
+      shared: false,
+    },
+    {
+      id: 'azure:chat:deployment',
+      modelName: 'gpt-6-astra',
+      model: 'gpt-6-luna',
+      shared: true,
+    },
+  ])(
+    'edits the effective Azure completion cap for $id with override $model',
+    async ({ id, shared, modelName, model }) => {
+      const user = userEvent.setup();
+      const config = {
+        ...(modelName && { modelName }),
+        passthrough: { max_tokens: 32, seed: 7, ...(model && { model }) },
+      };
+      render(<Editor initial={{ id: 'vertex:claude-sonnet-5-5', config }} />);
+      await replaceText(user, screen.getByLabelText(/Model ID/), id);
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      const cap = screen.getByLabelText('Max Tokens');
+      expect(cap).toHaveValue(shared ? 32 : null);
+      await replaceText(user, cap, '72');
+      expect(savedTarget().config).toEqual(
+        shared
+          ? { ...config, passthrough: { ...config.passthrough, max_tokens: 72 } }
+          : { ...config, max_completion_tokens: 72 },
+      );
+      await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'responses');
+      expect(savedTarget().config.max_output_tokens).toBe(72);
+    },
+  );
+
+  it.each([
+    ['gpt-6-astra', undefined],
+    ['gpt-6-sol', 32],
+    ['gpt-6-luna', 32],
+    ['gpt-6.1-sol', 32],
+    ['gpt-6.1-terra', 32],
+    ['gpt-6.2-astra', 32],
+    ['gpt-6.2-sol', 32],
+    ['prod-gpt-6-astra-2026-09-29', undefined],
+    ['GPT-6-LUNA', 32],
+    ['ft:gpt-6-luna:org:run:id', 32],
+    ['ft:gpt-4.1:org:compare-gpt-6-luna:id', undefined],
+  ])('matches Azure cap precedence for the full deployment %s', (deployment, expected) => {
+    expect(
+      getVertexTokenLimit({
+        id: `azureopenai:chat:${deployment}`,
+        config: { passthrough: { max_tokens: 32 } },
+      }),
+    ).toBe(expected);
+  });
+
+  it.each([
+    { model: 'gpt-6-astra', completion: null, rawCompletion: undefined, expected: 48 },
+    { model: 'gpt-6-astra', completion: 64, rawCompletion: null, expected: null },
+    { model: 'gpt-6-astra', completion: 64, rawCompletion: 56, expected: 56 },
+    { model: 'gpt-6-luna', completion: null, rawCompletion: undefined, expected: null },
+  ])(
+    'preserves Azure $model null precedence with $completion and $rawCompletion',
+    async ({ model, completion, rawCompletion, expected }) => {
+      const user = userEvent.setup();
+      render(
+        <Editor
+          initial={{
+            id: `azure:chat:${model}`,
+            config: {
+              max_tokens: 48,
+              max_completion_tokens: completion,
+              passthrough: {
+                max_tokens: 32,
+                ...(rawCompletion !== undefined && { max_completion_tokens: rawCompletion }),
+                seed: 7,
+              },
+            },
+          }}
+        />,
+      );
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      const cap = screen.getByLabelText('Max Tokens');
+      expect(cap).toHaveValue(expected);
+      await replaceText(user, cap, '72');
+      expect(getVertexTokenLimit(savedTarget())).toBe(72);
+      await user.clear(cap);
+      expect(savedTarget().config).toEqual({ passthrough: { seed: 7 } });
     },
   );
 

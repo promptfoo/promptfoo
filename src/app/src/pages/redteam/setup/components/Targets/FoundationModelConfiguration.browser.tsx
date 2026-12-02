@@ -1449,3 +1449,41 @@ it('transfers the displayed external reasoning cap after the Vertex editor remou
     JSON.parse(page.getByTestId('saved-target').element().textContent!).config.max_output_tokens,
   ).toBe(48);
 });
+
+it('preserves the Responses cap when typing Chat after the Vertex editor remounts', async () => {
+  renderEditor(
+    {
+      id: 'vertex:claude-sonnet-5-5',
+      config: { max_tokens: 64, max_completion_tokens: 32 },
+    },
+    false,
+    'redteam',
+  );
+  await page.getByLabelText('Model ID', { exact: false }).fill('openai:responses:gpt-6-luna');
+  const retained = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+  expect(retained.config.max_output_tokens).toBe(64);
+  flushSync(() => root?.unmount());
+  container?.remove();
+  renderEditor(retained, false, 'redteam', 'vertex');
+  const model = page.getByLabelText('Model ID', { exact: false });
+  await model.fill('');
+  await userEvent.type(model, 'openai:chat:gpt-6-luna');
+  const saved = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+  expect(saved.config.max_completion_tokens).toBe(64);
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(64);
+});
+
+it('edits the Azure Astra completion cap instead of an ignored raw cap', async () => {
+  renderEditor(
+    { id: 'vertex:claude-sonnet-5-5', config: { passthrough: { max_tokens: 32 } } },
+    false,
+    'eval',
+  );
+  await page.getByLabelText('Model ID', { exact: false }).fill('azure:chat:gpt-6-astra');
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await page.getByLabelText('Max Tokens').fill('72');
+  const saved = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+  expect(saved.config.max_completion_tokens).toBe(72);
+  expect(saved.config.passthrough.max_tokens).toBe(32);
+});
