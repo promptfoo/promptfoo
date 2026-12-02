@@ -1,5 +1,6 @@
 import { isGpt6Model } from './openai/gpt6';
-import { shouldDefaultToOpenAiResponses } from './openai/routing';
+import { isOpenAiReasoningModel, shouldDefaultToOpenAiResponses } from './openai/routing';
+import { isOpenRouterEndpoint } from './openrouterBilling';
 
 export const GEMINI_ROBOTICS_STANDARD_MODEL = 'gemini-robotics-er-2-preview';
 
@@ -38,6 +39,35 @@ export function getOpenAiTokenLimitField(
     return 'max_completion_tokens';
   }
   return undefined;
+}
+
+/** Browser-safe token metadata backed by the provider's model-family predicates. */
+export function getOpenAiChatTokenRoute(
+  modelName: unknown,
+): 'gpt6-chat' | 'max_completion_tokens' | 'max_tokens' {
+  if (isGpt6Model(modelName)) {
+    return 'gpt6-chat';
+  }
+  return typeof modelName === 'string' && isOpenAiReasoningModel(modelName)
+    ? 'max_completion_tokens'
+    : 'max_tokens';
+}
+
+/** Classify explicit endpoint options without reading server environment state. */
+export function isOpenRouterEndpointConfig(
+  config: { apiHost?: string; apiBaseUrl?: string },
+  env?: {
+    OPENAI_API_HOST?: string;
+    OPENAI_API_BASE_URL?: string;
+    OPENAI_BASE_URL?: string;
+  },
+): boolean {
+  const apiHost = config.apiHost || (!config.apiBaseUrl && env?.OPENAI_API_HOST);
+  return isOpenRouterEndpoint(
+    apiHost
+      ? `https://${apiHost}/v1`
+      : config.apiBaseUrl || env?.OPENAI_API_BASE_URL || env?.OPENAI_BASE_URL || '',
+  );
 }
 
 export const FILE_METADATA_KEY = '_promptfooFileMetadata';

@@ -1,10 +1,9 @@
 import {
+  getOpenAiChatTokenRoute,
   getOpenAiTokenLimitField,
+  isOpenRouterEndpointConfig,
   NATIVE_GOOGLE_INTERACTIONS_MODELS,
 } from '@promptfoo/providers/constants';
-import { isGpt6Model } from '@promptfoo/providers/openai/gpt6';
-import { isOpenAiReasoningModel } from '@promptfoo/providers/openai/routing';
-import { isOpenRouterEndpoint } from '@promptfoo/providers/openrouterBilling';
 import { DEFAULT_OPENAI_TARGET_ID, VERTEX_RESPONSES_PREFIX } from '../constants';
 
 import type { ProviderOptions } from '../../types';
@@ -45,12 +44,7 @@ export function getVertexTokenRoute(id = '', config?: VertexConfig) {
         DEFAULT_OPENAI_TARGET_ID.slice('openai:'.length);
       const chatModel =
         typeof config?.passthrough?.model === 'string' ? config.passthrough.model : modelId;
-      if (isGpt6Model(chatModel)) {
-        return 'gpt6-chat';
-      }
-      return typeof chatModel === 'string' && isOpenAiReasoningModel(chatModel)
-        ? 'max_completion_tokens'
-        : 'max_tokens';
+      return getOpenAiChatTokenRoute(chatModel);
     }
     if (getOpenAiTokenLimitField(id, config) === 'max_completion_tokens') {
       return 'azure-gpt6-chat';
@@ -130,15 +124,7 @@ function getVertexTokenField(
       // resolveGpt6ChatOutputCap selects a field before applying null suppression.
       const normal = tokenField(config, 'max_completion_tokens');
       const raw = tokenField(passthrough ?? {}, 'max_tokens');
-      // Match explicit provider endpoint precedence without reading server environment state.
-      const apiHost = config.apiHost || (!config.apiBaseUrl && env?.OPENAI_API_HOST);
-      const openRouter =
-        route === 'gpt6-chat' &&
-        isOpenRouterEndpoint(
-          apiHost
-            ? `https://${apiHost}/v1`
-            : config.apiBaseUrl || env?.OPENAI_API_BASE_URL || env?.OPENAI_BASE_URL || '',
-        );
+      const openRouter = route === 'gpt6-chat' && isOpenRouterEndpointConfig(config, env);
       return (
         [
           tokenField(passthrough ?? {}, 'max_completion_tokens'),
