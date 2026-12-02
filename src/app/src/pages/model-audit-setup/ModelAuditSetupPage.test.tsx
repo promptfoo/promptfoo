@@ -66,9 +66,6 @@ describe('ModelAuditSetupPage', () => {
   const mockUseHistoryStore = vi.mocked(useModelAuditHistoryStore);
 
   const mockCheckInstallation = vi.fn();
-  const mockSetIsScanning = vi.fn();
-  const mockSetError = vi.fn();
-  const mockSetScanResults = vi.fn();
   const mockAddRecentScan = vi.fn();
   const mockSetPaths = vi.fn();
   const mockRemovePath = vi.fn();
@@ -80,9 +77,7 @@ describe('ModelAuditSetupPage', () => {
   const getDefaultConfigState = () => ({
     paths: [],
     scanOptions: { blacklist: [], timeout: 3600 },
-    isScanning: false,
-    scanResults: null,
-    error: null,
+    scan: { phase: 'idle', results: null },
     installationStatus: {
       checking: false,
       installed: true,
@@ -95,9 +90,10 @@ describe('ModelAuditSetupPage', () => {
     addPath: vi.fn(),
     removePath: mockRemovePath,
     setScanOptions: mockSetScanOptions,
-    setIsScanning: mockSetIsScanning,
-    setScanResults: mockSetScanResults,
-    setError: mockSetError,
+    beginScan: vi.fn(),
+    completeScan: vi.fn(() => true),
+    failScan: vi.fn(),
+    clearScanError: vi.fn(),
     setInstallationStatus: vi.fn(),
     checkInstallation: mockCheckInstallation,
     setShowFilesDialog: mockSetShowFilesDialog,
@@ -215,7 +211,7 @@ describe('ModelAuditSetupPage', () => {
   it('should display error alert when there is an error', () => {
     mockUseConfigStore.mockReturnValue({
       ...getDefaultConfigState(),
-      error: 'Something went wrong',
+      scan: { phase: 'failed', error: 'Something went wrong', results: null },
     } as any);
 
     renderComponent();
@@ -230,11 +226,7 @@ describe('ModelAuditSetupPage', () => {
   it('should show results tab when scan results are available', () => {
     mockUseConfigStore.mockReturnValue({
       ...getDefaultConfigState(),
-      scanResults: {
-        path: '/test',
-        success: true,
-        issues: [],
-      },
+      scan: { phase: 'complete', results: { path: '/test', success: true, issues: [] } },
     } as any);
 
     renderComponent();

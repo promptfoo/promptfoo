@@ -22,23 +22,25 @@ export default function ModelAuditSetupPage() {
   const {
     paths,
     scanOptions,
-    isScanning,
-    scanResults,
-    error,
+    scan,
     installationStatus,
     showFilesDialog,
     showOptionsDialog,
     setPaths,
     removePath,
     setScanOptions,
-    setIsScanning,
-    setScanResults,
-    setError,
+    beginScan,
+    completeScan,
+    failScan,
+    clearScanError,
     checkInstallation,
     setShowFilesDialog,
     setShowOptionsDialog,
     addRecentScan,
   } = useModelAuditConfigStore();
+  const isScanning = scan.phase === 'running';
+  const error = scan.phase === 'failed' ? scan.error : null;
+  const scanResults = scan.results;
 
   const { fetchHistoricalScans } = useModelAuditHistoryStore();
   const [scannerCatalog, setScannerCatalog] = useState<ScannerCatalogEntry[]>([]);
@@ -101,8 +103,7 @@ export default function ModelAuditSetupPage() {
   }, [showOptionsDialog]);
 
   const handleScan = useCallback(async () => {
-    setIsScanning(true);
-    setError(null);
+    const run = beginScan();
 
     try {
       const response = await callApi('/model-audit/scan', {
@@ -121,7 +122,9 @@ export default function ModelAuditSetupPage() {
         throw new Error(errorData.error || 'Failed to run security scan');
       }
 
-      setScanResults(data);
+      if (!completeScan(run, data)) {
+        return;
+      }
       addRecentScan(paths);
 
       if (data.persisted) {
@@ -133,16 +136,14 @@ export default function ModelAuditSetupPage() {
       }
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'An unexpected error occurred';
-      setError(errorMessage);
-    } finally {
-      setIsScanning(false);
+      failScan(run, errorMessage);
     }
   }, [
     paths,
     scanOptions,
-    setIsScanning,
-    setError,
-    setScanResults,
+    beginScan,
+    completeScan,
+    failScan,
     addRecentScan,
     fetchHistoricalScans,
     navigate,
@@ -246,7 +247,7 @@ export default function ModelAuditSetupPage() {
                     <span className="min-w-0">{error}</span>
                     <button
                       type="button"
-                      onClick={() => setError(null)}
+                      onClick={clearScanError}
                       className="text-sm underline hover:no-underline"
                     >
                       Dismiss
@@ -264,7 +265,7 @@ export default function ModelAuditSetupPage() {
               onShowOptions={() => setShowOptionsDialog(true)}
               onScan={handleScan}
               error={error}
-              onClearError={() => setError(null)}
+              onClearError={clearScanError}
               currentWorkingDir={installationStatus.cwd || ''}
               installationStatus={installationStatus}
               onRetryInstallationCheck={checkInstallation}

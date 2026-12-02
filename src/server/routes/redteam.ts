@@ -238,9 +238,21 @@ redteamRouter.post('/generate-test', async (req: Request, res: Response): Promis
   }
 });
 
-// Track the current running job
-let currentJobId: string | null = null;
-let currentAbortController: AbortController | null = null;
+type RedteamRun = { phase: 'idle' } | { phase: 'running'; id: string; controller: AbortController };
+
+let currentRun: RedteamRun = { phase: 'idle' };
+
+function cancelRun(message: string): boolean {
+  const run = currentRun;
+  if (run.phase === 'idle') {
+    return false;
+  }
+  currentRun = { phase: 'idle' };
+  cliState.webUI = false;
+  run.controller.abort();
+  evalJobService.fail(run.id, [message], { append: true, resetResult: false });
+  return true;
+}
 
 redteamRouter.post('/run', async (req: Request, res: Response): Promise<void> => {
   const bodyResult = RedteamSchemas.Run.Request.safeParse(req.body);
@@ -249,24 +261,14 @@ redteamRouter.post('/run', async (req: Request, res: Response): Promise<void> =>
     return;
   }
 
-  // If there's a current job running, abort it
-  if (currentJobId) {
-    if (currentAbortController) {
-      currentAbortController.abort();
-    }
-    evalJobService.fail(currentJobId, ['Job cancelled - new job started'], {
-      append: true,
-      resetResult: false,
-    });
-  }
+  cancelRun('Job cancelled - new job started');
 
   const { config, force, verbose, delay, maxConcurrency } = bodyResult.data;
   const { basePath: _basePath, ...localConfig } = config;
   const id = crypto.randomUUID();
-  currentJobId = id;
-  currentAbortController = new AbortController();
-
+  const run: RedteamRun = { phase: 'running', id, controller: new AbortController() };
   evalJobService.create(id);
+  currentRun = run;
 
   // Set web UI mode
   cliState.webUI = true;
@@ -279,36 +281,30 @@ redteamRouter.post('/run', async (req: Request, res: Response): Promise<void> =>
     ...(delay === undefined ? {} : { delay }),
     ...(maxConcurrency === undefined ? {} : { maxConcurrency }),
     logCallback: (message: string) => {
-      if (currentJobId === id) {
+      if (currentRun === run) {
         evalJobService.appendLog(id, message);
       }
     },
-    abortSignal: currentAbortController.signal,
+    abortSignal: run.controller.signal,
   })
     .then(async (evalResult) => {
       const summary = evalResult ? await evalResult.toEvaluateSummary() : null;
-      if (currentJobId === id) {
+      if (currentRun === run) {
         evalJobService.complete(id, summary, evalResult?.id ?? null);
-      }
-      if (currentJobId === id) {
         cliState.webUI = false;
-        currentJobId = null;
-        currentAbortController = null;
+        currentRun = { phase: 'idle' };
       }
     })
     .catch((error) => {
       logger.error(`Error running red team: ${error}\n${error.stack || ''}`);
-      if (currentJobId === id) {
+      if (currentRun === run) {
         evalJobService.fail(
           id,
           [`Error: ${error.message}`, ...(error.stack ? [`Stack trace: ${error.stack}`] : [])],
           { append: true, resetResult: false },
         );
-      }
-      if (currentJobId === id) {
         cliState.webUI = false;
-        currentJobId = null;
-        currentAbortController = null;
+        currentRun = { phase: 'idle' };
       }
     });
 
@@ -316,26 +312,10 @@ redteamRouter.post('/run', async (req: Request, res: Response): Promise<void> =>
 });
 
 redteamRouter.post('/cancel', async (_req: Request, res: Response): Promise<void> => {
-  if (!currentJobId) {
+  if (!cancelRun('Job cancelled by user')) {
     res.status(400).json({ error: 'No job currently running' });
     return;
   }
-
-  const jobId = currentJobId;
-
-  if (currentAbortController) {
-    currentAbortController.abort();
-  }
-
-  evalJobService.fail(jobId, ['Job cancelled by user'], {
-    append: true,
-    resetResult: false,
-  });
-
-  // Clear state
-  cliState.webUI = false;
-  currentJobId = null;
-  currentAbortController = null;
 
   // Wait a moment to ensure cleanup
   await new Promise((resolve) => setTimeout(resolve, 100));
@@ -406,8 +386,8 @@ redteamRouter.post('/:taskId', async (req: Request, res: Response): Promise<void
 redteamRouter.get('/status', async (_req: Request, res: Response): Promise<void> => {
   res.json(
     RedteamSchemas.Status.Response.parse({
-      hasRunningJob: currentJobId !== null,
-      jobId: currentJobId,
+      hasRunningJob: currentRun.phase === 'running',
+      jobId: currentRun.phase === 'running' ? currentRun.id : null,
     }),
   );
 });

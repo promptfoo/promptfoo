@@ -960,6 +960,37 @@ describe('TestCaseGenerationProvider', () => {
   });
 
   describe('Batch generation', () => {
+    it('ignores a cancelled batch that finishes after a new preview', async () => {
+      const user = userEvent.setup();
+      let finishOldBatch!: (response: Response) => void;
+      callApiMock.mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            finishOldBatch = resolve;
+          }),
+      );
+      render(
+        <ToastProvider>
+          <TestCaseGenerationProvider redTeamConfig={MOCK_CONFIG}>
+            <TestConsumer testPlugin="harmful:hate" testStrategy="basic" />
+          </TestCaseGenerationProvider>
+        </ToastProvider>,
+      );
+      const generate = screen.getByTestId('test-case-generation-btn');
+      await user.click(generate);
+      await user.keyboard('{Escape}');
+      await user.click(generate);
+      await waitFor(() =>
+        expect(screen.getByTestId('chat-message-0')).toHaveTextContent('Generated test prompt #1'),
+      );
+
+      await act(async () => {
+        finishOldBatch(createJsonResponse({ prompt: 'stale prompt' }));
+      });
+      expect(screen.getByTestId('chat-message-0')).toHaveTextContent('Generated test prompt #1');
+      expect(screen.getByTestId('isGenerating')).toHaveTextContent('false');
+    });
+
     it('should request batch of test cases for single-turn strategies', async () => {
       const user = userEvent.setup();
       const testPlugin = 'harmful:hate';

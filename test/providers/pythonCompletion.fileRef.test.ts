@@ -175,7 +175,7 @@ describe('PythonProvider with file references', () => {
       expect.objectContaining(mockConfig),
       expect.any(String),
     );
-    expect(provider['isInitialized']).toBeFalsy();
+    expect(provider['state'].phase).toBe('idle');
   });
 
   it('should process config references before calling API', async () => {

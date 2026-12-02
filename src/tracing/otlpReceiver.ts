@@ -1089,10 +1089,12 @@ export class OTLPReceiver {
   }
 }
 
-// Singleton instance and its pending or completed startup.
-let otlpReceiver: OTLPReceiver | null = null;
-let otlpReceiverStartPromise: Promise<void> | null = null;
-let otlpReceiverStopPromise: Promise<void> | null = null;
+type ReceiverState =
+  | { phase: 'stopped' }
+  | { phase: 'starting' | 'stopping'; receiver: OTLPReceiver; pending: Promise<void> }
+  | { phase: 'listening'; receiver: OTLPReceiver };
+
+let state: ReceiverState = { phase: 'stopped' };
 
 export async function startOTLPReceiver(
   port?: number,
@@ -1105,63 +1107,74 @@ export async function startOTLPReceiver(
   },
 ): Promise<void> {
   logger.debug('[OtlpReceiver] Starting receiver through startOTLPReceiver function');
-  while (otlpReceiverStopPromise) {
-    await otlpReceiverStopPromise;
+  while (state.phase === 'stopping') {
+    await state.pending;
   }
-  if (otlpReceiver) {
-    // A later caller can add its evaluation policy without changing the active endpoint
-    // or the fallback policy used for traces with no registered evaluation.
-    otlpReceiver.registerTracePolicy(extra?.tracePolicy);
-    await otlpReceiverStartPromise;
+  if (state.phase !== 'stopped') {
+    // Later callers only add their policy. The first caller owns the endpoint and defaults.
+    state.receiver.registerTracePolicy(extra?.tracePolicy);
+    if (state.phase === 'starting') {
+      await state.pending;
+    }
     return;
   }
 
   const receiver = new OTLPReceiver({ acceptFormats, ...extra });
-  otlpReceiver = receiver;
-  try {
-    otlpReceiverStartPromise = receiver.listen(port, host);
-    await otlpReceiverStartPromise;
-  } catch (error) {
-    // A receiver that never bound must not dictate options for a later retry.
-    if (otlpReceiver === receiver) {
-      otlpReceiver = null;
-      otlpReceiverStartPromise = null;
-    }
-    throw error;
-  }
+  const pending = receiver.listen(port, host).then(
+    () => {
+      if (state.phase === 'starting') {
+        state = { phase: 'listening', receiver };
+      }
+    },
+    (error) => {
+      if (state.phase === 'starting') {
+        state = { phase: 'stopped' };
+      }
+      throw error;
+    },
+  );
+  state = { phase: 'starting', receiver, pending };
+  return pending;
 }
 
 export function registerOTLPReceiverTracePolicy(policy?: OTLPReceiverTracePolicy): void {
-  otlpReceiver?.registerTracePolicy(policy);
+  if (state.phase !== 'stopped') {
+    state.receiver.registerTracePolicy(policy);
+  }
 }
 
 export function deregisterOTLPReceiverTracePolicy(evaluationId?: string): void {
-  otlpReceiver?.deregisterTracePolicy(evaluationId);
+  if (state.phase !== 'stopped') {
+    state.receiver.deregisterTracePolicy(evaluationId);
+  }
 }
 
 export async function stopOTLPReceiver(): Promise<void> {
   logger.debug('[OtlpReceiver] Stopping receiver through stopOTLPReceiver function');
-  while (otlpReceiverStopPromise) {
-    await otlpReceiverStopPromise;
+  // Recheck after each stop: a start queued before us may have bound a new receiver.
+  while (state.phase === 'stopping') {
+    await state.pending;
   }
-  const receiver = otlpReceiver;
-  const startPromise = otlpReceiverStartPromise;
-  if (!receiver) {
+  const current = state;
+  if (current.phase === 'stopped') {
     return;
   }
 
-  const stopPromise = (async () => {
-    await startPromise?.catch(() => undefined);
-    await receiver.stop();
-    if (otlpReceiver === receiver) {
-      otlpReceiver = null;
-      otlpReceiverStartPromise = null;
+  const { receiver } = current;
+  const pending = (async () => {
+    if (current.phase === 'starting') {
+      await current.pending.catch(() => undefined);
     }
-  })();
-  otlpReceiverStopPromise = stopPromise;
-  try {
-    await stopPromise;
-  } finally {
-    otlpReceiverStopPromise = null;
-  }
+    await receiver.stop();
+  })().then(
+    () => {
+      state = { phase: 'stopped' };
+    },
+    (error) => {
+      state = { phase: 'listening', receiver };
+      throw error;
+    },
+  );
+  state = { phase: 'stopping', receiver, pending };
+  return pending;
 }

@@ -2188,7 +2188,7 @@ Therefore, there are 2 occurrences of the letter "r" in "strawberry".\n\nThere a
           getAllTools: vi.fn().mockReturnValue([{ name: 'get_weather' }]),
           callTool: vi.fn().mockResolvedValue({ content: 'Unexpected MCP call' }),
         };
-        (provider as any).mcpClient = mcpClient;
+        (provider as any).mcp = { phase: 'ready', client: mcpClient };
 
         const result = await provider.callApi('What is the weather?');
 
@@ -2303,7 +2303,7 @@ Therefore, there are 2 occurrences of the letter "r" in "strawberry".\n\nThere a
           getAllTools: vi.fn().mockReturnValue([{ name: 'read_file' }]),
           callTool: vi.fn().mockResolvedValue(callToolResult),
         };
-        (provider as any).mcpClient = mcpClient;
+        (provider as any).mcp = { phase: 'ready', client: mcpClient };
 
         const result = await provider.callApi('Read the file');
 
@@ -2337,9 +2337,12 @@ Therefore, there are 2 occurrences of the letter "r" in "strawberry".\n\nThere a
       );
 
       const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      (provider as any).mcpClient = {
-        getAllTools: vi.fn().mockReturnValue([{ name: 'read_file' }]),
-        callTool: vi.fn().mockResolvedValue({ content: '# Title' }),
+      (provider as any).mcp = {
+        phase: 'ready',
+        client: {
+          getAllTools: vi.fn().mockReturnValue([{ name: 'read_file' }]),
+          callTool: vi.fn().mockResolvedValue({ content: '# Title' }),
+        },
       };
 
       const result = await provider.callApi('Read the file');
@@ -2373,9 +2376,12 @@ Therefore, there are 2 occurrences of the letter "r" in "strawberry".\n\nThere a
       );
 
       const provider = new OpenAiChatCompletionProvider('gpt-4o-mini');
-      (provider as any).mcpClient = {
-        getAllTools: vi.fn().mockReturnValue([{ name: 'read_file' }]),
-        callTool: vi.fn(),
+      (provider as any).mcp = {
+        phase: 'ready',
+        client: {
+          getAllTools: vi.fn().mockReturnValue([{ name: 'read_file' }]),
+          callTool: vi.fn(),
+        },
       };
 
       const result = await provider.callApi('Read the file');

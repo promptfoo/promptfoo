@@ -30,13 +30,21 @@ export class DrizzleLogWriter implements LogWriter {
   }
 }
 
-let dbInstance: Drizzle | null = null;
-let dbPromise: Promise<Drizzle> | null = null;
-let sqliteInstance: Client | null = null;
-let sqliteInstanceIsTesting = false;
-let closePromise: Promise<void> | null = null;
-let drainOperations: (() => Promise<void>) | null = null;
-let executeForClose: Client['execute'] | null = null;
+interface DatabaseConnection {
+  db: Drizzle;
+  client: Client;
+  isTesting: boolean;
+  drainOperations: () => Promise<void>;
+  execute: Client['execute'];
+}
+
+type DatabaseState =
+  | { phase: 'closed' }
+  | { phase: 'opening'; pending: Promise<DatabaseConnection> }
+  | { phase: 'open'; connection: DatabaseConnection }
+  | { phase: 'closing'; pending: Promise<void>; connection?: DatabaseConnection };
+
+let database: DatabaseState = { phase: 'closed' };
 
 function isMissingPathError(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | null)?.code;
@@ -245,7 +253,7 @@ function serializeTopLevelOperations(
   client: Client,
   db: Drizzle,
   { reconnectOnLockFailure }: { reconnectOnLockFailure: boolean },
-): Drizzle {
+) {
   const rawExecute = client.execute.bind(client);
 
   const withLockRecovery = async <T>(operation: () => Promise<T>, retry: boolean): Promise<T> => {
@@ -298,8 +306,7 @@ function serializeTopLevelOperations(
   const activeTransaction = new AsyncLocalStorage<TransactionScope>();
   let operationQueue = Promise.resolve();
   let closing = false;
-  executeForClose = rawExecute;
-  drainOperations = () => {
+  const drainOperations = () => {
     if (activeTransaction.getStore()?.transaction) {
       throw new Error('Cannot close the database inside a transaction');
     }
@@ -370,63 +377,77 @@ function serializeTopLevelOperations(
     );
   }) as typeof db.transaction;
 
-  return db;
+  return { db, drainOperations, execute: rawExecute };
 }
 
-export async function getDb() {
-  if (closePromise) {
-    throw new Error('Database connection is closing');
-  }
-  if (dbInstance) {
-    return dbInstance;
-  }
-  if (!dbPromise) {
-    dbPromise = (async () => {
-      // Imported lazily so that a missing platform binding (e.g. @libsql/darwin-arm64)
-      // surfaces here, where the friendly handler can translate it.
-      const [{ createClient }, { drizzle }] = await Promise.all([
-        import('@libsql/client/node'),
-        import('drizzle-orm/libsql/node'),
-      ]);
-      const isTesting = getEnvBool('IS_TESTING');
-      // Keep one shared schema across test clients from separate module graphs.
-      const dbUrl = isTesting ? 'file::memory:?cache=shared' : pathToFileURL(getDbPath()).href;
-      // Operations are already serialized. Reuse the configured connection so
-      // every statement and transaction retains its connection-local PRAGMAs.
-      const client = createClient({ url: dbUrl, concurrency: 1 });
-      sqliteInstance = client;
-      sqliteInstanceIsTesting = isTesting;
-      if (isTesting) {
-        await registerTestDatabaseClient(client);
-      }
+async function openDatabase(): Promise<DatabaseConnection> {
+  // Imported lazily so that a missing platform binding (e.g. @libsql/darwin-arm64)
+  // surfaces here, where the friendly handler can translate it.
+  const [{ createClient }, { drizzle }] = await Promise.all([
+    import('@libsql/client/node'),
+    import('drizzle-orm/libsql/node'),
+  ]);
+  const isTesting = getEnvBool('IS_TESTING');
+  // Keep one shared schema across test clients from separate module graphs.
+  const dbUrl = isTesting ? 'file::memory:?cache=shared' : pathToFileURL(getDbPath()).href;
+  // Operations are already serialized. Reuse the configured connection so
+  // every statement and transaction retains its connection-local PRAGMAs.
+  const client = createClient({ url: dbUrl, concurrency: 1 });
+  try {
+    if (isTesting) {
+      await registerTestDatabaseClient(client);
+    }
 
-      await configureConnection(client.execute.bind(client), 5000, isTesting ? 'skip' : 'enable');
+    await configureConnection(client.execute.bind(client), 5000, isTesting ? 'skip' : 'enable');
 
-      const drizzleLogger = new DefaultLogger({ writer: new DrizzleLogWriter() });
-      dbInstance = serializeTopLevelOperations(client, drizzle(client, { logger: drizzleLogger }), {
+    const drizzleLogger = new DefaultLogger({ writer: new DrizzleLogWriter() });
+    const operations = serializeTopLevelOperations(
+      client,
+      drizzle(client, { logger: drizzleLogger }),
+      {
         // Never reconnect the shared-cache in-memory test database: closing its
         // last connection would drop every table mid-test.
         reconnectOnLockFailure: !isTesting,
-      });
-      return dbInstance;
-    })().catch((error) => {
-      if (sqliteInstance) {
-        unregisterTestDatabaseClient(sqliteInstance);
-        sqliteInstance.close();
-      }
-      sqliteInstance = null;
-      sqliteInstanceIsTesting = false;
-      dbInstance = null;
-      dbPromise = null;
-      throw error;
-    });
+      },
+    );
+    return { ...operations, client, isTesting };
+  } catch (error) {
+    unregisterTestDatabaseClient(client);
+    client.close();
+    throw error;
   }
-  try {
-    return await dbPromise;
-  } finally {
-    // Once the in-flight init has settled (success or failure handled above),
-    // drop the promise reference so it can be garbage collected.
-    dbPromise = null;
+}
+
+export async function getDb() {
+  switch (database.phase) {
+    case 'closing':
+      throw new Error('Database connection is closing');
+    case 'open':
+      return database.connection.db;
+    case 'opening':
+      return (await database.pending).db;
+    case 'closed': {
+      const pending = openDatabase().then(
+        async (connection) => {
+          if (database.phase === 'closing') {
+            // Close took ownership during startup. Seal the queue before handing out the DB.
+            database.connection = connection;
+            await connection.drainOperations();
+          } else {
+            database = { phase: 'open', connection };
+          }
+          return connection;
+        },
+        (error) => {
+          if (database.phase === 'opening') {
+            database = { phase: 'closed' };
+          }
+          throw error;
+        },
+      );
+      database = { phase: 'opening', pending };
+      return (await pending).db;
+    }
   }
 }
 
@@ -434,8 +455,7 @@ export async function getDb() {
 export async function getDbIfExists() {
   // Test clients can share an in-memory database without a file on disk.
   if (
-    dbInstance ||
-    dbPromise ||
+    database.phase !== 'closed' ||
     getEnvBool('IS_TESTING') ||
     fs.statSync(configuredDbPath(), { throwIfNoEntry: false })
   ) {
@@ -444,76 +464,73 @@ export async function getDbIfExists() {
   return null;
 }
 
-export async function closeDb() {
-  // Stop accepting work synchronously, before awaiting any queued operations.
-  // The drain also rejects a close from inside a transaction, even during shutdown.
-  const pendingOperations = drainOperations?.();
-  if (closePromise) {
-    return closePromise;
+export async function closeDb(): Promise<void> {
+  const state = database;
+  if (state.phase === 'closed') {
+    return;
   }
-  const initialization = dbPromise;
-  closePromise = (async () => {
-    await initialization?.catch(() => undefined);
-    await pendingOperations;
-    // Initialization may have installed the queue while closeDb was waiting.
-    await drainOperations?.();
-    if (!sqliteInstance) {
-      return;
-    }
-    const execute = executeForClose ?? sqliteInstance.execute.bind(sqliteInstance);
-    try {
-      // Attempt to checkpoint WAL file before closing
-      if (!sqliteInstanceIsTesting && !getEnvBool('PROMPTFOO_DISABLE_WAL_MODE', false)) {
-        try {
-          // Queue behind pending writes, then attempt truncation without waiting on
-          // readers. Native busy waits block the JS shutdown watchdog from firing.
-          await execute('PRAGMA busy_timeout = 0');
-          const result = await execute('PRAGMA wal_checkpoint(TRUNCATE)');
-          const row = result.rows[0];
-          const checkpointStatus = {
-            busy: Number(row?.busy),
-            log: row?.log,
-            checkpointed: row?.checkpointed,
-          };
-
-          if (checkpointStatus.busy === 0) {
-            logger.debug('Successfully checkpointed WAL file before closing', checkpointStatus);
-          } else {
-            logger.warn('WAL checkpoint incomplete before closing database', checkpointStatus);
-          }
-        } catch (error) {
-          // Committed data is still safe: it lives in the WAL file, which replays on
-          // the next open. Only the truncation optimization is lost.
-          logger.warn('Could not checkpoint WAL file before close', { error });
-        }
+  // Drain synchronously, even on a repeated close, to reject closing from inside a transaction.
+  const connection = state.phase === 'opening' ? undefined : state.connection;
+  const drained = connection?.drainOperations();
+  if (state.phase === 'closing') {
+    return state.pending;
+  }
+  const pending = (async () => {
+    if (state.phase === 'opening') {
+      const opened = await state.pending.catch(() => undefined);
+      if (opened) {
+        await closeConnection(opened);
       }
-
-      if (sqliteInstanceIsTesting) {
-        await closeTestDatabaseClient(sqliteInstance, execute);
-      } else {
-        // libsql Client.close() is synchronous; the WAL checkpoint above already
-        // awaited the I/O that needed to finish before the underlying connection drops.
-        sqliteInstance.close();
-      }
-
-      logger.debug('Database connection closed successfully');
-    } catch (err) {
-      logger.error(`Error closing database connection: ${err}`);
-      // Even if close fails, we should still clear the instances
-      // to prevent reuse of a potentially corrupted connection
-    } finally {
-      sqliteInstance = null;
-      sqliteInstanceIsTesting = false;
-      dbInstance = null;
-      dbPromise = null;
-      drainOperations = null;
-      executeForClose = null;
+    } else {
+      await drained;
+      await closeConnection(state.connection);
     }
-  })();
+  })().finally(() => {
+    database = { phase: 'closed' };
+  });
+  database = { phase: 'closing', connection, pending };
+  return pending;
+}
+
+async function closeConnection({ client, isTesting, execute }: DatabaseConnection): Promise<void> {
   try {
-    await closePromise;
-  } finally {
-    closePromise = null;
+    // Attempt to checkpoint WAL file before closing
+    if (!isTesting && !getEnvBool('PROMPTFOO_DISABLE_WAL_MODE', false)) {
+      try {
+        // Queue behind pending writes, then attempt truncation without waiting on
+        // readers. Native busy waits block the JS shutdown watchdog from firing.
+        await execute('PRAGMA busy_timeout = 0');
+        const result = await execute('PRAGMA wal_checkpoint(TRUNCATE)');
+        const row = result.rows[0];
+        const checkpointStatus = {
+          busy: Number(row?.busy),
+          log: row?.log,
+          checkpointed: row?.checkpointed,
+        };
+
+        if (checkpointStatus.busy === 0) {
+          logger.debug('Successfully checkpointed WAL file before closing', checkpointStatus);
+        } else {
+          logger.warn('WAL checkpoint incomplete before closing database', checkpointStatus);
+        }
+      } catch (error) {
+        // Committed data is still safe: it lives in the WAL file, which replays on
+        // the next open. Only the truncation optimization is lost.
+        logger.warn('Could not checkpoint WAL file before close', { error });
+      }
+    }
+
+    if (isTesting) {
+      await closeTestDatabaseClient(client, execute);
+    } else {
+      // libsql Client.close() is synchronous; the WAL checkpoint above already
+      // awaited the I/O that needed to finish before the underlying connection drops.
+      client.close();
+    }
+
+    logger.debug('Database connection closed successfully');
+  } catch (err) {
+    logger.error(`Error closing database connection: ${err}`);
   }
 }
 
@@ -521,7 +538,7 @@ export async function closeDb() {
  * Check if the database is currently open
  */
 export function isDbOpen(): boolean {
-  return sqliteInstance !== null && dbInstance !== null;
+  return database.phase === 'open' || (database.phase === 'closing' && !!database.connection);
 }
 
 /**
@@ -530,7 +547,7 @@ export function isDbOpen(): boolean {
  * Should be called during graceful shutdown to prevent event loop hanging
  */
 export async function closeDbIfOpen(): Promise<void> {
-  if (sqliteInstance || dbPromise || closePromise) {
+  if (database.phase !== 'closed') {
     await closeDb();
   }
 }

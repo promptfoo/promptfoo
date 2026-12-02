@@ -2062,7 +2062,8 @@ Application Details:
       });
     });
 
-    it('should call clearJob when cancelling a job', async () => {
+    it('keeps the job running until cancellation succeeds', async () => {
+      let cancelAttempts = 0;
       const user = userEvent.setup({ delay: null });
       vi.mocked(callApi).mockImplementation(async (url: string, _options?: any) => {
         if (url === '/redteam/status') {
@@ -2078,6 +2079,10 @@ Application Details:
           } as Response;
         }
         if (url === '/redteam/cancel') {
+          cancelAttempts++;
+          if (cancelAttempts === 1) {
+            return { ok: false, status: 503 } as Response;
+          }
           return {
             ok: true,
             json: async () => ({ success: true }),
@@ -2116,6 +2121,10 @@ Application Details:
       await waitFor(() => {
         expect(screen.getByRole('button', { name: /cancel/i })).toBeInTheDocument();
       });
+
+      await user.click(screen.getByRole('button', { name: /cancel/i }));
+      expect(mockClearJob).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: /running/i })).toBeDisabled();
 
       await user.click(screen.getByRole('button', { name: /cancel/i }));
 

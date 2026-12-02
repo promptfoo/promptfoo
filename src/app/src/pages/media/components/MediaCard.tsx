@@ -36,8 +36,7 @@ export function MediaCard({
   isFocused = false,
   isViewing = false,
 }: MediaCardProps) {
-  const [imageLoaded, setImageLoaded] = useState(false);
-  const [imageError, setImageError] = useState(false);
+  const [imageState, setImageState] = useState<'loading' | 'loaded' | 'error'>('loading');
   const [isVisible, setIsVisible] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
 
@@ -137,19 +136,19 @@ export function MediaCard({
         className="relative aspect-square cursor-pointer overflow-hidden rounded-t-xl bg-muted/30"
         onClick={handlePrimaryAction}
       >
-        {item.kind === 'image' && !imageError ? (
+        {item.kind === 'image' && imageState !== 'error' ? (
           <>
-            {!imageLoaded && <Skeleton className="absolute inset-0 rounded-none" />}
+            {imageState === 'loading' && <Skeleton className="absolute inset-0 rounded-none" />}
             <img
               src={mediaUrl}
               alt={item.context.evalDescription || 'Generated image'}
               className={cn(
                 'h-full w-full object-cover transition-opacity duration-200',
-                imageLoaded ? 'opacity-100' : 'opacity-0',
+                imageState === 'loaded' ? 'opacity-100' : 'opacity-0',
               )}
               loading="lazy"
-              onLoad={() => setImageLoaded(true)}
-              onError={() => setImageError(true)}
+              onLoad={() => setImageState('loaded')}
+              onError={() => setImageState('error')}
             />
           </>
         ) : item.kind === 'video' ? (

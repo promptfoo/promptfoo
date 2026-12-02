@@ -19,12 +19,11 @@ const VERSION_PROBE_MAX_STATUS_BYTES = 8 * 1024;
 const VERSION_PROBE_SUPERVISOR = `
 const { writeSync } = require('node:fs');
 let child;
-let stopping = false;
-let finalized = false;
+let phase = 'running';
 let commandExit;
 const finalize = (result) => {
-  if (finalized) return;
-  finalized = true;
+  if (phase === 'finished') return;
+  phase = 'finished';
   try {
     writeSync(3, JSON.stringify(result));
   } catch {
@@ -34,8 +33,8 @@ const finalize = (result) => {
   }
 };
 const finish = (result) => {
-  if (stopping) return;
-  stopping = true;
+  if (phase !== 'running') return;
+  phase = 'stopping';
   if (!child || child.pid === undefined || commandExit) return finalize(result);
 
   // Keep the direct CLI's reaper alive until its exit has been collected. Do
@@ -64,7 +63,7 @@ const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 let deadline = setTimeout(timeout, ${VERSION_PROBE_TIMEOUT_MS});
 createInterface({ input: process.stdin }).once('line', (line) => {
-  if (stopping) return;
+  if (phase !== 'running') return;
   let options;
   try {
     options = JSON.parse(line);

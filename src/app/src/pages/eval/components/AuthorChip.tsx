@@ -20,8 +20,9 @@ export const AuthorChip = ({
   currentUserEmail,
   editable,
 }: AuthorChipProps) => {
-  const [isEditing, setIsEditing] = useState(false);
-  const [isLoading, setIsLoading] = useState(false);
+  const [mode, setMode] = useState<'viewing' | 'editing' | 'saving'>('viewing');
+  const isEditing = mode !== 'viewing';
+  const isLoading = mode === 'saving';
   const [email, setEmail] = useState(author || '');
   const inputRef = useRef<HTMLInputElement>(null);
   const { showToast } = useToast();
@@ -36,30 +37,28 @@ export const AuthorChip = ({
   const handleStartEdit = () => {
     if (editable) {
       setEmail(author || currentUserEmail || '');
-      setIsEditing(true);
+      setMode('editing');
     }
   };
 
   const handleCancel = () => {
     setEmail(author || '');
-    setIsEditing(false);
+    setMode('viewing');
   };
 
   const handleSave = async () => {
     if (isLoading) {
       return;
     }
-    setIsLoading(true);
+    setMode('saving');
     try {
       await onEditAuthor(email || '');
-      setIsEditing(false);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to save';
       showToast(message, 'error');
       setEmail(author || '');
-      setIsEditing(false);
     } finally {
-      setIsLoading(false);
+      setMode('viewing');
     }
   };
 

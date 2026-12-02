@@ -67,6 +67,11 @@ interface PolicyPlugin {
   config: { policy: Policy };
 }
 
+type RunState =
+  | { phase: 'idle' | 'starting' | 'failed' }
+  | { phase: 'running'; jobId: string }
+  | { phase: 'complete'; evalId: string | null };
+
 interface JobStatusResponse {
   hasRunningJob: boolean;
   jobId?: string;
@@ -171,13 +176,14 @@ export default function Review({
     isLoading: isCheckingApiHealth,
   } = useApiHealth();
   const { jobId: savedJobId, setJob, clearJob, _hasHydrated } = useRedteamJobStore();
-  const pollIntervalRef = useRef<number | null>(null);
+  const runAttempt = useRef(0);
   const [isYamlDialogOpen, setIsYamlDialogOpen] = React.useState(false);
   const yamlContent = useMemo(() => generateOrderedYaml(config), [config]);
 
-  const [isRunning, setIsRunning] = React.useState(false);
+  const [run, setRun] = useState<RunState>({ phase: 'idle' });
+  const isRunning = run.phase === 'starting' || run.phase === 'running';
   const [logs, setLogs] = React.useState<string[]>([]);
-  const [evalId, setEvalId] = React.useState<string | null>(null);
+  const evalId = run.phase === 'complete' ? run.evalId : null;
   const { showToast } = useToast();
   const [forceRegeneration /*, setForceRegeneration*/] = React.useState(true);
   const [maxConcurrency, setMaxConcurrency] = React.useState(
@@ -279,76 +285,107 @@ export default function Review({
     setMaxConcurrency(String(config.maxConcurrency || REDTEAM_DEFAULTS.MAX_CONCURRENCY));
   }, [config.maxConcurrency]);
 
-  // Track if recovery has been attempted to prevent duplicate runs
-  const hasAttemptedRecovery = useRef(false);
+  // Recovery may include an eval ID without the result body. Live polls require both.
+  const finishJob = useCallback(
+    (job: Job, source: 'live' | 'saved' | 'reconnected') => {
+      clearJob();
+      if (job.status === 'error') {
+        setRun({ phase: 'failed' });
+        showToast(
+          source === 'live'
+            ? 'An error occurred during evaluation. Please check the logs for details.'
+            : 'Previous job failed. Check logs for details.',
+          'error',
+        );
+        return;
+      }
 
-  // Recover job state on mount (e.g., after navigation)
-  // Wait for Zustand to hydrate from localStorage before checking savedJobId
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
+      const evalId = source === 'live' && !job.result ? null : (job.evalId ?? null);
+      setRun({ phase: 'complete', evalId });
+      if (source === 'saved' && evalId) {
+        showToast('Your evaluation completed!', 'success');
+      }
+      if (source !== 'live') {
+        return;
+      }
+      if (evalId) {
+        recordEvent('funnel', {
+          type: 'redteam',
+          step: 'webui_evaluation_completed',
+          source: 'webui',
+          evalId,
+        });
+      } else {
+        showToast(
+          'The evaluation completed but no results were generated. Please check the logs for details.',
+          'warning',
+        );
+      }
+    },
+    [clearJob, recordEvent, showToast],
+  );
+
+  // Recover after hydration, unless a local run or cancellation already took ownership.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: recover only on hydration
   useEffect(() => {
-    if (!_hasHydrated || hasAttemptedRecovery.current) {
+    if (!_hasHydrated || runAttempt.current !== 0) {
       return;
     }
-    hasAttemptedRecovery.current = true;
+    let disposed = false;
+    const superseded = () => disposed || runAttempt.current !== 0;
 
     const recoverJob = async () => {
       // Check what the server thinks is running
       const { hasRunningJob, jobId: serverJobId } = await checkForRunningJob();
 
-      if (hasRunningJob && serverJobId) {
-        // Server has a running job - reconnect to it
-        try {
-          const jobResponse = await callApi(`/eval/job/${serverJobId}`);
-          if (jobResponse.ok) {
-            const job = (await jobResponse.json()) as Job;
-            setLogs(job.logs || []);
+      if (superseded()) {
+        return;
+      }
+      const reconnect = hasRunningJob && !!serverJobId;
+      const jobId = reconnect ? serverJobId : savedJobId;
+      if (!jobId) {
+        return;
+      }
 
-            if (job.status === 'in-progress') {
-              setIsRunning(true);
-              setJob(serverJobId);
-              startPolling(serverJobId);
-            } else if (job.status === 'complete' && job.evalId) {
-              setEvalId(job.evalId);
-              clearJob();
-            } else if (job.status === 'error') {
-              setLogs(job.logs || []);
-              showToast('Previous job failed. Check logs for details.', 'error');
-              clearJob();
-            }
-          } else {
-            // Server reported a running job but we couldn't fetch it
+      try {
+        const response = await callApi(`/eval/job/${jobId}`);
+        const job: Job | null = response.ok ? await response.json() : null;
+        if (superseded()) {
+          return;
+        }
+        if (!job) {
+          if (reconnect) {
             showToast('Could not reconnect to running job.', 'error');
-            clearJob();
           }
-        } catch (error) {
+          clearJob();
+          return;
+        }
+        setLogs(job.logs || []);
+        if (job.status === 'in-progress' && reconnect) {
+          setJob(jobId);
+          setRun({ phase: 'running', jobId });
+          return;
+        }
+        if (job.status === 'complete' || job.status === 'error') {
+          finishJob(job, reconnect ? 'reconnected' : 'saved');
+          return;
+        }
+      } catch (error) {
+        if (superseded()) {
+          return;
+        }
+        if (reconnect) {
           console.error('Failed to recover job:', error);
           showToast('Failed to reconnect to running job.', 'error');
-          clearJob();
         }
-      } else if (savedJobId) {
-        // We have a saved job ID but server says nothing running
-        // Check if it completed while we were away
-        try {
-          const jobResponse = await callApi(`/eval/job/${savedJobId}`);
-          if (jobResponse.ok) {
-            const job = (await jobResponse.json()) as Job;
-            setLogs(job.logs || []);
-
-            if (job.status === 'complete' && job.evalId) {
-              setEvalId(job.evalId);
-              showToast('Your evaluation completed!', 'success');
-            } else if (job.status === 'error') {
-              showToast('Previous job failed. Check logs for details.', 'error');
-            }
-          }
-        } catch {
-          // Job doesn't exist anymore (server restarted or cleaned up)
-        }
-        clearJob();
       }
+      clearJob();
     };
 
     recoverJob();
+    return () => {
+      disposed = true;
+    };
   }, [_hasHydrated]); // Run once after hydration completes
 
   const handleSaveYaml = () => {
@@ -487,69 +524,59 @@ export default function Review({
     }
   };
 
-  const startPolling = useCallback(
-    (jobId: string) => {
-      // Clear any existing interval
-      if (pollIntervalRef.current) {
-        window.clearInterval(pollIntervalRef.current);
-        pollIntervalRef.current = null;
+  useEffect(() => {
+    if (run.phase !== 'running') {
+      return;
+    }
+    const { jobId } = run;
+    const attempt = runAttempt.current;
+    let poll: 'idle' | 'pending' | 'stopped' = 'idle';
+    const isCurrent = () => poll !== 'stopped' && attempt === runAttempt.current;
+    const interval = window.setInterval(async () => {
+      if (poll !== 'idle') {
+        return;
       }
-
-      const interval = window.setInterval(async () => {
-        try {
-          const statusResponse = await callApi(`/eval/job/${jobId}`);
-          if (!statusResponse.ok) {
-            // Job not found - likely server restarted
-            window.clearInterval(interval);
-            pollIntervalRef.current = null;
-            setIsRunning(false);
-            clearJob();
-            showToast('Job was interrupted. Please try again.', 'error');
-            return;
-          }
-
-          const status = (await statusResponse.json()) as Job;
-
-          if (status.logs) {
-            setLogs(status.logs);
-          }
-
-          if (status.status === 'complete' || status.status === 'error') {
-            window.clearInterval(interval);
-            pollIntervalRef.current = null;
-            setIsRunning(false);
-            clearJob();
-
-            if (status.status === 'complete' && status.result && status.evalId) {
-              setEvalId(status.evalId);
-              recordEvent('funnel', {
-                type: 'redteam',
-                step: 'webui_evaluation_completed',
-                source: 'webui',
-                evalId: status.evalId,
-              });
-            } else if (status.status === 'complete') {
-              console.warn('No evaluation result was generated');
-              showToast(
-                'The evaluation completed but no results were generated. Please check the logs for details.',
-                'warning',
-              );
-            } else {
-              showToast(
-                'An error occurred during evaluation. Please check the logs for details.',
-                'error',
-              );
-            }
-          }
-        } catch (error) {
-          console.error('Error polling job status:', error);
+      poll = 'pending';
+      try {
+        const statusResponse = await callApi(`/eval/job/${jobId}`);
+        if (!isCurrent()) {
+          return;
         }
-      }, 1000);
+        if (!statusResponse.ok) {
+          // Job not found - likely server restarted
+          poll = 'stopped';
+          setRun({ phase: 'failed' });
+          clearJob();
+          showToast('Job was interrupted. Please try again.', 'error');
+          return;
+        }
 
-      pollIntervalRef.current = interval;
-    },
-    [clearJob, recordEvent, showToast],
-  );
+        const status = (await statusResponse.json()) as Job;
+
+        if (!isCurrent()) {
+          return;
+        }
+        if (status.logs) {
+          setLogs(status.logs);
+        }
+
+        if (status.status === 'complete' || status.status === 'error') {
+          poll = 'stopped';
+          finishJob(status, 'live');
+        }
+      } catch (error) {
+        console.error('Error polling job status:', error);
+      } finally {
+        if (isCurrent()) {
+          poll = 'idle';
+        }
+      }
+    }, 1000);
+    return () => {
+      poll = 'stopped';
+      window.clearInterval(interval);
+    };
+  }, [run, clearJob, finishJob, showToast]);
 
   const handleRunWithSettings = async () => {
     if (targetConfigError) {
@@ -561,7 +588,7 @@ export default function Review({
       confirmedRunTargetRef.current ?? structuredClone(useRedTeamConfig.getState().config.target);
     confirmedRunTargetRef.current = confirmedTarget;
 
-    // Check email verification first
+    const attempt = runAttempt.current;
     const emailResult = await checkEmailStatus();
 
     if (!emailResult.canProceed) {
@@ -585,6 +612,9 @@ export default function Review({
     }
 
     const { hasRunningJob } = await checkForRunningJob();
+    if (runAttempt.current !== attempt) {
+      return;
+    }
 
     const { config: latestConfig } = useRedTeamConfig.getState();
     const { targetConfigError: latestTargetConfigError } =
@@ -605,13 +635,10 @@ export default function Review({
       return;
     }
     confirmedRunTargetRef.current = null;
+    await startRun(latestConfig);
+  };
 
-    // Clear any existing polling interval before starting a new job
-    if (pollIntervalRef.current) {
-      window.clearInterval(pollIntervalRef.current);
-      pollIntervalRef.current = null;
-    }
-
+  const startRun = async (latestConfig: typeof config) => {
     recordEvent('feature_used', {
       feature: 'redteam_config_run',
       numPlugins: latestConfig.plugins.length,
@@ -638,9 +665,9 @@ export default function Review({
       targetType: latestConfig.target.id,
     });
 
-    setIsRunning(true);
+    const attempt = ++runAttempt.current;
+    setRun({ phase: 'starting' });
     setLogs([]);
-    setEvalId(null);
 
     try {
       const response = await callApi('/redteam/run', {
@@ -658,13 +685,22 @@ export default function Review({
       });
 
       const { id } = await response.json();
+      if (!id) {
+        throw new Error('No job ID returned');
+      }
+      if (attempt !== runAttempt.current) {
+        return;
+      }
 
       // Save job ID to persistent store and start polling
       setJob(id);
-      startPolling(id);
+      setRun({ phase: 'running', jobId: id });
     } catch (error) {
+      if (attempt !== runAttempt.current) {
+        return;
+      }
       console.error('Error running redteam:', error);
-      setIsRunning(false);
+      setRun({ phase: 'failed' });
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       showToast(
         `An error occurred while starting the evaluation: ${errorMessage}. Please try again.`,
@@ -674,45 +710,37 @@ export default function Review({
   };
 
   const handleCancel = async () => {
+    const attempt = runAttempt.current;
     try {
-      await callApi('/redteam/cancel', {
+      const response = await callApi('/redteam/cancel', {
         method: 'POST',
       });
-
-      if (pollIntervalRef.current) {
-        window.clearInterval(pollIntervalRef.current);
-        pollIntervalRef.current = null;
+      if (runAttempt.current !== attempt) {
+        return false;
       }
-
-      setIsRunning(false);
+      if (!response.ok) {
+        throw new Error(`Cancellation failed with status ${response.status}`);
+      }
+      runAttempt.current++;
+      setRun({ phase: 'idle' });
       clearJob();
       showToast('Cancel request submitted', 'success');
+      return true;
     } catch (error) {
       console.error('Error cancelling job:', error);
       showToast('Failed to cancel job', 'error');
+      return false;
     }
   };
 
   const handleCancelExistingAndRun = async () => {
-    try {
-      await handleCancel();
+    if (await handleCancel()) {
       setIsJobStatusDialogOpen(false);
       setTimeout(() => {
         handleRunWithSettings();
       }, 500);
-    } catch (error) {
-      console.error('Error canceling existing job:', error);
-      showToast('Failed to cancel existing job', 'error');
     }
   };
-
-  useEffect(() => {
-    return () => {
-      if (pollIntervalRef.current) {
-        window.clearInterval(pollIntervalRef.current);
-      }
-    };
-  }, []);
 
   return (
     <PageWrapper title="Review & Run" onBack={onBack}>
