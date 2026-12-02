@@ -905,6 +905,47 @@ it.each([false, true])(
   },
 );
 
+it('transfers the active Chat cap when its OpenRouter endpoint is a provider env override', async () => {
+  const env = { OPENAI_API_BASE_URL: 'https://openrouter.ai/api/v1' };
+  const config = {
+    maxOutputTokens: 32,
+    max_tokens: 64,
+    max_completion_tokens: 32,
+    passthrough: { max_tokens: 64 },
+  };
+  renderEditor({ id: 'vertex:gemini-3.8-flash', config, env }, false, 'eval');
+  await page.getByLabelText('Model ID', { exact: false }).fill('openai:chat');
+  const saved = page.getByTestId('saved-target');
+  expect(JSON.parse(saved.element().textContent!)).toEqual({ id: 'openai:chat', config, env });
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await expect.element(page.getByRole('spinbutton', { name: 'Max Tokens' })).toHaveValue(64);
+  await page.getByLabelText('Vertex AI API').selectOptions('responses');
+  const target = JSON.parse(saved.element().textContent!);
+  expect(target.config.max_output_tokens).toBe(64);
+  expect(target.env).toEqual(env);
+});
+
+it('transfers the active implicit Interactions cap from a retained Vertex editor', async () => {
+  renderEditor(
+    {
+      id: 'google:gemini-omni-flash-preview',
+      config: {
+        max_tokens: 64,
+        maxOutputTokens: 32,
+        generationConfig: { maxOutputTokens: 64, max_output_tokens: 32 },
+      },
+    },
+    false,
+    'eval',
+    'vertex',
+  );
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await expect.element(page.getByRole('spinbutton', { name: 'Max Tokens' })).toHaveValue(64);
+  await page.getByLabelText('Vertex AI API').selectOptions('responses');
+  const target = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+  expect(target.config.max_output_tokens).toBe(64);
+});
+
 it.each([
   {
     layer: 'top-level',

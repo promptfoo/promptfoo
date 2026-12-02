@@ -1,13 +1,8 @@
+import { GEMINI_ROBOTICS_STANDARD_MODEL, NATIVE_GOOGLE_INTERACTIONS_MODELS } from '../constants';
+
 import type { ProviderFactory } from '../registryTypes';
 
 const GEMINI_DECISION_MODEL = 'gemini-decision-1';
-const GEMINI_ROBOTICS_STANDARD_MODEL = 'gemini-robotics-er-2-preview';
-const NATIVE_INTERACTIONS_MODELS = new Set([
-  'gemini-omni-flash-preview',
-  'gemini-omni-1.1-flash',
-  'gemini-3.5-transcribe',
-  GEMINI_ROBOTICS_STANDARD_MODEL,
-]);
 
 // Chat models that also accept google:interactions: but default to generateContent.
 const INTERACTIONS_OPT_IN_MODELS = new Set(['gemini-4-argon', 'gemini-4-hydrogen']);
@@ -219,7 +214,7 @@ export const googleProviderFactories: ProviderFactory[] = [
 
         if (serviceType === 'interactions') {
           if (
-            !NATIVE_INTERACTIONS_MODELS.has(modelName) &&
+            !NATIVE_GOOGLE_INTERACTIONS_MODELS.has(modelName) &&
             !INTERACTIONS_OPT_IN_MODELS.has(modelName)
           ) {
             throw new Error(
@@ -271,7 +266,7 @@ export const googleProviderFactories: ProviderFactory[] = [
       const modelName = splits[1];
       validateGoogleModelRoute(modelName);
 
-      if (NATIVE_INTERACTIONS_MODELS.has(modelName)) {
+      if (NATIVE_GOOGLE_INTERACTIONS_MODELS.has(modelName)) {
         const { GoogleInteractionsProvider } = await import('../google/interactions');
         return new GoogleInteractionsProvider(modelName, {
           ...providerOptions,

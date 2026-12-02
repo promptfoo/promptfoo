@@ -1,6 +1,16 @@
 import { isGpt6Model } from './openai/gpt6';
 import { shouldDefaultToOpenAiResponses } from './openai/routing';
 
+export const GEMINI_ROBOTICS_STANDARD_MODEL = 'gemini-robotics-er-2-preview';
+
+// Bare google:<model> IDs for these models default to the native Interactions API.
+export const NATIVE_GOOGLE_INTERACTIONS_MODELS = new Set([
+  'gemini-omni-flash-preview',
+  'gemini-omni-1.1-flash',
+  'gemini-3.5-transcribe',
+  GEMINI_ROBOTICS_STANDARD_MODEL,
+]);
+
 const NON_BASE_MODEL_PROVIDERS = ['http', 'ws', 'mcp', 'n8n', 'https', 'webhook', 'file', 'exec'];
 
 export const isFoundationModelProvider = (providerId: string) => {

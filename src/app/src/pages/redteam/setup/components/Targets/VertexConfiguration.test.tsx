@@ -263,6 +263,41 @@ describe('VertexConfiguration', () => {
     });
   });
 
+  it.each<[string, number]>([
+    ['google:gemini-omni-flash-preview', 64],
+    ['google:gemini-omni-1.1-flash', 64],
+    ['google:gemini-3.5-transcribe', 64],
+    ['google:gemini-robotics-er-2-preview', 64],
+    ['google:interactions:gemini-omni-flash-preview', 64],
+    ['google:chat:gemini-omni-flash-preview', 32],
+    ['google:gemini-omni-1.1-flash-preview', 32],
+    ['google:gemini-4-argon', 32],
+  ])('edits and transfers the effective cap in a retained %s editor', async (id, expected) => {
+    const user = userEvent.setup();
+    render(
+      <Editor
+        initial={{
+          id,
+          config: {
+            maxOutputTokens: 32,
+            generationConfig: { maxOutputTokens: 64, max_output_tokens: 32, temperature: 0.4 },
+          },
+        }}
+      />,
+    );
+    await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+    const cap = screen.getByLabelText('Max Tokens');
+    expect(cap).toHaveValue(expected);
+    await replaceText(user, cap, '72');
+    expect(savedTarget().config.generationConfig).toEqual({
+      maxOutputTokens: 72,
+      ...(expected === 64 && { max_output_tokens: 32 }),
+      temperature: 0.4,
+    });
+    await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'responses');
+    expect(savedTarget().config.max_output_tokens).toBe(72);
+  });
+
   it.each([
     {
       model: 'gemini-3.8-flash',
@@ -545,6 +580,71 @@ describe('VertexConfiguration', () => {
     await replaceText(user, cap, '72');
     expect(savedTarget().config).toEqual({ ...config, max_completion_tokens: 72 });
   });
+
+  it.each([
+    { env: { OPENAI_API_HOST: 'openrouter.ai/api' }, endpoint: {}, expected: 64 },
+    {
+      env: { OPENAI_API_BASE_URL: 'https://openrouter.ai/api/v1' },
+      endpoint: {},
+      expected: 64,
+    },
+    { env: { OPENAI_BASE_URL: 'https://openrouter.ai/api/v1' }, endpoint: {}, expected: 64 },
+    {
+      env: {
+        OPENAI_API_HOST: '',
+        OPENAI_API_BASE_URL: '',
+        OPENAI_BASE_URL: 'https://openrouter.ai/api/v1',
+      },
+      endpoint: {},
+      expected: 64,
+    },
+    {
+      env: {
+        OPENAI_API_HOST: 'api.openai.com',
+        OPENAI_API_BASE_URL: 'https://openrouter.ai/api/v1',
+      },
+      endpoint: {},
+      expected: 32,
+    },
+    {
+      env: { OPENAI_API_HOST: 'openrouter.ai/api' },
+      endpoint: { apiBaseUrl: 'https://api.openai.com/v1' },
+      expected: 32,
+    },
+    {
+      env: { OPENAI_API_BASE_URL: 'https://openrouter.ai/api/v1' },
+      endpoint: { apiHost: '', apiBaseUrl: '' },
+      expected: 64,
+    },
+    { env: {}, endpoint: {}, expected: 32 },
+  ])(
+    'honors explicit endpoint precedence when editing a retained Chat target: %j',
+    async ({ env, endpoint, expected }) => {
+      const user = userEvent.setup();
+      const config = {
+        ...endpoint,
+        maxOutputTokens: 32,
+        max_tokens: 64,
+        max_completion_tokens: 32,
+        passthrough: { max_tokens: 64, user: 'fixture' },
+      };
+      render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config, env }} />);
+      await replaceText(user, screen.getByLabelText(/Model ID/), 'openai:chat');
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      const cap = screen.getByLabelText('Max Tokens');
+      expect(cap).toHaveValue(expected);
+      await replaceText(user, cap, '72');
+      expect(savedTarget().config).toEqual({
+        ...config,
+        ...(expected === 64
+          ? { passthrough: { max_tokens: 72, user: 'fixture' } }
+          : { max_completion_tokens: 72 }),
+      });
+      await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'responses');
+      expect(savedTarget().config.max_output_tokens).toBe(72);
+      expect(savedTarget().env).toEqual(env);
+    },
+  );
 
   it('keeps a cleared external Responses cap unset when renaming the model', async () => {
     const user = userEvent.setup();

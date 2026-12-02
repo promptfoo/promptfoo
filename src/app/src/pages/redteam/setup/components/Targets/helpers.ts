@@ -1,4 +1,7 @@
-import { getOpenAiTokenLimitField } from '@promptfoo/providers/constants';
+import {
+  getOpenAiTokenLimitField,
+  NATIVE_GOOGLE_INTERACTIONS_MODELS,
+} from '@promptfoo/providers/constants';
 import { isGpt6Model } from '@promptfoo/providers/openai/gpt6';
 import { isOpenAiReasoningModel } from '@promptfoo/providers/openai/routing';
 import { isOpenRouterEndpoint } from '@promptfoo/providers/openrouterBilling';
@@ -26,6 +29,9 @@ export function getVertexTokenRoute(id = '', config?: VertexConfig) {
     return 'live';
   }
   if (!isVertexTextTarget(id)) {
+    if (id.startsWith('google:') && NATIVE_GOOGLE_INTERACTIONS_MODELS.has(id.slice(7))) {
+      return 'interactions';
+    }
     if (/^google:(?:chat:)?gemini-/.test(id)) {
       return 'gemini';
     }
@@ -110,7 +116,11 @@ function geminiPassthroughKey(passthrough?: VertexConfig) {
     : undefined;
 }
 
-function getVertexTokenField(route: ReturnType<typeof getVertexTokenRoute>, config: VertexConfig) {
+function getVertexTokenField(
+  route: ReturnType<typeof getVertexTokenRoute>,
+  config: VertexConfig,
+  env?: ProviderOptions['env'],
+) {
   const { generationConfig, passthrough, max_tokens, maxOutputTokens } = config;
   // Older drafts used max_tokens. Editing a legacy-only draft writes a supported field.
   const top = tokenField(config, 'maxOutputTokens', max_tokens);
@@ -119,8 +129,12 @@ function getVertexTokenField(route: ReturnType<typeof getVertexTokenRoute>, conf
       // resolveGpt6ChatOutputCap selects a field before applying null suppression.
       const normal = tokenField(config, 'max_completion_tokens');
       const raw = tokenField(passthrough ?? {}, 'max_tokens');
+      // Match explicit provider endpoint precedence without reading server environment state.
+      const apiHost = config.apiHost || (!config.apiBaseUrl && env?.OPENAI_API_HOST);
       const openRouter = isOpenRouterEndpoint(
-        config.apiHost ? `https://${config.apiHost}/v1` : (config.apiBaseUrl ?? ''),
+        apiHost
+          ? `https://${apiHost}/v1`
+          : config.apiBaseUrl || env?.OPENAI_API_BASE_URL || env?.OPENAI_BASE_URL || '',
       );
       return (
         [
@@ -172,9 +186,9 @@ function getVertexTokenField(route: ReturnType<typeof getVertexTokenRoute>, conf
   }
 }
 
-export function getVertexTokenLimit({ id, config }: ProviderOptions): VertexCap {
+export function getVertexTokenLimit({ id, config, env }: ProviderOptions): VertexCap {
   const route = getVertexTokenRoute(id, config);
-  return route && getVertexTokenField(route, config ?? {}).value;
+  return route && getVertexTokenField(route, config ?? {}, env).value;
 }
 
 export function withVertexTokenLimit(target: ProviderOptions, value: number | string | undefined) {
@@ -200,7 +214,7 @@ export function withVertexTokenLimit(target: ProviderOptions, value: number | st
         }
       }
     }
-    const field = getVertexTokenField(route, config);
+    const field = getVertexTokenField(route, config, target.env);
     if ((route === 'gemini' || route === 'live') && field.container !== config) {
       delete field.container.max_output_tokens;
       field.container.maxOutputTokens = value;
