@@ -742,10 +742,10 @@ function ProviderConfigEditor({
 
       {editorKind === 'foundation' && (
         <FoundationModelConfiguration
-          tokenLimitField={
-            isVertexTextTarget(provider.id) || usesNativeGoogleTokenLimit(provider.id) ? (
+          tokenLimitField={(target) =>
+            isVertexTextTarget(target.id) || usesNativeGoogleTokenLimit(target.id) ? (
               <VertexTokenLimitField
-                selectedTarget={structuredProvider}
+                selectedTarget={target}
                 updateCustomTarget={updateCustomTarget}
               />
             ) : undefined

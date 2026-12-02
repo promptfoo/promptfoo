@@ -32,6 +32,7 @@ import {
   getVertexTokenLimit,
   getVertexTokenRoute,
   hasNativeTokenLimitFallback,
+  isNativeModelIdPrefix,
   isVertexTextTarget,
   transferVertexTokenLimit,
   usesNativeGoogleTokenLimit,
@@ -46,7 +47,7 @@ interface FoundationModelConfigurationProps {
   updateCustomTarget: (field: string, value: unknown) => void;
   providerType: string;
   beforeModel?: React.ReactNode;
-  tokenLimitField?: React.ReactNode;
+  tokenLimitField?: React.ReactNode | ((target: ProviderOptions) => React.ReactNode);
   /** Return true when the owning editor handles the ID change itself. */
   onModelIdChange?: (id: string) => boolean;
   onModelIdBlur?: () => void;
@@ -351,7 +352,7 @@ const FoundationModelConfiguration = ({
     if (
       nativeDraftSource &&
       modelDraft.providerId !== selectedTarget.id &&
-      !modelDraft.providerId.startsWith(selectedTarget.id || '') &&
+      !isNativeModelIdPrefix(modelDraft.providerId, selectedTarget.id) &&
       !VERTEX_RESPONSES_PREFIX.startsWith(selectedTarget.id || '')
     ) {
       if (getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === 'other') {
@@ -906,7 +907,13 @@ const FoundationModelConfiguration = ({
               <p className="text-sm text-muted-foreground">Controls randomness (0.0 to 2.0)</p>
             </div>
 
-            {tokenLimitField ?? (
+            {(typeof tokenLimitField === 'function'
+              ? tokenLimitField(
+                  nativeDraftSource
+                    ? { ...selectedTarget, id: modelDraft.providerId }
+                    : selectedTarget,
+                )
+              : tokenLimitField) ?? (
               <ModelTokenLimitField
                 label={tokenLimitKey === 'max_output_tokens' ? 'Max Output Tokens' : 'Max Tokens'}
                 min={isBedrock ? 0 : 1}

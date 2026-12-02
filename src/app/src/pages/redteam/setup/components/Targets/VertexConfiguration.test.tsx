@@ -58,6 +58,49 @@ async function replaceText(
 }
 
 describe('VertexConfiguration', () => {
+  it.each(['vertex:chat:', 'vertex:chat:g'])(
+    'retains native layers after blurring the equivalent prefix %s',
+    async (prefix) => {
+      const user = userEvent.setup();
+      const config = { generationConfig: { maxOutputTokens: 64, topP: 0.8 } };
+      render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+      const model = screen.getByLabelText(/Model ID/);
+      const destination = 'vertex:chat:gemini-3.8-flash';
+      await user.clear(model);
+      await user.type(model, prefix);
+      await user.tab();
+      await user.click(model);
+      await user.keyboard(`{End}${destination.slice(prefix.length)}`);
+      await user.tab();
+      expect(savedTarget()).toEqual({ id: destination, config });
+      expect(
+        getVertexTokenLimit({
+          ...savedTarget(),
+          config: { ...config, generationConfig: { stopSequences: ['end'] } },
+        }),
+      ).toBeUndefined();
+    },
+  );
+
+  it('retains a Google fallback across blur in a Vertex model-name prefix', async () => {
+    const user = userEvent.setup();
+    const config = {
+      maxOutputTokens: 128,
+      generationConfig: { maxOutputTokens: 64, topP: 0.8 },
+      seed: 7,
+    };
+    render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+    const model = screen.getByLabelText(/Model ID/);
+    await user.clear(model);
+    await user.type(model, 'vertex:g');
+    await user.tab();
+    await user.click(model);
+    await user.keyboard('{End}emini-4-argon');
+    await user.tab();
+    expect(savedTarget()).toEqual({ id: 'vertex:gemini-4-argon', config });
+    expect(getVertexTokenLimit(savedTarget())).toBe(64);
+  });
+
   it.each([128, undefined])(
     'retains Google fallback %s across blur at an incomplete Vertex namespace',
     async (top) => {

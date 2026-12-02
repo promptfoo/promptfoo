@@ -11,6 +11,7 @@ import {
   getVertexResponsesModelIdError,
   getVertexTokenLimit,
   getVertexTokenRoute,
+  isNativeModelIdPrefix,
   isVertexTextTarget,
   transferVertexTokenLimit,
   usesResponsesTokenLimit,
@@ -210,7 +211,8 @@ export default function VertexConfiguration({
             currentDraft?.nativeId &&
             currentDraft.sourceId !== id &&
             isVertexTextTarget(id) &&
-            (!currentDraft.nativeId.startsWith(id) || getVertexTokenRoute(id) !== 'other') &&
+            (!isNativeModelIdPrefix(currentDraft.nativeId, id) ||
+              getVertexTokenRoute(id) !== 'other') &&
             !VERTEX_RESPONSES_PREFIX.startsWith(id)
           ) {
             returnToNative(id);
@@ -220,7 +222,7 @@ export default function VertexConfiguration({
             isVertexTextTarget(sourceId) &&
             isVertexTextTarget(id) &&
             getVertexTokenRoute(id, config) === 'other' &&
-            !sourceId.startsWith(id) &&
+            !isNativeModelIdPrefix(sourceId, id) &&
             !VERTEX_RESPONSES_PREFIX.startsWith(id)
           ) {
             fillMissingNativeLimit(id, true);
@@ -246,7 +248,7 @@ export default function VertexConfiguration({
               nextId === nativeId ||
               (isPaste &&
                 isVertexTextTarget(nextId) &&
-                !nativeId.startsWith(nextId) &&
+                !isNativeModelIdPrefix(nativeId, nextId) &&
                 !VERTEX_RESPONSES_PREFIX.startsWith(nextId))
             ) {
               returnToNative(nextId);
@@ -259,7 +261,7 @@ export default function VertexConfiguration({
           const incomplete =
             !nextId.includes(':') ||
             VERTEX_RESPONSES_PREFIX.startsWith(nextId) ||
-            (sourceId.startsWith(nextId) &&
+            (isNativeModelIdPrefix(sourceId, nextId) &&
               (sourceId.startsWith('vertex:') ||
                 getVertexTokenRoute(nextId, config) === undefined));
           if (incomplete) {

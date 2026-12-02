@@ -2886,3 +2886,81 @@ it('recovers an imported Google cap after a controlled Save validation error', a
   await page.getByRole('button', { name: /Advanced Configuration/ }).click();
   expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('80');
 });
+
+it.each(['v', 'vertex:', 'vertex:g', 'vertex:gemini-4-argon'])(
+  'edits the retained native cap while the Foundation model ID is %s',
+  async (prefix) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const config = {
+      maxOutputTokens: 128,
+      generationConfig: { maxOutputTokens: 64, topP: 0.8 },
+      seed: 7,
+    };
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{ id: 'google:gemini-3.8-flash', label: 'Native draft owner', config }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: 'Edit Native draft owner' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    const cap = page.getByLabelText('Max Tokens');
+    expect((cap.element() as HTMLInputElement).value).toBe('64');
+    const model = page.getByLabelText('Model ID', { exact: false });
+    const destination = 'vertex:gemini-4-argon';
+    await model.fill('');
+    await userEvent.type(model, prefix);
+    await cap.fill('');
+    await userEvent.type(cap, '72');
+    await model.click();
+    await userEvent.keyboard(`{End}${destination.slice(prefix.length)}`);
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      id: destination,
+      label: 'Native draft owner',
+      config: { ...config, generationConfig: { maxOutputTokens: 72, topP: 0.8 } },
+    });
+    await page.getByRole('button', { name: 'Edit Native draft owner' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('72');
+  },
+);
+
+it.each([false, true])(
+  'saves native Chat layers after typing with an intermediate alias blur=%s',
+  async (blur) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const config = { generationConfig: { maxOutputTokens: 64, topP: 0.8 } };
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{ id: 'vertex:gemini-3.8-flash', label: 'Native Chat prefix', config }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: 'Edit Native Chat prefix' }).click();
+    const model = page.getByLabelText('Model ID', { exact: false });
+    await model.fill('');
+    await userEvent.type(model, 'vertex:chat:');
+    if (blur) {
+      await userEvent.tab();
+      await model.click();
+      await userEvent.keyboard('{End}');
+    }
+    await userEvent.type(model, 'gemini-3.8-flash');
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      id: 'vertex:chat:gemini-3.8-flash',
+      label: 'Native Chat prefix',
+      config,
+    });
+    await page.getByRole('button', { name: 'Edit Native Chat prefix' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+  },
+);

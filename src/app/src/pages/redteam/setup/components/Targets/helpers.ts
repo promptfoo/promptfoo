@@ -17,8 +17,21 @@ export function usesResponsesTokenLimit(id = '') {
   );
 }
 
+function getNativeModelId(id: string) {
+  return id.replace(/^(?:vertex|google):(?:chat:)?/, '');
+}
+
+export function isNativeModelIdPrefix(id = '', prefix = '') {
+  const model = getNativeModelId(id);
+  const modelPrefix = getNativeModelId(prefix);
+  return (
+    id.startsWith(prefix) ||
+    (model !== id && modelPrefix !== prefix && model.startsWith(modelPrefix))
+  );
+}
+
 export function getVertexTokenRoute(id = '', config?: VertexConfig) {
-  const model = id.replace(/^(?:vertex|google):(?:chat:)?/, '');
+  const model = getNativeModelId(id);
   if (usesResponsesTokenLimit(id)) {
     return 'responses';
   }
