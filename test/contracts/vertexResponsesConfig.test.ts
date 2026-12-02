@@ -14,6 +14,42 @@ const validateConfig = ajv.compile(VertexResponsesConfigInputJsonSchema);
 
 describe('portable OpenAI Responses on Google Cloud contracts', () => {
   it.each([
+    [{ id: 'vertex:responses', config: { model: 'gpt-6-luna', projectId: 'p' } }, true],
+    [
+      {
+        id: 'vertex:responses',
+        config: { model: 'model:v1', apiBaseUrl: 'https://example.test/v1', region: 'us' },
+      },
+      true,
+    ],
+    [{ id, config: { model: 'gpt-6-luna', passthrough: { model: 'gpt-6-luna' } } }, true],
+    [{ id: 'vertex:responses', config: {} }, false],
+    [{ id: 'vertex:responses', config: { model: ' ' } }, false],
+    [{ id: 'vertex:responses:', config: { model: 'a' } }, false],
+    [{ id: 'vertex:responses', config: { model: 'a', apiKey: 'key' } }, false],
+    [{ id, config: { model: '' } }, false],
+  ] as const)('checks route and model shape in both contracts: %j', (provider, valid) => {
+    expect(VertexResponsesProviderOptionsInputSchema.safeParse(provider).success).toBe(valid);
+    expect(validateProvider(provider)).toBe(valid);
+  });
+
+  it.each([
+    { id, config: { model: 'other' } },
+    { id, config: { passthrough: { model: 'other' } } },
+    { id: 'vertex:responses', config: { model: 'a', passthrough: { model: 'b' } } },
+  ])('checks equality in Zod beyond what draft-07 can express: %j', (provider) => {
+    expect(validateProvider(provider)).toBe(true);
+    expect(VertexResponsesProviderOptionsInputSchema.safeParse(provider).success).toBe(false);
+  });
+
+  it('checks passthrough against a configured model even without a provider ID', () => {
+    expect(
+      VertexResponsesConfigInputSchema.safeParse({ model: 'a', passthrough: { model: 'b' } })
+        .success,
+    ).toBe(false);
+  });
+
+  it.each([
     {},
     {
       projectId: 'customer-project',
