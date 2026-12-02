@@ -55,7 +55,7 @@ export function getOpenAiChatTokenRoute(
 
 /** Classify explicit endpoint options without reading server environment state. */
 export function isOpenRouterEndpointConfig(
-  config: { apiHost?: string; apiBaseUrl?: string },
+  config: Record<string, unknown> & { apiHost?: string; apiBaseUrl?: string },
   env?: {
     OPENAI_API_HOST?: string;
     OPENAI_API_BASE_URL?: string;
