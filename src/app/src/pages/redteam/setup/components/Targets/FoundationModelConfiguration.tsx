@@ -32,6 +32,7 @@ import {
   getVertexTokenLimit,
   getVertexTokenRoute,
   hasNativeTokenLimitFallback,
+  isAzureChatProviderId,
   isNativeModelIdPrefix,
   isVertexTextTarget,
   transferVertexTokenLimit,
@@ -259,11 +260,16 @@ const FoundationModelConfiguration = ({
     selectedTarget.config,
     ownsNative,
   ).native;
-  // A native prefix such as vertex: must not become the cap owner mid-edit.
-  const sourceId =
-    nativeDraftSource && getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === 'other'
-      ? modelDraft.providerId
-      : selectedTarget.id;
+  const ordinaryOpenAiDraftSource =
+    ownsNative &&
+    modelDraft.providerId.startsWith('openai:') &&
+    getVertexTokenRoute(modelDraft.providerId, selectedTarget.config) === 'max_tokens';
+  const responsesDraftSource =
+    ownsNative && modelDraft.providerId.startsWith(VERTEX_RESPONSES_PREFIX);
+  const retainedDraftSource =
+    nativeDraftSource || ordinaryOpenAiDraftSource || responsesDraftSource;
+  // A temporary ID must not select a dormant field as the source cap.
+  const sourceId = retainedDraftSource ? modelDraft.providerId : selectedTarget.id;
   const {
     key: tokenLimitKey,
     fields: tokenLimitFields,
@@ -341,7 +347,10 @@ const FoundationModelConfiguration = ({
     setModelDraft({
       modelId: newId,
       providerId:
-        nativeDraftSource && (route === undefined || route === 'other')
+        retainedDraftSource &&
+        ((route === undefined && !isAzureChatProviderId(providerId)) ||
+          route === 'other' ||
+          (ordinaryOpenAiDraftSource && modelDraft.providerId.startsWith(providerId)))
           ? modelDraft.providerId
           : providerId,
     });
@@ -350,14 +359,20 @@ const FoundationModelConfiguration = ({
 
   const handleModelIdBlur = () => {
     if (
-      nativeDraftSource &&
+      retainedDraftSource &&
       modelDraft.providerId !== selectedTarget.id &&
-      !isNativeModelIdPrefix(modelDraft.providerId, selectedTarget.id) &&
-      !VERTEX_RESPONSES_PREFIX.startsWith(selectedTarget.id || '')
+      !(
+        (nativeDraftSource || responsesDraftSource) &&
+        (isNativeModelIdPrefix(modelDraft.providerId, selectedTarget.id) ||
+          VERTEX_RESPONSES_PREFIX.startsWith(selectedTarget.id || ''))
+      ) &&
+      !(
+        ordinaryOpenAiDraftSource &&
+        modelDraft.providerId.startsWith(selectedTarget.id || '') &&
+        getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === undefined
+      )
     ) {
-      if (getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === 'other') {
-        updateProviderId(selectedTarget.id || '', bedrockApiMode, true);
-      }
+      updateProviderId(selectedTarget.id || '', bedrockApiMode, true);
       setModelDraft({ ...modelDraft, providerId: selectedTarget.id || '' });
     }
     onModelIdBlur?.();
@@ -365,43 +380,70 @@ const FoundationModelConfiguration = ({
 
   const updateTokenLimit = (key: string, value: unknown, fields = tokenLimitFields) => {
     const config = { ...selectedTarget.config };
-    for (const field of [...tokenLimitFields, ...fields]) {
+    for (const field of fields) {
       delete config[field];
     }
     updateCustomTarget('config', { ...config, [key]: value });
   };
 
-  const updateProviderId = (id: string, apiMode = bedrockApiMode, completeNativeDraft = false) => {
+  const updateProviderId = (id: string, apiMode = bedrockApiMode, completeDraft = false) => {
     const destination = resolveTokenLimit(
       apiMode,
       getBedrockModelFromId(id),
       selectedTarget.config,
       ownsNative,
     );
-    const hasCompetingLimit = [...tokenLimitFields, ...destination.fields].some(
+    const destinationRoute = getVertexTokenRoute(id, selectedTarget.config);
+    const destinationIsKnown = destinationRoute !== undefined || isAzureChatProviderId(id);
+    const sourceTarget = { ...selectedTarget, id: sourceId || '' };
+    // Typed external transitions already preserve an inactive native fallback.
+    // Keep their normal-field cleanup, while reading the cap from its retained owner.
+    const sourceFields =
+      nativeDraftSource &&
+      sourceId !== selectedTarget.id &&
+      getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === undefined &&
+      destinationIsKnown &&
+      !destination.native &&
+      hasNativeTokenLimitFallback(sourceTarget)
+        ? resolveTokenLimit(apiMode, selectedTarget.id, selectedTarget.config, ownsNative).fields
+        : tokenLimitFields;
+    const migrationFields = [...sourceFields, ...destination.fields];
+    const hasCompetingLimit = migrationFields.some(
       (field) => field !== destination.key && selectedTarget.config?.[field] !== undefined,
     );
-    const sourceIsOpenAi = selectedTarget.id?.startsWith('openai:');
-    const destinationRoute = getVertexTokenRoute(id, selectedTarget.config);
     const preserveConfiguredDestination =
       !apiMode &&
-      sourceIsOpenAi &&
+      selectedTarget.id?.startsWith('openai:') &&
       getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === undefined &&
       tokenLimit == null &&
+      (!retainedDraftSource ||
+        resolveTokenLimit(apiMode, selectedTarget.id, selectedTarget.config, ownsNative).value ===
+          tokenLimit) &&
       destination.value !== undefined;
     // An uncapped source must not erase existing native destination settings.
     if (
-      (tokenLimitKey !== destination.key || hasCompetingLimit) &&
-      !(nativeDraftSource && destinationRoute === 'other' && !completeNativeDraft) &&
+      (tokenLimitKey !== destination.key ||
+        hasCompetingLimit ||
+        (completeDraft &&
+          destinationRoute === 'other' &&
+          destination.value === undefined &&
+          tokenLimit != null)) &&
+      !(
+        retainedDraftSource &&
+        !completeDraft &&
+        (!destinationIsKnown ||
+          destinationRoute === 'other' ||
+          (ordinaryOpenAiDraftSource && modelDraft.providerId.startsWith(id)))
+      ) &&
       !preserveConfiguredDestination &&
       !((destination.native || id.startsWith(VERTEX_RESPONSES_PREFIX)) && tokenLimit === undefined)
     ) {
       if (
         !apiMode &&
-        destinationRoute === undefined &&
-        (sourceIsOpenAi ||
+        !destinationIsKnown &&
+        (sourceId?.startsWith('openai:') ||
           id.startsWith('openai:') ||
-          (sourceIsNative && hasNativeTokenLimitFallback(selectedTarget)))
+          (sourceIsNative && hasNativeTokenLimitFallback(sourceTarget)))
       ) {
         // Partial IDs can still need a retained alias or inactive native fallback.
         const config = transferVertexTokenLimit(selectedTarget, id, tokenLimit);
@@ -412,7 +454,7 @@ const FoundationModelConfiguration = ({
         );
       } else if (destination.native) {
         const config = { ...selectedTarget.config };
-        for (const field of [...tokenLimitFields, ...destination.fields]) {
+        for (const field of migrationFields) {
           if (field !== destination.key) {
             delete config[field];
           }
@@ -422,7 +464,7 @@ const FoundationModelConfiguration = ({
           withVertexTokenLimit({ ...selectedTarget, id, config }, tokenLimit),
         );
       } else {
-        updateTokenLimit(destination.key, tokenLimit, destination.fields);
+        updateTokenLimit(destination.key, tokenLimit, migrationFields);
       }
     }
     lastEditedTarget.current = { id, providerType };
@@ -909,7 +951,7 @@ const FoundationModelConfiguration = ({
 
             {(typeof tokenLimitField === 'function'
               ? tokenLimitField(
-                  nativeDraftSource
+                  retainedDraftSource
                     ? { ...selectedTarget, id: modelDraft.providerId }
                     : selectedTarget,
                 )

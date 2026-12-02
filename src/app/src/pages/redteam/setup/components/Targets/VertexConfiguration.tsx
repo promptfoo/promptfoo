@@ -11,6 +11,7 @@ import {
   getVertexResponsesModelIdError,
   getVertexTokenLimit,
   getVertexTokenRoute,
+  isAzureChatProviderId,
   isNativeModelIdPrefix,
   isVertexTextTarget,
   transferVertexTokenLimit,
@@ -148,6 +149,22 @@ export default function VertexConfiguration({
     setModelDraft({ id: nextId, sourceId: nextId });
   };
 
+  const commitExternalTarget = (nextId: string, value = nextId) => {
+    const leavingNative = sourceId.startsWith('vertex:') && !nextId.startsWith('vertex:');
+    setModelDraft({
+      id: value,
+      sourceId: nextId,
+      nativeId: leavingNative ? sourceId : currentDraft?.nativeId,
+    });
+    if (
+      leavingNative ||
+      getVertexTokenRoute(sourceId, config) !== getVertexTokenRoute(nextId, config)
+    ) {
+      updateCustomTarget('config', transferVertexTokenLimit(capTarget, nextId, getTransferLimit()));
+    }
+    updateCustomTarget('id', value);
+  };
+
   const switchRoute = (nextId: string) => {
     const nextIsResponses = nextId.startsWith(VERTEX_RESPONSES_PREFIX);
     const limit = getTransferLimit();
@@ -208,6 +225,16 @@ export default function VertexConfiguration({
           // A typed replacement may name a different native model. Wait until the
           // user finishes it before choosing which retained config layer to update.
           if (
+            currentDraft &&
+            sourceId.startsWith('vertex:') &&
+            !id.startsWith('vertex:') &&
+            id.includes(':') &&
+            getVertexTokenRoute(id, config) === undefined &&
+            !isAzureChatProviderId(id) &&
+            !isNativeModelIdPrefix(sourceId, id)
+          ) {
+            commitExternalTarget(id.trim(), id);
+          } else if (
             currentDraft?.nativeId &&
             currentDraft.sourceId !== id &&
             isVertexTextTarget(id) &&
@@ -263,7 +290,11 @@ export default function VertexConfiguration({
             VERTEX_RESPONSES_PREFIX.startsWith(nextId) ||
             (isNativeModelIdPrefix(sourceId, nextId) &&
               (sourceId.startsWith('vertex:') ||
-                getVertexTokenRoute(nextId, config) === undefined));
+                getVertexTokenRoute(nextId, config) === undefined)) ||
+            (sourceId.startsWith('vertex:') &&
+              !nextId.startsWith('vertex:') &&
+              getVertexTokenRoute(nextId, config) === undefined &&
+              !isAzureChatProviderId(nextId));
           if (incomplete) {
             setModelDraft({ id: value, sourceId, nativeId: currentDraft?.nativeId });
             updateCustomTarget('id', value);
@@ -278,23 +309,9 @@ export default function VertexConfiguration({
             (!sourceId.startsWith('vertex:') &&
               (hasTokenLimitField || getVertexTokenRoute(nextId, config) !== undefined))
           ) {
-            setModelDraft({
-              id: value,
-              sourceId: nextId,
-              nativeId: leavingNative ? sourceId : currentDraft?.nativeId,
-            });
             // Keep the same effective-cap rules as the field while this editor
             // remains open across external model and protocol changes.
-            if (
-              leavingNative ||
-              getVertexTokenRoute(sourceId, config) !== getVertexTokenRoute(nextId, config)
-            ) {
-              updateCustomTarget(
-                'config',
-                transferVertexTokenLimit(capTarget, nextId, getTransferLimit()),
-              );
-            }
-            updateCustomTarget('id', value);
+            commitExternalTarget(nextId, value);
             return true;
           }
           if (fillMissingNativeLimit(nextId)) {

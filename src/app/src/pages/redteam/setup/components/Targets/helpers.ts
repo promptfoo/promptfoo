@@ -26,7 +26,9 @@ export function isNativeModelIdPrefix(id = '', prefix = '') {
   const modelPrefix = getNativeModelId(prefix);
   return (
     id.startsWith(prefix) ||
-    (model !== id && modelPrefix !== prefix && model.startsWith(modelPrefix))
+    (model !== id &&
+      modelPrefix !== prefix &&
+      (model.startsWith(modelPrefix) || `chat:${model}`.startsWith(modelPrefix)))
   );
 }
 
@@ -102,6 +104,11 @@ export function usesNativeGoogleTokenLimit(id = '') {
   }
   const route = getVertexTokenRoute(id);
   return route === 'gemini' || route === 'interactions' || route === 'live';
+}
+
+export function isAzureChatProviderId(id = '') {
+  const [family, api] = id.split(':');
+  return (family === 'azure' || family === 'azureopenai') && api === 'chat';
 }
 
 function tokenField(container: VertexConfig, key: TokenKey, fallback?: VertexCap) {
@@ -328,10 +335,9 @@ export function transferVertexTokenLimit(source: ProviderOptions, id: string, va
         ? 'max_completion_tokens'
         : 'max_tokens';
   const config = { ...source.config };
-  const [family, api] = id.split(':');
   // Known routes and Azure's ordinary Chat fallback migrate the normal cap.
   // Unclassified destinations may still use another alias, so retain those settings.
-  if (route !== undefined || ((family === 'azure' || family === 'azureopenai') && api === 'chat')) {
+  if (route !== undefined || isAzureChatProviderId(id)) {
     delete config.max_tokens;
     delete config.max_completion_tokens;
     delete config.max_output_tokens;

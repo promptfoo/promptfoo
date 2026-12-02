@@ -2964,3 +2964,250 @@ it.each([false, true])(
     expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
   },
 );
+
+it('saves the draft origin after an optional Chat selector without its final colon', async () => {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  const config = { generationConfig: { maxOutputTokens: 64, topP: 0.8 } };
+  flushSync(() =>
+    root?.render(
+      <SavedProviderEditor
+        initial={{ id: 'vertex:gemini-3.8-flash', label: 'Chat draft origin', config }}
+      />,
+    ),
+  );
+  await page.getByRole('button', { name: 'Edit Chat draft origin' }).click();
+  const model = page.getByLabelText('Model ID', { exact: false });
+  await model.fill('');
+  await userEvent.type(model, 'vertex:chat');
+  await userEvent.tab();
+  await model.click();
+  await userEvent.keyboard('{End}:gemini-4-argon');
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    id: 'vertex:chat:gemini-4-argon',
+    label: 'Chat draft origin',
+    config,
+  });
+  await page.getByRole('button', { name: 'Edit Chat draft origin' }).click();
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+});
+
+it.each(['paste', 'type'])(
+  'saves the wrapped Live draft origin through Claude by %s',
+  async (method) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const id = 'vertex:gemini-3.8-flash';
+    const config = { maxOutputTokens: 128, generationConfig: { maxOutputTokens: 64, topP: 0.8 } };
+    flushSync(() =>
+      root?.render(<SavedProviderEditor initial={{ id, label: 'Live draft origin', config }} />),
+    );
+    await page.getByRole('button', { name: 'Edit Live draft origin' }).click();
+    const model = page.getByLabelText('Model ID', { exact: false });
+    if (method === 'type') {
+      await model.fill('');
+      await userEvent.type(model, 'google:live:gemini-3.8-live');
+    } else {
+      await model.fill('google:live:gemini-3.8-live');
+    }
+    await userEvent.tab();
+    await model.fill(id);
+    await userEvent.tab();
+    await model.fill('vertex:claude-sonnet-5-5');
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      id: 'vertex:claude-sonnet-5-5',
+      label: 'Live draft origin',
+      config,
+    });
+    await page.getByRole('button', { name: 'Edit Live draft origin' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('128');
+  },
+);
+
+it.each(['paste', 'type'])(
+  'saves the ordinary draft origin without activating a dormant cap by %s',
+  async (method) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const config = { omitDefaults: true, max_completion_tokens: 64 };
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{ id: 'openai:chat:gpt-4.1', label: 'Ordinary draft origin', config }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: 'Edit Ordinary draft origin' }).click();
+    const model = page.getByLabelText('Model ID', { exact: false });
+    if (method === 'type') {
+      await model.fill('');
+      await userEvent.type(model, 'openai:chat:gpt-4.1-mini');
+    } else {
+      await model.fill('openai:chat:gpt-4.1-mini');
+    }
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      id: 'openai:chat:gpt-4.1-mini',
+      label: 'Ordinary draft origin',
+      config,
+    });
+    await page.getByRole('button', { name: 'Edit Ordinary draft origin' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('');
+  },
+);
+
+it.each(['paste', 'type'])(
+  'saves the ordinary draft origin into the selected native layer by %s',
+  async (method) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{
+            id: 'openai:chat:gpt-4.1',
+            label: 'Native owner from ordinary',
+            config: {
+              max_tokens: 32,
+              maxOutputTokens: 128,
+              generationConfig: { maxOutputTokens: 64 },
+            },
+          }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: 'Edit Native owner from ordinary' }).click();
+    const model = page.getByLabelText('Model ID', { exact: false });
+    if (method === 'type') {
+      await model.fill('');
+      await userEvent.type(model, 'vertex:gemini-3.8-flash');
+    } else {
+      await model.fill('vertex:gemini-3.8-flash');
+    }
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      id: 'vertex:gemini-3.8-flash',
+      label: 'Native owner from ordinary',
+      config: { maxOutputTokens: 128, generationConfig: { maxOutputTokens: 32 } },
+    });
+    await page.getByRole('button', { name: 'Edit Native owner from ordinary' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('32');
+  },
+);
+
+it.each(['paste', 'type'])(
+  'saves a configured native-other cap from the draft origin by %s',
+  async (method) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const config = { maxOutputTokens: 128, generationConfig: { maxOutputTokens: 64 } };
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{
+            id: 'google:gemini-3.8-flash',
+            label: 'Configured other draft origin',
+            config,
+          }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: 'Edit Configured other draft origin' }).click();
+    const model = page.getByLabelText('Model ID', { exact: false });
+    if (method === 'type') {
+      await model.fill('');
+      await userEvent.type(model, 'vertex:chat-bison');
+    } else {
+      await model.fill('vertex:chat-bison');
+    }
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      id: 'vertex:chat-bison',
+      label: 'Configured other draft origin',
+      config,
+    });
+    await page.getByRole('button', { name: 'Edit Configured other draft origin' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('128');
+  },
+);
+
+it.each([false, true])(
+  'retains a Foundation Responses draft origin after remount (same=%s)',
+  async (same) => {
+    const id = 'vertex:responses:gpt-6-luna';
+    const config = same
+      ? { maxOutputTokens: 128, generationConfig: { maxOutputTokens: 64 } }
+      : { max_tokens: 64 };
+    // Redteam can retain this explicit editor choice across persistence/rehydration.
+    renderEditor({ id, config }, false, 'redteam', 'google');
+    const model = page.getByLabelText('Model ID', { exact: false });
+    const destination = same ? id : 'vertex:claude-sonnet-5-5';
+    await model.fill('');
+    await userEvent.type(model, destination);
+    await userEvent.tab();
+    const saved = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+    expect(saved).toEqual({ id: destination, config });
+    flushSync(() => root?.unmount());
+    container?.remove();
+    renderEditor(saved, false, 'redteam', 'google');
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    const cap = page.getByLabelText(same ? 'Max Output Tokens' : 'Max Tokens');
+    expect((cap.element() as HTMLInputElement).value).toBe(same ? '' : '64');
+  },
+);
+
+it.each([
+  { wrapped: false, keyboard: false },
+  { wrapped: false, keyboard: true },
+  { wrapped: true, keyboard: false },
+  { wrapped: true, keyboard: true },
+])(
+  'commits an unknown draft origin on Save (wrapped=$wrapped, keyboard=$keyboard)',
+  async ({ wrapped, keyboard }) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const initial = {
+      id: `${wrapped ? 'vertex' : 'google'}:gemini-3.8-flash`,
+      label: 'Unknown draft origin',
+      config: { maxOutputTokens: 128, generationConfig: { maxOutputTokens: 64, topP: 0.8 } },
+    };
+    flushSync(() => root?.render(<SavedProviderEditor initial={initial} />));
+    await page.getByRole('button', { name: 'Edit Unknown draft origin' }).click();
+    const model = page.getByLabelText('Model ID', { exact: false });
+    await model.fill('');
+    await userEvent.type(model, 'anthropic:messages:claude-sonnet-5-5');
+    await userEvent.keyboard('{Enter}');
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual(initial);
+    const save = page.getByRole('button', { name: 'Save Changes' });
+    if (keyboard) {
+      for (let i = 0; i < 60 && document.activeElement !== save.element(); i++) {
+        await userEvent.tab();
+      }
+      expect(document.activeElement).toBe(save.element());
+      await userEvent.keyboard('{Enter}');
+    } else {
+      await save.click();
+    }
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      ...initial,
+      id: 'anthropic:messages:claude-sonnet-5-5',
+      config: { ...initial.config, max_tokens: 64 },
+    });
+    await page.getByRole('button', { name: 'Edit Unknown draft origin' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+  },
+);

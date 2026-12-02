@@ -58,6 +58,217 @@ async function replaceText(
 }
 
 describe('VertexConfiguration', () => {
+  it('keeps the draft origin while the optional Chat selector has no final colon', async () => {
+    const user = userEvent.setup();
+    const config = { generationConfig: { maxOutputTokens: 64, topP: 0.8 } };
+    render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+    const model = screen.getByLabelText(/Model ID/);
+    await user.clear(model);
+    await user.type(model, 'vertex:chat');
+    await user.tab();
+    await user.click(model);
+    await user.keyboard('{End}:gemini-4-argon');
+    await user.tab();
+    expect(savedTarget()).toEqual({ id: 'vertex:chat:gemini-4-argon', config });
+    expect(
+      getVertexTokenLimit({
+        ...savedTarget(),
+        config: { ...savedTarget().config, generationConfig: { stopSequences: ['END'] } },
+      }),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    { raw: undefined, method: 'paste' },
+    { raw: undefined, method: 'type' },
+    { raw: 48, method: 'paste' },
+    { raw: 48, method: 'type' },
+    { raw: 64, method: 'paste' },
+    { raw: 64, method: 'type' },
+  ])('keeps the draft origin through Live ($method, raw=$raw)', async ({ raw, method }) => {
+    const user = userEvent.setup();
+    const id = 'vertex:gemini-3.8-flash';
+    const config = {
+      maxOutputTokens: 128,
+      generationConfig: { maxOutputTokens: 64, topP: 0.8 },
+      ...(raw !== undefined && { max_tokens: raw }),
+    };
+    render(<Editor initial={{ id, config }} />);
+    const model = screen.getByLabelText(/Model ID/);
+    if (method === 'type') {
+      await user.clear(model);
+      await user.type(model, 'google:live:gemini-3.8-live');
+    } else {
+      await replaceText(user, model, 'google:live:gemini-3.8-live');
+    }
+    await user.tab();
+    expect(savedTarget().config).toEqual(config);
+    await replaceText(user, model, id);
+    await user.tab();
+    await replaceText(user, model, 'vertex:claude-sonnet-5-5');
+    await user.tab();
+    // Returning to native already synchronizes an explicitly configured legacy cap.
+    expect(savedTarget().config).toEqual({
+      ...config,
+      ...(raw !== undefined && { max_tokens: 64 }),
+    });
+    expect(getVertexTokenLimit(savedTarget())).toBe(raw === undefined ? 128 : 64);
+  });
+
+  it.each([
+    { raw: undefined, method: 'paste' },
+    { raw: undefined, method: 'type' },
+    { raw: null, method: 'paste' },
+    { raw: null, method: 'type' },
+    { raw: 48, method: 'paste' },
+    { raw: 48, method: 'type' },
+    { raw: 64, method: 'paste' },
+    { raw: 64, method: 'type' },
+  ])(
+    'keeps the ordinary draft origin and dormant cap ($method, raw=$raw)',
+    async ({ raw, method }) => {
+      const user = userEvent.setup();
+      const config = {
+        omitDefaults: true,
+        max_completion_tokens: 64,
+        ...(raw !== undefined && { max_tokens: raw }),
+      };
+      render(<Editor foundation initial={{ id: 'openai:chat:gpt-4.1', config }} />);
+      const model = screen.getByLabelText(/Model ID/);
+      if (method === 'type') {
+        await user.clear(model);
+        await user.type(model, 'openai:chat:gpt-4.1-mini');
+      } else {
+        await replaceText(user, model, 'openai:chat:gpt-4.1-mini');
+      }
+      await user.tab();
+      expect(savedTarget()).toEqual({ id: 'openai:chat:gpt-4.1-mini', config });
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      expect(screen.getByLabelText('Max Tokens')).toHaveValue(raw ?? null);
+    },
+  );
+
+  it.each(['paste', 'type'])(
+    'carries the ordinary draft origin into the native layer by %s',
+    async (method) => {
+      const user = userEvent.setup();
+      render(
+        <Editor
+          foundation
+          initial={{
+            id: 'openai:chat:gpt-4.1',
+            config: {
+              max_tokens: 32,
+              maxOutputTokens: 128,
+              generationConfig: { maxOutputTokens: 64 },
+            },
+          }}
+        />,
+      );
+      const model = screen.getByLabelText(/Model ID/);
+      if (method === 'type') {
+        await user.clear(model);
+        await user.type(model, 'vertex:gemini-3.8-flash');
+      } else {
+        await replaceText(user, model, 'vertex:gemini-3.8-flash');
+      }
+      await user.tab();
+      expect(savedTarget().config).toEqual({
+        maxOutputTokens: 128,
+        generationConfig: { maxOutputTokens: 32 },
+      });
+      expect(getVertexTokenLimit(savedTarget())).toBe(32);
+    },
+  );
+
+  it.each([
+    { top: 128, method: 'paste' },
+    { top: 128, method: 'type' },
+    { top: null, method: 'paste' },
+    { top: null, method: 'type' },
+    { top: undefined, method: 'paste' },
+    { top: undefined, method: 'type' },
+  ])('completes a native-other draft origin ($method, top=$top)', async ({ top, method }) => {
+    const user = userEvent.setup();
+    const config = {
+      ...(top !== undefined && { maxOutputTokens: top }),
+      generationConfig: { maxOutputTokens: 64 },
+    };
+    render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+    const model = screen.getByLabelText(/Model ID/);
+    if (method === 'type') {
+      await user.clear(model);
+      await user.type(model, 'vertex:chat-bison');
+    } else {
+      await replaceText(user, model, 'vertex:chat-bison');
+    }
+    await user.tab();
+    expect(savedTarget()).toEqual({
+      id: 'vertex:chat-bison',
+      config: { ...config, maxOutputTokens: top === undefined ? 64 : top },
+    });
+    expect(getVertexTokenLimit(savedTarget())).toBe(top === undefined ? 64 : top);
+  });
+
+  it('keeps the completed PaLM draft origin cap on a reverse native transition', async () => {
+    const user = userEvent.setup();
+    render(
+      <Editor
+        initial={{
+          id: 'vertex:chat-bison',
+          config: { maxOutputTokens: 128, generationConfig: { maxOutputTokens: 64 } },
+        }}
+      />,
+    );
+    await replaceText(user, screen.getByLabelText(/Model ID/), 'google:gemini-3.8-flash');
+    await user.tab();
+    expect(savedTarget().config).toEqual({
+      maxOutputTokens: 128,
+      generationConfig: { maxOutputTokens: 128 },
+    });
+  });
+
+  it.each([
+    { same: false, method: 'paste' },
+    { same: false, method: 'type' },
+    { same: true, method: 'paste' },
+    { same: true, method: 'type' },
+  ])('retains the plain Responses draft origin (same=$same, $method)', async ({ same, method }) => {
+    const user = userEvent.setup();
+    const id = 'vertex:responses:gpt-6-luna';
+    const config = same
+      ? { maxOutputTokens: 128, generationConfig: { maxOutputTokens: 64 } }
+      : { max_tokens: 64 };
+    render(<Editor foundation initial={{ id, config }} />);
+    const model = screen.getByLabelText(/Model ID/);
+    const destination = same ? id : 'vertex:claude-sonnet-5-5';
+    if (method === 'type') {
+      await user.clear(model);
+      await user.type(model, destination);
+    } else {
+      await replaceText(user, model, destination);
+    }
+    await user.tab();
+    expect(savedTarget()).toEqual({ id: destination, config });
+    expect(getVertexTokenLimit(savedTarget())).toBe(same ? undefined : 64);
+  });
+
+  it('commits a shorter ordinary draft origin when bare Chat is chosen', async () => {
+    const user = userEvent.setup();
+    render(
+      <Editor
+        foundation
+        initial={{
+          id: 'openai:chat:gpt-4.1',
+          config: { max_tokens: 48, max_completion_tokens: 64 },
+        }}
+      />,
+    );
+    await replaceText(user, screen.getByLabelText(/Model ID/), 'openai:chat');
+    await user.tab();
+    expect(savedTarget()).toEqual({ id: 'openai:chat', config: { max_completion_tokens: 48 } });
+  });
+
   it.each(['vertex:chat:', 'vertex:chat:g'])(
     'retains native layers after blurring the equivalent prefix %s',
     async (prefix) => {
@@ -172,7 +383,7 @@ describe('VertexConfiguration', () => {
     await user.type(model, 'vertex:chat-bison');
     expect(savedTarget()).toEqual({
       id: 'vertex:chat-bison',
-      config: { ...config, max_tokens: 64 },
+      config,
     });
     await user.tab();
     expect(savedTarget()).toEqual({
@@ -655,7 +866,7 @@ describe('VertexConfiguration', () => {
       expect(savedTarget().config).toEqual({
         projectId: 'fixture-project',
         generationConfig: { maxOutputTokens: 64, topP: 0.8 },
-        [method === 'type with blur' ? 'maxOutputTokens' : 'max_tokens']: 64,
+        max_tokens: 64,
       });
       expect(screen.getByLabelText('Max Tokens')).toHaveValue(64);
       await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'responses');
