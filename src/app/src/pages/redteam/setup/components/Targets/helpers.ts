@@ -208,7 +208,7 @@ export function getVertexTokenLimit({ id, config, env }: ProviderOptions): Verte
   return route && getVertexTokenField(route, config ?? {}, env).value;
 }
 
-export function withVertexTokenLimit(target: ProviderOptions, value: number | string | undefined) {
+export function withVertexTokenLimit(target: ProviderOptions, value: VertexCap) {
   const config = structuredClone(target.config ?? {});
   const { generationConfig, passthrough } = config;
   const route = getVertexTokenRoute(target.id, config);

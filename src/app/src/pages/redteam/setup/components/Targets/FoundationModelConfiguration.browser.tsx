@@ -2433,3 +2433,189 @@ it('preserves an explicit custom editor choice for a known Google ID', async () 
   await expect.element(page.getByLabelText('Max Tokens')).not.toBeInTheDocument();
   expect(page.getByTestId('validation-error').element().textContent).toBe('');
 });
+
+it.each(['paste', 'type'])(
+  'keeps the native owner after a saved Google to Vertex %s change',
+  async (method) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const siblings = { temperature: 0.25, seed: 7, projectId: 'fixture-project', region: 'global' };
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{
+            id: 'google:gemini-3.8-flash',
+            label: 'Native destination',
+            config: { ...siblings, maxOutputTokens: 128 },
+          }}
+        />,
+      ),
+    );
+    const saved = page.getByTestId('saved-target');
+    await page.getByRole('button', { name: 'Edit Native destination' }).click();
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    await page.getByRole('button', { name: 'Edit Native destination' }).click();
+    const model = page.getByLabelText('Model ID', { exact: false });
+    if (method === 'paste') {
+      await model.fill('vertex:gemini-3.8-flash');
+    } else {
+      await model.fill('');
+      await userEvent.type(model, 'vertex:gemini-3.8-flash');
+    }
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(saved.element().textContent!).config).toEqual({
+      ...siblings,
+      maxOutputTokens: 128,
+    });
+    await page.getByRole('button', { name: 'Edit Native destination' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('128');
+    await page.getByLabelText('Max Tokens').fill('160');
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(saved.element().textContent!).config).toEqual({
+      ...siblings,
+      maxOutputTokens: 160,
+    });
+    await page.getByRole('button', { name: 'Edit Native destination' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await page.getByLabelText('Max Tokens').fill('');
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(saved.element().textContent!).config).toEqual(siblings);
+  },
+);
+
+it.each(['paste', 'type'])(
+  'saves supported native null after a plain Google to Vertex %s change',
+  async (method) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const config = { maxOutputTokens: null, temperature: 0.25 };
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{
+            id: 'google:gemini-3.8-flash',
+            label: 'Native null',
+            config,
+          }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: 'Edit Native null' }).click();
+    const model = page.getByLabelText('Model ID', { exact: false });
+    if (method === 'paste') {
+      await model.fill('vertex:gemini-3.8-flash');
+    } else {
+      await model.fill('');
+      await userEvent.type(model, 'vertex:gemini-3.8-flash');
+    }
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      id: 'vertex:gemini-3.8-flash',
+      label: 'Native null',
+      config,
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  },
+);
+
+it.each([
+  { source: 'openai:chat:gpt-4.1', value: 128, method: 'paste' },
+  { source: 'openai:chat:gpt-4.1', value: 128, method: 'type' },
+  { source: 'anthropic:messages:claude-sonnet-5-5', value: 128, method: 'paste' },
+  { source: 'anthropic:messages:claude-sonnet-5-5', value: 128, method: 'type' },
+  { source: 'openai:chat:gpt-4.1', value: null, method: 'paste' },
+  { source: 'openai:chat:gpt-4.1', value: null, method: 'type' },
+])(
+  'saves configured native $value from uncapped $source by $method',
+  async ({ source, value, method }) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const config = { maxOutputTokens: value, temperature: 0.25, seed: 7 };
+    flushSync(() =>
+      root?.render(
+        <SavedProviderEditor
+          initial={{
+            id: source,
+            label: 'Uncapped source',
+            config,
+          }}
+        />,
+      ),
+    );
+    await page.getByRole('button', { name: 'Edit Uncapped source' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('');
+    const model = page.getByLabelText('Model ID', { exact: false });
+    if (method === 'paste') {
+      await model.fill('google:gemini-3.8-flash');
+    } else {
+      await model.fill('');
+      await userEvent.type(model, 'google:gemini-3.8-flash');
+    }
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      id: 'google:gemini-3.8-flash',
+      label: 'Uncapped source',
+      config,
+    });
+    await page.getByRole('button', { name: 'Edit Uncapped source' }).click();
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe(
+      value === null ? '' : String(value),
+    );
+  },
+);
+
+it.each([
+  { value: 64.5, error: '' },
+  { value: '{{ limit }}', error: '' },
+  { value: 0, error: 'Max tokens must be greater than 0' },
+])(
+  'keeps Foundation validation on the native owner after switching with $value',
+  async ({ value, error }) => {
+    renderEditor(
+      { id: 'google:gemini-3.8-flash', config: { maxOutputTokens: value } },
+      true,
+      'eval',
+    );
+    await page.getByLabelText('Model ID', { exact: false }).fill('vertex:gemini-3.8-flash');
+    expect(page.getByTestId('validation-error').element().textContent).toBe(error);
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual({
+      maxOutputTokens: value,
+    });
+  },
+);
+
+it.each([false, true])(
+  'edits the native owning layer before the Foundation editor remounts (nested=%s)',
+  async (nested) => {
+    const generationConfig = { maxOutputTokens: 32, topP: 0.8 };
+    renderEditor({
+      id: 'google:gemini-3.8-flash',
+      config: { maxOutputTokens: 128, ...(nested && { generationConfig }), seed: 7 },
+    });
+    await page.getByLabelText('Model ID', { exact: false }).fill('vertex:gemini-3.8-flash');
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe(
+      nested ? '32' : '128',
+    );
+    await page.getByLabelText('Max Tokens').fill('160');
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
+      nested
+        ? {
+            maxOutputTokens: 128,
+            generationConfig: { ...generationConfig, maxOutputTokens: 160 },
+            seed: 7,
+          }
+        : { maxOutputTokens: 160, seed: 7 },
+    );
+    await page.getByLabelText('Max Tokens').fill('');
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
+      nested ? { generationConfig: { topP: 0.8 }, seed: 7 } : { seed: 7 },
+    );
+  },
+);

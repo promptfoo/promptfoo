@@ -59,6 +59,127 @@ async function replaceText(
 
 describe('VertexConfiguration', () => {
   it.each([
+    { value: 128, method: 'paste' },
+    { value: 128, method: 'type' },
+    { value: null, method: 'paste' },
+    { value: null, method: 'type' },
+  ])(
+    'keeps the plain Foundation native cap $value supported through a $method ID change',
+    async ({ value, method }) => {
+      const user = userEvent.setup();
+      const config = { maxOutputTokens: value, temperature: 0.25, seed: 7 };
+      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const model = screen.getByLabelText(/Model ID/);
+      const destination = 'vertex:gemini-3.8-flash';
+      if (method === 'paste') {
+        await replaceText(user, model, destination);
+      } else {
+        await user.clear(model);
+        await user.type(model, destination);
+      }
+      expect(savedTarget()).toEqual({ id: destination, config });
+    },
+  );
+
+  it.each([
+    { source: 'openai:chat:gpt-4.1', value: 128, method: 'paste' },
+    { source: 'openai:chat:gpt-4.1', value: 128, method: 'type' },
+    { source: 'anthropic:messages:claude-sonnet-5-5', value: 128, method: 'paste' },
+    { source: 'anthropic:messages:claude-sonnet-5-5', value: 128, method: 'type' },
+    { source: 'openai:chat:gpt-4.1', value: null, method: 'paste' },
+    { source: 'openai:chat:gpt-4.1', value: null, method: 'type' },
+  ])(
+    'preserves configured native $value from uncapped $source by $method',
+    async ({ source, value, method }) => {
+      const user = userEvent.setup();
+      const config = { maxOutputTokens: value, temperature: 0.25, seed: 7 };
+      render(<Editor foundation initial={{ id: source, config }} />);
+      const model = screen.getByLabelText(/Model ID/);
+      const destination = 'google:gemini-3.8-flash';
+      if (method === 'paste') {
+        await replaceText(user, model, destination);
+      } else {
+        await user.clear(model);
+        await user.type(model, destination);
+      }
+      expect(savedTarget()).toEqual({ id: destination, config });
+    },
+  );
+
+  it.each([
+    { destination: 'google:gemini-3.8-flash', value: 64 },
+    { destination: 'vertex:gemini-3.8-flash', value: 64 },
+    { destination: 'google:gemini-3.8-flash', value: null },
+    { destination: 'vertex:gemini-3.8-flash', value: null },
+  ])(
+    'writes active $value into the owning native layer of $destination',
+    async ({ destination, value }) => {
+      const user = userEvent.setup();
+      render(
+        <Editor
+          foundation
+          initial={{
+            id: 'openai:chat:gpt-4.1',
+            config: {
+              max_tokens: value,
+              maxOutputTokens: 128,
+              generationConfig: { maxOutputTokens: 32, topP: 0.8 },
+              seed: 7,
+            },
+          }}
+        />,
+      );
+      await replaceText(user, screen.getByLabelText(/Model ID/), destination);
+      expect(savedTarget().config).toEqual({
+        generationConfig: { maxOutputTokens: value, topP: 0.8 },
+        seed: 7,
+      });
+      expect(getVertexTokenLimit(savedTarget())).toBe(value);
+    },
+  );
+
+  it.each([
+    { value: 32, method: 'paste' },
+    { value: 32, method: 'type' },
+    { value: null, method: 'paste' },
+    { value: null, method: 'type' },
+  ])(
+    'keeps layered Google native precedence $value through a $method Vertex change',
+    async ({ value, method }) => {
+      const user = userEvent.setup();
+      const generationConfig = { maxOutputTokens: value, topP: 0.8 };
+      const config = { maxOutputTokens: 128, generationConfig, seed: 7 };
+      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const model = screen.getByLabelText(/Model ID/);
+      if (method === 'paste') {
+        await replaceText(user, model, 'vertex:gemini-3.8-flash');
+      } else {
+        await user.clear(model);
+        await user.type(model, 'vertex:gemini-3.8-flash');
+      }
+      expect(savedTarget().config).toEqual(
+        method === 'paste' ? config : { maxOutputTokens: value, generationConfig, seed: 7 },
+      );
+      expect(getVertexTokenLimit(savedTarget())).toBe(value);
+    },
+  );
+
+  it('carries the plain Foundation visible Google cap to Claude without changing wrapped policy', async () => {
+    const user = userEvent.setup();
+    render(
+      <Editor
+        foundation
+        initial={{
+          id: 'google:gemini-3.8-flash',
+          config: { maxOutputTokens: 128, max_tokens: 48, seed: 7 },
+        }}
+      />,
+    );
+    await replaceText(user, screen.getByLabelText(/Model ID/), 'vertex:claude-sonnet-4-5-latest');
+    expect(savedTarget().config).toEqual({ max_tokens: 128, seed: 7 });
+  });
+
+  it.each([
     { destination: 'openai:chat:gpt-6-luna', method: 'paste', key: 'max_completion_tokens' },
     { destination: 'openai:chat:gpt-6-luna', method: 'type', key: 'max_completion_tokens' },
     { destination: 'openai:responses:gpt-6-luna', method: 'paste', key: 'max_output_tokens' },

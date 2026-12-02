@@ -31,6 +31,7 @@ import BedrockAuthentication from './BedrockAuthentication';
 import {
   getVertexTokenLimit,
   getVertexTokenRoute,
+  isVertexTextTarget,
   transferVertexTokenLimit,
   usesNativeGoogleTokenLimit,
   withVertexTokenLimit,
@@ -74,9 +75,13 @@ function resolveTokenLimit(
   mode?: BedrockApiMode,
   modelId = '',
   config?: ProviderOptions['config'],
+  ownsNative = false,
 ) {
   const isVertexResponses = !mode && modelId.startsWith(VERTEX_RESPONSES_PREFIX);
-  const isNativeGoogle = !mode && usesNativeGoogleTokenLimit(modelId);
+  const isNative =
+    !mode &&
+    (usesNativeGoogleTokenLimit(modelId) ||
+      (ownsNative && isVertexTextTarget(modelId) && !isVertexResponses));
   const openAiChatRoute =
     !mode && modelId.startsWith('openai:') ? getVertexTokenRoute(modelId, config) : undefined;
   const openAiField = mode
@@ -88,7 +93,11 @@ function resolveTokenLimit(
         : openAiChatRoute === 'max_tokens'
           ? undefined
           : getOpenAiTokenLimitField(modelId, config);
-  const providerField = isNativeGoogle ? 'maxOutputTokens' : openAiField;
+  const providerField = isNative
+    ? getVertexTokenRoute(modelId, config) === 'claude'
+      ? 'max_tokens'
+      : 'maxOutputTokens'
+    : openAiField;
   const key =
     providerField ??
     (mode === 'responses' || mode === 'runtime-responses'
@@ -110,8 +119,9 @@ function resolveTokenLimit(
   return {
     key,
     fields,
+    native: ownsNative && isNative,
     value:
-      isVertexResponses || isNativeGoogle
+      isVertexResponses || isNative
         ? getVertexTokenLimit({ id: modelId, config: config ?? {} })
         : source === undefined
           ? undefined
@@ -233,6 +243,8 @@ const FoundationModelConfiguration = ({
   onModelIdBlur,
 }: FoundationModelConfigurationProps) => {
   const isBedrock = providerType === 'bedrock';
+  // VertexConfiguration owns native transitions when it supplies this callback.
+  const ownsNative = !isBedrock && !onModelIdChange;
   const bedrockRoute = isBedrock ? getBedrockTextRoute(selectedTarget.id || 'bedrock:') : undefined;
   const [bedrockApiMode, setBedrockApiMode] = useState(bedrockRoute?.apiMode);
   const {
@@ -243,6 +255,7 @@ const FoundationModelConfiguration = ({
     bedrockApiMode,
     getBedrockModelFromId(selectedTarget.id),
     selectedTarget.config,
+    ownsNative,
   );
   const hasAlternateTokenLimit = tokenLimitFields.some(
     (field) => field !== tokenLimitKey && selectedTarget.config?.[field] !== undefined,
@@ -327,6 +340,7 @@ const FoundationModelConfiguration = ({
       apiMode,
       getBedrockModelFromId(id),
       selectedTarget.config,
+      ownsNative,
     );
     const hasCompetingLimit = [...tokenLimitFields, ...destination.fields].some(
       (field) => field !== destination.key && selectedTarget.config?.[field] !== undefined,
@@ -339,11 +353,11 @@ const FoundationModelConfiguration = ({
       getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === undefined &&
       tokenLimit == null &&
       destination.value !== undefined;
-    // An uncapped source must not erase an existing Vertex Responses configuration.
+    // An uncapped source must not erase existing native destination settings.
     if (
       (tokenLimitKey !== destination.key || hasCompetingLimit) &&
       !preserveConfiguredDestination &&
-      !(id.startsWith(VERTEX_RESPONSES_PREFIX) && tokenLimit === undefined)
+      !((destination.native || id.startsWith(VERTEX_RESPONSES_PREFIX)) && tokenLimit === undefined)
     ) {
       if (
         !apiMode &&
@@ -356,6 +370,15 @@ const FoundationModelConfiguration = ({
         updateCustomTarget(
           'config',
           tokenLimit === null ? { ...config, [destination.key]: null } : config,
+        );
+      } else if (destination.native) {
+        const config = { ...selectedTarget.config };
+        for (const field of [...tokenLimitFields, ...destination.fields]) {
+          delete config[field];
+        }
+        updateCustomTarget(
+          'config',
+          withVertexTokenLimit({ ...selectedTarget, id, config }, tokenLimit),
         );
       } else {
         updateTokenLimit(destination.key, tokenLimit, destination.fields);

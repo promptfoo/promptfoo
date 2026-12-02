@@ -25,6 +25,7 @@ import {
   isBedrockAgentProviderId,
   isLocalOpenAiProviderType,
   isOpenAiChatProviderId,
+  isVertexTextTarget,
   usesNativeGoogleTokenLimit,
   usesResponsesTokenLimit,
   withLocalProviderType,
@@ -477,7 +478,10 @@ function ProviderConfigEditor({
             errors.push('Max tokens must be greater than 0 and a whole number');
           }
         }
-      } else if (editorKind === 'foundation' && usesNativeGoogleTokenLimit(provider.id)) {
+      } else if (
+        editorKind === 'foundation' &&
+        (usesNativeGoogleTokenLimit(provider.id) || isVertexTextTarget(provider.id))
+      ) {
         // Keep Foundation's positive-value rule on the native field actually shown.
         const limit = getVertexTokenLimit(structuredProvider);
         if (limit != null && Number(limit) <= 0) {
@@ -736,8 +740,7 @@ function ProviderConfigEditor({
       {editorKind === 'foundation' && (
         <FoundationModelConfiguration
           tokenLimitField={
-            provider.id?.startsWith(VERTEX_RESPONSES_PREFIX) ||
-            usesNativeGoogleTokenLimit(provider.id) ? (
+            isVertexTextTarget(provider.id) || usesNativeGoogleTokenLimit(provider.id) ? (
               <VertexTokenLimitField
                 selectedTarget={structuredProvider}
                 updateCustomTarget={updateCustomTarget}
