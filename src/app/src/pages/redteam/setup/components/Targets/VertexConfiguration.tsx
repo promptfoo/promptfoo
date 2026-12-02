@@ -9,8 +9,9 @@ import {
 } from '../constants';
 import { SetupSection } from '../SetupSection';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
-import { getVertexResponsesModelIdError, isVertexResponsesId } from './helpers';
+import { isVertexResponsesId } from './helpers';
 import ModelTokenLimitField from './ModelTokenLimitField';
+import { getVertexResponsesModelIdError } from './providerCatalog';
 
 import type { ProviderOptions } from '../../types';
 

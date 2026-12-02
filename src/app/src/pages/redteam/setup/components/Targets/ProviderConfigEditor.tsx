@@ -18,14 +18,13 @@ import CustomTargetConfiguration from './CustomTargetConfiguration';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
 import HttpEndpointConfiguration from './HttpEndpointConfiguration';
 import {
-  getVertexResponsesModelIdError,
   isBedrockAgentProviderId,
   isLocalOpenAiProviderType,
   isOpenAiChatProviderId,
   isVertexResponsesId,
   withLocalProviderType,
 } from './helpers';
-import { getProviderEditorKind } from './providerCatalog';
+import { getProviderEditorKind, getVertexResponsesModelIdError } from './providerCatalog';
 import VertexConfiguration from './VertexConfiguration';
 import WebSocketEndpointConfiguration from './WebSocketEndpointConfiguration';
 

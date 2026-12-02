@@ -111,17 +111,22 @@ describe('VertexConfiguration', () => {
     const user = userEvent.setup();
     render(
       <Editor
-        initial={{ id: 'vertex:responses', config: { model: 'a', passthrough: { model: 'b' } } }}
+        initial={{
+          id: 'vertex:responses',
+          config: { model: 'a', passthrough: { model: 'model:v1' } },
+        }}
       />,
     );
     const model = screen.getByLabelText(/Model ID/);
     expect(model).toHaveValue('a');
     expect(screen.getByRole('alert')).toHaveTextContent('passthrough.model');
-    await replaceText(user, model, 'vertex:responses:b');
+    await replaceText(user, model, 'openai:responses:gpt-6-luna');
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter a bare OpenAI model ID');
+    await replaceText(user, model, 'vertex:responses:model:v1');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(savedTarget()).toEqual({
       id: 'vertex:responses',
-      config: { model: 'b', passthrough: { model: 'b' } },
+      config: { model: 'model:v1', passthrough: { model: 'model:v1' } },
     });
   });
 
@@ -144,8 +149,8 @@ describe('VertexConfiguration', () => {
     const model = screen.getByLabelText(/Model ID/);
     await replaceText(user, model, 'vertex:gemini-3.8-flash');
     expect(model).toHaveAttribute('aria-invalid', 'true');
-    await replaceText(user, model, ' vertex:responses:gpt-6.2-sol ');
-    expect(model).toHaveValue('gpt-6.2-sol');
+    await replaceText(user, model, ' vertex:responses:model:v1 ');
+    expect(model).toHaveValue('model:v1');
     expect(model).toHaveAttribute('aria-invalid', 'false');
 
     const project = screen.getByLabelText('Google Cloud Project ID');
@@ -162,7 +167,7 @@ describe('VertexConfiguration', () => {
     await user.clear(cap);
 
     expect(savedTarget()).toEqual({
-      id: 'vertex:responses:gpt-6.2-sol',
+      id: 'vertex:responses:model:v1',
       config: { apiBaseUrl: 'https://example.com/v1' },
     });
   });

@@ -47,8 +47,10 @@ import Purpose from './components/Purpose';
 import Review from './components/Review';
 import Setup from './components/Setup';
 import Strategies from './components/Strategies';
-import { getVertexResponsesModelIdError } from './components/Targets/helpers';
-import { isModelProviderId } from './components/Targets/providerCatalog';
+import {
+  getVertexResponsesModelIdError,
+  isModelProviderId,
+} from './components/Targets/providerCatalog';
 import TargetConfiguration from './components/Targets/TargetConfiguration';
 import TargetTypeSelection from './components/Targets/TargetTypeSelection';
 import { TestCaseGenerationProvider } from './components/TestCaseGenerationProvider';
