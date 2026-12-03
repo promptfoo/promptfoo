@@ -380,7 +380,7 @@ describe('Socket.IO transports', () => {
         throw new Error('WebSocket did not create its TCP transport');
       }
 
-      async function sendFrame(body: Buffer) {
+      async function sendFrame(connection: NetSocket, body: Buffer) {
         expect(body.length).toBeLessThan(126);
         // Client frames must be masked. A zero mask preserves the literal payload bytes.
         const frame = Buffer.concat([Buffer.from([0x81, 0x80 | body.length, 0, 0, 0, 0]), body]);
@@ -393,7 +393,7 @@ describe('Socket.IO transports', () => {
             const [[chunk]] = await Promise.all([
               once(peer, 'data', { signal }),
               new Promise<void>((resolve, reject) => {
-                transport.write(Buffer.from([byte]), (error) =>
+                connection.write(Buffer.from([byte]), (error) =>
                   error ? reject(error) : resolve(),
                 );
               }),
@@ -406,7 +406,7 @@ describe('Socket.IO transports', () => {
       }
 
       const received = once(socket, 'client-update', { signal: AbortSignal.timeout(2000) });
-      const [accepted] = await Promise.all([received, sendFrame(acceptedBody)]);
+      const [accepted] = await Promise.all([received, sendFrame(transport, acceptedBody)]);
       expect(accepted).toEqual([0]);
       expect(clientErrors).toEqual([]);
       expect(socket.connected).toBe(true);
@@ -424,7 +424,7 @@ describe('Socket.IO transports', () => {
           value,
         })),
       ]);
-      const [rejected] = await Promise.all([outcome, sendFrame(rejectedBody)]);
+      const [rejected] = await Promise.all([outcome, sendFrame(transport, rejectedBody)]);
       expect(rejected).toEqual({ kind: 'close', code: 1008 });
       expect(socket.connected).toBe(false);
       expect(io.engine.clientsCount).toBe(0);
