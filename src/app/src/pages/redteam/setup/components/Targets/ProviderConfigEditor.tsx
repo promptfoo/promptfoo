@@ -5,7 +5,6 @@ import deepEqual from 'fast-deep-equal';
 import { AlertTriangle } from 'lucide-react';
 import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../../hooks/useRedTeamTargetConfigValidation';
-import { VERTEX_RESPONSES_PREFIX } from '../constants';
 import A2AEndpointConfiguration from './A2AEndpointConfiguration';
 import AgentFrameworkConfiguration from './AgentFrameworkConfiguration';
 import BrowserAutomationConfiguration from './BrowserAutomationConfiguration';
@@ -19,13 +18,13 @@ import CustomTargetConfiguration from './CustomTargetConfiguration';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
 import HttpEndpointConfiguration from './HttpEndpointConfiguration';
 import {
-  getVertexResponsesModelIdError,
   isBedrockAgentProviderId,
   isLocalOpenAiProviderType,
   isOpenAiChatProviderId,
+  isVertexResponsesId,
   withLocalProviderType,
 } from './helpers';
-import { getProviderEditorKind } from './providerCatalog';
+import { getProviderEditorKind, getVertexResponsesModelIdError } from './providerCatalog';
 import VertexConfiguration from './VertexConfiguration';
 import WebSocketEndpointConfiguration from './WebSocketEndpointConfiguration';
 
@@ -439,7 +438,7 @@ function ProviderConfigEditor({
     } else if (editorKind === 'foundation' || editorKind === 'vertex') {
       // Foundation model providers validation
       const modelError = provider.id?.trim()
-        ? getVertexResponsesModelIdError(provider.id)
+        ? getVertexResponsesModelIdError(provider)
         : 'Model ID is required';
       if (modelError) {
         errors.push(modelError);
@@ -456,7 +455,7 @@ function ProviderConfigEditor({
         errors.push('Max tokens must be greater than 0');
       }
       if (
-        provider.id?.startsWith(VERTEX_RESPONSES_PREFIX) &&
+        isVertexResponsesId(provider.id) &&
         provider.config?.max_output_tokens !== undefined &&
         provider.config.max_output_tokens <= 0
       ) {
