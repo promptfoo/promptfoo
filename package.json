@@ -146,7 +146,7 @@
       "ws": "^7.5.14"
     },
     "webpack-dev-server": {
-      "express": "^4.22.3"
+      "express": "^5.0.0"
     },
     "launch-editor": "2.14.2",
     "engine.io": {
