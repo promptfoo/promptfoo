@@ -47,8 +47,10 @@ import Purpose from './components/Purpose';
 import Review from './components/Review';
 import Setup from './components/Setup';
 import Strategies from './components/Strategies';
-import { getVertexResponsesModelIdError } from './components/Targets/helpers';
-import { isModelProviderId } from './components/Targets/providerCatalog';
+import {
+  getVertexResponsesModelIdError,
+  isModelProviderId,
+} from './components/Targets/providerCatalog';
 import TargetConfiguration from './components/Targets/TargetConfiguration';
 import TargetTypeSelection from './components/Targets/TargetTypeSelection';
 import { TestCaseGenerationProvider } from './components/TestCaseGenerationProvider';
@@ -139,7 +141,7 @@ export default function RedTeamSetupPage() {
   const { config, setFullConfig, resetConfig } = useRedTeamConfig();
   const { targetConfigError: targetDraftError, targetConfigRevision } =
     useRedTeamTargetConfigValidation();
-  const targetConfigError = targetDraftError ?? getVertexResponsesModelIdError(config.target?.id);
+  const targetConfigError = targetDraftError ?? getVertexResponsesModelIdError(config.target);
 
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [loadDialogOpen, setLoadDialogOpen] = useState(false);

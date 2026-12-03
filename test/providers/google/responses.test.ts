@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchWithCache } from '../../../src/cache';
+import { loadApiProvider } from '../../../src/providers';
 import { GoogleAuthManager } from '../../../src/providers/google/auth';
 import { VertexResponsesProvider } from '../../../src/providers/google/responses';
 import { mockProcessEnv } from '../../util/utils';
@@ -55,6 +56,33 @@ describe('Vertex Responses', () => {
     vi.restoreAllMocks();
     vi.resetAllMocks();
   });
+
+  it.each(['vertex:responses', 'vertex:responses:gpt-6-luna'])(
+    'sends the selected model for %s',
+    async (id) => {
+      const model = 'gpt-6-luna';
+      const provider = await loadApiProvider(id, {
+        options: { config: { projectId: 'project', model, passthrough: { model } } },
+      });
+      expect(await provider.callApi('Hello')).toMatchObject({ output: 'Hello from Google Cloud' });
+      expect(JSON.parse(vi.mocked(fetchWithCache).mock.calls[0][1]!.body as string).model).toBe(
+        model,
+      );
+    },
+  );
+
+  it.each([{ model: 'other' }, { passthrough: { model: 'other' } }])(
+    'rejects prompt-level overrides before sending: %j',
+    async (config) => {
+      const provider = new VertexResponsesProvider('gpt-6-luna', {
+        config: { projectId: 'project' },
+      });
+      await expect(
+        provider.callApi('Hello', { vars: {}, prompt: { raw: 'Hello', label: 'Hello', config } }),
+      ).rejects.toThrow(/must match/);
+      expect(fetchWithCache).not.toHaveBeenCalled();
+    },
+  );
 
   it('uses the publisher Responses endpoint and preserves reasoning, tools, and usage', async () => {
     const tools = [
