@@ -156,7 +156,7 @@ Here are the pieces of text:
 </Text>
 {% endfor %}
 
-Output the index of the text that best fits the criteria. You must output a single integer.`,
+Output the index of the text that best fits the criteria. You may explain your choice, but the last line of your reply must be that index as a bare integer, with nothing after it.`,
   },
 ]);
 
