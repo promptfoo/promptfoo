@@ -43,6 +43,20 @@ function hasSameRealtimeConnection(
   return [...headerNames].every((name) => currentHeaders[name] === nextHeaders[name]);
 }
 
+function assertPromptEndpointHasOwnCredential(
+  promptConfig: Pick<OpenAiRealtimeOptions, 'apiBaseUrl' | 'apiHost'> | undefined,
+  promptApiKey: string | undefined,
+): void {
+  if (
+    (promptConfig?.apiBaseUrl !== undefined || promptConfig?.apiHost !== undefined) &&
+    !promptApiKey
+  ) {
+    throwConfigurationError(
+      'A prompt-level apiBaseUrl or apiHost for Azure realtime needs its own apiKey or apiKeyEnvar; provider credentials are not sent to a prompt-selected endpoint.',
+    );
+  }
+}
+
 export class AzureRealtimeProvider extends AzureGenericProvider {
   private readonly realtimeProviders = new Map<string, OpenAiRealtimeProvider>();
   private nextStatelessProviderId = 0;
@@ -70,6 +84,7 @@ export class AzureRealtimeProvider extends AzureGenericProvider {
         ? (getProviderEnvString(this.env, promptConfig.apiKeyEnvar) ??
           getEnvString(promptConfig.apiKeyEnvar as EnvVarKey))
         : undefined);
+    assertPromptEndpointHasOwnCredential(promptConfig, promptApiKey);
     const effectiveApiKey = promptApiKey ?? this.getApiKey();
 
     if (promptApiKey) {
