@@ -12,6 +12,7 @@ test case per item). The key comes from ONLINECOMPILER_API_KEY. Standard library
 so Promptfoo's Python needs nothing installed.
 """
 
+import datetime
 import email.utils
 import json
 import os
@@ -48,6 +49,9 @@ def _seconds(retry_after: str | None) -> float | None:
         when = email.utils.parsedate_to_datetime(retry_after)
     except (TypeError, ValueError):
         return None
+    if when.tzinfo is None:
+        # A date without a zone (the legacy asctime form) is still GMT.
+        when = when.replace(tzinfo=datetime.timezone.utc)
     return max(0.0, when.timestamp() - time.time())
 
 

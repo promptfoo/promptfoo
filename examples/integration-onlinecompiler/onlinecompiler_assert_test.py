@@ -6,6 +6,7 @@ Run: python -m unittest onlinecompiler_assert_test.py
 import io
 import json
 import os
+import time
 import unittest
 import urllib.error
 from datetime import datetime, timezone
@@ -125,6 +126,28 @@ class GetAssertTests(unittest.TestCase):
             mock.patch("time.time", return_value=now),
             mock.patch("time.sleep") as sleep,
         ):
+            self.assertTrue(oc.get_assert(ANSWER, CONTEXT)["pass"])
+        sleep.assert_called_once_with(2.0)
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset")
+    def test_a_retry_after_date_without_a_zone_is_gmt(self):
+        # The legacy asctime form carries no zone, and HTTP dates are always GMT,
+        # whatever the zone of the machine running the evaluation.
+        now = 1_800_000_000
+        when = datetime.fromtimestamp(now + 2, timezone.utc)
+        asctime = f"{when:%a %b} {when.day:>2} {when:%H:%M:%S %Y}"
+        replies = [
+            refused(503, asctime),
+            answer({"verdict": "accepted", "score": 100}),
+        ]
+        self.addCleanup(time.tzset)
+        with (
+            mock.patch.dict(os.environ, {"TZ": "Asia/Kolkata"}),
+            mock.patch("urllib.request.urlopen", side_effect=replies),
+            mock.patch("time.time", return_value=now),
+            mock.patch("time.sleep") as sleep,
+        ):
+            time.tzset()
             self.assertTrue(oc.get_assert(ANSWER, CONTEXT)["pass"])
         sleep.assert_called_once_with(2.0)
 
