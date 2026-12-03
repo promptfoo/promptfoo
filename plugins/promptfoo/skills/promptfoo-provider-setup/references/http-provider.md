@@ -44,16 +44,28 @@ tests:
 ## HTTP errors and retries
 
 The HTTP provider accepts all status codes unless `validateStatus` is configured.
-It validates the status before calling `transformResponse`. For ordinary APIs,
-accept only 2xx as above; reject API-specific error envelopes even on HTTP 200,
-and throw if required data is missing or malformed. Do not turn failures into
-empty strings, fallback answers, or `flagged: false`. Transport failures,
-timeouts, exhausted rate limits, and transform exceptions are provider errors;
-assertions do not run on provider errors. Set `config.maxRetries: 0` for a
-deliberate error control, then restore the intended retry budget for normal runs.
-Some statuses, notably 429, can be handled by the retry layer before a transform
-sees them. A rejected status or failed transform can include the raw response in
-logs and exports, so test with synthetic data and protect result files.
+Use it to specify which responses are valid to parse, not which failures to retry:
+
+```yaml
+config:
+  maxRetries: 2
+  validateStatus: 'status >= 200 && status < 300'
+```
+
+Promptfoo handles HTTP 429 before `validateStatus`: it waits and retries a
+temporary rate limit, using `Retry-After` or supported reset headers when present.
+If a retry returns 200, status validation and `transformResponse` run on that
+response. If rate limits persist, the request becomes a provider error; a known
+hard quota error can fail immediately. Do not add `status === 429` to the
+validator. `maxRetries` also applies to the scheduler's provider retries, so it
+is not a global cap on HTTP attempts. Set it to `0` for a deliberate error
+control, then restore the intended budget for normal runs.
+
+Status validation runs before `transformResponse`. Reject API-specific error
+envelopes even on HTTP 200, and throw if required data is missing or malformed.
+Do not turn failures into empty strings, fallback answers, or `flagged: false`.
+Provider errors skip assertions. A rejected status or failed transform can include
+the raw response in logs and exports, so test with synthetic data and protect result files.
 
 If the endpoint uses a non-2xx response for a valid safety block, admit only
 those documented statuses and check the body before classifying the result.
