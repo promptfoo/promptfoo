@@ -1,6 +1,8 @@
 ---
+title: OptiQ
 sidebar_label: OptiQ
-description: 'Run promptfoo evals against MLX models on an Apple Silicon Mac through the OpenAI-compatible server in OptiQ'
+sidebar_position: 60
+description: 'Run promptfoo evals against MLX models on an Apple Silicon Mac through the OpenAI-compatible server in OptiQ, using the OpenAI provider with a local apiBaseUrl.'
 ---
 
 # OptiQ
