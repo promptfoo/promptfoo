@@ -562,6 +562,33 @@ describe('AzureRealtimeProvider', () => {
     expect(OpenAiRealtimeProvider).not.toHaveBeenCalled();
   });
 
+  it('does not send inherited credential headers to a prompt-level API base URL', async () => {
+    const provider = new AzureRealtimeProvider('gpt-realtime-1.5-2026-02-23', {
+      config: {
+        apiHost: 'example.openai.azure.com',
+        apiKey: 'azure-key',
+        headers: {
+          'x-api-key': 'gateway-secret',
+          Cookie: 'session=abc',
+          'x-tenant-id': 'tenant-a',
+        },
+      },
+    });
+
+    await provider.callApi('hello', {
+      prompt: {
+        id: 'prompt-a',
+        config: { apiBaseUrl: 'https://prompt.example/openai/v1', apiKey: 'prompt-key' },
+      },
+    } as any);
+
+    const delegatedProvider = vi.mocked(OpenAiRealtimeProvider).mock.results[0]?.value;
+    expect(delegatedProvider.config.headers).toEqual({
+      'x-tenant-id': 'tenant-a',
+      'api-key': 'prompt-key',
+    });
+  });
+
   it('accepts prompt-only API-key environment overrides when base Entra initialization fails', async () => {
     const restoreEnv = mockProcessEnv({ PROMPT_AZURE_REALTIME_KEY: 'prompt-env-key' });
     vi.spyOn(AzureGenericProvider.prototype, 'getAccessToken').mockRejectedValue(

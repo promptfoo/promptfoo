@@ -1,6 +1,7 @@
 import { type EnvVarKey, getEnvString, getProviderEnvString } from '../../envars';
 import logger from '../../logger';
 import { generateIdFromPrompt } from '../../models/prompt';
+import { isCredentialHeader } from '../../util/sanitizer';
 import { OpenAiRealtimeProvider } from '../openai/realtime';
 import { providerRegistry } from '../providerRegistry';
 import { AzureGenericProvider } from './generic';
@@ -55,6 +56,20 @@ function assertPromptEndpointHasOwnCredential(
       'A prompt-level apiBaseUrl or apiHost for Azure realtime needs its own apiKey or apiKeyEnvar; provider credentials are not sent to a prompt-selected endpoint.',
     );
   }
+}
+
+function withoutInheritedCredentialHeaders(
+  headers: Record<string, string> | undefined,
+  promptConfig: Pick<OpenAiRealtimeOptions, 'apiBaseUrl' | 'apiHost' | 'headers'> | undefined,
+): Record<string, string> | undefined {
+  const promptSelectsEndpoint =
+    promptConfig?.apiBaseUrl !== undefined || promptConfig?.apiHost !== undefined;
+  if (!promptSelectsEndpoint || promptConfig?.headers !== undefined || !headers) {
+    return headers;
+  }
+  return Object.fromEntries(
+    Object.entries(headers).filter(([name, value]) => !isCredentialHeader(name, String(value))),
+  );
 }
 
 export class AzureRealtimeProvider extends AzureGenericProvider {
@@ -140,7 +155,7 @@ export class AzureRealtimeProvider extends AzureGenericProvider {
       maintainContext: hasConversationId && (effectiveConfig.maintainContext ?? true),
       headers: {
         ...inheritedAuthHeaders,
-        ...effectiveConfig.headers,
+        ...withoutInheritedCredentialHeaders(effectiveConfig.headers, promptConfig),
         ...(effectiveApiKey ? { 'api-key': effectiveApiKey } : {}),
       },
     };
