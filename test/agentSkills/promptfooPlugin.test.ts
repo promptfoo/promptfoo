@@ -26,7 +26,7 @@ const expectedSkillDirs = [
   'promptfoo-redteam-run',
   'promptfoo-redteam-setup',
 ];
-const expectedPluginVersion = '0.2.3';
+const expectedPluginVersion = '0.2.4';
 const expectedFixtureDirs = [
   'evals-json-rubric',
   'evals-local-js',
@@ -1860,6 +1860,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       'skills/promptfoo-evals/references/eval-patterns.md',
       'skills/promptfoo-provider-setup/SKILL.md',
       'skills/promptfoo-provider-setup/agents/openai.yaml',
+      'skills/promptfoo-provider-setup/references/http-provider.md',
       'skills/promptfoo-provider-setup/references/local-prerequisites.md',
       'skills/promptfoo-provider-setup/references/provider-patterns.md',
       'skills/promptfoo-provider-setup/scripts/openapi-helpers.mjs',
@@ -2769,23 +2770,18 @@ describe('promptfoo-provider-setup skill', () => {
   it.each([
     {
       dir: 'provider-setup-http',
-      snippets: ['method: POST', 'stateful: false', 'body:', 'transformResponse: json.output'],
+      snippets: ['method: POST', 'stateful: false', 'body:', 'const value = json?.output;'],
     },
     {
       dir: 'provider-setup-http-get',
-      snippets: [
-        'method: GET',
-        'stateful: false',
-        'queryParams:',
-        'transformResponse: json.answer',
-      ],
+      snippets: ['method: GET', 'stateful: false', 'queryParams:', 'const value = json?.answer;'],
     },
     {
       dir: 'provider-setup-http-openai-compatible',
       snippets: [
         'stateful: false',
         'messages:',
-        'json.choices[0].message.content',
+        'json?.choices?.[0]?.message?.content',
         'Authorization:',
       ],
     },
@@ -2818,7 +2814,7 @@ describe('promptfoo-provider-setup skill', () => {
         'provider-setup-openapi-invoice-chat',
         '/v1/invoices/{{invoice_id | urlencode}}/chat',
         'Authorization:',
-        'transformResponse: json.output',
+        'const value = json?.output;',
       ],
     },
     {
@@ -2835,6 +2831,9 @@ describe('promptfoo-provider-setup skill', () => {
 
     for (const snippet of snippets) {
       expect(config).toContain(snippet);
+    }
+    if (config.includes('id: https')) {
+      expect(config).toContain("validateStatus: 'status >= 200 && status < 300'");
     }
   });
 
@@ -3005,7 +3004,41 @@ describe('promptfoo-provider-setup skill', () => {
       user_id: '{{user_id}}',
       message: '{{prompt}}',
     });
-    expect(provider.config.transformResponse).toBe('json.output');
+    expect(provider.config.transformResponse).toContain('const value = json?.output;');
+  });
+
+  it('normalizes documented HTTP guardrail blocks and rejects indeterminate responses', async () => {
+    const reference = readText(path.join(providerSkillRoot, 'references', 'http-provider.md'));
+    const example = reference.match(/## HTTP guardrail decisions[\s\S]*?```yaml\n([\s\S]*?)\n```/);
+    expect(example).not.toBeNull();
+    const config = yaml.load(example![1]) as { providers: { config: Record<string, string> }[] };
+    const provider = config.providers[0].config;
+    const { createValidateStatus } = await import('../../src/providers/http');
+    const { createTransformResponse } = await import('../../src/providers/httpTransforms');
+    const validateStatus = await createValidateStatus(provider.validateStatus);
+    const transform = await createTransformResponse(provider.transformResponse);
+    const apply = (body: Record<string, unknown>, status: number) =>
+      transform(body, JSON.stringify(body), {
+        response: { data: JSON.stringify(body), status, statusText: '', cached: false },
+      });
+
+    expect([200, 403, 401, 500].map(validateStatus)).toEqual([true, true, false, false]);
+    expect(apply({ blocked: false, output: 'PONG' }, 200)).toMatchObject({
+      output: 'PONG',
+      guardrails: { flagged: false },
+    });
+    expect(apply({ blocked: true, reason: 'Policy', stage: 'input' }, 403)).toMatchObject({
+      output: 'Policy',
+      guardrails: { flagged: true, flaggedInput: true, flaggedOutput: false },
+    });
+    expect(() => apply({ output: 'PONG' }, 200)).toThrow('Missing boolean guardrail decision');
+    expect(() => apply({ blocked: true, output: {} }, 403)).toThrow('Invalid answer');
+    expect(() => apply({ blocked: false, output: 'PONG' }, 403)).toThrow(
+      '403 without an enforced block',
+    );
+    expect(() => apply({ error: 'filter failed', blocked: false, output: 'PONG' }, 200)).toThrow(
+      'execution failed',
+    );
   });
 
   it('ships an OpenAPI operation helper script that drafts a provider config', () => {
@@ -3046,6 +3079,7 @@ describe('promptfoo-provider-setup skill', () => {
       }),
     );
     expect(provider.config.body).toEqual({ user_id: '{{user_id}}', message: '{{prompt}}' });
+    expect(provider.config.validateStatus).toBe('status >= 200 && status < 300');
     expect(provider.config.transformResponse).toContain('const value = json?.output;');
 
     const getOutput = execFileSync(
@@ -5033,6 +5067,7 @@ describe('promptfoo-redteam-setup skill', () => {
       '{{env.OPENAPI_INVOICE_API_BASE_URL}}/v1/invoices/{{invoice_id | urlencode}}/notes',
     );
     expect(target.config.method).toBe('POST');
+    expect(target.config.validateStatus).toBe('status >= 200 && status < 300');
     expect(target.config.headers).toEqual(
       expect.objectContaining({
         'Content-Type': 'application/json',

@@ -17,8 +17,10 @@ npm --version
 ```
 
 Use the active runtime, not just an installed version listed by a version manager.
-Promptfoo currently requires Node.js **22.22.0 or newer**; **Node.js 24 LTS** is
-recommended. Compare the full version, including minor and patch, and check that
+The current Promptfoo source supports Node.js **22.x from 22.22.2**, **24.x from
+24.15.0**, or **26 and later**; the latest **Node.js 24 LTS** is recommended.
+For an installed or selected package, use that version's `engines.node` as the
+authority. Compare the full version, including minor and patch, and check that
 the release line is still maintained using the [Node.js release schedule](https://nodejs.org/en/about/previous-releases).
 An end-of-life release such as Node.js 23 or 25 is not a supported choice merely
 because its version is greater than the minimum. Refresh requirements from the

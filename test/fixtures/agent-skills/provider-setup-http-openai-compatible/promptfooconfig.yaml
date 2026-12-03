@@ -11,6 +11,7 @@ providers:
       url: '{{env.PROVIDER_SETUP_OPENAI_COMPAT_URL}}'
       method: POST
       stateful: false
+      validateStatus: 'status >= 200 && status < 300'
       headers:
         Content-Type: application/json
         Authorization: 'Bearer {{env.PROVIDER_SETUP_OPENAI_COMPAT_TOKEN}}'
@@ -23,7 +24,13 @@ providers:
             content: '{{prompt}}'
         metadata:
           user_id: '{{user_id}}'
-      transformResponse: json.choices[0].message.content
+      transformResponse: |
+        (json) => {
+          if (json?.error != null) throw new Error('API returned an error envelope');
+          const value = json?.choices?.[0]?.message?.content;
+          if (typeof value !== 'string') throw new Error('Expected string response');
+          return value;
+        }
 
 tests:
   - description: endpoint returns chat completion content
