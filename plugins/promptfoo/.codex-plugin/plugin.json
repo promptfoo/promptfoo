@@ -1,6 +1,6 @@
 {
   "name": "promptfoo",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "description": "Agent skills for connecting to Promptfoo Enterprise, configuring targets, writing evals, and running red team workflows.",
   "author": {
     "name": "Promptfoo",
@@ -15,7 +15,7 @@
   "interface": {
     "displayName": "Promptfoo",
     "shortDescription": "Connect Enterprise, write evals, and red team LLM apps",
-    "longDescription": "Connect Codex to Promptfoo Enterprise, configure providers and targets, write eval suites, and set up or run red team workflows.",
+    "longDescription": "Connect to Enterprise, manage saved team targets, configure providers, write eval suites, and set up or run red team workflows.",
     "developerName": "Promptfoo",
     "category": "Developer Tools",
     "capabilities": ["Read", "Write"],
@@ -26,7 +26,8 @@
       "Write a Promptfoo eval for this behavior.",
       "Use Promptfoo to connect my HTTP endpoint to an eval.",
       "Set up or run Promptfoo red teaming for this API.",
-      "Connect Codex to my Promptfoo Enterprise deployment."
+      "Connect Codex to my Promptfoo Enterprise deployment.",
+      "Create a saved target in my Promptfoo Enterprise team."
     ],
     "brandColor": "#FE2C06",
     "composerIcon": "./assets/promptfoo-panda.svg",

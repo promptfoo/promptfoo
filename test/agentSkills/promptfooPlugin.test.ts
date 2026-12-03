@@ -21,12 +21,13 @@ const redteamRunSkillRoot = path.join(pluginRoot, 'skills', 'promptfoo-redteam-r
 const fixtureRoot = path.join(repoRoot, 'test', 'fixtures', 'agent-skills');
 const expectedSkillDirs = [
   'promptfoo-enterprise-setup',
+  'promptfoo-enterprise-targets',
   'promptfoo-evals',
   'promptfoo-provider-setup',
   'promptfoo-redteam-run',
   'promptfoo-redteam-setup',
 ];
-const expectedPluginVersion = '0.2.4';
+const expectedPluginVersion = '0.3.0';
 const expectedFixtureDirs = [
   'evals-json-rubric',
   'evals-local-js',
@@ -1704,7 +1705,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     expect(manifest.name).toBe('promptfoo');
     expect(manifest.skills).toBe('./skills/');
     expect(manifest.interface.displayName).toBe('Promptfoo');
-    expect(manifest.interface.defaultPrompt).toHaveLength(4);
+    expect(manifest.interface.defaultPrompt).toHaveLength(5);
     expect(manifest.interface.defaultPrompt.every((prompt: string) => prompt.length <= 128)).toBe(
       true,
     );
@@ -1713,6 +1714,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
         expect.stringContaining('eval'),
         expect.stringContaining('HTTP endpoint'),
         expect.stringContaining('red teaming'),
+        expect.stringContaining('saved target'),
       ]),
     );
     expect(manifest.interface.composerIcon).toBe('./assets/promptfoo-panda.svg');
@@ -1831,7 +1833,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     ).toBe(true);
   });
 
-  it('keeps the published surface to five focused skills without a meta selector', () => {
+  it('keeps the published surface to six focused skills without a meta selector', () => {
     const skillDirs = fs
       .readdirSync(path.join(pluginRoot, 'skills'), { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
@@ -1855,6 +1857,9 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       'skills/promptfoo-enterprise-setup/SKILL.md',
       'skills/promptfoo-enterprise-setup/agents/openai.yaml',
       'skills/promptfoo-enterprise-setup/references/codex-connection.md',
+      'skills/promptfoo-enterprise-targets/SKILL.md',
+      'skills/promptfoo-enterprise-targets/agents/openai.yaml',
+      'skills/promptfoo-enterprise-targets/references/saved-targets.md',
       'skills/promptfoo-evals/SKILL.md',
       'skills/promptfoo-evals/agents/openai.yaml',
       'skills/promptfoo-evals/references/eval-patterns.md',
@@ -2029,6 +2034,19 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       ],
     },
     {
+      skill: 'promptfoo-enterprise-targets',
+      scope: /saved team targets.*Enterprise.*MCP/s,
+      handoffs: [
+        'promptfoo-enterprise-setup',
+        'promptfoo-provider-setup',
+        'promptfoo-redteam-setup',
+      ],
+      workflow: [
+        /search the team's\s+existing targets first/,
+        /look up the target before retrying/,
+      ],
+    },
+    {
       skill: 'promptfoo-evals',
       scope: /non-redteam.*configured target/s,
       handoffs: ['promptfoo-provider-setup', 'redteam skills'],
@@ -2135,7 +2153,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     expect(claudeBundle).toBe(pluginRoot);
     expect(path.resolve(repoRoot, codexEntry.source.path)).toBe(pluginRoot);
 
-    // Claude Code auto-discovers the same five skills as Codex from the shared bundle's skills/.
+    // Claude Code auto-discovers the same six skills as Codex from the shared bundle's skills/.
     const claudeSkillDirs = fs
       .readdirSync(path.join(claudeBundle, 'skills'), { withFileTypes: true })
       .filter((dirent) => dirent.isDirectory())
