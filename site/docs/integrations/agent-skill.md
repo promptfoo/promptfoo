@@ -9,7 +9,7 @@ sidebar_position: 99
 
 AI coding agents can write promptfoo configs, but can miss details that make the results useful: correct environment-variable syntax, source evidence for graders, assertions that reject wrong answers, and red-team inputs that preserve the app's trust boundaries.
 
-Promptfoo ships one agent-skill bundle with five focused skills: Enterprise connection setup, eval authoring, provider setup, red-team setup, and scan triage. The repository includes marketplace catalogs for [Claude Code](https://code.claude.com) and [OpenAI Codex](https://openai.com/index/codex). These Promptfoo-managed catalogs are separate from OpenAI's public plugin directory.
+Promptfoo ships one agent-skill bundle with six focused skills: Enterprise connection setup, saved Enterprise targets, eval authoring, provider setup, red-team setup, and scan triage. The repository includes marketplace catalogs for [Claude Code](https://code.claude.com) and [OpenAI Codex](https://openai.com/index/codex). These Promptfoo-managed catalogs are separate from OpenAI's public plugin directory.
 
 It follows the open [Agent Skills](https://agentskills.io) standard, so the skills should also work with other compatible tools.
 
@@ -38,7 +38,7 @@ produce new attacks; retain their transcripts when comparing results.
 /plugin install promptfoo@promptfoo
 ```
 
-This installs all five skills; Enterprise Setup currently supports Codex only.
+This installs all six skills; Enterprise Setup currently supports Codex only.
 Ask the agent to create an eval, connect a
 target, or run a red team and it routes to the right skill, or invoke one
 directly with a namespaced slash command such as `/promptfoo:promptfoo-evals`.
@@ -76,13 +76,14 @@ Both marketplaces install the same bundle at `plugins/promptfoo`, exposed by
 `.claude-plugin/marketplace.json` for Claude Code and
 `.agents/plugins/marketplace.json` for Codex:
 
-| Skill                        | Use it for                                                                       |
-| ---------------------------- | -------------------------------------------------------------------------------- |
-| `promptfoo-enterprise-setup` | Connect Codex to an existing Promptfoo Enterprise deployment using OAuth and MCP |
-| `promptfoo-evals`            | Non-redteam eval suites, assertions, test cases, and result inspection           |
-| `promptfoo-provider-setup`   | HTTP targets plus JavaScript or Python `file://` providers and wrappers          |
-| `promptfoo-redteam-setup`    | Focused redteam configs from live endpoints, OpenAPI specs, or static code       |
-| `promptfoo-redteam-run`      | Running generated scans, triaging failures, and filtered reruns                  |
+| Skill                          | Use it for                                                                             |
+| ------------------------------ | -------------------------------------------------------------------------------------- |
+| `promptfoo-enterprise-setup`   | Connect Codex to an existing Promptfoo Enterprise deployment using OAuth and MCP       |
+| `promptfoo-enterprise-targets` | Create, find, inspect, and update saved Enterprise team targets through Enterprise MCP |
+| `promptfoo-evals`              | Non-redteam eval suites, assertions, test cases, and result inspection                 |
+| `promptfoo-provider-setup`     | HTTP targets plus JavaScript or Python `file://` providers and wrappers                |
+| `promptfoo-redteam-setup`      | Focused redteam configs from live endpoints, OpenAPI specs, or static code             |
+| `promptfoo-redteam-run`        | Running generated scans, triaging failures, and filtered reruns                        |
 
 There is intentionally no meta selector skill. The agent routes from each skill's
 description and default prompt.
@@ -101,6 +102,10 @@ For red teaming, `promptfoo-provider-setup` connects the system under test,
 `promptfoo-redteam-setup` turns live endpoints, OpenAPI specs, or static code
 into a scan plan, and `promptfoo-redteam-run` executes and triages the
 generated probes.
+
+Use `promptfoo-enterprise-targets` when you want to save that connection as a
+shared team target. It requires an authenticated Enterprise MCP connection with
+the necessary target tools and permissions; it does not start a scan.
 
 ### Manual install
 
@@ -140,12 +145,13 @@ Each skill consists of a `SKILL.md` with workflow instructions plus a
 `references/` directory of assertion types, provider patterns, and config
 examples (provider and redteam setup also include a `scripts/` directory).
 
-All five bundled skills share a prerequisite check for supported Node.js, npm,
+The bundled skills share a prerequisite check for supported Node.js, npm,
 and the Promptfoo CLI. It preserves existing project installations and helps
 install the latest Promptfoo when absent. If Node.js needs installation, the
 agent provides steps for your operating system and a reminder to check with
 your IT team for enterprise-specific instructions. See [installation](../installation.md)
 for runtime requirements. Local CLI readiness is separate from Enterprise MCP authentication.
+Managing saved targets through MCP alone does not require installing the CLI.
 
 ## Usage
 
