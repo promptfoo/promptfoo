@@ -34,6 +34,7 @@ import {
   hasNativeTokenLimitFallback,
   isAzureChatProviderId,
   isNativeModelIdPrefix,
+  isVertexResponsesId,
   isVertexTextTarget,
   normalizeTokenLimitForTransfer,
   transferVertexTokenLimit,
@@ -82,7 +83,7 @@ function resolveTokenLimit(
   config?: ProviderOptions['config'],
   ownsNative = false,
 ) {
-  const isVertexResponses = !mode && modelId.startsWith(VERTEX_RESPONSES_PREFIX);
+  const isVertexResponses = !mode && isVertexResponsesId(modelId);
   const isNative =
     !mode &&
     (usesNativeGoogleTokenLimit(modelId) ||
@@ -284,8 +285,7 @@ const FoundationModelConfiguration = ({
     ownsNative &&
     modelDraft.providerId.startsWith('openai:') &&
     getVertexTokenRoute(modelDraft.providerId, selectedTarget.config) === 'max_tokens';
-  const responsesDraftSource =
-    ownsNative && modelDraft.providerId.startsWith(VERTEX_RESPONSES_PREFIX);
+  const responsesDraftSource = ownsNative && isVertexResponsesId(modelDraft.providerId);
   const retainedDraftSource =
     ownsNative &&
     (getVertexTokenRoute(modelDraft.providerId, selectedTarget.config) !== undefined ||
@@ -464,7 +464,7 @@ const FoundationModelConfiguration = ({
           (ordinaryOpenAiDraftSource && modelDraft.providerId.startsWith(id)))
       ) &&
       !preserveConfiguredDestination &&
-      !((destination.native || id.startsWith(VERTEX_RESPONSES_PREFIX)) && tokenLimit === undefined)
+      !((destination.native || isVertexResponsesId(id)) && tokenLimit === undefined)
     ) {
       const transferLimit =
         sourceIsNative && tokenLimitKey !== destination.key

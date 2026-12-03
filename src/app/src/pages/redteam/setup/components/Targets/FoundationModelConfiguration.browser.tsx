@@ -739,8 +739,9 @@ it('configures OpenAI Responses from the Vertex form without carrying over other
 
   const saved = page.getByTestId('saved-target');
   expect(JSON.parse((await saved.element()).textContent ?? '{}')).toEqual({
-    id: 'vertex:responses:gpt-6-luna',
+    id: 'vertex:responses',
     config: {
+      model: 'gpt-6-luna',
       region: 'global',
       ...googleAuth,
       projectId: 'another-preview-project',
@@ -854,12 +855,24 @@ it('preserves a native Vertex token template when switching to Responses', async
   expect(JSON.parse(saved.element().textContent!).config.max_output_tokens).toBe(16);
 });
 
-it('validates a saved fractional Vertex Responses cap', async () => {
-  renderEditor({ id: 'vertex:responses:gpt-6-luna', config: { max_output_tokens: 16.5 } }, true);
-  await expect
-    .element(page.getByTestId('validation-error'))
-    .toHaveTextContent('Max output tokens must be an integer of at least 16');
-});
+it.each(['vertex:responses:gpt-6-luna', 'vertex:responses'])(
+  'validates a saved fractional Vertex Responses cap for %s',
+  async (id) => {
+    renderEditor(
+      {
+        id,
+        config: {
+          ...(id === 'vertex:responses' && { model: 'gpt-6-luna' }),
+          max_output_tokens: 16.5,
+        },
+      },
+      true,
+    );
+    await expect
+      .element(page.getByTestId('validation-error'))
+      .toHaveTextContent('Max output tokens must be an integer of at least 16');
+  },
+);
 
 it('accepts an embedding target with an unused generation cap', async () => {
   renderEditor(
@@ -2126,13 +2139,14 @@ it.each([
     await page.getByLabelText('Model ID', { exact: false }).fill('gpt-6-luna');
     await page.getByRole('button', { name: 'Save Changes' }).click();
     expect(JSON.parse(saved.element().textContent!)).toEqual({
-      id: 'vertex:responses:gpt-6-luna',
+      id: 'vertex:responses',
       label: 'Native family cap',
       config: {
         region: 'global',
         projectId: 'fixture-project',
         max_output_tokens: 64,
         store: false,
+        model: 'gpt-6-luna',
       },
     });
     await page.getByRole('button', { name: 'Edit Native family cap' }).click();
@@ -2193,13 +2207,14 @@ it.each([
     await page.getByLabelText('Model ID', { exact: false }).fill('gpt-6-luna');
     await page.getByRole('button', { name: 'Save Changes' }).click();
     expect(JSON.parse(saved.element().textContent!)).toEqual({
-      id: 'vertex:responses:gpt-6-luna',
+      id: 'vertex:responses',
       label: 'Native destination cap',
       config: {
         region: 'global',
         projectId: 'fixture-project',
         max_output_tokens: 64,
         store: false,
+        model: 'gpt-6-luna',
       },
     });
   },

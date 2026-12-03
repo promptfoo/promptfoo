@@ -4,15 +4,19 @@ import { Button } from '@app/components/ui/button';
 import { Input } from '@app/components/ui/input';
 import { Label } from '@app/components/ui/label';
 import { getOpenAiTokenLimitField } from '@promptfoo/providers/constants';
-import { DEFAULT_VERTEX_TARGET_ID, VERTEX_RESPONSES_PREFIX } from '../constants';
+import {
+  DEFAULT_VERTEX_TARGET_ID,
+  VERTEX_RESPONSES_ID,
+  VERTEX_RESPONSES_PREFIX,
+} from '../constants';
 import { SetupSection } from '../SetupSection';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
 import {
-  getVertexResponsesModelIdError,
   getVertexTokenLimit,
   getVertexTokenRoute,
   isAzureChatProviderId,
   isNativeModelIdPrefix,
+  isVertexResponsesId,
   isVertexTextTarget,
   normalizeTokenLimitForTransfer,
   transferVertexTokenLimit,
@@ -20,6 +24,7 @@ import {
   withVertexTokenLimit,
 } from './helpers';
 import ModelTokenLimitField from './ModelTokenLimitField';
+import { getVertexResponsesModelIdError } from './providerCatalog';
 
 import type { ProviderOptions } from '../../types';
 
@@ -84,7 +89,7 @@ export default function VertexConfiguration({
   updateCustomTarget,
 }: VertexConfigurationProps) {
   const { id, config } = selectedTarget;
-  const isResponses = id.startsWith(VERTEX_RESPONSES_PREFIX);
+  const isResponses = isVertexResponsesId(id);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
   const modelEditLimit = useRef<{ value: ReturnType<typeof getVertexTokenLimit> } | undefined>(
     undefined,
@@ -98,7 +103,7 @@ export default function VertexConfiguration({
   const sourceId = currentDraft?.sourceId ?? id;
   const capTarget = sourceId === id ? selectedTarget : { ...selectedTarget, id: sourceId };
   const hasTokenLimitField = getVertexTokenRoute(sourceId, config) !== undefined;
-  const modelError = getVertexResponsesModelIdError(id);
+  const modelError = getVertexResponsesModelIdError(selectedTarget);
   const tokenLimitField = (
     <VertexTokenLimitField selectedTarget={capTarget} updateCustomTarget={updateCustomTarget} />
   );
@@ -163,7 +168,7 @@ export default function VertexConfiguration({
   };
 
   const switchRoute = (nextId: string) => {
-    const nextIsResponses = nextId.startsWith(VERTEX_RESPONSES_PREFIX);
+    const nextIsResponses = isVertexResponsesId(nextId);
     const limit = getTransferLimit();
     modelEditLimit.current = undefined;
     setModelDraft(undefined);
@@ -195,7 +200,7 @@ export default function VertexConfiguration({
         aria-describedby="vertex-api-help"
         onChange={(event) =>
           switchRoute(
-            event.target.value === 'responses' ? VERTEX_RESPONSES_PREFIX : DEFAULT_VERTEX_TARGET_ID,
+            event.target.value === 'responses' ? VERTEX_RESPONSES_ID : DEFAULT_VERTEX_TARGET_ID,
           )
         }
       >
@@ -262,7 +267,7 @@ export default function VertexConfiguration({
           const nextId = value.trim();
           // Retain the last native model while the user types an incomplete ID,
           // even if the field loses focus between keystrokes.
-          if (nextId.startsWith(VERTEX_RESPONSES_PREFIX)) {
+          if (isVertexResponsesId(nextId)) {
             switchRoute(nextId);
             return true;
           }
@@ -337,16 +342,27 @@ export default function VertexConfiguration({
           </Label>
           <Input
             id="model-id"
-            value={id.slice(VERTEX_RESPONSES_PREFIX.length)}
+            value={
+              id === VERTEX_RESPONSES_ID
+                ? (config?.model ?? '')
+                : id.slice(VERTEX_RESPONSES_PREFIX.length)
+            }
             placeholder="gpt-6-luna"
             aria-invalid={Boolean(modelError)}
             aria-describedby={modelError ? 'vertex-model-error' : 'vertex-responses-model-help'}
             onChange={(event) => {
               const value = event.target.value.trim();
-              updateCustomTarget(
-                'id',
-                value.startsWith(VERTEX_RESPONSES_PREFIX) ? value : VERTEX_RESPONSES_PREFIX + value,
-              );
+              const model = value.startsWith(VERTEX_RESPONSES_PREFIX)
+                ? value.slice(VERTEX_RESPONSES_PREFIX.length)
+                : value;
+              if (id === VERTEX_RESPONSES_ID) {
+                updateCustomTarget('model', model);
+              } else {
+                if (config?.model !== undefined) {
+                  updateCustomTarget('model', undefined);
+                }
+                updateCustomTarget('id', VERTEX_RESPONSES_PREFIX + model);
+              }
             }}
           />
           {modelError && (

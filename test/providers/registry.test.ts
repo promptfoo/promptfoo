@@ -2,7 +2,7 @@ import os from 'os';
 import path from 'path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadApiProvider } from '../../src/providers';
+import { loadApiProvider, loadApiProviders } from '../../src/providers';
 import {
   getGoogleProviderRoute,
   isFoundationModelProvider,
@@ -172,6 +172,34 @@ describe('Provider Registry', () => {
       expect(provider.constructor.name).toBe('VertexResponsesProvider');
       expect(provider.id()).toBe('Google preview');
       expect(provider).toHaveProperty('modelName', 'gpt-6-luna');
+    });
+
+    it('normalizes configured models to distinct runtime IDs and preserves labels', async () => {
+      const providers = await loadApiProviders(
+        ['a', 'b:v1'].map((model) => ({
+          id: 'vertex:responses',
+          label: 'Preview ' + model,
+          config: { model, projectId: 'project' },
+        })),
+      );
+      expect(providers.map((provider) => provider.id())).toEqual([
+        'vertex:responses:a',
+        'vertex:responses:b:v1',
+      ]);
+      expect(providers.map((provider) => provider.label)).toEqual(['Preview a', 'Preview b:v1']);
+    });
+
+    it.each([
+      ['vertex:responses', {}],
+      ['vertex:responses', { model: ' ' }],
+      ['vertex:responses:', { model: 'a' }],
+      ['vertex:responses:a', { model: 'b' }],
+      ['vertex:responses:a', { passthrough: { model: 'b' } }],
+      ['vertex:responses', { model: 'a', passthrough: { model: null } }],
+    ] as const)('rejects an invalid or conflicting model for %s', async (id, config) => {
+      await expect(
+        loadApiProvider(id, { options: { config: { projectId: 'project', ...config } } }),
+      ).rejects.toThrow(/model/i);
     });
 
     it.each(['google', 'palm'])(
@@ -3660,5 +3688,14 @@ describe('Provider Registry', () => {
         );
       },
     );
+  });
+});
+
+describe('portable Gemini preview routing', () => {
+  it.each(['google', 'palm'])('keeps %s preview on GenerateContent', async (prefix) => {
+    const provider = await loadApiProvider(`${prefix}:gemini-omni-1.1-flash-preview`, {
+      options: { config: { apiKey: 'synthetic' } },
+    });
+    expect(provider.constructor.name).toBe('AIStudioChatProvider');
   });
 });

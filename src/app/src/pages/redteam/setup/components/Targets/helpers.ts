@@ -5,7 +5,11 @@ import {
   getOpenAiTokenLimitField,
   isOpenRouterEndpointConfig,
 } from '@promptfoo/providers/constants';
-import { DEFAULT_OPENAI_TARGET_ID, VERTEX_RESPONSES_PREFIX } from '../constants';
+import {
+  DEFAULT_OPENAI_TARGET_ID,
+  VERTEX_RESPONSES_ID,
+  VERTEX_RESPONSES_PREFIX,
+} from '../constants';
 
 import type { ProviderOptions } from '../../types';
 
@@ -20,9 +24,7 @@ export function normalizeTokenLimitForTransfer(value: VertexCap): VertexCap {
 }
 
 export function usesResponsesTokenLimit(id = '') {
-  return (
-    id.startsWith(VERTEX_RESPONSES_PREFIX) || getOpenAiTokenLimitField(id) === 'max_output_tokens'
-  );
+  return isVertexResponsesId(id) || getOpenAiTokenLimitField(id) === 'max_output_tokens';
 }
 
 function getNativeModelId(id: string) {
@@ -374,17 +376,8 @@ export function transferVertexTokenLimit(source: ProviderOptions, id: string, va
   return { ...config, [key]: value };
 }
 
-export function getVertexResponsesModelIdError(providerId?: string): string | null {
-  if (!providerId?.startsWith(VERTEX_RESPONSES_PREFIX)) {
-    return null;
-  }
-  const model = providerId.slice(VERTEX_RESPONSES_PREFIX.length);
-  if (!model.trim()) {
-    return 'Model ID is required';
-  }
-  return /[:\s]/.test(model)
-    ? 'Enter a bare OpenAI model ID or a vertex:responses:<model> provider ID.'
-    : null;
+export function isVertexResponsesId(id?: string): boolean {
+  return id === VERTEX_RESPONSES_ID || !!id?.startsWith(VERTEX_RESPONSES_PREFIX);
 }
 
 type LocalOpenAiProviderType = 'llamafile' | 'vllm' | 'text-generation-webui';

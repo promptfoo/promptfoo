@@ -2034,8 +2034,14 @@ describe('VertexConfiguration', () => {
     await user.type(screen.getByLabelText(/Model ID/), 'gpt-6-luna');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(savedTarget()).toEqual({
-      id: 'vertex:responses:gpt-6-luna',
-      config: { ...shared, region: 'global', max_output_tokens: 48, store: false },
+      id: 'vertex:responses',
+      config: {
+        model: 'gpt-6-luna',
+        ...shared,
+        region: 'global',
+        max_output_tokens: 48,
+        store: false,
+      },
     });
 
     await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'vertex');
@@ -2915,8 +2921,8 @@ describe('VertexConfiguration', () => {
     await user.type(model, 'ponses:');
     await user.type(screen.getByLabelText(/Model ID/), 'gpt-6-luna');
     expect(savedTarget()).toEqual({
-      id: 'vertex:responses:gpt-6-luna',
-      config: { region: 'global', max_output_tokens: 60, store: false },
+      id: 'vertex:responses',
+      config: { region: 'global', max_output_tokens: 60, store: false, model: 'gpt-6-luna' },
     });
   });
 
@@ -2967,51 +2973,79 @@ describe('VertexConfiguration', () => {
     });
   });
 
-  it('edits a saved Responses target, including clearing optional values', async () => {
+  it('edits a configured model without changing the route and flags conflicting overrides', async () => {
     const user = userEvent.setup();
     render(
       <Editor
         initial={{
-          id: 'vertex:responses:gpt-6-luna',
-          config: {
-            projectId: 'preview-project',
-            apiBaseUrl: 'https://example.com/v1',
-            max_output_tokens: 32,
-            passthrough: { max_output_tokens: 48, metadata: { suite: 'example' } },
-          },
+          id: 'vertex:responses',
+          config: { model: 'a', passthrough: { model: 'model:v1' } },
         }}
       />,
     );
-
-    expect(screen.getByText(/Google OAuth credentials are sent to that endpoint/)).toBeVisible();
     const model = screen.getByLabelText(/Model ID/);
-    await replaceText(user, model, 'vertex:gemini-3.8-flash');
-    expect(model).toHaveAttribute('aria-invalid', 'true');
-    await replaceText(user, model, ' vertex:responses:gpt-6.2-sol ');
-    expect(model).toHaveValue('gpt-6.2-sol');
-    expect(model).toHaveAttribute('aria-invalid', 'false');
-
-    const project = screen.getByLabelText('Google Cloud Project ID');
-    await replaceText(user, project, ' another-project ');
-    expect(savedTarget().config.projectId).toBe('another-project');
-    await user.clear(project);
-
-    await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
-    const cap = screen.getByRole('spinbutton', { name: 'Max Output Tokens' });
-    expect(cap).toHaveValue(48);
-    await replaceText(user, cap, '64');
-    expect(savedTarget().config).toMatchObject({
-      max_output_tokens: 32,
-      passthrough: { max_output_tokens: 64, metadata: { suite: 'example' } },
-    });
-    await user.clear(cap);
-
+    expect(model).toHaveValue('a');
+    expect(screen.getByRole('alert')).toHaveTextContent('passthrough.model');
+    await replaceText(user, model, 'openai:responses:gpt-6-luna');
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter a bare OpenAI model ID');
+    await replaceText(user, model, 'vertex:responses:model:v1');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(savedTarget()).toEqual({
-      id: 'vertex:responses:gpt-6.2-sol',
-      config: {
-        apiBaseUrl: 'https://example.com/v1',
-        passthrough: { metadata: { suite: 'example' } },
-      },
+      id: 'vertex:responses',
+      config: { model: 'model:v1', passthrough: { model: 'model:v1' } },
     });
   });
+
+  it.each(['vertex:responses:gpt-6-luna', 'vertex:responses'])(
+    'edits a saved Responses target %s, including clearing optional values',
+    async (id) => {
+      const user = userEvent.setup();
+      render(
+        <Editor
+          initial={{
+            id,
+            config: {
+              ...(id === 'vertex:responses' && { model: 'gpt-6-luna' }),
+              projectId: 'preview-project',
+              apiBaseUrl: 'https://example.com/v1',
+              max_output_tokens: 32,
+              passthrough: { max_output_tokens: 48, metadata: { suite: 'example' } },
+            },
+          }}
+        />,
+      );
+
+      expect(screen.getByText(/Google OAuth credentials are sent to that endpoint/)).toBeVisible();
+      const model = screen.getByLabelText(/Model ID/);
+      await replaceText(user, model, 'vertex:gemini-3.8-flash');
+      expect(model).toHaveAttribute('aria-invalid', 'true');
+      await replaceText(user, model, ' vertex:responses:model:v1 ');
+      expect(model).toHaveValue('model:v1');
+      expect(model).toHaveAttribute('aria-invalid', 'false');
+
+      const project = screen.getByLabelText('Google Cloud Project ID');
+      await replaceText(user, project, ' another-project ');
+      expect(savedTarget().config.projectId).toBe('another-project');
+      await user.clear(project);
+
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      const cap = screen.getByRole('spinbutton', { name: 'Max Output Tokens' });
+      expect(cap).toHaveValue(48);
+      await replaceText(user, cap, '64');
+      expect(savedTarget().config).toMatchObject({
+        max_output_tokens: 32,
+        passthrough: { max_output_tokens: 64, metadata: { suite: 'example' } },
+      });
+      await user.clear(cap);
+
+      expect(savedTarget()).toEqual({
+        id: id === 'vertex:responses' ? id : 'vertex:responses:model:v1',
+        config: {
+          ...(id === 'vertex:responses' && { model: 'model:v1' }),
+          apiBaseUrl: 'https://example.com/v1',
+          passthrough: { metadata: { suite: 'example' } },
+        },
+      });
+    },
+  );
 });
