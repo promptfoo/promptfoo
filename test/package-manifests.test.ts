@@ -212,7 +212,7 @@ const KNOWN_BAD_RELEASES = new Map([
   ['cache-manager', '7.2.10'], // Shai-Hulud compromise (#10301)
   ['cacheable-request', '13.0.20'], // Shai-Hulud compromise (#10301)
   ['csv-parse', '<7.0.2'], // GHSA-8cw4-87c7-c6xx
-  ['dompurify', '<=3.4.16'], // GHSA-c6gr-qvv4-5v3f, GHSA-mrv2-3pqr-j5jr, GHSA-cg2g-xh64-v4q7
+  ['dompurify', '<3.5.0'], // GHSA-c6gr-qvv4-5v3f, GHSA-mrv2-3pqr-j5jr, GHSA-cg2g-xh64-v4q7, GHSA-hrxw-jjj6-2g2j
   ['drizzle-orm', '<0.45.2 || >=1.0.0-beta.2 <1.0.0-beta.20'], // GHSA-gpj5-g38j-94v9
   ['express-rate-limit', '>=8.0.0 <8.0.2 || 8.1.0 || >=8.2.0 <8.2.2'], // GHSA-46wh-pxpv-q5gq
   ['extract-zip', '<=2.0.1'], // GHSA-jmr9-qjv8-65gv, GHSA-7pqw-9j4j-h8q3
