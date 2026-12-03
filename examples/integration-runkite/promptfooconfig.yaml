@@ -1,0 +1,47 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Evaluate Runkite agents through MCP
+
+prompts:
+  - file://prompt.mjs
+
+providers:
+  - id: mcp
+    label: Runkite specialist
+    config:
+      enabled: true
+      server:
+        name: runkite
+        url: '{{env.RUNKITE_MCP_URL}}'
+        auth:
+          type: bearer
+          token: '{{env.RUNKITE_API_KEY}}'
+      tools:
+        - '{{env.RUNKITE_AGENT_ID}}'
+      timeout: 60000
+      transformResponse: |
+        (result) => {
+          if (result?.isError) {
+            return { error: 'Runkite returned an MCP tool error.' };
+          }
+          const blocks = result?.content;
+          if (!Array.isArray(blocks) || blocks.length !== 1 ||
+              blocks[0].type !== 'text' || typeof blocks[0].text !== 'string') {
+            return { error: 'Runkite returned an unsupported MCP result.' };
+          }
+          return { output: blocks[0].text };
+        }
+
+tests:
+  - vars:
+      question: Explain why retries need an operation ID.
+    assert:
+      - type: equals
+        value: 'Echo: Explain why retries need an operation ID.'
+  - vars:
+      question: 'Preserve "quotes", backslashes \, and café.'
+    assert:
+      - type: equals
+        value: 'Echo: Preserve "quotes", backslashes \, and café.'
+
+evaluateOptions:
+  maxConcurrency: 1

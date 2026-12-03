@@ -554,12 +554,14 @@ For example inventories and their current status, see:
 - [Basic MCP Red Team Testing](https://github.com/promptfoo/promptfoo/tree/main/examples/redteam-mcp)
 - [MCP Authentication](https://github.com/promptfoo/promptfoo/tree/main/examples/redteam-mcp-auth) - OAuth and other authentication methods
 - [Simple MCP Integration](https://github.com/promptfoo/promptfoo/tree/main/examples/simple-mcp)
+- [Runkite Managed Agents](https://github.com/promptfoo/promptfoo/tree/main/examples/integration-runkite) - Scoped remote invocation, text assertions, tool errors, and retained run IDs
 
 You can initialize these examples with:
 
 ```bash
 npx promptfoo@latest init --example redteam-mcp
 npx promptfoo@latest init --example redteam-mcp-auth
+npx promptfoo@latest init --example integration-runkite
 ```
 
 ## See Also
