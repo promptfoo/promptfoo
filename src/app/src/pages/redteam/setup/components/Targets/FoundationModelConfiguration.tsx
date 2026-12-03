@@ -41,6 +41,7 @@ import {
   withVertexTokenLimit,
 } from './helpers';
 import ModelTokenLimitField from './ModelTokenLimitField';
+import { getProviderEditorKind, getProviderEditorType, isModelProviderId } from './providerCatalog';
 
 import type { ProviderOptions } from '../../types';
 
@@ -262,12 +263,23 @@ const FoundationModelConfiguration = ({
     modelId: isBedrock ? getBedrockModelFromId(selectedTarget.id) : selectedTarget.id || '',
     providerId: selectedTarget.id || '',
   });
-  const nativeDraftSource = resolveTokenLimit(
+  const draftTokenLimit = resolveTokenLimit(
     bedrockApiMode,
     modelDraft.providerId,
     selectedTarget.config,
     ownsNative,
-  ).native;
+  );
+  const nativeDraftSource = draftTokenLimit.native;
+  const draftEditorType = getProviderEditorType(modelDraft.providerId, selectedTarget.config);
+  // Other known Foundation editors already own their visible normal field.
+  // Retain that read context without reclassifying specialized provider routes.
+  const normalDraftSource =
+    !draftTokenLimit.native &&
+    draftTokenLimit.key === 'max_tokens' &&
+    draftTokenLimit.value !== undefined &&
+    isModelProviderId(modelDraft.providerId) &&
+    getProviderEditorKind(draftEditorType) === 'foundation' &&
+    !['openai', 'google', 'bedrock'].includes(draftEditorType ?? '');
   const ordinaryOpenAiDraftSource =
     ownsNative &&
     modelDraft.providerId.startsWith('openai:') &&
@@ -275,7 +287,9 @@ const FoundationModelConfiguration = ({
   const responsesDraftSource =
     ownsNative && modelDraft.providerId.startsWith(VERTEX_RESPONSES_PREFIX);
   const retainedDraftSource =
-    ownsNative && getVertexTokenRoute(modelDraft.providerId, selectedTarget.config) !== undefined;
+    ownsNative &&
+    (getVertexTokenRoute(modelDraft.providerId, selectedTarget.config) !== undefined ||
+      normalDraftSource);
   // A temporary ID must not select a dormant field as the source cap.
   const sourceId = retainedDraftSource ? modelDraft.providerId : selectedTarget.id;
   const {

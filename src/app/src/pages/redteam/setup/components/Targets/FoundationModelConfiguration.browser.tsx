@@ -3499,3 +3499,82 @@ it.each(['azure', 'azureopenai'])(
     });
   },
 );
+
+it.each(
+  ['azure:chat:gpt-4.1', 'mistral:mistral-large-latest'].flatMap((source) =>
+    ['paste', 'type'].map((method) => ({ source, method })),
+  ),
+)('saves the ordinary normal owner from $source by $method', async ({ source, method }) => {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  const config = {
+    max_tokens: 64,
+    maxOutputTokens: 160,
+    generationConfig: { maxOutputTokens: 48 },
+  };
+  flushSync(() => root?.render(<SavedProviderEditor initial={{ id: source, config }} />));
+  await page.getByRole('button', { name: `Edit ${source}` }).click();
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    id: source,
+    label: source,
+    config,
+  });
+  await page.getByRole('button', { name: `Edit ${source}` }).click();
+  const input = page.getByLabelText('Model ID', { exact: false });
+  const id = 'google:gemini-3.8-flash';
+  if (method === 'type') {
+    await input.fill('');
+    await userEvent.type(input, id);
+  } else {
+    await input.fill(id);
+  }
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    id,
+    label: source,
+    config: { maxOutputTokens: 160, generationConfig: { maxOutputTokens: 64 } },
+  });
+  await page.getByRole('button', { name: `Edit ${source}` }).click();
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+});
+
+it.each([false, true])(
+  'commits a completed unknown ID from an ordinary normal owner (keyboard=%s)',
+  async (keyboard) => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const initial = {
+      id: 'mistral:mistral-large-latest',
+      label: 'Ordinary unknown owner',
+      config: { max_tokens: 64, maxOutputTokens: 160, generationConfig: { maxOutputTokens: 48 } },
+    };
+    flushSync(() => root?.render(<SavedProviderEditor initial={initial} />));
+    await page.getByRole('button', { name: `Edit ${initial.label}` }).click();
+    const input = page.getByLabelText('Model ID', { exact: false });
+    const id = 'custom:model';
+    await input.fill('');
+    await userEvent.type(input, id);
+    await userEvent.keyboard('{Enter}');
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual(initial);
+    const save = page.getByRole('button', { name: 'Save Changes' });
+    if (keyboard) {
+      for (let i = 0; i < 60 && document.activeElement !== save.element(); i++) {
+        await userEvent.tab();
+      }
+      expect(document.activeElement).toBe(save.element());
+      await userEvent.keyboard('{Enter}');
+    } else {
+      await save.click();
+    }
+    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+      ...initial,
+      id,
+    });
+  },
+);

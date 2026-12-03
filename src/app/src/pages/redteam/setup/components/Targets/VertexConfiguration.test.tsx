@@ -58,6 +58,46 @@ async function replaceText(
 }
 
 describe('VertexConfiguration', () => {
+  it.each(
+    [
+      { source: 'azure:chat:gpt-4.1', value: 64 },
+      { source: 'azureopenai:chat:gpt-4.1', value: 64 },
+      { source: 'mistral:mistral-large-latest', value: 64 },
+      { source: 'anthropic:messages:claude-sonnet-5-5', value: 64 },
+      { source: 'azure:chat:gpt-4.1', value: null },
+      { source: 'mistral:mistral-large-latest', value: null },
+      { source: 'mistral:mistral-large-latest', value: undefined },
+      { source: 'mistral:mistral-large-latest', value: '64' },
+    ].flatMap((row) => ['paste', 'type'].map((method) => ({ ...row, method }))),
+  )(
+    'retains the ordinary normal owner $source ($value, $method)',
+    async ({ source, value, method }) => {
+      const user = userEvent.setup();
+      const config = {
+        ...(value === undefined ? {} : { max_tokens: value }),
+        maxOutputTokens: 160,
+        generationConfig: { maxOutputTokens: 48 },
+      };
+      render(<Editor foundation initial={{ id: source, config }} />);
+      const input = screen.getByLabelText(/Model ID/);
+      const id = 'google:gemini-3.8-flash';
+      if (method === 'type') {
+        await user.clear(input);
+        await user.type(input, id);
+      } else {
+        await replaceText(user, input, id);
+      }
+      await user.tab();
+      expect(savedTarget()).toEqual({
+        id,
+        config: {
+          maxOutputTokens: 160,
+          generationConfig: { maxOutputTokens: value === undefined ? 48 : value },
+        },
+      });
+    },
+  );
+
   it.each(['paste', 'type'])(
     'keeps an ordinary Chat null when migrating to Responses by %s',
     async (method) => {
