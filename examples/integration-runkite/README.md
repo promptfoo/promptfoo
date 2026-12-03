@@ -37,6 +37,8 @@ The response transform extracts the MCP text block and turns MCP tool errors int
 
 `prompt.mjs` generates one `run_id` for each rendered invocation, including intentional CLI repeats. Retries of that same rendered MCP payload retain the ID. Runkite can reattach to the same run while it is retained, instead of dispatching another assignment. A new CLI eval generates new IDs and requests new work.
 
+Retained retry protection belongs to the original Runkite run store and tenant, not the ID alone. Keep retries on the original deployment, or verify that the destination uses the same retained run store and tenant. Reusing an ID against a different run store or tenant can dispatch new work. If you cannot verify that context, inspect the original run before invoking again.
+
 An eval timeout or disconnected MCP session does not prove the worker stopped. When a result was exported, its rendered tool payload in `prompt.raw` contains the `run_id`. Successful tool responses also include `response.metadata.toolArgs.run_id`. Inspect that identity before deciding whether to submit more work. A crash before export can lose this identity: this example does not durably save an intent before dispatch. Deletion or pruning also ends server-side retry protection. For write-capable agents or restart-safe recovery, use an application-owned receipt and the [Runkite recovery contract](https://github.com/getrunkite/runkite/tree/main/examples/promptfoo).
 
 Promptfoo and Runkite retain their own result data and access policies. Use synthetic, read-only inputs for this connection check. It qualifies ordinary MCP eval delivery, not every model, automated red-team strategy or external tool side effect.
