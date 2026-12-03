@@ -286,7 +286,6 @@ describe('Socket.IO transports', () => {
       const rejected = await openPost(sid);
       try {
         await rejected.write(rejectedBody);
-        rejected.outgoing.end();
         expect((await rejected.response).status).toBe(413);
         expect(received).toHaveBeenCalledExactlyOnceWith(0);
         expect(socket.connected).toBe(false);
@@ -329,7 +328,6 @@ describe('Socket.IO transports', () => {
       try {
         const body = Buffer.from(`42${JSON.stringify(['client-update', 'x'.repeat(65)])}`);
         await pending.write(body.subarray(0, 65));
-        pending.outgoing.end();
         expect((await pending.response).status).toBe(413);
         expect(received).not.toHaveBeenCalled();
         expect(socket.connected).toBe(false);
