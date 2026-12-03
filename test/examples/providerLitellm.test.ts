@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -17,6 +18,19 @@ afterEach(() => {
 });
 
 describe('LiteLLM example', () => {
+  it.runIf(process.platform !== 'win32')('starts the local proxy on loopback', () => {
+    const output = execFileSync(
+      'bash',
+      ['-c', 'litellm() { printf "%s\\n" "$@"; }; source ./start-proxy.sh'],
+      {
+        cwd: path.resolve(__dirname, '../../examples/provider-litellm'),
+        env: { PATH: process.env.PATH, OPENAI_API_KEY: 'fixture' },
+        encoding: 'utf8',
+      },
+    );
+    expect(output).toContain('\n--host\n127.0.0.1\n');
+  });
+
   it('pairs each rendered prompt with its own assertions for all three providers', async () => {
     const { config, testSuite } = await resolveConfigs(
       { config: [path.resolve(__dirname, '../../examples/provider-litellm/promptfooconfig.yaml')] },
@@ -32,6 +46,7 @@ describe('LiteLLM example', () => {
     const providers = testSuite.providers;
     expect(providers).toHaveLength(3);
     for (const provider of providers) {
+      expect(provider.config?.apiBaseUrl).toBe('http://127.0.0.1:4000');
       vi.spyOn(provider, 'callApi').mockImplementation(async (prompt) => {
         expect(outputs.has(prompt)).toBe(true);
         return { output: outputs.get(prompt) };
@@ -64,6 +79,9 @@ describe('LiteLLM example', () => {
       }
     }
     expect(embeddings).toHaveBeenCalled();
+    for (const embeddingProvider of embeddings.mock.contexts) {
+      expect(embeddingProvider).toMatchObject({ config: { apiBaseUrl: 'http://127.0.0.1:4000' } });
+    }
     for (const [text] of embeddings.mock.calls) {
       expect(text).toBe('Bonjour, le monde!');
     }
