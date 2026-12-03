@@ -8,7 +8,9 @@ import json
 import os
 import unittest
 import urllib.error
+from datetime import datetime, timezone
 from email.message import Message
+from email.utils import format_datetime
 from unittest import mock
 
 import onlinecompiler_assert as oc
@@ -105,6 +107,26 @@ class GetAssertTests(unittest.TestCase):
                 ):
                     self.assertTrue(oc.get_assert(ANSWER, CONTEXT)["pass"])
                 sleep.assert_called_once_with(1.0)
+
+    def test_retry_after_may_be_a_date(self):
+        # Retry-After is either seconds or an HTTP date (RFC 9110).
+        now = 1_800_000_000
+        replies = [
+            refused(
+                503,
+                format_datetime(
+                    datetime.fromtimestamp(now + 2, timezone.utc), usegmt=True
+                ),
+            ),
+            answer({"verdict": "accepted", "score": 100}),
+        ]
+        with (
+            mock.patch("urllib.request.urlopen", side_effect=replies),
+            mock.patch("time.time", return_value=now),
+            mock.patch("time.sleep") as sleep,
+        ):
+            self.assertTrue(oc.get_assert(ANSWER, CONTEXT)["pass"])
+        sleep.assert_called_once_with(2.0)
 
     def test_a_refusal_that_waiting_cannot_clear_is_an_error(self):
         # No Retry-After: the month's runs are spent.

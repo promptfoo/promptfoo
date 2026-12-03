@@ -12,6 +12,7 @@ test case per item). The key comes from ONLINECOMPILER_API_KEY. Standard library
 so Promptfoo's Python needs nothing installed.
 """
 
+import email.utils
 import json
 import os
 import re
@@ -35,6 +36,21 @@ def program(output: str) -> str:
     return found.group(1) if found else output
 
 
+def _seconds(retry_after: str | None) -> float | None:
+    """Seconds to wait from Retry-After, which holds seconds or an HTTP date."""
+    if not retry_after:
+        return None
+    try:
+        return max(0.0, float(retry_after))
+    except ValueError:
+        pass
+    try:
+        when = email.utils.parsedate_to_datetime(retry_after)
+    except (TypeError, ValueError):
+        return None
+    return max(0.0, when.timestamp() - time.time())
+
+
 def run_tests(compiler: str, code: str, tests: list) -> dict:
     """POST /api/run-tests/ and return its JSON.
 
@@ -55,9 +71,9 @@ def run_tests(compiler: str, code: str, tests: list) -> dict:
             with urllib.request.urlopen(request, timeout=120) as response:
                 return json.load(response)
         except urllib.error.HTTPError as error:
-            wait = error.headers.get("Retry-After")
-            if error.code in (429, 503) and wait and attempt < RETRIES:
-                time.sleep(float(wait))
+            wait = _seconds(error.headers.get("Retry-After"))
+            if error.code in (429, 503) and wait is not None and attempt < RETRIES:
+                time.sleep(wait)
                 continue
             detail = error.read().decode("utf-8", "replace")
             raise RuntimeError(
