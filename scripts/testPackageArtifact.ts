@@ -407,11 +407,11 @@ function assertProviderTypeDocumentation(installedPackageDir: string): void {
 
 function writeConsumerScripts(consumerDir: string): void {
   const authAssertions = [
-    "const httpInput = { method: 'GET', auth: { type: 'api_key', value: '{{ KEY }}', placement: 'header', keyName: 'X-Key' }, tls: {} };",
+    "const httpInput = { method: 'POST', auth: { type: 'api_key', value: '{{ KEY }}', placement: 'header', keyName: 'X-Key' }, tls: {} };",
     "if ('rejectUnauthorized' in HttpProviderConfigInputSchema.parse(httpInput).tls) {",
     "  throw new Error('HTTP authoring schema inserted runtime defaults');",
     '}',
-    "for (const invalid of [{method: 'POST'}, {body: {}, signatureAuth: {type: 'pem'}}, {method: 'GET', typo: true}]) {",
+    "for (const invalid of [{body: null}, {body: {}, signatureAuth: {type: 'pem'}}, {method: 'GET', typo: true}]) {",
     '  if (HttpProviderConfigInputSchema.safeParse(invalid).success) {',
     "    throw new Error('HTTP authoring schema accepted invalid input');",
     '  }',
@@ -932,7 +932,7 @@ const { results } = await record.toEvaluateSummary();
 assert.equal(results.length, installed ? 4 : 2);
 const expectedSdkErrors = {
   'openai:codex-sdk': {
-    install: 'npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.167.0"',
+    install: 'npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.170.0"',
     incompatible: 'found 0.154.0',
   },
   'anthropic:claude-agent-sdk': {
@@ -986,7 +986,7 @@ for (const result of results) {
     await runChecks('incompatible');
     installConsumerPackages(
       'install supported coding SDKs',
-      ['@openai/codex-sdk@^0.165.0', '@anthropic-ai/claude-agent-sdk@^0.3.273'],
+      ['@openai/codex-sdk@^0.169.1', '@anthropic-ai/claude-agent-sdk@^0.3.273'],
       consumerDir,
       npmEnv,
     );

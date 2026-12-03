@@ -185,6 +185,10 @@ describe('HTTP authoring contracts', () => {
     { method: 'GET' },
     { body: {} },
     { body: [] },
+    {},
+    { request: '' },
+    { method: 'POST', queryParams: { q: '{{prompt}}' } },
+    { method: 'POST', body: '' },
     { method: '{{ METHOD }}', body: 'file://missing.json' },
     { request: 'file://missing.http', body: { ignored: true } },
     { multipart },
@@ -211,13 +215,10 @@ describe('HTTP authoring contracts', () => {
   });
 
   it.each([
-    {},
-    { method: 'POST' },
-    { body: '' },
-    { request: '' },
     { body: null },
     { body: true },
     { body: {}, multipart },
+    { body: '', multipart },
     { request: 'POST / HTTP/1.1', multipart },
     { method: 'GET', multipart },
     { multipart: { parts: [] } },
@@ -339,7 +340,7 @@ describe('HTTP authoring contracts', () => {
     >().toExtend<HttpProviderConfigInput>();
     expectTypeOf<HttpProviderConfig>().toEqualTypeOf<z.output<typeof HttpProviderConfigSchema>>();
     expectTypeOf<HttpAuthInput>().toEqualTypeOf<z.input<typeof HttpAuthInputSchema>>();
-    expectTypeOf<{ method: 'POST' }>().not.toExtend<HttpProviderConfigInput>();
+    expectTypeOf<{ method: 'POST' }>().toExtend<HttpProviderConfigInput>();
     expectTypeOf<{
       body: {};
       signatureAuth: { type: 'pem' };
