@@ -30,6 +30,7 @@ import {
   normalizeClaudeThinkingConfig,
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
+import { finishReasonFields } from '../finishReason';
 import {
   executeProviderFunctionCallback,
   loadProviderCallbackFromFileUrl,
@@ -1615,6 +1616,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
         tokenUsage,
         ...(cost === undefined ? {} : { cost }),
         ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+        ...finishReasonFields(response.stopReason),
         ...(guardrails ? { guardrails } : {}),
         ...(error ? { error } : {}),
       };
@@ -1629,6 +1631,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       tokenUsage,
       ...(cost === undefined ? {} : { cost }),
       ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+      ...finishReasonFields(response.stopReason),
       ...(guardrails ? { guardrails } : {}),
       ...(malformedError ? { error: malformedError } : {}),
     };
@@ -1832,6 +1835,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
         tokenUsage,
         ...(cost === undefined ? {} : { cost }),
         ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+        ...finishReasonFields(stopReason),
         ...(error ? { error } : {}),
       };
     } catch (err: any) {
