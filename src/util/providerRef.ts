@@ -93,6 +93,12 @@ function getProviderLabel(provider: unknown): string | undefined {
  * Handles file://, exec:, python:, golang: prefixes and bare .js/.ts/.mjs paths.
  */
 export function canonicalizeProviderId(id: string): string {
+  // A socket's ID is its effective URL, which can still have a templated
+  // scheme or host. A script suffix must never make it match a file:* filter.
+  if (/^\s*(?:wss?:\/\/|(?:w|wss?(?::\/?)?)?\{[{%#])/i.test(id)) {
+    return id;
+  }
+
   if (id.startsWith('file://')) {
     const filePath = id.slice('file://'.length);
     return path.isAbsolute(filePath) ? id : `file://${path.resolve(filePath)}`;

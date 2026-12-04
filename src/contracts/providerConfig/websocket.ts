@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { ProviderOptionsInputFieldsSchema } from './shared.js';
+import {
+  EnvironmentTemplateInputSchema,
+  LinkedTargetIdInputSchema,
+  ProviderOptionsInputFieldsSchema,
+} from './shared.js';
 
 // The registry dispatches on the literal ID, but the provider renders config.url
 // per call. A template can supply the entire URL only in the latter position.
@@ -8,12 +12,28 @@ const urlId = z.templateLiteral([
   '://',
   z.string().regex(/[^\s/?#][\s\S]*/),
 ]);
+// Before a template, any literal text must be a possible prefix of ws:// or wss://.
+const templatedUrl = z
+  .string()
+  .regex(/^\s*(?:w|wss?(?::\/?)?)?\{(?:\{[\s\S]+\}\}|%[\s\S]+%\}|#[\s\S]*#\})/);
 const url = z
-  .union([urlId, z.string().regex(/^\{(?:\{[\s\S]+\}\}|%[\s\S]+%\})/)])
+  .union([urlId, templatedUrl])
   .describe('WebSocket URL or template, overriding the provider ID when supplied');
+
+// The scheduler trims digit strings and ignores values above MAX_SAFE_INTEGER.
+// Express the bound as a pattern so draft-07 enforces it without coercing strings.
+const limit = String(Number.MAX_SAFE_INTEGER);
+const retryCounts = [`\\d{1,${limit.length - 1}}`, limit];
+for (const [i, digit] of [...limit].entries()) {
+  if (digit !== '0') {
+    retryCounts.push(`${limit.slice(0, i)}[0-${Number(digit) - 1}]\\d{${limit.length - i - 1}}`);
+  }
+}
+const retryDigits = z.string().regex(new RegExp(`^\\s*0*(?:${retryCounts.join('|')})\\s*$`));
 
 export const WebSocketProviderConfigInputSchema = z.strictObject({
   type: z.literal('websocket').optional().describe('WebSocket editor discriminator'),
+  linkedTargetId: LinkedTargetIdInputSchema.optional(),
   url: url.optional(),
   messageTemplate: z
     .string()
@@ -33,11 +53,11 @@ export const WebSocketProviderConfigInputSchema = z.strictObject({
       'Request or stream inactivity timeout in milliseconds; zero uses the runtime default',
     ),
   maxRetries: z
-    .number()
-    .int()
-    .nonnegative()
+    .union([z.number().int().nonnegative(), retryDigits, EnvironmentTemplateInputSchema])
     .optional()
-    .describe('Maximum retries; zero disables retries'),
+    .describe(
+      'Maximum retries as an integer, digit string, or environment template; zero disables retries',
+    ),
   stateful: z.boolean().optional().describe('Whether the target maintains conversation history'),
   transformResponse: z
     .string()

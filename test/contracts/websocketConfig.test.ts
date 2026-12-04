@@ -9,6 +9,7 @@ import {
 import * as esm from '../../src/esm';
 import { loadApiProvider } from '../../src/providers';
 import { WebSocketProvider } from '../../src/providers/websocket';
+import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import { JAVASCRIPT_EXTENSIONS } from '../../src/validation/fileExtensions';
 
 const ajv = new Ajv();
@@ -16,6 +17,7 @@ const validateConfig = ajv.compile(WebSocketProviderConfigInputJsonSchema);
 const validateOptions = ajv.compile(WebSocketProviderOptionsInputJsonSchema);
 const messageTemplate = '{"message": {{ prompt | dump }}}';
 const url = 'wss://example.test/chat/{{ sessionId }}';
+const targetId = '12345678-1234-1234-1234-123456789abc';
 
 describe('portable WebSocket configuration', () => {
   it.each([
@@ -32,6 +34,15 @@ describe('portable WebSocket configuration', () => {
       transformResponse: 'data.output',
     },
     { messageTemplate, url: '{{ endpoint }}', protocols: 'chat,json', responseParser: 'data.text' },
+    { messageTemplate, url: 'ws{{ "s" if secure else "" }}://example.test/chat' },
+    { messageTemplate, url: 'ws{% if secure %}s{% endif %}://example.test/chat' },
+    { messageTemplate, linkedTargetId: `promptfoo://provider/${targetId}` },
+    { messageTemplate, linkedTargetId: '{{ env.TARGET }}' },
+    { messageTemplate, linkedTargetId: 'promptfoo://provider/{{ env.TARGET_ID }}' },
+    { messageTemplate, maxRetries: '0' },
+    { messageTemplate, maxRetries: ' 002 ' },
+    { messageTemplate, maxRetries: String(Number.MAX_SAFE_INTEGER) },
+    { messageTemplate, maxRetries: "{{ env['RETRIES'] }}" },
     { messageTemplate, streamResponse: '(acc, event) => [acc, true]' },
     { messageTemplate, streamResponse: 'file://missing.js:collect' },
   ])('preserves serializable config without resolving it: %j', (config) => {
@@ -52,11 +63,49 @@ describe('portable WebSocket configuration', () => {
     { messageTemplate, transformResponse: () => 'output' },
     { messageTemplate, timeoutMs: -1 },
     { messageTemplate, maxRetries: 1.5 },
+    { messageTemplate, maxRetries: '-1' },
+    { messageTemplate, maxRetries: '1.5' },
+    { messageTemplate, maxRetries: ' ' },
+    { messageTemplate, maxRetries: String(Number.MAX_SAFE_INTEGER + 1) },
+    { messageTemplate, maxRetries: '{{ retries }}' },
+    { messageTemplate, linkedTargetId: targetId },
+    { messageTemplate, linkedTargetId: 123 },
+    { messageTemplate, linkedTargetId: 'promptfoo://provider/' },
     { messageTemplate, body: 'not a WebSocket option' },
     { messageTemplate, url: 'https://example.test' },
+    { messageTemplate, url: 'https://example.test/{{ path }}' },
   ])('rejects invalid config in both forms: %j', (config) => {
     expect(WebSocketProviderConfigInputSchema.safeParse(config).success).toBe(false);
     expect(validateConfig(config)).toBe(false);
+    const options = { id: 'ws://example.test', config };
+    expect(WebSocketProviderOptionsInputSchema.safeParse(options).success).toBe(false);
+    expect(validateOptions(options)).toBe(false);
+  });
+
+  it('preserves a templated zero retry budget through loading and scheduling', async () => {
+    const input = {
+      id: 'websocket',
+      env: { RETRIES: '0' },
+      config: {
+        url: 'ws{{ "s" if secure else "" }}://example.test/chat',
+        messageTemplate,
+        maxRetries: '{{ env.RETRIES }}',
+      },
+    };
+    expect(validateOptions(input)).toBe(true);
+    const options = WebSocketProviderOptionsInputSchema.parse(input);
+    const provider = await loadApiProvider(options.id, { options });
+    expect(provider.config.maxRetries).toBe('0');
+    const scheduler = new RateLimitRegistry({ maxConcurrency: 1 });
+    const call = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('reset'), { code: 'ECONNRESET' }));
+    try {
+      await expect(scheduler.execute(provider, call)).rejects.toThrow('reset');
+      expect(call).toHaveBeenCalledTimes(1);
+    } finally {
+      scheduler.dispose();
+    }
   });
 
   it.each([
@@ -91,6 +140,7 @@ describe('portable WebSocket configuration', () => {
       'ws://',
       'wss:///path',
       '{{ endpoint }}',
+      'ws{{ suffix }}://example.test',
       'https://example.test',
     ].map((id) => ({ id, config: { messageTemplate } })),
     { id: 'websocket', config: { url: '', messageTemplate } },
