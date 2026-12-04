@@ -1738,13 +1738,6 @@ export class HttpProvider implements ApiProvider {
 
     if (this.config.request) {
       this.config.request = maybeLoadFromExternalFile(this.config.request) as string;
-    } else {
-      invariant(
-        this.config.body || this.config.multipart || this.config.method === 'GET',
-        `Expected HTTP provider ${this.url} to have a config containing {body}, but instead got ${safeJsonStringify(
-          this.config,
-        )}`,
-      );
     }
 
     // Process body to resolve file:// references
@@ -2312,7 +2305,7 @@ export class HttpProvider implements ApiProvider {
         }
       } catch {
         logger.warn(
-          `[HTTP Provider] Content-Type is application/json, but body is a string. This is likely to cause unexpected results. It should be an object or array. Body: ${body} headers: ${safeJsonStringify(headers)}`,
+          '[HTTP Provider] Content-Type is application/json, but body is a string. This is likely to cause unexpected results. It should be an object or array.',
         );
       }
     }
@@ -2474,7 +2467,8 @@ export class HttpProvider implements ApiProvider {
       return this.callApiWithRawRequest(vars, context, options);
     }
 
-    const defaultHeaders = this.getDefaultHeaders(this.config.body);
+    const body = this.config.body === '' ? undefined : this.config.body;
+    const defaultHeaders = this.getDefaultHeaders(body);
     const headers = await this.getHeaders(defaultHeaders, vars);
 
     // Add W3C Trace Context headers if provided
@@ -2489,7 +2483,7 @@ export class HttpProvider implements ApiProvider {
     if (this.config.multipart) {
       removeMultipartContentType(headers);
     } else {
-      this.validateContentTypeAndBody(headers, this.config.body);
+      this.validateContentTypeAndBody(headers, body);
     }
 
     // Transform prompt using request transform
@@ -2503,14 +2497,10 @@ export class HttpProvider implements ApiProvider {
         vars,
       ),
       headers,
-      body: this.config.multipart
-        ? undefined
-        : determineRequestBody(
-            contentTypeIsJson(headers),
-            transformedPrompt,
-            this.config.body,
-            vars,
-          ),
+      body:
+        body === undefined
+          ? undefined
+          : determineRequestBody(contentTypeIsJson(headers), transformedPrompt, body, vars),
       queryParams: (() => {
         const baseQueryParams = this.config.queryParams
           ? Object.fromEntries(
