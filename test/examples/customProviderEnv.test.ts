@@ -3,8 +3,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 
 import { transformSync } from 'esbuild';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mockProcessEnv } from '../util/utils';
+import { describe, expect, it } from 'vitest';
 
 import type { ApiProvider, ProviderOptions } from '../../src/types/providers';
 
@@ -20,12 +19,14 @@ const response = {
   data: [{ embedding: [1, 2] }],
   usage: { total_tokens: 2, prompt_tokens: 1, completion_tokens: 1 },
 };
-const request = vi.fn();
-let restoreEnv = () => {};
 
 // Load the actual examples without requiring a built or published promptfoo package.
 // Only the outgoing request dependencies are replaced.
-function loadExample(file: string): new (options: ProviderOptions) => ApiProvider {
+function loadExample(
+  file: string,
+  env: NodeJS.ProcessEnv,
+  recordRequest: (init: RequestInit) => void,
+) {
   const filename = path.resolve('examples/provider-custom', file);
   const source = fs.readFileSync(filename, 'utf8');
   const { code } = transformSync(source, {
@@ -39,16 +40,16 @@ function loadExample(file: string): new (options: ProviderOptions) => ApiProvide
   new vm.Script(code, { filename }).runInNewContext({
     module,
     exports,
-    process,
-    fetch: async (...args: unknown[]) => {
-      request(...args);
+    process: { env },
+    fetch: async (_url: string, init: RequestInit) => {
+      recordRequest(init);
       return Response.json(response);
     },
     require: (name: string) => {
       expect(name).toBe('promptfoo');
       const cache = {
-        fetchWithCache: async (...args: unknown[]) => {
-          request(...args);
+        fetchWithCache: async (_url: string, init: RequestInit) => {
+          recordRequest(init);
           return { data: response };
         },
       };
@@ -64,43 +65,53 @@ function loadExample(file: string): new (options: ProviderOptions) => ApiProvide
   ) => ApiProvider;
 }
 
-beforeEach(() => {
-  request.mockReset();
-  restoreEnv = mockProcessEnv({ OPENAI_API_KEY: 'host' });
-});
-afterEach(() => {
-  restoreEnv();
-  request.mockReset();
-});
-
 describe.each(formats)('%s environment settings', (file) => {
   it.each([
     {
+      name: 'prefers config over the scoped key and host key',
+      hostKey: 'late-file',
       options: { config: { apiKey: 'explicit' }, env: { OPENAI_API_KEY: 'scoped' } },
       expected: 'explicit',
     },
-    { options: { env: { OPENAI_API_KEY: 'scoped' } }, expected: 'scoped' },
-    { options: {}, expected: 'late-file' },
-    { options: {}, expected: undefined },
-    { options: { env: { OPENAI_API_KEY: '' } }, expected: '' },
-    { options: { config: { apiKey: '' }, env: { OPENAI_API_KEY: 'scoped' } }, expected: '' },
-  ])('uses $expected in the outgoing request', async ({ options, expected }) => {
-    const Provider = loadExample(file);
-    const provider = new Provider(options);
-    const restoreLate = mockProcessEnv({
-      OPENAI_API_KEY: expected === undefined ? undefined : 'late-file',
+    {
+      name: 'prefers the scoped key over the host key',
+      hostKey: 'late-file',
+      options: { env: { OPENAI_API_KEY: 'scoped' } },
+      expected: 'scoped',
+    },
+    { name: 'reads the latest host key', options: {}, hostKey: 'late-file', expected: 'late-file' },
+    { name: 'rejects a missing key', options: {}, hostKey: undefined },
+    {
+      name: 'lets a blank scoped key mask the host key',
+      hostKey: 'late-file',
+      options: { env: { OPENAI_API_KEY: '' } },
+    },
+    {
+      name: 'lets a blank config key mask the scoped and host keys',
+      hostKey: 'late-file',
+      options: { config: { apiKey: '' }, env: { OPENAI_API_KEY: 'scoped' } },
+    },
+  ])('$name', async ({ options, hostKey, expected }) => {
+    const env: NodeJS.ProcessEnv = { OPENAI_API_KEY: 'initial-host' };
+    const authorizationHeaders: (string | null)[] = [];
+    const Provider = loadExample(file, env, (init) => {
+      authorizationHeaders.push(new Headers(init.headers).get('authorization'));
     });
-    try {
-      if (file.startsWith('embeddings/')) {
-        await provider.callEmbeddingApi!('fixture');
-      } else {
-        await provider.callApi('fixture');
-      }
-      expect(request).toHaveBeenCalledOnce();
-      const headers = new Headers(request.mock.calls[0][1].headers);
-      expect(headers.get('authorization')).toBe(`Bearer ${expected}`.trim());
-    } finally {
-      restoreLate();
+    const provider = new Provider(options);
+    env.OPENAI_API_KEY = hostKey;
+
+    const result = file.startsWith('embeddings/')
+      ? await provider.callEmbeddingApi!('fixture')
+      : await provider.callApi('fixture');
+
+    if (expected === undefined) {
+      expect(result).toEqual({ error: 'OPENAI_API_KEY is required' });
+      expect(authorizationHeaders).toHaveLength(0);
+    } else {
+      expect(authorizationHeaders).toEqual([`Bearer ${expected}`]);
+      expect(result).toMatchObject(
+        file.startsWith('embeddings/') ? { embedding: [1, 2] } : { output: 'fixture' },
+      );
     }
   });
 });

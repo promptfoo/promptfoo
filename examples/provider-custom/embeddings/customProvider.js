@@ -17,6 +17,11 @@ class CustomApiProvider {
   }
 
   async callEmbeddingApi(prompt) {
+    const apiKey = this.apiKey ?? process.env.OPENAI_API_KEY;
+    if (!apiKey) {
+      return { error: 'OPENAI_API_KEY is required' };
+    }
+
     const body = {
       model: 'text-embedding-3-large',
       input: prompt,
@@ -25,7 +30,7 @@ class CustomApiProvider {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${this.apiKey ?? process.env.OPENAI_API_KEY}`,
+        Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify(body),
     });

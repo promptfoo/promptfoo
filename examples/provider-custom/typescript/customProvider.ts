@@ -20,6 +20,11 @@ export default class CustomApiProvider implements ApiProvider {
   }
 
   async callApi(prompt: string): Promise<ProviderResponse> {
+    const apiKey = this.apiKey ?? process.env.OPENAI_API_KEY;
+    if (!apiKey) {
+      return { error: 'OPENAI_API_KEY is required' };
+    }
+
     const body = {
       model: 'gpt-4.1-mini',
       messages: [
@@ -39,7 +44,7 @@ export default class CustomApiProvider implements ApiProvider {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.apiKey ?? process.env.OPENAI_API_KEY}`,
+          Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify(body),
       },
