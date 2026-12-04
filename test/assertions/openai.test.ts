@@ -1088,6 +1088,21 @@ describe('OpenAI assertions', () => {
       createValidToolsCallCheck(),
     );
 
+    it('validates structured calls before considering accompanying MCP error text', async () => {
+      const result = await runAssertion({
+        assertion: toolsAssertion,
+        provider: mockProvider,
+        test: {},
+        providerResponse: {
+          output: {
+            content: 'MCP Tool Error (lookup): failed',
+            tool_calls: [{ type: 'function', function: createFahrenheitFunctionCall() }],
+          },
+        },
+      });
+      expect(result.pass).toBe(true);
+    });
+
     it.each([
       { message: 'MCP Tool Result (ping): done' },
       { content: 'The response contains MCP Tool Result (ping): done' },
@@ -1117,6 +1132,17 @@ describe('OpenAI assertions', () => {
         test: {} as AtomicTestCase,
         providerResponse: { output },
       });
+
+    it('rejects a sparse array with no structured calls', async () => {
+      const toolCalls: unknown[] = [];
+      toolCalls.length = 1;
+      await expect(
+        run('is-valid-openai-tools-call', toolCalls, mockProvider),
+      ).resolves.toMatchObject({
+        pass: false,
+        score: 0,
+      });
+    });
 
     describe.each(['is-valid-function-call', 'is-valid-openai-tools-call'] as const)(
       '%s with omitted parameters',
@@ -1155,6 +1181,28 @@ describe('OpenAI assertions', () => {
             score: valid ? 0 : 1,
           });
         });
+
+        it.each([null, false, 0, ''])(
+          'rejects configured parameters %j in either polarity',
+          async (parameters) => {
+            const definition = { name: 'ping', parameters } as unknown as OpenAiTool['function'];
+            const provider = new OpenAiChatCompletionProvider('test-provider', {
+              config: {
+                functions: [definition],
+                tools: [{ type: 'function', function: definition }],
+              },
+            });
+            const call = { name: 'ping', arguments: '{}' };
+            const output =
+              type === 'is-valid-function-call' ? call : [{ type: 'function', function: call }];
+
+            for (const assertionType of [type, `not-${type}`] as const) {
+              const result = await run(assertionType, output, provider);
+              expect(result).toMatchObject({ pass: false, score: 0 });
+              expect(result.reason).toContain('parameters');
+            }
+          },
+        );
       },
     );
 

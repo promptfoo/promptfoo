@@ -1684,7 +1684,8 @@ export function validateFunctionCall(
   }
   let validate;
   try {
-    validate = getAjv().compile(definition.parameters ?? NO_PARAMETERS);
+    const { parameters = NO_PARAMETERS } = definition;
+    validate = getAjv().compile(parameters);
   } catch (err) {
     throw new InvalidToolSchemaError((err as Error).message);
   }
