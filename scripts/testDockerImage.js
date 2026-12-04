@@ -15,6 +15,8 @@ const base = 'http://127.0.0.1:3000';
 const temporaryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-docker-'));
 const env = {
   ...process.env,
+  TURSO_CONNECTION_URL: undefined,
+  TURSO_AUTH_TOKEN: undefined,
   PROMPTFOO_CONFIG_DIR: path.join(temporaryDir, 'config'),
   PROMPTFOO_CACHE_PATH: path.join(temporaryDir, 'cache'),
   PROMPTFOO_DISABLE_TELEMETRY: '1',

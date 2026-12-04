@@ -10,8 +10,10 @@ import {
   closeDb,
   DrizzleLogWriter,
   getDb,
+  getDbIfExists,
   getDbPath,
   getDbSignalPath,
+  getHostedDatabaseCredentials,
   isDbOpen,
 } from '../../src/database/index';
 import { getEnvBool } from '../../src/envars';
@@ -22,6 +24,8 @@ import { createDeferred, mockProcessEnv } from '../util/utils';
 import type { LockRecoveryProbeResult } from './fixtures/lockRecoveryProbe';
 import type { ShutdownQueueProbeResult } from './fixtures/shutdownQueueProbe';
 import type { WalCheckpointProbeResult } from './fixtures/walCheckpointProbe';
+
+vi.mock('@libsql/client/node', { spy: true });
 
 vi.mock('../../src/envars', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/envars')>();
@@ -154,6 +158,76 @@ describe('database', () => {
     cliState.config = undefined;
     vi.unstubAllEnvs();
     fs.rmSync(tempConfigDir, { force: true, recursive: true });
+  });
+
+  describe('hosted databases', () => {
+    it('uses only process credentials and ignores the token without a URL', () => {
+      cliState.config = { env: { TURSO_CONNECTION_URL: 'libsql://untrusted.example' } };
+      vi.stubEnv('TURSO_AUTH_TOKEN', 'fixture');
+      vi.stubEnv('TURSO_CONNECTION_URL', '');
+      expect(getHostedDatabaseCredentials()).toBeUndefined();
+
+      vi.stubEnv('TURSO_CONNECTION_URL', 'libsql://trusted.example');
+      expect(getHostedDatabaseCredentials()).toEqual({
+        url: 'libsql://trusted.example',
+        authToken: 'fixture',
+      });
+      vi.stubEnv('TURSO_AUTH_TOKEN', '');
+      expect(getHostedDatabaseCredentials()).toEqual({ url: 'libsql://trusted.example' });
+    });
+
+    it('opens and closes a hosted database without local files or connection PRAGMAs', async () => {
+      vi.mocked(getEnvBool).mockReturnValue(false);
+      vi.stubEnv('TURSO_CONNECTION_URL', 'http://127.0.0.1:1');
+      vi.stubEnv('TURSO_AUTH_TOKEN', '');
+      expect(await getDbIfExists()).not.toBeNull();
+      await closeDb();
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(fs.existsSync(getDbPath())).toBe(false);
+    });
+
+    it('migrates and persists through an authenticated libSQL client', async ({
+      onTestFinished,
+    }) => {
+      const { createClient } = await import('@libsql/client/node');
+      const actual =
+        await vi.importActual<typeof import('@libsql/client/node')>('@libsql/client/node');
+      const { runDbMigrations } = await import('../../src/migrate');
+      const url = 'libsql://database.invalid';
+      vi.mocked(getEnvBool).mockReturnValue(false);
+      vi.stubEnv('TURSO_CONNECTION_URL', url);
+      vi.stubEnv('TURSO_AUTH_TOKEN', 'fixture');
+
+      // The server's database outlives individual client connections.
+      const server = actual.createClient({ url: ':memory:' });
+      onTestFinished(() => server.close());
+      const connect: typeof createClient = (config) => {
+        expect(config).toMatchObject({ url, authToken: 'fixture' });
+        const client = actual.createClient(config);
+        client.execute = server.execute.bind(server);
+        client.migrate = server.migrate.bind(server);
+        return client;
+      };
+
+      vi.mocked(createClient).mockImplementationOnce(connect);
+      await runDbMigrations();
+      const db = await getDb();
+      await db.run("INSERT INTO datasets (id, tests) VALUES ('saved', '[]')");
+      await expect(
+        db.run("INSERT INTO datasets (id, tests) VALUES ('saved', '[]')"),
+      ).rejects.toThrow();
+      await closeDb();
+
+      vi.mocked(createClient).mockImplementationOnce(connect);
+      const reopened = await getDbIfExists();
+      await expect(reopened?.all('SELECT id FROM datasets')).resolves.toEqual([{ id: 'saved' }]);
+    });
+
+    it('keeps tests in memory even with a hosted URL', async () => {
+      vi.stubEnv('TURSO_CONNECTION_URL', 'http://127.0.0.1:1');
+      const db = await getDb();
+      await expect(db.all('SELECT 1 AS value')).resolves.toEqual([{ value: 1 }]);
+    });
   });
 
   describe('getDbPath', () => {

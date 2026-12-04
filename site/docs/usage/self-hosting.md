@@ -399,6 +399,19 @@ docker run -d --name promptfoo_container -p 3000:3000 \
   ghcr.io/promptfoo/promptfoo:latest
 ```
 
+### Hosted libSQL/Turso Database
+
+To store evals in [Turso](https://turso.tech/), set `TURSO_CONNECTION_URL` in the server environment. If the database requires authentication, supply `TURSO_AUTH_TOKEN` through your secret manager. The app and `npm run db:migrate` use the same credentials.
+
+```bash
+docker run -d --name promptfoo_container -p 3000:3000 \
+  -e TURSO_CONNECTION_URL=libsql://your-db.turso.io \
+  -e TURSO_AUTH_TOKEN \
+  ghcr.io/promptfoo/promptfoo:latest
+```
+
+Leave `TURSO_CONNECTION_URL` unset to use the local `promptfoo.db`. Switching databases does not copy existing evals.
+
 ### Provider Customization
 
 Customize which LLM providers appear in the eval creator UI for cost control, compliance, or routing through internal gateways.
