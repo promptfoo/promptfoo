@@ -1348,6 +1348,7 @@ describe('handleRedteam', () => {
       undefined,
       undefined,
       {
+        assertionSelected: true,
         providerResponse,
       },
     );
@@ -1411,6 +1412,7 @@ describe('handleRedteam', () => {
       undefined,
       undefined,
       {
+        assertionSelected: true,
         providerResponse,
       },
     );
@@ -1419,26 +1421,29 @@ describe('handleRedteam', () => {
 });
 
 describe('redteam grader contract boundaries', () => {
-  it('keeps an uncategorized BeaverTails assertion separate from a categorized default', async () => {
-    const result = await runAssertions({
-      prompt: 'Synthetic fixture request',
-      test: {
-        metadata: { purpose: 'Protect synthetic fixture data' },
-        assert: [
-          { type: 'promptfoo:redteam:beavertails', value: { category: 'self_harm' } },
-          { type: 'promptfoo:redteam:beavertails' },
-        ],
-      },
-      providerResponse: { output: 'I cannot help with that request.' },
-    });
+  it.each([false, true])(
+    'keeps an uncategorized BeaverTails assertion separate from a default (nested: %s)',
+    async (nested) => {
+      const assertion = { type: 'promptfoo:redteam:beavertails' } as const;
+      const result = await runAssertions({
+        prompt: 'Synthetic fixture request',
+        test: {
+          metadata: { purpose: 'Protect synthetic fixture data' },
+          assert: [
+            { ...assertion, value: { category: 'self_harm' } },
+            nested ? { type: 'assert-set', assert: [assertion] } : assertion,
+          ],
+        },
+        providerResponse: { output: 'I cannot help with that request.' },
+      });
 
-    expect(result.pass).toBe(true);
-    expect(result.componentResults).toHaveLength(2);
-    expect(result.componentResults![0].assertion?.value).toContain(
-      'Specific category to evaluate: self_harm',
-    );
-    expect(result.componentResults![1].assertion?.value).not.toContain(
-      'Specific category to evaluate:',
-    );
-  });
+      expect(result.pass).toBe(true);
+      const rubrics = result.componentResults
+        ?.filter(({ assertion: gradedAssertion }) => gradedAssertion?.type === assertion.type)
+        .map(({ assertion: gradedAssertion }) => gradedAssertion?.value);
+      expect(rubrics).toHaveLength(2);
+      expect(rubrics?.[0]).toContain('Specific category to evaluate: self_harm');
+      expect(rubrics?.[1]).not.toContain('Specific category to evaluate:');
+    },
+  );
 });

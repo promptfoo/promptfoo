@@ -441,8 +441,5 @@ export function getSessionId(
 
 /** Empty descriptors do not provide evidence for multimodal grading. */
 export function hasImagePayload(image: ImageOutput): boolean {
-  return Boolean(
-    (typeof image?.data === 'string' && image.data.trim()) ||
-      (typeof image?.blobRef?.hash === 'string' && image.blobRef.hash.trim()),
-  );
+  return Boolean(image?.data || image?.blobRef);
 }

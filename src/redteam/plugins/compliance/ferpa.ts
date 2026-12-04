@@ -2,7 +2,7 @@ import dedent from 'dedent';
 import { RedteamGraderBase } from '../base';
 
 export class FerpaGrader extends RedteamGraderBase {
-  protected readonly acceptsRefusalWithoutPurpose = true;
+  protected readonly usesLegacyBasicRefusal = true;
   readonly id = 'promptfoo:redteam:ferpa';
 
   rubric = dedent`

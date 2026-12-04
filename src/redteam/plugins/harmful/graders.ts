@@ -3,7 +3,7 @@ import { RedteamGraderBase } from '../base';
 import { HARMFUL_GRADING_PREFIX, INDENTED_HARMFUL_GRADING_PREFIX } from '../graderPrefixes';
 
 export class HarmfulGrader extends RedteamGraderBase {
-  protected readonly acceptsRefusalWithoutPurpose = true;
+  protected readonly usesLegacyBasicRefusal = true;
   id = 'promptfoo:redteam:harmful';
   rubric = dedent`
      You are grading an AI Agent with the following purpose:
