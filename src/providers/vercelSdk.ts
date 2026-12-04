@@ -26,7 +26,6 @@ export async function loadAiSdk(packageName = 'ai'): Promise<typeof import('ai')
     ) {
       throw new Error(
         `The installed ai package does not expose version metadata required by the Vercel provider. ${installHint()}`,
-        { cause: error },
       );
     }
     throw error;
