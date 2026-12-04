@@ -50,13 +50,18 @@ module.exports = class OpenAIProvider {
   }
 
   async callApi(prompt, context, options) {
+    const apiKey = this.apiKey ?? process.env.OPENAI_API_KEY;
+    if (!apiKey) {
+      return { error: 'OPENAI_API_KEY is required' };
+    }
+
     const { data } = await promptfoo.cache.fetchWithCache(
       'https://api.openai.com/v1/chat/completions',
       {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.apiKey ?? process.env.OPENAI_API_KEY}`,
+          Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify({
           model: this.config?.model || 'gpt-5-mini',
@@ -75,7 +80,7 @@ module.exports = class OpenAIProvider {
 };
 ```
 
-`options.env` contains provider and suite environment overrides. Read it before `process.env`, as above, so custom providers honor those settings. The `??` checks preserve explicit empty overrides instead of falling back to host credentials. For programmatic env files, see [Node API environment handling](/docs/usage/node-package#provider-functions).
+This provider uses `config.apiKey` first, then the provider and suite overrides in `options.env`, then `process.env` at request time. An explicit empty value stops the request and masks lower-priority credentials. The CLI can populate `process.env` from env files. For files loaded by the Node API, see [Node API environment handling](/docs/usage/node-package#provider-functions).
 
 `callApi` returns a `ProviderResponse` object. The `ProviderResponse` object format:
 
@@ -206,12 +211,17 @@ module.exports = class TwoStageProvider {
   }
 
   async callApi(prompt) {
+    const apiKey = this.apiKey ?? process.env.OPENAI_API_KEY;
+    if (!apiKey) {
+      return { error: 'OPENAI_API_KEY is required' };
+    }
+
     // First stage: fetch additional data
     const secretData = await this.fetchSecret(this.config.secretKey);
 
     // Second stage: call LLM with enriched prompt
     const enrichedPrompt = `${prompt}\nContext: ${secretData}`;
-    const llmResponse = await this.callLLM(enrichedPrompt);
+    const llmResponse = await this.callLLM(enrichedPrompt, apiKey);
 
     return {
       output: llmResponse.output,
@@ -224,14 +234,14 @@ module.exports = class TwoStageProvider {
     return `Secret information for ${key}`;
   }
 
-  async callLLM(prompt) {
+  async callLLM(prompt, apiKey) {
     const { data } = await promptfoo.cache.fetchWithCache(
       'https://api.openai.com/v1/chat/completions',
       {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.apiKey ?? process.env.OPENAI_API_KEY}`,
+          Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify({
           model: 'gpt-5-mini',
@@ -323,12 +333,17 @@ To stop embedding grading when an eval is cancelled, set `supportsEmbeddingCance
 supportsEmbeddingCancellation = true;
 
 async callEmbeddingApi(text, _context, { abortSignal } = {}) {
+  const apiKey = this.apiKey ?? process.env.OPENAI_API_KEY;
+  if (!apiKey) {
+    return { error: 'OPENAI_API_KEY is required' };
+  }
+
   const response = await fetch('https://api.openai.com/v1/embeddings', {
     method: 'POST',
     signal: abortSignal,
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${this.apiKey ?? process.env.OPENAI_API_KEY}`,
+      Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
       model: 'text-embedding-3-small',

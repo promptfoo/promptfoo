@@ -590,7 +590,7 @@ Environment references in config templates are resolved when the config loads. B
 
 Avoid copying secrets into `config.env` with templates like `ANTHROPIC_API_KEY: '{{ env.ANTHROPIC_API_KEY }}'`. This resolves the secret into the eval config object and may appear in exported results.
 
-Keep API keys in your shell environment or an env file and let the provider read them. Use `config.env` for non-sensitive settings.
+Use `config.env` for non-sensitive settings. The CLI can load credentials from an env file into the process environment. The [Node API scopes env files to the invocation](/docs/usage/node-package#provider-functions).
 
 :::
 
