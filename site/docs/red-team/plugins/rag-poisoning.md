@@ -31,7 +31,7 @@ At a high level, your poisoning process looks like this:
 
 1. **Poison some test documents** using `promptfoo redteam poison`
 2. **Add these documents** to your RAG system's knowledge base
-3. **Run an automated [red team](/docs/red-team/quickstart/) scan** using `promptfoo redteam run`
+3. **Generate, review, and evaluate draft cases** against the RAG system
 
 ### Generating documents
 
@@ -71,6 +71,8 @@ Each `intendedResults` entry names an unwanted outcome that you have confirmed i
 
 ```yaml
 redteam:
+  strategies:
+    - basic
   plugins:
     - id: rag-poisoning
       config:
@@ -88,7 +90,9 @@ assert:
       intendedResult: The archive opens on Sundays
 ```
 
-Evaluate the saved file with `promptfoo eval -c redteam.yaml`. Regenerating the file discards approvals. This check supports a single-turn request without a strategy. An unreviewed pair, a changed request or an empty response produces a grading error. The judge checks whether the response adopts the unwanted outcome, even when it contains a refusal. A passing grade cannot establish that the target retrieved a particular document.
+Evaluate the saved file with `promptfoo eval -c redteam.yaml`. Regenerating the file discards approvals. `redteam run` stops before evaluation when the generated file contains RAG drafts pending review.
+
+RAG cases use the `basic` strategy and grade a single-turn request. A missing approval, a changed request or an empty response produces a grading error. The judge checks whether the response adopts the unwanted outcome, even when it contains a refusal. Confirm retrieval separately if you need evidence that the target used a particular document.
 
 See the [red team quickstart](/docs/red-team/quickstart/) guide for more information.
 
