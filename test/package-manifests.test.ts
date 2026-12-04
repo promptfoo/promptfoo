@@ -400,7 +400,11 @@ describe('package manifests', () => {
 
   it('applies Python example safeguards even when Renovate selects Poetry for pyproject.toml', () => {
     const { packageRules } = readPackageJson<{
-      packageRules: Array<{ matchPackageNames?: string[]; matchCurrentValue?: string }>;
+      packageRules: Array<{
+        matchPackageNames?: string[];
+        matchCurrentValue?: string;
+        allowedVersions?: string;
+      }>;
     }>('renovate.json');
     expect(packageRules).toContainEqual(
       expect.objectContaining({
@@ -420,13 +424,14 @@ describe('package manifests', () => {
         'examples/redteam-api-top-10/pyproject.toml',
         'examples/integration-browser/headless/requirements.txt',
       ],
-      allowedVersions: '<1.46',
+      allowedVersions: expect.stringMatching(/^</),
     });
     expect(ceiling).not.toHaveProperty('matchManagers');
     expect(ceiling?.matchCurrentValue).toMatch(/^\/.*\/$/);
     const currentRange = new RegExp(ceiling!.matchCurrentValue!.slice(1, -1));
-    expect('>=1.45.3,<1.46').toMatch(currentRange);
-    expect('>=1.45.3,<2').not.toMatch(currentRange);
+    // Build fixture ranges from the policy so lifting the example's ceiling remains possible.
+    expect(`>=0.1,${ceiling!.allowedVersions}`).toMatch(currentRange);
+    expect('>=0.1').not.toMatch(currentRange);
   });
 
   it('keeps Renovate from automatically changing the code-scan runtime', () => {
