@@ -420,7 +420,7 @@ describe('invocation-scoped cache settings', () => {
         await Promise.all([first, parentClear, between, childClear, last]);
       }
       expect(await call()).toMatchObject({ cached: true, data: 'fresh' });
-      expect(fetchWithRetries).toHaveBeenCalledTimes(4);
+      expect(fetchWithRetries).toHaveBeenCalledTimes(3);
     });
   });
 
@@ -498,6 +498,50 @@ describe('invocation-scoped cache settings', () => {
       expect(await call()).toMatchObject({ cached: true, data: 'fresh' });
       expect(fetchWithRetries).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it('does not join a retired request when a namespace clear overtakes a cache read', async () => {
+    await cliState.withEnv(memory, () =>
+      cache.withCacheNamespace('fixture', async () => {
+        const oldResponse = createDeferred<Response>();
+        const oldRequestStarted = createDeferred<void>();
+        vi.mocked(fetchWithRetries)
+          .mockImplementationOnce(() => {
+            oldRequestStarted.resolve();
+            return oldResponse.promise;
+          })
+          .mockResolvedValueOnce(Response.json('fresh'));
+        const call = () => cache.fetchWithCache('https://cache-fixture.invalid/overtaken-read');
+        const oldRequest = call();
+        await oldRequestStarted.promise;
+
+        const instance = cache.getCache();
+        const store = instance.stores[0];
+        const get = store.get.bind(store);
+        const readStarted = createDeferred<void>();
+        const releaseRead = createDeferred<void>();
+        vi.spyOn(store, 'get').mockImplementationOnce(async (...args) => {
+          readStarted.resolve();
+          await releaseRead.promise;
+          return get(...args);
+        });
+        const overtaken = call();
+        await readStarted.promise;
+        try {
+          await instance.clear();
+        } finally {
+          releaseRead.resolve();
+          // Allow the overtaken lookup to reach transport selection before finishing the old request.
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          oldResponse.resolve(Response.json('old'));
+          await oldRequest;
+        }
+
+        expect(await overtaken).toMatchObject({ cached: false, data: 'fresh' });
+        expect(await call()).toMatchObject({ cached: true, data: 'fresh' });
+        expect(fetchWithRetries).toHaveBeenCalledTimes(2);
+      }),
+    );
   });
 
   it('releases waiting fetches when namespace deletion fails', async () => {
@@ -1256,6 +1300,7 @@ describe('invocation-scoped cache settings', () => {
   });
 
   it('clears every TTL wrapper of the selected backend while preserving other stores', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     const firstEnv = disk(path.join(tempDir, 'first'));
     const secondEnv = disk(path.join(tempDir, 'second'));
     const namespaced = (env: typeof firstEnv, ttl: string) =>

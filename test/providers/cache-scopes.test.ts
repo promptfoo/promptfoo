@@ -19,6 +19,7 @@ import {
 import { OpenAiModerationProvider } from '../../src/providers/openai/moderation';
 import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
 import { OpenAiTtsProvider } from '../../src/providers/openai/tts';
+import { ReplicateImageProvider, ReplicateProvider } from '../../src/providers/replicate';
 import { fetchWithRetries } from '../../src/util/fetch/index';
 import { createDeferred } from '../util/utils';
 
@@ -86,6 +87,24 @@ const cases = [
     },
     response: (value: number) => new Response(String(value)),
   },
+  ...[false, true].map((image) => ({
+    name: `Replicate ${image ? 'image' : 'text'}`,
+    create: () => {
+      const Provider = image ? ReplicateImageProvider : ReplicateProvider;
+      const provider = new Provider('fixture/model', { config: { apiKey: 'fixture-key' } });
+      return async () => {
+        const result = await provider.callApi('same prompt');
+        expect(result.error).toBeUndefined();
+        return image ? String(result.output).match(/\/image\/(\d+)\)/)?.[1] : result.output;
+      };
+    },
+    response: (value: number) =>
+      Response.json({
+        id: 'prediction_fixture',
+        status: 'succeeded',
+        output: image ? `https://fixture.invalid/image/${value}` : String(value),
+      }),
+  })),
   ...[false, true].map((poll) => ({
     name: `OpenAI background ${poll ? 'polling' : 'creation'}`,
     poll,

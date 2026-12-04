@@ -1296,7 +1296,28 @@ export async function fetchWithCache<T = unknown>(
   const cache = getCacheInstance(backend);
   const inflightFetchResponses = backend.inflight;
   const generationState = getCacheGeneration(backend);
-  const clearGeneration = generationState.clearGeneration;
+  let readGeneration: number;
+  let cachedResponse: SerializedFetchResponse | undefined;
+  do {
+    readGeneration = generationState.clearGeneration;
+    const pendingClears = getPendingCacheClears(backend, cacheKey);
+    if (pendingClears.length > 0) {
+      await waitForPromiseWithAbort(Promise.allSettled(pendingClears), signal);
+      throwIfAborted(signal);
+      if (generationState.clearGeneration !== readGeneration) {
+        continue;
+      }
+    }
+    cachedResponse = await waitForPromiseWithAbort(
+      cache.get<SerializedFetchResponse>(cacheKey),
+      signal,
+    );
+    throwIfAborted(signal);
+    // A clear can overtake a read. Re-enter under the new generation before
+    // using a hit or joining an in-flight request.
+  } while (generationState.clearGeneration !== readGeneration);
+
+  const clearGeneration = readGeneration;
   const writeCache = (value: SerializedFetchResponse) =>
     mutateCacheIfCurrent(backend, generationState, clearGeneration, cacheKey, () =>
       cache.set(cacheKey, value),
@@ -1305,18 +1326,7 @@ export async function fetchWithCache<T = unknown>(
     mutateCacheIfCurrent(backend, generationState, clearGeneration, cacheKey, () =>
       cache.del(cacheKey),
     );
-  const pendingClears = getPendingCacheClears(backend, cacheKey);
-  if (pendingClears.length > 0) {
-    await waitForPromiseWithAbort(Promise.allSettled(pendingClears), signal);
-    throwIfAborted(signal);
-  }
-
-  const cachedResponse = await waitForPromiseWithAbort(
-    cache.get<SerializedFetchResponse>(cacheKey),
-    signal,
-  );
-  throwIfAborted(signal);
-  if (cachedResponse != null && generationState.clearGeneration === clearGeneration) {
+  if (cachedResponse != null) {
     const result = deserializeFetchResponse<T>(
       cachedResponse,
       true,
