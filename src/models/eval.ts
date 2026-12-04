@@ -70,6 +70,7 @@ import {
   queryTestIndicesOptimized,
 } from './evalPerformance';
 import EvalResult, {
+  asEvaluateResult,
   getResultIndexKey,
   getStripFlags,
   PROMPTFOO_METADATA_KEY,
@@ -1727,8 +1728,19 @@ export default class Eval {
     }
   }
 
+  // A redirected report may have no prior stream. Comparison grading and
+  // final updates take precedence over the original row that failed to save.
+  private getRecoveredResults() {
+    return new Map<string, EvalResult | EvaluateResult>([
+      ...this.failedResults,
+      ...this.failedEvalResults,
+      ...this.finalJsonlResults,
+    ]);
+  }
+
   getFinalJsonlResults() {
-    return Array.from(this.finalJsonlResults.values());
+    const flags = getStripFlags(this.config.env);
+    return Array.from(this.getRecoveredResults().values(), (row) => asEvaluateResult(row, flags));
   }
 
   async getObservedRepeatStability(): Promise<RepeatStabilitySummary | undefined> {
@@ -2442,15 +2454,7 @@ export default class Eval {
     }
 
     const calculator = new RepeatStabilityCalculator();
-    // Failed writes and their finalized comparisons are already retained for artifact
-    // recovery. Prefer those authoritative rows over stale or missing database rows.
-    const recovered = new Map<string, EvalResult | EvaluateResult>(this.failedResults);
-    for (const [key, result] of this.failedEvalResults) {
-      recovered.set(key, result);
-    }
-    for (const [key, result] of this.finalJsonlResults) {
-      recovered.set(key, result);
-    }
+    const recovered = this.getRecoveredResults();
     for await (const batch of this.fetchResultsBatched()) {
       for (const result of batch) {
         const key = getResultIndexKey(result);
