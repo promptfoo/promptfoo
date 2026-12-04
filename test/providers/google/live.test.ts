@@ -8,8 +8,12 @@ import WebSocket from 'ws';
 import cliState from '../../../src/cliState';
 import { importModule } from '../../../src/esm';
 import logger from '../../../src/logger';
+import { matchesLlmRubric } from '../../../src/matchers/llmGrading';
+import { loadApiProvider } from '../../../src/providers';
 import { fetchJson, GoogleLiveProvider, tryGetThenPost } from '../../../src/providers/google/live';
 import { getGoogleAccessToken } from '../../../src/providers/google/util';
+import { wrapProviderWithRateLimiting } from '../../../src/scheduler/providerWrapper';
+import { RateLimitRegistry } from '../../../src/scheduler/rateLimitRegistry';
 import * as fetchModule from '../../../src/util/fetch/index';
 import { mockProcessEnv } from '../../util/utils';
 
@@ -783,6 +787,121 @@ describe('GoogleLiveProvider', () => {
       }
     },
   );
+  it('uses scoped environment credentials loaded for google:live', async () => {
+    const loaded = await loadApiProvider('google:live:gemini-2.0-flash-exp', {
+      options: { env: { GOOGLE_API_KEY: 'scoped-key' } },
+    });
+    expect((loaded as GoogleLiveProvider).getApiKey()).toBe('scoped-key');
+  });
+
+  describe.each([false, true])('image rubric grading, rate limited=%s', (rateLimited) => {
+    const model = 'gemini-3.1-flash-live-preview';
+
+    it.each([
+      undefined,
+      'live-grader',
+      `palm:live:${model}`,
+      'openai:responses:custom',
+      'anthropic:custom',
+    ])('sends native image input with grader ID %s', async (id) => {
+      const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+      const execute = vi.spyOn(registry, 'execute');
+      const loaded = await loadApiProvider(`google:live:${model}`, {
+        options: {
+          id,
+          config: {
+            apiKey: 'fixture-live-key',
+            maxRetries: 0,
+            timeoutMs: 500,
+          },
+        },
+      });
+      const grader = rateLimited ? wrapProviderWithRateLimiting(loaded, registry) : loaded;
+      vi.mocked(WebSocket).mockImplementation(function () {
+        setImmediate(() => {
+          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
+          simulateSetupMessage(mockWs);
+          simulatePartsMessage(mockWs, [{ inlineData: { mimeType: 'audio/pcm', data: 'AQI=' } }]);
+          simulateMessage(mockWs, {
+            serverContent: {
+              outputTranscription: {
+                text: JSON.stringify({ pass: true, reason: 'Fixture image response' }),
+              },
+            },
+          });
+          simulateCompletionMessage(mockWs);
+        });
+        return mockWs;
+      });
+
+      try {
+        const result = await matchesLlmRubric(
+          'Inspect the attached image',
+          '',
+          { provider: grader },
+          undefined,
+          undefined,
+          { providerResponse: { images: [{ data: 'aW1hZ2U=', mimeType: 'image/png' }] } },
+        );
+
+        expect(result.pass, result.reason).toBe(true);
+        expect(grader.id()).toBe(id || `google:live:${model}`);
+        const messages = mockWs.send.mock.calls.map(([message]) => JSON.parse(message as string));
+        expect(messages[0].setup.outputAudioTranscription).toEqual({});
+        expect(messages.slice(1)).toEqual([
+          { realtimeInput: { video: { mimeType: 'image/png', data: 'aW1hZ2U=' } } },
+          { realtimeInput: { text: expect.stringContaining('Inspect the attached image') } },
+        ]);
+        expect(execute).toHaveBeenCalledTimes(rateLimited ? 1 : 0);
+      } finally {
+        execute.mockRestore();
+        registry.dispose();
+      }
+    });
+
+    it('preserves Live API errors after sending the image', async () => {
+      const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+      const loaded = await loadApiProvider(`palm:live:${model}`, {
+        options: {
+          id: 'live-grader',
+          config: { apiKey: 'fixture-live-key', maxRetries: 0, timeoutMs: 500 },
+        },
+      });
+      const grader = rateLimited ? wrapProviderWithRateLimiting(loaded, registry) : loaded;
+      vi.mocked(WebSocket).mockImplementation(function () {
+        setImmediate(() => {
+          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
+          simulateSetupMessage(mockWs);
+          simulateMessage(mockWs, { error: { message: 'Fixture Live grading failure' } });
+        });
+        return mockWs;
+      });
+
+      try {
+        const result = await matchesLlmRubric(
+          'Inspect the attached image',
+          '',
+          { provider: grader },
+          undefined,
+          undefined,
+          { providerResponse: { images: [{ data: 'aW1hZ2U=', mimeType: 'image/png' }] } },
+        );
+        expect(result).toMatchObject({
+          pass: false,
+          score: 0,
+          reason: expect.stringContaining('Fixture Live grading failure'),
+        });
+        expect(
+          mockWs.send.mock.calls.map(([message]) => JSON.parse(message as string)),
+        ).toContainEqual({
+          realtimeInput: { video: { mimeType: 'image/png', data: 'aW1hZ2U=' } },
+        });
+      } finally {
+        registry.dispose();
+      }
+    });
+  });
+
   describe('Gemini 3.8 Live', () => {
     const extendedModel = 'gemini-3.8-live-extended-thinking';
     const emit = async (message: object) => {
@@ -822,24 +941,29 @@ describe('GoogleLiveProvider', () => {
       },
     );
 
-    it('uses explicit OAuth credentials instead of an environment API key', async () => {
-      const restoreEnv = mockProcessEnv({ GOOGLE_API_KEY: 'env-gemini-key' });
-      const credentials = '{"type":"service_account"}';
-      try {
-        vi.mocked(getGoogleAccessToken).mockResolvedValue('gemini-oauth-token');
-        provider = new GoogleLiveProvider('gemini-3.8-live', { config: { credentials } });
-        connect(() =>
-          emit({ serverContent: { outputTranscription: { text: 'Hello' }, turnComplete: true } }),
-        );
-        expect((await provider.callApi('Hello')).error).toBeUndefined();
-        expect(getGoogleAccessToken).toHaveBeenCalledWith(credentials);
-        expect(WebSocket).toHaveBeenCalledWith(
-          expect.stringContaining('?access_token=gemini-oauth-token'),
-        );
-      } finally {
-        restoreEnv();
-      }
-    });
+    it.each([{}, { apiKey: '' }, { apiKeyEnvar: 'GOOGLE_API_KEY' }])(
+      'uses explicit OAuth credentials with API key settings %j',
+      async (keyConfig) => {
+        const restoreEnv = mockProcessEnv({ GOOGLE_API_KEY: 'env-gemini-key' });
+        const credentials = '{"type":"service_account"}';
+        try {
+          vi.mocked(getGoogleAccessToken).mockResolvedValue('gemini-oauth-token');
+          provider = new GoogleLiveProvider('gemini-3.8-live', {
+            config: { credentials, ...keyConfig },
+          });
+          connect(() =>
+            emit({ serverContent: { outputTranscription: { text: 'Hello' }, turnComplete: true } }),
+          );
+          expect((await provider.callApi('Hello')).error).toBeUndefined();
+          expect(getGoogleAccessToken).toHaveBeenCalledWith(credentials);
+          expect(WebSocket).toHaveBeenCalledWith(
+            expect.stringContaining('?access_token=gemini-oauth-token'),
+          );
+        } finally {
+          restoreEnv();
+        }
+      },
+    );
 
     it('does not fall back to another identity when explicit OAuth credentials fail', async () => {
       const restoreEnv = mockProcessEnv({ GOOGLE_API_KEY: 'env-gemini-key' });
