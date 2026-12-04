@@ -517,12 +517,12 @@ async function fetchOllamaGeneration(
   });
 
   const error = getOllamaResponseError(response);
-  if (error) {
+  if (error && response.deleteFromCache) {
     // fetchWithCache only detects error keys in JSON, so evict HTTP 200 text errors.
-    await response.deleteFromCache?.();
-    return { error };
+    await waitForPromiseWithAbort(response.deleteFromCache(), signal);
   }
-  return response;
+  throwIfAborted(signal);
+  return error ? { error } : response;
 }
 
 export class OllamaCompletionProvider implements ApiProvider {

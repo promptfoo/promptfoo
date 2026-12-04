@@ -1,3 +1,5 @@
+import { setImmediate } from 'node:timers/promises';
+
 import { trace } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchWithCache } from '../../src/cache';
@@ -8,7 +10,7 @@ import {
   OllamaEmbeddingProvider,
 } from '../../src/providers/ollama';
 import * as util from '../../src/util/index';
-import { mockProcessEnv } from '../util/utils';
+import { createDeferred, mockProcessEnv } from '../util/utils';
 import { createAttributeRecordingSpan } from './openai/tracing';
 
 import type { CallApiContextParams } from '../../src/types/index';
@@ -71,6 +73,7 @@ describe.each([
   ['completion', OllamaCompletionProvider],
 ] as const)('Ollama %s cancellation', (_name, Provider) => {
   beforeEach(() => vi.resetAllMocks());
+  afterEach(() => vi.resetAllMocks());
 
   it('skips a request canceled before dispatch', async () => {
     const signal = AbortSignal.abort(new Error('canceled before dispatch'));
@@ -90,6 +93,50 @@ describe.each([
       new Provider('test').callApi('hello', undefined, { abortSignal: controller.signal }),
     ).rejects.toThrow('canceled during dispatch');
     expect(vi.mocked(fetchWithCache).mock.calls[0][1]?.signal).toBe(controller.signal);
+  });
+
+  it('honors cancellation when the response is ready', async () => {
+    const controller = new AbortController();
+    const reason = new Error('canceled as the response arrived');
+    vi.mocked(fetchWithCache).mockImplementationOnce(async () => {
+      controller.abort(reason);
+      return createStreamResponse('{"response":"hi","message":{"content":"hi"},"done":true}');
+    });
+
+    await expect(
+      new Provider('test').callApi('hello', undefined, { abortSignal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError', cause: reason });
+  });
+
+  it('stops waiting for cache eviction after cancellation', async () => {
+    const controller = new AbortController();
+    const reason = new Error('canceled during cache eviction');
+    const evictionStarted = createDeferred<void>();
+    const evictionFinished = createDeferred<void>();
+    const deleteFromCache = vi.fn(() => {
+      evictionStarted.resolve();
+      return evictionFinished.promise;
+    });
+    vi.mocked(fetchWithCache).mockResolvedValueOnce({
+      ...createStreamResponse('{"error":"generation failed"}'),
+      deleteFromCache,
+    });
+
+    const call = new Provider('test').callApi('hello', undefined, {
+      abortSignal: controller.signal,
+    });
+    try {
+      await evictionStarted.promise;
+      controller.abort(reason);
+      // The call must settle while the eviction promise is still pending.
+      await expect(Promise.race([call, setImmediate()])).rejects.toMatchObject({
+        name: 'AbortError',
+        cause: reason,
+      });
+      expect(deleteFromCache).toHaveBeenCalledTimes(1);
+    } finally {
+      evictionFinished.resolve();
+    }
   });
 });
 
