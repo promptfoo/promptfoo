@@ -62,6 +62,8 @@ export class PythonProvider implements ApiProvider {
   private scriptPath: string;
   private functionName: string | null;
   private isInitialized: boolean = false;
+  // Loaded config values can contain file URLs as application data.
+  private resolvedConfig?: PythonProviderConfig;
   private initializationPromise: Promise<void> | null = null;
   private initializationGeneration = 0;
   public label: string | undefined;
@@ -106,14 +108,15 @@ export class PythonProvider implements ApiProvider {
     this.initializationPromise = (async () => {
       let pool: PythonWorkerPool | undefined;
       try {
-        const config = await processConfigFileReferences(
-          this.config,
-          this.options?.config.basePath || '',
-        );
+        // Yield before setup so its error handler can clear the stored initialization promise.
+        const config = await (this.config === this.resolvedConfig
+          ? this.config
+          : processConfigFileReferences(this.config, this.options?.config.basePath || ''));
         if (generation !== this.initializationGeneration) {
           throw new Error('Python provider initialization interrupted by cleanup');
         }
         this.config = config;
+        this.resolvedConfig = config;
 
         // Initialize worker pool
         const workerCount = this.getWorkerCount();

@@ -71,6 +71,7 @@ describe('PythonProvider with file references', () => {
       };
 
     vi.clearAllMocks();
+    vi.mocked(processConfigFileReferences).mockReset();
     // Reset mock pool
     mocks.PythonWorkerPoolMock.mockClear();
     mockPoolInstance.initialize.mockReset();
@@ -154,14 +155,17 @@ describe('PythonProvider with file references', () => {
     expect(provider.config).toEqual(mockProcessedConfig);
   });
 
-  it('should handle errors during config reference processing', async () => {
+  it('retries failed config reference processing', async () => {
     const mockConfig = {
       settings: 'file://settings.json',
       basePath: '/base/path',
     };
 
     const mockError = new Error('Failed to load file');
-    vi.mocked(processConfigFileReferences).mockRejectedValue(mockError);
+    const resolved = { settings: { storageUri: 'file://store.db' } };
+    vi.mocked(processConfigFileReferences)
+      .mockRejectedValueOnce(mockError)
+      .mockResolvedValueOnce(resolved);
 
     const provider = new PythonProvider('test.py', {
       id: 'test',
@@ -175,7 +179,12 @@ describe('PythonProvider with file references', () => {
       expect.objectContaining(mockConfig),
       expect.any(String),
     );
-    expect(provider['isInitialized']).toBeFalsy();
+    expect(mockPoolInstance.initialize).not.toHaveBeenCalled();
+
+    await provider.initialize();
+
+    expect(processConfigFileReferences).toHaveBeenCalledTimes(2);
+    expect(provider.config).toBe(resolved);
   });
 
   it('should process config references before calling API', async () => {
@@ -207,14 +216,13 @@ describe('PythonProvider with file references', () => {
     expect(provider.config).toEqual(mockProcessedConfig);
   });
 
-  it('should only process config references once', async () => {
+  it('keeps resolved config across worker restarts and resolves a replacement config', async () => {
     const mockConfig = {
       settings: 'file://settings.json',
     };
 
-    vi.mocked(processConfigFileReferences).mockResolvedValue({
-      settings: { processed: true },
-    });
+    const resolved = { settings: { storageUri: 'file://store.db' } };
+    vi.mocked(processConfigFileReferences).mockResolvedValueOnce(resolved);
 
     const provider = new PythonProvider('test.py', {
       id: 'test',
@@ -225,11 +233,40 @@ describe('PythonProvider with file references', () => {
     });
     providers.push(provider);
 
-    await provider.initialize();
-    await provider.initialize();
+    await Promise.all([provider.initialize(), provider.initialize()]);
+    await provider.shutdown();
     await provider.initialize();
 
     expect(processConfigFileReferences).toHaveBeenCalledTimes(1);
+    expect(provider.config).toBe(resolved);
+    expect(mockPoolInstance.initialize).toHaveBeenCalledTimes(2);
+
+    await provider.shutdown();
+    const replacement = { settings: 'file://replacement.json' };
+    const resolvedReplacement = { settings: { storageUri: 'file://replacement.db' } };
+    vi.mocked(processConfigFileReferences).mockResolvedValueOnce(resolvedReplacement);
+    provider.config = replacement;
+    await provider.initialize();
+    expect(processConfigFileReferences).toHaveBeenLastCalledWith(replacement, '/base/path');
+    expect(processConfigFileReferences).toHaveBeenCalledTimes(2);
+    expect(provider.config).toBe(resolvedReplacement);
+  });
+
+  it('retries after a synchronous setup error when restarting a worker pool', async () => {
+    vi.mocked(processConfigFileReferences).mockResolvedValueOnce({});
+    const provider = new PythonProvider('test.py');
+    providers.push(provider);
+    await provider.initialize();
+    await provider.shutdown();
+
+    vi.mocked(path.resolve).mockImplementationOnce(() => {
+      throw new Error('Could not resolve the script path');
+    });
+    await expect(provider.initialize()).rejects.toThrow('Could not resolve the script path');
+    await expect(provider.initialize()).resolves.toBeUndefined();
+
+    expect(mockPoolInstance.initialize).toHaveBeenCalledTimes(2);
+    expect(processConfigFileReferences).toHaveBeenCalledOnce();
   });
 
   it('should pass the loaded config to python script execution', async () => {
