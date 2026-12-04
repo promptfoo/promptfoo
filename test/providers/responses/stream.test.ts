@@ -149,6 +149,31 @@ describe('Responses stream transport', () => {
     },
   );
 
+  it.each(['completed', 'incomplete'])(
+    'keeps the confirmed %s output after a malformed trailing frame',
+    async (status) => {
+      const terminal = {
+        ...completed,
+        status,
+        ...(status === 'incomplete' ? { incomplete_details: { reason: 'max_output_tokens' } } : {}),
+      };
+      const response = new Response(
+        [
+          'data: {"type":"response.output_text.delta","delta":"draft"}',
+          `data: ${JSON.stringify({ type: `response.${status}`, ...terminal })}`,
+          'data: {',
+        ].join('\n\n'),
+      );
+      const onResponse = vi.fn();
+      await expect(
+        readResponsesStream(response, 'fixture', logger, onResponse, {
+          requireTerminalEvent: true,
+        }),
+      ).resolves.toMatchObject(terminal);
+      expect(onResponse).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(terminal));
+    },
+  );
+
   it.each([false, true])(
     'preserves a terminal failure after malformed data with preserveFailedOutput=%s',
     async (preserveFailedOutput) => {

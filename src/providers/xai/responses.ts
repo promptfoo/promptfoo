@@ -469,6 +469,7 @@ export class XAIResponsesProvider implements ApiProvider {
             },
             body: JSON.stringify(body),
             signal,
+            omitResponseBodyFromLogs: true,
           });
 
           status = response.status;

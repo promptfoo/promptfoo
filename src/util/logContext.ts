@@ -14,6 +14,7 @@ export interface RequestLogOptions {
   requestMethod: string;
   response?: Response | null;
   error?: boolean;
+  omitResponseBody?: boolean;
 }
 
 export async function requestLogContext({
@@ -21,11 +22,13 @@ export async function requestLogContext({
   requestBody,
   requestMethod,
   response,
+  omitResponseBody,
 }: RequestLogOptions) {
   let responseText = '';
   // Do not tee SSE streams. Bound other bodies too, since gateways can mislabel them.
   if (
     response &&
+    !omitResponseBody &&
     !response.headers?.get('content-type')?.toLowerCase().includes('text/event-stream')
   ) {
     try {

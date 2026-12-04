@@ -221,6 +221,7 @@ export async function monkeyPatchFetch(
 
   const {
     restrictCloudAuthRedirects: restrictRedirects,
+    omitResponseBodyFromLogs,
     ...opts
   }: FetchOptions & {
     dispatcher?: Pick<Dispatcher, 'dispatch'>;
@@ -277,6 +278,7 @@ export async function monkeyPatchFetch(
         requestBody: originalBody,
         requestMethod: opts.method || 'GET',
         response,
+        omitResponseBody: omitResponseBodyFromLogs,
       });
     }
 

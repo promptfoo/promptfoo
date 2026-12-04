@@ -41,6 +41,13 @@ const MAX_STREAM_EVENTS = 100_000;
 
 type StreamErrorClassification = 'refusal' | 'content_policy_violation' | 'potential' | 'technical';
 
+function getResponseSnapshot(event: ResponsesStreamEvent) {
+  if (event.response && typeof event.response === 'object' && !Array.isArray(event.response)) {
+    return event.response;
+  }
+  return Array.isArray(event.output) ? event : undefined;
+}
+
 export function isRootFinalAnswer(item: ResponseOutputItem | null | undefined): boolean {
   return (
     item?.type === 'message' &&
@@ -267,17 +274,16 @@ export async function readResponsesStream(
       return;
     }
 
-    if (event.response && typeof event.response === 'object') {
-      latestResponse = event.response;
+    const snapshot = getResponseSnapshot(event);
+    if (snapshot) {
+      latestResponse = snapshot;
       snapshotType = event.type;
       hasTerminalResponse =
-        ['completed', 'incomplete', 'failed'].includes(latestResponse.status) &&
-        event.type === `response.${latestResponse.status}`;
-      onResponse?.(latestResponse);
-    } else if (Array.isArray(event.output)) {
-      latestResponse = event;
-      snapshotType = event.type;
-      hasTerminalResponse = false;
+        ['completed', 'incomplete', 'failed'].includes(snapshot.status) &&
+        event.type === `response.${snapshot.status}`;
+      if (hasTerminalResponse || snapshot === event.response) {
+        onResponse?.(snapshot);
+      }
     }
 
     // Multi-agent deltas can mix text from the root and its children. The terminal
@@ -300,14 +306,18 @@ export async function readResponsesStream(
   await readFrames(response.body, providerName, processChunk, options?.signal);
 
   if (malformedEvent && (latestResponse || outputText)) {
-    // Only a completed snapshot can confirm output across a gap. Keep terminal failures
-    // and explicit policy errors, but never supplement them with unconfirmed deltas.
+    // Keep confirmed snapshots and policy errors without supplementing them with deltas.
     outputText = '';
     const status =
       latestResponse?.status ?? (snapshotType === 'response.completed' ? 'completed' : undefined);
+    const isLengthLimited =
+      status === 'incomplete' &&
+      latestResponse.incomplete_details?.reason === 'max_output_tokens' &&
+      hasTerminalResponse;
     const confirmed =
-      (status === 'completed' || (status === 'failed' && latestResponse.error)) &&
-      (!snapshotType || snapshotType === `response.${status}`);
+      isLengthLimited ||
+      ((status === 'completed' || (status === 'failed' && latestResponse.error)) &&
+        (!snapshotType || snapshotType === `response.${status}`));
     if (!confirmed) {
       if (!pendingError) {
         throw new Error(`${providerName} streaming response contains malformed SSE data`);

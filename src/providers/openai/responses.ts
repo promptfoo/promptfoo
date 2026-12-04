@@ -1531,6 +1531,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
                 body: request.body,
                 ...(request.getAuthHeaders ? { getAuthHeaders: request.getAuthHeaders } : {}),
                 signal: controller.signal,
+                omitResponseBodyFromLogs: true,
               },
               timeout,
               config.maxRetries,
@@ -1543,8 +1544,8 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
                 'OpenAI',
                 logger,
                 (streamedResponse) => {
-                  if (typeof streamedResponse.id === 'string') {
-                    backgroundResponseId = streamedResponse.id;
+                  if (typeof streamedResponse.id === 'string' && streamedResponse.id) {
+                    backgroundResponseId ??= streamedResponse.id;
                     if (abortSignal?.aborted || streamTimedOut) {
                       controller.abort(abortSignal?.reason);
                     }
@@ -1601,7 +1602,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         try {
           const response = await fetchWithRetries(
             url,
-            { ...request, signal },
+            { ...request, signal, omitResponseBodyFromLogs: true },
             timeout,
             config.maxRetries,
           );

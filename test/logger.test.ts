@@ -1049,6 +1049,21 @@ describe('logger', () => {
       expect(mockLogger.debug.mock.calls[0][0].message).not.toContain('private');
     });
 
+    it('omits explicitly streamed response bodies even with a misleading content type', async () => {
+      const response = new Response('data: {"access_token":"private-fixture"}');
+      const clone = vi.spyOn(response, 'clone');
+      await logger.logRequestResponse({
+        url: 'https://api.example.com',
+        requestBody: null,
+        requestMethod: 'POST',
+        response,
+        omitResponseBody: true,
+      });
+      expect(clone).not.toHaveBeenCalled();
+      expect(mockLogger.debug.mock.calls[0][0].message).toContain('200');
+      expect(mockLogger.debug.mock.calls[0][0].message).not.toContain('private-fixture');
+    });
+
     it('bounds mislabeled response bodies without waiting for the other tee reader', async () => {
       const response = new Response(
         JSON.stringify({

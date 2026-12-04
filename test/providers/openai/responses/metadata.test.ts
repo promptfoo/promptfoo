@@ -218,6 +218,7 @@ describe('OpenAiResponsesProvider HTTP metadata', () => {
       expect.any(String),
       expect.objectContaining({
         body: expect.stringContaining('"stream":true'),
+        omitResponseBodyFromLogs: true,
       }),
       expect.any(Number),
       undefined,
@@ -233,7 +234,8 @@ describe('OpenAiResponsesProvider HTTP metadata', () => {
       let loggingRead: Promise<string> | undefined;
       const cancellationSignals: boolean[] = [];
       const closeTransport = vi.fn(() => finishResponse());
-      vi.mocked(cache.fetchWithCache).mockImplementation(async () => {
+      vi.mocked(cache.fetchWithCache).mockImplementation(async (url) => {
+        expect(url).toBe('https://api.openai.com/v1/responses/resp_fixture/cancel');
         cancellationSignals.push(signal?.aborted === true);
         return { data: { status: 'cancelled' }, cached: false, status: 200, statusText: 'OK' };
       });
@@ -251,9 +253,16 @@ describe('OpenAiResponsesProvider HTTP metadata', () => {
               };
               controller.enqueue(
                 new TextEncoder().encode(
-                  (background
-                    ? 'data: {"type":"response.created","response":{"id":"resp_fixture","status":"in_progress"}}\n\n'
-                    : '') + 'data: {"type":"error","message":"fixture failure"}\n\n',
+                  [
+                    ...(background
+                      ? [
+                          'data: {"type":"response.created","response":{"id":"resp_fixture","status":"in_progress"}}',
+                          'data: {"type":"response.in_progress","response":{"id":"resp_other","status":"in_progress"}}',
+                        ]
+                      : []),
+                    'data: {"type":"error","message":"fixture failure"}',
+                    '',
+                  ].join('\n\n'),
                 ),
               );
             },
