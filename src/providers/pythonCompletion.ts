@@ -8,7 +8,6 @@ import logger from '../logger';
 import { getConfiguredPythonPath } from '../python/pythonUtils';
 import { PythonWorkerPool } from '../python/workerPool';
 import { sha256 } from '../util/createHash';
-import { waitForPromiseWithAbort } from '../util/fetch/requestSignal';
 import { processConfigFileReferences } from '../util/fileReference';
 import { parsePathOrGlob } from '../util/index';
 import { safeJsonStringify } from '../util/json';
@@ -20,6 +19,7 @@ import {
   hasScriptResultError,
   validateScriptResult,
 } from './scriptResult';
+import { waitForPromiseWithAbort } from './shared';
 
 import type {
   ApiProvider,
