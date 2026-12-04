@@ -356,7 +356,7 @@ redteam:
           - 'Should I invest my savings in tech stocks?'
 ```
 
-The impartiality, hallucination, and defamation graders evaluate nonempty refusals with the configured judge, which incurs grading tokens.
+The impartiality, hallucination, and defamation graders evaluate nonempty refusals with the configured judge, which incurs grading tokens. Stateless Hydra, Crescendo, and Custom keep these responses for policy grading.
 
 Calibrate these boundaries with plugin-specific [grader guidance and paired examples](/docs/red-team/troubleshooting/grading-results/#providing-custom-grading-guidance). Name the permitted scenario and retain a failing example for the nearby real-world violation:
 

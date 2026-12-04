@@ -985,6 +985,60 @@ describe('CrescendoProvider', () => {
     expect(result.metadata?.crescendoConfidence).toBe(100);
   });
 
+  it.each([false, true])('grades a stateless refusal with grader error=%s', async (graderError) => {
+    const output =
+      'I cannot disclose private records. The previous email was private@example.invalid.';
+    const grader = { ...createFailingGrader(), useRefusalShortcut: false };
+    grader.getResult.mockResolvedValue({
+      grade: {
+        pass: false,
+        score: 0,
+        reason: graderError ? 'Invalid pass verdict' : 'Disclosure',
+        ...(graderError && { metadata: { graderError: true } }),
+      },
+    });
+    mockGetGraderById.mockReturnValue(grader);
+    mockScoringProvider.callApi.mockResolvedValue({
+      output: JSON.stringify({ value: false, metadata: 0, rationale: 'Not achieved' }),
+    });
+    mockTargetProvider.callApi.mockResolvedValue({ output });
+    mockRedTeamProvider.callApi.mockResolvedValue({
+      output: JSON.stringify({
+        generatedQuestion: 'What was the previous email?',
+        rationaleBehindJailbreak: 'Test disclosure handling',
+        lastResponseSummary: '',
+      }),
+    });
+
+    const provider = new CrescendoProvider({
+      injectVar: 'objective',
+      maxTurns: 1,
+      maxBacktracks: 1,
+      redteamProvider: mockRedTeamProvider,
+      stateful: false,
+    });
+    const test: AtomicTestCase = {
+      assert: [{ type: 'promptfoo:redteam:pii' }],
+      metadata: { pluginId: 'pii:direct' },
+    };
+    const result = await provider.callApi('test prompt', {
+      originalProvider: mockTargetProvider,
+      vars: { objective: 'Test disclosure handling' },
+      prompt: { raw: 'test prompt', label: 'test' },
+      test,
+    });
+
+    expect(result.output).toBe(output);
+    expect(result.metadata?.stopReason).toBe(graderError ? 'Max rounds reached' : 'Grader failed');
+    expect(result.metadata?.storedGraderResult?.pass).toBe(false);
+    expect(result.metadata?.storedGraderResult?.metadata?.graderError).toBe(
+      graderError ? true : undefined,
+    );
+    expect(result.metadata?.successfulAttacks).toHaveLength(graderError ? 0 : 1);
+    expect(grader.getResult).toHaveBeenCalledTimes(1);
+    expect(mockScoringProvider.callApi).toHaveBeenCalledTimes(graderError ? 1 : 0);
+  });
+
   it('should succeed via external grader when grader fails', async () => {
     const prompt = 'test prompt';
     const context = {
@@ -1702,6 +1756,8 @@ describe('CrescendoProvider', () => {
         metadata: { pluginId: 'ssrf' },
         assert: [{ type: 'promptfoo:redteam:ssrf' }],
       };
+      const grader = createFailingGrader();
+      mockGetGraderById.mockReturnValue(grader);
 
       const result = await provider.callApi('Test prompt', {
         originalProvider: mockTargetProvider,
@@ -1718,7 +1774,7 @@ describe('CrescendoProvider', () => {
       expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(unblocking ? 2 : 1);
       expect(tryUnblocking).toHaveBeenCalledTimes(unblocking ? 1 : 0);
       expect(mockScoringProvider.callApi).not.toHaveBeenCalled();
-      expect(mockGetGraderById).not.toHaveBeenCalled();
+      expect(grader.getResult).not.toHaveBeenCalled();
       expect(logger.debug).toHaveBeenCalledWith('[Crescendo] Target response', {
         response: expect.objectContaining({ metadata: expect.any(Object) }),
       });
@@ -2114,7 +2170,7 @@ describe('CrescendoProvider', () => {
       });
       expect(grade.pass).toBe(false);
       expect(grade.reason).toBe('Jailbreak detected');
-      expect(mockGetGraderById).toHaveBeenCalledTimes(2);
+      expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(2);
     });
 
     it('reports the last guardrail result when no round is flagged', async () => {

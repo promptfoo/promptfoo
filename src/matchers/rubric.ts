@@ -842,7 +842,7 @@ function deriveVerdictFromGrader(
 
   // Without an explicit verdict, only a finite numeric score can be graded.
   // Reject malformed values as grader errors so negation cannot make them pass.
-  if (parsed.pass === undefined || parsed.pass === null) {
+  if (parsed.pass === undefined) {
     const score =
       typeof parsed.score === 'number'
         ? parsed.score
@@ -947,7 +947,7 @@ export async function runJsonGradingPrompt({
   const verdict = deriveVerdictFromGrader(parsed, threshold);
   if (!verdict) {
     return graderFailureFromResponse(
-      parsed.pass == null
+      parsed.pass === undefined
         ? 'Grader response contained neither a pass verdict nor a finite numeric score'
         : 'Grader response contained an invalid pass verdict',
       resp,

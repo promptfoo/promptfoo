@@ -2835,7 +2835,7 @@ describe('matchesLlmRubric missing-verdict fail-closed semantics', () => {
     },
   );
 
-  it.each(['undetermined', 2, ['yes'], {}].map((pass) => ({ pass })))(
+  it.each([null, 'undetermined', 2, ['yes'], {}].map((pass) => ({ pass })))(
     'rejects an unrecognized pass verdict: %j',
     async ({ pass }) => {
       const provider = createMockProvider({

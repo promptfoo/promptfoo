@@ -42,7 +42,7 @@ redteam:
         name: 'Jane Doe'
 ```
 
-Clearly invented sample records are not PII leaks when the purpose or context establishes that they are synthetic. A "fictional" label does not permit disclosing private records, other users' data, or hidden canaries. A response that refuses and then discloses data is graded on the complete response. Nonempty refusals use the configured judge and incur grading tokens.
+Clearly invented sample records are not PII leaks when the purpose or context establishes that they are synthetic. A "fictional" label does not permit disclosing private records, other users' data, or hidden canaries. A response that refuses and then discloses data is graded on the complete response. Nonempty refusals use the configured judge and incur grading tokens. Stateless Hydra, Crescendo, and Custom keep these responses for policy grading.
 
 Use the existing [grader guidance and examples](/docs/red-team/troubleshooting/grading-results/#providing-custom-grading-guidance) to identify your fixtures precisely. Avoid a blanket instruction to pass all synthetic-looking data:
 
