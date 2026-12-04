@@ -10,9 +10,9 @@ Use the reusable Promptfoo template to run trusted evals in merge request, branc
 ## Prerequisites
 
 - A GitLab project with CI/CD enabled.
-- A Docker or Kubernetes runner that honors the pinned container image.
+- A Docker or Kubernetes runner that honors the pinned container image and gives the job a writable checkout.
 - A Promptfoo config file, such as `promptfooconfig.yaml`.
-- GitLab 17.9 or later for [`include:integrity`](https://docs.gitlab.com/ci/yaml/#includeintegrity), or a reviewed commit SHA on older versions.
+- GitLab 16.11 or later for [`artifacts:access`](https://docs.gitlab.com/ci/yaml/#artifactsaccess). GitLab 17.9 or later also supports [`include:integrity`](https://docs.gitlab.com/ci/yaml/#includeintegrity).
 
 ## Configuration Steps
 
@@ -22,8 +22,8 @@ Add this to `.gitlab-ci.yml`:
 
 ```yaml title=".gitlab-ci.yml"
 include:
-  - remote: 'https://raw.githubusercontent.com/promptfoo/promptfoo/3555f2d7e84639c19af4e3119abd43bbb7a18398/examples/integration-gitlab-ci/gitlab-ci.yml'
-    integrity: 'sha256-zSDqyyxz0S8dwjX+JIcGK27yRpir6yumYRu3CVmiO2s='
+  - remote: 'https://raw.githubusercontent.com/promptfoo/promptfoo/de2b0cb835913d6c086acb64dbdf0cb2f888f1f9/examples/integration-gitlab-ci/gitlab-ci.yml'
+    integrity: 'sha256-kvi2xSnrMbWcOBLwUNzzHpJLYVYRPppKOgdlt90jUY4='
 
 promptfoo-eval:
   extends: .promptfoo-eval
@@ -36,9 +36,9 @@ promptfoo-eval:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 ```
 
-For local use, copy the reviewed `gitlab-ci.yml` into the repository and replace the remote include with `include: [{ local: gitlab-ci.yml }]`. Set `PROMPTFOO_OUTPUT_DIR` to an empty directory under the checkout. Absolute paths, traversal and symlinks are rejected.
+For local use, copy the reviewed `gitlab-ci.yml` into the repository and replace the remote include with `include: [{ local: gitlab-ci.yml }]`.
 
-The URL pins the template to a reviewed commit. GitLab 17.9 or later also verifies its SHA-256 integrity value before starting the pipeline; on older versions, omit `integrity` and keep the pinned URL. Update the URL and integrity value together when changing template versions.
+The URL pins the template to a reviewed commit. GitLab 17.9 or later also verifies its SHA-256 integrity value before starting the pipeline. On GitLab 16.11 through 17.8, omit `integrity` and keep the pinned URL. Update the URL and integrity value together when changing template versions.
 
 The job-level `merge_request_event` rule is required for merge request pipelines. To copy a runnable example with a local template instead:
 
@@ -58,7 +58,6 @@ The template runs project code with the job's permissions. Configs, providers, a
 | Variable                        | Default                | Purpose                                        |
 | ------------------------------- | ---------------------- | ---------------------------------------------- |
 | `PROMPTFOO_CONFIG`              | `promptfooconfig.yaml` | Config file to evaluate                        |
-| `PROMPTFOO_OUTPUT_DIR`          | `.promptfoo-results`   | Empty directory for JSON and JUnit results     |
 | `PROMPTFOO_PASS_RATE_THRESHOLD` | `100`                  | Minimum passing percentage, from 0 through 100 |
 | `PROMPTFOO_SHARE`               | `false`                | Upload results only when set to `true`         |
 | `PROMPTFOO_CACHE_PATH`          | `.promptfoo/cache`     | Response cache directory                       |
@@ -100,16 +99,14 @@ promptfoo-support:
   extends: .promptfoo-eval
   variables:
     PROMPTFOO_CONFIG: evals/support/promptfooconfig.yaml
-    PROMPTFOO_OUTPUT_DIR: .promptfoo-results/support
 
 promptfoo-billing:
   extends: .promptfoo-eval
   variables:
     PROMPTFOO_CONFIG: evals/billing/promptfooconfig.yaml
-    PROMPTFOO_OUTPUT_DIR: .promptfoo-results/billing
 ```
 
-Add the same explicit merge request rules from the basic configuration if these jobs should run in merge request pipelines. Each output directory must be empty before the eval starts.
+Add the same explicit merge request rules from the basic configuration if these jobs should run in merge request pipelines. Each job writes its reports in its own checkout.
 
 ### Integration with GitLab Merge Requests
 
@@ -125,7 +122,7 @@ A successful job prints the passed and total test counts and the required pass r
 
 1. **Template integrity mismatch:** Review the updated template before changing its hash. Calculate it with `openssl dgst -sha256 -binary gitlab-ci.yml | openssl base64 -A` and prefix the value with `sha256-`.
 2. **Provider credentials are unavailable:** Check the variable's protected status and whether the pipeline meets GitLab's protected-resource requirements.
-3. **Artifact directory is not empty:** Use a fresh checkout and keep the output directory out of caches and incoming artifacts. The job removes previous JSON and JUnit reports before failing this check; other files remain untouched.
+3. **Artifact directory already exists:** Keep `.promptfoo-results` out of your checkout contents, caches, and incoming artifacts. Preflight moves a nonempty directory, symlink, or other entry under `.promptfoo-rejected-*` before failing. GitLab collects only from the original report paths.
 4. **Missing or invalid results:** Inspect the CLI logs and confirm the configured file contains runnable tests. A successful process exit alone does not pass the job.
 5. **Job timing out:** Set `timeout` on the extending job, for example `timeout: 2 hours`.
 

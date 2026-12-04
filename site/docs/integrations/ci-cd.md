@@ -223,8 +223,8 @@ See our [detailed GitLab CI guide](/docs/integrations/gitlab-ci).
 
 ```yaml title=".gitlab-ci.yml"
 include:
-  - remote: 'https://raw.githubusercontent.com/promptfoo/promptfoo/3555f2d7e84639c19af4e3119abd43bbb7a18398/examples/integration-gitlab-ci/gitlab-ci.yml'
-    integrity: 'sha256-zSDqyyxz0S8dwjX+JIcGK27yRpir6yumYRu3CVmiO2s='
+  - remote: 'https://raw.githubusercontent.com/promptfoo/promptfoo/de2b0cb835913d6c086acb64dbdf0cb2f888f1f9/examples/integration-gitlab-ci/gitlab-ci.yml'
+    integrity: 'sha256-kvi2xSnrMbWcOBLwUNzzHpJLYVYRPppKOgdlt90jUY4='
 
 promptfoo-eval:
   extends: .promptfoo-eval

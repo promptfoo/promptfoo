@@ -1,3 +1,4 @@
+import assert from 'assert';
 import { spawn } from 'child_process';
 import { createHash } from 'crypto';
 import fs from 'fs';
@@ -27,6 +28,7 @@ describeUnix('GitLab CI integration example', () => {
       `import fs from 'node:fs';
 const args = process.argv.slice(2);
 fs.writeFileSync('arguments.json', JSON.stringify(args));
+fs.writeFileSync('cli-threshold.txt', process.env.PROMPTFOO_PASS_RATE_THRESHOLD);
 if (process.env.TEST_RESULT !== 'missing') {
   fs.writeFileSync(args[args.indexOf('--output') + 1], process.env.TEST_RESULT);
 }
@@ -48,7 +50,6 @@ process.exitCode = Number(process.env.TEST_EXIT_CODE ?? 0);
         const child = spawn('/bin/sh', ['-ec', job.script.join('\n')], {
           cwd: tempDir,
           env: {
-            ...process.env,
             ...job.variables,
             CI_PROJECT_DIR: tempDir,
             PATH: `${binDir}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
@@ -85,7 +86,8 @@ process.exitCode = Number(process.env.TEST_EXIT_CODE ?? 0);
       when: 'always',
       access: 'developer',
       expire_in: '1 week',
-      reports: { junit: '$PROMPTFOO_OUTPUT_DIR/results.junit.xml' },
+      paths: ['.promptfoo-results/results.json', '.promptfoo-results/results.junit.xml'],
+      reports: { junit: '.promptfoo-results/results.junit.xml' },
     });
   });
 
@@ -111,29 +113,22 @@ process.exitCode = Number(process.env.TEST_EXIT_CODE ?? 0);
     });
   });
 
-  it.each(['.', '../other', '.git', 'alias', 'alias/nested', 'absolute'])(
-    'rejects %s before creating or removing artifacts',
-    async (output) => {
-      const project = path.join(tempDir, 'project');
-      const other = path.join(tempDir, 'other');
-      fs.mkdirSync(project);
-      fs.mkdirSync(other);
-      fs.symlinkSync(other, path.join(project, 'alias'));
-      fs.writeFileSync(path.join(other, 'results.json'), 'keep');
-      const result = await run({
-        CI_PROJECT_DIR: project,
-        PROMPTFOO_OUTPUT_DIR: output === 'absolute' ? other : output,
-      });
-      expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain('relative directory');
-      expect(fs.readFileSync(path.join(other, 'results.json'), 'utf8')).toBe('keep');
-      expect(fs.existsSync(path.join(other, 'nested'))).toBe(false);
-    },
-  );
+  it('moves a symlink out of the artifact paths without touching its target', async () => {
+    const project = path.join(tempDir, 'project');
+    const other = path.join(tempDir, 'other');
+    fs.mkdirSync(project);
+    fs.mkdirSync(other);
+    fs.symlinkSync(other, path.join(project, '.promptfoo-results'));
+    fs.writeFileSync(path.join(other, 'results.json'), 'keep');
+    fs.writeFileSync(path.join(other, 'results.junit.xml'), '<testsuites />');
 
-  it('allows a fresh nested output directory in the checkout', async () => {
-    expect((await run({ PROMPTFOO_OUTPUT_DIR: 'artifacts/eval' })).status).toBe(0);
-    expect(fs.existsSync(path.join(tempDir, 'artifacts/eval/results.json'))).toBe(true);
+    expect((await run({ CI_PROJECT_DIR: project })).status).toBe(1);
+    expect(fs.existsSync(path.join(project, 'arguments.json'))).toBe(false);
+    for (const artifact of job.artifacts.paths) {
+      expect(fs.existsSync(path.join(project, artifact))).toBe(false);
+    }
+    expect(fs.readFileSync(path.join(other, 'results.json'), 'utf8')).toBe('keep');
+    expect(fs.readFileSync(path.join(other, 'results.junit.xml'), 'utf8')).toBe('<testsuites />');
   });
 
   it.each(['false', 'true'])('passes explicit sharing=%s to the CLI', async (share) => {
@@ -151,7 +146,7 @@ process.exitCode = Number(process.env.TEST_EXIT_CODE ?? 0);
     );
   });
 
-  it.each(['yes', '1'])('rejects invalid sharing setting %j', async (share) => {
+  it.each(['yes', '1', ''])('rejects invalid sharing setting %j', async (share) => {
     const result = await run({ PROMPTFOO_SHARE: share });
     expect(result.status).toBe(1);
   });
@@ -167,6 +162,8 @@ process.exitCode = Number(process.env.TEST_EXIT_CODE ?? 0);
   it.each([
     { stats: { successes: 1, failures: 1, errors: 0 }, threshold: '100', expected: 1 },
     { stats: { successes: 1, failures: 1, errors: 0 }, threshold: '50', expected: 0 },
+    { stats: { successes: 29, failures: 71, errors: 0 }, threshold: '29', expected: 0 },
+    { stats: { successes: 29, failures: 71, errors: 0 }, threshold: '29.01', expected: 1 },
     { stats: { successes: 1, failures: 0, errors: 1 }, threshold: '100', expected: 1 },
   ])(
     'checks exported results independently at threshold $threshold',
@@ -176,6 +173,7 @@ process.exitCode = Number(process.env.TEST_EXIT_CODE ?? 0);
         PROMPTFOO_PASS_RATE_THRESHOLD: threshold,
       });
       expect(result.status).toBe(expected);
+      expect(fs.readFileSync(path.join(tempDir, 'cli-threshold.txt'), 'utf8')).toBe('0');
     },
   );
 
@@ -193,21 +191,28 @@ process.exitCode = Number(process.env.TEST_EXIT_CODE ?? 0);
     expect((await run({ TEST_EXIT_CODE: '7' })).status).toBe(7);
   });
 
-  it('supports an explicit output directory', async () => {
+  it('keeps the report paths fixed even if an output directory variable is set', async () => {
     expect((await run({ PROMPTFOO_OUTPUT_DIR: 'custom-results' })).status).toBe(0);
-    expect(fs.existsSync(path.join(tempDir, 'custom-results/results.json'))).toBe(true);
+    expect(fs.existsSync(path.join(tempDir, 'custom-results'))).toBe(false);
+    expect(fs.existsSync(path.join(tempDir, job.artifacts.paths[0]))).toBe(true);
   });
 
   it('requires a fresh artifact directory', async () => {
     const outputDir = path.join(tempDir, '.promptfoo-results');
     fs.mkdirSync(outputDir);
     fs.writeFileSync(path.join(outputDir, 'previous.json'), '{}');
-    fs.writeFileSync(path.join(outputDir, 'results.json'), '{"previous":true}');
+    fs.mkdirSync(path.join(outputDir, 'results.json'));
     fs.writeFileSync(path.join(outputDir, 'results.junit.xml'), '<testsuites />');
     expect((await run()).status).toBe(1);
     expect(fs.existsSync(path.join(tempDir, 'arguments.json'))).toBe(false);
     expect(fs.existsSync(path.join(outputDir, 'results.json'))).toBe(false);
     expect(fs.existsSync(path.join(outputDir, 'results.junit.xml'))).toBe(false);
-    expect(fs.existsSync(path.join(outputDir, 'previous.json'))).toBe(true);
+    const quarantineDir = fs
+      .readdirSync(tempDir)
+      .find((name) => name.startsWith('.promptfoo-rejected-'));
+    assert(quarantineDir);
+    expect(
+      fs.readFileSync(path.join(tempDir, quarantineDir, '.promptfoo-results', 'previous.json'), 'utf8'),
+    ).toBe('{}');
   });
 });
