@@ -42,12 +42,29 @@ describe('WebhookProvider', () => {
   });
 
   describe('callApi', () => {
+    it.each([400, 500])('rejects HTTP %i even when the body contains output', async (status) => {
+      vi.mocked(fetchWithCache).mockResolvedValue({
+        ...createMockFetchResponse({ output: 'misleading success' }),
+        status,
+        statusText: 'Request failed',
+        latencyMs: 42,
+      });
+
+      const result = await new WebhookProvider('http://test.com').callApi('hello');
+
+      expect(result).toEqual({
+        error: `Webhook response error: HTTP ${status} Request failed`,
+        cached: false,
+        latencyMs: 42,
+      });
+    });
+
     it('should call webhook and return output', async () => {
       const mockFetchResponse = createMockFetchResponse({
         output: 'test response',
       });
 
-      vi.mocked(fetchWithCache).mockResolvedValue(mockFetchResponse);
+      vi.mocked(fetchWithCache).mockResolvedValue({ ...mockFetchResponse, status: 201 });
 
       const provider = new WebhookProvider('http://test.com');
       const result = await provider.callApi('test prompt');
