@@ -416,7 +416,7 @@ Protobuf is more efficient for serialization and produces smaller payloads. Pyth
 
 ### Hosted OpenAI turn artifacts
 
-Hosted turn artifacts are currently supported by an internal decoder exercised with fixtures. Import into saved eval traces requires provider integration.
+Set `hostedTrace` on an [OpenAI Agents API provider](/docs/providers/openai-agents-api#inspect-traces) to import hosted turn artifacts into saved eval traces.
 
 The [OpenAI Agents API](/docs/providers/openai-agents-api/) publishes OTLP artifacts for individual turns. For a trace rooted at `invoke_agent`, the decoder keeps the span hierarchy, timing, status, operation, and safe model and tool identifiers. It derives span names from those identifiers and omits prompts, tool arguments and results, diagnostic text, and arbitrary OTLP attributes.
 
