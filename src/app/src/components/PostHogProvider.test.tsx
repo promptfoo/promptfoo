@@ -17,6 +17,20 @@ const mockFetchEmail = vi.fn();
 const mockFetchUserId = vi.fn();
 vi.mock('@app/stores/userStore');
 
+const enabledUser = {
+  email: 'test@example.com',
+  telemetryEnabled: true,
+  userId: 'user-123',
+  fetchEmail: mockFetchEmail,
+  fetchUserId: mockFetchUserId,
+  isLoading: false,
+  authVersion: 0,
+  setEmail: vi.fn(),
+  setUserId: vi.fn(),
+  logout: vi.fn(),
+  clearUser: vi.fn(),
+};
+
 const TestConsumer = () => {
   const { posthog: posthogInstance, isInitialized } = useContext(consumerContext);
   return (
@@ -36,15 +50,7 @@ describe('PostHogProvider', () => {
     });
     consumerContext = (await import('./PostHogContext')).PostHogContext;
 
-    vi.mocked(useUserStore).mockReturnValue({
-      email: 'test@example.com',
-      userId: 'user-123',
-      fetchEmail: mockFetchEmail,
-      fetchUserId: mockFetchUserId,
-      isLoading: false,
-      setEmail: vi.fn(),
-      setUserId: vi.fn(),
-    });
+    vi.mocked(useUserStore).mockReturnValue(enabledUser);
   });
 
   afterEach(() => {
@@ -90,11 +96,23 @@ describe('PostHogProvider', () => {
     expect(posthog.init).not.toHaveBeenCalled();
   });
 
-  describe('when telemetry is enabled', () => {
+  describe('when the build allows telemetry', () => {
     beforeEach(() => {
       vi.stubEnv('VITE_POSTHOG_KEY', 'test-posthog-key');
       vi.stubEnv('VITE_POSTHOG_HOST', 'https://test.posthog.com');
       vi.stubEnv('VITE_PROMPTFOO_DISABLE_TELEMETRY', 'false');
+    });
+
+    it('skips PostHog until the server enables telemetry', async () => {
+      vi.mocked(useUserStore).mockReturnValue({ ...enabledUser, telemetryEnabled: false });
+      const { PostHogProvider } = await import('./PostHogProvider');
+      const { rerender } = render(<PostHogProvider>Page content</PostHogProvider>);
+      expect(posthog.init).not.toHaveBeenCalled();
+
+      vi.mocked(useUserStore).mockReturnValue(enabledUser);
+      rerender(<PostHogProvider>Page content</PostHogProvider>);
+      expect(posthog.init).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(posthog.identify).toHaveBeenCalledTimes(1));
     });
 
     it.each(['false', '0', '', undefined])(

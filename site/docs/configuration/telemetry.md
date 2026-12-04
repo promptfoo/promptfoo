@@ -33,7 +33,7 @@ Telemetry does not include prompts, model outputs, test cases, provider API keys
 To disable telemetry, set the following environment variable:
 
 ```sh
-PROMPTFOO_DISABLE_TELEMETRY=1
+export PROMPTFOO_DISABLE_TELEMETRY=1
 ```
 
 For a single eval, set `env: { PROMPTFOO_DISABLE_TELEMETRY: 'true' }` in its configuration. This setting is also accepted by API jobs. An eval or provider cannot re-enable telemetry disabled by the host or an environment file. Provider settings cannot override the eval's opt-out. Promptfoo sends no opt-out acknowledgment.

@@ -16,7 +16,7 @@ interface PostHogProviderProps {
 
 export const PostHogProvider = ({ children }: PostHogProviderProps) => {
   const [isInitialized, setIsInitialized] = useState(false);
-  const { email, userId, fetchEmail, fetchUserId } = useUserStore();
+  const { email, userId, fetchEmail, fetchUserId, telemetryEnabled } = useUserStore();
 
   // Fetch user email and ID when component mounts
   useEffect(() => {
@@ -36,7 +36,7 @@ export const PostHogProvider = ({ children }: PostHogProviderProps) => {
   }, [isInitialized, email, userId]);
 
   useEffect(() => {
-    if (POSTHOG_KEY && typeof window !== 'undefined' && !DISABLE_TELEMETRY) {
+    if (POSTHOG_KEY && telemetryEnabled && !DISABLE_TELEMETRY) {
       try {
         posthog.init(POSTHOG_KEY, {
           api_host: POSTHOG_HOST,
@@ -65,7 +65,7 @@ export const PostHogProvider = ({ children }: PostHogProviderProps) => {
         console.error('Failed to initialize PostHog:', error);
       }
     }
-  }, []);
+  }, [telemetryEnabled]);
 
   const value: PostHogContextType = useMemo(
     () => ({
