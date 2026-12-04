@@ -42,9 +42,9 @@ vi.mock('../../src/prompts/utils', async () => {
   };
 });
 
-describe('readPrompts', () => {
-  const fileStats = { isDirectory: () => false, isFile: () => true } as fs.Stats;
+const fileStats = { isDirectory: () => false, isFile: () => true } as fs.Stats;
 
+describe('readPrompts', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
