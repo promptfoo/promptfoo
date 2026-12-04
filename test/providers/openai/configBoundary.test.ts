@@ -155,6 +155,25 @@ describe('portable config enters real OpenAI constructors', () => {
       );
     },
   );
+  it.each(['chat', 'responses'] as const)(
+    'loads %s tool reference arrays returned by a configuration callback',
+    async (endpoint) => {
+      const name = 'ping';
+      const reference = fixture('tools-{{ env.CONSTRUCTOR_TEMPLATE_SECRET }}.json', [
+        { type: 'function', function: { name: '{{ name }}' } },
+      ]);
+      const provider = await loadOpenAiProvider(endpoint, {
+        apiKey: 'fixture-key',
+        tools: () => [reference],
+      });
+      const { body } = await provider.getOpenAiBody('fixture', context({ name }));
+      expect(body.tools).toEqual(
+        endpoint === 'chat'
+          ? [{ type: 'function', function: { name } }]
+          : [{ type: 'function', name }],
+      );
+    },
+  );
   it('prepares fully templated function references with prompt priority and per-test variables', async () => {
     const config = OpenAiChatConfigInputSchema.parse({
       apiKey: 'fixture-key',

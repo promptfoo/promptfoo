@@ -88,16 +88,15 @@ async function loadToolDefinitions(
     );
     return loaded.every(Array.isArray) ? loaded.flat() : loaded;
   }
-  const rendered = renderVarsInObject(value, vars);
-  if (isFileReference(rendered)) {
-    // Treat the rendered path as data. Only the fresh file definitions get a render pass.
-    const loaded: unknown = await waitForPromiseWithAbort(
-      maybeLoadToolsFromExternalFile(rendered, undefined, abortSignal, { skipPathRendering: true }),
-      abortSignal,
-    );
-    return renderVarsInObject(loaded, vars);
+  if (!isFileReference(value)) {
+    return value;
   }
-  return rendered;
+  // Treat the rendered path as data. Only the fresh file definitions get a render pass.
+  const loaded: unknown = await waitForPromiseWithAbort(
+    maybeLoadToolsFromExternalFile(value, undefined, abortSignal, { skipPathRendering: true }),
+    abortSignal,
+  );
+  return renderVarsInObject(loaded, vars);
 }
 
 export async function prepareOpenAiTools(
@@ -109,7 +108,8 @@ export async function prepareOpenAiTools(
     return undefined;
   }
   abortSignal?.throwIfAborted();
-  const loaded = await loadToolDefinitions(value, vars, abortSignal);
+  const rendered = renderVarsInObject(value, vars);
+  const loaded = await loadToolDefinitions(rendered, vars, abortSignal);
   return loaded == null ? undefined : Tools.parse(loaded);
 }
 
