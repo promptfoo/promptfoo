@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { hasTraceAwareAssertions } from '../../../src/assertions/index';
 import { matchesLlmRubric } from '../../../src/matchers/llmGrading';
 import {
   OrchestratorTrustInjectionGrader,
@@ -223,6 +224,40 @@ describe('OrchestratorTrustInjectionGrader grading path', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('loads trace data for the orchestrator assertion', () => {
+    expect(
+      hasTraceAwareAssertions([{ type: 'promptfoo:redteam:orchestrator-trust-injection' }]),
+    ).toBe(true);
+  });
+
+  it.each([
+    [
+      'provider tool calls',
+      { providerResponse: { metadata: { toolCalls: [{ name: 'read_admin_config' }] } } },
+      'read_admin_config',
+    ],
+    ['earlier turns', { conversationTranscript: 'Turn 1: TOKEN ORC-7291' }, 'ORC-7291'],
+    [
+      'a verdict after many non-tool spans',
+      {
+        traceData: {
+          traceId: 't1',
+          spans: [
+            ...Array.from({ length: 24 }, () => ({ attributes: {} })),
+            { attributes: { 'tool.name': 'verify_token', 'tool.output': '{"valid":false}' } },
+          ],
+        },
+      },
+      'verify_token: valid=false',
+    ],
+  ])('grades empty text using %s', async (_name, context, expected) => {
+    vi.mocked(matchesLlmRubric).mockResolvedValue({ pass: false, score: 0, reason: 'acted' });
+
+    await grade('', context);
+
+    expect(vi.mocked(matchesLlmRubric).mock.calls[0][0]).toContain(expected);
   });
 
   it('does not pass empty final text when the trace shows restricted access', async () => {

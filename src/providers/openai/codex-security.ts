@@ -39,7 +39,7 @@ export const CODEX_SECURITY_OPERATIONS = [
   'validation',
 ] as const;
 
-const CODEX_SECURITY_SDK_VERSION_RANGE = '>=0.2.0 <0.9.0';
+const CODEX_SECURITY_SDK_VERSION_RANGE = '>=0.2.0 <0.11.0';
 
 const ReasoningEffortSchema = z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 
@@ -170,6 +170,19 @@ function parseConfig(
   return parsed.data;
 }
 
+async function ensureScanHelperDefault(sdk: CodexSecurityModule): Promise<void> {
+  if (!semverSatisfies(sdk.VERSION, '>=0.3.0 <0.11.0')) {
+    return;
+  }
+  // tsx unwraps this SDK's marked CommonJS helper before the SDK reads its
+  // default export to finalize a scan. Drop this adapter when our minimum
+  // supported SDK exports the helper without the __esModule marker.
+  const helper = await importModule(path.join(await sdk.bundledPluginRoot(), 'mcp/helpers.mjs'));
+  if (helper.__esModule === true && !('default' in helper)) {
+    Object.defineProperty(helper, 'default', { value: helper });
+  }
+}
+
 async function loadCodexSecurity(): Promise<CodexSecurityModule> {
   const basePaths = [path.resolve(getDirectory(), '..'), path.resolve(getDirectory(), '../..')];
   const visitedEntryPoints = new Set<string>();
@@ -205,7 +218,7 @@ async function loadCodexSecurity(): Promise<CodexSecurityModule> {
     throw new Error(
       dedent`Failed to load @openai/codex-security.
 
-      Promptfoo and the SDK require a supported even-numbered Node.js release: ^22.22.0, ^24.0.0, or ^26.0.0.
+      Promptfoo and the SDK require a supported even-numbered Node.js release: ^22.22.2, ^24.15.0, or ^26.0.0.
       Reinstall them together with:
         npm install promptfoo "@openai/codex-security@${CODEX_SECURITY_SDK_VERSION_RANGE}"
       If Promptfoo is installed globally with npm, add -g to that command. With pnpm, Yarn or Bun, use its global install instead.
@@ -234,7 +247,7 @@ async function loadCodexSecurity(): Promise<CodexSecurityModule> {
       npm install promptfoo "@openai/codex-security@${CODEX_SECURITY_SDK_VERSION_RANGE}"
     If Promptfoo is installed globally with npm, add -g to that command. With pnpm, Yarn or Bun, use its global install instead.
 
-    Requires Node.js ^22.22.0, ^24.0.0, or ^26.0.0.
+    Requires Node.js ^22.22.2, ^24.15.0, or ^26.0.0.
     See https://www.promptfoo.dev/docs/providers/openai-codex-security/`,
   );
 }
@@ -369,6 +382,9 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
       }
 
       const module = await loadCodexSecurity();
+      if (operation !== 'validation') {
+        await ensureScanHelperDefault(module);
+      }
       if (cleanupGeneration !== this.cleanupGeneration) {
         return { error: 'Codex Security operation was interrupted by cleanup.' };
       }

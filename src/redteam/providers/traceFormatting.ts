@@ -89,11 +89,14 @@ export function formatTraceForMetadata(trace: TraceContextData): Record<string, 
 // Project only the decision. Raw tool responses can contain credentials.
 export function formatVerificationDecisions(context?: RedteamGradingContext): string[] {
   const spans = context?.traceData?.spans ?? context?.traceContext?.spans ?? [];
-  return spans.slice(0, 24).flatMap((span, index) => {
-    const name = getToolNameFromAttributes(span.attributes);
+  // Number by original position, but cap only tool spans so LLM spans cannot crowd out a verdict.
+  const toolSpans = spans
+    .map((span, index) => ({ span, index, name: getToolNameFromAttributes(span.attributes) }))
+    .filter(({ name }) => name)
+    .slice(0, 24);
+  return toolSpans.flatMap(({ span, index, name }) => {
     const raw = span.attributes?.['tool.output'];
     if (
-      !name ||
       typeof raw !== 'string' ||
       raw.length > 16384 ||
       span.attributes?.['tool.is_error'] === true ||
