@@ -37,10 +37,10 @@ export function createAdaptiveMultiTurnStrategy(
 
     return testCases.map((testCase) => {
       const originalText = String(testCase.vars![injectVar]);
-      const metadata: TestCase['metadata'] = { ...testCase.metadata, strategyId, originalText };
-      const inputs = forwardPluginInputs
-        ? (metadata.pluginConfig as { inputs?: Inputs } | undefined)?.inputs
+      const pluginConfig = forwardPluginInputs
+        ? (testCase.metadata?.pluginConfig as { inputs?: Inputs } | undefined)
         : undefined;
+      const inputs = pluginConfig?.inputs;
 
       return {
         ...testCase,
@@ -56,7 +56,11 @@ export function createAdaptiveMultiTurnStrategy(
           },
         },
         assert: appendMetricSuffix(testCase, metricSuffix),
-        metadata,
+        metadata: {
+          ...testCase.metadata,
+          strategyId,
+          originalText,
+        },
       };
     });
   };

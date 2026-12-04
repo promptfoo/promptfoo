@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { addAuthoritativeMarkupInjectionTestCases } from '../../../src/redteam/strategies/authoritativeMarkupInjection';
 import { addCustom } from '../../../src/redteam/strategies/custom';
 import { addHydra } from '../../../src/redteam/strategies/hydra';
 
-import type { ProviderOptions, TestCase } from '../../../src/types/index';
+import type { ProviderOptions, TestCase, TestCaseWithPlugin } from '../../../src/types/index';
 
 const tests: TestCase[] = [{ vars: { query: 'first' } }, { vars: { query: 'second' } }];
 
@@ -27,12 +28,9 @@ describe.each([
       scanId: 'override',
     };
     const result = add(tests, config);
-    expect(result.map((test) => (test.provider as ProviderOptions).config?.maxTurns)).toEqual([
-      1, 2,
-    ]);
-    expect(result.map((test) => (test.provider as ProviderOptions).config)).toEqual([
-      expect.objectContaining({ variant: 'override', scanId: 'override' }),
-      expect.objectContaining({ variant: 'override', scanId: 'override' }),
+    expect(result.map((test) => (test.provider as ProviderOptions).config)).toMatchObject([
+      { maxTurns: 1, variant: 'override', scanId: 'override' },
+      { maxTurns: 2, variant: 'override', scanId: 'override' },
     ]);
     expect(reads).toBe(2);
   });
@@ -47,17 +45,48 @@ describe.each([
   });
 });
 
-it('reads custom strategy metadata once without forwarding plugin inputs', () => {
-  let reads = 0;
+it.each([
+  [
+    'Custom',
+    (testCase: TestCaseWithPlugin, config: Record<string, unknown>) =>
+      addCustom([testCase], 'query', config),
+  ],
+  [
+    'Authoritative Markup Injection',
+    (testCase: TestCaseWithPlugin, config: Record<string, unknown>) =>
+      addAuthoritativeMarkupInjectionTestCases([testCase], 'query', config),
+  ],
+] as const)('%s reads metadata once after provider config', async (_name, add) => {
+  const reads: string[] = [];
   const pluginConfig = { inputs: { query: 'input' } };
   const metadata = {
+    pluginId: 'fixture',
     get pluginConfig() {
-      reads++;
+      reads.push('pluginConfig');
       return pluginConfig;
     },
   };
-  const [result] = addCustom([{ ...tests[0], metadata }], 'query', {});
-  expect(reads).toBe(1);
+  const [result] = await add(
+    { ...tests[0], metadata },
+    {
+      get maxTurns() {
+        reads.push('maxTurns');
+        return 2;
+      },
+    },
+  );
+  expect(reads).toEqual(['maxTurns', 'pluginConfig']);
   expect(result.metadata?.pluginConfig).toBe(pluginConfig);
   expect((result.provider as ProviderOptions).config).not.toHaveProperty('inputs');
+});
+
+it('forwards Hydra plugin inputs even when pluginConfig is non-enumerable', () => {
+  const inputs = { query: 'plugin input' };
+  const metadata = Object.defineProperty({}, 'pluginConfig', { value: { inputs } });
+  const [result] = addHydra([{ ...tests[0], metadata }], 'query', {
+    inputs: { query: 'strategy input' },
+  });
+
+  expect((result.provider as ProviderOptions).config?.inputs).toBe(inputs);
+  expect(result.metadata).not.toHaveProperty('pluginConfig');
 });

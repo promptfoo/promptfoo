@@ -9,7 +9,7 @@ export function addCustom(
   strategyId: string = 'custom',
 ): TestCase[] {
   // Extract variant from strategy ID (e.g., 'custom:aggressive' -> 'aggressive')
-  const variant = strategyId.includes(':') ? strategyId.split(':')[1] : '';
+  const [, variant = ''] = strategyId.split(':', 2);
   const displayName = variant ? `Custom:${variant}` : 'Custom';
 
   return createAdaptiveMultiTurnStrategy(
