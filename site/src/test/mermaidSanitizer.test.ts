@@ -86,6 +86,16 @@ describe('the docs Mermaid sanitizer', () => {
     expect(shadow.textContent).toContain('safe');
   });
 
+  it('removes template expressions reconstructed after HTML reparsing', () => {
+    const dirty = '<p>safe prefix</p><form><div>{</form><form>{x}</form>}<p>safe suffix</p>';
+    const reparsed = dom.window.document.createElement('div');
+    reparsed.innerHTML = purify.sanitize(dirty, { SAFE_FOR_TEMPLATES: true });
+
+    expect(reparsed.textContent).not.toMatch(/\{\{|\}\}/);
+    expect(reparsed.textContent).toContain('safe prefix');
+    expect(reparsed.textContent).toContain('safe suffix');
+  });
+
   it('sanitizes an unvisited sibling detached by a hook on another node', () => {
     const root = dom.window.document.createElement('div');
     root.innerHTML =
