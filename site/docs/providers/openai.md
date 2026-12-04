@@ -1192,7 +1192,7 @@ Set `PROMPTFOO_RETRY_5XX=true` to retry HTTP server errors. Check the error and 
 
 <Link id="gpt-5-pro-timeout-configuration" />
 
-For a `2h` or `8h` background completion window, Promptfoo waits up to the requested window plus 10 minutes. The default timeout for other background responses, deep research models, and GPT-5 Pro variants is 10 minutes. Set `PROMPTFOO_EVAL_TIMEOUT_MS` to override these defaults. This command allows up to nine hours per eval step.
+For a `2h` or `8h` background completion window, Promptfoo waits up to the requested window plus 10 minutes after OpenAI accepts the job. The default timeout for other background responses, deep research models, and GPT-5 Pro variants is 10 minutes. Set `PROMPTFOO_EVAL_TIMEOUT_MS` to override these defaults and include submission time in the timeout. This command allows up to nine hours per eval step.
 
 ```sh
 PROMPTFOO_EVAL_TIMEOUT_MS=32400000 npx promptfoo@latest eval --no-cache
