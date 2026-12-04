@@ -916,6 +916,55 @@ describe('BrowserProvider lifecycle', () => {
     expect(providerRegistry.has(provider)).toBe(false);
   });
 
+  it('does not start another action once manual cleanup has begun', async () => {
+    const provider = new BrowserProvider('test', {
+      config: {
+        persistSession: true,
+        steps: [createNavigateStep(), createPromptTypingStep()],
+      },
+    });
+    const navigating = createDeferred<void>();
+    const resume = createDeferred<null>();
+    const closing = createDeferred<void>();
+    mockPage.goto.mockImplementationOnce(() => {
+      navigating.resolve();
+      return resume.promise;
+    });
+    const close = mockBrowser.close.getMockImplementation()!;
+    mockBrowser.close.mockImplementationOnce(async () => {
+      await closing.promise;
+      await close();
+    });
+
+    const turn = provider.callApi('test');
+    await navigating.promise;
+    const cleanup = provider.cleanup();
+    resume.resolve(null);
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(mockPage.fill).not.toHaveBeenCalled();
+      closing.resolve();
+      expect((await turn).error).toContain('Browser session was closed during cleanup');
+    } finally {
+      closing.resolve();
+      await Promise.allSettled([cleanup, turn]);
+    }
+  });
+
+  it('leaves no registered resource when a new session fails before launch', async () => {
+    const step = createNavigateStep();
+    const provider = new BrowserProvider('test', {
+      config: { cookies: 'session=test', persistSession: true, steps: [step] },
+    });
+    expect((await provider.callApi('seed')).error).toBeUndefined();
+    await provider.cleanup();
+
+    step.args.url = 'https://example.com/{{';
+    expect((await provider.callApi('broken')).error).toContain('Browser execution error');
+    expect(mockBrowser.newContext).toHaveBeenCalledOnce();
+    expect(providerRegistry.has(provider)).toBe(false);
+  });
+
   it('waits for every session teardown before reporting a cleanup failure', async () => {
     const { chromium } = await import('playwright-extra');
     const { default: stealth } = await import('puppeteer-extra-plugin-stealth');

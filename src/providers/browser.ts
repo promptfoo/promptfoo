@@ -26,6 +26,7 @@ const nunjucks = getNunjucksEngine();
 // Constants for connection configuration
 const DEFAULT_DEBUGGING_PORT = 9222;
 const DEFAULT_FETCH_TIMEOUT_MS = 5000;
+const SESSION_CLOSED_DURING_CLEANUP = 'Browser session was closed during cleanup';
 
 interface BrowserAction {
   action: string;
@@ -110,7 +111,10 @@ export class BrowserProvider implements ApiProvider {
   private sessions = new Set<BrowserSession>();
   private cleanupPromise?: Promise<void>;
   private cleanupGeneration = 0;
-  readonly retainOutsideEvaluation = true;
+
+  get retainOutsideEvaluation(): boolean {
+    return this.sessions.size > 0;
+  }
 
   constructor(_: string, options: ProviderOptions) {
     this.config = options.config as BrowserProviderConfig;
@@ -154,7 +158,7 @@ export class BrowserProvider implements ApiProvider {
           ? waitForPromiseWithAbort(previous, signal).then(() =>
               generation === this.cleanupGeneration
                 ? run()
-                : { error: 'Browser session was closed during cleanup' },
+                : { error: SESSION_CLOSED_DURING_CLEANUP },
             )
           : run();
         // A cancelled waiter must not let the next turn race the still-active page.
@@ -188,9 +192,7 @@ export class BrowserProvider implements ApiProvider {
         await this.closeSession(session);
         session = undefined;
         providerRegistry.throwIfResourceUseAborted(signal);
-        if (generation !== this.cleanupGeneration) {
-          throw new Error('Browser session was closed during cleanup');
-        }
+        invariant(generation === this.cleanupGeneration, SESSION_CLOSED_DURING_CLEANUP);
       }
       const isNewSession = !session;
       const step =
@@ -214,7 +216,7 @@ export class BrowserProvider implements ApiProvider {
         }
       }
 
-      const result = await this.executeSteps(session.page!, vars, isNewSession, navigation);
+      const result = await this.executeSteps(session, vars, isNewSession, navigation);
       if (!this.config.persistSession || result.error) {
         try {
           await this.closeSession(session);
@@ -338,11 +340,12 @@ export class BrowserProvider implements ApiProvider {
   }
 
   private async executeSteps(
-    page: Page,
+    session: BrowserSession,
     vars: Record<string, any>,
     isNewSession: boolean,
     navigation?: CookieNavigation,
   ): Promise<ProviderResponse> {
+    const page = session.page!;
     const extracted: Record<string, any> = {};
 
     for (const step of this.config.steps) {
@@ -353,9 +356,11 @@ export class BrowserProvider implements ApiProvider {
       const args =
         step === navigation?.step ? navigation.args : this.renderArgs(step.args ?? {}, vars);
       await this.executeAction(page, step, args, extracted);
+      invariant(!session.closed, SESSION_CLOSED_DURING_CLEANUP);
     }
 
     const finalHtml = await page.content();
+    invariant(!session.closed, SESSION_CLOSED_DURING_CLEANUP);
     logger.debug(`Browser results: ${safeJsonStringify(extracted)}`);
 
     const ret = this.transformResponse(extracted, finalHtml);

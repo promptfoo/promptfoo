@@ -175,7 +175,6 @@ describe('checkForUpdates', () => {
   });
 
   it.each(['0.12.0', '1.0.0'])('logs an update for newer version %s', async (latestVersion) => {
-    const loggerInfoSpy = vi.spyOn(logger, 'info');
     vi.mocked(fetchWithTimeout).mockResolvedValueOnce({
       ok: true,
       json: async () => ({ latestVersion }),

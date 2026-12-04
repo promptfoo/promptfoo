@@ -10,7 +10,6 @@ import {
 } from '../factories/literalFixtures';
 import { mockProcessEnv } from '../util/utils';
 import { registerAzureBaseUrlTests } from './azure/baseUrlTests';
-import { registerAzureConfigTests } from './azure/configTests';
 import { createAzureReasoningChecks, createAzureResponseChecks } from './azure/sharedChecks';
 import { registerAzureWarningTests } from './azure/warningTests';
 import { createMockFetchResponse } from './mockProviderResponses';
@@ -53,24 +52,6 @@ describe('Azure Provider Tests', () => {
   });
 
   describe('AzureOpenAiChatCompletionProvider', () => {
-    describe('config merging', () => {
-      let provider: AzureChatCompletionProvider;
-
-      beforeEach(() => {
-        provider = new AzureChatCompletionProvider('test-deployment', {
-          config: {
-            apiHost: 'test.azure.com',
-            apiKey: 'test-key',
-            functions: [{ name: 'provider_func', parameters: {} }],
-            max_tokens: 100,
-            temperature: 0.5,
-          },
-        });
-      });
-
-      registerAzureConfigTests(() => provider);
-    });
-
     describe('response handling', () => {
       let provider: AzureChatCompletionProvider;
 

@@ -944,9 +944,7 @@ describe('CommandLineOptionsSchema', () => {
       output: ['output1'],
       filterErrorsOnly: 'true',
     };
-    expect(() => CommandLineOptionsSchema.parse(options)).not.toThrow(
-      'Invalid command line options',
-    );
+    expect(CommandLineOptionsSchema.parse(options).filterErrorsOnly).toBe('true');
   });
 
   it('should validate runtime tags', () => {
