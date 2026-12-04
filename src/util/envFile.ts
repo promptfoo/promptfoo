@@ -7,14 +7,16 @@ export function isTruthyEnvValue(value: string): boolean {
 }
 
 function setEnvValue(env: NodeJS.ProcessEnv, key: string, value: string, override: boolean) {
-  if (!override && Object.prototype.hasOwnProperty.call(env, key)) {
-    return;
+  // Sharing restrictions accumulate even when the file normally defers to existing values.
+  if (key === 'PROMPTFOO_DISABLE_SHARING') {
+    if (isTruthyEnvValue(env[key] ?? '')) {
+      return;
+    }
+    override ||= isTruthyEnvValue(value);
   }
-  // An env file can disable sharing, but cannot lift a host or earlier file restriction.
-  if (key === 'PROMPTFOO_DISABLE_SHARING' && isTruthyEnvValue(env[key] ?? '')) {
-    return;
+  if (override || !Object.prototype.hasOwnProperty.call(env, key)) {
+    env[key] = value;
   }
-  env[key] = value;
 }
 
 /*!

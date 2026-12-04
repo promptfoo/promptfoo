@@ -546,7 +546,7 @@ export function getProcessEnv(): NodeJS.ProcessEnv {
 export function getEnvString(key: EnvVarKey): string | undefined;
 export function getEnvString(key: EnvVarKey, defaultValue: string): string;
 export function getEnvString(key: EnvVarKey, defaultValue?: string): string | undefined {
-  // Any layer can disable sharing. A more specific override cannot re-enable it.
+  // Preserve process, file and suite sharing restrictions across more specific overrides.
   if (key === 'PROMPTFOO_DISABLE_SHARING') {
     const disabled = [
       process.env[key],

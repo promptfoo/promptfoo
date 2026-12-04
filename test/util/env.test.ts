@@ -129,6 +129,26 @@ describe('setupEnv', () => {
     expect(process.env.PROMPTFOO_ENV_TEST_VALUE).toBe('file');
   });
 
+  it('honors a configured default file that disables sharing when the host permits it', () => {
+    mockProcessEnv({
+      DOTENV_PATH: writeEnv(
+        'sharing.env',
+        'PROMPTFOO_DISABLE_SHARING=yes\nPROMPTFOO_ENV_TEST_VALUE=file\n',
+      ),
+      PROMPTFOO_DISABLE_SHARING: 'false',
+      PROMPTFOO_ENV_TEST_VALUE: 'host',
+    });
+    const isolatedEnv: NodeJS.ProcessEnv = {};
+
+    setupEnv(undefined, { processEnv: isolatedEnv });
+    expect(isolatedEnv).toEqual({ PROMPTFOO_DISABLE_SHARING: 'yes' });
+    expect(process.env.PROMPTFOO_DISABLE_SHARING).toBe('false');
+
+    setupEnv(undefined);
+    expect(process.env.PROMPTFOO_DISABLE_SHARING).toBe('yes');
+    expect(process.env.PROMPTFOO_ENV_TEST_VALUE).toBe('host');
+  });
+
   it('preserves sharing restrictions across files only in their own invocation', () => {
     mockProcessEnv({ PROMPTFOO_DISABLE_SHARING: undefined });
     const disable = writeEnv(

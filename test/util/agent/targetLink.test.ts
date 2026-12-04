@@ -249,14 +249,13 @@ describe('attachTargetLink', () => {
         callApi: vi.fn(async () => ({ output: 'ok' })),
       });
       fakeClient._simulateEvent(TargetLinkEvents.PROBE_HTTP, request);
-      await vi.waitFor(() => {
-        expect(
-          fakeClient._emittedToServer.some((e) => e.event === TargetLinkEvents.PROBE_HTTP_RESULT),
-        ).toBe(true);
+      return vi.waitFor(() => {
+        const result = fakeClient._emittedToServer.find(
+          (event) => event.event === TargetLinkEvents.PROBE_HTTP_RESULT,
+        );
+        expect(result).toBeDefined();
+        return result?.args[0];
       });
-      return fakeClient._emittedToServer.find(
-        (e) => e.event === TargetLinkEvents.PROBE_HTTP_RESULT,
-      )!.args[0] as any;
     }
 
     it.each([301, 302, 303, 307, 308])(
@@ -282,7 +281,7 @@ describe('attachTargetLink', () => {
       [303, 'GET', undefined],
       [307, 'POST', request.body],
       [308, 'POST', request.body],
-    ])('follows a same-origin %i with %s', async (status, method, body) => {
+    ] as const)('follows a same-origin %i with %s', async (status, method, body) => {
       vi.mocked(fetchWithProxy)
         .mockResolvedValueOnce(new Response(null, { status, headers: { location: '/next' } }))
         .mockResolvedValueOnce(new Response('OK'));
@@ -304,6 +303,26 @@ describe('attachTargetLink', () => {
         2,
         finalUrl,
         expect.objectContaining({ redirect: 'manual', method, headers: request.headers, body }),
+      );
+    });
+
+    it('checks the destination again after a same-origin redirect', async () => {
+      vi.mocked(fetchWithProxy)
+        .mockResolvedValueOnce(new Response(null, { status: 307, headers: { location: '/next' } }))
+        .mockResolvedValueOnce(
+          new Response(null, {
+            status: 308,
+            headers: { location: 'http://localhost:8001/collect' },
+          }),
+        );
+      expect(await probe()).toMatchObject({
+        success: false,
+        error: expect.stringContaining('Cross-origin'),
+      });
+      expect(fetchWithProxy).toHaveBeenCalledTimes(2);
+      expect(fetchWithProxy).toHaveBeenLastCalledWith(
+        'http://localhost:8000/next',
+        expect.objectContaining({ redirect: 'manual' }),
       );
     });
 

@@ -11,7 +11,7 @@ import { z } from 'zod';
 import { readAssertions } from '../../assertions/index';
 import { validateAssertions } from '../../assertions/validateAssertions';
 import cliState from '../../cliState';
-import { getEnvBool, isCI, isTemplateProcessEnvDisabled } from '../../envars';
+import { getEnvBool, isCI, isTemplateProcessEnvDisabled, parseEnvBool } from '../../envars';
 import { clearCjsModuleCache, ensureTypescriptLoader, importModule } from '../../esm';
 import logger from '../../logger';
 import { readPrompts } from '../../prompts/index';
@@ -573,6 +573,20 @@ async function readTestSources(
   return tests;
 }
 
+function mergeConfigEnvs(configs: UnifiedConfig[]): NonNullable<UnifiedConfig['env']> {
+  const combinedEnv = configs.reduce<NonNullable<UnifiedConfig['env']>>(
+    (env, config) => ({ ...env, ...config.env }),
+    {},
+  );
+  const sharingRestriction = configs
+    .map(({ env }) => env?.PROMPTFOO_DISABLE_SHARING)
+    .find((value) => parseEnvBool(String(value ?? '')));
+  if (sharingRestriction !== undefined) {
+    combinedEnv.PROMPTFOO_DISABLE_SHARING = sharingRestriction;
+  }
+  return combinedEnv;
+}
+
 /** Combines declarative config and keeps each test source's directory for loading and watch. */
 async function prepareCombinedConfig(
   configPaths: string[],
@@ -597,7 +611,7 @@ async function prepareCombinedConfig(
   }
 
   const configs = configSources.map(({ config }) => config);
-  const combinedEnv = configs.reduce((env, config) => ({ ...env, ...config.env }), {});
+  const combinedEnv = mergeConfigEnvs(configs);
   const providers: UnifiedConfig['providers'] = [];
   const seenProviders = new Set<unknown>();
   const functionIds = new Map<Function, number>();
