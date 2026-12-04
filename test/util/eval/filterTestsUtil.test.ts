@@ -1,7 +1,10 @@
+import path from 'node:path';
+
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Eval from '../../../src/models/eval';
 import { ResultFailureReason } from '../../../src/types/index';
 import { filterTestsByResults } from '../../../src/util/eval/filterTestsUtil';
+import { pathExists } from '../../../src/util/file';
 import * as util from '../../../src/util/index';
 
 import type { EvaluateResult, Prompt, ProviderResponse, TestSuite } from '../../../src/types/index';
@@ -10,6 +13,11 @@ vi.mock('../../../src/models/eval', () => ({
   default: {
     findById: vi.fn(),
   },
+}));
+
+vi.mock('../../../src/util/file', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/util/file')>()),
+  pathExists: vi.fn(),
 }));
 
 vi.mock('../../../src/util', async () => ({
@@ -165,6 +173,7 @@ describe('filterTestsUtil', () => {
         );
         expect(result).toHaveLength(1);
         expect(result[0]?.vars?.var1).toBe('test1');
+        expect(Eval.findById).not.toHaveBeenCalled();
       });
 
       it('should filter tests based on failure reason', async () => {
@@ -182,33 +191,52 @@ describe('filterTestsUtil', () => {
         expect(result).toHaveLength(0);
       });
 
-      it('should handle non-json file path as eval ID', async () => {
-        const mockEval = {
-          id: 'results.txt',
-          toEvaluateSummary: vi.fn().mockResolvedValue({
-            version: 2,
-            timestamp: new Date().toISOString(),
-            results: mockResults,
-            table: { head: { prompts: [], vars: [] }, body: [] },
-            stats: {
-              successes: 0,
-              failures: 0,
-              errors: 0,
-              tokenUsage: mockTokenUsage,
-            },
-          }),
-        };
-        vi.mocked(Eval.findById).mockResolvedValue(mockEval as any);
+      it('reads a mixed-case report when no stored evaluation has its name', async () => {
+        vi.mocked(Eval.findById).mockResolvedValue(undefined);
 
         const result = await filterTestsByResults(
           mockTestSuite,
-          'results.txt',
-          (result) => result.success,
+          'results.JsOn',
+          (row) => row.success,
         );
-        expect(result).toHaveLength(1);
+        expect(Eval.findById).toHaveBeenCalledWith('results.JsOn');
+        expect(util.readOutput).toHaveBeenCalledWith('results.JsOn');
         expect(result[0]?.vars?.var1).toBe('test1');
-        expect(util.readOutput).not.toHaveBeenCalled();
       });
+
+      it.each(['./results.JsOn', '../results.JsOn', path.resolve('results.JsOn')])(
+        'reads the explicit report %s without looking up its name as an ID',
+        async (reportPath) => {
+          vi.mocked(pathExists).mockResolvedValue(true);
+
+          const result = await filterTestsByResults(
+            mockTestSuite,
+            reportPath,
+            (row) => row.success,
+          );
+
+          expect(result).toEqual([mockTestSuite.tests![0]]);
+          expect(util.readOutput).toHaveBeenCalledWith(reportPath);
+          expect(Eval.findById).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each(['results.txt', 'nightly-eval.JSON', 'nightly/2026.JSON', './missing.JSON'])(
+        'keeps eval ID %s',
+        async (id) => {
+          vi.mocked(pathExists).mockResolvedValue(id !== './missing.JSON');
+          const mockEval = {
+            toEvaluateSummary: vi.fn().mockResolvedValue({ results: mockResults }),
+          };
+          vi.mocked(Eval.findById).mockResolvedValue(mockEval as unknown as Eval);
+
+          const result = await filterTestsByResults(mockTestSuite, id, (row) => row.success);
+
+          expect(result).toEqual([mockTestSuite.tests![0]]);
+          expect(Eval.findById).toHaveBeenCalledWith(id);
+          expect(util.readOutput).not.toHaveBeenCalled();
+        },
+      );
 
       it('should handle readOutput returning summary without results', async () => {
         vi.mocked(util.readOutput).mockResolvedValue({
