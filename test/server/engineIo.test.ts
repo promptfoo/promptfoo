@@ -102,23 +102,102 @@ describe('Socket.IO transports', () => {
     expect(await poll.text()).toBe(`42${JSON.stringify(['update', update])}`);
   });
 
-  it('delivers updates over the WebSocket transport', async () => {
-    const client = createClient(endpoint.replace('/socket.io/', ''), {
-      autoConnect: false,
-      transports: ['websocket'],
-      reconnection: false,
+  it('broadcasts updates and binary data with the default WebSocket adapter', async () => {
+    const clients = Array.from({ length: 2 }, () =>
+      createClient(endpoint.replace('/socket.io/', ''), {
+        autoConnect: false,
+        transports: ['websocket'],
+        reconnection: false,
+        timeout: 1000,
+      }),
+    );
+    const updates = clients.map(() => [] as unknown[]);
+    const attachments = clients.map(() => [] as Buffer[]);
+    const removeObservers: Array<() => void> = [];
+    clients.forEach((client, index) => {
+      client.on('update', (value: unknown) => updates[index].push(value));
+      client.on('binary', (value: Buffer) => attachments[index].push(Buffer.from(value)));
+      client.on('broadcast-barrier', (ack: (value: string) => void) => ack('received'));
     });
     try {
-      const connected = new Promise<void>((resolve) => client.once('connect', resolve));
-      client.connect();
-      await connected;
-      expect(client.io.engine.transport.name).toBe('websocket');
-      const received = new Promise<{ evalId: string }>((resolve) => client.once('update', resolve));
-      const update = { evalId: 'eval-websocket' };
-      io.emit('update', update);
-      expect(await received).toEqual(update);
+      clients.forEach((client) => client.connect());
+      await vi.waitFor(() => {
+        clients.forEach((client) => {
+          expect(client.connected).toBe(true);
+          expect(client.io.engine.transport.name).toBe('websocket');
+        });
+        expect(io.of('/').sockets.size).toBe(2);
+      });
+
+      type OutboundPacket = {
+        type: string;
+        data?: unknown;
+        options?: { wsPreEncodedFrame?: Buffer[] };
+      };
+      const observed = [...io.of('/').sockets.values()].map((socket) => {
+        const packets: OutboundPacket[] = [];
+        const onPacket = (packet: OutboundPacket) => {
+          if (packet.type === 'message') {
+            packets.push(packet);
+          }
+        };
+        socket.conn.on('packetCreate', onPacket);
+        removeObservers.push(() => socket.conn.off('packetCreate', onPacket));
+        // Observe the real transport; the spy retains its implementation.
+        const transport = socket.conn.transport as unknown as {
+          socket: {
+            _sender: { sendFrame: (frame: Buffer[], callback: (error?: Error) => void) => void };
+          };
+        };
+        return { packets, sendFrame: vi.spyOn(transport.socket._sender, 'sendFrame') };
+      });
+      const values = ['eval broadcast', { evalId: 'eval-websocket', description: '✓ update' }];
+      const binary = Buffer.from([0, 1, 127, 128, 255]);
+      for (const value of values) {
+        io.emit('update', value);
+      }
+      io.emit('binary', binary);
+      // This acknowledgement follows every broadcast on each WebSocket, so count
+      // assertions include the complete sequence without an arbitrary sleep.
+      expect(await io.timeout(1000).emitWithAck('broadcast-barrier')).toEqual([
+        'received',
+        'received',
+      ]);
+      expect(updates).toEqual([values, values]);
+      expect(attachments).toEqual([[binary], [binary]]);
+
+      for (const value of values) {
+        const encoded = `2${JSON.stringify(['update', value])}`;
+        const frames = observed.map(({ packets, sendFrame }) => {
+          const matching = packets.filter((packet) => packet.data === encoded);
+          expect(matching).toHaveLength(1);
+          const frame = matching[0].options?.wsPreEncodedFrame;
+          expect(frame, 'adapter must preserve WebSocket frame precomputation').toBeDefined();
+          expect(frame?.length).toBeGreaterThan(0);
+          expect(frame?.every(Buffer.isBuffer)).toBe(true);
+          expect(sendFrame.mock.calls.some(([sent]) => sent === frame)).toBe(true);
+          return frame;
+        });
+        expect(frames[0]).toBe(frames[1]);
+      }
+      for (const { packets } of observed) {
+        const binaryPackets = packets.filter(
+          ({ data }) =>
+            Buffer.isBuffer(data) || (typeof data === 'string' && data.startsWith('51-')),
+        );
+        expect(binaryPackets).toHaveLength(2);
+        binaryPackets.forEach((packet) =>
+          expect(packet.options?.wsPreEncodedFrame).toBeUndefined(),
+        );
+      }
     } finally {
-      client.disconnect();
+      removeObservers.forEach((remove) => remove());
+      clients.forEach((client) => {
+        client.disconnect();
+        client.removeAllListeners();
+      });
+      io.disconnectSockets(true);
+      await vi.waitFor(() => expect(io.engine.clientsCount).toBe(0));
     }
   });
 
