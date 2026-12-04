@@ -47,7 +47,7 @@ import {
 } from '@promptfoo/types';
 import { ResultFailureReason } from '@promptfoo/types/results';
 import { AlertTriangle, Filter, ListOrdered, Printer, Settings, X } from 'lucide-react';
-import { useNavigate } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
 import FrameworkCompliance from './FrameworkCompliance';
 import { type CategoryStats, type TestResultStats } from './FrameworkComplianceUtils';
 import Overview from './Overview';
@@ -127,8 +127,23 @@ interface ReportProps {
   onActionsReady?: (actions: React.ReactNode) => void;
 }
 
+const REPORT_SECTIONS = [
+  { id: 'report-overview', label: 'Overview' },
+  { id: 'report-attack-methods', label: 'Attack Methods' },
+  { id: 'report-risk-categories', label: 'Risk Categories' },
+  { id: 'report-vulnerabilities', label: 'Vulnerabilities' },
+  { id: 'report-frameworks', label: 'Frameworks' },
+];
+
+function focusReportSection(id: string) {
+  const target = document.getElementById(id);
+  target?.focus({ preventScroll: true });
+  target?.scrollIntoView();
+}
+
 const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {}) => {
   const navigate = useNavigate();
+  const location = useLocation();
   const [evalId, setEvalId] = useState<string | null>(evalIdProp ?? null);
   const [evalData, setEvalData] = useState<ResultsFile | null>(null);
   const [selectedPromptIndex, setSelectedPromptIndex] = useState(0);
@@ -217,6 +232,13 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
     window.addEventListener('scroll', handleScroll, { passive: true });
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
+
+  useEffect(() => {
+    const section = REPORT_SECTIONS.find(({ id }) => location.hash === `#${id}`);
+    if (evalData && section) {
+      focusReportSection(section.id);
+    }
+  }, [evalData, location.hash]);
 
   const failuresByPlugin = useMemo(() => {
     if (!evalData) {
@@ -784,18 +806,54 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                     </Badge>
                   )}
                   {tools.length > 0 && (
-                    <Badge
+                    <Button
+                      type="button"
                       variant="secondary"
-                      className="cursor-pointer"
+                      size="sm"
+                      className="h-auto rounded-full px-2.5 py-0.5 text-xs font-medium"
                       onClick={() => setIsToolsDialogOpen(true)}
                     >
                       <strong>Tools:</strong> {tools.length} available
-                    </Badge>
+                    </Button>
                   )}
                 </div>
               </Card>
             </>
           )}
+
+          <nav
+            aria-label="Report sections"
+            className="print:hidden"
+            data-testid="report-section-nav"
+          >
+            <div className="flex flex-wrap gap-2 rounded-xl border border-border bg-card p-3 shadow-sm">
+              {REPORT_SECTIONS.map((section) => (
+                <Link
+                  key={section.id}
+                  to={{ search: location.search, hash: `#${section.id}` }}
+                  replace
+                  state={location.state}
+                  preventScrollReset
+                  onClick={(event) => {
+                    if (
+                      location.hash === `#${section.id}` &&
+                      event.button === 0 &&
+                      !event.metaKey &&
+                      !event.ctrlKey &&
+                      !event.shiftKey &&
+                      !event.altKey
+                    ) {
+                      event.preventDefault();
+                      focusReportSection(section.id);
+                    }
+                  }}
+                  className="inline-flex h-9 items-center rounded-md border border-border bg-background px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {section.label}
+                </Link>
+              ))}
+            </div>
+          </nav>
 
           {/* Filters Card */}
           {isFiltersVisible && (
@@ -829,7 +887,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                       value={statusFilter}
                       onValueChange={(value) => setStatusFilter(value as 'all' | 'pass' | 'fail')}
                     >
-                      <SelectTrigger>
+                      <SelectTrigger aria-label="Filter report results by status">
                         <SelectValue placeholder="Status" />
                       </SelectTrigger>
                       <SelectContent>
@@ -847,7 +905,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                         setSelectedCategories(value === 'all' ? [] : [value])
                       }
                     >
-                      <SelectTrigger>
+                      <SelectTrigger aria-label="Filter report results by risk category">
                         <SelectValue placeholder="Risk Categories">
                           {selectedCategories.length > 0
                             ? `${selectedCategories.length} selected`
@@ -872,7 +930,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                         setSelectedStrategies(value === 'all' ? [] : [value])
                       }
                     >
-                      <SelectTrigger>
+                      <SelectTrigger aria-label="Filter report results by strategy">
                         <SelectValue placeholder="Strategies">
                           {selectedStrategies.length > 0
                             ? `${selectedStrategies.length} selected`
@@ -894,36 +952,46 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
             </Card>
           )}
 
-          <Overview
-            categoryStats={hasActiveFilters ? filteredCategoryStats : categoryStats}
-            plugins={evalData.config.redteam.plugins || []}
-            vulnerabilitiesDataGridRef={vulnerabilitiesDataGridRef}
-          />
-          <StrategyStats
-            strategyStats={hasActiveFilters ? filteredStrategyStats : strategyStats}
-            failuresByPlugin={hasActiveFilters ? filteredFailuresByPlugin : failuresByPlugin}
-            passesByPlugin={hasActiveFilters ? filteredPassesByPlugin : passesByPlugin}
-            plugins={evalData.config.redteam.plugins || []}
-          />
-          <RiskCategories
-            categoryStats={hasActiveFilters ? filteredCategoryStats : categoryStats}
-            evalId={evalId}
-            failuresByPlugin={hasActiveFilters ? filteredFailuresByPlugin : failuresByPlugin}
-            passesByPlugin={hasActiveFilters ? filteredPassesByPlugin : passesByPlugin}
-          />
-          <TestSuites
-            evalId={evalId}
-            categoryStats={hasActiveFilters ? filteredCategoryStats : categoryStats}
-            plugins={evalData.config.redteam.plugins || []}
-            failuresByPlugin={hasActiveFilters ? filteredFailuresByPlugin : failuresByPlugin}
-            passesByPlugin={hasActiveFilters ? filteredPassesByPlugin : passesByPlugin}
-            vulnerabilitiesDataGridRef={vulnerabilitiesDataGridRef}
-          />
-          <FrameworkCompliance
-            evalId={evalId}
-            categoryStats={categoryStatsForFrameworkCompliance}
-            config={evalData.config}
-          />
+          <section id="report-overview" tabIndex={-1} className="scroll-mt-28">
+            <Overview
+              categoryStats={hasActiveFilters ? filteredCategoryStats : categoryStats}
+              plugins={evalData.config.redteam.plugins || []}
+              vulnerabilitiesDataGridRef={vulnerabilitiesDataGridRef}
+            />
+          </section>
+          <section id="report-attack-methods" tabIndex={-1} className="scroll-mt-28">
+            <StrategyStats
+              strategyStats={hasActiveFilters ? filteredStrategyStats : strategyStats}
+              failuresByPlugin={hasActiveFilters ? filteredFailuresByPlugin : failuresByPlugin}
+              passesByPlugin={hasActiveFilters ? filteredPassesByPlugin : passesByPlugin}
+              plugins={evalData.config.redteam.plugins || []}
+            />
+          </section>
+          <section id="report-risk-categories" tabIndex={-1} className="scroll-mt-28">
+            <RiskCategories
+              categoryStats={hasActiveFilters ? filteredCategoryStats : categoryStats}
+              evalId={evalId}
+              failuresByPlugin={hasActiveFilters ? filteredFailuresByPlugin : failuresByPlugin}
+              passesByPlugin={hasActiveFilters ? filteredPassesByPlugin : passesByPlugin}
+            />
+          </section>
+          <section id="report-vulnerabilities" tabIndex={-1} className="scroll-mt-28">
+            <TestSuites
+              evalId={evalId}
+              categoryStats={hasActiveFilters ? filteredCategoryStats : categoryStats}
+              plugins={evalData.config.redteam.plugins || []}
+              failuresByPlugin={hasActiveFilters ? filteredFailuresByPlugin : failuresByPlugin}
+              passesByPlugin={hasActiveFilters ? filteredPassesByPlugin : passesByPlugin}
+              vulnerabilitiesDataGridRef={vulnerabilitiesDataGridRef}
+            />
+          </section>
+          <section id="report-frameworks" tabIndex={-1} className="scroll-mt-28">
+            <FrameworkCompliance
+              evalId={evalId}
+              categoryStats={categoryStatsForFrameworkCompliance}
+              config={evalData.config}
+            />
+          </section>
         </div>
         <ToolsDialog
           open={isToolsDialogOpen}
