@@ -507,6 +507,23 @@ describe('TrueFoundry', () => {
         expect(result.error).toContain('400 Bad Request');
       });
 
+      it('preserves gateway errors whose wrapper message quotes prompt text', async () => {
+        mockedFetchWithRetries.mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              error: { type: 'invalid_request_error', code: 'invalid_value' },
+              message: 'Unexpected field value: "input blocked"',
+            }),
+            { status: 400, statusText: 'Bad Request' },
+          ),
+        );
+
+        const result = await provider.callApi('Test prompt');
+
+        expect(result.error).toContain('400 Bad Request');
+        expect(result.guardrails).toBeUndefined();
+      });
+
       it('should normalize TrueFoundry guardrail failures into flagged responses', async () => {
         const guardrailResponse = {
           error: {
@@ -597,6 +614,7 @@ describe('TrueFoundry', () => {
 
         const result = await provider.callApi('Test prompt');
 
+        expect(result.output).toBe('Guardrail violation detected');
         expect(result.guardrails).toMatchObject({ flaggedInput: true, flaggedOutput: false });
       });
 

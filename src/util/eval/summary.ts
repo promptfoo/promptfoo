@@ -192,13 +192,15 @@ function getTokenUsageLines(
   const attackerTokens = getTokenUsageTotal(tokenUsage.attacker);
   const generationTokens = getTokenUsageTotal(tokenUsage.generation);
   const generationRequests = tokenUsage.generation?.numRequests ?? 0;
+  const probes = isRedteam ? tokenUsage.numRequests : undefined;
 
   if (
     primaryTokens === 0 &&
     !hasGradingTokens &&
     attackerTokens === 0 &&
     generationTokens === 0 &&
-    generationRequests === 0
+    generationRequests === 0 &&
+    probes == null
   ) {
     return [];
   }
@@ -214,10 +216,8 @@ function getTokenUsageLines(
     )}`,
   ];
 
-  if (isRedteam && tokenUsage.numRequests !== undefined) {
-    lines.push(
-      `  ${chalk.gray('Probes:')} ${chalk.white(tokenUsage.numRequests.toLocaleString())}`,
-    );
+  if (probes != null) {
+    lines.push(`  ${chalk.gray('Probes:')} ${chalk.white(probes.toLocaleString())}`);
   }
 
   if (primaryTokens > 0) {

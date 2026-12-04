@@ -556,7 +556,11 @@ describe('generateEvalSummary', () => {
       expect(output).toContain('Provider: 1,000 (cached)');
     });
 
-    it('should show an explicit zero probe count', () => {
+    it.each([
+      { total: 1000, cached: 1000, numRequests: 0 },
+      { numRequests: 0 },
+      { numRequests: 2 },
+    ])('shows a reported probe count with usage %j', (tokenUsage) => {
       const params: EvalSummaryParams = {
         evalId: 'redteam-cached',
         isRedteam: true,
@@ -565,7 +569,7 @@ describe('generateEvalSummary', () => {
         wantsToShare: false,
         hasExplicitDisable: false,
         cloudEnabled: false,
-        tokenUsage: { total: 1000, cached: 1000, numRequests: 0 },
+        tokenUsage,
         successes: 5,
         failures: 0,
         errors: 0,
@@ -576,8 +580,10 @@ describe('generateEvalSummary', () => {
 
       const output = stripAnsi(generateEvalSummary(params).join('\n'));
 
-      expect(output).toContain('Probes: 0');
-      expect(output).toContain('Target: 1,000 (cached)');
+      expect(output).toContain(`Probes: ${tokenUsage.numRequests}`);
+      if (tokenUsage.cached) {
+        expect(output).toContain('Target: 1,000 (cached)');
+      }
     });
 
     it('should show partial cached tokens', () => {

@@ -2361,19 +2361,38 @@ describe('GoogleVideoProvider', () => {
     });
 
     it.each(videoTransports)('extracts MP4 data URL bytes for %s', async (transport) => {
-      for (const sourceVideo of [
-        'data:video/mp4;base64,c291cmNl',
-        'data:video/mp4;name=clip.mp4;base64,c291cmNl',
+      for (const [metadata, data] of [
+        ['video/mp4', 'c291cmNl'],
+        ['video/mp4;name=clip.mp4', 'YQ=='],
+        ['video/mp4', 'YWI='],
+        ['video/mp4', 'YQ'],
       ]) {
+        const sourceVideo = `data:${metadata};base64,${data}`;
         const result = await callVideoProviderWithPromptConfig(transport, { sourceVideo }, {});
         expect(result.error).toBeUndefined();
         expect(getLastVideoCreateRequestBody(transport).instances[0].video).toEqual(
           transport === 'Vertex'
-            ? { bytesBase64Encoded: 'c291cmNl', mimeType: 'video/mp4' }
-            : { inlineData: { mimeType: 'video/mp4', data: 'c291cmNl' } },
+            ? { bytesBase64Encoded: data, mimeType: 'video/mp4' }
+            : { inlineData: { mimeType: 'video/mp4', data } },
         );
       }
     });
+
+    it.each(videoTransports)(
+      'rejects malformed MP4 Base64 for %s before any request',
+      async (transport) => {
+        for (const data of ['A', 'AAAAA', 'YQ=', 'YWI==', 'YWJj=']) {
+          const result = await callVideoProviderWithPromptConfig(
+            transport,
+            { sourceVideo: `data:video/mp4;base64,${data}` },
+            {},
+          );
+          expect(result.error).toBe('Video data URLs must contain base64 MP4 data.');
+          expect(mockRequest).not.toHaveBeenCalled();
+          expect(mockFetchWithTimeout).not.toHaveBeenCalled();
+        }
+      },
+    );
 
     it.each([
       'https://example.test/video.mp4',

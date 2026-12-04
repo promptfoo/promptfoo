@@ -134,7 +134,7 @@ function getInnerError(error: JsonRecord): JsonRecord | undefined {
   return isJsonRecord(innerError) ? innerError : undefined;
 }
 
-function isGuardrailError(payload: JsonRecord, error: JsonRecord, message: string): boolean {
+function isGuardrailError(payload: JsonRecord, error: JsonRecord): boolean {
   if (getString(error.type) === TRUEFOUNDRY_GUARDRAIL_ERROR_TYPE) {
     return true;
   }
@@ -165,11 +165,16 @@ function isGuardrailError(payload: JsonRecord, error: JsonRecord, message: strin
     return false;
   }
 
-  return DOWNSTREAM_GUARDRAIL_MESSAGE_PATTERNS.some((pattern) => pattern.test(message));
+  const message = getString(error.message);
+  return (
+    message !== undefined &&
+    DOWNSTREAM_GUARDRAIL_MESSAGE_PATTERNS.some((pattern) => pattern.test(message))
+  );
 }
 
 function getGuardrailDirection(
   payload: JsonRecord,
+  error: JsonRecord,
   message: string,
 ): Pick<NonNullable<ProviderResponse['guardrails']>, 'flaggedInput' | 'flaggedOutput'> {
   const checks = payload.guardrail_checks;
@@ -184,8 +189,7 @@ function getGuardrailDirection(
     }
   }
 
-  const error = payload.error;
-  const parameter = isJsonRecord(error) ? getString(error.param)?.toLowerCase() : undefined;
+  const parameter = getString(error.param)?.toLowerCase();
   if (parameter === 'prompt' || parameter === 'input') {
     return { flaggedInput: true, flaggedOutput: false };
   }
@@ -213,7 +217,7 @@ function getGuardrailDirection(
 function normalizeGuardrailErrorResponse(response: ProviderResponse): ProviderResponse {
   const payload = parseHttpErrorBody(response);
   const error = payload?.error;
-  if (!payload || !isJsonRecord(error)) {
+  if (!payload || !isJsonRecord(error) || !isGuardrailError(payload, error)) {
     return response;
   }
 
@@ -221,9 +225,6 @@ function normalizeGuardrailErrorResponse(response: ProviderResponse): ProviderRe
     getString(error.message) ??
     getString(payload.message) ??
     'Content blocked by provider guardrail';
-  if (!isGuardrailError(payload, error, message)) {
-    return response;
-  }
 
   const { error: _error, ...responseWithoutError } = response;
   return {
@@ -232,7 +233,7 @@ function normalizeGuardrailErrorResponse(response: ProviderResponse): ProviderRe
     isRefusal: true,
     guardrails: {
       flagged: true,
-      ...getGuardrailDirection(payload, message),
+      ...getGuardrailDirection(payload, error, message),
       reason: message,
     },
   };

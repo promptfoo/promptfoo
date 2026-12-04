@@ -451,11 +451,16 @@ export class GoogleVideoProvider implements ApiProvider {
     }
     if (/^data:/i.test(videoPath)) {
       const dataUrl = parseDataUrl(videoPath);
-      if (
-        dataUrl?.mimeType.toLowerCase() === 'video/mp4' &&
-        /^[A-Za-z0-9+/]+={0,2}$/.test(dataUrl.base64Data)
-      ) {
-        return { data: dataUrl.base64Data };
+      if (dataUrl?.mimeType.toLowerCase() === 'video/mp4') {
+        const { base64Data } = dataUrl;
+        const remainder = base64Data.length % 4;
+        if (
+          remainder !== 1 &&
+          (remainder === 0 || !base64Data.endsWith('=')) &&
+          /^[A-Za-z0-9+/]+={0,2}$/.test(base64Data)
+        ) {
+          return { data: base64Data };
+        }
       }
       return { error: 'Video data URLs must contain base64 MP4 data.' };
     }
@@ -496,10 +501,9 @@ export class GoogleVideoProvider implements ApiProvider {
       return undefined;
     }
     if (
-      (sourceVideo.includes('://') && !sourceVideo.startsWith('file://')) ||
-      (!sourceVideo.startsWith('file://') &&
-        !/^data:/i.test(sourceVideo) &&
-        !/^[A-Za-z0-9+/]+={0,2}$/.test(sourceVideo))
+      !sourceVideo.startsWith('file://') &&
+      !/^data:/i.test(sourceVideo) &&
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(sourceVideo)
     ) {
       return 'Vertex AI Veo video extension requires a gs:// URI, base64 video data, or a file:// path.';
     }
@@ -661,7 +665,11 @@ export class GoogleVideoProvider implements ApiProvider {
       }
       if (isReusableAiStudioVideoUri(sourceVideo)) {
         instance.video = { uri: sourceVideo };
-      } else if (sourceVideo.startsWith('file://') || !sourceVideo.includes('://')) {
+      } else if (
+        sourceVideo.startsWith('file://') ||
+        /^data:/i.test(sourceVideo) ||
+        !sourceVideo.includes('://')
+      ) {
         const { data, error } = this.loadVideoData(sourceVideo, {
           basePath: mediaBasePaths.sourceVideo,
         });
