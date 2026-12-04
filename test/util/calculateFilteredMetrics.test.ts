@@ -59,6 +59,38 @@ describe('calculateFilteredMetrics', () => {
       expect(total).toBe(10);
     });
 
+    it('counts a manually passed runtime error only as a pass', async () => {
+      const eval_ = await EvalFactory.create({ numResults: 0 });
+      await eval_.addResult(
+        createEvaluateResult({
+          testIdx: 0,
+          success: true,
+          score: 1,
+          failureReason: ResultFailureReason.ERROR,
+        }),
+      );
+      await eval_.addResult(
+        createEvaluateResult({
+          testIdx: 1,
+          success: false,
+          score: 0,
+          failureReason: ResultFailureReason.ERROR,
+        }),
+      );
+
+      const [metrics] = await calculateFilteredMetrics({
+        evalId: eval_.id,
+        numPrompts: 1,
+        whereSql: sql`eval_id = ${eval_.id}`,
+      });
+
+      expect(metrics).toMatchObject({
+        testPassCount: 1,
+        testFailCount: 0,
+        testErrorCount: 1,
+      });
+    });
+
     it('should aggregate metrics across multiple prompts', async () => {
       // Create eval with multiple prompts
       const eval_ = await Eval.create(

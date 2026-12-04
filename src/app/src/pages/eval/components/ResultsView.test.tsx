@@ -1026,10 +1026,13 @@ describe('ResultsView Chart Rendering', () => {
     await expectChartsUnavailable();
   });
 
-  it('shows an unavailable reason on demand if there are no valid scores', async () => {
+  it('shows an unavailable reason on demand if there are no finite scores', async () => {
     vi.mocked(useTableStore).mockReturnValue(
       createTableStore({
-        table: createTable([{ outputs: [{ score: NaN }, { score: NaN }] }]),
+        table: createTable([
+          { outputs: [{ score: NaN }, { score: Infinity }] },
+          { outputs: [{ score: -Infinity }, { score: NaN }] },
+        ]),
       }),
     );
 

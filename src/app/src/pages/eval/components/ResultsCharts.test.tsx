@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { usePromptPassMetrics } from './hooks';
 import ResultsCharts from './ResultsCharts';
 import { useTableStore } from './store';
+import { isFiniteScore } from './utils';
 
 // Mock Chart.js
 vi.mock('chart.js', () => {
@@ -46,7 +47,7 @@ describe('ResultsCharts', () => {
   const calculateScores = (table: any): number[] => {
     return table.body
       .flatMap((row: any) => row.outputs.map((output: any) => output?.score))
-      .filter((score: any): score is number => typeof score === 'number' && !Number.isNaN(score));
+      .filter(isFiniteScore);
   };
 
   beforeEach(() => {
@@ -264,10 +265,8 @@ describe('ResultsCharts', () => {
 
     const { container } = render(<ResultsCharts {...defaultProps} scores={scores} />);
 
-    const histogram = vi
-      .mocked(Chart)
-      .mock.calls.map(([, config]) => config)
-      .find((config) => config.options?.plugins?.title?.text === 'Score Distribution');
+    expect(screen.getByRole('heading', { name: 'Score distribution' })).toBeInTheDocument();
+    const histogram = vi.mocked(Chart).mock.calls[1][1];
     expect(histogram?.data.labels).toEqual([score]);
     expect(histogram?.data.datasets.map((dataset) => dataset.data)).toEqual([[3], [3]]);
 
@@ -586,7 +585,7 @@ describe('ResultsCharts', () => {
         },
       });
       render(<ResultsCharts scores={scores} />);
-      return vi.mocked(Chart).mock.calls.map(([, config]) => config)[1];
+      return vi.mocked(Chart).mock.calls[1][1];
     }
 
     it.each([
@@ -610,6 +609,12 @@ describe('ResultsCharts', () => {
     it('assigns decimal boundary values to one bin and includes the maximum boundary', () => {
       const config = renderHistogram([0, 0.1, 0.2, 0.3, 0.6, 1]);
       expect(config.data.datasets[0].data).toEqual([1, 1, 1, 1, 0, 0, 1, 0, 0, 0, 1]);
+    });
+
+    it('keeps finite bin edges when the score range exceeds Number.MAX_VALUE', () => {
+      const config = renderHistogram([-Number.MAX_VALUE, 0, Number.MAX_VALUE]);
+      expect(config.data.labels?.every(isFiniteScore)).toBe(true);
+      expect(config.data.datasets[0].data).toEqual([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
     });
 
     it('shows a zero upper boundary in negative-score tooltips', () => {
@@ -667,16 +672,19 @@ describe('ResultsCharts', () => {
             })),
             vars: [],
           },
-          body: [{ outputs: namedScores.map(() => ({ score: 1, pass: true })), vars: [] }],
+          body: scores.map((score) => ({
+            outputs: namedScores.map(() => ({ score, pass: true })),
+            vars: [],
+          })),
         },
       });
-      render(<ResultsCharts scores={scores} />);
-      return vi.mocked(Chart).mock.calls.map(([, config]) => config)[1];
+      const view = render(<ResultsCharts scores={scores} />);
+      return { ...view, config: vi.mocked(Chart).mock.calls[1][1] };
     }
 
     it('describes normalized totals as relative scores and includes the original score', () => {
       // Both prompts have 50% accuracy (4/8 and 2/4). Relative totals remain 100% and 50%.
-      const config = renderMetrics([
+      const { config } = renderMetrics([
         { accuracy: 4, precision: 2 },
         { accuracy: 2, precision: 2 },
       ]);
@@ -698,7 +706,7 @@ describe('ResultsCharts', () => {
     });
 
     it('includes finite metrics from later prompts without turning missing values into zero', () => {
-      const config = renderMetrics([
+      const { config } = renderMetrics([
         { accuracy: 0, invalid: Number.NaN },
         { precision: 2, invalid: Number.POSITIVE_INFINITY },
         { accuracy: 4, precision: 1, invalid: Number.NEGATIVE_INFINITY },
@@ -713,7 +721,7 @@ describe('ResultsCharts', () => {
     });
 
     it('keeps negative values when positive and missing values coexist', () => {
-      const config = renderMetrics([
+      const { config } = renderMetrics([
         { mixed: -4, negative: -2 },
         { mixed: 2, later: 0 },
       ]);
@@ -730,6 +738,14 @@ describe('ResultsCharts', () => {
       expect(screen.getByRole('heading', { name: 'Prompt score comparison' })).toBeInTheDocument();
       expect(screen.getAllByText('Full eval')).toHaveLength(1);
       expect(screen.getAllByText('Loaded page')).toHaveLength(2);
+    });
+
+    it('destroys the metric chart when the loaded page switches to a histogram', () => {
+      const { rerender } = renderMetrics([{ accuracy: 4, precision: 2 }, {}]);
+      const metricChart = vi.mocked(Chart).mock.results[1].value;
+      rerender(<ResultsCharts scores={[0, 0.25, 0.5, 0.75, 1]} />);
+      expect(metricChart.destroy).toHaveBeenCalledOnce();
+      expect(screen.getByRole('heading', { name: 'Score distribution' })).toBeInTheDocument();
     });
   });
 
@@ -803,9 +819,7 @@ describe('ResultsCharts', () => {
           ],
         },
       });
-      expect(
-        configs.some((config) => config.options?.plugins?.title?.text === 'Score Distribution'),
-      ).toBe(false);
+      expect(screen.queryByRole('heading', { name: 'Score distribution' })).not.toBeInTheDocument();
     });
 
     it('should render finite metric chart values if named scores are all zero', () => {
@@ -1037,10 +1051,7 @@ describe('ResultsCharts', () => {
     });
 
     render(<ResultsCharts {...defaultProps} scores={scores} />);
-    const passRate = vi
-      .mocked(Chart)
-      .mock.calls.map(([, config]) => config)
-      .find((config) => config.options?.plugins?.title?.text === 'Pass Rate');
+    const passRate = vi.mocked(Chart).mock.calls[0][1];
     expect(passRate).toMatchObject({
       type: 'bar',
       data: {
