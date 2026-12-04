@@ -47,7 +47,7 @@ import { useComparisonEvalIds } from './useComparisonEvalIds';
 import { buildEvalUrlWithSearchParams, hashVarSchema, setEvalDetailsHash } from './utils';
 import type { EvalResultsFilterMode, ResultLightweightWithLabel } from '@promptfoo/types';
 import type { CopyEvalResponse } from '@promptfoo/types/api/eval';
-import type { PaginationState, VisibilityState } from '@tanstack/react-table';
+import type { VisibilityState } from '@tanstack/react-table';
 
 import type { ActiveView } from './EvalHeader';
 import type { ResultsFilter } from './store';
@@ -65,7 +65,6 @@ interface ResultsViewProps {
   recentEvals: ResultLightweightWithLabel[];
   onRecentEvalSelected: (file: string) => void;
   defaultEvalId?: string;
-  onPaginationChange?: (pagination: PaginationState | null) => void;
   onRetry?: () => void;
 }
 
@@ -246,7 +245,6 @@ export default function ResultsView({
   recentEvals,
   onRecentEvalSelected,
   defaultEvalId,
-  onPaginationChange,
   onRetry,
 }: ResultsViewProps) {
   const navigate = useNavigate();
@@ -1002,7 +1000,6 @@ export default function ResultsView({
               debouncedSearchText={debouncedSearchText}
               onFailureFilterToggle={handleFailureFilterToggle}
               zoom={resultsTableZoom}
-              onPaginationChange={onPaginationChange}
             />
           </div>
         )}

@@ -465,7 +465,12 @@ describe('Eval', () => {
     (useTableStore as any).getState.mockReturnValue({
       ...useTableStore.getState(),
       filters: { values: {} },
-      activeEvalQuery: { evalId: 'retried-eval', options },
+      activeEvalQuery: {
+        evalId: 'retried-eval',
+        apiBaseUrl: mockApiConfig.apiBaseUrl,
+        comparisonEvalIds: [],
+        options,
+      },
     });
     vi.mocked(useTableStore).mockReturnValue({ ...baseMockTableStore, evalId: 'retried-eval' });
     vi.mocked(callApi).mockResolvedValue({

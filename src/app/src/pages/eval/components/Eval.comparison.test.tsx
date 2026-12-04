@@ -513,6 +513,32 @@ describe('evaluation comparison URLs', () => {
     },
   );
 
+  it('discards queued events from the previous API connection', async () => {
+    renderPage('/eval/eval-a');
+    await screen.findByTestId('comparison-columns');
+    const finishRecents = deferRecents();
+    const oldHandler = socketHandlers.get('update')!;
+    let queuedClear!: Promise<void>;
+    await act(async () => {
+      void oldHandler({});
+      queuedClear = oldHandler(null);
+    });
+
+    await act(async () => {
+      useApiConfig.getState().setApiBaseUrl('http://other-api.example');
+    });
+    await screen.findByTestId('comparison-columns');
+    const currentSource = useTableStore.getState().tableSource;
+    expect(currentSource?.apiBaseUrl).toBe('http://other-api.example');
+
+    await act(async () => {
+      finishRecents(new Response(JSON.stringify({ data: [] })));
+      await queuedClear;
+    });
+    expect(useTableStore.getState().tableSource).toBe(currentSource);
+    expect(screen.getByTestId('comparison-columns')).toHaveTextContent(/^eval-a$/);
+  });
+
   it.each(['http', 'network', 'empty'])(
     'keeps initial unavailable and empty latest-evaluation lookups distinct (%s)',
     async (outcome) => {
@@ -611,6 +637,27 @@ describe('evaluation comparison URLs', () => {
       expect(screen.getByTestId('comparison-columns')).toHaveTextContent(/^eval-b$/);
     },
   );
+
+  it('ignores an older latest lookup while a newer socket lookup is pending', async () => {
+    const finishInitialLookup = deferRecents();
+    renderPage('/eval');
+    const finishSocketLookup = deferRecents();
+    let socketUpdate!: Promise<void>;
+    await act(async () => {
+      socketUpdate = socketHandlers.get('update')!({ evalId: 'eval-b' });
+    });
+
+    await act(async () => {
+      finishInitialLookup(new Response(JSON.stringify({ data: [{ evalId: 'eval-a' }] })));
+    });
+    expect(tableRequests()).toHaveLength(0);
+
+    await act(async () => {
+      finishSocketLookup(new Response(JSON.stringify({ data: [{ evalId: 'eval-b' }] })));
+      await socketUpdate;
+    });
+    expect(await screen.findByTestId('comparison-columns')).toHaveTextContent(/^eval-b$/);
+  });
 
   it.each(['http', 'network'])('retries an initial %s evaluation failure', async (failure) => {
     if (failure === 'network') {
@@ -944,6 +991,38 @@ describe('evaluation comparison URLs', () => {
     expect(new URLSearchParams(window.location.search).getAll('comparisonEvalIds')).toEqual([
       'eval-b',
     ]);
+  });
+
+  it('retries a transient comparison failure on the same page and page size', async () => {
+    tableFixture.rowCount = 51;
+    const user = userEvent.setup();
+    const defaultApi = getCallApiMock().getMockImplementation()!;
+    let failComparison = true;
+    getCallApiMock().mockImplementation((path, options) => {
+      const url = new URL(path, window.location.origin);
+      return url.searchParams.has('comparisonEvalIds') && failComparison
+        ? Promise.resolve(new Response(null, { status: 503 }))
+        : defaultApi(path, options);
+    });
+    renderPage('/eval/eval-a');
+    await screen.findByText('eval-a row-0');
+    await user.click(screen.getByRole('combobox', { name: 'Results per page' }));
+    await user.click(screen.getByRole('option', { name: '10' }));
+    await user.click(screen.getByRole('button', { name: 'Next page' }));
+    await screen.findByText('eval-a row-10');
+
+    await compareWithB(user);
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    failComparison = false;
+    await user.click(retry);
+
+    await screen.findByText('eval-b row-10');
+    expect(screen.queryByText('eval-b row-0')).not.toBeInTheDocument();
+    expect(screen.getByRole('spinbutton', { name: 'Go to page' })).toHaveValue(2);
+    expect(screen.getByRole('combobox', { name: 'Results per page' })).toHaveTextContent('10');
+    const lastRequest = tableRequests().pop()!;
+    expect(lastRequest.searchParams.get('offset')).toBe('10');
+    expect(lastRequest.searchParams.get('limit')).toBe('10');
   });
 
   it('recovers an oversized new comparison by clearing it and choosing fewer rows', async () => {
