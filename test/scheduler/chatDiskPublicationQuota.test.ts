@@ -54,13 +54,9 @@ describe('Chat completed quota during default disk publication', () => {
   const controllers: AbortController[] = [];
   const pendingCalls: Promise<unknown>[] = [];
   const diskWrites: Promise<unknown>[] = [];
-  let cancellationTimer: ReturnType<typeof setTimeout> | undefined;
 
   beforeEach(async () => {
     vi.resetModules();
-    // This test intentionally uses ordinary timers and the real filesystem: the
-    // default KeyvFile publication interval is the cancellation window under test.
-    vi.useRealTimers();
     cacheDirectory = createTempDir('promptfoo-chat-disk-publication-quota-');
     restoreEnvironment = mockProcessEnv({
       OPENAI_API_KEY: 'fixture-key',
@@ -77,19 +73,19 @@ describe('Chat completed quota during default disk publication', () => {
   });
 
   afterEach(async () => {
-    if (cancellationTimer !== undefined) {
-      clearTimeout(cancellationTimer);
-      cancellationTimer = undefined;
-    }
     for (const controller of controllers.splice(0)) {
       controller.abort();
     }
     for (const registry of registries.splice(0)) {
       registry.dispose();
     }
-    await Promise.allSettled(pendingCalls.splice(0));
     // KeyvFile.disconnect does not flush writes. Drain real saves before removing
     // only this test's temporary directory; never clear an existing cache.
+    if (vi.isFakeTimers()) {
+      await vi.runOnlyPendingTimersAsync();
+      vi.useRealTimers();
+    }
+    await Promise.allSettled(pendingCalls.splice(0));
     await Promise.allSettled(diskWrites.splice(0));
     for (const provider of providers.splice(0)) {
       await provider.cleanup?.();
@@ -112,6 +108,7 @@ describe('Chat completed quota during default disk publication', () => {
       expect(cache.stores).toHaveLength(1);
       const cacheSet = vi.spyOn(cache, 'set');
       const publicationStarted = createDeferred<KeyvFile>();
+      const secondPublicationStarted = createDeferred<void>();
       const secondQueued = createDeferred<void>();
       const events: string[] = [];
       let firstPublicationSettled = false;
@@ -123,7 +120,7 @@ describe('Chat completed quota during default disk publication', () => {
         ttl,
       ) {
         const firstWrite = diskWrites.length === 0;
-        // Delegate unchanged: KeyvFile schedules its own default delay and real I/O.
+        // KeyvFile schedules its own delay and writes to disk.
         const publication = originalSet.call(this, key, value, ttl);
         diskWrites.push(publication);
         void publication.then(
@@ -142,6 +139,8 @@ describe('Chat completed quota during default disk publication', () => {
         if (firstWrite) {
           events.push('A publication started');
           publicationStarted.resolve(this);
+        } else {
+          secondPublicationStarted.resolve();
         }
         return publication;
       });
@@ -219,7 +218,11 @@ describe('Chat completed quota during default disk publication', () => {
         }
       });
 
-      const resetAt = Date.now() + 1000;
+      // Drive KeyvFile's delay and the quota deadline with the same clock. The
+      // file writes still run through the real filesystem.
+      const windowStart = Date.now();
+      vi.useFakeTimers({ now: windowStart, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      const resetAt = windowStart + 1000;
       const quotaHeaders = {
         ...headers,
         'ratelimit-limit': '10',
@@ -269,7 +272,7 @@ describe('Chat completed quota during default disk publication', () => {
 
       let abortedAt: number | undefined;
       let abortedDuringPublication = false;
-      cancellationTimer = setTimeout(() => {
+      setTimeout(() => {
         abortedAt = Date.now();
         abortedDuringPublication = !firstPublicationSettled;
         events.push('A timeout');
@@ -289,6 +292,7 @@ describe('Chat completed quota during default disk publication', () => {
       });
       events.push('B queued');
       expect(release).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30);
       expect(await first).toBe(reason);
       expect(abortedDuringPublication).toBe(true);
       expect(abortedAt).toBeLessThan(resetAt);
@@ -311,6 +315,7 @@ describe('Chat completed quota during default disk publication', () => {
         rateLimitHits: 0,
       });
 
+      await vi.advanceTimersByTimeAsync(windowStart + disk.opts.writeDelay - Date.now());
       await diskWrites[0];
       expect(firstPublicationSettled).toBe(true);
       expect(Date.now()).toBeLessThan(resetAt);
@@ -318,6 +323,11 @@ describe('Chat completed quota during default disk publication', () => {
       expect(await readFile(path.join(cacheDirectory, 'cache.json'), 'utf8')).toContain(
         'A completed response',
       );
+      await vi.advanceTimersByTimeAsync(resetAt - Date.now() - 1);
+      expect(globalThis.fetch).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      await secondPublicationStarted.promise;
+      await vi.advanceTimersByTimeAsync(disk.opts.writeDelay);
       await expect(second).resolves.toMatchObject({
         value: boundary === 'wrapper' ? { output: JSON.stringify(grade) } : grade,
       });
