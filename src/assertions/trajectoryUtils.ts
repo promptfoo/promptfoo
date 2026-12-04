@@ -124,6 +124,14 @@ function getCommandExecutable(command: string): string | undefined {
   return executable || undefined;
 }
 
+function getHostedCommandExecutable(command: string): string | undefined {
+  // Hosted captures retain simple inspection commands, including sh/bash wrappers.
+  // An argv wrapper has already been joined, so its script may have no quotes here.
+  const script = /^(?:\/(?:usr\/)?bin\/)?(?:bash|sh)[ \t]+-l?c[ \t]+(.+)$/.exec(command)?.[1];
+  const executable = getCommandExecutable(script?.replace(/^(['"])(.*)\1$/, '$2') ?? command);
+  return executable?.replace(/^\/(?:usr\/)?bin\//, '');
+}
+
 function getTraceCommandToolNames(trace: TraceData): ReadonlySet<string> {
   const configured = Array.isArray(trace.metadata?.commandToolNames)
     ? trace.metadata.commandToolNames.filter(
@@ -242,7 +250,7 @@ function extractToolArgs(span: TraceSpan): unknown {
 function hasRedactedHostedArguments(span: TraceSpan): boolean {
   return (
     typeof span.attributes?.['promptfoo.openai.hosted_trace'] === 'string' &&
-    span.attributes['promptfoo.tool.arguments_redacted'] === true
+    Boolean(span.attributes['promptfoo.tool.arguments_redacted'])
   );
 }
 
@@ -285,9 +293,9 @@ function commandsFromToolArguments(
 
 function extractCommands(
   span: TraceSpan,
-  toolName = extractToolName(span),
-  getToolArgs = () => extractToolArgs(span),
-  commandToolNames = resolveCommandToolNames(undefined),
+  toolName: string | undefined,
+  toolArgs: unknown,
+  commandToolNames: ReadonlySet<string>,
 ): string[] | undefined {
   const attributes = span.attributes || {};
 
@@ -308,11 +316,7 @@ function extractCommands(
 
   if (isCommandToolName(toolName, commandToolNames)) {
     const hosted = typeof attributes['promptfoo.openai.hosted_trace'] === 'string';
-    const command = commandsFromToolArguments(
-      getToolArgs(),
-      hosted,
-      hasRedactedHostedArguments(span),
-    );
+    const command = commandsFromToolArguments(toolArgs, hosted, hasRedactedHostedArguments(span));
     if (command || hosted) {
       return command;
     }
@@ -330,7 +334,9 @@ export function hasUnresolvedHostedCommand(trace: TraceData): boolean {
   const names = getTraceCommandToolNames(trace);
   return trace.spans.some((span) => {
     const tool = extractToolName(span);
-    return isCommandToolName(tool, names) && !extractCommands(span, tool, undefined, names);
+    return (
+      isCommandToolName(tool, names) && !extractCommands(span, tool, extractToolArgs(span), names)
+    );
   });
 }
 
@@ -372,7 +378,10 @@ function isMessageSpan(span: TraceSpan): boolean {
   return span.name === 'agent response' || span.name === 'send input';
 }
 
-export function extractTrajectorySteps(trace: TraceData): TrajectoryStep[] {
+export function extractTrajectorySteps(
+  trace: TraceData,
+  includeHostedToolArguments = true,
+): TrajectoryStep[] {
   const commandToolNames = getTraceCommandToolNames(trace);
 
   return [...(trace.spans || [])]
@@ -408,30 +417,24 @@ export function extractTrajectorySteps(trace: TraceData): TrajectoryStep[] {
     })
     .map(({ span }) => {
       const toolName = extractToolName(span);
-      let toolArgs: unknown;
-      let hasExtractedToolArgs = false;
-      const getToolArgs = () => {
-        if (!hasExtractedToolArgs) {
-          toolArgs = extractToolArgs(span);
-          hasExtractedToolArgs = true;
-        }
-        return toolArgs;
-      };
-      const commands = extractCommands(span, toolName, getToolArgs, commandToolNames) ?? [];
+      const hosted = typeof span.attributes?.['promptfoo.openai.hosted_trace'] === 'string';
+      const canUseArguments = !hosted || includeHostedToolArguments;
+      const args = toolName && canUseArguments ? extractToolArgs(span) : undefined;
+      const commands = canUseArguments
+        ? (extractCommands(span, toolName, args, commandToolNames) ?? [])
+        : [];
       const command = commands.join('; ');
       const searchQuery = extractSearchQuery(span);
 
       let type: TrajectoryStepType = 'span';
       let name = span.name;
       const aliases = new Set<string>([span.name]);
-      let args: unknown;
 
       if (command && (!toolName || isCommandToolName(toolName, commandToolNames))) {
         type = 'command';
         name = command;
         aliases.add(command);
         if (toolName) {
-          args = getToolArgs();
           aliases.add(toolName);
         }
         // A commands list describes one tool invocation. Keep each executable
@@ -442,12 +445,15 @@ export function extractTrajectorySteps(trace: TraceData): TrajectoryStep[] {
           if (executable) {
             aliases.add(executable);
           }
+          const hostedExecutable = hosted ? getHostedCommandExecutable(part) : undefined;
+          if (hostedExecutable) {
+            aliases.add(hostedExecutable);
+          }
         }
       } else if (toolName) {
         type = 'tool';
         name = toolName;
         aliases.add(toolName);
-        args = getToolArgs();
       } else if (searchQuery) {
         type = 'search';
         name = searchQuery;
@@ -465,12 +471,9 @@ export function extractTrajectorySteps(trace: TraceData): TrajectoryStep[] {
       return {
         aliases: [...aliases],
         // A hosted shell call is both an API tool invocation and a command trajectory step.
-        ...(type === 'command' &&
-          typeof span.attributes?.['promptfoo.openai.hosted_trace'] === 'string' && {
-            hostedToolName: toolName,
-          }),
+        ...(type === 'command' && hosted && { hostedToolName: toolName }),
         ...(!command &&
-          typeof span.attributes?.['promptfoo.openai.hosted_trace'] === 'string' &&
+          hosted &&
           isCommandToolName(toolName, commandToolNames) && { unresolvedHostedCommand: true }),
         ...(args === undefined ? {} : { args }),
         ...(hasRedactedHostedArguments(span) && { argumentsRedacted: true }),
@@ -590,8 +593,11 @@ function truncateJudgeTrajectorySteps(
   ];
 }
 
-export function summarizeTrajectoryForJudge(trace: TraceData): string {
-  const rawSteps = extractTrajectorySteps(trace).map((step, index) => {
+export function summarizeTrajectoryForJudge(
+  trace: TraceData,
+  includeHostedToolArguments = true,
+): string {
+  const rawSteps = extractTrajectorySteps(trace, includeHostedToolArguments).map((step, index) => {
     const status = getTrajectoryStepStatus(step);
     return {
       index: index + 1,

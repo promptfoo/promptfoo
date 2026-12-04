@@ -186,46 +186,28 @@ function getArgumentCoverageError(
   if (!value || typeof value !== 'object') {
     return undefined;
   }
+  const reason = missingArgumentsReason(includeToolArguments);
   if (baseType === 'trajectory:tool-args-match') {
     // The matcher grades preserved fields and skips lossy candidates in exact mode.
-    if (includeToolArguments && !inverse) {
-      return undefined;
-    }
-  } else {
-    const steps = Array.isArray(value)
-      ? value
-      : baseType === 'trajectory:tool-sequence' && 'steps' in value
-        ? value.steps
-        : [value];
-    const untypedStep = baseType === 'trajectory:step-count' && !('type' in value && value.type);
-    const commandFilter =
-      (baseType.startsWith('trajectory:') &&
-        Array.isArray(steps) &&
-        steps.some(isCommandMatcher)) ||
-      (untypedStep && ('name' in value || 'pattern' in value));
-    if (!commandFilter) {
-      return undefined;
-    }
-    if (
-      !inverse &&
-      (provesObservedTool(baseType, value) ||
-        (baseType === 'trajectory:step-count' && hasPositiveMinimum(value, 0)))
-    ) {
-      if (includeToolArguments || untypedStep) {
-        return undefined;
-      }
-      // A mixed minimum can be witnessed by a preserved tool or span name.
-      // Exclude command aliases from this check when capture was disabled.
-      if ('type' in value && Array.isArray(value.type)) {
-        const type = value.type.filter((item) => item !== 'command');
-        if (type.length) {
-          params.renderedValue = { ...value, type };
-          return undefined;
-        }
-      }
-    }
+    return includeToolArguments && !inverse ? undefined : reason;
   }
-  return missingArgumentsReason(includeToolArguments);
+  if (baseType === 'trajectory:tool-sequence') {
+    const steps = 'steps' in value ? value.steps : value;
+    return Array.isArray(steps) && steps.some(isCommandMatcher) ? reason : undefined;
+  }
+  const stepCount = baseType === 'trajectory:step-count';
+  const type = 'type' in value ? value.type : undefined;
+  const untyped = stepCount && !type;
+  if (!isCommandMatcher(value) && !(untyped && ('name' in value || 'pattern' in value))) {
+    return undefined;
+  }
+  const positiveMinimum =
+    provesObservedTool(baseType, value) || (stepCount && hasPositiveMinimum(value, 0));
+  // A mixed or untyped minimum can be witnessed by a preserved tool or span name.
+  const mixed = Array.isArray(type) && type.some((item) => item !== 'command');
+  return !inverse && positiveMinimum && (includeToolArguments || untyped || mixed)
+    ? undefined
+    : reason;
 }
 
 /** A generic target can share its trace with an OpenAI-hosted grader. */

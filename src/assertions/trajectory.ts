@@ -47,8 +47,17 @@ function getTraceOrThrow(params: AssertionParams) {
   return trace;
 }
 
+function canUseHostedToolArguments(params: AssertionParams) {
+  const capture = params.providerResponse.metadata?.hostedTrace;
+  return capture?.source !== 'openai:agents-api' || capture.includeToolArguments !== false;
+}
+
+function getTrajectorySteps(params: AssertionParams) {
+  return extractTrajectorySteps(getTraceOrThrow(params), canUseHostedToolArguments(params));
+}
+
 function getToolSteps(params: AssertionParams) {
-  return extractTrajectorySteps(getTraceOrThrow(params)).filter(
+  return getTrajectorySteps(params).filter(
     (step) => step.type === 'tool' || step.hostedToolName !== undefined,
   );
 }
@@ -648,8 +657,7 @@ function resolveStepCountValue(value: unknown): TrajectoryCountValue {
 }
 
 export const handleTrajectoryStepCount = (params: AssertionParams): GradingResult => {
-  const trace = getTraceOrThrow(params);
-  const steps = extractTrajectorySteps(trace);
+  const steps = getTrajectorySteps(params);
   const matcher = resolveStepCountValue(params.renderedValue ?? params.assertion.value);
 
   const { min, max } = matcher;
@@ -724,7 +732,7 @@ export const handleTrajectoryGoalSuccess = async (
 ): Promise<GradingResult> => {
   const trace = getTraceOrThrow(params);
   const { goal } = resolveGoalSuccessValue(params.renderedValue ?? params.assertion.value);
-  const trajectory = summarizeTrajectoryForJudge(trace);
+  const trajectory = summarizeTrajectoryForJudge(trace, canUseHostedToolArguments(params));
   const result = await matchesTrajectoryGoalSuccess(
     goal,
     trajectory,

@@ -1626,6 +1626,25 @@ describe('trace assertions', () => {
       await expect(check({ order_id: '456' }, {}, [unverified])).resolves.toMatchObject(unknown);
     });
 
+    it('treats an export-masked redaction marker as evidence of incomplete arguments', async () => {
+      const args = { order_id: '123' };
+      const span = tool('lookup', args, true);
+      span.attributes = sanitizeTraceAttributes(span.attributes, {
+        redactAttributes: ['promptfoo.tool.arguments_redacted'],
+      });
+      const assertion: Assertion = {
+        type: 'trajectory:tool-args-match',
+        value: { name: 'lookup', args, mode: 'exact' },
+      };
+      await expect(grade(assertion, incomplete, [span])).resolves.toMatchObject({
+        pass: false,
+        reason: expect.stringContaining('unavailable'),
+      });
+      await expect(
+        grade({ ...assertion, value: { name: 'lookup', args } }, incomplete, [span]),
+      ).resolves.toMatchObject({ pass: true });
+    });
+
     it('grades saved shell command strings, argv, and command objects consistently', async () => {
       const command: Assertion = {
         type: 'trajectory:step-count',
@@ -1655,8 +1674,12 @@ describe('trace assertions', () => {
     });
 
     it('matches every executable of a shell command list on just one step', async () => {
-      const calls = [tool('shell', { commands: ['pwd', 'cat ledger.csv'] })];
-      for (const name of ['pwd', 'cat', 'cat ledger.csv', '*']) {
+      const calls = [
+        tool('shell', {
+          commands: ['/bin/sh -c "pwd"', '/usr/bin/bash -lc "cat ledger.csv"', '/bin/ls'],
+        }),
+      ];
+      for (const name of ['pwd', 'cat', 'ls', '*ledger.csv*', '*']) {
         const value = { type: 'command', name, min: 1, max: 1 };
         await expect(
           grade({ type: 'trajectory:step-count', value }, complete, calls),
@@ -1667,6 +1690,11 @@ describe('trace assertions', () => {
         value: { type: 'command', name: 'cat', max: 0 },
       };
       await expect(grade(forbidden, complete, calls)).resolves.toMatchObject({ pass: false });
+      await expect(
+        grade(forbidden, complete, [
+          tool('shell', { cmd: ['/bin/sh', '-c', '/bin/cat ledger.csv'] }),
+        ]),
+      ).resolves.toMatchObject({ pass: false });
       await expect(
         grade(forbidden, complete, [tool('shell', { command: ['ls', 'cat'] })]),
       ).resolves.toMatchObject({ pass: true });
@@ -1681,7 +1709,16 @@ describe('trace assertions', () => {
         });
         await expect(
           grade({ type, value: { ...value, min: 2 } }, imported, [tool('lookup')]),
-        ).resolves.toMatchObject({ pass: false });
+        ).resolves.toMatchObject({ pass: false, reason: expect.stringContaining('Matched') });
+        await expect(
+          grade({ type, value: { ...value, min: 2 } }, { ...imported, spanCount: 2 }, [
+            tool('lookup'),
+            tool('shell'),
+          ]),
+        ).resolves.toMatchObject({
+          pass: false,
+          reason: expect.stringContaining('unavailable'),
+        });
         await expect(
           grade({ type, value: { ...value, name: 'cat' } }, imported, [
             tool('shell', { cmd: 'cat data.csv' }),
@@ -1696,6 +1733,18 @@ describe('trace assertions', () => {
         });
       },
     );
+
+    it('cannot prove an untyped command minimum from arguments excluded by the capture manifest', async () => {
+      const gradeCount = (name: string) =>
+        grade({ type: 'trajectory:step-count', value: { name, min: 1 } }, imported, [
+          tool('shell', { cmd: 'cat ledger.csv' }),
+        ]);
+      await expect(gradeCount('shell')).resolves.toMatchObject({ pass: true });
+      await expect(gradeCount('cat')).resolves.toMatchObject({
+        pass: false,
+        reason: expect.stringContaining('unavailable'),
+      });
+    });
 
     it('requires a resolvable command for inverse command argument matches', async () => {
       const calls = [tool('shell', { script: 'cat ledger.csv', cwd: '/workspace' })];
