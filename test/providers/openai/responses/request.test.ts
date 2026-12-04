@@ -624,16 +624,31 @@ describe('OpenAiResponsesProvider request building', () => {
   });
 
   it.each([
-    ['2h', 2 * 60 * 60 * 1000],
-    ['8h', 8 * 60 * 60 * 1000],
+    ['2h', 2 * 60 * 60 * 1000, false],
+    ['8h', 8 * 60 * 60 * 1000, false],
+    ['2h', 2 * 60 * 60 * 1000, true],
+    ['8h', 8 * 60 * 60 * 1000, true],
   ] as const)(
-    'polls through the %s target with bounded HTTP requests',
-    async (window, duration) => {
+    'polls through the %s target after slow creation (window %i ms, stale cache: %s)',
+    async (window, duration, staleCache) => {
       vi.useFakeTimers();
       try {
         const pending = createMockFetchResponse({ id: 'resp_window', status: 'queued' });
+        const deleteFromCache = vi.fn().mockResolvedValue(undefined);
+        if (staleCache) {
+          vi.mocked(cache.fetchWithCache)
+            .mockResolvedValueOnce({
+              ...createMockFetchResponse({ id: 'resp_stale', status: 'queued' }),
+              cached: true,
+              deleteFromCache,
+            })
+            .mockResolvedValueOnce({ ...createMockFetchResponse({}), status: 404 });
+        }
         vi.mocked(cache.fetchWithCache)
-          .mockResolvedValueOnce(pending)
+          .mockImplementationOnce(async () => {
+            vi.setSystemTime(Date.now() + 15 * 60 * 1000);
+            return pending;
+          })
           .mockImplementationOnce(async () => {
             vi.setSystemTime(Date.now() + duration);
             return pending;
@@ -647,7 +662,7 @@ describe('OpenAiResponsesProvider request building', () => {
           );
         const provider = new OpenAiResponsesProvider('gpt-6.2-sol', {
           config: {
-            ...createBackgroundOptions().config,
+            ...createProjectBackgroundOptions().config,
             background_options: { completion_window: window },
           },
         });
@@ -656,11 +671,18 @@ describe('OpenAiResponsesProvider request building', () => {
         await vi.advanceTimersByTimeAsync(1_000);
 
         expect((await result).output).toBe('Finished after the target');
+        expect(deleteFromCache).toHaveBeenCalledTimes(staleCache ? 1 : 0);
         expect(
           vi
             .mocked(cache.fetchWithCache)
             .mock.calls.map(([, options, timeout]) => [options?.method, timeout]),
         ).toEqual([
+          ...(staleCache
+            ? [
+                ['POST', 600_000],
+                ['GET', 600_000],
+              ]
+            : []),
           ['POST', 600_000],
           ['GET', 600_000],
           ['GET', 599_000],
@@ -2135,7 +2157,7 @@ describe('OpenAiResponsesProvider request building', () => {
     expect(deleteFromCache).toHaveBeenCalledOnce();
   });
 
-  it('should include background creation time in the overall polling deadline', async () => {
+  it.each([undefined, '8h'] as const)('explicit timeout counts creation (%s)', async (window) => {
     setOpenAiEnv({ PROMPTFOO_EVAL_TIMEOUT_MS: '100' });
     const originalNow = Date.now;
     let now = originalNow();
@@ -2164,7 +2186,13 @@ describe('OpenAiResponsesProvider request building', () => {
           usage: null,
         });
       });
-      const provider = new OpenAiResponsesProvider('gpt-4.1', createNoRetryBackgroundOptions());
+      const options = createNoRetryBackgroundOptions();
+      const provider = new OpenAiResponsesProvider(window ? 'gpt-6.2-sol' : 'gpt-4.1', {
+        config: {
+          ...options.config,
+          ...(window ? { background_options: { completion_window: window } } : {}),
+        },
+      });
 
       const result = await provider.callApi('Include creation in the deadline');
 

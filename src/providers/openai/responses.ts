@@ -212,7 +212,7 @@ type BackgroundRequest = {
   body: string;
   cacheScope: string;
   hasPerPromptAuthorization: boolean;
-  hasDiscountedWindow?: boolean;
+  hasDiscountedWindow: boolean;
   signal?: AbortSignal;
 };
 const inFlightBackgroundCreations = new Map<
@@ -382,9 +382,9 @@ async function pollBackgroundResponse(
   url: string,
   request: BackgroundRequest,
   timeout: number,
-  maxRetries?: number,
-  deadline = Date.now() + timeout,
-  cancelOnStop = true,
+  maxRetries: number | undefined,
+  deadline: number,
+  cancelOnStop: boolean,
 ): Promise<BackgroundResponseResult> {
   if (!initial.id) {
     return {
@@ -395,10 +395,6 @@ async function pollBackgroundResponse(
     };
   }
 
-  let data = initial;
-  let status = 200;
-  let statusText = 'OK';
-  let responseHeaders: Record<string, string> | undefined;
   let intervalMs = 0;
   const maxIntervalMs = request.hasDiscountedWindow ? 30_000 : 1_000;
   const { signal } = request;
@@ -406,7 +402,7 @@ async function pollBackgroundResponse(
   const pollSignal = signal ? AbortSignal.any([signal, deadlineSignal]) : deadlineSignal;
 
   try {
-    while (data.status === 'queued' || data.status === 'in_progress') {
+    while (true) {
       if (intervalMs > 0) {
         await sleepWithAbort(Math.min(intervalMs, Math.max(0, deadline - Date.now())), pollSignal);
       }
@@ -414,13 +410,10 @@ async function pollBackgroundResponse(
       intervalMs = Math.min(maxIntervalMs, Math.max(1_000, intervalMs * 2));
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) {
-        if (cancelOnStop) {
-          await cancelBackgroundResponse(initial.id, url, request);
-        }
-        return getBackgroundTimeoutResult(initial, timeout);
+        break;
       }
 
-      const polled = await fetchWithCache<OpenAIResponsesResponse>(
+      const { data, status, statusText, headers } = await fetchWithCache<OpenAIResponsesResponse>(
         appendOpenAiApiPath(url, encodeURIComponent(initial.id)),
         {
           method: 'GET',
@@ -433,10 +426,6 @@ async function pollBackgroundResponse(
         true,
         maxRetries,
       );
-      data = polled.data;
-      status = polled.status;
-      statusText = polled.statusText;
-      responseHeaders = polled.headers;
       if (status < 200 || status >= 300) {
         const shouldCancel =
           status >= 400 && status < 500 && ![404, 408, 409, 410, 425, 429].includes(status);
@@ -447,11 +436,14 @@ async function pollBackgroundResponse(
           data,
           status,
           statusText,
-          headers: responseHeaders,
+          headers,
           error: `API error: ${status} ${statusText}\n${JSON.stringify(data)}`,
           polledResponseId: initial.id,
           cancelled: shouldCancel,
         };
+      }
+      if (data.status !== 'queued' && data.status !== 'in_progress') {
+        return { data, status, statusText, headers };
       }
     }
   } catch (error) {
@@ -461,16 +453,15 @@ async function pollBackgroundResponse(
       }
       throw error;
     }
-    if (deadlineSignal.aborted || Date.now() >= deadline) {
-      if (cancelOnStop) {
-        await cancelBackgroundResponse(initial.id, url, request);
-      }
-      return getBackgroundTimeoutResult(initial, timeout);
+    if (!deadlineSignal.aborted && Date.now() < deadline) {
+      throw new BackgroundPollError(initial.id, error);
     }
-    throw new BackgroundPollError(initial.id, error);
   }
 
-  return { data, status, statusText, headers: responseHeaders };
+  if (cancelOnStop) {
+    await cancelBackgroundResponse(initial.id, url, request);
+  }
+  return getBackgroundTimeoutResult(initial, timeout);
 }
 
 async function createBackgroundResponseWithCancellation(
@@ -590,15 +581,16 @@ async function resolveBackgroundResponse(
   cached: boolean,
   deleteFromCache: (() => Promise<void>) | undefined,
   cancelOnStop: boolean,
-  deadline = Date.now() + timeout,
+  callDeadline?: number,
 ): Promise<BackgroundResponseResult> {
+  const pollDeadline = callDeadline ?? Date.now() + timeout;
   const polled = await pollBackgroundResponse(
     initial,
     url,
     request,
     timeout,
     maxRetries,
-    deadline,
+    pollDeadline,
     cancelOnStop,
   );
   if (!cached || !polled.error || (polled.status !== 404 && polled.status !== 410)) {
@@ -606,7 +598,7 @@ async function resolveBackgroundResponse(
   }
 
   await deleteFromCache?.();
-  const remainingMs = deadline - Date.now();
+  const remainingMs = pollDeadline - Date.now();
   if (remainingMs <= 0) {
     return getBackgroundTimeoutResult(initial, timeout);
   }
@@ -637,7 +629,7 @@ async function resolveBackgroundResponse(
         request,
         timeout,
         maxRetries,
-        deadline,
+        callDeadline ?? Date.now() + timeout,
         cancelOnStop,
       )),
       retried: true,
@@ -662,7 +654,7 @@ async function coalesceBackgroundResponse(
   cached: boolean,
   deleteFromCache: (() => Promise<void>) | undefined,
   cancelOnStop: boolean,
-  deadline?: number,
+  callDeadline?: number,
 ): Promise<BackgroundResponseResult> {
   const cacheIdentity = getBackgroundCacheIdentity(url, request, initial.id);
   if (!cacheIdentity.coalescable) {
@@ -675,9 +667,10 @@ async function coalesceBackgroundResponse(
       cached,
       deleteFromCache,
       cancelOnStop,
-      deadline,
+      callDeadline,
     );
   }
+  const subscriberDeadline = callDeadline ?? Date.now() + timeout;
   const cacheKey = getScopedCacheKey(cacheIdentity.key);
   let inFlight = inFlightBackgroundResponses.get(cacheKey);
   if (!inFlight) {
@@ -691,7 +684,7 @@ async function coalesceBackgroundResponse(
       cached,
       deleteFromCache,
       cancelOnStop,
-      deadline,
+      callDeadline,
     );
     inFlight = { promise, controller, subscribers: 0, billed: false };
     inFlightBackgroundResponses.set(cacheKey, inFlight);
@@ -738,7 +731,7 @@ async function coalesceBackgroundResponse(
   });
   try {
     const result = await Promise.race([inFlight.promise, cancellation]);
-    if (result.timedOut && deadline !== undefined && Date.now() < deadline) {
+    if (result.timedOut && Date.now() < subscriberDeadline) {
       if (inFlightBackgroundResponses.get(cacheKey) === inFlight) {
         inFlightBackgroundResponses.delete(cacheKey);
       }
@@ -752,7 +745,7 @@ async function coalesceBackgroundResponse(
         cached,
         deleteFromCache,
         cancelOnStop,
-        deadline,
+        subscriberDeadline,
       );
     }
     if (result.error) {
@@ -1441,8 +1434,8 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       : getBackgroundCompletionWindowMs(config.backgroundCompletionWindow);
     const isGpt5ProModel = /(^|\/)gpt-5(?:\.\d+)?-pro(?:-|$)/.test(effectiveModelName);
     const isLongRunningModel = isDeepResearchModel || isGpt5ProModel || body.background === true;
+    const evalTimeout = isLongRunningModel ? getEvalTimeoutMs() : 0;
     if (isLongRunningModel) {
-      const evalTimeout = getEvalTimeoutMs();
       // Completion windows are targets. Allow the normal polling budget beyond the target.
       timeout = evalTimeout > 0 ? evalTimeout : windowMs + LONG_RUNNING_MODEL_TIMEOUT_MS;
       logger.debug(`Using timeout of ${timeout}ms for long-running model ${effectiveModelName}`);
@@ -1480,7 +1473,11 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
           ? 'beta=true'
           : undefined,
       );
-      const backgroundDeadline = body.background && !body.stream ? Date.now() + timeout : undefined;
+      // Default discounted windows start when OpenAI accepts the job.
+      const callDeadline =
+        body.background && !body.stream && (windowMs === 0 || evalTimeout > 0)
+          ? Date.now() + timeout
+          : undefined;
       const hasCustomHeader = (name: string) =>
         Object.keys(customHeaders).some((header) => header.toLowerCase() === name);
       const buildHeaders = (key: string | undefined) => ({
@@ -1495,7 +1492,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         ...(getAuthHeaders ? { getAuthHeaders } : {}),
         body: JSON.stringify(body),
         cacheScope: this.backgroundCacheScope,
-        ...(windowMs ? { hasDiscountedWindow: true } : {}),
+        hasDiscountedWindow: windowMs > 0,
         hasPerPromptAuthorization: Object.keys(context?.prompt?.config?.headers ?? {}).some(
           (header) => header.toLowerCase() === 'authorization',
         ),
@@ -1776,7 +1773,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
           cached,
           deleteFromCache,
           cancelOnStop,
-          backgroundDeadline,
+          callDeadline,
         );
         if (polled.shared) {
           cached = true;
