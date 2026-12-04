@@ -86,6 +86,8 @@ To enable scanning of fork PRs by default, add `enable-fork-prs: true` to your w
     min-severity: medium # Report medium, high and critical issues (also the default when omitted)
 ```
 
+Use either `guidance` or `guidance-file`. The action preserves whitespace in both inline guidance and file contents. An empty guidance string is omitted.
+
 **Use custom guidance:**
 
 ```yaml

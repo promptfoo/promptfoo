@@ -575,7 +575,7 @@ async function runCodeScan(): Promise<void> {
     apiHost: apiHostInput,
     minimumSeverity: primary || alias || DEFAULT_MINIMUM_SEVERITY,
     configPath: core.getInput('config-path'),
-    guidanceText: core.getInput('guidance'),
+    guidanceText: core.getInput('guidance', { trimWhitespace: false }),
     guidanceFile: core.getInput('guidance-file'),
     githubToken: core.getInput('github-token', { required: true }),
     enableForkPrs: core.getBooleanInput('enable-fork-prs'),
@@ -655,9 +655,8 @@ async function runCodeScan(): Promise<void> {
   core.info('✅ Not a setup PR - proceeding with security scan');
 
   let finalConfigPath = inputs.configPath;
-  const minimumSeverity = inputs.minimumSeverity;
   if (!finalConfigPath) {
-    finalConfigPath = generateConfigFile(minimumSeverity, guidance);
+    finalConfigPath = generateConfigFile(inputs.minimumSeverity, guidance);
     core.info(`📝 Generated temporary config at ${finalConfigPath}`);
   }
 
