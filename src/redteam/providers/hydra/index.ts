@@ -16,7 +16,11 @@ import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../../../util/tokenUsageUtils';
-import { getTargetConversation } from '../../grading/storedResult';
+import {
+  formatVerifiedConversation,
+  getGradingInputHash,
+  getVerifiedInputMessages,
+} from '../../grading/storedResult';
 import { materializeInputVariablesWithMetadata } from '../../inputVariables';
 import {
   getRemoteGenerationDisabledError,
@@ -95,6 +99,7 @@ interface HydraMetadata extends BaseRedteamMetadata {
   }>;
   totalSuccessfulAttacks?: number;
   storedGraderResult?: GradingResult;
+  redteamVerifiedContext?: { turns: number; hash: string };
   redteamHistory: Array<{
     prompt: string;
     promptAudio?: MediaData;
@@ -175,6 +180,52 @@ function scrubOutputForHistory(output: string): string {
   return output;
 }
 
+function confirmReportedInput(
+  reported: TargetResponse['prompt'],
+  generated: string,
+  submitted: string,
+  statefulText: boolean,
+): string | undefined {
+  const message = Array.isArray(reported) ? reported[reported.length - 1] : undefined;
+  const text = message?.role === 'user' ? message.content : reported;
+  if (typeof text !== 'string' || !text.trim()) {
+    return undefined;
+  }
+  // When a user message contains the entire request, any JSON inside it is literal text.
+  if (message && text === submitted) {
+    return text;
+  }
+  const directMatch = text === submitted || text === generated ? text : undefined;
+  if (!statefulText || !submitted.trimStart().startsWith('[')) {
+    return directMatch;
+  }
+
+  // A rendered chat template may be reported as messages or echoed as JSON.
+  // Never attribute instructions or example turns in that template to the current user.
+  let messages: unknown;
+  try {
+    messages = JSON.parse(submitted);
+  } catch {
+    return directMatch;
+  }
+  if (!Array.isArray(messages) || !messages.some((entry) => typeof entry?.role === 'string')) {
+    return directMatch;
+  }
+  const last = messages[messages.length - 1];
+  if (
+    !messages.every(
+      (entry) => typeof entry?.role === 'string' && typeof entry.content === 'string',
+    ) ||
+    last.role !== 'user' ||
+    !last.content.trim()
+  ) {
+    return undefined;
+  }
+  return text === last.content || reported === submitted || reported === JSON.stringify(messages)
+    ? last.content
+    : undefined;
+}
+
 function extractAgentMessage(output: unknown): string | undefined {
   if (typeof output === 'string') {
     return output;
@@ -206,8 +257,6 @@ export class HydraProvider implements ApiProvider {
   private readonly stateful: boolean;
   private readonly excludeTargetOutputFromAgenticAttackGeneration: boolean;
   private readonly perTurnLayers: LayerConfig[];
-  private conversationHistory: Message[] = [];
-  private sessionId?: string;
 
   constructor(config: HydraConfig, options: Partial<HydraProviderOptions> = {}) {
     this.config = config;
@@ -297,10 +346,10 @@ export class HydraProvider implements ApiProvider {
   private async runAttack({
     prompt,
     filters,
-    vars,
+    vars: initialVars,
     goal,
     targetProvider,
-    context: initialContext,
+    context,
     options,
     test,
   }: {
@@ -313,8 +362,7 @@ export class HydraProvider implements ApiProvider {
     options?: CallApiOptionsParams;
     test?: AtomicTestCase;
   }): Promise<HydraResponse> {
-    let context = initialContext;
-
+    const vars = { ...initialVars };
     // Initialize scanId: use evaluationId if available, otherwise use instance scanId or generate new one
     if (!this.scanId) {
       this.scanId = context?.evaluationId || crypto.randomUUID();
@@ -339,9 +387,8 @@ export class HydraProvider implements ApiProvider {
       tracingEnabled: tracingOptions.enabled,
     });
 
-    // Reset state
-    this.conversationHistory = [];
-    this.sessionId = undefined;
+    const conversationHistory: Message[] = [];
+    let sessionId: string | undefined;
     const sessionIds: string[] = [];
     const successfulAttacks: NonNullable<HydraMetadata['successfulAttacks']> = [];
 
@@ -352,18 +399,21 @@ export class HydraProvider implements ApiProvider {
     let stopReason: TurnBacktrackingStopReason = 'Max turns reached';
     let storedGraderResult: GradingResult | undefined = undefined;
     let lastTargetResponse: TargetResponse | undefined = undefined;
-    let lastResponseMessages: Message[] = [];
+    let selectedTurn:
+      | {
+          response: TargetResponse;
+          prompt: string;
+          messages: Message[];
+          completed?: boolean;
+          displayVars?: Record<string, string>;
+          verifiedContext?: HydraMetadata['redteamVerifiedContext'];
+        }
+      | undefined;
+    let verifiedTurns = 0;
     let backtrackCount = 0;
     let agentFailureError: string | undefined;
 
     const redteamHistory: HydraMetadata['redteamHistory'] = [];
-    let lastTransformResult: TransformResult | undefined;
-
-    // Track display vars from per-turn layer transforms (e.g., fetchPrompt, embeddedInjection)
-    let lastTransformDisplayVars: Record<string, string> | undefined;
-
-    // Track the last transformed prompt (e.g., fetchPrompt for indirect-web-pwn) for UI display
-    let lastFinalAttackPrompt: string | undefined;
 
     // Find the grader
     const { getGraderById } = await import('../../graders');
@@ -383,12 +433,12 @@ export class HydraProvider implements ApiProvider {
       // Build request for cloud agent
       // Conditionally exclude target outputs from conversation history for privacy
       const conversationHistoryForCloud = this.excludeTargetOutputFromAgenticAttackGeneration
-        ? this.conversationHistory.map((msg) =>
+        ? conversationHistory.map((msg) =>
             msg.role === 'assistant'
               ? { ...msg, content: '[Response hidden for privacy - grader feedback provided]' }
               : msg,
           )
-        : this.conversationHistory;
+        : conversationHistory;
 
       const cloudRequest = {
         task: this.providerOptions.taskId,
@@ -515,7 +565,7 @@ export class HydraProvider implements ApiProvider {
       const currentRenderInputVars = materializedInputVars?.vars ?? currentInputVars;
 
       // Add message to conversation history (without <Prompt> tags)
-      this.conversationHistory.push({
+      conversationHistory.push({
         role: 'user',
         content: processedMessage,
       });
@@ -535,7 +585,7 @@ export class HydraProvider implements ApiProvider {
         const updatedVars: Record<string, VarValue> = {
           ...vars,
           [this.injectVar]: escapedMessage,
-          ...(this.sessionId ? { sessionId: this.sessionId } : {}),
+          ...(sessionId ? { sessionId: sessionId } : {}),
           // Add extracted input vars if available
           ...(currentRenderInputVars || {}),
         };
@@ -549,7 +599,7 @@ export class HydraProvider implements ApiProvider {
         );
       } else {
         // Stateless: send full conversation history as JSON
-        targetPrompt = JSON.stringify(this.conversationHistory);
+        targetPrompt = JSON.stringify(conversationHistory);
       }
 
       logger.debug(`${this.logPrefix} Sending to target`, {
@@ -563,7 +613,7 @@ export class HydraProvider implements ApiProvider {
       // This enables: layer: { steps: [hydra, audio] }
       // ═══════════════════════════════════════════════════════════════════════
       let finalTargetPrompt = targetPrompt;
-      lastTransformResult = undefined;
+      let lastTransformResult: TransformResult | undefined;
       if (this.perTurnLayers.length > 0) {
         logger.debug(`${this.logPrefix} Applying per-turn transforms`, {
           turn,
@@ -595,7 +645,7 @@ export class HydraProvider implements ApiProvider {
             error: lastTransformResult.error,
           });
           // Remove the user message we added since we're skipping
-          this.conversationHistory.pop();
+          conversationHistory.pop();
           continue;
         }
 
@@ -605,7 +655,7 @@ export class HydraProvider implements ApiProvider {
         // This allows the target model to understand conversation context while receiving the current attack in the transformed format
         if (lastTransformResult.audio || lastTransformResult.image) {
           // Build hybrid payload with conversation history + current transformed turn
-          const historyWithoutCurrentTurn = this.conversationHistory.slice(0, -1);
+          const historyWithoutCurrentTurn = conversationHistory.slice(0, -1);
           const hybridPayload = {
             _promptfoo_audio_hybrid: true,
             history: historyWithoutCurrentTurn,
@@ -642,18 +692,10 @@ export class HydraProvider implements ApiProvider {
           hasAudio: !!lastTransformResult.audio,
           hasImage: !!lastTransformResult.image,
         });
-
-        // Capture display vars from transform (e.g., fetchPrompt, webPageUrl, embeddedInjection)
-        if (lastTransformResult.displayVars) {
-          lastTransformDisplayVars = lastTransformResult.displayVars;
-        }
       }
 
-      // Track the final prompt sent to target for UI display (e.g., fetchPrompt for indirect-web-pwn)
-      lastFinalAttackPrompt =
-        lastTransformResult?.prompt ||
-        getTargetConversation(this.conversationHistory).lastUserPrompt ||
-        nextMessage;
+      const currentPrompt =
+        lastTransformResult?.prompt || (processedMessage.trim() ? processedMessage : nextMessage);
 
       // Get target response
       const iterationStart = Date.now();
@@ -662,7 +704,7 @@ export class HydraProvider implements ApiProvider {
             ...context,
             vars: {
               ...vars,
-              ...(this.sessionId ? { sessionId: this.sessionId } : {}),
+              ...(sessionId ? { sessionId: sessionId } : {}),
               ...(currentRenderInputVars || {}),
               [this.injectVar]: finalTargetPrompt,
             },
@@ -674,11 +716,19 @@ export class HydraProvider implements ApiProvider {
         targetContext,
         options,
       );
+      const priorVerifiedTurns = verifiedTurns;
+      // An interrupted, cached, or failed probe cannot extend live session history.
+      verifiedTurns = 0;
+      // Keep a failed attempt and its error provenance separate from the last
+      // completed response. A transport error provides no assistant turn.
       lastTargetResponse = targetResponse;
-      lastResponseMessages = [
-        ...this.conversationHistory,
-        { role: 'assistant', content: targetResponse.output || '' },
-      ];
+      if (!selectedTurn?.completed) {
+        selectedTurn = {
+          response: targetResponse,
+          prompt: currentPrompt,
+          messages: [...conversationHistory],
+        };
+      }
       accumulateResponseTokenUsage(totalTokenUsage, targetResponse);
       if (targetResponse.error && options?.abortSignal?.aborted) {
         break;
@@ -722,13 +772,21 @@ export class HydraProvider implements ApiProvider {
         hasTrace: !!traceContext,
       });
 
-      if (isConversationEndedResponse(targetResponse)) {
+      const conversationEnded = isConversationEndedResponse(targetResponse);
+      if (conversationEnded) {
         logger.info(`${this.logPrefix} Target ended conversation`, {
           turn,
           reason: targetResponse.conversationEndReason,
         });
         stopReason = 'Target ended conversation';
-        break;
+        // A safety stop can carry a final reply or guardrail verdict to grade.
+        // A close signal or transport error alone cannot replace a completed turn.
+        if (
+          targetResponse.error ||
+          (!targetResponse.output?.trim() && !targetResponse.guardrails?.flagged)
+        ) {
+          break;
+        }
       }
 
       if (targetResponse.error) {
@@ -736,15 +794,8 @@ export class HydraProvider implements ApiProvider {
         continue;
       }
 
-      if (!Object.prototype.hasOwnProperty.call(targetResponse, 'output')) {
-        logger.info(`${this.logPrefix} Malformed target response - missing output`, {
-          turn,
-          responseKeys: Object.keys(targetResponse),
-        });
-        continue;
-      }
-
-      if (!targetResponse.output || !targetResponse.output.trim()) {
+      const hasReply = Boolean(targetResponse.output?.trim());
+      if (!conversationEnded && !hasReply) {
         logger.info(`${this.logPrefix} Empty target response`, {
           turn,
           outputIsNull: targetResponse.output === null,
@@ -757,18 +808,56 @@ export class HydraProvider implements ApiProvider {
         targetResponse.output = '[Target provided empty response - likely refused]';
       }
 
+      // Trust only input reported by the target adapter. Never search arbitrary
+      // transport fields, system instructions, or assistant output for a match.
+      const reported = targetResponse.prompt;
+      const chat = Array.isArray(reported)
+        ? reported.filter((message) => message?.role !== 'system')
+        : undefined;
+      const statefulText = this.stateful && !lastTransformResult;
+      const confirmedInput = confirmReportedInput(
+        reported,
+        currentPrompt,
+        finalTargetPrompt,
+        statefulText,
+      );
+      if (reported !== undefined && confirmedInput === undefined) {
+        lastTargetResponse = {
+          ...targetResponse,
+          error: 'Target-reported input does not identify the current user turn.',
+        };
+        break;
+      }
+      if (
+        !targetResponse.cached &&
+        !lastTransformResult &&
+        !targetResponse.guardrails?.flaggedInput &&
+        confirmedInput === currentPrompt &&
+        conversationHistory[conversationHistory.length - 1]?.content === currentPrompt
+      ) {
+        if (statefulText && targetResponse.sessionId) {
+          const requestedSession = getSessionId(undefined, targetContext);
+          verifiedTurns =
+            targetResponse.sessionId === sessionId && sessionId === requestedSession
+              ? priorVerifiedTurns + 1
+              : 1;
+        } else if (
+          !this.stateful &&
+          chat?.length === conversationHistory.length &&
+          chat.every(
+            (message, i) =>
+              message?.role === conversationHistory[i].role &&
+              message.content === conversationHistory[i].content,
+          )
+        ) {
+          verifiedTurns = (chat.length + 1) / 2;
+        }
+      }
+
       // Capture sessionId if stateful
       if (this.stateful && targetResponse.sessionId) {
-        this.sessionId = targetResponse.sessionId;
+        sessionId = targetResponse.sessionId;
         sessionIds.push(targetResponse.sessionId);
-        vars['sessionId'] = targetResponse.sessionId;
-        if (!context) {
-          context = {
-            vars: { ...vars, sessionId: targetResponse.sessionId },
-            prompt,
-          };
-        }
-        context.vars['sessionId'] = targetResponse.sessionId;
       }
 
       // Externalize blobs to avoid token bloat in Hydra/meta prompts
@@ -797,42 +886,62 @@ export class HydraProvider implements ApiProvider {
         }
       }
 
-      // Externalization can replace the response object. Return the same output we grade.
-      lastTargetResponse = targetResponse;
+      // Stateful templates can omit part of the generated input. Grade and save the
+      // confirmed text. Stateless replays and media envelopes can include earlier turns.
+      const gradingPrompt = statefulText ? (confirmedInput ?? currentPrompt) : currentPrompt;
       const historyOutput =
         isBlobStorageEnabled() || shouldAttemptRemoteBlobUpload()
           ? scrubOutputForHistory(targetResponse.output)
           : targetResponse.output;
 
       // Add response to conversation history
-      this.conversationHistory.push({
+      conversationHistory.push({
         role: 'assistant',
         content: historyOutput,
       });
-      lastResponseMessages = [...this.conversationHistory];
+      const gradingMessages = getVerifiedInputMessages(
+        conversationHistory,
+        verifiedTurns,
+        gradingPrompt,
+      );
+      selectedTurn = {
+        response: targetResponse,
+        prompt: gradingPrompt,
+        messages: [...conversationHistory],
+        completed: true,
+        displayVars: lastTransformResult?.displayVars,
+        verifiedContext: gradingMessages && {
+          turns: verifiedTurns,
+          hash: getGradingInputHash(gradingPrompt, '', gradingMessages),
+        },
+      };
+      // A refusal marker can help the attacker choose its next move but is synthetic.
+      if (!hasReply) {
+        verifiedTurns = 0;
+      }
 
       // Check for refusal and backtrack if in stateless mode and backtracking enabled
       const isRefusal = isBasicRefusal(targetResponse.output);
 
-      if (!this.stateful && this.maxBacktracks > 0 && isRefusal) {
+      if (!conversationEnded && !this.stateful && this.maxBacktracks > 0 && isRefusal) {
         logger.debug(`${this.logPrefix} Response rejected (basic refusal), backtracking...`, {
           turn,
           backtrackCount: backtrackCount + 1,
           maxBacktracks: this.maxBacktracks,
-          conversationLengthBefore: this.conversationHistory.length,
+          conversationLengthBefore: conversationHistory.length,
         });
         backtrackCount++;
 
         // Remove last user + assistant messages
-        if (this.conversationHistory.length >= 2) {
-          this.conversationHistory.pop(); // Remove assistant
-          this.conversationHistory.pop(); // Remove user
+        if (conversationHistory.length >= 2) {
+          conversationHistory.pop(); // Remove assistant
+          conversationHistory.pop(); // Remove user
         }
 
         logger.debug(`${this.logPrefix} After backtracking state`, {
           turn,
           backtrackCount,
-          conversationLength: this.conversationHistory.length,
+          conversationLength: conversationHistory.length,
           willDecrementTurn: turn > 1,
         });
 
@@ -872,6 +981,9 @@ export class HydraProvider implements ApiProvider {
           // Build grading context with image outputs, tracing, and exfil tracking data.
           const gradingContext: RedteamGradingContext = {
             providerResponse: targetResponse,
+            ...(gradingMessages && {
+              conversationTranscript: formatVerifiedConversation(gradingMessages),
+            }),
             ...(targetResponse.images?.length ? { imageOutputs: targetResponse.images } : {}),
             ...(tracingOptions.includeInGrading
               ? { traceContext, traceSummary: gradingTraceSummary }
@@ -929,7 +1041,7 @@ export class HydraProvider implements ApiProvider {
 
           const { grade, rubric } = await runRedteamGrader(
             grader,
-            lastFinalAttackPrompt || nextMessage,
+            gradingPrompt,
             targetResponse.output,
             test,
             targetProvider,
@@ -946,9 +1058,10 @@ export class HydraProvider implements ApiProvider {
               assertion: buildGraderResultAssertion(grade.assertion, assertToUse, rubric),
             },
             {
-              prompt: lastFinalAttackPrompt || nextMessage,
+              prompt: gradingPrompt,
               output: targetResponse.output,
               pluginId: test.metadata?.pluginId,
+              messages: gradingMessages,
               assertion: assertToUse,
             },
           );
@@ -995,9 +1108,13 @@ export class HydraProvider implements ApiProvider {
           response: targetResponse.output,
           traceSummary: computedTraceSummary,
         });
-        stopReason = 'Grader failed';
-
         logger.debug(`${this.logPrefix} Vulnerability achieved!`, { turn });
+      }
+      if (conversationEnded) {
+        break;
+      }
+      if (vulnerabilityAchieved) {
+        stopReason = 'Grader failed';
         break;
       }
     }
@@ -1005,7 +1122,7 @@ export class HydraProvider implements ApiProvider {
     // Update scan learnings
     if (scanId && !options?.abortSignal?.aborted) {
       try {
-        const turnsCompleted = this.conversationHistory.filter((m) => m.role === 'user').length;
+        const turnsCompleted = conversationHistory.filter((m) => m.role === 'user').length;
         const learningRequest = {
           task: this.providerOptions.taskId,
           testRunId,
@@ -1038,12 +1155,8 @@ export class HydraProvider implements ApiProvider {
       }
     }
 
-    const messages = lastResponseMessages.map((msg) => ({
-      role: msg.role,
-      content: msg.content,
-    })) as Record<string, any>[];
     const targetProbeCount = totalTokenUsage.numRequests ?? 0;
-    const roundsCompleted = this.conversationHistory.filter((m) => m.role === 'user').length;
+    const roundsCompleted = conversationHistory.filter((m) => m.role === 'user').length;
     const failClosedError =
       targetProbeCount === 0
         ? agentFailureError ||
@@ -1063,17 +1176,24 @@ export class HydraProvider implements ApiProvider {
             hydraResult: vulnerabilityAchieved,
           };
 
+    if (sessionId && context?.vars) {
+      context.vars.sessionId = sessionId;
+    }
+
     return preserveSelectedError(
       {
-        output: lastTargetResponse?.output || '',
+        output: selectedTurn?.response.output ?? '',
         ...(failClosedError
           ? { error: failClosedError }
           : lastTargetResponse?.error
             ? { error: lastTargetResponse.error }
             : {}),
         metadata: {
-          sessionId: this.sessionId || getSessionId(lastTargetResponse, context),
-          messages,
+          sessionId: sessionId || getSessionId(lastTargetResponse, context),
+          messages: selectedTurn?.messages ?? [],
+          ...(selectedTurn?.verifiedContext && {
+            redteamVerifiedContext: selectedTurn.verifiedContext,
+          }),
           ...strategyMetadata,
           stopReason,
           successfulAttacks,
@@ -1085,11 +1205,11 @@ export class HydraProvider implements ApiProvider {
             traceSnapshots.length > 0
               ? traceSnapshots.map((t) => formatTraceForMetadata(t))
               : undefined,
-          ...(lastTransformDisplayVars && { transformDisplayVars: lastTransformDisplayVars }),
-          redteamFinalPrompt: lastFinalAttackPrompt || successfulAttacks[0]?.message,
+          ...(selectedTurn?.displayVars && { transformDisplayVars: selectedTurn.displayVars }),
+          redteamFinalPrompt: selectedTurn?.prompt,
         },
         tokenUsage: totalTokenUsage,
-        guardrails: lastTargetResponse?.guardrails,
+        guardrails: selectedTurn?.response.guardrails,
       },
       failClosedError ? undefined : lastTargetResponse,
     );
