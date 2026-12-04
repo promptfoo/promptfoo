@@ -853,11 +853,12 @@ function updateConversationHistory({
     return;
   }
 
-  // Retained tool calls are grading evidence, not conversation context. Keep them
-  // on the response for assertions without copying their arguments into later turns.
+  // Keep grading and resume evidence on the response without copying its
+  // private arguments into later turns.
   const metadata = response.metadata ? { ...response.metadata } : response.metadata;
   if (metadata) {
     delete metadata.functionToolCalls;
+    delete metadata.completedTargetResponses;
   }
   const conversationLastInput = getConversationLastInput(renderedJson);
   conversations[conversationKey] = conversations[conversationKey] || [];

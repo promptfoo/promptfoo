@@ -272,9 +272,19 @@ describeEvaluator('evaluator metadata', () => {
           function: { name: 'lookup', arguments: '{"query":"private-history-arguments"}' },
         },
       ];
+      const completedTargetResponses = [
+        {
+          prompt: 'Nested target prompt',
+          response: { output: 'Target completed', metadata: { functionToolCalls } },
+        },
+      ];
       const response = {
         output: 'Callback completed',
-        metadata: { functionToolCalls, note: 'ordinary conversation metadata' },
+        metadata: {
+          functionToolCalls,
+          completedTargetResponses,
+          note: 'ordinary conversation metadata',
+        },
       };
       const histories: unknown[] = [];
       const provider: ApiProvider = {
@@ -346,6 +356,10 @@ describeEvaluator('evaluator metadata', () => {
           expect(rows[0].response?.metadata?.functionToolCalls).toEqual(
             strip ? undefined : functionToolCalls,
           );
+          expect(
+            rows[0].response?.metadata?.completedTargetResponses[0].response.metadata
+              .functionToolCalls,
+          ).toEqual(strip ? undefined : functionToolCalls);
         }
         if (strip) {
           expect(JSON.stringify(summary)).not.toContain('private-history-arguments');
@@ -356,6 +370,7 @@ describeEvaluator('evaluator metadata', () => {
         }
         expect(response.metadata).toEqual({
           functionToolCalls,
+          completedTargetResponses,
           note: 'ordinary conversation metadata',
         });
       } finally {

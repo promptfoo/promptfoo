@@ -601,6 +601,29 @@ describe('OpenAI assertions', () => {
   describe('handleIsValidOpenAiToolsCall', () => {
     it('should pass when tool calls match schema', createValidToolsCallCheck());
 
+    it.each([false, true])(
+      'validates the wrapped payload even with a legacy alias (%s)',
+      async (valid) => {
+        const call = {
+          type: 'function',
+          function: {
+            ...(valid ? createFahrenheitFunctionCall() : createCustomUnitFunctionCall()),
+            function_call: valid ? createCustomUnitFunctionCall() : createFahrenheitFunctionCall(),
+          },
+        };
+        for (const output of [[call], { tool_calls: [call] }]) {
+          const result = await runAssertion({
+            prompt: 'Some prompt',
+            provider: mockProvider,
+            assertion: toolsAssertion,
+            test: {},
+            providerResponse: { output },
+          });
+          expect(result).toMatchObject({ pass: valid, score: Number(valid) });
+        }
+      },
+    );
+
     it.each(['custom', 'function_call', undefined])(
       'rejects a non-function call with a fabricated function payload: %s',
       async (type) => {

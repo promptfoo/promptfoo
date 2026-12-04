@@ -2704,6 +2704,37 @@ describe('HttpProvider', () => {
   });
 
   describe('raw request - templating safety', () => {
+    it.each([false, true])(
+      'preserves literal bytes with templating disabled=%s',
+      async (disabled) => {
+        const restoreEnv = mockProcessEnv({ PROMPTFOO_DISABLE_TEMPLATING: String(disabled) });
+        try {
+          const body = '__PF_VAR__0__ {{prompt}} {% literal %}';
+          const provider = new HttpProvider('https', {
+            config: {
+              request: 'POST / HTTP/1.1\nHost: example.com\nContent-Type: text/plain\n\n' + body,
+            },
+          });
+          vi.mocked(fetchWithCache).mockResolvedValueOnce(createMockFetchResponse('ok'));
+
+          await provider.callApi('substituted');
+
+          expect(fetchWithCache).toHaveBeenCalledWith(
+            'https://example.com/',
+            expect.objectContaining({
+              body: disabled ? body : body.replace('{{prompt}}', 'substituted'),
+            }),
+            expect.any(Number),
+            'text',
+            undefined,
+            undefined,
+          );
+        } finally {
+          restoreEnv();
+        }
+      },
+    );
+
     it('renders when Cookie contains {%22...} and substitutes {{prompt}}', async () => {
       const rawRequest = dedent`
         POST /api/faq HTTP/1.1

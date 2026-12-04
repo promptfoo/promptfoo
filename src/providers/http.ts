@@ -18,7 +18,7 @@ import {
 import { HttpAuthSchema } from '../contracts/providerConfig/httpAuth';
 import { HttpSignatureAuthSchema } from '../contracts/providerConfig/httpSignature';
 import { HttpTlsFieldsSchema } from '../contracts/providerConfig/httpTls';
-import { getEnvString } from '../envars';
+import { getEnvBool, getEnvString } from '../envars';
 import { importModule } from '../esm';
 import logger from '../logger';
 import {
@@ -247,31 +247,22 @@ function renderJsonTemplate(template: string, vars: Record<string, any>): any {
  * template in raw blocks and selectively allowing only {{...}} variables.
  */
 function renderRawRequestWithNunjucks(template: string, vars: Record<string, any>): string {
-  // Protect literal Nunjucks syntax in the source by raw-wrapping
-  // and then re-enabling only variable tags.
-  const VAR_TOKEN = '__PF_VAR__';
+  if (!template.includes('{{') || getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')) {
+    return normalizeMultipartRequestTemplate([{ text: template, interpolated: false }]);
+  }
+
   const renderId = crypto.randomUUID().replace(/-/g, '');
   const captureFilter = `__pf_capture_${renderId}`;
   const valuePrefix = `__PF_RENDERED_${renderId}_`;
   const values: string[] = [];
-  let working = template;
 
-  // 1) Temporarily replace all {{...}} occurrences with placeholders
-  const placeholders: string[] = [];
-  working = working.replace(/\{\{[\s\S]*?\}\}/g, (m) => {
-    const idx = placeholders.push(m) - 1;
-    return `${VAR_TOKEN}${idx}__`;
-  });
-
-  // 2) Wrap everything in raw so Nunjucks ignores any {%...%} found in headers/cookies
-  working = `{% raw %}${working}{% endraw %}`;
-
-  // 3) Re-enable variables by inserting endraw/raw around each placeholder
-  working = working.replace(new RegExp(`${VAR_TOKEN}(\\d+)__`, 'g'), (_m, g1) => {
-    const original = placeholders[Number(g1)];
-    const [, open, expression, close] = original.match(/^(\{\{-?)([\s\S]*?)(-?\}\})$/)!;
-    return `{% endraw %}${open} (${expression}) | ${captureFilter} ${close}{% raw %}`;
-  });
+  // Expose only variable tags to Nunjucks. Literal text can contain tag-like
+  // bytes in cookies and payloads.
+  const working = template.replace(
+    /(\{\{-?)([\s\S]*?)(-?\}\})/g,
+    (_match, open, expression, close) =>
+      `{% endraw %}${open} (${expression}) | ${captureFilter} ${close}{% raw %}`,
+  );
 
   // Capture each expression once, leaving its output opaque while multipart
   // framing is normalized. Nunjucks still applies its normal whitespace controls.
@@ -280,7 +271,7 @@ function renderRawRequestWithNunjucks(template: string, vars: Record<string, any
     return `${valuePrefix}${index}__`;
   };
   const nunjucks = getNunjucksEngine({ [captureFilter]: capture });
-  const rendered = nunjucks.renderString(working, vars);
+  const rendered = nunjucks.renderString(`{% raw %}${working}{% endraw %}`, vars);
   const fragments: { text: string; interpolated: boolean }[] = [];
   let offset = 0;
   // Tokenize only the rendered template. Marker-like bytes inside captured values
@@ -1499,6 +1490,9 @@ function normalizeMultipartRequestTemplate(
       }
       const depth = boundaries.length;
       finishLine('\n', (includeHeaders) => sourceAfter(index, match.index + 1, includeHeaders));
+      if (state.section === 'beforePart' && !boundary) {
+        return fragments.map(({ text }) => text).join('');
+      }
       offset = match.index + 1;
       if (initialState === 'payload' && state.section === 'partHeaders') {
         captureContainsHeaders = true;

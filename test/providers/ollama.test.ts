@@ -1181,6 +1181,8 @@ describe('OllamaChatProvider', () => {
       { type: undefined, arguments: '{"location":"Paris"}', pass: true },
       { type: undefined, arguments: { location: 42 }, pass: false },
       { type: undefined, arguments: '{"unit":"celsius"}', pass: false },
+      { type: undefined, arguments: { location: 'Paris' }, sibling: [null], pass: false },
+      { type: undefined, arguments: { location: 'Paris' }, sibling: {}, pass: false },
     ])('validates native function calls against configured tools: %j', async (testCase) => {
       for (const withContent of [false, true]) {
         const chunks = [
@@ -1197,7 +1199,10 @@ describe('OllamaChatProvider', () => {
             },
             done: false,
           },
-          { message: { role: 'assistant', content: '' }, done: true },
+          {
+            message: { role: 'assistant', content: '', tool_calls: testCase.sibling },
+            done: true,
+          },
         ];
         vi.mocked(fetchWithCache).mockResolvedValue(
           createStreamResponse(chunks.map((chunk) => JSON.stringify(chunk)).join('\n')),
