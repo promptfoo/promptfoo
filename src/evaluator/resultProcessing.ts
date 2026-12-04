@@ -223,6 +223,11 @@ export function projectTestCase(
   }
   if (options.stripMetadata && testCase.metadata?.__promptfoo?.remote === true) {
     projectedTestCase.metadata = { __promptfoo: { remote: true } };
+  } else if (options.stripMetadata && !options.stripVars) {
+    const varsFileRefs = testCase.metadata?.__promptfoo?.varsFileRefs;
+    if (Array.isArray(varsFileRefs)) {
+      projectedTestCase.metadata = { __promptfoo: { varsFileRefs } };
+    }
   }
 
   return options.stripPromptText

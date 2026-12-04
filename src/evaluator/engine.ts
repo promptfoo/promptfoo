@@ -121,6 +121,16 @@ import {
   promptUsesConversationVariable,
   runEvalInternal,
 } from './runEval';
+import {
+  collectVarReferences,
+  expandsVarArrays,
+  isImportedReference,
+  isVarAlternatives,
+  isVarReference,
+  protectSavedVars,
+  referenceHash,
+  scalarPermission,
+} from './varFileReferences';
 
 import type {
   EvalConversations,
@@ -314,14 +324,19 @@ function getNonTransientTargetStatus(row: EvaluateResult): number | undefined {
 
 export function generateVarCombinations(
   vars: Record<string, string | string[] | unknown>,
+  preloaded: ReadonlySet<string> = new Set(),
 ): Record<string, VarValue>[] {
   const keys = Object.keys(vars);
   const combinations: Record<string, VarValue>[] = [{}];
 
   for (const key of keys) {
-    let values: Array<string | object> = [];
+    let values: unknown[];
 
-    if (typeof vars[key] === 'string' && vars[key].startsWith('file://')) {
+    if (
+      !isImportedReference(vars[key], preloaded) &&
+      typeof vars[key] === 'string' &&
+      vars[key].startsWith('file://')
+    ) {
       const filePath = vars[key].slice('file://'.length);
 
       // For glob patterns, we need to resolve the base directory and use relative patterns
@@ -339,19 +354,15 @@ export function generateVarCombinations(
         );
       }
     } else {
-      values = Array.isArray(vars[key]) ? vars[key] : [vars[key]];
-    }
-
-    // Check if it's an array but not a string array
-    if (Array.isArray(vars[key]) && typeof vars[key][0] !== 'string') {
-      values = [vars[key]];
+      const value = vars[key];
+      values = isVarAlternatives(value) ? value : [value];
     }
 
     const newCombinations: Record<string, VarValue>[] = [];
 
     for (const combination of combinations) {
       for (const value of values) {
-        newCombinations.push({ ...combination, [key]: value });
+        newCombinations.push({ ...combination, [key]: value as VarValue });
       }
     }
 
@@ -538,7 +549,9 @@ async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> 
     testSuite = { ...testSuite, providerPromptMap: map };
   }
 
+  const restoreImports = captureSuiteImports(testSuite);
   const { suite } = await runExtensionHook(testSuite.extensions, 'beforeAll', { suite: testSuite });
+  restoreImports(suite);
   if (seededMap) {
     // Hooks may mutate legacy map arrays. Only changed entries override instance filters;
     // untouched seeds must not merge duplicate providers or exclude newly added prompts.
@@ -1040,6 +1053,138 @@ function buildScenarioTests(
   return scenarioTests.map((test) => mergeScenarioTest(testSuite, data, test, scenarioIndex));
 }
 
+function importedRefs(test?: Partial<AtomicTestCase>): string[] {
+  const refs = test?.metadata?.__promptfoo?.varsFileRefs;
+  return Array.isArray(refs) ? refs : [];
+}
+
+// A transform or hook may decode file contents. Only pre-existing references
+// can authorize nested loads in the values it returns.
+function authoredRefs(test: Partial<AtomicTestCase>) {
+  const hashes = new Set(collectVarReferences(test.vars).map(referenceHash));
+  for (const hash of importedRefs(test)) {
+    hashes.delete(hash);
+  }
+  return hashes;
+}
+
+function withImportedRefs(
+  metadata: AtomicTestCase['metadata'],
+  refs: string[],
+): AtomicTestCase['metadata'] {
+  return {
+    ...metadata,
+    __promptfoo: { ...metadata?.__promptfoo, varsFileRefs: [...new Set(refs)] },
+  };
+}
+
+function restoreRemote(test: Partial<AtomicTestCase>) {
+  test.metadata = {
+    ...test.metadata,
+    __promptfoo: { ...test.metadata?.__promptfoo, remote: true },
+  };
+}
+
+// Overrides replace entire variables. Only inherit import markers from values
+// that survive, including when the override uses the same URI as a loader.
+function inheritImports(
+  parent: Partial<AtomicTestCase> | undefined,
+  child: Partial<AtomicTestCase>,
+) {
+  const refs = importedRefs(parent);
+  if (!parent?.metadata?.__promptfoo?.varsFileRefs) {
+    return child.metadata;
+  }
+  const inherited = Object.entries(parent?.vars ?? {})
+    .filter(([key]) => !Object.hasOwn(child.vars ?? {}, key))
+    .map(([, value]) => value);
+  const surviving = new Set(collectVarReferences(inherited).map(referenceHash));
+  const hashes = [...importedRefs(child), ...refs.filter((hash) => surviving.has(hash))];
+  // An empty list also shadows the parent's metadata during the default merge.
+  return withImportedRefs(child.metadata, hashes);
+}
+
+// beforeAll can move or rebuild rows and drop their metadata. Preserve imported
+// references without suppressing an independently authored URI in another row.
+function captureSuiteImports(suite: TestSuite) {
+  const rows = (s: TestSuite) => [
+    getDefaultTest(s),
+    ...(s.tests ?? []),
+    ...(s.scenarios ?? []).flatMap(({ config, tests }) => [...(config ?? []), ...(tests ?? [])]),
+  ];
+  const original = rows(suite);
+  const remote = new Set<unknown>();
+  for (const row of original) {
+    if (row?.metadata?.__promptfoo?.remote) {
+      protectSavedVars(row);
+      remote.add(row);
+      if (row.vars) {
+        remote.add(row.vars);
+      }
+    }
+  }
+  const imported = new Set(original.flatMap(importedRefs));
+
+  const matches = (vars: unknown, exclude?: Set<string>) =>
+    collectVarReferences(vars)
+      .map(referenceHash)
+      .filter((hash) => imported.has(hash) && !exclude?.has(hash));
+  const origins = new Map<unknown, { allowed: Set<string>; refs?: string[] }>();
+  for (const row of original) {
+    if (row) {
+      const refs = row.metadata?.__promptfoo?.varsFileRefs;
+      const origin = {
+        allowed: authoredRefs(row),
+        refs: Array.isArray(refs) ? refs.slice() : undefined,
+      };
+      origins.set(row, origin);
+      if (row.vars) {
+        origins.set(row.vars, origin);
+      }
+    }
+  }
+  const hasImports = original.some((row) => origins.get(row)?.refs);
+  return (updated: TestSuite) => {
+    const current = rows(updated);
+    // Python serializes the suite. Recover unchanged rows only when all
+    // origins remain in order, even if another row's variables changed.
+    const roundTrip =
+      current.length === original.length &&
+      current.every(
+        (row, i) =>
+          Boolean(row?.metadata?.__promptfoo?.remote) === remote.has(original[i]) &&
+          isDeepStrictEqual(
+            row?.metadata?.__promptfoo?.varsFileRefs,
+            origins.get(original[i])?.refs,
+          ),
+      );
+    for (const [index, row] of current.entries()) {
+      if (row) {
+        const previous =
+          roundTrip && isDeepStrictEqual(row.vars, original[index]?.vars)
+            ? original[index]
+            : undefined;
+        const origin = origins.get(row) ?? origins.get(row.vars) ?? origins.get(previous);
+        const allowed = origin?.allowed;
+        const refs = matches(row.vars, allowed);
+        if (refs.length || origin?.refs || (!origin && hasImports)) {
+          row.metadata = withImportedRefs(row.metadata, [...refs, ...importedRefs(row)]);
+        }
+        // An unidentifiable replacement may carry remote data, including JSON
+        // whose file references only become visible during a later transform.
+        if (remote.size && (remote.has(row) || remote.has(row.vars) || !allowed)) {
+          restoreRemote(row);
+        }
+        // Defaults and scenarios can feed multiple rows with different options.
+        const expands =
+          Boolean(origin && index > 0 && index <= (updated.tests?.length ?? 0)) &&
+          expandsVarArrays(row, getDefaultTest(updated));
+        protectSavedVars(row, expands, allowed ?? new Set());
+      }
+    }
+  };
+}
+
 function mergeScenarioTest(
   testSuite: TestSuite,
   data: NonNullable<TestSuite['scenarios']>[number]['config'][number],
@@ -1048,9 +1193,11 @@ function mergeScenarioTest(
 ): AtomicTestCase {
   const defaultTest = getDefaultTest(testSuite);
   const mergedMetadata = {
-    ...(defaultTest?.metadata || {}),
-    ...data.metadata,
-    ...test.metadata,
+    ...defaultTest?.metadata,
+    ...inheritImports(defaultTest, {
+      vars: { ...data.vars, ...test.vars },
+      metadata: { ...data.metadata, ...inheritImports(data, test) },
+    }),
   };
   mergedMetadata.conversationId ??= `__scenario_${scenarioIndex}__`;
 
@@ -1078,18 +1225,22 @@ async function prepareTestVariables(
   testSuite: TestSuite,
 ): Promise<Set<string>> {
   const varNames = new Set<string>();
-  const inputTransformDefault = getDefaultTest(testSuite)?.options?.transformVars;
+  const defaults = getDefaultTest(testSuite);
 
   for (const testCase of tests) {
+    if (testCase.metadata?.__promptfoo?.remote) {
+      protectSavedVars(testCase);
+    }
+    testCase.metadata = inheritImports(defaults, testCase);
     testCase.vars = {
-      ...(getDefaultTest(testSuite)?.vars || {}),
+      ...(defaults?.vars || {}),
       ...testCase?.vars,
     };
     if (!testCase.vars) {
       continue;
     }
 
-    await applyInputTransform(testCase, inputTransformDefault);
+    await applyInputTransform(testCase, defaults);
     for (const varName of Object.keys(testCase.vars)) {
       varNames.add(varName);
     }
@@ -1100,13 +1251,14 @@ async function prepareTestVariables(
 
 async function applyInputTransform(
   testCase: AtomicTestCase,
-  inputTransformDefault: NonNullable<AtomicTestCase['options']>['transformVars'] | undefined,
+  defaults: ReturnType<typeof getDefaultTest>,
 ) {
-  const inputTransform = testCase.options?.transformVars || inputTransformDefault;
+  const inputTransform = testCase.options?.transformVars || defaults?.options?.transformVars;
   if (!inputTransform) {
     return;
   }
 
+  const authored = authoredRefs(testCase);
   const transformedVars = await transform(
     inputTransform,
     testCase.vars,
@@ -1122,6 +1274,7 @@ async function applyInputTransform(
     'Transform function did not return a valid object',
   );
   testCase.vars = { ...testCase.vars, ...transformedVars };
+  protectSavedVars(testCase, expandsVarArrays(testCase, defaults), authored);
 }
 
 async function buildRunEvalOptions({
@@ -1273,10 +1426,9 @@ function appendRunEvalOptionsForTestCase({
 }) {
   const promptPrefix = testCase.options?.prefix || getDefaultTest(testSuite)?.options?.prefix || '';
   const promptSuffix = testCase.options?.suffix || getDefaultTest(testSuite)?.options?.suffix || '';
-  const varCombinations =
-    getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
-      ? [testCase.vars]
-      : generateVarCombinations(testCase.vars || {});
+  const varCombinations = expandsVarArrays(testCase)
+    ? generateVarCombinations(testCase.vars || {}, new Set(importedRefs(testCase)))
+    : [testCase.vars];
 
   const globalRepeat = normalizeRepeatCount(options.repeat);
   const testRepeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);
@@ -2143,6 +2295,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   registers: EvalRegisters;
   fileWriters: EvaluatorResultWriter[];
   rateLimitRegistry: RateLimitRegistry | undefined;
+  private readonly defaultFileRefs = new Set<string>();
   private readonly comparisonProviders = new Map<string, ComparisonProviders>();
   private readonly currentResultKeys = new Set<string>();
   private readonly retryErrorResultIds = new Set(
@@ -2155,6 +2308,19 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     runtime: EvaluatorRuntime<TEvaluation, TResult>,
   ) {
     this.testSuite = testSuite;
+    // Snapshot scalar defaults before hooks or dataset transforms can edit them.
+    const defaults = getDefaultTest(testSuite);
+    if (defaults?.vars && !defaults.metadata?.__promptfoo?.remote) {
+      const imported = new Set(importedRefs(defaults));
+      const expand = expandsVarArrays(defaults);
+      for (const [name, value] of Object.entries(defaults.vars)) {
+        for (const ref of expand && isVarAlternatives(value) ? value : [value]) {
+          if (isVarReference(ref) && !isImportedReference(ref, imported)) {
+            this.defaultFileRefs.add(scalarPermission(name, ref));
+          }
+        }
+      }
+    }
     this.store = store;
     this.options = options;
     this.stats = {
@@ -2444,10 +2610,26 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite: TestSuite;
     },
   ) {
+    const refs =
+      evalStep.test.metadata?.__promptfoo?.varsFileRefs && importedRefs(evalStep.test).slice();
+    const remote = evalStep.test.metadata?.__promptfoo?.remote;
+    const authored = testSuite.extensions?.length ? authoredRefs(evalStep.test) : undefined;
     const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
       test: evalStep.test,
     });
     evalStep.test = beforeEachOut.test;
+    if (remote && !evalStep.test.metadata?.__promptfoo?.remote) {
+      restoreRemote(evalStep.test);
+    }
+    if (refs) {
+      evalStep.test.metadata = withImportedRefs(evalStep.test.metadata, [
+        ...refs,
+        ...importedRefs(evalStep.test),
+      ]);
+    }
+    if (authored) {
+      protectSavedVars(evalStep.test, false, authored);
+    }
 
     const rows = await runEvalInternal(
       {
@@ -2455,7 +2637,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         deferGrading,
         providerCallQueue: deferGrading ? providerCallQueue : undefined,
       },
-      { abortSignal: deferredGradingAbortSignal, pauseSignal: this.options.pauseSignal },
+      {
+        abortSignal: deferredGradingAbortSignal,
+        pauseSignal: this.options.pauseSignal,
+        defaultFileRefs: this.defaultFileRefs,
+      },
     );
     onRowsReady?.();
     return rows;

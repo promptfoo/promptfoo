@@ -14,14 +14,13 @@ import { providerRegistry } from './providers/providerRegistry';
 import { createShareableUrl, isSharingEnabled } from './share';
 import { isApiProvider } from './types/providers';
 import { isTransformFunction } from './types/transform';
-import { maybeLoadFromExternalFile } from './util/file';
 import {
   buildConfiguredProviderMap,
   isProviderTypeMap,
   resolveConfiguredProviderReference,
 } from './util/gradingProvider';
 import { readFilters, warnOnDegradedJsonlRecovery, writeMultipleOutputs } from './util/index';
-import { readTests } from './util/testCaseReader';
+import { configForReplay, readTestConfig, readTests } from './util/testCaseReader';
 import { INLINE_FUNCTION_LABEL, TRANSFORM_KEYS } from './util/transform';
 
 import type {
@@ -221,7 +220,7 @@ async function createRuntimeTestSuite(
   const defaultTest =
     typeof testSuiteConfig.defaultTest === 'string' &&
     testSuiteConfig.defaultTest.startsWith('file://')
-      ? await maybeLoadFromExternalFile(testSuiteConfig.defaultTest)
+      ? await readTestConfig(testSuiteConfig.defaultTest, testSuiteConfig.basePath, true)
       : testSuiteConfig.defaultTest;
 
   return {
@@ -229,7 +228,9 @@ async function createRuntimeTestSuite(
     defaultTest: defaultTest as TestSuite['defaultTest'],
     scenarios: testSuiteConfig.scenarios as Scenario[],
     providers: loadedProviders,
-    tests: await readTests(testSuiteConfig.tests, testSuiteConfig.basePath, testSuiteConfig.env),
+    tests: await cliState.withConfig({ ...cliState.config, defaultTest }, () =>
+      readTests(testSuiteConfig.tests, testSuiteConfig.basePath, testSuiteConfig.env),
+    ),
     nunjucksFilters: await readFilters(
       testSuiteConfig.nunjucksFilters || {},
       testSuiteConfig.basePath,
@@ -321,7 +322,13 @@ export async function evaluateWithSource(
   options: InternalEvaluateOptions = {},
 ) {
   const { prompts: _prompts, providers: _providers, ...config } = testSuite;
-  return cliState.withConfig(config, () =>
+  // Browser requests can contain saved or imported variables without their original row metadata.
+  const web = options.eventSource === 'web';
+  if (web) {
+    options = { ...options, nestedFileVars: false };
+  }
+  const effectiveConfig = web ? configForReplay({ config, runtimeOptions: options }) : config;
+  return cliState.withConfig(effectiveConfig, () =>
     cliState.withBasePath(path.resolve(testSuite.basePath ?? ''), () =>
       cliState.withEnv(testSuite.env ?? {}, () =>
         providerRegistry.withEvaluation(() => evaluateWithEnv(testSuite, options)),
@@ -349,10 +356,16 @@ async function evaluateWithEnv(testSuite: EvaluateTestSuite, options: InternalEv
     testSuiteConfig,
     constructedTestSuite.prompts,
   );
-  const author = getAuthor(suiteAuthor);
+  const recordOptions = {
+    author: getAuthor(suiteAuthor),
+    runtimeOptions: {
+      ...unifiedConfig.evaluateOptions,
+      nestedFileVars: options.nestedFileVars ?? true,
+    },
+  };
   const evalRecord = testSuiteConfig.writeLatestResults
-    ? await Eval.create(unifiedConfig, constructedTestSuite.prompts, { author })
-    : new Eval(unifiedConfig, { author });
+    ? await Eval.create(unifiedConfig, constructedTestSuite.prompts, recordOptions)
+    : new Eval(unifiedConfig, recordOptions);
 
   const ret = await cache.withCacheEnabled(options.cache === false ? false : undefined, () =>
     doEvaluate(constructedTestSuite, evalRecord, {

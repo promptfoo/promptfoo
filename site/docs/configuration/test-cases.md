@@ -629,7 +629,21 @@ Without the `file://` prefix, values are passed as plain strings to your provide
 | Videos (mp4, etc.)      | Converted to base64 | Multimodal models |
 | PDFs                    | Text extraction     | Document analysis |
 | Text files              | Loaded as string    | Any use case      |
-| YAML/JSON               | Parsed to object    | Structured data   |
+| YAML/JSON               | Loaded as JSON text | Structured data   |
+
+Nested fields in an inline object or array can load `.txt`, `.md`, `.json`, `.jsonl`, `.yaml`, `.yml`, `.csv`, `.tsv`, `.xml`, and `.html` files. Other nested references stay literal. Transforms and extension hooks can reuse declared references. New nested file paths they create stay literal. Nested paths resolve relative to the file that declares the test. The prompt receives the file contents, and the saved result’s variables retain the `file://` references.
+
+Templates inside nested file contents stay literal, even through variable aliases. On later renders, iterative red team strategies evaluate scalar templates and load `file://` or `package:` references only when the variable name and value match the initial render.
+
+When you resume or retry an evaluation saved before nested file support, nested paths in the saved variables stay literal. To load those files, run the original config again.
+
+The web viewer keeps nested file references literal when running a suite and treats all `file://` and `package:` variables as literal text when replaying an edited prompt.
+
+A top-level array whose first item is a string expands into separate test cases unless you disable variable expansion. Scalar file paths resolve relative to the config directory, even when other items in the array are objects. Paths inside those objects follow the nested path rule.
+
+When `vars` names a separate YAML file, nested paths start in that file’s directory. JSON and YAML files loaded this way retain their parsed structure.
+
+Promptfoo treats `file://` and `package:` references inside the data loaded by these paths as literal text. An identical reference in another variable of the same test also stays literal during prompt rendering. If a separate variables file imports data, new file and package references that a transform creates for that row also stay literal.
 
 ### Example: Vision Model Test
 

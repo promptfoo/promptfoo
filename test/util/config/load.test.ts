@@ -146,11 +146,8 @@ vi.mock('../../../src/util/file', async () => {
 vi.mock('../../../src/util/testCaseReader', async (importOriginal) => {
   const readRows = vi.fn(async (tests) => (Array.isArray(tests) ? tests : []));
   return {
-    isRemoteTestsReference: (
-      await importOriginal<typeof import('../../../src/util/testCaseReader')>()
-    ).isRemoteTestsReference,
+    ...(await importOriginal<typeof import('../../../src/util/testCaseReader')>()),
     readTest: vi.fn(async (test) => test),
-    readTestConfig: vi.fn(async (test) => test),
     readTests: readRows,
     readTestConfigs: readRows,
   };
@@ -1148,7 +1145,7 @@ describe('combineConfigs', () => {
       prompts: ['prompt2'],
       tests: ['test2'],
       defaultTest: {
-        vars: { var2: 'value2' },
+        vars: { var2: { path: 'file://report.txt' } },
         assert: [{ type: 'contains', value: 'expected2' }],
         options: { provider: 'openai:gpt-4' },
       },
@@ -1158,10 +1155,13 @@ describe('combineConfigs', () => {
       .mockReturnValueOnce(JSON.stringify(config1))
       .mockReturnValueOnce(JSON.stringify(config2));
 
-    const result = await combineConfigs(['config1.json', 'config2.json']);
+    vi.mocked(globSync)
+      .mockReturnValueOnce(['config1.json'])
+      .mockReturnValueOnce(['folder/config2.json']);
+    const result = await combineConfigs(['config1.json', 'folder/config2.json']);
 
     expect(result.defaultTest).toEqual({
-      vars: { var1: 'value1', var2: 'value2' },
+      vars: { var1: 'value1', var2: { path: `file://${path.resolve('folder/report.txt')}` } },
       assert: [
         { type: 'equals', value: 'expected1' },
         { type: 'contains', value: 'expected2' },

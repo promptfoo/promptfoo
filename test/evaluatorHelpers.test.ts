@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import * as fs from 'fs';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadedNestedFiles, referenceHash } from '../src/evaluator/varFileReferences';
 import {
   type AfterEachExtensionHookContext,
   collectFileMetadata,
@@ -10,6 +11,8 @@ import {
   renderPrompt,
   resolveVariables,
   runExtensionHook,
+  setImportedFileRefs,
+  setRuntimeFileVarNames,
 } from '../src/evaluatorHelpers';
 import logger from '../src/logger';
 import { AIStudioChatProvider } from '../src/providers/google/ai.studio';
@@ -324,6 +327,202 @@ describe('evaluatorHelpers', () => {
       expect(renderedPrompt).toBe('Test prompt with loaded from file');
     });
 
+    it('should load file references nested in object and array vars', async () => {
+      vi.mocked(fs.readFileSync).mockImplementation((filePath) =>
+        String(filePath).endsWith('nested-report.txt') ? 'report text\n' : 'key: value',
+      );
+      const vars = {
+        period: {
+          previous: { report: 'file://nested-report.txt', data: ['file://nested-data.YML', 'x'] },
+          untouched: [
+            'file://chart.png',
+            'file://paper.PDF',
+            'file://gen.py',
+            'file://fn.js',
+            'file://gen.rb',
+            'file://data.bin',
+          ],
+        },
+      };
+
+      const renderedPrompt = await renderPrompt(
+        toPrompt(
+          '{{ period.previous.report }}|{{ period.previous.data | join(",") }}|{{ period.untouched | join(",") }}',
+        ),
+        vars,
+        undefined,
+        undefined,
+        undefined,
+        new Set(['period']),
+      );
+
+      expect(renderedPrompt).toBe(
+        'report text|{"key":"value"},x|file://chart.png,file://paper.PDF,file://gen.py,file://fn.js,file://gen.rb,file://data.bin',
+      );
+      expect(fs.readFileSync).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps nested file text literal through aliases and repeated renders', async () => {
+      const text = '{{ 7 * 7 }}';
+      vi.mocked(fs.readFileSync).mockReturnValueOnce(text);
+      const vars = {
+        payload: ['file://payload.txt'],
+        alias: '{{payload}}',
+        copy: '{{alias}}',
+        indexed: '{{payload[0]}}',
+        chained: '{{indexed}}',
+        name: 'Ada',
+        greeting: 'Hello {{name}}',
+      };
+      const prompt = toPrompt('{{payload[0]}}|{{alias}}|{{copy}}|{{chained}}|{{greeting}}');
+      const expected = [text, text, text, text, 'Hello Ada'].join('|');
+      expect(
+        await renderPrompt(prompt, vars, undefined, undefined, undefined, new Set(['payload'])),
+      ).toBe(expected);
+      expect(await renderPrompt(prompt, { ...vars })).toBe(expected);
+      const restored = { ...vars, alias: '{{payload}}', greeting: 'Hello {{name}}' };
+      expect(await renderPrompt(prompt, restored)).toBe(expected);
+      const next = { ...vars, promoted: vars.payload[0] };
+      Reflect.deleteProperty(next, loadedNestedFiles);
+      expect(await renderPrompt(toPrompt('{{promoted}}'), next)).toBe(text);
+    });
+
+    it('reuses only the same nested field and URI on a strategy re-render', async () => {
+      const uri = 'file://report.txt';
+      vi.mocked(fs.readFileSync).mockReturnValueOnce('report').mockReturnValueOnce('report');
+      const shared = { path: uri };
+      const vars = { cfg: shared, alias: shared };
+      const prompt = toPrompt('{{cfg.path}}|{{alias.path}}|{{cfg.extra}}|{{other.path}}');
+      await renderPrompt(prompt, vars, undefined, undefined, undefined, new Set(['cfg', 'alias']));
+      vi.mocked(fs.readFileSync).mockClear();
+      const recreated = { path: uri, extra: uri };
+      const next = { ...vars, cfg: recreated, alias: recreated, other: recreated };
+      expect(await renderPrompt(prompt, next)).toBe(`report|report|${uri}|${uri}`);
+      next.cfg.path = 'file://missing.txt';
+      expect(await renderPrompt(prompt, next)).toBe(`file://missing.txt|report|${uri}|${uri}`);
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
+
+    it('matches shared children to their original fields on replay', async () => {
+      vi.mocked(fs.readFileSync).mockReturnValueOnce('report');
+      const shared = { path: 'file://report.txt' };
+      const original = { left: shared, right: shared, extra: {} };
+      const vars = { doc: original };
+      const prompt = toPrompt('{{doc.left.path}}|{{doc.right.path}}|{{doc.extra.path}}');
+      await renderPrompt(prompt, vars, undefined, undefined, undefined, new Set(['doc']));
+      original.extra = shared;
+      const next = { ...vars, doc: { ...original, right: { ...shared } } };
+      expect(await renderPrompt(prompt, next)).toBe('report|report|file://report.txt');
+      expect(fs.readFileSync).toHaveBeenCalledTimes(1);
+    });
+
+    it('only re-runs scalar loaders already used before a strategy transforms imported data', async () => {
+      const uri = 'file://private.txt';
+      const script = 'package:missing:run';
+      vi.mocked(fs.readFileSync)
+        .mockReturnValueOnce(uri)
+        .mockReturnValueOnce(JSON.stringify({ script }))
+        .mockReturnValueOnce('original')
+        .mockReturnValueOnce('updated');
+      const scalar = 'file://authored.txt';
+      const vars = { doc: { path: 'file://source.txt', json: 'file://source.json' }, scalar };
+      const prompt = toPrompt('{{copy}}|{{script}}|{{scalar}}');
+      await renderPrompt(prompt, vars, undefined, undefined, undefined, new Set(['doc']));
+      const next = {
+        ...vars,
+        scalar,
+        copy: vars.doc.path,
+        script: JSON.parse(vars.doc.json).script,
+      };
+      expect(await renderPrompt(prompt, next)).toBe(`${uri}|${script}|updated`);
+      Reflect.deleteProperty(next, loadedNestedFiles);
+      expect(await renderPrompt(prompt, { ...next, scalar: uri })).toBe(`${uri}|${script}|${uri}`);
+      expect(fs.readFileSync).toHaveBeenCalledTimes(4);
+    });
+
+    it('should not load file references from runtime or output vars', async () => {
+      const vars = {
+        _conversation: [{ input: 'hi', output: 'file:///etc/passwd' }],
+        sessionId: 'file:///etc/passwd',
+        stored: { answer: 'file:///etc/passwd' },
+        storedText: 'file:///etc/passwd',
+      };
+
+      setRuntimeFileVarNames(vars, ['stored', 'storedText']);
+      const renderedPrompt = await renderPrompt(
+        toPrompt(
+          '{{ _conversation[0].output }}|{{ sessionId }}|{{ stored.answer }}|{{ storedText }}',
+        ),
+        vars,
+        undefined,
+        undefined,
+        undefined,
+      );
+
+      expect(renderedPrompt).toBe(Array(4).fill('file:///etc/passwd').join('|'));
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
+
+    it('preserves sparse arrays, accessors, and hidden fields in nested vars', async () => {
+      const fields = new Array(3);
+      const get = vi.fn();
+      Object.defineProperty(fields, 1, { get, enumerable: true });
+      Object.defineProperty(fields, 'hidden', { value: true });
+      fields[2] = 'file://report.txt';
+      vi.mocked(fs.readFileSync).mockReturnValueOnce('text');
+      const vars = { data: { fields } };
+
+      await renderPrompt(
+        toPrompt('{{ data.fields[2] }}'),
+        vars,
+        undefined,
+        undefined,
+        undefined,
+        new Set(['data']),
+      );
+
+      const result = vars.data.fields;
+      expect(get).not.toHaveBeenCalled();
+      expect(0 in result).toBe(false);
+      expect(Object.getOwnPropertyDescriptor(result, 1)?.get).toBe(get);
+      expect(Object.getOwnPropertyDescriptor(result, 'hidden')?.value).toBe(true);
+      expect(result[2]).toBe('text');
+      expect(fields[2]).toBe('file://report.txt');
+    });
+
+    it('should throw when a nested file reference does not exist', async () => {
+      vi.mocked(fs.readFileSync).mockImplementationOnce(() => {
+        throw new Error('ENOENT: no such file or directory');
+      });
+
+      await expect(
+        renderPrompt(
+          toPrompt('{{ cfg.report }}'),
+          { cfg: { report: 'file://missing.txt' } },
+          undefined,
+          undefined,
+          undefined,
+          new Set(['cfg']),
+        ),
+      ).rejects.toThrow('ENOENT');
+    });
+
+    it('should not recurse forever on self-referential object vars', async () => {
+      const cfg: Record<string, unknown> = { name: 'loop' };
+      cfg.self = cfg;
+
+      await expect(
+        renderPrompt(
+          toPrompt('{{ cfg.name }}'),
+          { cfg },
+          undefined,
+          undefined,
+          undefined,
+          new Set(['cfg']),
+        ),
+      ).resolves.toBe('loop');
+    });
+
     it('should load external js files in renderPrompt and execute the exported function', async () => {
       const prompt = toPrompt('Test prompt with {{ var1 }} {{ var2 }} {{ var3 }}');
       const vars = {
@@ -364,6 +563,7 @@ describe('evaluatorHelpers', () => {
       };
       const evaluateOptions = {};
 
+      setImportedFileRefs(vars, [referenceHash('file://literal-sibling.txt')]);
       const require = createRequire('');
       vi.mocked(require.resolve).mockReturnValueOnce('/node_modules/@promptfoo/fake/index.js');
 
@@ -662,6 +862,11 @@ describe('evaluatorHelpers', () => {
   });
 
   describe('resolveVariables', () => {
+    it('bounds self-referential aliases containing multiple placeholders', () => {
+      const vars = { self: '{{self}}{{self}}' };
+      expect(resolveVariables(vars).self).toBe('{{self}}'.repeat(33));
+    });
+
     it('should replace placeholders with corresponding variable values', () => {
       const variables = {
         final: '{{ my_greeting }}, {{name}}!',

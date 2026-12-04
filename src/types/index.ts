@@ -328,6 +328,8 @@ export type EvaluateOptions = z.infer<typeof EvaluateOptionsSchema> & {
 
 /** Runtime options stored with an evaluation for reproducible resume and retry behavior. */
 export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
+  /** @internal Imported nested references are distinguished from authored file loaders. */
+  nestedFileVars?: boolean;
   /** @internal Normalized value of --filter-providers or --filter-targets. */
   providerFilter?: string;
 };

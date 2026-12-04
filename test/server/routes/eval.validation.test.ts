@@ -331,8 +331,11 @@ describe('Eval Routes - Zod Validation', () => {
         expect(response.status).toBe(200);
         expect(response.body.output).toBe('Hello World');
         expect(evaluateWithSource).toHaveBeenCalledWith(
-          expect.objectContaining({ providers: expected }),
-          expect.objectContaining({ cache: false }),
+          expect.objectContaining({
+            providers: expected,
+            tests: [{ vars: {}, metadata: { __promptfoo: { remote: true } } }],
+          }),
+          expect.objectContaining({ cache: false, eventSource: 'web' }),
         );
         expect(providers).toEqual(before);
       },

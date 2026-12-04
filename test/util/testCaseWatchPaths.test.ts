@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { readTests, resolveTestsWatchPaths } from '../../src/util/testCaseReader';
 
 import type { TestSuiteConfig } from '../../src/types/index';
@@ -32,6 +32,10 @@ describe('resolveTestsWatchPaths', () => {
     ]) {
       fs.writeFileSync(path.join(base, rel), '');
     }
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   afterAll(() => {
@@ -140,6 +144,43 @@ describe('resolveTestsWatchPaths', () => {
     } as unknown as TestSuiteConfig['tests']);
     expect(watched).toContain(path.join(base, 'gen.py'));
     expect(watched).toContain(path.join(base, 'dataset.yaml'));
+  });
+
+  it('reads and watches mixed alternatives relative to their scalar or nested base', async () => {
+    const source = 'nested/source.json';
+    fs.writeFileSync(
+      path.join(base, source),
+      JSON.stringify([
+        {
+          vars: {
+            docs: ['file://vars.csv', { path: 'file://report.txt' }],
+          },
+        },
+      ]),
+    );
+    const [row] = await readTests(source, base);
+    expect(row.vars?.docs).toEqual([
+      'file://vars.csv',
+      { path: `file://${path.join(base, 'nested/report.txt')}` },
+    ]);
+    expect(resolve(source as TestSuiteConfig['tests'])).toEqual(
+      expect.arrayContaining([path.join(base, 'nested/report.txt'), path.join(base, 'vars.csv')]),
+    );
+  });
+
+  it('rebases nested string-array vars when PROMPTFOO_DISABLE_VAR_EXPANSION is set', () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_VAR_EXPANSION', 'true');
+    const source = 'nested/array-cases.yaml';
+    fs.writeFileSync(path.join(base, source), '- vars:\n    docs:\n      - file://report.txt\n');
+    expect(resolve(source as TestSuiteConfig['tests'])).toContain(
+      path.join(base, 'nested/report.txt'),
+    );
+  });
+
+  it('watches references in inline object and array vars', () => {
+    expect(resolve([{ vars: { payload: [{ file: 'file://vars.csv' }] } }])).toContain(
+      path.join(base, 'vars.csv'),
+    );
   });
 
   it('handles the array form with mixed entries', () => {

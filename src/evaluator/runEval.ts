@@ -5,7 +5,12 @@ import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '
 import cliState from '../cliState';
 import { FILE_METADATA_KEY } from '../constants';
 import { getEnvBool, getEnvInt } from '../envars';
-import { collectFileMetadata, renderPrompt } from '../evaluatorHelpers';
+import {
+  collectFileMetadata,
+  renderPrompt,
+  setImportedFileRefs,
+  setRuntimeFileVarNames,
+} from '../evaluatorHelpers';
 import logger from '../logger';
 import { type AgentWorkspace, createAgentWorkspaceForConfig } from '../providers/agentWorkspace';
 import { providerRegistry } from '../providers/providerRegistry';
@@ -26,13 +31,17 @@ import { withGraderSpan, withTestCaseSpan, withTracedProviderCall } from '../tra
 import { fetchTraceContext } from '../tracing/traceContext';
 import {
   type AtomicTestCase,
+  type EvalConversations,
   type EvaluateResult,
   type GradingResult,
   type Prompt,
   type ProviderResponse,
+  type RateLimitRegistryRef,
   ResultFailureReason,
   type RunEvalOptions,
+  type ScoringFunction,
   type TestSuite,
+  type Vars,
 } from '../types/index';
 import { type ApiProvider, isApiProvider } from '../types/providers';
 import { isAbortError } from '../util/fetch/errors';
@@ -48,14 +57,9 @@ import {
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
 import { transform } from '../util/transform';
+import { collectVarReferences, loadedNestedFiles } from './varFileReferences';
 import type winston from 'winston';
 
-import type {
-  EvalConversations,
-  RateLimitRegistryRef,
-  ScoringFunction,
-  Vars,
-} from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 import type { CallApiContextParams, CallApiOptionsParams } from '../types/providers';
 
@@ -335,6 +339,7 @@ function getEvalRuntimeVars({
 function omitEvalRuntimeVars(vars: Vars): Vars {
   // Keep non-serialized metadata needed by assertion and grader providers.
   const result: Vars = { ...vars };
+  Reflect.deleteProperty(result, loadedNestedFiles);
   for (const key of EVAL_RUNTIME_VAR_KEYS) {
     delete result[key];
   }
@@ -392,6 +397,7 @@ function createRunEvalSetup({
 
 async function renderRunEvalPrompt({
   filters,
+  nestedFileVars,
   isRedteam,
   provider,
   promptForRender,
@@ -405,6 +411,7 @@ async function renderRunEvalPrompt({
   promptForRender: Prompt;
   test: AtomicTestCase;
   testSuite?: TestSuite;
+  nestedFileVars: Vars;
   vars: Vars;
 }): Promise<RenderedRunEvalPrompt> {
   const skipRenderVars = shouldSkipRedteamInjectVar(test, testSuite, isRedteam)
@@ -416,6 +423,7 @@ async function renderRunEvalPrompt({
     filters,
     provider,
     skipRenderVars,
+    new Set(Object.keys(nestedFileVars)),
   );
   if (isRedteam) {
     throwIfTargetPromptExceedsMaxChars(renderedPrompt, testSuite?.redteam?.maxCharsPerMessage);
@@ -1325,9 +1333,9 @@ export async function runEvalInternal(
     providerCallQueue,
     rateLimitRegistry,
   }: RunEvalOptions,
-  orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> = {
-    abortSignal,
-  },
+  orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> & {
+    defaultFileRefs?: ReadonlySet<string>;
+  } = { abortSignal },
 ): Promise<EvaluateResult[]> {
   provider.delay ??= delay ?? getEnvInt('PROMPTFOO_DELAY_MS', 0);
   invariant(
@@ -1343,7 +1351,33 @@ export async function runEvalInternal(
     test,
     vars: state.vars,
   });
+  // Resolve nested files for prompt/provider calls, but save the original values
+  // so failure filters can match imported rows and retain their provider.
+  const options: InternalEvaluateOptions | undefined = evaluateOptions;
+  const nestedFileVars =
+    test.metadata?.__promptfoo?.remote || options?.nestedFileVars === false
+      ? {}
+      : Object.fromEntries(
+          Object.entries(state.vars).filter(
+            ([key, value]) =>
+              !key.startsWith('_') &&
+              !Object.hasOwn(registers ?? {}, key) &&
+              typeof value === 'object' &&
+              collectVarReferences(value).some((ref) => ref.startsWith('file://')),
+          ),
+        );
   Object.assign(state.vars, registers);
+  setRuntimeFileVarNames(
+    state.vars,
+    Object.keys(registers ?? {}),
+    test.metadata?.__promptfoo?.remote
+      ? (orchestrationOptions.defaultFileRefs ?? new Set())
+      : undefined,
+  );
+  const varsFileRefs = test.metadata?.__promptfoo?.varsFileRefs;
+  if (Array.isArray(varsFileRefs)) {
+    setImportedFileRefs(state.vars, varsFileRefs);
+  }
   Object.assign(
     state.vars,
     getEvalRuntimeVars({
@@ -1364,6 +1398,7 @@ export async function runEvalInternal(
   try {
     const rendered = await renderRunEvalPrompt({
       filters,
+      nestedFileVars,
       isRedteam,
       provider,
       promptForRender: state.promptForRender,
@@ -1466,7 +1501,7 @@ export async function runEvalInternal(
             testIdx: testIndex,
             traceContext: executionTraceContext,
             evalId,
-            vars: persistedVars,
+            vars: { ...persistedVars, ...nestedFileVars },
           });
 
           invariant(ret.tokenUsage, 'This is always defined, just doing this to shut TS up');
@@ -1551,7 +1586,7 @@ export async function runEvalInternal(
       {
         ...setup,
         // Exclude the __eval* runtime vars from the persisted error result.
-        vars: omitEvalRuntimeVars(setup.vars),
+        vars: { ...omitEvalRuntimeVars(setup.vars), ...nestedFileVars },
         error: errorWithStack,
         success: false,
         failureReason: ResultFailureReason.ERROR,

@@ -13,6 +13,7 @@ export type InternalEvaluateOptions = EvaluateOptions & {
   pauseSignal?: AbortSignal;
   /** CLI recovery reuses saved columns; this is neither configurable nor persisted. */
   restorePromptColumns?: boolean;
+  nestedFileVars?: boolean;
   generationEventId?: string;
   generationTokenUsage?: TokenUsage;
 };
