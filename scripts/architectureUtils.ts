@@ -1,8 +1,7 @@
 import fs from 'node:fs';
-import { builtinModules } from 'node:module';
+import { isBuiltin } from 'node:module';
 import path from 'node:path';
 
-import { globSync } from 'glob/raw';
 import { type Node, parseSync, Visitor } from 'oxc-parser';
 
 export interface LayerDefinition {
@@ -47,6 +46,8 @@ export interface LayerConfig {
   maxStronglyConnectedComponentSize?: number;
 }
 
+const DEFAULT_SOURCE_ROOTS = ['src', 'packages'];
+
 const TYPESCRIPT_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts'];
 const DECLARATION_EXTENSIONS = ['.d.ts', '.d.mts', '.d.cts'];
 const DIRECTORY_INDEXES = TYPESCRIPT_EXTENSIONS.map((extension) => `index${extension}`);
@@ -55,12 +56,39 @@ const SOURCE_EXTENSIONS_BY_RUNTIME_EXTENSION: Record<string, string[]> = {
   '.mjs': ['.mts', '.d.mts'],
   '.cjs': ['.cts', '.d.cts'],
 };
-const BUILTIN_MODULES = new Set(
-  builtinModules.flatMap((moduleName) => [moduleName, moduleName.replace(/^node:/, '')]),
-);
-
 export function normalizePath(filePath: string): string {
-  return filePath.split(path.sep).join('/');
+  return path.sep === '/' ? filePath : filePath.replaceAll(path.sep, '/');
+}
+
+function normalizeSourceRoot(repoRoot: string, root: unknown): string {
+  if (typeof root !== 'string' || !root.trim() || path.isAbsolute(root)) {
+    throw new Error(
+      `Architecture root "${String(root)}" must be a nonempty repository-relative path.`,
+    );
+  }
+  const relative = normalizePath(path.relative(repoRoot, path.resolve(repoRoot, root)));
+  if (!relative || relative === '..' || relative.startsWith('../') || path.isAbsolute(relative)) {
+    throw new Error(`Architecture root "${root}" must be inside the repository.`);
+  }
+  if (lstatSourcePath(repoRoot, relative)?.isSymbolicLink()) {
+    throw new Error(`Architecture root "${root}" must not traverse a symbolic link.`);
+  }
+  return relative;
+}
+
+// Return a symlink at any component without following it, even if its target exists.
+function lstatSourcePath(repoRoot: string, relativePath: string): fs.Stats | undefined {
+  const segments = relativePath.split('/');
+  const filename = segments.pop()!;
+  let current = repoRoot;
+  for (const segment of segments) {
+    current = path.join(current, segment);
+    const entry = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!entry?.isDirectory()) {
+      return entry?.isSymbolicLink() ? entry : undefined;
+    }
+  }
+  return fs.lstatSync(path.join(current, filename), { throwIfNoEntry: false });
 }
 
 function validateLayerDefinition(
@@ -101,9 +129,10 @@ function validateLayerDefinition(
     );
   }
 
-  return layer.roots.map((root: unknown) => {
-    if (typeof root !== 'string' || !fs.existsSync(path.join(repoRoot, root))) {
-      throw new Error(`Architecture layer "${layer.name}" root "${String(root)}" does not exist.`);
+  layer.roots = layer.roots.map((root: unknown) => normalizeSourceRoot(repoRoot, root));
+  return layer.roots.map((root) => {
+    if (!fs.existsSync(path.join(repoRoot, root))) {
+      throw new Error(`Architecture layer "${layer.name}" root "${root}" does not exist.`);
     }
     return { layerName: layer.name, root };
   });
@@ -260,17 +289,53 @@ export function getSourceFiles(
   repoRoot: string,
   includeApp = true,
   ignoredRoots: string[] = [],
+  additionalRoots: string[] = [],
 ): string[] {
-  return globSync('src/**/*.{ts,tsx,mts,cts}', {
-    cwd: repoRoot,
-    ignore: [
-      'src/**/*.d.{ts,mts,cts}',
-      'src/**/node_modules/**',
-      ...(includeApp ? [] : ['src/app/**']),
-      ...ignoredRoots.map((root) => `${normalizePath(root)}/**`),
-    ],
-    nodir: true,
-  }).map(normalizePath);
+  const roots = [...DEFAULT_SOURCE_ROOTS, ...additionalRoots].map((root) =>
+    normalizeSourceRoot(repoRoot, root),
+  );
+  const ignored = ignoredRoots.map((root) => normalizeSourceRoot(repoRoot, root));
+  if (!includeApp) {
+    ignored.push('src/app');
+  }
+  const files = new Set<string>();
+  const visitedDirectories = new Set<string>();
+
+  function visit(relativePath: string, entry: fs.Dirent | fs.Stats): void {
+    if (
+      /(?:^|\/)node_modules(?:\/|$)/.test(relativePath) ||
+      /^packages\/(?:.*\/)?dist(?:\/|$)/.test(relativePath) ||
+      ignored.some((root) => isWithinRoot(relativePath, root))
+    ) {
+      return;
+    }
+    if (entry.isDirectory() && !visitedDirectories.has(relativePath)) {
+      visitedDirectories.add(relativePath);
+      for (const child of fs.readdirSync(path.join(repoRoot, relativePath), {
+        withFileTypes: true,
+      })) {
+        visit(`${relativePath}/${child.name}`, child);
+      }
+    } else if (
+      entry.isFile() &&
+      TYPESCRIPT_EXTENSIONS.some((extension) => relativePath.endsWith(extension)) &&
+      !DECLARATION_EXTENSIONS.some((extension) => relativePath.endsWith(extension))
+    ) {
+      files.add(relativePath);
+    }
+  }
+
+  for (const root of roots) {
+    const entry = lstatSourcePath(repoRoot, root);
+    if (entry) {
+      visit(root, entry);
+    }
+  }
+  return [...files].sort();
+}
+
+function getArchitectureRoots(config: LayerConfig): string[] {
+  return config.layers.flatMap((layer) => layer.roots);
 }
 
 function isWithinRoot(relativePath: string, root: string): boolean {
@@ -428,7 +493,11 @@ export function resolveInternalModule(
   importerRelativePath: string,
   specifier: string,
   aliases: Record<string, string> = {},
+  additionalRoots: string[] = [],
 ): string | undefined {
+  if (isBuiltin(specifier) || specifier.includes('\0')) {
+    return undefined;
+  }
   const matchingAlias = Object.keys(aliases)
     .sort((left, right) => right.length - left.length)
     .find((alias) => specifier === alias || specifier.startsWith(`${alias}/`));
@@ -436,15 +505,7 @@ export function resolveInternalModule(
     ? `${aliases[matchingAlias]}${specifier.slice(matchingAlias.length)}`
     : undefined;
 
-  if (
-    !specifier.startsWith('.') &&
-    specifier !== 'src' &&
-    !specifier.startsWith('src/') &&
-    !aliasedPath
-  ) {
-    return undefined;
-  }
-
+  const sourceRoots = [...DEFAULT_SOURCE_ROOTS, ...additionalRoots];
   let unresolvedPath: string;
   if (aliasedPath) {
     unresolvedPath = path.resolve(repoRoot, aliasedPath);
@@ -471,14 +532,17 @@ export function resolveInternalModule(
   ];
 
   for (const candidate of candidates) {
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-      const relativeCandidate = normalizePath(path.relative(repoRoot, candidate));
-      if (
-        relativeCandidate.startsWith('src/') &&
-        TYPESCRIPT_EXTENSIONS.includes(path.extname(relativeCandidate))
-      ) {
-        return relativeCandidate;
-      }
+    if (!TYPESCRIPT_EXTENSIONS.some((extension) => candidate.endsWith(extension))) {
+      continue;
+    }
+    const relativeCandidate = normalizePath(path.relative(repoRoot, candidate));
+    if (
+      sourceRoots.some((root) => isWithinRoot(relativeCandidate, root)) &&
+      !relativeCandidate.split('/').includes('node_modules') &&
+      fs.existsSync(candidate) &&
+      lstatSourcePath(repoRoot, relativeCandidate)?.isFile()
+    ) {
+      return relativeCandidate;
     }
   }
 
@@ -507,8 +571,7 @@ export function getExternalModuleName(specifier: string): string | undefined {
 
 /** The npm package name a specifier imports, or undefined for relative imports and Node builtins. */
 export function getPackageName(specifier: string): string | undefined {
-  const moduleName = getExternalModuleName(specifier);
-  return moduleName && !BUILTIN_MODULES.has(moduleName) ? moduleName : undefined;
+  return isBuiltin(specifier) ? undefined : getExternalModuleName(specifier);
 }
 
 export type BoundaryViolationKind = 'facade' | 'layer' | 'leaf' | 'leaf-external' | 'path';
@@ -549,7 +612,8 @@ export function scanArchitectureSources(
   options: { includeFacade?: boolean } = {},
 ): ArchitectureSourceScan {
   const publicFacade = normalizePath(config.publicFacade);
-  const sourceFiles = getSourceFiles(repoRoot, true, config.ignoredRoots);
+  const sourceRoots = getArchitectureRoots(config);
+  const sourceFiles = getSourceFiles(repoRoot, true, config.ignoredRoots, sourceRoots);
   const references: ArchitectureModuleReference[] = [];
   const computedReferences: ArchitectureSourceScan['computedReferences'] = [];
 
@@ -566,7 +630,13 @@ export function scanArchitectureSources(
         computedReferences.push({ ...reference, importer, importerLayer });
         continue;
       }
-      const resolvedImport = resolveInternalModule(repoRoot, importer, specifier, config.aliases);
+      const resolvedImport = resolveInternalModule(
+        repoRoot,
+        importer,
+        specifier,
+        config.aliases,
+        sourceRoots,
+      );
       references.push({
         ...reference,
         importer,
@@ -590,7 +660,7 @@ export function scanArchitectureSources(
 export function findUnclassifiedFiles(
   repoRoot: string,
   config: LayerConfig,
-  sourceFiles = getSourceFiles(repoRoot, true, config.ignoredRoots),
+  sourceFiles = getSourceFiles(repoRoot, true, config.ignoredRoots, getArchitectureRoots(config)),
 ): string[] {
   return sourceFiles.filter((sourceFile) => getLayerForFile(sourceFile, config) === 'unclassified');
 }
@@ -1066,10 +1136,11 @@ export function buildArchitectureReport(
       ];
     }),
   );
-  const sourceRoots = ['src', 'packages', ...config.layers.flatMap((layer) => layer.roots)];
+  const sourceRoots = [...DEFAULT_SOURCE_ROOTS, ...getArchitectureRoots(config)];
   const unresolvedInternal = sourceScan.references.filter(
     (reference) =>
       !reference.resolvedImport &&
+      !isBuiltin(reference.specifier) &&
       (reference.specifier.startsWith('.') ||
         reference.specifier.startsWith('/') ||
         reference.specifier.startsWith('#') ||
