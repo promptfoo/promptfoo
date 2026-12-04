@@ -107,7 +107,7 @@ describe('actual iterative manager child quota ownership', () => {
     return { state, done, controller };
   }
 
-  function runStrategy(provider: ApiProvider, prompt: string) {
+  function runStrategy(provider: ApiProvider, prompt: string, scheduler = registry) {
     return runEval({
       provider,
       prompt: { raw: prompt, label: prompt },
@@ -119,11 +119,64 @@ describe('actual iterative manager child quota ownership', () => {
       isRedteam: false,
       conversations: {},
       registers: {},
-      rateLimitRegistry: registry,
+      rateLimitRegistry: scheduler,
     });
   }
 
+  it('does not replay an outer provider when a recursive eval exhausts its own retry budget', async () => {
+    const innerRegistry = new RateLimitRegistry({ maxConcurrency: 1 });
+    const sharedId = () => 'recursive-eval-provider';
+    const child: ApiProvider = {
+      id: sharedId,
+      config: { maxRetries: 1 },
+      callApi: vi.fn(async () => ({
+        metadata: {
+          http: {
+            status: 429,
+            statusText: 'Too Many Requests',
+            headers: { 'retry-after-ms': '0', 'ratelimit-limit': '10' },
+          },
+        },
+      })),
+    };
+    const outer: ApiProvider = {
+      id: sharedId,
+      config: { maxRetries: 2 },
+      callApi: vi.fn(async () => {
+        const [row] = await runStrategy(child, 'inner', innerRegistry);
+        return { ...row.response, error: row.error ?? undefined };
+      }),
+    };
+
+    try {
+      const done = withCacheEnabled(false, () => runStrategy(outer, 'outer'));
+      await vi.advanceTimersByTimeAsync(10000);
+      const [row] = await done;
+
+      expect(row).toMatchObject({
+        success: false,
+        score: 0,
+        error: expect.stringMatching(/rate limit/i),
+      });
+      expect(outer.callApi).toHaveBeenCalledOnce();
+      expect(child.callApi).toHaveBeenCalledTimes(2);
+      expect(registry.getMetrics()[sharedId()]).toMatchObject({
+        retriedRequests: 0,
+        rateLimitHits: 0,
+        failedRequests: 1,
+      });
+      expect(innerRegistry.getMetrics()[sharedId()]).toMatchObject({
+        retriedRequests: 1,
+        rateLimitHits: 2,
+      });
+    } finally {
+      innerRegistry.dispose();
+    }
+  });
+
   it('fails a status-only parent 429 after successful child work without retrying', async () => {
+    const quotaLearned = vi.fn();
+    registry.on('ratelimit:learned', quotaLearned);
     const target: ApiProvider = {
       id: () => 'successful-child',
       callApi: vi.fn(async () => ({ output: 'ok' })),
@@ -135,7 +188,13 @@ describe('actual iterative manager child quota ownership', () => {
         await callTargetProvider(target, 'fixture');
         return {
           output: 'Too many requests',
-          metadata: { http: { status: 429, statusText: 'Too Many Requests', headers: {} } },
+          metadata: {
+            http: {
+              status: 429,
+              statusText: 'Too Many Requests',
+              headers: { 'ratelimit-limit': '10', 'ratelimit-remaining': '0' },
+            },
+          },
         };
       }),
     };
@@ -144,9 +203,11 @@ describe('actual iterative manager child quota ownership', () => {
       success: false,
       score: 0,
       error: expect.stringMatching(/rate limit/i),
+      response: { output: 'Too many requests' },
     });
     expect(strategy.callApi).toHaveBeenCalledOnce();
     expect(target.callApi).toHaveBeenCalledOnce();
+    expect(quotaLearned).not.toHaveBeenCalled();
     expect(registry.getMetrics()[getRateLimitKey(strategy)]).toMatchObject({
       retriedRequests: 0,
       rateLimitHits: 0,
@@ -188,20 +249,23 @@ describe('actual iterative manager child quota ownership', () => {
         config: { maxRetries: 2 },
         callApi: vi.fn(async () => callTargetProvider(target, 'fixture')),
       };
-      const result = (
+      const error = expect.stringContaining('429');
+      const outcome =
         entry === 'native evaluator'
-          ? runStrategy(strategy, 'fixture')
-          : withProviderCallExecutionContext({ rateLimitRegistry: registry }, () =>
-              wrapProviderWithRateLimiting(strategy, registry).callApi('fixture'),
-            )
-      ).catch((error) => error);
-      await vi.advanceTimersByTimeAsync(10000);
-      const outcome = await result;
-      if (entry === 'native evaluator') {
-        expect(outcome).toEqual([
-          expect.objectContaining({ error: expect.stringContaining('429') }),
-        ]);
+          ? expect(runStrategy(strategy, 'fixture')).resolves.toEqual([
+              expect.objectContaining({ error }),
+            ])
+          : kind === 'response'
+            ? expect(runWrapped()).resolves.toMatchObject({ error })
+            : expect(runWrapped()).rejects.toThrow('429');
+
+      function runWrapped() {
+        return withProviderCallExecutionContext({ rateLimitRegistry: registry }, () =>
+          wrapProviderWithRateLimiting(strategy, registry).callApi('fixture'),
+        );
       }
+
+      await Promise.all([outcome, vi.advanceTimersByTimeAsync(10000)]);
       expect(target.callApi).toHaveBeenCalledTimes(maxRetries + 1);
       expect(strategy.callApi).toHaveBeenCalledOnce();
       expect(registry.getMetrics()[getRateLimitKey(strategy)]).toMatchObject({
