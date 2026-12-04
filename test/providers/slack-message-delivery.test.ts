@@ -59,13 +59,25 @@ describe('Slack message delivery', () => {
   it.each([
     ['interrupted body', interrupted],
     ['JSON null', () => Response.json(null)],
+    ['success without a timestamp', () => Response.json({ ok: true })],
+    ['success with an empty timestamp', () => Response.json({ ok: true, ts: '' })],
+    ['failure without an error code', () => Response.json({ ok: false })],
     [
       'invalid response metadata with scope headers',
       () =>
         Response.json(
-          { ok: true, response_metadata: null },
+          { ok: true, ts: '100', response_metadata: null },
           { headers: { 'x-oauth-scopes': 'chat:write' } },
         ),
+    ],
+    [
+      'invalid response warnings',
+      () => Response.json({ ok: true, ts: '100', response_metadata: { warnings: 'warning' } }),
+    ],
+    [
+      'unexpected gzip content type',
+      () =>
+        Response.json({ ok: true, ts: '100' }, { headers: { 'content-type': 'application/gzip' } }),
     ],
   ] as const)('sends once when Slack returns HTTP 200 with %s', async (_label, response) => {
     const { result, methods } = await callWithResponses(response(), posted(), reply());
@@ -84,6 +96,14 @@ describe('Slack message delivery', () => {
     expect(result).toMatchObject({ output: 'reply', metadata: { messageTs: '100' } });
   });
 
+  it('preserves a Slack platform rejection without resending the prompt', async () => {
+    const rejection = Response.json({ ok: false, error: 'channel_not_found' });
+    const { result, methods } = await callWithResponses(rejection, posted(), reply());
+
+    expect(methods).toEqual([post]);
+    expect(result).toEqual({ error: 'Channel C123 not found. Please check the channel ID.' });
+  });
+
   it('retries a post that Slack rejected with HTTP 429', async () => {
     const rateLimited = new Response(null, { status: 429, headers: { 'retry-after': '1' } });
     const { result, methods } = await callWithResponses(rateLimited, posted(), reply());
@@ -97,5 +117,16 @@ describe('Slack message delivery', () => {
 
     expect(methods).toEqual([post, history, history]);
     expect(result.output).toBe('reply');
+  });
+
+  it('does not resend the prompt when history returns a platform rate-limit error', async () => {
+    const rateLimited = Response.json({ ok: false, error: 'ratelimited' });
+    const { result, methods } = await callWithResponses(posted(), rateLimited, posted(), reply());
+
+    expect(methods).toEqual([post, history]);
+    expect(result).toEqual({
+      error: 'Slack API rate limit exceeded. Please try again later.',
+      metadata: { rateLimitRetryable: false },
+    });
   });
 });
