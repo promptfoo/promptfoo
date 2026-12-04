@@ -385,7 +385,6 @@ interface ThreadHandle {
   environmentAccess: boolean;
   // Fingerprints of acknowledged fields. Null means a change was sent without an acknowledgement.
   stickyTurnSettings?: Record<string, string | null>;
-  persistent: boolean;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
@@ -685,6 +684,18 @@ function checkBorrowedTurn(handle: ThreadHandle, stickyTurnSettings: Record<stri
   if (!isDeepStrictEqual(handle.stickyTurnSettings, stickyTurnSettings)) {
     throw new Error('Cannot change turn settings when borrowing a persistent Codex thread');
   }
+}
+
+function normalizeThreadId(threadId: string): string {
+  // Codex parses thread IDs as UUIDs, so alternate spellings must share the same policy and queue.
+  const unwrapped = threadId.replace(/^urn:uuid:(.*)$|^\{(.*)\}$/, '$1$2');
+  const hyphenated = unwrapped.replace(
+    /^([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$/i,
+    '$1-$2-$3-$4-$5',
+  );
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(hyphenated)
+    ? hyphenated.toLowerCase()
+    : threadId;
 }
 
 function flattenConfig(
@@ -1511,6 +1522,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       thread_cleanup: 'unsubscribe',
       reuse_server: true,
       ...config,
+      ...(config.thread_id && { thread_id: normalizeThreadId(config.thread_id) }),
       working_dir: workingDirectory,
       additional_directories: this.resolveAdditionalDirectories(config),
     };
@@ -1603,7 +1615,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
               this.registerTurnState(state);
               try {
                 const ownerOverrides =
-                  threadHandle.persistent &&
+                  threadHandle.cacheKey &&
                   !threadHandle.autoResumeKey &&
                   resolvedConfig.persist_threads
                     ? this.getStickyTurnSettings(resolvedConfig)
@@ -2107,19 +2119,16 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
 
   private async prepareExplicitThread(
     threadId: string,
-    persistentVariantPrefix: string | undefined,
+    prefix: string,
     keepKey: string,
     stickyTurnSettings: Record<string, string>,
     connection: CodexAppServerConnection,
-    connectionKey: string,
+    canPersistThread: boolean,
     config: CodexAppServerConfig,
   ): Promise<ThreadHandle | undefined> {
     for (const [key, stale] of this.threads) {
-      // An explicit resume can also address an automatically started thread by its returned ID.
-      const sharesSubscription =
-        stale.connectionKey === connectionKey && stale.threadId === threadId;
-      const staleVariant = persistentVariantPrefix && key.startsWith(persistentVariantPrefix);
-      if (key === keepKey || (!staleVariant && !sharesSubscription)) {
+      const explicitVariant = key.startsWith(prefix);
+      if (key === keepKey || (!explicitVariant && stale.threadId !== threadId)) {
         continue;
       }
       if (
@@ -2127,6 +2136,17 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
         isDeepStrictEqual(stale.stickyTurnSettings, stickyTurnSettings)
       ) {
         return stale;
+      }
+      // A different process can resume a saved conversation too. Keep a restricted
+      // subscription in place even when the later caller could create its own.
+      if (!stale.environmentAccess) {
+        throw new Error(
+          'Cannot change resume settings for a cached Codex thread with environment_access: false',
+        );
+      }
+      const staleConnection = this.connections.get(stale.connectionKey);
+      if (staleConnection !== connection && !(canPersistThread && explicitVariant)) {
+        continue;
       }
       if (this.isThreadProtected(stale.threadId)) {
         throw new Error('Cannot resume the Codex thread while another turn is using it');
@@ -2137,19 +2157,10 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
           'Cannot change resume settings for an auto-started persistent Codex thread',
         );
       }
-      if (!persistentVariantPrefix) {
-        // Releasing a restricted subscription would let the next borrower resume without it.
-        if (!stale.environmentAccess) {
-          throw new Error(
-            'Cannot change resume settings when borrowing a Codex thread with environment_access: false',
-          );
-        }
+      if (!canPersistThread) {
         checkBorrowedTurn(stale, stickyTurnSettings);
       }
       this.threads.delete(key);
-      const staleConnection =
-        this.connections.get(stale.connectionKey) ??
-        (stale.connectionKey === connectionKey ? connection : undefined);
       try {
         await staleConnection?.request(
           'thread/unsubscribe',
@@ -2209,26 +2220,24 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       const cacheKey = canPersistThread ? variantKey : undefined;
       const stickyTurnSettings = this.getStickyTurnSettings(config);
       await this.settleOtherExplicitThreadVariants(prefix, variantKey, callOptions?.abortSignal);
-      if (allowThreadPersistence) {
-        const autoThread = await this.prepareExplicitThread(
-          config.thread_id,
-          canPersistThread ? prefix : undefined,
-          variantKey,
-          stickyTurnSettings,
-          connection,
-          connectionKey,
-          config,
-        );
-        if (autoThread) {
-          return autoThread;
-        }
+      const autoThread = await this.prepareExplicitThread(
+        config.thread_id,
+        prefix,
+        variantKey,
+        stickyTurnSettings,
+        connection,
+        canPersistThread,
+        config,
+      );
+      if (autoThread) {
+        return autoThread;
       }
       // A reusable process has one subscription per thread. A transient caller may use an
       // existing matching subscription, but must not take ownership of its cleanup.
       const cachedOrPending = this.getCachedOrPendingThread(variantKey);
       if (cachedOrPending !== undefined) {
         const handle = await this.waitForThreadHandle(cachedOrPending, callOptions?.abortSignal);
-        if (handle.persistent && !canPersistThread) {
+        if (handle.cacheKey && !canPersistThread) {
           checkBorrowedTurn(handle, stickyTurnSettings);
         }
         return handle;
@@ -2309,9 +2318,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       connectionKey,
       threadId,
       response,
-      cacheKey,
       environmentAccess: config.environment_access ?? true,
-      persistent: false,
     };
     const environments = response?.thread?.environments;
     if (!handle.environmentAccess && (!Array.isArray(environments) || environments.length)) {
@@ -2327,7 +2334,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       );
     }
     if (cacheKey) {
-      handle.persistent = true;
+      handle.cacheKey = cacheKey;
       if (!config.thread_id) {
         handle.autoResumeKey = this.generateExplicitThreadCacheKey(
           connection.instanceId,
@@ -3282,7 +3289,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     config: CodexAppServerConfig,
     options: { skipIfActiveTurn?: boolean; skipIfProtected?: boolean } = {},
   ): Promise<void> {
-    if (threadHandle.persistent || config.thread_cleanup === 'none') {
+    if (threadHandle.cacheKey || config.thread_cleanup === 'none') {
       return;
     }
     if (options.skipIfProtected && this.isThreadProtected(threadHandle.threadId)) {

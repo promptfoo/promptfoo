@@ -1022,10 +1022,15 @@ describe('OpenAICodexAppServerProvider', () => {
     await provider.cleanup();
   });
 
-  it('preserves environment isolation when a one-off row borrows a restricted explicit thread', async () => {
-    const threadId = 'thr_restricted';
+  it('preserves a restricted explicit thread across persistence and process options', async () => {
+    const threadId = '01a24031-1353-7d01-bceb-2d4e4fe8b21e';
     const server = createMockAppServer({ autoCompleteThread: threadId, threadEnvironments: [] });
-    mocks.spawn.mockReturnValue(server.proc);
+    const other = createMockAppServer({ autoCompleteThread: threadId });
+    const fresh = createMockAppServer({ autoCompleteThread: threadId });
+    mocks.spawn
+      .mockReturnValueOnce(server.proc)
+      .mockReturnValueOnce(other.proc)
+      .mockReturnValueOnce(fresh.proc);
     const provider = new OpenAICodexAppServerProvider({
       config: { thread_id: threadId, persist_threads: true },
     });
@@ -1034,21 +1039,42 @@ describe('OpenAICodexAppServerProvider', () => {
       provider.callApi(prompt, { prompt: { raw: prompt, label: 'receipt', config }, vars: {} });
 
     expect((await call({ environment_access: false })).error).toBeUndefined();
-    // Changing the resume instructions must not release the restricted subscription either.
-    for (const overrides of [
-      { environment_access: true },
-      { environment_access: false, developer_instructions: 'Different instructions' },
-      {},
-    ]) {
-      expect((await call({ persist_threads: false, ...overrides })).error).toContain(
-        'environment_access: false',
-      );
+    for (const persist_threads of [false, true]) {
+      for (const overrides of [
+        { environment_access: true },
+        { environment_access: false, developer_instructions: 'Different instructions' },
+        {},
+      ]) {
+        expect((await call({ persist_threads, ...overrides })).error).toContain(
+          'environment_access: false',
+        );
+      }
     }
     expect(
-      (await call({ persist_threads: false, environment_access: false })).error,
+      (await call({ persist_threads: false, cli_env: { RECEIPT_PROFILE: 'other' } })).error,
+    ).toContain('environment_access: false');
+    expect((await call({ reuse_server: false })).error).toContain('environment_access: false');
+    for (const alias of [
+      threadId.toUpperCase(),
+      threadId.replaceAll('-', ''),
+      `{${threadId}}`,
+      `urn:uuid:${threadId}`,
+    ]) {
+      expect((await call({ thread_id: alias })).error).toContain('environment_access: false');
+    }
+    expect(
+      (
+        await call({
+          thread_id: threadId.toUpperCase(),
+          persist_threads: false,
+          environment_access: false,
+        })
+      ).error,
     ).toBeUndefined();
     expect((await call({ environment_access: false })).error).toBeUndefined();
     const messages = server.messages();
+    expect(other.messages().some((msg) => msg.method === 'thread/resume')).toBe(false);
+    expect(fresh.messages().some((msg) => msg.method === 'thread/resume')).toBe(false);
     expect(messages.filter((msg) => msg.method === 'thread/resume')).toHaveLength(1);
     expect(messages.some((msg) => msg.method === 'thread/unsubscribe')).toBe(false);
     expect(

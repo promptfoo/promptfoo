@@ -438,10 +438,7 @@ function normalizePrompt(
 
   const basePath = getBasePath(config);
   const workingDir = path.resolve(basePath, config.working_dir ?? (temporaryWorkspace as string));
-  const roots = [
-    workingDir,
-    ...(config.additional_directories ?? []).map((directory) => path.resolve(basePath, directory)),
-  ].map(existingRealPath);
+  let roots: string[] | undefined;
   let inlineImageChars = 0;
 
   for (const item of parsed) {
@@ -487,6 +484,12 @@ function normalizePrompt(
         error: 'Open Interpreter structured input path does not exist or is not accessible.',
       };
     }
+    roots ??= [
+      workingDir,
+      ...(config.additional_directories ?? []).map((directory) =>
+        path.resolve(basePath, directory),
+      ),
+    ].map(existingRealPath);
     if (!roots.some((root) => isWithinDirectory(root, candidate))) {
       return {
         prompt,
