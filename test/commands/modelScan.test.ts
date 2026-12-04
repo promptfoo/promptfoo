@@ -13,11 +13,7 @@ import logger from '../../src/logger';
 import ModelAudit from '../../src/models/modelAudit';
 import { createShareableModelAuditUrl, isModelAuditSharingEnabled } from '../../src/share';
 import { getModelAuditCurrentVersion } from '../../src/updates';
-import {
-  getHuggingFaceMetadata,
-  isHuggingFaceModel,
-  parseHuggingFaceModel,
-} from '../../src/util/huggingfaceMetadata';
+import { getHuggingFaceMetadata, isHuggingFaceModel } from '../../src/util/huggingfaceMetadata';
 import { checkModelAuditInstalled } from '../../src/util/modelAuditInstall';
 import { asMockChildProcess, createMockChildProcess } from '../util/mockChildProcess';
 import { mockProcessEnv } from '../util/utils';
@@ -57,7 +53,6 @@ vi.mock('../../src/util/huggingfaceMetadata', async (importOriginal) => {
     ...(await importOriginal()),
     isHuggingFaceModel: vi.fn().mockReturnValue(false),
     getHuggingFaceMetadata: vi.fn().mockResolvedValue(null),
-    parseHuggingFaceModel: vi.fn().mockReturnValue(null),
   };
 });
 
@@ -128,8 +123,6 @@ async function resetModelScanTestMocks() {
   vi.mocked(isHuggingFaceModel).mockReturnValue(false);
   vi.mocked(getHuggingFaceMetadata).mockReset();
   vi.mocked(getHuggingFaceMetadata).mockResolvedValue(null);
-  vi.mocked(parseHuggingFaceModel).mockReset();
-  vi.mocked(parseHuggingFaceModel).mockReturnValue(null);
 }
 
 describe('modelScanCommand', () => {
@@ -689,7 +682,6 @@ describe('Re-scan on version change behavior', () => {
     'preserves diagnostic priority for %j with cached scanners %j and version %s',
     async (args, scanners, scannerVersion, diagnostic) => {
       vi.mocked(isHuggingFaceModel).mockReturnValue(true);
-      vi.mocked(parseHuggingFaceModel).mockReturnValue({ owner: 'test-owner', repo: 'test-model' });
       vi.mocked(getHuggingFaceMetadata).mockResolvedValue({
         modelId: 'test-owner/test-model',
         sha: 'abc123',
@@ -726,7 +718,6 @@ describe('Re-scan on version change behavior', () => {
   ] as const) {
     it(`scans and persists findings after a pre-scan ${failure}`, async () => {
       vi.mocked(isHuggingFaceModel).mockReturnValue(true);
-      vi.mocked(parseHuggingFaceModel).mockReturnValue({ owner: 'test-owner', repo: 'test-model' });
       vi.mocked(getHuggingFaceMetadata).mockResolvedValue({
         modelId: 'test-owner/test-model',
         sha: 'abc123',
@@ -785,10 +776,6 @@ describe('Re-scan on version change behavior', () => {
   it('should re-scan a mutable HuggingFace alias even when the same revision was seen before', async () => {
     // Mock HuggingFace model detection
     (isHuggingFaceModel as Mock).mockReturnValue(true);
-    (parseHuggingFaceModel as Mock).mockReturnValue({
-      owner: 'test-owner',
-      repo: 'test-model',
-    });
     (getHuggingFaceMetadata as Mock).mockResolvedValue({
       modelId: 'test-owner/test-model',
       sha: 'abc123',
@@ -819,10 +806,6 @@ describe('Re-scan on version change behavior', () => {
 
   it('should create a new mutable HuggingFace alias scan when no matching revision exists', async () => {
     (isHuggingFaceModel as Mock).mockReturnValue(true);
-    (parseHuggingFaceModel as Mock).mockReturnValue({
-      owner: 'test-owner',
-      repo: 'test-model',
-    });
     (getHuggingFaceMetadata as Mock).mockResolvedValue({
       modelId: 'test-owner/test-model',
       sha: 'abc123',
@@ -855,10 +838,6 @@ describe('Re-scan on version change behavior', () => {
 
   it('should omit the revision SHA when a HuggingFace alias changes during the scan', async () => {
     (isHuggingFaceModel as Mock).mockReturnValue(true);
-    (parseHuggingFaceModel as Mock).mockReturnValue({
-      owner: 'test-owner',
-      repo: 'test-model',
-    });
     (getHuggingFaceMetadata as Mock)
       .mockResolvedValueOnce({
         modelId: 'test-owner/test-model',
@@ -888,15 +867,99 @@ describe('Re-scan on version change behavior', () => {
         modelSource: 'huggingface',
       }),
     );
-    expect((ModelAudit.create as Mock).mock.calls[0][0]).not.toHaveProperty('revisionSha');
+    expect(vi.mocked(ModelAudit.create).mock.calls[0][0].revisionSha).toBeNull();
   });
+
+  it.each([undefined, 'old-content'])(
+    'preserves the old revision when the alias moves and the scanner reports hash %s',
+    async (contentHash) => {
+      vi.mocked(isHuggingFaceModel).mockReturnValue(true);
+      const metadata = {
+        modelId: 'test-owner/test-model',
+        lastModified: '2026-04-27T00:00:00.000Z',
+        author: 'test-owner',
+      };
+      vi.mocked(getHuggingFaceMetadata)
+        .mockResolvedValueOnce({ ...metadata, sha: 'before-scan' })
+        .mockResolvedValueOnce({ ...metadata, sha: 'after-scan' });
+      const existingAudit = {
+        id: 'existing-scan-id',
+        revisionSha: 'before-scan',
+        contentHash: 'old-content',
+        save: vi.fn(),
+      };
+      vi.mocked(ModelAudit.findByRevision).mockResolvedValueOnce(existingAudit as any);
+      const results = {
+        ...JSON.parse(VALID_SCAN_OUTPUT),
+        ...(contentHash ? { content_hash: contentHash } : {}),
+      };
+      vi.mocked(spawn).mockReturnValue(
+        asMockChildProcess(createMockChildProcess({ stdoutData: JSON.stringify(results) })),
+      );
+
+      modelScanCommand(program);
+      await program.commands[0].parseAsync(['node', 'scan-model', 'hf://test-owner/test-model']);
+
+      expect(existingAudit.save).not.toHaveBeenCalled();
+      expect(existingAudit).toMatchObject({
+        revisionSha: 'before-scan',
+        contentHash: 'old-content',
+      });
+      expect(ModelAudit.findByRevision).toHaveBeenCalledExactlyOnceWith(
+        metadata.modelId,
+        'before-scan',
+      );
+      expect(ModelAudit.create).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          modelId: metadata.modelId,
+          revisionSha: null,
+          reuseUnversionedContent: true,
+          results,
+        }),
+      );
+      expect(vi.mocked(ModelAudit.create).mock.calls[0][0].contentHash).toBe(contentHash);
+      expect(process.exitCode).toBe(0);
+    },
+  );
+
+  it.each(['unchanged', 'unavailable'])(
+    'retains a reused audit revision when post-scan metadata is %s',
+    async (postScanState) => {
+      vi.mocked(isHuggingFaceModel).mockReturnValue(true);
+      const metadata = {
+        modelId: 'test-owner/test-model',
+        sha: 'before-scan',
+        lastModified: '2026-04-27T00:00:00.000Z',
+        author: 'test-owner',
+      };
+      vi.mocked(getHuggingFaceMetadata).mockResolvedValueOnce(metadata);
+      if (postScanState === 'unchanged') {
+        vi.mocked(getHuggingFaceMetadata).mockResolvedValueOnce(metadata);
+      } else {
+        vi.mocked(getHuggingFaceMetadata).mockRejectedValueOnce(new Error('metadata unavailable'));
+      }
+      const existingAudit = {
+        id: 'existing-scan-id',
+        revisionSha: 'before-scan',
+        save: vi.fn().mockResolvedValue(undefined),
+      };
+      vi.mocked(ModelAudit.findByRevision).mockResolvedValue(existingAudit as any);
+      vi.mocked(spawn).mockReturnValue(
+        asMockChildProcess(createMockChildProcess({ stdoutData: VALID_SCAN_OUTPUT })),
+      );
+
+      modelScanCommand(program);
+      await program.commands[0].parseAsync(['node', 'scan-model', 'hf://test-owner/test-model']);
+
+      expect(existingAudit.save).toHaveBeenCalledTimes(1);
+      expect(existingAudit.revisionSha).toBe('before-scan');
+      expect(ModelAudit.create).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(0);
+    },
+  );
 
   it('should create a new mutable HuggingFace alias scan when content changed', async () => {
     (isHuggingFaceModel as Mock).mockReturnValue(true);
-    (parseHuggingFaceModel as Mock).mockReturnValue({
-      owner: 'test-owner',
-      repo: 'test-model',
-    });
     (getHuggingFaceMetadata as Mock).mockResolvedValue({
       modelId: 'test-owner/test-model',
       sha: 'abc123',
@@ -907,12 +970,13 @@ describe('Re-scan on version change behavior', () => {
     const existingAudit = {
       id: 'existing-scan-id',
       scannerVersion: '0.2.16',
+      revisionSha: 'abc123',
       contentHash: 'old-content',
       createdAt: Date.now(),
       results: {},
       save: vi.fn().mockResolvedValue(undefined),
     };
-    (ModelAudit.findByRevision as Mock).mockResolvedValue(existingAudit);
+    vi.mocked(ModelAudit.findByRevision).mockResolvedValueOnce(existingAudit as any);
 
     const changedScanOutput = JSON.stringify({
       ...JSON.parse(VALID_SCAN_OUTPUT),
@@ -927,15 +991,17 @@ describe('Re-scan on version change behavior', () => {
     await command?.parseAsync(['node', 'scan-model', 'hf://test-owner/test-model']);
 
     expect(existingAudit.save).not.toHaveBeenCalled();
-    expect(ModelAudit.create).toHaveBeenCalledTimes(1);
+    expect(ModelAudit.create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        revisionSha: null,
+        contentHash: 'new-content',
+        reuseUnversionedContent: true,
+      }),
+    );
   });
 
   it('should reuse an existing mutable HuggingFace alias scan when content hash matches', async () => {
     (isHuggingFaceModel as Mock).mockReturnValue(true);
-    (parseHuggingFaceModel as Mock).mockReturnValue({
-      owner: 'test-owner',
-      repo: 'test-model',
-    });
     (getHuggingFaceMetadata as Mock).mockResolvedValue({
       modelId: 'test-owner/test-model',
       sha: 'abc123',
@@ -980,10 +1046,6 @@ describe('Re-scan on version change behavior', () => {
 
   it('should not reuse a revision match when scanner selection is requested', async () => {
     (isHuggingFaceModel as Mock).mockReturnValue(true);
-    (parseHuggingFaceModel as Mock).mockReturnValue({
-      owner: 'test-owner',
-      repo: 'test-model',
-    });
     (getHuggingFaceMetadata as Mock).mockResolvedValue({
       modelId: 'test-owner/test-model',
       sha: 'abc123',
@@ -1025,10 +1087,6 @@ describe('Re-scan on version change behavior', () => {
 
   it('should not reuse a revision match when the cached scan used scanner selection', async () => {
     (isHuggingFaceModel as Mock).mockReturnValue(true);
-    (parseHuggingFaceModel as Mock).mockReturnValue({
-      owner: 'test-owner',
-      repo: 'test-model',
-    });
     (getHuggingFaceMetadata as Mock).mockResolvedValue({
       modelId: 'test-owner/test-model',
       sha: 'abc123',
@@ -1074,10 +1132,6 @@ describe('Re-scan on version change behavior', () => {
     it(name, async () => {
       // Mock HuggingFace model detection
       (isHuggingFaceModel as Mock).mockReturnValue(true);
-      (parseHuggingFaceModel as Mock).mockReturnValue({
-        owner: 'test-owner',
-        repo: 'test-model',
-      });
       (getHuggingFaceMetadata as Mock).mockResolvedValue({
         modelId: 'test-owner/test-model',
         sha: 'abc123',
@@ -1479,7 +1533,6 @@ describe('Sharing behavior', () => {
 
   it('shares the new audit without a revision SHA when cached model content and its alias change during scanning', async () => {
     vi.mocked(isHuggingFaceModel).mockReturnValue(true);
-    vi.mocked(parseHuggingFaceModel).mockReturnValue({ owner: 'test-owner', repo: 'test-model' });
     const metadata = {
       modelId: 'test-owner/test-model',
       lastModified: '2026-04-27T00:00:00.000Z',
@@ -1496,7 +1549,7 @@ describe('Sharing behavior', () => {
       save: vi.fn(),
     };
     const createdAudit = { id: 'new-audit' };
-    vi.mocked(ModelAudit.findByRevision).mockResolvedValue(existingAudit as any);
+    vi.mocked(ModelAudit.findByRevision).mockResolvedValueOnce(existingAudit as any);
     vi.mocked(ModelAudit.create).mockResolvedValue(createdAudit as any);
     const results = {
       ...JSON.parse(VALID_SCAN_OUTPUT),
@@ -1531,7 +1584,7 @@ describe('Sharing behavior', () => {
         results,
       }),
     );
-    expect(vi.mocked(ModelAudit.create).mock.calls[0][0]).not.toHaveProperty('revisionSha');
+    expect(vi.mocked(ModelAudit.create).mock.calls[0][0].revisionSha).toBeNull();
     expect(createShareableModelAuditUrlMock).toHaveBeenCalledExactlyOnceWith(createdAudit);
     expect(process.exitCode).toBe(1);
   });

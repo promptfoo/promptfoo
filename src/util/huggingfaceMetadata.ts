@@ -88,6 +88,7 @@ export async function fetchHuggingFaceMetadata(modelId: string): Promise<Hugging
       },
       10000, // 10 second timeout
       'json',
+      true, // Read the current alias for each pre- and post-scan snapshot.
     );
 
     if (response.status !== 200) {
