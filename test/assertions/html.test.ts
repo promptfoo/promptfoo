@@ -109,6 +109,9 @@ describe('handleContainsHtml', () => {
       '< div >', // space after < means it's not a valid HTML tag
       'Generic <example> text', // Single unpaired tag without HTML indicators
       'if (a<b) { return c>d; }', // Code with comparison operators
+      'if (b<a) { return c>d; }',
+      'for (let i = 0; i<a.length; i++) {}',
+      'function f(m: Map<Input, Output>) {}',
       'The price is <$50',
       'Email me at <john@example.com>',
       '<custom/>',
