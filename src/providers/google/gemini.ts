@@ -13,7 +13,7 @@ import {
 
 import type { CallApiContextParams, ProviderResponse, TokenUsage } from '../../types/index';
 import type { GoogleProviderConfig, Tool } from './types';
-import type { GeminiApiResponse, GeminiResponseData } from './util';
+import type { GeminiApiResponse, GeminiErrorResponse, GeminiResponseData } from './util';
 
 type GeminiFacade = 'ai-studio' | 'vertex';
 
@@ -83,7 +83,7 @@ type GeminiContent =
   | {
       kind: 'content';
       output: NonNullable<ReturnType<typeof formatCandidateContents>>;
-      candidate: ReturnType<typeof getCandidate>;
+      safetyRatings: ReturnType<typeof getCandidate>['safetyRatings'] | undefined;
       data: GeminiResponseData[];
       lastData: GeminiResponseData;
     };
@@ -94,61 +94,57 @@ export function parseGeminiContent(
   facade: GeminiFacade,
   safetyAsOutput = false,
 ): GeminiContent {
-  const chunks = (Array.isArray(data) ? data : [data]) as GeminiResponseData[];
+  const streaming = Array.isArray(data);
+  const frames = streaming ? data : [data];
+  const chunks = frames as GeminiResponseData[];
   const lastData = chunks[chunks.length - 1];
   const respond = (response: ProviderResponse): GeminiContent => ({ kind: 'response', response });
-  if (!lastData) {
-    return respond({
-      error: `${facade === 'vertex' ? 'No output found' : 'No response data found'} in response: ${JSON.stringify(data)}`,
-    });
+  const isVertex = facade === 'vertex';
+  if (!isVertex && !lastData) {
+    return respond({ error: `No response data found in response: ${JSON.stringify(data)}` });
   }
-  if (facade !== 'ai-studio') {
-    const first = Array.isArray(data) ? data[0] : data;
-    const error = first && 'error' in first ? first.error : undefined;
+  if (isVertex) {
+    const error = (frames[0] as GeminiErrorResponse | undefined)?.error;
     if (error) {
       return respond({ error: `Error ${error.code}: ${error.message}` });
     }
   }
   let output: ReturnType<typeof formatCandidateContents> | undefined;
-  let candidate: ReturnType<typeof getCandidate> | undefined;
+  let safetyRatings: ReturnType<typeof getCandidate>['safetyRatings'] | undefined;
   for (const datum of chunks) {
-    const promptBlock = facade === 'ai-studio' ? undefined : getPromptBlockResponse(datum);
+    const promptBlock = isVertex ? getPromptBlockResponse(datum) : undefined;
     if (promptBlock) {
       return respond(promptBlock);
     }
     // Usage and prompt-safety frames do not replace the last meaningful candidate.
-    if (Array.isArray(data) && isNonCandidateStreamChunk(datum)) {
+    if (streaming && isNonCandidateStreamChunk(datum)) {
       continue;
     }
     const current = getCandidate(datum);
-    const safetyRatings = current.safetyRatings ?? candidate?.safetyRatings;
-    const failure =
-      facade === 'vertex' ? getCandidateFailure(datum, current, data, safetyAsOutput) : undefined;
+    safetyRatings = current.safetyRatings ?? safetyRatings;
+    const { finishReason } = current;
+    const failure = isVertex
+      ? getCandidateFailure(datum, finishReason, data, safetyAsOutput)
+      : undefined;
     if (failure) {
       return respond(failure);
     }
-    if (!current.content?.parts && ['STOP', 'MAX_TOKENS'].includes(current.finishReason ?? '')) {
-      candidate = {
-        ...current,
-        content: candidate?.content ?? current.content,
-        safetyRatings,
-      };
+    if (!current.content?.parts && (finishReason === 'STOP' || finishReason === 'MAX_TOKENS')) {
       continue;
     }
-    if (facade === 'vertex' && !current.content?.parts) {
+    if (isVertex && !current.content?.parts) {
       return respond({ error: `No output found in response: ${JSON.stringify(data)}` });
     }
-    candidate = { ...current, safetyRatings };
     output = mergeParts(output, formatCandidateContents(current));
   }
-  if (output === undefined || output === '' || candidate === undefined) {
+  if (output === undefined || output === '') {
     const error = `No output found in response: ${JSON.stringify(data)}`;
-    if (facade === 'ai-studio') {
+    if (!isVertex) {
       throw new Error(error);
     }
     return respond({ error });
   }
-  return { kind: 'content', output, candidate, data: chunks, lastData };
+  return { kind: 'content', output, safetyRatings, data: chunks, lastData };
 }
 
 function getBlockedTokenUsage(datum: GeminiResponseData): TokenUsage {
@@ -211,10 +207,13 @@ function getPromptBlockResponse(datum: GeminiResponseData): ProviderResponse | u
 
 function getCandidateFailure(
   datum: GeminiResponseData,
-  current: ReturnType<typeof getCandidate>,
+  finishReason: ReturnType<typeof getCandidate>['finishReason'],
   data: GeminiApiResponse | GeminiApiResponse[number],
   safetyAsOutput: boolean,
 ): ProviderResponse | undefined {
+  if (!finishReason || finishReason === 'STOP' || finishReason === 'MAX_TOKENS') {
+    return undefined;
+  }
   const safetyReasons = [
     'SAFETY',
     'PROHIBITED_CONTENT',
@@ -223,8 +222,8 @@ function getCandidateFailure(
     'SPII',
     'IMAGE_SAFETY',
   ];
-  if (current.finishReason && safetyReasons.includes(current.finishReason)) {
-    const message = `Content was blocked due to safety settings with finish reason: ${current.finishReason}.`;
+  if (safetyReasons.includes(finishReason)) {
+    const message = `Content was blocked due to safety settings with finish reason: ${finishReason}.`;
     const guardrails = {
       flagged: true,
       flaggedInput: false,
@@ -235,12 +234,5 @@ function getCandidateFailure(
       ? { output: message, tokenUsage: getBlockedTokenUsage(datum), guardrails }
       : { error: message, guardrails };
   }
-  if (
-    current.finishReason &&
-    current.finishReason !== 'STOP' &&
-    current.finishReason !== 'MAX_TOKENS'
-  ) {
-    return { error: `Finish reason ${current.finishReason}: ${JSON.stringify(data)}` };
-  }
-  return undefined;
+  return { error: `Finish reason ${finishReason}: ${JSON.stringify(data)}` };
 }

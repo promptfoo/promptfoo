@@ -1,15 +1,60 @@
 import { describe, expect, it, vi } from 'vitest';
+import * as esm from '../../../src/esm';
+import { AIStudioChatProvider } from '../../../src/providers/google/ai.studio';
 import {
   getGeminiTokenUsage,
   parseGeminiContent,
   prepareGeminiRequest,
 } from '../../../src/providers/google/gemini';
+import { VertexChatProvider } from '../../../src/providers/google/vertex';
 import { withResponseCacheMetadata } from '../../../src/providers/shared';
+import { createDeferred } from '../../util/utils';
 
 import type { GoogleProviderConfig } from '../../../src/providers/google/types';
 import type { GeminiApiResponse } from '../../../src/providers/google/util';
 
 const facades = ['ai-studio', 'vertex'] as const;
+
+it.each([
+  ['AI Studio', AIStudioChatProvider],
+  ['Vertex', VertexChatProvider],
+] as const)('%s cancels while a tool file is loading', async (_name, Provider) => {
+  const provider = new Provider('gemini-2.5-flash', {
+    config: { apiKey: 'fixture' },
+  });
+  const controller = new AbortController();
+  const { promise: started, resolve: markStarted } = createDeferred<void>();
+  const { promise: tools, reject: stopLoading } = createDeferred<never>();
+  void tools.catch(() => undefined);
+  const load = vi.spyOn(esm, 'importModule').mockResolvedValue({
+    getTools: () => {
+      markStarted();
+      return tools;
+    },
+  });
+  const call = provider.callApi(
+    'hello',
+    {
+      prompt: { raw: 'hello', label: 'fixture', config: { tools: 'file://fixture.js:getTools' } },
+      vars: {},
+    },
+    { abortSignal: controller.signal },
+  );
+  try {
+    await Promise.race([started, call]);
+    controller.abort();
+    await expect(
+      Promise.race([
+        call,
+        new Promise((resolve) => setImmediate(() => resolve('tool loading still pending'))),
+      ]),
+    ).rejects.toBe(controller.signal.reason);
+  } finally {
+    stopLoading(new Error('release tool fixture'));
+    await call.catch(() => undefined);
+    load.mockRestore();
+  }
+});
 
 it.each([
   { data: [] },
@@ -19,6 +64,17 @@ it.each([
   expect(parseGeminiContent(data as GeminiApiResponse, 'vertex')).toEqual({
     kind: 'response',
     response: { error: `No output found in response: ${JSON.stringify(data)}` },
+  });
+});
+
+it('reports a Vertex API error before parsing subsequent frames', () => {
+  const data = [
+    { error: { code: 429, message: 'Quota exceeded', status: 'RESOURCE_EXHAUSTED' } },
+    null,
+  ];
+  expect(parseGeminiContent(data as GeminiApiResponse, 'vertex')).toEqual({
+    kind: 'response',
+    response: { error: 'Error 429: Quota exceeded' },
   });
 });
 
@@ -59,10 +115,7 @@ it('retains terminal AI Studio safety ratings without dropping streamed output',
   expect(parsed).toMatchObject({
     kind: 'content',
     output: 'partial',
-    candidate: {
-      safetyRatings: [{ probability: 'HIGH' }],
-      content: { parts: [{ text: 'partial' }] },
-    },
+    safetyRatings: [{ probability: 'HIGH' }],
   });
 });
 
@@ -88,8 +141,7 @@ describe.each(facades)('%s shared Gemini pipeline', (facade) => {
     if (parsed.kind === 'content') {
       expect(parsed.output).toBe('Hello world');
       expect(parsed.lastData.usageMetadata?.totalTokenCount).toBe(5);
-      expect(parsed.candidate.content?.parts).toEqual([{ text: 'world' }]);
-      expect(parsed.candidate.safetyRatings).toMatchObject([{ probability: 'HIGH' }]);
+      expect(parsed.safetyRatings).toMatchObject([{ probability: 'HIGH' }]);
     }
   });
 
@@ -106,15 +158,13 @@ describe.each(facades)('%s shared Gemini pipeline', (facade) => {
     ] as GeminiApiResponse;
     const parsed = parseGeminiContent(data, facade);
 
-    expect(parsed).toMatchObject({
+    expect(parsed).toEqual({
       kind: 'content',
       output: 'partial',
-      candidate: { content, safetyRatings, finishReason: 'STOP' },
+      safetyRatings,
+      data,
+      lastData: data[data.length - 1],
     });
-    if (parsed.kind === 'content') {
-      expect(Object.keys(parsed.candidate)).toHaveLength(4);
-      expect(parsed.candidate).not.toHaveProperty('extra0');
-    }
   });
 });
 

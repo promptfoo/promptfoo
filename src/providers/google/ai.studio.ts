@@ -155,7 +155,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
     }
 
     if (usesGenerateContentApi(this.modelName)) {
-      return this.callGemini(prompt, context);
+      return this.callGemini(prompt, context, options);
     }
 
     // Legacy PaLM API path
@@ -255,7 +255,11 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
   /**
    * Call the Gemini API specifically.
    */
-  async callGemini(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callGemini(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
     const apiKey = this.getApiKey();
     if (!apiKey) {
       throw new Error(
@@ -274,8 +278,8 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
       passthrough,
       serviceTier,
       mergedTools,
-    } = await prepareGeminiRequest(this.config, prompt, context, (options) =>
-      this.getAllTools(context, options),
+    } = await prepareGeminiRequest(this.config, prompt, context, (toolOptions) =>
+      this.getAllTools(context, { ...toolOptions, abortSignal: options?.abortSignal }),
     );
 
     const body: Record<string, any> = {
@@ -376,12 +380,12 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
     if (parsed.kind === 'response') {
       return parsed.response;
     }
-    const { output, candidate: finalCandidate, data: dataWithResponse, lastData } = parsed;
+    const { output, safetyRatings, data: dataWithResponse, lastData } = parsed;
 
     try {
       const guardrails = getGoogleGuardrails(
         getLastPromptSafetyRatings(dataWithResponse),
-        finalCandidate.safetyRatings,
+        safetyRatings,
       );
 
       const grounding = collectGroundingMetadata(dataWithResponse);

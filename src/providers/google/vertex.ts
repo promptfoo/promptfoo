@@ -651,8 +651,8 @@ export class VertexChatProvider extends GoogleGenericProvider {
       passthrough,
       serviceTier,
       mergedTools,
-    } = await prepareGeminiRequest(this.config, prompt, context, (options) =>
-      this.getAllTools(context, options),
+    } = await prepareGeminiRequest(this.config, prompt, context, (toolOptions) =>
+      this.getAllTools(context, { ...toolOptions, abortSignal: options?.abortSignal }),
     );
     const tierHeaders = getVertexServiceTierHeaders(serviceTier, this.config.headers);
     const opaqueServiceTier =
