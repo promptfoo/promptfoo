@@ -16,13 +16,16 @@ const explanations = {
     'Machine learning finds patterns in training data instead of relying on explicitly programmed rules. Training adjusts a model to improve its predictions; evaluation on separate data checks whether those patterns generalize. Common applications include classification, forecasting, and recommendations.',
 };
 
-// Let the SDK handle standard OTLP endpoint variables; default to the local receiver.
-const exporter = new OTLPTraceExporter({
-  url:
-    process.env.OTEL_EXPORTER_OTLP_ENDPOINT || process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
-      ? undefined
-      : 'http://127.0.0.1:4318/v1/traces',
-});
+// Prefer the trace-specific URL; accept a base or legacy full URL in the generic variable.
+const tracesEndpoint = process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+const exporterUrl = new URL(
+  tracesEndpoint || process.env.OTEL_EXPORTER_OTLP_ENDPOINT || 'http://127.0.0.1:4318',
+);
+if (!tracesEndpoint) {
+  const path = exporterUrl.pathname.replace(/\/+$/, '');
+  exporterUrl.pathname = path.endsWith('/v1/traces') ? path : `${path}/v1/traces`;
+}
+const exporter = new OTLPTraceExporter({ url: exporterUrl.href });
 
 // Use BatchSpanProcessor for better timing handling
 const spanProcessor = new BatchSpanProcessor({
@@ -99,7 +102,16 @@ class SimpleTracedProvider {
         });
 
         // Run our operations within the parent context
-        return context.with(parentCtx, () => this._tracedCallApi(prompt, promptfooContext));
+        try {
+          return await context.with(parentCtx, () => this._tracedCallApi(prompt, promptfooContext));
+        } finally {
+          // Export the ended root span on both success and failure.
+          try {
+            await spanProcessor.forceFlush();
+          } catch (error) {
+            console.error('[Provider] Failed to flush spans:', error.message);
+          }
+        }
       }
     }
 
@@ -111,7 +123,7 @@ class SimpleTracedProvider {
     const topic = prompt.toLowerCase().includes('quantum')
       ? 'quantum computing'
       : 'machine learning';
-    const result = await runInSpan(
+    return runInSpan(
       'rag_agent_workflow',
       {
         'promptfoo.evaluation_id': promptfooContext.evaluationId,
@@ -364,17 +376,6 @@ class SimpleTracedProvider {
         };
       },
     );
-
-    // Force flush after the root span has ended so parent and child spans are exported.
-    try {
-      console.log('[Provider] Flushing spans...');
-      await spanProcessor.forceFlush();
-      console.log('[Provider] Spans exported successfully');
-    } catch (error) {
-      console.error('[Provider] Failed to flush spans:', error.message);
-    }
-
-    return result;
   }
 
   async _untracedCallApi(prompt) {

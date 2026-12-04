@@ -181,7 +181,7 @@ Open any test result and switch to the **Traces** tab to see the timeline showin
 Configure OpenTelemetry using its [standard environment variables](https://opentelemetry.io/docs/specs/otel/protocol/exporter/#configuration-options):
 
 ```bash
-# Generic OTLP HTTP base endpoint (the SDK appends /v1/traces)
+# Generic OTLP HTTP base endpoint (the example appends /v1/traces)
 export OTEL_EXPORTER_OTLP_ENDPOINT="http://127.0.0.1:4318"
 
 # Or override the full trace export URL directly
@@ -193,6 +193,8 @@ export OTEL_EXPORTER_OTLP_HEADERS="api-key=your-key"
 # Enable tracing via environment variable
 export PROMPTFOO_TRACING_ENABLED=true
 ```
+
+The trace-specific endpoint takes precedence. For compatibility, this example also accepts a generic endpoint already ending in `/v1/traces`.
 
 ## Export to External Collectors
 

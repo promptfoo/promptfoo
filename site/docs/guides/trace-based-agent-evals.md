@@ -108,7 +108,7 @@ Use `trajectory:tool-args-match` only for stable, relevant fields such as tenant
 
 ## Retrieval quality
 
-A trace proves retrieval ran; it does not prove the retrieved context was relevant or faithfully used. Pass the actual retrieved context to a RAG grader:
+A retrieval span records that the provider reported retrieval; it does not verify that a tool actually ran or that its results were relevant or faithfully used. Pass the actual retrieved context to a RAG grader:
 
 ```yaml
 tests:
@@ -120,7 +120,7 @@ tests:
         threshold: 0.8
 ```
 
-Use `contextTransform` when the provider response carries retrieved documents. Keep trace checks alongside that grader to prove retrieval occurred.
+Use `contextTransform` when the provider response carries retrieved documents. Keep trace checks alongside that grader to check the reported execution path.
 
 ## CI
 
