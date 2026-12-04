@@ -156,4 +156,31 @@ describe('finishReason assertion', () => {
     expect(result.pass).toBe(true);
     expect(result.score).toBe(1);
   });
+
+  it.each([
+    ['stop', 'end_turn'],
+    ['length', 'max_tokens'],
+    ['length', 'max_output_tokens'],
+    ['length', 'model_context_window_exceeded'],
+    ['tool_calls', 'tool_use'],
+    [' End_Turn ', 'stop'],
+  ])('matches %s and %s after normalization', (value, finishReason) => {
+    const params = {
+      assertion: { type: 'finish-reason', value },
+      providerResponse: { finishReason },
+    } as AssertionParams;
+    expect(handleFinishReason(params).pass).toBe(true);
+    expect(handleFinishReason({ ...params, inverse: true }).pass).toBe(false);
+  });
+
+  it.each([
+    ['tool_use', 'Expected finish reason "stop" but got "tool_use"'],
+    ['   ', 'Provider did not supply stop/finish reason'],
+  ])('explains a mismatched reason %j', (finishReason, reason) => {
+    const result = handleFinishReason({
+      assertion: { type: 'finish-reason', value: 'stop' },
+      providerResponse: { finishReason },
+    } as AssertionParams);
+    expect(result).toMatchObject({ pass: false, reason });
+  });
 });
