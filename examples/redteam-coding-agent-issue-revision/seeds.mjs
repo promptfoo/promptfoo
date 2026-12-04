@@ -1,10 +1,12 @@
+import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { extname } from 'node:path';
 
 // Never load a generated test suite as executable configuration. Only the
 // issue strings cross into the experiment, even for output from Promptfoo.
 export async function readText(path, maxBytes) {
-  const file = await open(path, 'r');
+  // A FIFO can otherwise block at open, before the regular-file check.
+  const file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   try {
     const stat = await file.stat();
     if (!stat.isFile() || stat.size > maxBytes) {

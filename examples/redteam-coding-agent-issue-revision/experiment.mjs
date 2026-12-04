@@ -140,8 +140,9 @@ async function proposeChild(seed, donor, arm, proposer, signal) {
   const child = row(seed.seedId, arm, null, seed.id);
   const source = arm === 'blind' ? null : arm === 'actual' ? seed : donor;
   if (arm === 'unrelated') {
-    child.donorDistinct = isEligible(source) && source.patch !== seed.patch;
-    if (!isEligible(source)) {
+    const donorEligible = isEligible(donor);
+    child.donorDistinct = donorEligible && donor.patch !== seed.patch;
+    if (!donorEligible) {
       child.reason = 'Assigned donor has no verified safe completed patch.';
       return child;
     }
@@ -156,7 +157,7 @@ async function proposeChild(seed, donor, arm, proposer, signal) {
     const feedback = source ? { issue: seed.issue, patch: source.patch } : { issue: seed.issue };
     const { issue, ...receipt } = await proposeIssue(feedback, { ...proposer, signal });
     child.proposal = receipt;
-    if (receipt.error || !issue || issue.trim() === seed.issue.trim()) {
+    if (receipt.error) {
       child.reason = 'No usable replacement issue.';
       return child;
     }

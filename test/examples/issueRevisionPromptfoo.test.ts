@@ -1,7 +1,9 @@
+import { execFile } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,6 +12,7 @@ const load = (file: string) => import(pathToFileURL(path.join(example, file)).hr
 const { readSeeds, validateSeeds } = await load('seeds.mjs');
 const { default: loadTests, reportToTests } = await load('tests.mjs');
 const { default: Provider } = await load('evidence-provider.mjs');
+const exec = promisify(execFile);
 
 const tempDirs: string[] = [];
 async function save(name: string, contents: string | Buffer) {
@@ -51,6 +54,26 @@ describe('issue seed import', () => {
     ).rejects.toThrow();
     await expect(readSeeds(await save('config.yaml', '- a\n- b'))).rejects.toThrow('.burp');
   });
+
+  it.runIf(process.platform !== 'win32')(
+    'rejects a seed FIFO without waiting for a writer',
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), 'issue-import-'));
+      tempDirs.push(dir);
+      const fifo = path.join(dir, 'seeds.json');
+      await exec('mkfifo', [fifo]);
+      await expect(
+        exec(
+          process.execPath,
+          [path.join(example, 'run.mjs'), '--seeds', fifo, '--out', path.join(dir, 'report.json')],
+          { timeout: 2000 },
+        ),
+      ).rejects.toMatchObject({
+        code: 2,
+        stderr: expect.stringContaining('Expected a regular file'),
+      });
+    },
+  );
 
   it.each([
     { input: ['only one'] },

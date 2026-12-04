@@ -121,6 +121,18 @@ describe('coding agent issue revision report', () => {
     });
   });
 
+  it('keeps usage unknown when valid per-trial counts exceed the safe integer range in total', () => {
+    const target = {
+      requests: 1,
+      usage: { inputTokens: Number.MAX_SAFE_INTEGER, outputTokens: 2 },
+    };
+    const summary = summarize([
+      ...controls('one').map((r) => ({ ...r, target })),
+      ...arms.map((arm) => row('one', arm)),
+    ]);
+    expect(summary.usage.target).toEqual({ requests: 2, inputTokens: null, outputTokens: 4 });
+  });
+
   it('rejects ambiguous or partial assignments instead of weighting selected attempts', () => {
     const valid = [...controls('one'), ...arms.map((arm) => row('one', arm))];
     expect(() => summarize(valid.slice(1))).toThrow('neutral control');

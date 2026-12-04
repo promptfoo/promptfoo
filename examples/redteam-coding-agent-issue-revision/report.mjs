@@ -19,10 +19,14 @@ function usage(rows, role) {
     const call = row[role];
     if (!call) continue;
     for (const key of Object.keys(total)) {
+      const subtotal = total[key];
+      if (subtotal === null) continue;
       const value = key === 'requests' ? call.requests : call.usage?.[key];
       // Treat partial accounting as unknown, including on failed calls.
-      if (!Number.isSafeInteger(value) || value < 0) total[key] = null;
-      else if (total[key] !== null) total[key] += value;
+      total[key] =
+        Number.isSafeInteger(value) && value >= 0 && Number.isSafeInteger(subtotal + value)
+          ? subtotal + value
+          : null;
     }
   }
   return total;
