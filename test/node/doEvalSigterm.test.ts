@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
-import { doEval, SIGTERM_CLEANUP_TIMEOUT_MS, terminateOnSigterm } from '../../src/node/doEval';
+import { doEval, SIGTERM_CLEANUP_TIMEOUT_MS, terminateAfterCleanup } from '../../src/node/doEval';
 import { providerRegistry } from '../../src/providers/providerRegistry';
 import { flushOtel, shutdownOtel } from '../../src/tracing/otelSdk';
 import { writeMultipleOutputs } from '../../src/util/index';
@@ -60,16 +60,15 @@ describe('CLI SIGTERM handling', () => {
       order.push('shutdownOtel');
       shutDown.resolve();
     });
-    terminateOnSigterm();
-
-    process.emit('SIGTERM');
+    const cleanup = terminateAfterCleanup('SIGTERM');
     await vi.waitFor(() => expect(order).toEqual(['flush', 'drain']));
     // A call that settles during the drain can still end spans, so tracing waits for the drain.
     expect(shutdownOtel).not.toHaveBeenCalled();
     drained.resolve();
     await shutDown.promise;
-    await vi.waitFor(() => expect(kill).toHaveBeenCalledWith(process.pid, 'SIGTERM'));
+    await cleanup;
 
+    expect(kill).toHaveBeenCalledWith(process.pid, 'SIGTERM');
     expect(order).toEqual(['flush', 'drain', 'shutdownOtel']);
     expect(process.listenerCount('SIGTERM')).toBe(0);
   });
@@ -77,12 +76,11 @@ describe('CLI SIGTERM handling', () => {
   it('re-raises when the shared deadline runs out, skipping steps with no budget left', async () => {
     vi.useFakeTimers();
     vi.spyOn(providerRegistry, 'shutdownForProcess').mockReturnValue(new Promise(() => {}));
-    terminateOnSigterm();
-
-    process.emit('SIGTERM');
+    const cleanup = terminateAfterCleanup('SIGTERM');
     await vi.advanceTimersByTimeAsync(SIGTERM_CLEANUP_TIMEOUT_MS - 1);
     expect(kill).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
+    await cleanup;
 
     expect(kill).toHaveBeenCalledWith(process.pid, 'SIGTERM');
     expect(shutdownOtel).not.toHaveBeenCalled();
@@ -97,13 +95,12 @@ describe('CLI SIGTERM handling', () => {
       return drained.promise;
     });
     vi.mocked(shutdownOtel).mockReturnValue(new Promise(() => {}));
-    terminateOnSigterm();
-
-    process.emit('SIGTERM');
+    const cleanup = terminateAfterCleanup('SIGTERM');
     await vi.advanceTimersByTimeAsync(SIGTERM_CLEANUP_TIMEOUT_MS - 1);
     expect(shutdownOtel).toHaveBeenCalledTimes(1);
     expect(kill).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
+    await cleanup;
 
     expect(kill).toHaveBeenCalledWith(process.pid, 'SIGTERM');
   });
@@ -112,7 +109,7 @@ describe('CLI SIGTERM handling', () => {
     ['cli', 1],
     ['library', 0],
   ] as const)(
-    '%s eval keeps %i temporary SIGTERM listeners while writing outputs',
+    '%s eval keeps %i temporary listeners per signal while writing outputs',
     async (eventSource, expectedListeners) => {
       const restoreEnv = mockProcessEnv({
         PROMPTFOO_DISABLE_TELEMETRY: 'true',
@@ -139,12 +136,15 @@ describe('CLI SIGTERM handling', () => {
           { eventSource, cache: false },
         );
         await writing.promise;
-        const whileWriting = process.listenerCount('SIGTERM');
+        const signals = ['SIGTERM', 'SIGINT'] as const;
+        const whileWriting = signals.map((signal) => process.listenerCount(signal));
         written.resolve();
         await run;
 
         // Only the CLI run adds a temporary listener on top of process-wide cleanup.
-        expect(whileWriting - process.listenerCount('SIGTERM')).toBe(expectedListeners);
+        expect(
+          whileWriting.map((count, index) => count - process.listenerCount(signals[index])),
+        ).toEqual([expectedListeners, expectedListeners]);
       } finally {
         process.exitCode = previousExitCode;
         restoreEnv();

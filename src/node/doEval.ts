@@ -219,7 +219,7 @@ function watchUntilTerminated(watcher: FSWatcher): Promise<void> {
 /** How long a CLI eval waits for provider and tracing cleanup before re-raising a signal. */
 export const SIGTERM_CLEANUP_TIMEOUT_MS = 3_000;
 
-async function drainOnSignal(signal: 'SIGINT' | 'SIGTERM'): Promise<void> {
+async function drainOnSignal(signal: NodeJS.Signals): Promise<void> {
   // Flush buffered spans first, then keep tracing open for calls that settle during the drain.
   await flushOtel();
   try {
@@ -231,7 +231,7 @@ async function drainOnSignal(signal: 'SIGINT' | 'SIGTERM'): Promise<void> {
 }
 
 /** Restore normal signal termination after CLI-owned cleanup. */
-async function terminateAfterCleanup(signal: 'SIGINT' | 'SIGTERM'): Promise<void> {
+export async function terminateAfterCleanup(signal: NodeJS.Signals): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<void>((resolve) => {
     timer = setTimeout(resolve, SIGTERM_CLEANUP_TIMEOUT_MS);
@@ -243,12 +243,6 @@ async function terminateAfterCleanup(signal: 'SIGINT' | 'SIGTERM'): Promise<void
     process.removeAllListeners(signal);
     process.kill(process.pid, signal);
   }
-}
-
-export function terminateOnSigterm(): () => void {
-  const onSigterm = () => terminateAfterCleanup('SIGTERM');
-  process.once('SIGTERM', onSigterm);
-  return () => process.removeListener('SIGTERM', onSigterm);
 }
 
 function resolveSuggestionOptions(
@@ -361,9 +355,13 @@ async function doEvalWithEnv(
   // Set once watch mode starts watching; awaited before doEval returns so the CLI does
   // not shut down underneath the watcher.
   let watchTermination: Promise<void> | undefined;
-  let interruptCleanup: Promise<void> | undefined;
-  const interruptUnsavedRun = () => {
-    interruptCleanup ??= terminateAfterCleanup('SIGINT');
+  // Saved evaluations handle Ctrl-C as a resumable pause.
+  const terminateOnInterrupt = isCliInvocation && cmdObj.write === false;
+  let activeRuns = 0;
+  let restoreOtelSigint: (() => void) | undefined;
+  let signalCleanup: Promise<void> | undefined;
+  const onTerminate = (signal: NodeJS.Signals) => {
+    signalCleanup ??= terminateAfterCleanup(signal);
   };
 
   const runEvaluationWithEnv = async (
@@ -1312,14 +1310,13 @@ async function doEvalWithEnv(
     const runCommand = { ...cmdObj };
     const runDefaults = { ...defaultConfig };
     const runOptions = { ...evaluateOptions };
-    // Ending the process on SIGTERM is CLI policy too; library hosts keep control of their own.
-    // Keep it until the whole run settles, including sharing and output files after evaluate().
-    const removeSigtermHandler = isCliInvocation ? terminateOnSigterm() : undefined;
-    // Saved runs own resumable pause; an idle watcher owns its own Ctrl-C.
-    const interruptUnsaved = isCliInvocation && runCommand.write === false;
-    const restoreOtelSigint = interruptUnsaved ? deferOtelSigintShutdown() : undefined;
-    if (interruptUnsaved) {
-      process.once('SIGINT', interruptUnsavedRun);
+    // Watch reruns can overlap. Share one pair of handlers until the last run settles.
+    if (isCliInvocation && activeRuns++ === 0) {
+      process.once('SIGTERM', onTerminate);
+      if (terminateOnInterrupt) {
+        restoreOtelSigint = deferOtelSigintShutdown();
+        process.once('SIGINT', onTerminate);
+      }
     }
     try {
       return await cliState.withSafeMode(
@@ -1345,9 +1342,11 @@ async function doEvalWithEnv(
           ),
       );
     } finally {
-      removeSigtermHandler?.();
-      if (interruptUnsaved) {
-        process.removeListener('SIGINT', interruptUnsavedRun);
+      if (isCliInvocation && --activeRuns === 0) {
+        process.removeListener('SIGTERM', onTerminate);
+        if (terminateOnInterrupt) {
+          process.removeListener('SIGINT', onTerminate);
+        }
         restoreOtelSigint?.();
       }
     }
@@ -1360,10 +1359,7 @@ async function doEvalWithEnv(
     }
     return result;
   } finally {
-    // Closing the watcher can finish the command before an interrupted rerun settles.
-    // Keep main's normal shutdown from overtaking the Ctrl-C cleanup and exit status.
-    if (interruptCleanup) {
-      await interruptCleanup;
-    }
+    // A settling evaluation or closed watcher can finish before signal cleanup does.
+    await signalCleanup;
   }
 }

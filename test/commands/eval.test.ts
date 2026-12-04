@@ -1037,8 +1037,11 @@ describe('evalCommand', () => {
       // removing the listener would strand doEval forever -- and a stranded run keeps
       // executing, landing its mock calls inside whichever test comes next. A failing
       // test never reaches its own signal, so this has to happen here.
-      for (const listener of installedSince(before)) {
-        listener('SIGINT');
+      for (const listener of process.rawListeners('SIGINT')) {
+        // The watcher uses on(); the active eval uses once() and can terminate this worker.
+        if (!before.includes(listener) && !('listener' in listener)) {
+          listener('SIGINT');
+        }
       }
       await Promise.allSettled(started);
       // Anything still registered after that is not going to settle; drop it so it

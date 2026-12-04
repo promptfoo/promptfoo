@@ -1,8 +1,7 @@
 /**
- * Smoke test: SIGTERM policy for evals.
+ * Smoke tests for signal handling during CLI evaluations.
  *
- * The CLI ends on SIGTERM after bounded cleanup, even while a provider call never returns, and
- * flushes buffered spans first.
+ * SIGTERM and unsaved-run SIGINT end the CLI after bounded provider and tracing cleanup.
  */
 import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -82,13 +81,17 @@ describe.skipIf(process.platform === 'win32')('CLI signals during an eval', () =
     }
     child = proc;
     const exited = once(proc, 'exit').then(([code, signal]) => ({ code, signal }) as Exit);
-    const watcher = fs.watch(runDir);
-    try {
-      const started = new Promise<void>((resolve) => {
-        const check = () => fs.existsSync(startedPath) && resolve();
-        watcher.on('change', check);
-        check();
+    const started = new Promise<void>((resolve) => {
+      fs.watchFile(startedPath, { interval: 50 }, (stat) => {
+        if (stat.nlink > 0) {
+          resolve();
+        }
       });
+      if (fs.existsSync(startedPath)) {
+        resolve();
+      }
+    });
+    try {
       await Promise.race([
         started,
         exited.then(({ code, signal }) => {
@@ -96,7 +99,7 @@ describe.skipIf(process.platform === 'win32')('CLI signals during an eval', () =
         }),
       ]);
     } finally {
-      watcher.close();
+      fs.unwatchFile(startedPath);
     }
     return { proc, exited };
   }
@@ -136,27 +139,30 @@ describe.skipIf(process.platform === 'win32')('CLI signals during an eval', () =
     },
   );
 
-  it('preserves SIGINT when a file-triggered no-write watch rerun gets stuck', async () => {
-    const configPath = path.join(workDir, 'watch.yaml');
-    const config = { prompts: ['hello'], providers: ['echo'], tests: [{ description: 'local' }] };
-    fs.writeFileSync(configPath, JSON.stringify(config));
-    const { proc, exited } = await startUntilProviderCalled(
-      [CLI_PATH, 'eval', '-c', configPath, '--no-write', '--watch', '--no-cache', '--no-table'],
-      {},
-      () => {
-        fs.writeFileSync(
-          configPath,
-          JSON.stringify({
-            ...config,
-            providers: [`file://${path.join(FIXTURE_DIR, 'hanging-provider.mjs')}`],
-          }),
-        );
-      },
-    );
-    const { exit, elapsedMs } = await signalAndWait(proc, exited, 'SIGINT');
-    expect(exit).toEqual({ code: null, signal: 'SIGINT' });
-    expect(elapsedMs).toBeLessThan(SIGTERM_CLEANUP_TIMEOUT_MS + 2_000);
-  });
+  it.each(['SIGINT', 'SIGTERM'] as const)(
+    'preserves %s when a file-triggered no-write watch rerun gets stuck',
+    async (signal) => {
+      const configPath = path.join(workDir, 'watch.yaml');
+      const config = { prompts: ['hello'], providers: ['echo'], tests: [{ description: 'local' }] };
+      fs.writeFileSync(configPath, JSON.stringify(config));
+      const { proc, exited } = await startUntilProviderCalled(
+        [CLI_PATH, 'eval', '-c', configPath, '--no-write', '--watch', '--no-cache', '--no-table'],
+        {},
+        () => {
+          fs.writeFileSync(
+            configPath,
+            JSON.stringify({
+              ...config,
+              providers: [`file://${path.join(FIXTURE_DIR, 'hanging-provider.mjs')}`],
+            }),
+          );
+        },
+      );
+      const { exit, elapsedMs } = await signalAndWait(proc, exited, signal);
+      expect(exit).toEqual({ code: null, signal });
+      expect(elapsedMs).toBeLessThan(SIGTERM_CLEANUP_TIMEOUT_MS + 2_000);
+    },
+  );
 
   /** Starts an OTLP/HTTP stand-in that records every request body, for the CLI's exporter. */
   async function startTraceReceiver() {
@@ -211,8 +217,9 @@ describe.skipIf(process.platform === 'win32')('CLI signals during an eval', () =
       { ...traces.env, SIGTERM_SMOKE_SETTLE_AFTER_MS: '500', SIGTERM_SMOKE_SETTLE_SIGNAL: signal },
     );
 
-    const { elapsedMs } = await signalAndWait(proc, exited, signal);
+    const { exit, elapsedMs } = await signalAndWait(proc, exited, signal);
 
+    expect(exit).toEqual({ code: null, signal });
     expect(elapsedMs).toBeLessThan(SIGTERM_CLEANUP_TIMEOUT_MS + 2_000);
     expect(traces.received('sigterm-smoke-settled-after-signal')).toBe(true);
   });
