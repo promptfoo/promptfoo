@@ -29,6 +29,15 @@ def call_method(script_path, method_name, *args):
         return method_to_call(*args)
 
 
+def _json_default(value):
+    """Let json.dump write NumPy scalars and arrays (np.bool_, np.float32, np.int64,
+    ndarray), which providers and graders often return, as plain JSON values."""
+    to_list = getattr(value, "tolist", None)
+    if callable(to_list):
+        return to_list()
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 if __name__ == "__main__":
     script_path = sys.argv[1]
     method_name = sys.argv[2]
@@ -40,4 +49,9 @@ if __name__ == "__main__":
     result = call_method(script_path, method_name, *data)
     with open(output_path, "w", encoding="utf-8") as fp:
         # Ensure Unicode is preserved by using ensure_ascii=False
-        json.dump({"type": "final_result", "data": result}, fp, ensure_ascii=False)
+        json.dump(
+            {"type": "final_result", "data": result},
+            fp,
+            ensure_ascii=False,
+            default=_json_default,
+        )
