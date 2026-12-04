@@ -46,7 +46,7 @@ export default function FrameworkPluginResult({
     const id = getFrameworkPluginId(plugin);
     const filters = [id, qualifyFrameworkPluginId(id)].map((value) => ({
       // The plugin filter expands collection names. This row represents an exact ID.
-      ...(Object.hasOwn(PLUGIN_CATEGORIES, value)
+      ...(Object.keys(PLUGIN_CATEGORIES).includes(value)
         ? { type: 'metadata', field: 'pluginId' }
         : { type: 'plugin' }),
       operator: 'equals',
