@@ -1,6 +1,9 @@
+import * as fs from 'node:fs/promises';
+import path from 'node:path';
+
 import { eq } from 'drizzle-orm';
 import request from 'supertest';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '../../../src/database/index';
 import { configsTable } from '../../../src/database/tables';
 import { runDbMigrations } from '../../../src/migrate';
@@ -11,6 +14,8 @@ import {
   ListConfigsByTypeResponseSchema,
   ListConfigsResponseSchema,
 } from '../../../src/types/api/configs';
+
+vi.mock('node:fs/promises', { spy: true });
 
 describe('configs routes', () => {
   let app: ReturnType<typeof createApp>;
@@ -34,6 +39,96 @@ describe('configs routes', () => {
       }
     }
     testConfigIds.clear();
+  });
+
+  describe('GET /api/configs/eval/default/draft', () => {
+    const endpoint = '/api/configs/eval/default/draft';
+
+    async function mockDefaultFiles(files: Record<string, string>) {
+      const { readFile } = await vi.importActual<typeof fs>('node:fs/promises');
+      return vi.mocked(fs.readFile).mockImplementation(async (file, options) => {
+        if (typeof file === 'string' && /^promptfooconfig\.ya?ml$/.test(path.basename(file))) {
+          const content = files[path.basename(file)];
+          if (content === undefined) {
+            throw Object.assign(new Error('Missing fixture'), { code: 'ENOENT' });
+          }
+          return content;
+        }
+        return readFile(file, options);
+      });
+    }
+
+    afterEach(() => {
+      vi.mocked(fs.readFile).mockReset();
+    });
+
+    it('prefers YAML and keeps the per-prompt echo example intact', async () => {
+      const content = await fs.readFile(
+        'examples/config-tests-per-prompt/promptfooconfig.yaml',
+        'utf8',
+      );
+      await mockDefaultFiles({
+        'promptfooconfig.yaml': content,
+        'promptfooconfig.yml': 'description: Other',
+      });
+      const res = await request(app).get(endpoint).expect(200).expect('Cache-Control', 'no-store');
+      expect(res.body.config.providers).toEqual(['echo']);
+      expect(res.body.config.prompts).toHaveLength(3);
+      expect(res.body.config.tests).toHaveLength(7);
+    });
+
+    it('keeps direct credential references and custom gateway endpoints', async () => {
+      const provider = {
+        id: 'openai:gpt-4o-mini',
+        config: { apiKey: '{{ env.OPENAI_API_KEY }}', apiBaseUrl: '{{ env.GATEWAY_URL }}' },
+        env: { GATEWAY_URL: 'http://localhost:9000/v1' },
+      };
+      const config = { providers: [provider], env: { OPENAI_API_BASE_URL: 'http://localhost' } };
+      await mockDefaultFiles({ 'promptfooconfig.yml': JSON.stringify(config) });
+      await request(app).get(endpoint).expect(200, { config });
+    });
+
+    it('returns a null draft when both files are absent', async () => {
+      await mockDefaultFiles({});
+      await request(app).get(endpoint).expect(200, { config: null });
+    });
+
+    it.each([
+      'providers: [malformed-canary',
+      'env: {GATEWAY_URL: "http://localhost:9000/v1"}',
+      'providers: [{id: openai, config: {apiKey: canary}}]',
+      'providers: [{id: http, config: {auth: {type: api_key, value: canary}}}]',
+      'providers: [{id: http, config: {request: "Authorization: canary"}}]',
+      'providers: [{id: browser, config: {cookies: [{value: canary}]}}]',
+      'providers: [{id: openai, config: {apiBaseUrl: "https://host/?key=canary"}}]',
+      'defaultTest: {provider: {id: openai, config: {apiKey: canary}}}',
+      'tests: [{vars: {API_KEY: canary}}]',
+      'tests: [{vars: {link: "https://user:canary@example.org/"}}]',
+      `providers: [{id: http, config: {headers: {Authorization: 'Bearer {{ access }}'}}}]
+defaultTest: {vars: {access: canary}}`,
+      `providers: [{id: openai, config: {apiKey: '{{ env.API_KEY }}'}}]
+env: {API_KEY: '{{ env.SOURCE }}', SOURCE: canary}`,
+    ])(
+      'requires manual upload without returning sensitive or unsupported content',
+      async (content) => {
+        await mockDefaultFiles({ 'promptfooconfig.yaml': content });
+        await request(app).get(endpoint).expect(200, { config: null, uploadRequired: true });
+      },
+    );
+
+    it.each([
+      ['Host', 'external.example'],
+      ['Origin', 'https://external.example'],
+      ['X-Forwarded-For', '192.0.2.1'],
+      ['Sec-Fetch-Site', 'cross-site'],
+    ])('refuses external requests via %s before opening a file', async (header, value) => {
+      await mockDefaultFiles({});
+      await request(app).get(endpoint).set(header, value).expect(403);
+      expect(fs.readFile).not.toHaveBeenCalledWith(
+        expect.stringContaining('promptfooconfig'),
+        'utf8',
+      );
+    });
   });
 
   describe('POST /api/configs', () => {
