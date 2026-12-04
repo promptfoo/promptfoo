@@ -1,28 +1,27 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache, getCache, getCacheClearGeneration, isCacheEnabled } from '../../src/cache';
+import { fetchWithCache, getCache, isCacheEnabled } from '../../src/cache';
 import {
   ReplicateImageProvider,
   ReplicateModerationProvider,
   ReplicateProvider,
 } from '../../src/providers/replicate';
 import { createApiKeyOptions } from '../factories/literalFixtures';
+import { createDeferred } from '../util/utils';
 
 vi.mock('../../src/cache', async (importOriginal) => ({
   ...(await importOriginal()),
   fetchWithCache: vi.fn(),
-  getCache: vi.fn(),
-  getCacheClearGeneration: vi.fn(),
   isCacheEnabled: vi.fn(),
 }));
-beforeEach(() => {
+beforeEach(async () => {
+  await getCache().clear();
   vi.mocked(fetchWithCache).mockReset();
-  vi.mocked(getCache).mockReset();
-  vi.mocked(getCacheClearGeneration).mockReset().mockReturnValue(0);
   vi.mocked(isCacheEnabled).mockReset().mockReturnValue(false);
   vi.useFakeTimers();
 });
 afterEach(() => {
   vi.resetAllMocks();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 function reply(status: string, output?: unknown) {
@@ -41,7 +40,6 @@ it.each([
   'shares a cached %s prediction across row signals while cancelling only its caller',
   async (Provider, output) => {
     vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockReturnValue({ get: vi.fn(), set: vi.fn() } as any);
     let finish!: (value: ReturnType<typeof reply>) => void;
     vi.mocked(fetchWithCache).mockImplementation(
       () =>
@@ -74,7 +72,6 @@ it.each([
 
 it('counts only the creator when concurrent rows share a prediction', async () => {
   vi.mocked(isCacheEnabled).mockReturnValue(true);
-  vi.mocked(getCache).mockReturnValue({ get: vi.fn(), set: vi.fn() } as any);
   let finish!: (value: ReturnType<typeof reply>) => void;
   vi.mocked(fetchWithCache).mockImplementation(
     () =>
@@ -98,7 +95,6 @@ it.each(['both-succeed', 'creator-aborts', 'all-abort'] as const)(
   'keeps prediction ownership and cleanup across a late joiner: %s',
   async (scenario) => {
     vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockReturnValue({ get: vi.fn(), set: vi.fn() } as any);
     const polls: Array<(response: ReturnType<typeof reply>) => void> = [];
     vi.mocked(fetchWithCache).mockImplementation((_url, request) =>
       request?.method === 'POST'
@@ -149,58 +145,56 @@ it.each([ReplicateProvider, ReplicateImageProvider])(
   '%s avoids creating a prediction when cancelled during cache lookup',
   async (Provider) => {
     vi.mocked(isCacheEnabled).mockReturnValue(true);
-    let finishCache!: (value: undefined) => void;
-    vi.mocked(getCache).mockReturnValue({
-      get: vi.fn(
-        () =>
-          new Promise((resolve) => {
-            finishCache = resolve;
-          }),
-      ),
-      set: vi.fn(),
-    } as any);
+    const readStarted = createDeferred<void>();
+    const finishCache = createDeferred<void>();
+    vi.spyOn(getCache(), 'get').mockImplementationOnce(async () => {
+      readStarted.resolve();
+      await finishCache.promise;
+      return undefined;
+    });
     const controller = new AbortController();
     const result = new Provider('owner/model', { config: { apiKey: 'fixture' } }).callApi(
       'Hello',
       undefined,
       { abortSignal: controller.signal },
     );
-    await vi.advanceTimersByTimeAsync(0);
-    controller.abort();
-    finishCache(undefined);
-    await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+    await readStarted.promise;
+    const aborted = expect(result).rejects.toMatchObject({ name: 'AbortError' });
+    try {
+      controller.abort();
+      await aborted;
+    } finally {
+      finishCache.resolve();
+    }
     expect(fetchWithCache).not.toHaveBeenCalled();
   },
 );
 
 it('caches an image completed by polling after replaying an incomplete creation', async () => {
   vi.mocked(isCacheEnabled).mockReturnValue(true);
-  const cache = { get: vi.fn(), set: vi.fn() };
-  vi.mocked(getCache).mockReturnValue(cache as any);
+  const set = vi.spyOn(getCache(), 'set');
   vi.mocked(fetchWithCache)
     .mockResolvedValueOnce({ ...reply('processing'), cached: true })
     .mockResolvedValueOnce(reply('succeeded', ['https://example.invalid/complete.png']));
   const provider = new ReplicateImageProvider('owner/model', { config: { apiKey: 'fixture' } });
   const result = await provider.callApi('Hello');
   expect(result).toMatchObject({ cached: false, output: expect.stringContaining('complete.png') });
-  expect(cache.set).toHaveBeenCalledWith(
+  expect(set).toHaveBeenCalledWith(
     expect.any(String),
     JSON.stringify(['https://example.invalid/complete.png']),
   );
-  cache.get.mockResolvedValueOnce(cache.set.mock.calls[0][1]);
   expect(await provider.callApi('Hello')).toMatchObject({ cached: true });
   expect(fetchWithCache).toHaveBeenCalledTimes(2);
 });
 
 it('starts a new prediction after the cache is cleared', async () => {
   vi.mocked(isCacheEnabled).mockReturnValue(true);
-  vi.mocked(getCache).mockReturnValue({ get: vi.fn(), set: vi.fn() } as any);
   vi.mocked(fetchWithCache).mockImplementation(() => new Promise(() => {}));
   const provider = new ReplicateProvider('owner/model', { config: { apiKey: 'fixture' } });
   const firstSignal = new AbortController();
   const first = provider.callApi('Hello', undefined, { abortSignal: firstSignal.signal });
   await vi.advanceTimersByTimeAsync(0);
-  vi.mocked(getCacheClearGeneration).mockReturnValue(1);
+  await getCache().clear();
   const secondSignal = new AbortController();
   const second = provider.callApi('Hello', undefined, { abortSignal: secondSignal.signal });
   await vi.advanceTimersByTimeAsync(0);
@@ -213,7 +207,6 @@ it('starts a new prediction after the cache is cleared', async () => {
 
 it('aborts an unneeded shared prediction and allows a fresh creation', async () => {
   vi.mocked(isCacheEnabled).mockReturnValue(true);
-  vi.mocked(getCache).mockReturnValue({ get: vi.fn(), set: vi.fn() } as any);
   vi.mocked(fetchWithCache).mockImplementation(
     (_url, request) =>
       new Promise((_resolve, reject) => {
@@ -245,6 +238,7 @@ it('aborts an unneeded shared prediction and allows a fresh creation', async () 
 
 describe.each([ReplicateProvider, ReplicateImageProvider])('%s local cancellation', (Provider) => {
   it('rejects an already-aborted call before cache or network access', async () => {
+    const get = vi.spyOn(getCache(), 'get');
     const controller = new AbortController();
     controller.abort(new Error('fixture abort'));
     const provider = new Provider('owner/model:version', { config: { apiKey: 'fixture' } });
@@ -252,7 +246,7 @@ describe.each([ReplicateProvider, ReplicateImageProvider])('%s local cancellatio
       provider.callApi('Hello', undefined, { abortSignal: controller.signal }),
     ).rejects.toMatchObject({ name: 'AbortError', message: 'fixture abort' });
     expect(fetchWithCache).not.toHaveBeenCalled();
-    expect(getCache).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
   });
 
   it.each(['owner/model', 'owner/model:version'])(
