@@ -1,7 +1,9 @@
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import http from 'node:http';
+import { createConnection, type Socket } from 'node:net';
 
 import { Server as SocketIOServer } from 'socket.io';
+import { io as createSocketIoClient } from 'socket.io-client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Mock dependencies before importing the module
@@ -59,7 +61,7 @@ vi.mock('../../src/server/services/promptCacheService', () => ({
 
 import { readSignalFile, setupSignalWatcher } from '../../src/database/signal';
 import logger from '../../src/logger';
-import Eval from '../../src/models/eval';
+import Eval, { getEvalSummaries } from '../../src/models/eval';
 import {
   invalidateEvaluationCache,
   invalidateEvaluationCaches,
@@ -755,6 +757,141 @@ describe('server', () => {
         }),
       );
     });
+
+    it.each(['normal', 'before transport cleanup', 'after one transport closes'] as const)(
+      'drains HTTP and closes WebSocket transports on shutdown: %s',
+      async (failurePoint) => {
+        http.createServer = originalCreateServer;
+        const createServer = vi.spyOn(http, 'createServer');
+        const closeError = new Error('Engine.IO close failed');
+        const originalClose = SocketIOServer.prototype.close;
+        let closingIo: SocketIOServer | undefined;
+        vi.spyOn(SocketIOServer.prototype, 'close').mockImplementation(function (
+          this: SocketIOServer,
+          callback,
+        ) {
+          closingIo = this;
+          const firstConnection = this.sockets.sockets.values().next().value?.conn;
+          if (failurePoint !== 'normal') {
+            vi.spyOn(this.engine, 'close').mockImplementationOnce(() => {
+              if (failurePoint === 'after one transport closes') {
+                expect(firstConnection).toBeDefined();
+                firstConnection?.close(true);
+              }
+              throw closeError;
+            });
+          }
+          return originalClose.call(this, callback);
+        });
+
+        const outcome = startServer(0).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        const server = createServer.mock.results[0].value as http.Server;
+        const serverClosed = new Promise<void>((resolve) => server.once('close', resolve));
+        const clients: ReturnType<typeof createSocketIoClient>[] = [];
+        let lateUpgrade: Socket | undefined;
+        let shutdownStarted = false;
+        let resume!: () => void;
+        const released = new Promise<void>((resolve) => {
+          resume = resolve;
+        });
+        try {
+          await vi.waitFor(() => expect(server.listening).toBe(true));
+          const address = server.address() as { port: number };
+          for (let i = 0; i < 2; i++) {
+            const client = createSocketIoClient(`http://127.0.0.1:${address.port}`, {
+              transports: ['websocket'],
+              reconnection: false,
+            });
+            clients.push(client);
+            await new Promise<void>((resolve, reject) => {
+              client.once('connect', resolve);
+              client.once('connect_error', reject);
+            });
+          }
+          vi.mocked(getEvalSummaries)
+            .mockClear()
+            .mockImplementationOnce(async () => {
+              await released;
+              return [];
+            });
+          const status = new Promise<number | undefined>((resolve) => {
+            http
+              .get(`http://127.0.0.1:${address.port}/api/results`, { agent: false }, (response) => {
+                response.on('end', () => resolve(response.statusCode));
+                response.on('error', () => resolve(undefined));
+                response.resume();
+              })
+              .on('error', () => resolve(undefined));
+          });
+          await vi.waitFor(() => expect(getEvalSummaries).toHaveBeenCalledOnce());
+          if (failurePoint === 'before transport cleanup') {
+            const accepted = once(server, 'connection');
+            lateUpgrade = createConnection({ host: '127.0.0.1', port: address.port });
+            lateUpgrade.on('error', () => {}); // A reset also closes the rejected socket.
+            const [serverSocket] = (await accepted) as [Socket];
+            const headersReceived = once(serverSocket, 'data');
+            // Hold the last CRLF so the HTTP parser emits 'upgrade' after the failure sweep.
+            lateUpgrade.write(
+              'GET /socket.io/?EIO=4&transport=websocket HTTP/1.1\r\n' +
+                'Host: localhost\r\n' +
+                'Connection: Upgrade\r\n' +
+                'Upgrade: websocket\r\n' +
+                'Sec-WebSocket-Version: 13\r\n' +
+                'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n',
+            );
+            // Let the parser start the request before HTTP shutdown sweeps idle connections.
+            await headersReceived;
+          }
+          shutdownStarted = true;
+          triggerSignal('SIGTERM');
+          await vi.waitFor(() =>
+            expect(clients.map((client) => client.io.engine.readyState)).toEqual([
+              'closed',
+              'closed',
+            ]),
+          );
+          if (lateUpgrade) {
+            const socket = lateUpgrade;
+            expect(socket.destroyed).toBe(false);
+            const upgrade = vi.fn();
+            server.once('upgrade', upgrade);
+            const firstEvent = new Promise<string>((resolve) => {
+              socket.once('data', (data) => resolve(data.toString()));
+              socket.once('close', () => resolve('closed'));
+            });
+            socket.write('\r\n');
+            expect(await firstEvent).toBe('closed');
+            expect(upgrade).toHaveBeenCalledOnce();
+          }
+          resume();
+          expect(await status).toBe(200);
+          await serverClosed;
+          expect(closingIo?.engine.clientsCount).toBe(0);
+          if (failurePoint === 'normal') {
+            expect(await outcome).toBeUndefined();
+          } else {
+            expect(await outcome).toMatchObject({
+              name: 'ServerError',
+              code: 'ESHUTDOWN',
+              phase: 'runtime',
+              cause: expect.objectContaining({ cause: closeError }),
+            });
+          }
+        } finally {
+          resume();
+          lateUpgrade?.destroy();
+          clients.forEach((client) => client.disconnect());
+          if (!shutdownStarted) {
+            triggerSignal('SIGTERM');
+          }
+          await serverClosed;
+          await outcome;
+        }
+      },
+    );
 
     it('should retain the shutdown timeout when Socket.IO rejects and HTTP close hangs', async () => {
       vi.spyOn(SocketIOServer.prototype, 'close').mockRejectedValueOnce(new Error('Close failed'));
