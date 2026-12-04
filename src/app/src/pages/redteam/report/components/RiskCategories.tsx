@@ -18,22 +18,15 @@ import {
 import { CheckCircle, ChevronDown, ChevronRight, XCircle } from 'lucide-react';
 import { type CategoryStats } from './FrameworkComplianceUtils';
 import RiskCategoryDrawer from './RiskCategoryDrawer';
-import { getPassRateStyles } from './shared';
+import { getPassRateStyles, type TestWithMetadata } from './shared';
 import { useReportStore } from './store';
 import type { TopLevelCategory } from '@promptfoo/redteam/constants';
-import type { GradingResult } from '@promptfoo/types';
 
 interface RiskCategoriesProps {
   categoryStats: CategoryStats;
   evalId: string;
-  failuresByPlugin: Record<
-    string,
-    { prompt: string; output: string; gradingResult?: GradingResult }[]
-  >;
-  passesByPlugin: Record<
-    string,
-    { prompt: string; output: string; gradingResult?: GradingResult }[]
-  >;
+  failuresByPlugin: Record<string, TestWithMetadata[]>;
+  passesByPlugin: Record<string, TestWithMetadata[]>;
 }
 
 interface TestType {
