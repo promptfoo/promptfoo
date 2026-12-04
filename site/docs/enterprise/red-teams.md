@@ -21,7 +21,7 @@ On-prem deployments use your organization's app, API, and authentication URLs. T
 
 Targets are the applications, agents, or models you test. Team members can reuse a target across scans.
 
-Create a target and configure its connection and response parsing. Describe what the application does, its rules, and which users should have access to which resources. These details guide test generation and grading.
+In **Targets**, create a target and configure its connection and response parsing. Describe what the application does, its rules, and which users should have access to which resources. These details guide test generation and grading.
 
 ### Accessing External Systems
 
@@ -29,7 +29,7 @@ For RAG applications and agents, describe the connected data sources and tools a
 
 ## Creating Plugin Collections
 
-Create a plugin collection to reuse a set of security tests, custom policies, and prompts across your team's scans.
+In **Plugin Collections**, create a collection to reuse a set of security tests, custom policies, and prompts across your team's scans.
 
 ## Configuring Scans
 
@@ -37,21 +37,21 @@ Navigation and button labels vary by release. In the scan template list, create 
 
 ## Running a Scan
 
-Start a run from the saved template and choose the target. Check the inference providers and credentials for generation and grading. When you run an organization-wide template against another team's target, the report belongs to the **target's team**.
+Open the scan page and choose a target and a saved template. Check the inference providers and credentials for generation and grading. If the template is available across the organization and you run it against another team's target, look for the report under the **target's team**.
 
 ### Run on the server
 
-If your deployment and target support server execution, choose the server option and start the scan. Open the run in scan history to check progress, view logs, or open the report.
+On-prem, select **Run on Server** if the target supports it, then select **Run Red Team Scan**. Open the run in scan history to check progress, view logs, or open the report.
 
-With permission to update jobs, you can stop the run and cancel without publishing. Once at least one probe completes, you can also stop and publish a partial report containing only the completed probes.
+With permission to update jobs, open a running scan and select **Stop**. Choose **Cancel Scan** to stop without requesting a report, or **Publish Partial Report** to request a report from completed probes. The partial report option becomes available after at least one probe finishes.
 
-For programmatic runs, see **Jobs** in the [API reference](/docs/api-reference/). On-prem, use `/static/openapi.json` from your API host for the operations supported by your release.
+For programmatic on-prem runs, see **Jobs** in the [API reference](/docs/api-reference/). Your API host serves the specification for your release at `/static/openapi.json`.
 
 ### Run locally
 
-[Authenticate](./authentication.md) to your deployment, then run the generated CLI command. For saved configurations, the report goes to the team assigned to the run, even if your [current CLI team](./authentication.md#checking-current-team) is different. The same target team rule applies to cross-team runs.
+Authenticate to your deployment, then copy the generated command from **Run via CLI** and run it in your terminal. On deployments that use CLI execution only, the command appears directly on the scan page. See [CLI authentication](./authentication.md#authenticating-into-the-cli).
 
-You can also export the YAML file and run `promptfoo redteam run -c promptfooconfig.yaml`. When sharing is enabled, open the report link in the terminal or find the results in the Enterprise UI. See [Findings and Reports](./findings.md).
+You can also export the YAML file and run `promptfoo redteam run -c promptfooconfig.yaml` using the exported filename. When sharing is enabled, open the report link in the terminal or find the results in the Enterprise UI.
 
 ## See Also
 

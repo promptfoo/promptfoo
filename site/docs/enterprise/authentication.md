@@ -12,7 +12,7 @@ keywords: [authentication, login, logout, promptfoo enterprise, promptfoo app, s
 
 [Promptfoo Enterprise](/docs/enterprise/) supports SAML 2.0 and OIDC. For hosted deployments, contact support with your identity provider information.
 
-For on-prem deployments, sign in at your organization's Promptfoo URL. Organization administrators can [configure SSO and team assignments](./sso.md). Test those assignments before enabling synchronization. At login, synchronization can remove team memberships.
+For on-prem deployments, sign in at your organization's Promptfoo URL. Administrators can manage team assignments in Promptfoo or synchronize teams, with optional role synchronization, from the identity provider. Test identity-provider assignments before enabling synchronization because it can remove team memberships at login. See [On-Prem SSO](./sso.md).
 
 ## Basic Authentication
 
@@ -22,15 +22,11 @@ If enabled, **Login with a magic link** sends you a sign-in link by email. On-pr
 
 ## Authenticating Into the CLI
 
-You may wish to authenticate into the CLI when using Promptfoo Enterprise. Follow these steps to connect Promptfoo Enterprise to the CLI.
-
 1. Install the Promptfoo CLI. Read [getting started](/docs/getting-started/) for help installing the CLI.
 
 2. In the Promptfoo Enterprise app, open your profile menu and select **CLI Login Information**.
 
 3. Select **Generate CLI Token**, then copy and run the `promptfoo auth login` command in your terminal.
-
-4. Once authenticated, you can run `promptfoo eval --share` or `promptfoo share` to share eval results to your Promptfoo Enterprise organization.
 
 For API key login on-prem, set `PROMPTFOO_API_KEY` to a Promptfoo key from your deployment. Pass its API base URL without `/api/v1` to `--host`. Use a trusted terminal because the key appears in the process arguments.
 
@@ -39,10 +35,10 @@ promptfoo auth login --host https://promptfoo.example.com --api-key "$PROMPTFOO_
 promptfoo auth whoami
 ```
 
-For CI without a saved login, configure `PROMPTFOO_API_KEY` in your secret manager, `PROMPTFOO_CLOUD_API_URL` for the API base URL, and `PROMPTFOO_REMOTE_APP_BASE_URL` for the browser-facing app URL. A saved key and API host take precedence over these environment variables. See [Enterprise sharing](/docs/usage/sharing#enterprise-sharing) if your gateway uses a separate authentication header.
+For on-prem CI, point `PROMPTFOO_CONFIG_DIR` to a fresh directory and inject `PROMPTFOO_API_KEY` from your secret manager. Set `PROMPTFOO_CLOUD_API_URL` to the deployment's API base URL without `/api/v1` and `PROMPTFOO_REMOTE_APP_BASE_URL` to its browser-facing app URL. A saved login overrides the environment's API key and host. The app URL environment variable controls the generated report links even with a saved login. If your gateway uses a separate authentication header, see [Enterprise sharing](/docs/usage/sharing#enterprise-sharing).
 
 :::tip
-CLI runs can upload results automatically after Enterprise login. Use `promptfoo share` to upload existing local evals, or see [disabling sharing](/docs/usage/sharing#disabling-sharing) to keep a CLI run local. Scans run on the server store their results in your deployment.
+CLI runs can upload results automatically after Enterprise login. Use `promptfoo eval --share` to request sharing for a new eval or `promptfoo share` to upload an existing local eval. To keep a CLI run local, see [disabling sharing](/docs/usage/sharing#disabling-sharing).
 :::
 
 ## Working with Multiple Teams
@@ -67,7 +63,7 @@ promptfoo auth teams set "Data Science"
 
 You can use the team name, slug, or ID. Your selection persists across CLI sessions.
 
-To switch organizations, run `promptfoo auth login --api-key <apiKey>` with a key from the organization you want to use.
+To switch organizations, log in with a key from the organization you want to use. If it is on a different deployment, pass its API base URL explicitly with `--host`.
 
 ### Checking Current Team
 
@@ -76,4 +72,4 @@ To switch organizations, run `promptfoo auth login --api-key <apiKey>` with a ke
 promptfoo auth teams current
 ```
 
-The CLI shares results with the selected team by default. When you run a saved scan configuration by ID, the team assigned to the run takes precedence. If you use an organization-wide template with another team's target, look for the report under the **target's team**.
+The CLI shares results with the selected team by default. For a saved scan configuration, it uses the team assigned to the run. See [Running a Scan](./red-teams.md#running-a-scan) for how the target affects team assignment.
