@@ -19,6 +19,43 @@ vi.mock('../../src/cache', async (importOriginal) => {
 vi.mock('../../src/logger', () => createErrorFirstLoggerModule());
 
 describe('AI21ChatCompletionProvider', () => {
+  it.each(['transport', 'API'])('preserves a concurrent %s error', async (source) => {
+    const controller = new AbortController();
+    vi.mocked(fetchWithCache).mockImplementation(async () => {
+      controller.abort();
+      if (source === 'transport') {
+        throw new SyntaxError('Invalid response');
+      }
+      return createMockFetchResponse({ error: 'Invalid response' }, { status: 503 });
+    });
+    const provider = new AI21ChatCompletionProvider('jamba-mini', { config: { apiKey: 'test' } });
+    await expect(
+      provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
+    ).resolves.toMatchObject({ error: expect.stringContaining('Invalid response') });
+  });
+
+  it.each(['before', 'during', 'late'])('rejects cancellation %s transport', async (stage) => {
+    const controller = new AbortController();
+    vi.mocked(fetchWithCache).mockImplementation(async (_url, options) => {
+      expect(options?.signal).toBe(controller.signal);
+      controller.abort(new Error('stop AI21'));
+      if (stage === 'during') {
+        throw controller.signal.reason;
+      }
+      return createMockFetchResponse({ choices: [{ message: { content: 'late response' } }] });
+    });
+    if (stage === 'before') {
+      controller.abort(new Error('stop AI21'));
+    }
+    const provider = new AI21ChatCompletionProvider('jamba-mini', {
+      config: { apiKey: 'fixture-key' },
+    });
+    await expect(
+      provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError', message: 'stop AI21' });
+    expect(fetchWithCache).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
+  });
+
   let restoreEnv: () => void;
 
   beforeEach(() => {
