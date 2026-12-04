@@ -831,7 +831,8 @@ describe('server', () => {
             const accepted = once(server, 'connection');
             lateUpgrade = createConnection({ host: '127.0.0.1', port: address.port });
             lateUpgrade.on('error', () => {}); // A reset also closes the rejected socket.
-            await accepted;
+            const [serverSocket] = (await accepted) as [Socket];
+            const headersReceived = once(serverSocket, 'data');
             // Hold the last CRLF so the HTTP parser emits 'upgrade' after the failure sweep.
             lateUpgrade.write(
               'GET /socket.io/?EIO=4&transport=websocket HTTP/1.1\r\n' +
@@ -841,6 +842,8 @@ describe('server', () => {
                 'Sec-WebSocket-Version: 13\r\n' +
                 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n',
             );
+            // Let the parser start the request before HTTP shutdown sweeps idle connections.
+            await headersReceived;
           }
           shutdownStarted = true;
           triggerSignal('SIGTERM');
@@ -852,6 +855,7 @@ describe('server', () => {
           );
           if (lateUpgrade) {
             const socket = lateUpgrade;
+            expect(socket.destroyed).toBe(false);
             const upgrade = vi.fn();
             server.once('upgrade', upgrade);
             const firstEvent = new Promise<string>((resolve) => {
