@@ -53,7 +53,7 @@ function preserveScriptKeys<S extends z.ZodType>(schema: S): ScriptConfig<S> {
 }
 
 export const JavaScriptConfigInputSchema = preserveScriptKeys(scriptConfig);
-export const ExecConfigInputSchema = JavaScriptConfigInputSchema;
+export const ExecConfigInputSchema = preserveScriptKeys(scriptConfig);
 export const PythonConfigInputSchema = preserveScriptKeys(
   scriptConfig.extend({
     pythonExecutable: executable.optional(),
