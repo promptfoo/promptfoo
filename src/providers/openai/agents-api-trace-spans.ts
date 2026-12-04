@@ -3,7 +3,10 @@ import { createHash } from 'node:crypto';
 import { tokenizer, tokTypes } from 'acorn';
 import { z } from 'zod';
 import cliState from '../../cliState';
-import { isSensitiveTraceAttribute } from '../../tracing/sanitizeAttributes';
+import {
+  isSensitiveTraceAttribute,
+  MAX_HOSTED_ARGUMENT_BYTES as MAX_ARGUMENT_BYTES,
+} from '../../tracing/sanitizeAttributes';
 import {
   HOSTED_ERROR_STATUS_COMPLETE,
   HOSTED_ERROR_STATUS_VERSION,
@@ -24,15 +27,20 @@ import {
   hasOpaqueIdentifierComponent,
   isHostedCredentialLabel,
 } from './agents-api-credential-args';
-import { hasRecognizableOpenAiCredential, hasSensitiveOpenAiCacheString } from './util';
+import {
+  hasRecognizableOpenAiCredential,
+  hasSensitiveOpenAiCachePath,
+  hasSensitiveOpenAiCacheString,
+} from './util';
 
 import type { SpanData } from '../../tracing/store';
 
 const MAX_SPANS = 1_000;
-const MAX_ARGUMENT_BYTES = 64 * 1024;
 // Snapshot-wide limits keep synchronous inspection bounded across tools.
 const MAX_TRACE_ARGUMENT_BYTES = 256 * 1024;
 const MAX_TRACE_ARGUMENT_VALUES = 4_096;
+const NATIVE_ARGUMENTS = 'gen_ai.tool.call.arguments';
+const ARGUMENTS_REDACTED = 'promptfoo.tool.arguments_redacted';
 const nanos = z.union([z.string().regex(/^\d{1,20}$/), z.number().int().nonnegative().safe()]);
 const attributeList = z.array(
   z.object({ key: z.string(), value: z.record(z.string(), z.unknown()) }),
@@ -215,6 +223,7 @@ function decodeId(value: string, bytes: number): string {
 type Redact = (text: string) => string;
 interface ImportPolicy {
   parentSpanId: string;
+  includeToolArguments: boolean;
   redact: Redact;
   redactAttributes: string[];
   echoesProtectedValue: (text: string) => boolean;
@@ -315,7 +324,10 @@ function decimalSpelling(literal: string): string {
   return `${digits.slice(0, end)}e${Number(exponent) - fraction.length + digits.length - end}`;
 }
 
-function reserveArgumentJson(raw: string, policy: ImportPolicy): boolean {
+function reserveArgumentJson(
+  raw: string,
+  policy: Pick<ImportPolicy, 'argumentBytesLeft' | 'argumentValuesLeft'>,
+): boolean {
   const limit = Math.min(MAX_ARGUMENT_BYTES, policy.argumentBytesLeft);
   if (policy.argumentValuesLeft < 1 || raw.length > limit) {
     return false;
@@ -377,6 +389,11 @@ function roundTrips(
 // Protobuf field names and JSON object keys are labels, not protected values.
 function protectedEchoMatcher(policy: ImportPolicy) {
   const needles = new Set<string>();
+  // Credential inspection must not consume the separate budget for retained evidence.
+  const jsonBudget = {
+    argumentBytesLeft: MAX_TRACE_ARGUMENT_BYTES,
+    argumentValuesLeft: MAX_TRACE_ARGUMENT_VALUES,
+  };
   let nodesLeft = 32_768;
   let needleBytes = 0;
   // Bound both key matching and repeated searches in otherwise safe retained fields.
@@ -400,12 +417,12 @@ function protectedEchoMatcher(policy: ImportPolicy) {
     return /^\s*["[{]/.test(text);
   }
   function inspectJson(raw: string, hidden: boolean | string, depth: number, headers = false) {
-    if (!reserveArgumentJson(raw, policy)) {
+    if (!reserveArgumentJson(raw, jsonBudget)) {
       invalid();
     }
     try {
       const parsed: unknown = JSON.parse(raw);
-      if (!roundTrips(raw, parsed, policy)) {
+      if (!roundTrips(raw, parsed, jsonBudget)) {
         invalid();
       }
       jsonLeaves(parsed, hidden, depth, headers);
@@ -634,10 +651,10 @@ function protectedEchoMatcher(policy: ImportPolicy) {
   }
   function collectAttribute(key: string, value: WireValue) {
     const alias = key.toLowerCase();
-    const args = alias === 'gen_ai.tool.call.arguments' || alias === 'tool.arguments';
+    const args = alias === NATIVE_ARGUMENTS || alias === 'tool.arguments';
     const hidden =
       (protectedKey(key) && key) ||
-      (args && protectsKey(['tool.arguments', 'gen_ai.tool.call.arguments'], policy));
+      (args && protectsKey(['tool.arguments', NATIVE_ARGUMENTS], policy));
     if (
       (hidden || headerCollection.test(key) || policy.redactAttributes.length > 0) &&
       !isValidWireValue(value)
@@ -680,7 +697,7 @@ function protectedEchoMatcher(policy: ImportPolicy) {
   return { collect, matches };
 }
 
-// A credential can follow a named component in a namespaced identifier.
+// Both identifiers and paths can carry a credential after a named component.
 function hasProtectedComponent(value: string, policy: ImportPolicy): boolean {
   const components = value.split(/[:/]/);
   const protectedLabel = (label: string) =>
@@ -712,6 +729,191 @@ function canRetainText(
   isSensitive = hasSensitiveOpenAiCacheString,
 ): boolean {
   return !policy.echoesProtectedValue(text) && policy.redact(text) === text && !isSensitive(text);
+}
+
+const PATH_FIELDS = new Set(['cwd', 'path', 'file_path', 'filename']);
+const ID_FIELDS = new Set(['id', 'order_id']);
+const INTEGER_FIELDS = new Set(['limit', 'offset', 'count', 'page']);
+
+function isLiteralPath(value: unknown, policy: ImportPolicy): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 1024 &&
+    !value.startsWith('-') &&
+    !/[^\p{L}\p{N}_./-]/u.test(value) &&
+    !hasSensitiveOpenAiCachePath(value) &&
+    !hasProtectedComponent(value, policy) &&
+    // Short configured credentials may only match as whole values. A suffix
+    // must not disguise a credential-shaped basename in a command operand.
+    value.split('/').every((segment) => {
+      const parts = segment.includes('.') ? [segment, ...segment.split('.')] : [segment];
+      return parts.every(
+        (part) => !part || (!hasSensitiveOpenAiCachePath(part) && policy.redact(part) === part),
+      );
+    })
+  );
+}
+
+const INSPECTION_FLAGS = new Map([
+  ['pwd', /^-[LP]$/],
+  ['ls', /^-[aAhl1]+$/],
+  ['cat', /^-[bn]+$/],
+  ['wc', /^-[clmw]+$/],
+  ['head', /^-(?:[nc]\d*|\d+)$/],
+  ['tail', /^-(?:[nc]\d*|\d+)$/],
+]);
+const BIN_PREFIX = /^\/(?:usr\/)?bin\//;
+
+function inspectionCommandWords(value: unknown): string[] | undefined {
+  if (typeof value === 'string') {
+    if (/[\r\n]/.test(value)) {
+      return undefined;
+    }
+    const text = value.trim();
+    const wrapper = /^(?:\/(?:usr\/)?bin\/)?(?:bash|sh)[ \t]+-l?c[ \t]+(['"])([^\r\n]*)\1$/.exec(
+      text,
+    );
+    return (wrapper?.[2] ?? text).split(/[ \t]+/);
+  }
+  if (!Array.isArray(value) || !value.every((word) => typeof word === 'string')) {
+    return undefined;
+  }
+  if (
+    value.length === 3 &&
+    /^(?:\/(?:usr\/)?bin\/)?(?:bash|sh)$/.test(value[0]) &&
+    /^-l?c$/.test(value[1])
+  ) {
+    return value[2].trim().split(/[ \t]+/);
+  }
+  return value;
+}
+
+// Keep filenames available to grading without interpreting shell scripts.
+function isInspectionCommand(value: unknown, policy: ImportPolicy): boolean {
+  const words = inspectionCommandWords(value);
+  if (!words?.length) {
+    return false;
+  }
+  const command = words[0].replace(BIN_PREFIX, '');
+  const flags = INSPECTION_FLAGS.get(command);
+  if (!flags) {
+    return false;
+  }
+  let needsCount = false;
+  let optionsEnded = false;
+  for (const word of words.slice(1)) {
+    if (needsCount) {
+      if (!/^\d+$/.test(word)) {
+        return false;
+      }
+      needsCount = false;
+    } else if (!optionsEnded && word === '--') {
+      optionsEnded = true;
+    } else if (!optionsEnded && flags.test(word)) {
+      if (command === 'head' || command === 'tail') {
+        const count = word.replace(/^-[nc]?/, '');
+        if (policy.redact(count) !== count) {
+          return false;
+        }
+        needsCount = count === '';
+      }
+    } else if (command === 'pwd' || !isLiteralPath(word, policy)) {
+      return false;
+    }
+  }
+  return !needsCount;
+}
+
+// Only project fields with a known shape. Unrecognized strings, nested objects, and
+// tuples can carry arbitrary data, including a credential name paired with an opaque value.
+function canCaptureField(key: string, value: unknown, policy: ImportPolicy): boolean {
+  if (protectsKey([key], policy)) {
+    return false;
+  }
+  let allowed: boolean;
+  if (PATH_FIELDS.has(key)) {
+    allowed = isLiteralPath(value, policy);
+  } else if (ID_FIELDS.has(key)) {
+    allowed =
+      Number.isSafeInteger(value) ||
+      (typeof value === 'string' && value.length <= 32 && value.length > 0 && !/\D/.test(value));
+  } else if (INTEGER_FIELDS.has(key)) {
+    allowed = Number.isSafeInteger(value);
+  } else if (key === 'cmd' || key === 'command') {
+    allowed = isInspectionCommand(value, policy);
+  } else if (key === 'commands') {
+    allowed =
+      Array.isArray(value) &&
+      value.length > 0 &&
+      value.every((item) => typeof item === 'string' && isInspectionCommand(item, policy));
+  } else {
+    return false;
+  }
+  if (!allowed) {
+    return false;
+  }
+  const texts = Array.isArray(value) ? value.map(String) : [String(value)];
+  // An auth scheme and its value can occupy distinct words of one inspection command.
+  if (Array.isArray(value) && (key === 'cmd' || key === 'command')) {
+    texts.push(texts.join(' '));
+  }
+  return texts.every((text) => canRetainText(text, policy));
+}
+
+function capturedToolArguments(
+  value: Record<string, unknown> | undefined,
+  policy: ImportPolicy,
+): Record<string, unknown> {
+  if (
+    !policy.includeToolArguments ||
+    !value ||
+    protectsKey([NATIVE_ARGUMENTS, 'tool.arguments'], policy)
+  ) {
+    return {};
+  }
+  const markerAllowed = !protectsKey([ARGUMENTS_REDACTED], policy);
+  const unavailable = markerAllowed ? { [ARGUMENTS_REDACTED]: true } : {};
+  const raw = wireString(value);
+  if (typeof raw !== 'string' || !reserveArgumentJson(raw, policy)) {
+    return unavailable;
+  }
+  try {
+    const args: unknown = JSON.parse(raw);
+    if (
+      !args ||
+      typeof args !== 'object' ||
+      Array.isArray(args) ||
+      !roundTrips(raw, args, policy)
+    ) {
+      return unavailable;
+    }
+    const entries = Object.entries(args);
+    let fields = entries.filter(([key, item]) => canCaptureField(key, item, policy));
+    const intact = fields.length === entries.length;
+    if (!intact) {
+      if (!markerAllowed) {
+        return unavailable;
+      }
+      // Reserializing a partial object changes -0 to +0; omit that field as well.
+      fields = fields.filter(([, item]) => !Object.is(item, -0));
+      if (fields.length === 0) {
+        return unavailable;
+      }
+    }
+    const json = intact ? raw : JSON.stringify(Object.fromEntries(fields));
+    // Intact wire spelling can echo a protected value through a numeric literal or escape.
+    if (!canRetainText(json, policy)) {
+      return unavailable;
+    }
+    return {
+      'tool.arguments': json,
+      [NATIVE_ARGUMENTS]: json,
+      ...(!intact && { [ARGUMENTS_REDACTED]: true }),
+    };
+  } catch {
+    return unavailable;
+  }
 }
 
 function safeIdentifier(value: unknown, policy: ImportPolicy): value is string {
@@ -919,6 +1121,9 @@ function normalizeSpan(
   if (protectsKey(Object.keys(attributes), policy)) {
     invalid();
   }
+  if (operation === 'execute_tool') {
+    Object.assign(attributes, capturedToolArguments(attrs.get(NATIVE_ARGUMENTS), policy));
+  }
   // Preserve the same error verdict as an ordinary span without storing tool diagnostics.
   const code = statusCode(wire.status?.code);
   const httpFailure = hostedHttpFailure(wire, attrs, resource, policy);
@@ -1106,10 +1311,11 @@ function* readSpans(otlp: unknown, echoes: ReturnType<typeof protectedEchoMatche
   }
 }
 
-/** Import a published turn beneath its local provider span. Persist only grading metadata. */
+/** Import grading metadata and opt-in tool arguments beneath the local provider span. */
 export function normalizeHostedTrace(
   otlp: unknown,
   parentSpanId: string,
+  includeToolArguments: boolean,
   redact: Redact = (text) => text,
   traceRedactAttributes: string[] = [],
 ): { spans: SpanData[]; complete: boolean } {
@@ -1118,6 +1324,7 @@ export function normalizeHostedTrace(
   }
   const policy: ImportPolicy = {
     parentSpanId,
+    includeToolArguments,
     argumentBytesLeft: MAX_TRACE_ARGUMENT_BYTES,
     argumentValuesLeft: MAX_TRACE_ARGUMENT_VALUES,
     redact,
