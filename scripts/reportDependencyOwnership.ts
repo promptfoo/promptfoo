@@ -10,6 +10,7 @@ import {
   getExternalModuleName,
   getLayerForFile,
   getPackageName,
+  isWithinRoot,
   normalizePath,
   readLayerConfig,
   resolveInternalModule,
@@ -27,6 +28,7 @@ type Section = (typeof sections)[number];
 type Scope = 'source' | 'build' | 'test' | 'declaration';
 interface PackageJson extends Partial<Record<Section, Record<string, string>>> {
   name?: string;
+  type?: string;
   workspaces?: string[] | { packages: string[] };
   peerDependenciesMeta?: Record<string, { optional?: boolean }>;
 }
@@ -88,11 +90,6 @@ function consumeJSDocName(body: string, start: number): number {
   return suffix ? end - start + suffix[0].length : 0;
 }
 
-function takeJSDocType(source: string): string {
-  const start = source.indexOf('{');
-  return start === -1 ? source : source.slice(0, balancedEnd(source, start, '{', '}'));
-}
-
 function balancedEnd(source: string, start: number, open: string, close: string): number {
   let depth = 0;
   let quote: string | undefined;
@@ -107,7 +104,7 @@ function balancedEnd(source: string, start: number, open: string, close: string)
       } else if (character === quote) {
         quote = undefined;
       }
-    } else if (character === "'" || character === '"') {
+    } else if (character === "'" || character === '"' || character === '`') {
       quote = character;
     } else if (character === open) {
       depth++;
@@ -296,7 +293,19 @@ function readPackage(repoRoot: string, manifest: string): PackageJson {
   return JSON.parse(fs.readFileSync(path.join(repoRoot, manifest), 'utf8')) as PackageJson;
 }
 
+function isRepositoryPath(repoRoot: string, relativePath: string): boolean {
+  const file = path.join(repoRoot, relativePath);
+  return (
+    isWithinRoot(relativePath, '.') &&
+    fs.existsSync(file) &&
+    isWithinRoot(path.relative(fs.realpathSync(repoRoot), fs.realpathSync(file)), '.')
+  );
+}
+
 function discoverManifests(repoRoot: string): string[] {
+  if (!isRepositoryPath(repoRoot, 'package.json')) {
+    throw new Error('The root package.json must be inside the repository.');
+  }
   const root = readPackage(repoRoot, 'package.json');
   const workspaces = Array.isArray(root.workspaces)
     ? root.workspaces
@@ -334,12 +343,12 @@ function discoverManifests(repoRoot: string): string[] {
       ),
     )
     .map((directory) => normalizePath(path.join(directory, 'package.json')))
-    .filter((manifest) => fs.existsSync(path.join(repoRoot, manifest)));
+    .filter((manifest) => isRepositoryPath(repoRoot, manifest));
   return [
     ...new Set([
       'package.json',
       ...manifests,
-      ...(fs.existsSync(path.join(repoRoot, 'code-scan-action/package.json'))
+      ...(isRepositoryPath(repoRoot, 'code-scan-action/package.json')
         ? ['code-scan-action/package.json']
         : []),
     ]),
@@ -360,10 +369,17 @@ function nearestManifest(repoRoot: string, file: string, emitted = false): strin
   while (directory !== '.' && path.posix.dirname(directory) !== directory) {
     const manifest = `${directory}/package.json`;
     if (fs.existsSync(path.join(repoRoot, manifest))) {
+      if (!emitted || !isRepositoryPath(repoRoot, manifest)) {
+        return manifest;
+      }
       // Emitted type-only package markers select ESM or CJS. Other nested
       // manifests define a package boundary even inside a dist directory.
-      const pkg = emitted && JSON.parse(fs.readFileSync(path.join(repoRoot, manifest), 'utf8'));
-      if (!pkg || Object.keys(pkg).length !== 1 || !['module', 'commonjs'].includes(pkg.type)) {
+      const pkg = readPackage(repoRoot, manifest);
+      if (
+        !pkg ||
+        Object.keys(pkg).length !== 1 ||
+        !['module', 'commonjs'].includes(pkg.type ?? '')
+      ) {
         return manifest;
       }
     }
@@ -390,8 +406,10 @@ function scopeFor(file: string, manifest: string, configuredRoots: string[]): Sc
     (root) =>
       (root === '.' || file === root || file.startsWith(`${root}/`)) &&
       // A broad layer containing a workspace also includes its build configuration.
-      root !== workspaceRoot &&
-      !workspaceRoot.startsWith(`${root}/`),
+      !(
+        workspaceRoot &&
+        (root === '.' || root === workspaceRoot || workspaceRoot.startsWith(`${root}/`))
+      ),
   );
   return relative.startsWith('src/') ||
     (manifest === 'site/package.json' && /^(?:docs|blog)\//.test(relative)) ||
@@ -464,7 +482,7 @@ function discoverFiles(
     }
     for (const file of globSync(`${root}dist/**/*.d.@(ts|mts|cts)`, {
       ...fileOptions,
-      ignore: ['**/node_modules/**', ...configuredIgnores],
+      ignore: sourceIgnores(`${root}dist/`),
     }).map(normalizePath)) {
       if (manifestFor(file, manifests) !== manifest || isTestFile(file.slice(directory.length))) {
         continue;
@@ -476,12 +494,11 @@ function discoverFiles(
 
   for (const root of configuredRoots) {
     const pattern = escapeGlob(root);
+    const manifest = manifestFor(`${root}/`, manifests);
     for (const file of globSync([pattern, `${pattern}/**/*.${extensions}`], {
       ...fileOptions,
       ignore: sourceIgnores(
-        manifestFor(`${root}/`, manifests) === 'package.json'
-          ? ''
-          : `${escapeGlob(path.posix.dirname(manifestFor(`${root}/`, manifests)))}/`,
+        manifest === 'package.json' ? '' : `${escapeGlob(path.posix.dirname(manifest))}/`,
       ),
     }).map(normalizePath)) {
       if (/\.(?:[cm]?[jt]s|[jt]sx)$/.test(file)) {
@@ -491,7 +508,10 @@ function discoverFiles(
   }
 
   for (const file of files) {
-    if (!manifests.includes(nearestManifest(repoRoot, file, declarationFiles.has(file)))) {
+    if (
+      !isRepositoryPath(repoRoot, file) ||
+      !manifests.includes(nearestManifest(repoRoot, file, declarationFiles.has(file)))
+    ) {
       files.delete(file);
       declarationFiles.delete(file);
     }
@@ -576,7 +596,10 @@ function addJSDocReferences(
     )
     .replace(/^[ \t]*@(?!example\b)\w+\b.*$/gm, (line) =>
       // Adjacent tags also separate annotations. Replacing one character preserves offsets.
-      line.replace(/[ \t](?=@\w+\b)/g, '\n'),
+      line.replace(
+        /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\x60(?:[^\x60\\]|\\.)*\x60|([ \t])(?:@example\b.*|(?=@\w+\b))/g,
+        (text, separator) => (separator ? '\n' + text.slice(1) : text),
+      ),
     );
   for (const tag of body.matchAll(
     /(?:^|[\r\n\u2028\u2029])[ \t]*@import\b(?:(?![\r\n\u2028\u2029][ \t]*@)[\s\S])*?\s+from\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/g,
@@ -599,17 +622,24 @@ function addJSDocReferences(
     if (['param', 'arg', 'argument', 'property', 'prop'].includes(tag[1])) {
       start += consumeJSDocName(body, start);
     }
-    if (body[start] === '{') {
-      start++;
-    } else if (!['type', 'this', 'enum'].includes(tag[1])) {
+    const braced = body[start] === '{';
+    if (!braced && !['type', 'this', 'enum'].includes(tag[1])) {
       continue;
     }
+    const tagBody = body.slice(start).split(/[\r\n\u2028\u2029][ \t]*@/, 1)[0];
+    const typeEnd = braced ? balancedEnd(tagBody, 0, '{', '}') - 1 : tagBody.length;
+    // Closure's leading nullability marker does not change the imported type.
+    const typeStart = Number(braced);
+    const skipMarker = /^[?!](?=\S)/.test(tagBody.slice(typeStart));
+    const typeOffset = typeStart + Number(skipMarker);
+    const typeText = tagBody.slice(typeOffset, typeEnd);
+    start += typeOffset;
     const prefix = 'type Dependency = ';
-    const source = prefix + body.slice(start).split(/[\r\n\u2028\u2029][ \t]*@/, 1)[0];
+    const source = prefix + typeText;
     let type = parseSync('jsdoc.ts', source);
-    // Let the type parser locate the closing brace or trailing JSDoc description.
+    // Let the parser locate the description after a brace-less type.
     const end = type.errors[0]?.labels[0]?.start;
-    if (end !== undefined) {
+    if (!braced && end !== undefined) {
       type = parseSync('jsdoc.ts', source.slice(0, end));
     }
     const declaration = type.program.body[0];
@@ -623,19 +653,14 @@ function addJSDocReferences(
           );
         },
       }).visit({ ...type.program, body: [declaration] });
-    } else {
-      // JSDoc accepts Closure forms that are not TypeScript syntax. Their import()
-      // specifiers are still literal, so retain them when Oxc rejects the wrapper.
-      const fallbackStart = body[start - 1] === '{' ? start - 1 : start;
-      const fallback = body.slice(fallbackStart);
-      for (const match of takeJSDocType(fallback).matchAll(/import\(\s*(['"])([^'"]+)\1\s*\)/g)) {
-        add(
-          {
-            start: comment.start + 2 + fallbackStart + (match.index ?? 0),
-          },
-          match[2],
-          'type',
-        );
+    } else if (braced) {
+      // Recover literal imports from Closure types only inside the braces.
+      for (const match of typeText.matchAll(
+        /\bimport\(\s*(['"])([^'"]+)\1\s*\)|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\x60(?:[^\x60\\]|\\.)*\x60/g,
+      )) {
+        if (match[2]) {
+          add({ start: comment.start + 2 + start + match.index }, match[2], 'type');
+        }
       }
     }
   }
@@ -663,24 +688,23 @@ function validateAnnotations(repoRoot: string, ledger: Ledger, packages: Map<str
         `Annotation has no declaration: ${annotation.manifest}: ${annotation.dependency}`,
       );
     }
-    for (const evidence of annotation.evidence) {
-      if (!fs.existsSync(path.join(repoRoot, evidence))) {
-        annotationErrors.push(`Missing annotation evidence: ${evidence}`);
+    const evidencePaths: string[] = [];
+    for (const evidencePath of annotation.evidence) {
+      const evidence = path.posix.normalize(normalizePath(evidencePath));
+      evidencePaths.push(evidence);
+      if (!isRepositoryPath(repoRoot, evidence)) {
+        annotationErrors.push(`Missing annotation evidence: ${evidencePath}`);
+        continue;
       }
-      const owner = nearestManifest(repoRoot, path.posix.normalize(normalizePath(evidence)));
+      const owner = nearestManifest(repoRoot, evidence);
       if (pkg && annotation.disposition === 'computed-loader' && owner !== annotation.manifest) {
         annotationErrors.push(
-          `Computed-loader evidence belongs to ${owner}, not ${annotation.manifest}: ${evidence}`,
+          `Computed-loader evidence belongs to ${owner}, not ${annotation.manifest}: ${evidencePath}`,
         );
       }
     }
     if (annotationErrors.length === errorCount) {
-      validAnnotations.push({
-        ...annotation,
-        evidence: annotation.evidence.map((evidence) =>
-          path.posix.normalize(normalizePath(evidence)),
-        ),
-      });
+      validAnnotations.push({ ...annotation, evidence: evidencePaths });
     }
   }
 
@@ -735,7 +759,7 @@ export function reportDependencyOwnership(
     usages.set(key, refs);
   }
 
-  const packageNames = [...packages.values()].map((pkg) => pkg.name).filter(Boolean);
+  const packageNames = new Set([...packages.values()].map((pkg) => pkg.name));
 
   for (const file of [...files].sort()) {
     const manifest = manifestFor(file, manifests);
@@ -748,41 +772,33 @@ export function reportDependencyOwnership(
     }
     const scope = scopeFor(file, manifest, configuredRoots);
     const layer = getLayerForFile(file, sourceConfig);
+    const pkg = packages.get(manifest)!;
     const aliases = ledger.aliases[manifest] ?? [];
     const add = (
       node: Pick<Node, 'start'>,
       specifier: string,
       kind: Reference['kind'],
-      dependency?: string,
+      explicitDependency?: string,
     ) => {
       const fileSpecifier = specifier.split(/[?#]/, 1)[0];
-      dependency ??= getPackageName(fileSpecifier);
-      const declaredDependency =
-        dependency !== undefined &&
-        sections.some((section) =>
-          Object.hasOwn(packages.get(manifest)?.[section] ?? {}, dependency),
-        );
-      const alias = Object.entries(config.aliases ?? {})
-        .sort(([left], [right]) => right.length - left.length)
-        .find(([prefix]) => fileSpecifier === prefix || fileSpecifier.startsWith(`${prefix}/`));
-      const aliasedFile = alias
-        ? path.resolve(repoRoot, alias[1] + fileSpecifier.slice(alias[0].length))
-        : undefined;
-      // Workspace names remain dependencies and need declarations, even when a broad
-      // source alias shares their scope (for example @promptfoo/*).
-      if (
-        !dependency ||
-        dependency === packages.get(manifest)?.name ||
-        (((!declaredDependency &&
+      const dependency = explicitDependency ?? getPackageName(fileSpecifier);
+      if (!dependency || dependency === pkg.name || /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(specifier)) {
+        return;
+      }
+      // Workspace names require declarations even when a source alias shares their scope.
+      if (!packageNames.has(dependency)) {
+        const virtualAlias =
           aliases.some(
             (alias) => fileSpecifier === alias || fileSpecifier.startsWith(`${alias}/`),
-          )) ||
-          (aliasedFile && fs.existsSync(aliasedFile) && fs.statSync(aliasedFile).isFile()) ||
-          resolveInternalModule(repoRoot, file, fileSpecifier, config.aliases, configuredRoots)) &&
-          !packageNames.includes(dependency)) ||
-        /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(specifier)
-      ) {
-        return;
+          ) && !sections.some((section) => Object.hasOwn(pkg[section] ?? {}, dependency));
+        if (
+          virtualAlias ||
+          resolveInternalModule(repoRoot, file, fileSpecifier, config.aliases, configuredRoots, {
+            includeAliasAssets: true,
+          })
+        ) {
+          return;
+        }
       }
       record(manifest, dependency, {
         file,
@@ -834,12 +850,15 @@ export function reportDependencyOwnership(
           node.type === 'TSImportEqualsDeclaration' &&
           node.moduleReference.type === 'TSExternalModuleReference',
       );
-    const requireShadowRanges = getShadowRanges(result.program, 'require');
-    const moduleShadowRanges = getShadowRanges(result.program, 'module');
-    const isRequireShadowed = (offset: number) =>
-      requireShadowRanges.some(([start, end]) => offset >= start && offset < end);
-    const isModuleShadowed = (offset: number) =>
-      moduleShadowRanges.some(([start, end]) => offset >= start && offset < end);
+    const shadowRanges = new Map<string, ReturnType<typeof getShadowRanges>>();
+    const isShadowed = (name: string, offset: number) => {
+      let ranges = shadowRanges.get(name);
+      if (!ranges) {
+        ranges = getShadowRanges(result.program, name);
+        shadowRanges.set(name, ranges);
+      }
+      return ranges.some(([start, end]) => offset >= start && offset < end);
+    };
     new Visitor({
       ImportDeclaration(node) {
         add(
@@ -892,43 +911,42 @@ export function reportDependencyOwnership(
         load(node, node.source, 'dynamic');
       },
       CallExpression(node) {
-        const callee = unwrapTypeScriptExpression(node.callee);
-        const object =
-          callee.type === 'MemberExpression'
-            ? unwrapTypeScriptExpression(callee.object)
-            : undefined;
-        if (!node.arguments[0]) {
+        const argument = node.arguments[0];
+        if (!argument) {
           return;
         }
+        const callee = unwrapTypeScriptExpression(node.callee);
         if (
-          !isRequireShadowed(node.start) &&
           callee.type === 'Identifier' &&
-          callee.name === 'require'
+          callee.name === 'require' &&
+          !isShadowed('require', node.start)
         ) {
-          load(node, node.arguments[0], 'value');
-        } else if (
-          !isModuleShadowed(node.start) &&
-          callee.type === 'MemberExpression' &&
-          object?.type === 'Identifier' &&
+          load(node, argument, 'value');
+          return;
+        }
+        if (callee.type !== 'MemberExpression') {
+          return;
+        }
+        const object = unwrapTypeScriptExpression(callee.object);
+        const property =
+          !callee.computed && callee.property.type === 'Identifier'
+            ? callee.property.name
+            : staticSpecifier(callee.property);
+        if (
+          property === 'require' &&
+          object.type === 'Identifier' &&
           object.name === 'module' &&
-          ((callee.computed && staticSpecifier(callee.property) === 'require') ||
-            (!callee.computed &&
-              callee.property.type === 'Identifier' &&
-              callee.property.name === 'require'))
+          !isShadowed('module', node.start)
         ) {
-          load(node, node.arguments[0], 'value');
+          load(node, argument, 'value');
         } else if (
-          callee.type === 'MemberExpression' &&
-          ((callee.computed && staticSpecifier(callee.property) === 'resolve') ||
-            (!callee.computed &&
-              callee.property.type === 'Identifier' &&
-              callee.property.name === 'resolve')) &&
-          ((!isRequireShadowed(node.start) &&
-            object?.type === 'Identifier' &&
-            object.name === 'require') ||
-            (object?.type === 'MetaProperty' && object.meta.name === 'import'))
+          property === 'resolve' &&
+          ((object.type === 'Identifier' &&
+            object.name === 'require' &&
+            !isShadowed('require', node.start)) ||
+            (object.type === 'MetaProperty' && object.meta.name === 'import'))
         ) {
-          load(node, node.arguments[0], 'resolve');
+          load(node, argument, 'resolve');
         }
       },
     }).visit(result.program);

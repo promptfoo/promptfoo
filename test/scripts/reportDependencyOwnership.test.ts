@@ -352,6 +352,31 @@ describe('dependency ownership report', () => {
     expect(report.undeclaredUsages.map((item) => item.dependency)).toEqual(['real']);
   });
 
+  it('excludes mocks and nested build output from generated declarations', () => {
+    write('dist/index.d.ts', "export type T = import('shared').T;");
+    for (const directory of ['__mocks__', 'build', 'coverage', '.cache']) {
+      write(`dist/${directory}/index.d.ts`, 'import {');
+    }
+    expect(reportDependencyOwnership(root, config).coverage.generatedDeclarations).toEqual([
+      'dist/index.d.ts',
+    ]);
+  });
+
+  it('does not classify workspace build configuration as source under a repository-wide layer', () => {
+    write('src/app/vite.config.ts', "import 'react';");
+    write('src/app/src/index.ts', "import 'react';");
+    write('tool.ts', "import 'shared';");
+    const report = reportDependencyOwnership(root, {
+      ...config,
+      layers: [{ name: 'runtime', roots: ['.'], allowedDependencies: [] }],
+    });
+    expect(report.declarations.find((entry) => entry.dependency === 'react')?.references).toEqual([
+      expect.objectContaining({ file: 'src/app/src/index.ts', scope: 'source' }),
+      expect.objectContaining({ file: 'src/app/vite.config.ts', scope: 'build' }),
+    ]);
+    expect(report.rows[0].files).toBe(1);
+  });
+
   it('treats brace expressions in configured directory and file roots literally', () => {
     write('lib/{id,name}/index.ts', "import 'literal-dir';");
     write('lib/id/index.ts', "import 'expanded-dir';");
@@ -821,14 +846,25 @@ describe('dependency ownership report', () => {
     ]);
   });
 
-  it('bounds braced Closure types before prose', () => {
+  it('bounds brace-less Closure types before prose', () => {
     write(
       'src/index.js',
-      "/** @type {?import('schema').Node} Example: import('prose') */\nexport {};",
+      "/** @type ?import('schema').Node Example: import('prose') */\nexport {};",
     );
     expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
       expect.objectContaining({ dependency: 'schema' }),
     ]);
+  });
+
+  it.each(['', '?'])('ignores quoted tags and imports inside a JSDoc type (%s)', (nullable) => {
+    write(
+      'src/index.js',
+      `/** @param {{label: " @returns {import('quoted').Thing}", value: ${nullable}import('input').Thing}} options @returns {import('output').Thing} */
+      function load(options) { return options.value; }`,
+    );
+    expect(
+      reportDependencyOwnership(root, config).undeclaredUsages.map(({ dependency }) => dependency),
+    ).toEqual(['input', 'output']);
   });
 
   it('scans package-root dotfiles', () => {
@@ -974,6 +1010,53 @@ describe('dependency ownership report', () => {
     expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
       expect.objectContaining({ dependency: '@app/missing' }),
     ]);
+  });
+
+  it('keeps aliases that escape the checkout visible as unresolved dependencies', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dependency-alias-'));
+    try {
+      fs.writeFileSync(path.join(outside, 'asset.svg'), '<svg />');
+      fs.mkdirSync(path.join(root, 'src/app/src'), { recursive: true });
+      fs.symlinkSync(outside, path.join(root, 'src/app/src/linked'), 'dir');
+      write(
+        'src/app/src/index.ts',
+        `import '@app/assets/../../../../../${path.basename(outside)}/asset.svg';
+        import '@app/linked/asset.svg';`,
+      );
+      expect(
+        reportDependencyOwnership(root, config).undeclaredUsages.map(
+          ({ dependency }) => dependency,
+        ),
+      ).toEqual(['@app/assets', '@app/linked']);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('skips sources and annotation evidence linked outside the checkout', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dependency-source-'));
+    try {
+      const file = path.join(outside, 'external.ts');
+      fs.writeFileSync(file, 'import {');
+      fs.symlinkSync(file, path.join(root, 'src/external.ts'), 'file');
+      json('architecture/dependency-ownership.json', {
+        manifestOwners: { 'package.json': 'root' },
+        annotations: [
+          {
+            manifest: 'package.json',
+            dependency: 'shared',
+            disposition: 'build',
+            reason: 'An external file cannot establish ownership.',
+            evidence: ['src/external.ts'],
+          },
+        ],
+      });
+      const report = reportDependencyOwnership(root, config);
+      expect(report.coverage.sourceFiles).toBe(0);
+      expect(report.annotationErrors).toEqual(['Missing annotation evidence: src/external.ts']);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
   });
 
   it('records computed loaders without guessing that user paths are missing packages', () => {
@@ -1383,6 +1466,7 @@ ${call}('external');`,
         ' */',
         "/** Example: @import { Thing } from 'prose' */",
         "/** @example @import { Thing } from 'example' */",
+        "/** @type {string} @example @import { Thing } from 'inline-example' */",
         "/** @import 'unsupported-tag' */",
         'export {};',
       ].join('\n'),

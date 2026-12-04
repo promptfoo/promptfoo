@@ -293,11 +293,15 @@ export function getSourceFiles(
   }).map(normalizePath);
 }
 
-function isWithinRoot(relativePath: string, root: string): boolean {
+export function isWithinRoot(relativePath: string, root: string): boolean {
   const normalizedPath = normalizePath(relativePath);
   const normalizedRoot = normalizePath(root);
   if (normalizedRoot === '.') {
-    return normalizedPath !== '..' && !normalizedPath.startsWith('../');
+    return (
+      !path.isAbsolute(normalizedPath) &&
+      normalizedPath !== '..' &&
+      !normalizedPath.startsWith('../')
+    );
   }
   return normalizedPath === normalizedRoot || normalizedPath.startsWith(`${normalizedRoot}/`);
 }
@@ -452,6 +456,7 @@ export function resolveInternalModule(
   specifier: string,
   aliases: Record<string, string> = {},
   additionalRoots: string[] = [],
+  { includeAliasAssets = false }: { includeAliasAssets?: boolean } = {},
 ): string | undefined {
   if (isBuiltin(specifier)) {
     return undefined;
@@ -496,18 +501,31 @@ export function resolveInternalModule(
     ...DIRECTORY_INDEXES.map((indexFile) => path.join(unresolvedPath, indexFile)),
     ...DECLARATION_EXTENSIONS.map((extension) => path.join(unresolvedPath, `index${extension}`)),
   ];
+  const sourceRoots = ['src', ...additionalRoots];
 
   for (const candidate of candidates) {
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-      const relativeCandidate = normalizePath(path.relative(repoRoot, candidate));
-      if (
-        ['src', ...additionalRoots].some((root) => isWithinRoot(relativeCandidate, root)) &&
-        !relativeCandidate.split('/').includes('node_modules') &&
-        (SOURCE_EXTENSIONS.includes(path.extname(relativeCandidate)) ||
-          DECLARATION_EXTENSIONS.some((extension) => relativeCandidate.endsWith(extension)))
-      ) {
-        return relativeCandidate;
-      }
+    const relativeCandidate = normalizePath(path.relative(repoRoot, candidate));
+    const isAliasAsset =
+      includeAliasAssets && matchingAlias !== undefined && candidate === unresolvedPath;
+    if (
+      !isWithinRoot(relativeCandidate, '.') ||
+      relativeCandidate.split('/').includes('node_modules') ||
+      (!isAliasAsset &&
+        (!sourceRoots.some((root) => isWithinRoot(relativeCandidate, root)) ||
+          !SOURCE_EXTENSIONS.includes(path.extname(relativeCandidate)))) ||
+      !fs.existsSync(candidate)
+    ) {
+      continue;
+    }
+    const realRelative = normalizePath(
+      path.relative(fs.realpathSync(repoRoot), fs.realpathSync(candidate)),
+    );
+    if (
+      isWithinRoot(realRelative, '.') &&
+      !realRelative.split('/').includes('node_modules') &&
+      fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()
+    ) {
+      return relativeCandidate;
     }
   }
 
