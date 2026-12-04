@@ -5,12 +5,48 @@ export * from './blobs.js';
 export * from './env.js';
 export * from './prompts.js';
 export {
+  type AnthropicCompletionConfigInput,
+  AnthropicCompletionConfigInputJsonSchema,
+  AnthropicCompletionConfigInputSchema,
+  type AnthropicMessagesConfigInput,
+  AnthropicMessagesConfigInputJsonSchema,
+  AnthropicMessagesConfigInputSchema,
+  type AnthropicProviderOptionsInput,
+  AnthropicProviderOptionsInputJsonSchema,
+  AnthropicProviderOptionsInputSchema,
+  type AnthropicSharedConfigInput,
+  AnthropicSharedConfigInputJsonSchema,
+  AnthropicSharedConfigInputSchema,
+} from './providerConfig/anthropic.js';
+export {
   type McpAuthInput,
   McpAuthInputJsonSchema,
   McpAuthInputSchema,
   type McpAuthParsed,
   McpAuthSchema,
 } from './providerConfig/auth.js';
+export {
+  type AzureChatConfigInput,
+  AzureChatConfigInputJsonSchema,
+  AzureChatConfigInputSchema,
+  type AzureCompletionConfigInput,
+  AzureCompletionConfigInputJsonSchema,
+  AzureCompletionConfigInputSchema,
+  type AzureEmbeddingConfigInput,
+  AzureEmbeddingConfigInputJsonSchema,
+  AzureEmbeddingConfigInputSchema,
+  type AzureProviderOptionsInput,
+  AzureProviderOptionsInputJsonSchema,
+  AzureProviderOptionsInputSchema,
+  type AzureResponsesConfigInput,
+  AzureResponsesConfigInputJsonSchema,
+  AzureResponsesConfigInputSchema,
+  type AzureSharedConfigInput,
+  AzureSharedConfigInputJsonSchema,
+  AzureSharedConfigInputSchema,
+} from './providerConfig/azure.js';
+export * from './providerConfig/bedrock.js';
+export * from './providerConfig/google.js';
 export {
   type HttpProviderConfigInput,
   HttpProviderConfigInputJsonSchema,
@@ -21,6 +57,20 @@ export {
   HttpAuthInputJsonSchema,
   HttpAuthInputSchema,
 } from './providerConfig/httpAuth.js';
+export {
+  type LiteLLMChatConfigInput,
+  LiteLLMChatConfigInputJsonSchema,
+  LiteLLMChatConfigInputSchema,
+  type LiteLLMCompletionConfigInput,
+  LiteLLMCompletionConfigInputJsonSchema,
+  LiteLLMCompletionConfigInputSchema,
+  type LiteLLMEmbeddingConfigInput,
+  LiteLLMEmbeddingConfigInputJsonSchema,
+  LiteLLMEmbeddingConfigInputSchema,
+  type LiteLLMProviderOptionsInput,
+  LiteLLMProviderOptionsInputJsonSchema,
+  LiteLLMProviderOptionsInputSchema,
+} from './providerConfig/litellm.js';
 export {
   type McpClientConfigInput,
   McpClientConfigInputJsonSchema,
@@ -56,6 +106,15 @@ export {
   OpenAiSharedConfigInputJsonSchema,
   OpenAiSharedConfigInputSchema,
 } from './providerConfig/openai.js';
+export {
+  type VertexResponsesConfigInput,
+  VertexResponsesConfigInputJsonSchema,
+  VertexResponsesConfigInputSchema,
+  type VertexResponsesProviderOptionsInput,
+  VertexResponsesProviderOptionsInputJsonSchema,
+  VertexResponsesProviderOptionsInputSchema,
+} from './providerConfig/vertexResponses.js';
+export { vertexResponsesModelError } from './providerConfig/vertexResponsesModel.js';
 export * from './providers.js';
 export * from './shared.js';
 export * from './transform.js';

@@ -54,9 +54,11 @@ import {
 import * as defaultConfigModule from '../../src/util/config/default';
 import { ConfigResolutionError, resolveConfigs } from '../../src/util/config/load';
 import { createDefaultPromptMetrics } from '../../src/util/eval/promptMetrics';
+import { calculateRepeatStability } from '../../src/util/eval/repeatStability';
 import { writeMultipleOutputs } from '../../src/util/index';
 import { checkProviderApiKeys } from '../../src/util/provider';
 import { TokenUsageTracker } from '../../src/util/tokenUsage';
+import { createEvaluateResult } from '../factories/eval';
 import { mockProcessEnv } from '../util/utils';
 
 import type EvalResult from '../../src/models/evalResult';
@@ -2162,7 +2164,7 @@ describe('evalCommand', () => {
         { filterProviders: 'selected-target' },
         latestEval.config,
       );
-      expect(deleteErrorResults).toHaveBeenCalledWith(['result-1', 'result-2']);
+      expect(deleteErrorResults).toHaveBeenCalledWith(['result-1', 'result-2'], latestEval);
       expect(recalculatePromptMetrics).toHaveBeenCalledWith(latestEval);
     } finally {
       latestSpy.mockRestore();
@@ -2357,6 +2359,53 @@ describe('evalCommand', () => {
       vi.mocked(evaluate).mockReset();
     }
   });
+
+  it.each(['resume', 'retry-errors'] as const)(
+    'writes the explicit final outputs on %s and still finalizes the saved JSONL stream',
+    async (mode) => {
+      const savedOutputPaths = ['original.json', 'original.jsonl'];
+      const record = new Eval({ outputPath: savedOutputPaths });
+      const findById = vi.spyOn(Eval, 'findById').mockResolvedValueOnce(record);
+      const latest = vi.spyOn(Eval, 'latest').mockResolvedValueOnce(record);
+      if (mode === 'retry-errors') {
+        vi.mocked(getErrorResultIds).mockResolvedValueOnce(['saved-error']);
+      }
+      vi.mocked(resolveConfigs).mockResolvedValueOnce({
+        config: record.config as UnifiedConfig,
+        testSuite: {
+          prompts: [],
+          providers: [{ id: () => 'echo', callApi: async () => ({ output: 'ok' }) }],
+        },
+        basePath: path.resolve('/'),
+      });
+      vi.mocked(evaluate).mockImplementationOnce(async (_suite, evalRecord) => evalRecord as Eval);
+
+      try {
+        await doEval(
+          {
+            ...(mode === 'resume' ? { resume: record.id } : { retryErrors: true }),
+            output: ['replay.json', 'original.jsonl', 'replay.jsonl'],
+            share: false,
+            table: false,
+          },
+          {},
+          undefined,
+          {},
+        );
+
+        expect(writeMultipleOutputs).toHaveBeenCalledOnce();
+        expect(writeMultipleOutputs).toHaveBeenCalledWith(
+          ['original.jsonl', 'replay.json', 'replay.jsonl'],
+          record,
+          null,
+        );
+        expect(record.config.outputPath).toEqual(savedOutputPaths);
+      } finally {
+        findById.mockRestore();
+        latest.mockRestore();
+      }
+    },
+  );
 
   it('should return the latest eval when retry-errors finds no error results', async () => {
     const latestEval = new Eval({ prompts: [] } as UnifiedConfig);
@@ -3121,6 +3170,30 @@ describe('evalCommand', () => {
     expect(loadApiProvider).not.toHaveBeenCalled();
   });
 
+  it('keeps CLI variable overrides in the config used to replay an eval', async () => {
+    const vars = { word: 'amber', style: 'plain' };
+    const config: UnifiedConfig = {
+      prompts: ['{{word}}'],
+      providers: ['echo'],
+      defaultTest: { vars, options: { prefix: 'Card ' } },
+    };
+    vi.mocked(resolveConfigs).mockResolvedValue({
+      config,
+      testSuite: { prompts: [], providers: [], defaultTest: { vars: { ...vars } } },
+      basePath: path.resolve('/'),
+    });
+    vi.mocked(evaluate).mockImplementationOnce(async (_suite, record) => record as Eval);
+
+    await doEval({ var: { word: 'blue' }, write: true, table: false }, config, undefined, {});
+
+    const [suite, record] = vi.mocked(evaluate).mock.lastCall!;
+    expect(suite.defaultTest).toMatchObject({ vars: { word: 'blue', style: 'plain' } });
+    expect((record as Eval).config.defaultTest).toEqual({
+      vars: { word: 'blue', style: 'plain' },
+      options: { prefix: 'Card ' },
+    });
+  });
+
   it('should handle repeat option', async () => {
     const cmdObj = { repeat: 3 };
     await doEval(cmdObj, defaultConfig, defaultConfigPath, {});
@@ -3869,22 +3942,32 @@ describe('Sharing Precedence - Comprehensive Test Coverage', () => {
       createExplicitSharingCheck(),
     );
 
-    it('should not call createShareableUrl when isSharingEnabled returns false', async () => {
-      const cmdObj = { share: true, table: false, write: false };
-      const config = {} as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
+    it.each([false, true])('prints the signed-out summary (write=%s)', async (write) => {
+      const description = 'View results: repeated case';
+      const row = createEvaluateResult({ description, repeatGroupId: 'g', repeatIndex: 0 });
+      const summary = calculateRepeatStability([row, { ...row, repeatIndex: 1, success: false }]);
       vi.mocked(isSharingEnabled).mockReturnValue(false);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
+      vi.mocked(evaluate).mockImplementationOnce(async (_suite, record) => {
+        const evaluation = record as Eval;
+        vi.spyOn(evaluation, 'getObservedRepeatStability').mockResolvedValue(summary);
+        return evaluation;
       });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
 
-      await doEval(cmdObj, config, defaultConfigPath, {});
+      const info = vi.spyOn(logger, 'info').mockImplementation(() => logger);
+      try {
+        await doEval({ share: true, table: false, write }, defaultConfig, defaultConfigPath, {});
 
-      expect(createShareableUrl).not.toHaveBeenCalled();
+        const lines = info.mock.calls.map(([message]) => String(message));
+        const completion = lines.findIndex((line) => line.includes('Eval complete'));
+        expect(completion).toBeGreaterThanOrEqual(0);
+        expect(lines[completion + 1].includes('You need to have a cloud account')).toBe(write);
+        expect(createShareableUrl).not.toHaveBeenCalled();
+        expect(info).toHaveBeenCalledWith(expect.stringContaining(description));
+        expect(info).toHaveBeenCalledWith(expect.stringContaining('Results:'));
+        expect(info).toHaveBeenCalledWith(expect.stringContaining('Duration:'));
+      } finally {
+        info.mockRestore();
+      }
     });
   });
 
