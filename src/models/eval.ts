@@ -1817,8 +1817,8 @@ export default class Eval {
 }
 
 function normalizeSummaryCount(value: unknown): number {
-  // Legacy manual ratings can leave signed counters whose sum still reflects the run count.
-  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  // Legacy manual ratings can leave signed integers whose sum still reflects the run count.
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : 0;
 }
 
 /**

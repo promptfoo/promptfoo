@@ -536,7 +536,7 @@ describe('evaluator', () => {
       },
     );
 
-    it.each(['"corrupt"', '"2"', 'null', '{}', '1e309'])(
+    it.each(['"corrupt"', '"2"', 'null', '{}', '1e309', '1e308', '0.5'])(
       'ignores malformed persisted outcome counts (%s) consistently across columns',
       async (invalidCount) => {
         const evaluation = await Eval.create({ redteam: {} }, []);

@@ -21,10 +21,16 @@ interface CountCacheEntry {
   timestamp: number;
 }
 
-// Simple in-memory cache for counts with 5-minute TTL
-const countCache = new Map<string, CountCacheEntry>();
-const pendingDistinctCounts = new Map<string, symbol>();
+// A distinct count's slot holds either a cached count or the token of its latest query.
+const countCache = new Map<string, CountCacheEntry | symbol>();
 const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+
+function getFreshCount(key: string): number | undefined {
+  const entry = countCache.get(key);
+  return typeof entry === 'object' && Date.now() - entry.timestamp < CACHE_TTL
+    ? entry.count
+    : undefined;
+}
 
 /**
  * Get the count of distinct test indices for an eval.
@@ -44,11 +50,11 @@ export async function getCachedResultsCounts(
   const counts = new Map<string, number>();
   const missingIds: string[] = [];
   for (const evalId of new Set(evalIds)) {
-    const cached = countCache.get(`distinct:${evalId}`);
-    if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
-      counts.set(evalId, cached.count);
-    } else {
+    const cached = getFreshCount(`distinct:${evalId}`);
+    if (cached === undefined) {
       missingIds.push(evalId);
+    } else {
+      counts.set(evalId, cached);
     }
   }
 
@@ -64,7 +70,7 @@ export async function getCachedResultsCounts(
     // An invalidation or newer read must prevent this snapshot from refilling the cache.
     const token = Symbol();
     for (const evalId of batch) {
-      pendingDistinctCounts.set(evalId, token);
+      countCache.set(`distinct:${evalId}`, token);
     }
     try {
       const rows = await db
@@ -78,14 +84,16 @@ export async function getCachedResultsCounts(
       for (const evalId of batch) {
         const count = batchCounts.get(evalId) ?? 0;
         counts.set(evalId, count);
-        if (pendingDistinctCounts.get(evalId) === token) {
-          countCache.set(`distinct:${evalId}`, { count, timestamp });
+        const key = `distinct:${evalId}`;
+        if (countCache.get(key) === token) {
+          countCache.set(key, { count, timestamp });
         }
       }
     } finally {
       for (const evalId of batch) {
-        if (pendingDistinctCounts.get(evalId) === token) {
-          pendingDistinctCounts.delete(evalId);
+        const key = `distinct:${evalId}`;
+        if (countCache.get(key) === token) {
+          countCache.delete(key);
         }
       }
     }
@@ -103,11 +111,11 @@ export async function getCachedResultsCounts(
  */
 export async function getTotalResultRowCount(evalId: string): Promise<number> {
   const cacheKey = `total:${evalId}`;
-  const cached = countCache.get(cacheKey);
+  const cached = getFreshCount(cacheKey);
 
-  if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
-    logger.debug(`Using cached total row count for eval ${evalId}: ${cached.count}`);
-    return cached.count;
+  if (cached !== undefined) {
+    logger.debug(`Using cached total row count for eval ${evalId}: ${cached}`);
+    return cached;
   }
 
   const db = await getDb();
@@ -134,11 +142,9 @@ export async function getTotalResultRowCount(evalId: string): Promise<number> {
 export function clearCountCache(evalId?: string) {
   if (evalId) {
     countCache.delete(`distinct:${evalId}`);
-    pendingDistinctCounts.delete(evalId);
     countCache.delete(`total:${evalId}`);
   } else {
     countCache.clear();
-    pendingDistinctCounts.clear();
   }
 }
 
