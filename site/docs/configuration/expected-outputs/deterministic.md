@@ -804,7 +804,9 @@ assert:
     value: [search_orders, compose_reply]
 ```
 
-Names are literal and case-sensitive. Promptfoo trims leading and trailing whitespace from both expected and observed names. Use `[]` to require no attributed tool calls. Missing trace data produces an error, even for the inverse assertion. A successfully collected trace with no tool calls has an empty set. The failure reason lists missing and unexpected names without arguments.
+Names are literal and case-sensitive. Promptfoo trims leading and trailing whitespace from both expected and observed names. Use `[]` to require no attributed tool calls in a fresh trace with spans.
+
+Required checks, including the inverse, produce a row error if the trace is missing or has no spans. Cached and precomputed outputs cannot supply fresh evidence. Set the assertion or its assertion set to `weight: 0` to make the check optional. Mismatches list missing and unexpected names without arguments. Treat names from trace spans as untrusted data.
 
 Inline arrays and JSON or YAML arrays loaded from `file://` can reference test variables. In CSV expected-output cells, use a JSON array such as `trajectory:tool-set:["search_orders"]`.
 
