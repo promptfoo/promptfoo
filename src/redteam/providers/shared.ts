@@ -59,7 +59,6 @@ import type { TraceContextData } from '../../tracing/traceContext';
 import type { ProviderOptions } from '../../types/providers';
 import type { TransformContext, TransformFunction } from '../../types/transform';
 import type { RedteamGradingContext } from '../grading/types';
-import type { RedteamGraderBase } from '../plugins/base';
 import type { RedteamHistoryEntry } from '../types';
 
 export const BLOCKING_QUESTION_ANALYSIS_FEATURE_FLAG_TIMESTAMP = '2025-06-16T14:49:11-07:00';
@@ -703,9 +702,23 @@ export async function getTargetResponse(
   };
 }
 
+interface TraceableRedteamGrader<TResult> {
+  id: string;
+  getResult(
+    prompt: string,
+    output: string,
+    test: AtomicTestCase,
+    provider: ApiProvider | undefined,
+    renderedValue: Assertion['value'],
+    additionalRubric?: string,
+    skipRefusalCheck?: boolean,
+    gradingContext?: RedteamGradingContext,
+  ): Promise<TResult>;
+}
+
 /** Trace every strategy grader at one boundary, including graders with custom getResult methods. */
-export function runRedteamGrader(
-  grader: Pick<RedteamGraderBase, 'id' | 'getResult'>,
+export function runRedteamGrader<TResult>(
+  grader: TraceableRedteamGrader<TResult>,
   prompt: string,
   output: string,
   test: AtomicTestCase,
