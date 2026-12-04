@@ -194,8 +194,8 @@ function getImageDataUriComparisonKey(src: string): string | undefined {
 }
 
 export function normalizeImageSrcForComparison(src: string): string {
-  const normalized = normalizeMediaText(src.trim());
-  return resolveImageSource(normalized) || normalized;
+  const trimmed = src.trim();
+  return resolveImageSource(trimmed) || trimmed;
 }
 
 function getImageSrcComparisonKeys(src: string): string[] {
@@ -510,14 +510,14 @@ function renderMarkdownOrJsonNode({
 function renderStructuredImages({
   node,
   output,
-  normalizedText,
+  text,
   primaryRenderedImageSrc,
   renderedMarkdownOutput,
   toggleLightbox,
 }: {
   node?: React.ReactNode;
   output: EvaluateTableOutput;
-  normalizedText: string;
+  text: string;
   primaryRenderedImageSrc?: string;
   renderedMarkdownOutput: boolean;
   toggleLightbox: (url?: string) => void;
@@ -531,7 +531,7 @@ function renderStructuredImages({
     addImageSrcComparisonKeys(renderedImageSrcs, primaryRenderedImageSrc);
   }
   if (renderedMarkdownOutput) {
-    for (const source of extractMarkdownImageSources(normalizedText)) {
+    for (const source of extractMarkdownImageSources(text)) {
       addImageSrcComparisonKeys(renderedImageSrcs, source);
     }
   }
@@ -577,7 +577,6 @@ function renderOutputNode({
   searchText,
   shouldHighlightSearchText,
   text,
-  normalizedText,
   renderMarkdown,
   prettifyJson,
   markdownComponents,
@@ -591,7 +590,6 @@ function renderOutputNode({
   searchText?: string;
   shouldHighlightSearchText: boolean;
   text: string;
-  normalizedText: string;
   renderMarkdown: boolean;
   prettifyJson: boolean;
   markdownComponents: React.ComponentProps<typeof ReactMarkdown>['components'];
@@ -617,11 +615,13 @@ function renderOutputNode({
       }) || node;
   }
 
-  if (!node) {
-    const shouldPreserveFormattedRendering = extractMarkdownImageSources(normalizedText).length > 0;
-    if (searchText && shouldHighlightSearchText && !shouldPreserveFormattedRendering) {
-      node = renderHighlightedTextNode(text, searchText) ?? node;
-    }
+  if (
+    !node &&
+    searchText &&
+    shouldHighlightSearchText &&
+    !extractMarkdownImageSources(text).length
+  ) {
+    node = renderHighlightedTextNode(text, searchText);
   }
 
   if (!node && !showDiffs) {
@@ -638,7 +638,7 @@ function renderOutputNode({
   return renderStructuredImages({
     node,
     output,
-    normalizedText,
+    text,
     primaryRenderedImageSrc,
     renderedMarkdownOutput,
     toggleLightbox,
@@ -1467,7 +1467,6 @@ function EvalOutputCell({
   };
 
   const text = stringifyOutputText(output.text);
-  const normalizedText = normalizeMediaText(text);
   const inlineImageSrc = resolveImageSource(text);
   const primaryRenderedImageSrc = getPrimaryRenderedImageSrc(text, inlineImageSrc);
   const outputAudioSource = resolveAudioSource(output.audio);
@@ -1488,7 +1487,6 @@ function EvalOutputCell({
     searchText,
     shouldHighlightSearchText,
     text,
-    normalizedText,
     renderMarkdown,
     prettifyJson,
     markdownComponents,
@@ -1606,7 +1604,7 @@ function EvalOutputCell({
         style={contentStyle}
       >
         <TruncatedText
-          text={node || normalizedText}
+          text={node || normalizeMediaText(text)}
           maxLength={
             renderMarkdown &&
             (output.images?.length ||

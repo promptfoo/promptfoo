@@ -7,7 +7,7 @@ import { FILE_METADATA_KEY } from '@promptfoo/providers/constants';
 import { EVAL_TABLE_MAX_PAGE_SIZE } from '@promptfoo/types/evalConstants';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import EvalOutputCell from './EvalOutputCell';
 import * as ProviderDisplayModule from './ProviderDisplay';
 import ResultsTable from './ResultsTable';
@@ -1303,6 +1303,7 @@ describe('ResultsTable Metrics Display', () => {
     it.each([
       ['https://example.com/input.mp4', 'https://example.com/input.mp4'],
       ['storageRef:video/safe.mp4', '/api/media/video/safe.mp4'],
+      ['storageRef:video/safe.mp4', '/promptfoo/api/media/video/safe.mp4', '/promptfoo'],
       ['STORAGEREF:video/safe.mp4', '/api/media/video/safe.mp4'],
       [`PROMPTFOO://BLOB/${'a'.repeat(64)}`, `/api/blobs/${'a'.repeat(64)}`],
       [`promptfoo://blob/${'A'.repeat(64)}`, `/api/blobs/${'a'.repeat(64)}`],
@@ -1325,7 +1326,13 @@ describe('ResultsTable Metrics Display', () => {
       ['storageRef:video/%252e%252e/../eval/private', null],
       ['storageRef:video/safe.mp4\n/../../eval/private', null],
       [`promptfoo://blob/${'a'.repeat(64)}\t/../../eval/private`, null],
-    ])('resolves the complete variable video reference from file metadata: %j', (value, src) => {
+    ])('resolves video variables from file metadata: %j', (value, src, basename = '') => {
+      if (basename) {
+        vi.stubEnv('VITE_PUBLIC_BASENAME', basename);
+        onTestFinished(() => {
+          vi.unstubAllEnvs();
+        });
+      }
       vi.mocked(useTableStore).mockImplementation(() =>
         createTableStore({
           table: {

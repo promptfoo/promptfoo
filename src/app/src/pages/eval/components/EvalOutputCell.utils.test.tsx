@@ -59,14 +59,11 @@ describe('normalizeImageSrcForComparison', () => {
     expect(result).toBe('plain-text-not-a-url');
   });
 
-  it('normalizes blob URIs within text containing other content', () => {
+  it('keeps comparison scoped to a complete image source', () => {
     const text =
       'Some text promptfoo://blob/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 more text';
     const result = normalizeImageSrcForComparison(text);
-    // normalizeMediaText replaces the blob URI
-    expect(result).toContain(
-      '/api/blobs/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
-    );
+    expect(result).toBe(text);
   });
 });
 

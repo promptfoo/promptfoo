@@ -9,6 +9,8 @@ const BLOB_URI_PREFIX = 'promptfoo://blob/';
 const STORAGE_REF_PREFIX = 'storageRef:';
 const BLOB_HASH_REGEX = /^[a-f0-9]{64}$/i;
 const MEDIA_REF_REGEX = /(?:promptfoo:\/\/blob\/|storageRef:)[^\s)'"`<>]+/gi;
+const LEGACY_MEDIA_PREFIX = /^\/api\/(media|blobs)\//i;
+const PATH_NAMESPACE = /^[^/\\?#]*(?:[/\\][^/\\?#]*){0,2}[/\\]?/;
 
 /** Number of items to fetch per page in the media library */
 export const MEDIA_PAGE_SIZE = 30;
@@ -82,24 +84,21 @@ export function isLegacyMediaPath(value: unknown): boolean {
   if (typeof value !== 'string' || !/^[\\/%\u0000-\u0020\u007f]/.test(value)) {
     return false;
   }
-  // Library endpoints are ordinary API links, not blob byte references.
-  if (/^\/api\/blobs\/library(?:\/evals)?\/?(?:[?#]|$)/i.test(value)) {
-    return false;
+  if (LEGACY_MEDIA_PREFIX.test(value)) {
+    // Library endpoints are ordinary API links, not blob byte references.
+    return !/^\/api\/blobs\/library(?:\/evals)?\/?(?:[?#]|$)/i.test(value);
   }
-  let path = value;
+  let prefix = value;
   for (let decodePass = 0; decodePass <= 5; decodePass++) {
-    path = path.replace(/[\u0000-\u0020\u007f]/g, '').replace(/\\/g, '/');
-    const segments = path.split(/[?#]/, 1)[0].split('/', 4);
-    if (
-      path.startsWith('/') &&
-      segments[1] &&
-      !segments[1].includes('%') &&
-      segments[1].toLowerCase() !== 'api'
-    ) {
+    // Inspect just the namespace. The remaining path may contain an inline base64 payload.
+    prefix = (PATH_NAMESPACE.exec(prefix)?.[0] ?? '')
+      .replace(/[\u0000-\u0020\u007f]/g, '')
+      .replace(/\\/g, '/');
+    const firstSegment = prefix.startsWith('/') ? prefix.split('/', 2)[1] : undefined;
+    if (firstSegment && !firstSegment.includes('%') && firstSegment.toLowerCase() !== 'api') {
       return false;
     }
-    const prefix = `${segments.slice(0, 3).join('/')}${segments.length > 3 ? '/' : ''}`;
-    if (/^\/api\/(?:media|blobs)\//i.test(prefix)) {
+    if (LEGACY_MEDIA_PREFIX.test(prefix)) {
       return true;
     }
     // Decode only the namespace for classification; malformed key escapes must
@@ -113,7 +112,7 @@ export function isLegacyMediaPath(value: unknown): boolean {
     if (decodePass === 5) {
       return prefix.startsWith('/') || prefix.startsWith('%');
     }
-    path = decoded;
+    prefix = decoded;
   }
   return false;
 }
@@ -122,11 +121,12 @@ function resolveLegacyMediaPath(uri: string): string | undefined {
   // Inspect the original path before URL parsing can remove traversal segments.
   // Query strings and fragments are URL syntax here, unlike opaque storage keys.
   const path = uri.split(/[?#]/, 1)[0];
-  const match = /^\/api\/(media|blobs)\/([\s\S]*)$/i.exec(path);
+  const match = LEGACY_MEDIA_PREFIX.exec(path);
   if (!match) {
     return undefined;
   }
-  const [, kind, key] = match;
+  const [prefix, kind] = match;
+  const key = path.slice(prefix.length);
   if (kind.toLowerCase() === 'media') {
     // Browsers trim literal trailing spaces before resolving dot segments.
     if (path === uri && key.endsWith(' ')) {
@@ -139,7 +139,6 @@ function resolveLegacyMediaPath(uri: string): string | undefined {
     if (!BLOB_HASH_REGEX.test(hash)) {
       return undefined;
     }
-    const prefix = path.slice(0, path.length - key.length);
     const trailingSlash = key.endsWith('/') ? '/' : '';
     return `${prefix}${hash.toLowerCase()}${trailingSlash}${uri.slice(path.length)}`;
   } catch {

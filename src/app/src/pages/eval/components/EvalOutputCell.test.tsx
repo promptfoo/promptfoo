@@ -214,6 +214,18 @@ describe('EvalOutputCell', () => {
     expect(window.location.pathname).toBe('/');
   });
 
+  it('normalizes media references in plain text with Markdown disabled', () => {
+    mockResultsViewSettings.renderMarkdown = false;
+    renderWithProviders(
+      <EvalOutputCell
+        {...defaultProps}
+        output={{ ...defaultProps.output, text: 'Stored at storageRef:image/example.png' }}
+      />,
+    );
+
+    expect(screen.getByText('Stored at /api/media/image/example.png')).toBeInTheDocument();
+  });
+
   it('links absolute media references in prose without nesting links or linking code', () => {
     const base = 'https://api.example.com';
     const ref = 'storageRef:images/a.png';
@@ -983,6 +995,31 @@ describe('EvalOutputCell', () => {
       'https://example.com/main.png',
       'https://example.com/secondary.png',
     ]);
+  });
+
+  it('deduplicates a Markdown storage reference containing a space', () => {
+    const base = 'https://api.example.com';
+    const src = `${base}/api/media/image/my%20image.png`;
+    const original = useApiConfig.getState().apiBaseUrl;
+    useApiConfig.setState({ apiBaseUrl: base });
+    try {
+      const { container } = renderWithProviders(
+        <EvalOutputCell
+          {...defaultProps}
+          output={{
+            ...defaultProps.output,
+            text: '![Main image](<storageRef:image/my image.png>)',
+            images: [{ data: src, mimeType: 'image/png' }],
+          }}
+        />,
+      );
+
+      expect(
+        Array.from(container.querySelectorAll('img'), (image) => image.getAttribute('src')),
+      ).toEqual([src]);
+    } finally {
+      useApiConfig.setState({ apiBaseUrl: original });
+    }
   });
 
   it('deduplicates inline image from structured images list', () => {

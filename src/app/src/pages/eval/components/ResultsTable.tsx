@@ -315,13 +315,22 @@ function renderMediaVariableCell({
 
   const { type: mediaType, format = '' } = mediaMetadata;
   const isRefValue = isMediaRef(value);
-  const normalizedValue = isRefValue || isLegacyMediaPath(value) ? resolveBlobUri(value) : value;
   const audioSource =
     mediaType === 'audio'
       ? resolveAudioSource(isRefValue ? { format, blobRef: value } : { data: value, format })
       : null;
   const imageSrc =
     mediaType === 'image' ? resolveImageSource({ data: value, format, blobRef: value }) : undefined;
+  let videoSrc: string | undefined;
+  if (mediaType === 'video' && value) {
+    if (isRefValue || isLegacyMediaPath(value)) {
+      videoSrc = resolveBlobUri(value);
+    } else {
+      videoSrc = /^(?:data:|http|\/api\/)/.test(value)
+        ? value
+        : `data:video/${format};base64,${value}`;
+    }
+  }
 
   const mediaElement =
     mediaType === 'audio' && audioSource ? (
@@ -329,19 +338,9 @@ function renderMediaVariableCell({
         <source src={audioSource.src} type={audioSource.type || 'audio/mpeg'} />
         Your browser does not support the audio element.
       </audio>
-    ) : mediaType === 'video' && normalizedValue ? (
+    ) : videoSrc ? (
       <video controls style={{ maxWidth: '100%', maxHeight: '200px' }}>
-        <source
-          src={
-            normalizedValue.startsWith('data:') ||
-            normalizedValue.startsWith('http') ||
-            isLegacyMediaPath(normalizedValue) ||
-            normalizedValue.startsWith('/api/')
-              ? normalizedValue
-              : `data:${mediaType}/${format};base64,${value}`
-          }
-          type={`video/${format || 'mp4'}`}
-        />
+        <source src={videoSrc} type={`video/${format || 'mp4'}`} />
         Your browser does not support the video element.
       </video>
     ) : mediaType === 'image' && imageSrc && toggleLightbox ? (
