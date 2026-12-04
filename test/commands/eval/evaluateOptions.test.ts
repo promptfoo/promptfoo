@@ -153,12 +153,15 @@ describe('evaluateOptions behavior', () => {
   it.each([
     { cli: [], configured: undefined, expected: 41 },
     { cli: ['--env-file'], configured: undefined, expected: undefined },
+    { cli: ['--env-file='], configured: undefined, expected: 41 },
     { cli: ['--delay', '0'], configured: 23, expected: undefined },
+    { cli: ['--delay', '17'], configured: 23, expected: 17 },
     { cli: [], configured: 23, expected: 23 },
     { cli: [], configured: 0, expected: undefined },
+    { cli: [], configured: 23, expected: undefined, nested: true },
   ])(
-    'resolves the ordinary eval delay after loading config env files ($cli, $configured)',
-    async ({ cli, configured, expected }) => {
+    'resolves eval delay after loading config env files ($cli, $configured, nested=$nested)',
+    async ({ cli, configured, expected, nested }) => {
       const restore = mockProcessEnv({ PROMPTFOO_DELAY_MS: undefined });
       try {
         const envPath = path.join(tmpDir, 'delay.env');
@@ -170,7 +173,7 @@ describe('evaluateOptions behavior', () => {
           prompts: ['test'],
         });
         const program = new Command();
-        evalCommand(program, {}, undefined);
+        evalCommand(nested ? program.command('redteam') : program, {}, undefined);
         addCommonOptionsRecursively(program);
         const flags = [...cli];
         if (flags.includes('--env-file')) {
@@ -178,7 +181,8 @@ describe('evaluateOptions behavior', () => {
           fs.writeFileSync(selected, 'PROMPTFOO_DELAY_MS=0\n');
           flags.push(selected);
         }
-        await program.parseAsync(['eval', '-c', config, '--no-table', '--no-write', ...flags], {
+        const command = nested ? ['redteam', 'eval'] : ['eval'];
+        await program.parseAsync([...command, '-c', config, '--no-table', '--no-write', ...flags], {
           from: 'user',
         });
         expect(evaluateMock).toHaveBeenCalled();

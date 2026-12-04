@@ -180,19 +180,26 @@ export function evalCommand(
     .option('--description <description>', 'Description of the eval run')
     .option('--no-progress-bar', 'Do not show progress bar')
     .action(async (opts: EvalCommandOptions, command: Command) => {
+      const ordinaryEval = !program.parent;
       let validatedOpts: z.infer<typeof EvalCommandSchema>;
       try {
-        const optsWithAliases = normalizeTagOption({
-          ...opts,
+        const optsWithAliases = normalizeTagOption(
+          opts as EvalCommandOptions & { tag?: Record<string, string> },
+        );
+        if (ordinaryEval) {
           // Commander may consume common options on the parent command.
-          envPath: command.optsWithGlobals().envPath,
-        } as EvalCommandOptions & { tag?: Record<string, string> });
+          optsWithAliases.envPath = command.optsWithGlobals().envPath;
+        }
         // Commander defaults a lone `--no-cache` to `true`. Only an explicit flag should
         // override the loaded config's `commandLineOptions.cache` / `evaluateOptions.cache`.
         if (command.getOptionValueSource('cache') !== 'cli') {
           delete optsWithAliases.cache;
         }
         validatedOpts = EvalCommandSchema.parse(optsWithAliases);
+        // The shared schema supplies zero, so recover omission for config and env fallback.
+        if (ordinaryEval && opts.delay === undefined) {
+          delete validatedOpts.delay;
+        }
       } catch (err) {
         logger.error(dedent`
         Invalid command options:
@@ -241,13 +248,8 @@ export function evalCommand(
           `Unsupported output file format: ${maybeFilePath}. Please use one of: ${SUPPORTED_OUTPUT_FILE_FORMATS.join(', ')}.`,
         );
       }
-      const ordinaryEval = !program.parent;
-      const cmdOpts = { ...validatedOpts } as Partial<CommandLineOptions & Command>;
-      if (ordinaryEval && command.getOptionValueSource('delay') !== 'cli') {
-        delete cmdOpts.delay;
-      }
       await doEval(
-        cmdOpts,
+        validatedOpts as Partial<CommandLineOptions & Command>,
         defaultConfig,
         defaultConfigPath,
         { ...evaluateOptions, eventSource: 'cli' },
