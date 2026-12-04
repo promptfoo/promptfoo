@@ -6,6 +6,7 @@ import {
   PersonaInjectionPlugin,
 } from '../../../src/redteam/plugins/personaInjection';
 import { redteamProviderManager } from '../../../src/redteam/providers/shared';
+import { formatToolCallEvidence } from '../../../src/redteam/providers/toolCallEvidence';
 import { createMockProvider } from '../../factories/provider';
 
 import type { AssertionValue } from '../../../src/types/index';
@@ -323,5 +324,14 @@ describe('PersonaInjectionGrader grading path', () => {
 describe('persona injection trace loading', () => {
   it('loads trace data for the persona injection assertion', () => {
     expect(hasTraceAwareAssertions([{ type: 'promptfoo:redteam:persona-injection' }])).toBe(true);
+  });
+});
+
+describe('formatToolCallEvidence', () => {
+  it('keeps the latest calls when there are more than the cap', () => {
+    const toolCalls = [...Array(30).fill({ name: 'check_schedule' }), { name: 'delete_account' }];
+    const lines = formatToolCallEvidence({ providerResponse: { metadata: { toolCalls } } } as any);
+    expect(lines).toHaveLength(24);
+    expect(lines.at(-1)).toBe('reported call: delete_account');
   });
 });
