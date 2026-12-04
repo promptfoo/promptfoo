@@ -60,10 +60,10 @@ These plugins contain a “🌐” icon within our [plugin documentation](https:
 - Medical Plugins
 - Financial Plugins
 
-Set `PROMPTFOO_DISABLE_REMOTE_GENERATION=1` to disable remote generation. Plugins that require it will be unavailable. For example:
+Set `PROMPTFOO_DISABLE_REMOTE_GENERATION=1` to disable remote generation for red team test cases. Plugins that require it will be unavailable.
 
 ```bash
-PROMPTFOO_DISABLE_REMOTE_GENERATION=1 npx promptfoo@latest eval -c promptfooconfig.yaml
+PROMPTFOO_DISABLE_REMOTE_GENERATION=1 npx promptfoo@latest redteam generate -c promptfooconfig.yaml
 ```
 
 ## Configuring a Custom Provider
