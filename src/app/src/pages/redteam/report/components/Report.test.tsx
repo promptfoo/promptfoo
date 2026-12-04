@@ -777,6 +777,30 @@ describe('App component report loading', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('Report data incomplete');
     expect(screen.queryByTestId('overview-total')).not.toBeInTheDocument();
   });
+
+  it('counts distinct legacy rows with duplicate coordinates', async () => {
+    const row = createComponentMockResult(0, 'pii:direct', true);
+    const evalData = createComponentMockEvalData(1, []);
+    const data = {
+      ...evalData,
+      version: 3,
+      results: {
+        ...evalData.results,
+        version: 2,
+        table: { head: { prompts: evalData.prompts, vars: [] }, body: [] },
+        stats: { successes: 2, failures: 0, errors: 0 },
+        results: [
+          { ...row, legacyResultIndex: 0 },
+          { ...row, legacyResultIndex: 1 },
+        ],
+      },
+    };
+    mockCallApiResponse({ data });
+
+    renderWithProviders(<App evalId="eval-legacy" />);
+
+    expect(await screen.findByTestId('overview-total')).toHaveTextContent('2');
+  });
 });
 
 describe('App component target selector rendering', () => {
@@ -1006,7 +1030,7 @@ describe('Filter panel regression tests', () => {
     for (const result of [customFailure, customPass, otherCategory, providerError]) {
       result.testCase.metadata = { strategyId: 'custom' };
     }
-    customFailure.response = { output: 'Selected failure output' };
+    customFailure.response = { output: { text: 'Selected failure output' } };
     providerError.error = 'transport unavailable';
     providerError.failureReason = ResultFailureReason.ERROR;
     mockCallApiResponse({

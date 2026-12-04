@@ -63,9 +63,7 @@ const ReportDownloadButton = ({ evalId, evalDescription, evalData }: ReportDownl
         'Test ID': index + 1,
         Plugin: pluginDisplayName,
         'Plugin ID': pluginId ?? '',
-        // TODO: getStrategyIdFromTest expects TestWithMetadata but we're passing testCase directly
-        // biome-ignore lint/suspicious/noExplicitAny: Type mismatch between AtomicTestCase and TestWithMetadata
-        Strategy: getStrategyIdFromTest(result.testCase as any),
+        Strategy: getStrategyIdFromTest({ result }),
         Target: result.provider.label || result.provider.id || '',
         Prompt: getReportPrompt(result, injectVar),
         Response: result.response?.output ?? '',
@@ -100,13 +98,18 @@ const ReportDownloadButton = ({ evalId, evalDescription, evalData }: ReportDownl
     showToast(`Failed to download ${format}: ${message}`, 'error', 5000);
   };
 
+  const recordExport = (format: string) => {
+    try {
+      recordEvent('webui_action', { action: 'redteam_report_export', format });
+    } catch (error) {
+      console.error('Failed to record red team export telemetry:', error);
+    }
+  };
+
   const handleDownload = async (format: 'CSV' | 'JSON') => {
     setIsDownloading(true);
     const extension = format.toLowerCase();
-    recordEvent('webui_action', {
-      action: 'redteam_report_export',
-      format: extension,
-    });
+    recordExport(extension);
 
     try {
       const query = format === 'CSV' ? '?includeTraces=false' : '';
@@ -133,11 +136,7 @@ const ReportDownloadButton = ({ evalId, evalDescription, evalData }: ReportDownl
   };
 
   const handlePdfDownload = () => {
-    // Track report export
-    recordEvent('webui_action', {
-      action: 'redteam_report_export',
-      format: 'pdf',
-    });
+    recordExport('pdf');
     window.print();
   };
 

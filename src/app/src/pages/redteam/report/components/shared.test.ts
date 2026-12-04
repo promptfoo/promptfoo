@@ -23,6 +23,16 @@ describe('getReportPrompt', () => {
     expect(getReportPrompt(result, 'prompt')).toBe('final');
   });
 
+  it('ignores malformed response metadata when selecting the final prompt', () => {
+    const result = {
+      response: { metadata: { redteamFinalPrompt: { invalid: true } } },
+      metadata: { redteamFinalPrompt: 'saved final prompt' },
+      vars: { prompt: 'initial prompt' },
+    } as unknown as Parameters<typeof getReportPrompt>[0];
+
+    expect(getReportPrompt(result, 'prompt')).toBe('saved final prompt');
+  });
+
   it('falls back from an empty array variable', () => {
     const result = {
       response: {},

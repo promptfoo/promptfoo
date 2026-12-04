@@ -15,9 +15,10 @@ vi.mock('@app/utils/api');
 vi.mock('@app/hooks/useCustomPoliciesMap', () => ({
   useCustomPoliciesMap: () => ({}),
 }));
+const { recordEvent } = vi.hoisted(() => ({ recordEvent: vi.fn() }));
 vi.mock('@app/hooks/useTelemetry', () => ({
   useTelemetry: () => ({
-    recordEvent: vi.fn(),
+    recordEvent,
   }),
 }));
 
@@ -85,6 +86,21 @@ describe('ReportDownloadButton', () => {
     const jsonBlob = getDownloadedBlob();
     expect(jsonBlob.type).toBe('application/json;charset=utf-8;');
     expect(await jsonBlob.text()).toBe(JSON.stringify(fullEvalData, null, 2));
+  });
+
+  it('downloads the report even if export telemetry throws', async () => {
+    recordEvent.mockImplementationOnce(() => {
+      throw new Error('Telemetry unavailable');
+    });
+    mockCallApiResponse({ data: compactEvalData });
+    const user = userEvent.setup();
+    renderDownloadButton();
+
+    await user.click(screen.getByRole('button', { name: 'download report' }));
+    await user.click(await screen.findByText('JSON'));
+
+    await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob)));
+    expect(screen.getByRole('button', { name: 'download report' })).toBeEnabled();
   });
 
   it.each(['CSV', 'JSON'])(

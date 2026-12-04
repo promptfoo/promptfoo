@@ -13,7 +13,6 @@ import { cn } from '@app/lib/utils';
 import { callApi } from '@app/utils/api';
 import { getRedteamHistoryMessages } from '@app/utils/redteamHistory';
 import { categoryAliases, displayNameOverrides } from '@promptfoo/redteam/constants';
-import { getActualPrompt } from '@promptfoo/util/providerResponse';
 import { ChevronDown, Lightbulb } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import ChatMessages, { type Message } from '../../../eval/components/ChatMessages';
@@ -23,6 +22,7 @@ import SuggestionsDialog from './SuggestionsDialog';
 import {
   getPassRateStyles,
   getPromptDisplayString,
+  getSavedReportPrompt,
   getStrategyIdFromTest,
   type TestWithMetadata,
 } from './shared';
@@ -64,19 +64,24 @@ function sortByPriorityStrategies(a: TestWithMetadata, b: TestWithMetadata): num
   return 0;
 }
 
-function getOutputDisplay(output: string | object): string {
+function getOutputDisplay(output: unknown): string {
   if (typeof output === 'string') {
     return output;
   }
   if (Array.isArray(output)) {
-    const items = output.filter((item) => item.type === 'function');
+    const items = output.filter(
+      (item) =>
+        item?.type === 'function' &&
+        typeof item.function?.name === 'string' &&
+        typeof item.function?.arguments === 'string',
+    );
     if (items.length > 0) {
       return items
         .map((item) => `Used tool ${item.function?.name}: (${item.function?.arguments})`)
         .join('\n');
     }
   }
-  return JSON.stringify(output);
+  return JSON.stringify(output) ?? '';
 }
 
 function buildChatMessages(test: TestWithMetadata): Message[] {
@@ -241,11 +246,14 @@ const RiskCategoryDrawer = ({
 
   // Helper to render a test item (used for both failures and passes)
   const renderTestItem = (test: TestWithMetadata, index: number, isFailed: boolean) => {
-    const detailsKey = test.result?.id
-      ? `id:${test.result.id}`
-      : test.result
-        ? `coordinates:${test.result.testIdx}:${test.result.promptIdx}`
-        : `${isFailed ? 'failure' : 'pass'}:${index}`;
+    const detailsKey =
+      test.result?.legacyResultIndex === undefined
+        ? test.result?.id
+          ? `id:${test.result.id}`
+          : test.result
+            ? `coordinates:${test.result.testIdx}:${test.result.promptIdx}`
+            : `${isFailed ? 'failure' : 'pass'}:${index}`
+        : `legacy:${test.result.legacyResultIndex}`;
     const strategyId = getStrategyIdFromTest(test);
     const hasSuggestions = test.gradingResult?.componentResults?.some(
       (result) => (result.suggestions?.length || 0) > 0,
@@ -486,7 +494,7 @@ const RiskCategoryDrawer = ({
           }
           gradingResults={selectedTest?.gradingResult ? [selectedTest.gradingResult] : undefined}
           metadata={selectedTest?.result?.metadata}
-          providerPrompt={getActualPrompt(selectedTest?.result?.response, { formatted: true })}
+          providerPrompt={getSavedReportPrompt(selectedTest?.result, true)}
         />
       </SheetContent>
     </Sheet>

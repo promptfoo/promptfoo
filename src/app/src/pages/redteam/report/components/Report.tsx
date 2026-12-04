@@ -36,9 +36,7 @@ import {
   getTokenUsageTotal,
 } from '@app/utils/tokenUsage';
 import {
-  type EvaluateResult,
   type EvaluateSummaryV2,
-  type GradingResult,
   isProviderOptions,
   type ResultsFile,
   type SharedResults,
@@ -84,41 +82,6 @@ function buildStrategyStats(
     });
   }
   return stats;
-}
-
-function forEachReportResult(
-  evalData: ResultsFile,
-  selectedPromptIndex: number,
-  kind: 'failures' | 'passes',
-  onResult: (result: EvaluateResult, pluginId: string) => void,
-) {
-  const prompts =
-    (evalData.version >= 4
-      ? evalData.prompts
-      : (evalData.results as EvaluateSummaryV2).table.head.prompts) || [];
-  const selectedPrompt = prompts[selectedPromptIndex];
-
-  evalData?.results.results.forEach((result) => {
-    // Filter by selected target/provider if multiple targets exist
-    if (prompts.length > 1 && selectedPrompt && result.promptIdx !== selectedPromptIndex) {
-      return;
-    }
-
-    const pluginId = getPluginIdFromResult(result);
-    if (!pluginId) {
-      console.warn(`Could not get ${kind} for plugin ${pluginId}`);
-      return;
-    }
-
-    // Exclude results with errors from being counted as results
-    // TODO: Errors which arise while grading may be mis-classified as ResultFailureReason.ASSERT
-    // and leak past this check. Check `result.gradingResult.reason` for errors e.g. "API call error: *".
-    if (result.error && result.failureReason === ResultFailureReason.ERROR) {
-      return;
-    }
-
-    onResult(result, pluginId);
-  });
 }
 
 interface ReportProps {
@@ -268,57 +231,40 @@ const App = ({ evalId: requestedEvalId, embedded, onActionsReady }: ReportProps)
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
-  const failuresByPlugin = useMemo(() => {
+  const { failuresByPlugin, passesByPlugin } = useMemo(() => {
+    const failuresByPlugin: Record<string, TestWithMetadata[]> = {};
+    const passesByPlugin: Record<string, TestWithMetadata[]> = {};
     if (!evalData) {
-      return {};
+      return { failuresByPlugin, passesByPlugin };
     }
 
-    const failures: Record<
-      string,
-      { prompt: string; output: string; gradingResult?: GradingResult; result?: EvaluateResult }[]
-    > = {};
-    forEachReportResult(evalData, selectedPromptIndex, 'failures', (result, pluginId) => {
-      if (!result.success) {
-        if (!failures[pluginId]) {
-          failures[pluginId] = [];
-        }
-        // Backwards compatibility for old evals that used 'query' instead of 'prompt'. 2024-12-12
-        const injectVar = evalData.config.redteam?.injectVar ?? 'prompt';
-        failures[pluginId].push({
-          prompt: getReportPrompt(result, injectVar),
-          output: result.response?.output,
-          gradingResult: result.gradingResult || undefined,
-          result,
-        });
+    const prompts =
+      (evalData.version >= 4
+        ? evalData.prompts
+        : (evalData.results as EvaluateSummaryV2).table.head.prompts) || [];
+    const filterByTarget = prompts.length > 1 && prompts[selectedPromptIndex];
+    const injectVar = evalData.config.redteam?.injectVar ?? 'prompt';
+    for (const result of evalData.results.results) {
+      if (filterByTarget && result.promptIdx !== selectedPromptIndex) {
+        continue;
       }
-    });
-    return failures;
-  }, [evalData, selectedPromptIndex]);
+      if (result.error && result.failureReason === ResultFailureReason.ERROR) {
+        continue;
+      }
+      const pluginId = getPluginIdFromResult(result);
+      if (!pluginId) {
+        continue;
+      }
 
-  const passesByPlugin = useMemo(() => {
-    if (!evalData) {
-      return {};
+      const groups = result.success ? passesByPlugin : failuresByPlugin;
+      (groups[pluginId] ??= []).push({
+        prompt: getReportPrompt(result, injectVar),
+        output: result.response?.output,
+        gradingResult: result.gradingResult ?? undefined,
+        result,
+      });
     }
-
-    const passes: Record<
-      string,
-      { prompt: string; output: string; gradingResult?: GradingResult; result?: EvaluateResult }[]
-    > = {};
-    forEachReportResult(evalData, selectedPromptIndex, 'passes', (result, pluginId) => {
-      if (result.success) {
-        if (!passes[pluginId]) {
-          passes[pluginId] = [];
-        }
-        const injectVar = evalData.config.redteam?.injectVar ?? 'prompt';
-        passes[pluginId].push({
-          prompt: getReportPrompt(result, injectVar),
-          output: result.response?.output,
-          gradingResult: result.gradingResult || undefined,
-          result,
-        });
-      }
-    });
-    return passes;
+    return { failuresByPlugin, passesByPlugin };
   }, [evalData, selectedPromptIndex]);
 
   const categoryStats = useMemo(() => {
@@ -391,10 +337,10 @@ const App = ({ evalId: requestedEvalId, embedded, onActionsReady }: ReportProps)
 
   const filterReportTests = useCallback(
     (testsByPlugin: typeof failuresByPlugin, excludedStatus: 'pass' | 'fail') => {
-      if (!testsByPlugin) {
-        return {} as typeof failuresByPlugin;
+      if (statusFilter === excludedStatus) {
+        return {};
       }
-
+      const search = searchQuery.toLowerCase();
       const filtered: typeof failuresByPlugin = {};
 
       Object.entries(testsByPlugin).forEach(([pluginId, tests]) => {
@@ -402,15 +348,12 @@ const App = ({ evalId: requestedEvalId, embedded, onActionsReady }: ReportProps)
           return;
         }
 
-        if (statusFilter === excludedStatus) {
-          return;
-        }
-
         const filteredTests = tests.filter((test) => {
-          if (searchQuery) {
-            const searchLower = searchQuery.toLowerCase();
-            const promptMatches = test.prompt?.toLowerCase().includes(searchLower);
-            const outputMatches = test.output?.toLowerCase().includes(searchLower);
+          if (search) {
+            const output =
+              typeof test.output === 'string' ? test.output : JSON.stringify(test.output);
+            const promptMatches = test.prompt.toLowerCase().includes(search);
+            const outputMatches = output?.toLowerCase().includes(search);
             if (!promptMatches && !outputMatches) {
               return false;
             }
@@ -676,9 +619,12 @@ const App = ({ evalId: requestedEvalId, embedded, onActionsReady }: ReportProps)
     (evalData.results.stats?.successes ?? 0) +
     (evalData.results.stats?.failures ?? 0) +
     (evalData.results.stats?.errors ?? 0);
-  const detailedResultCount = new Set(
-    evalData.results.results.map(({ testIdx, promptIdx }) => [testIdx, promptIdx].join(':')),
-  ).size;
+  // Legacy array positions identify distinct rows even when coordinates repeat.
+  const detailedResultCount =
+    evalData.version < 4
+      ? evalData.results.results.length
+      : new Set(evalData.results.results.map(({ testIdx, promptIdx }) => `${testIdx}:${promptIdx}`))
+          .size;
   if (savedResultCount > detailedResultCount) {
     return (
       <div className="flex h-screen flex-col items-center justify-center p-6">

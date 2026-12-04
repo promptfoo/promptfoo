@@ -54,6 +54,29 @@ export function reportConfigProjection() {
   )`.mapWith(evalsTable.config);
 }
 
+export function reportPromptList(value: SQLWrapper): SQL {
+  const prompt = sql`report_prompt.value`;
+  return sql`CASE WHEN json_valid(${value}) AND json_type(${value}) = 'array' THEN (
+    SELECT json_group_array(
+      CASE WHEN report_prompt.type = 'object' THEN json_object(
+        'id', ${jsonTextOrNull(prompt, '$.id')},
+        'raw', ${jsonBoundedTextOrNull(prompt, '$.raw')},
+        'label', ${jsonBoundedTextOrNull(prompt, '$.label')},
+        'display', ${jsonBoundedTextOrNull(prompt, '$.display')},
+        'provider', ${jsonBoundedTextOrNull(prompt, '$.provider')},
+        'metrics', json_object(
+          'testPassCount', ${jsonNumberOrNull(prompt, '$.metrics.testPassCount')},
+          'testFailCount', ${jsonNumberOrNull(prompt, '$.metrics.testFailCount')},
+          'testErrorCount', ${jsonNumberOrNull(prompt, '$.metrics.testErrorCount')},
+          'testCacheHitCount', ${jsonNumberOrNull(prompt, '$.metrics.testCacheHitCount')},
+          'tokenUsage', json_extract(${prompt}, '$.metrics.tokenUsage')
+        )
+      ) ELSE json('{}') END
+      ORDER BY report_prompt.key
+    ) FROM json_each(${value}) AS report_prompt
+  ) ELSE json('[]') END`;
+}
+
 function jsonObjectOrEmpty(value: SQLWrapper): SQL {
   return sql`CASE WHEN json_valid(${value}) THEN CASE WHEN json_type(${value}) = 'object' THEN ${value} ELSE json('{}') END ELSE json('{}') END`;
 }
@@ -110,7 +133,7 @@ function jsonSuggestionsOrNull(value: SQLWrapper, path: string): SQL<string | nu
     THEN (
       SELECT json_group_array(
         json_object(
-          'type', json_extract(report_suggestion.value, '$.type'),
+          'type', ${jsonBoundedTextOrNull(sql`report_suggestion.value`, '$.type')},
           'action', json_extract(report_suggestion.value, '$.action'),
           'value', substr(json_extract(report_suggestion.value, '$.value'), 1, ${MAX_REPORT_TEXT_LENGTH})
         )
@@ -184,21 +207,15 @@ export async function selectReportRows(
     >`CASE WHEN json_type(${validPromptJson}, '$.id') = 'text' THEN json_extract(${validPromptJson}, '$.id') ELSE NULL END`,
     promptRaw: stripFlags.shouldStripPromptText
       ? sql<string | null>`'[prompt stripped]'`
-      : sql<
-          string | null
-        >`CASE WHEN json_type(${validPromptJson}, '$.raw') = 'text' THEN substr(json_extract(${validPromptJson}, '$.raw'), 1, ${MAX_REPORT_TEXT_LENGTH}) ELSE NULL END`,
+      : jsonBoundedTextOrNull(validPromptJson, '$.raw'),
     promptLabel: stripFlags.shouldStripPromptText
       ? sql<string | null>`'[prompt stripped]'`
-      : sql<
-          string | null
-        >`CASE WHEN json_type(${validPromptJson}, '$.label') = 'text' THEN substr(json_extract(${validPromptJson}, '$.label'), 1, ${MAX_REPORT_TEXT_LENGTH}) ELSE NULL END`,
+      : jsonBoundedTextOrNull(validPromptJson, '$.label'),
     promptDisplay: stripFlags.shouldStripPromptText
       ? sql<
           string | null
         >`CASE WHEN json_type(${validPromptJson}, '$.display') = 'text' THEN '[prompt stripped]' ELSE NULL END`
-      : sql<
-          string | null
-        >`CASE WHEN json_type(${validPromptJson}, '$.display') = 'text' THEN substr(json_extract(${validPromptJson}, '$.display'), 1, ${MAX_REPORT_TEXT_LENGTH}) ELSE NULL END`,
+      : jsonBoundedTextOrNull(validPromptJson, '$.display'),
     vars: stripFlags.shouldStripTestVars
       ? sql<string | null>`NULL`
       : sql<string | null>`(
@@ -231,7 +248,11 @@ export async function selectReportRows(
       : jsonBoundedValueOrNull(validResponseJson, '$.output'),
     responsePrompt: stripFlags.shouldStripPromptText
       ? sql<string | null>`NULL`
-      : jsonBoundedValueOrNull(validResponseJson, '$.prompt'),
+      : sql<string | null>`CASE
+          WHEN json_type(${validResponseJson}, '$.prompt') = 'text'
+            OR json_array_length(${validResponseJson}, '$.prompt') > 0
+          THEN ${jsonBoundedValueOrNull(validResponseJson, '$.prompt')}
+        END`,
     responseRedteamFinalPrompt:
       stripFlags.shouldStripMetadata || stripFlags.shouldStripPromptText
         ? sql<string | null>`NULL`
@@ -255,14 +276,10 @@ export async function selectReportRows(
       : jsonNumberOrNull(validGradingResultJson, '$.score'),
     gradingReason: stripFlags.shouldStripGradingResult
       ? sql<string | null>`NULL`
-      : sql<string | null>`CASE
-              WHEN json_type(${validGradingResultJson}, '$.reason') = 'text'
-              THEN substr(json_extract(${validGradingResultJson}, '$.reason'), 1, ${MAX_REPORT_TEXT_LENGTH})
-              ELSE NULL
-            END`,
+      : jsonBoundedTextOrNull(validGradingResultJson, '$.reason'),
     gradingAssertionType: stripFlags.shouldStripGradingResult
       ? sql<string | null>`NULL`
-      : jsonTextOrNull(validGradingResultJson, '$.assertion.type'),
+      : jsonBoundedTextOrNull(validGradingResultJson, '$.assertion.type'),
     gradingAssertionMetric: stripFlags.shouldStripGradingResult
       ? sql<string | null>`NULL`
       : jsonTextOrNull(validGradingResultJson, '$.assertion.metric'),
@@ -302,18 +319,14 @@ export async function selectReportRows(
                   json_object(
                     'pass', ${jsonBooleanOrNull(validReportComponentJson, '$.pass')},
                     'score', ${jsonNumberOrNull(validReportComponentJson, '$.score')},
-                    'reason', CASE
-                      WHEN json_type(${validReportComponentJson}, '$.reason') = 'text'
-                      THEN substr(json_extract(${validReportComponentJson}, '$.reason'), 1, ${MAX_REPORT_TEXT_LENGTH})
-                      ELSE NULL
-                    END
+                    'reason', ${jsonBoundedTextOrNull(validReportComponentJson, '$.reason')}
                   ),
                   CASE
                     WHEN json_type(${validReportComponentJson}, '$.assertion') = 'object'
                     THEN json_object(
                       'assertion',
                       json_object(
-                        'type', ${jsonTextOrNull(validReportComponentJson, '$.assertion.type')},
+                        'type', ${jsonBoundedTextOrNull(validReportComponentJson, '$.assertion.type')},
                         'metric', ${jsonTextOrNull(validReportComponentJson, '$.assertion.metric')}
                       )
                     )

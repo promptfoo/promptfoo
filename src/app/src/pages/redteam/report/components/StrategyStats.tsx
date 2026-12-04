@@ -92,12 +92,17 @@ const DrawerContent = ({
     };
   }, [succeededAttacksByPlugin, failedAttacksByPlugin, selectedStrategy]);
 
-  const getOutputDisplay = (output: string | object) => {
+  const getOutputDisplay = (output: unknown) => {
     if (typeof output === 'string') {
       return output;
     }
     if (Array.isArray(output)) {
-      const items = output.filter((item) => item.type === 'function');
+      const items = output.filter(
+        (item) =>
+          item?.type === 'function' &&
+          typeof item.function?.name === 'string' &&
+          typeof item.function?.arguments === 'string',
+      );
       if (items.length > 0) {
         return (
           <>

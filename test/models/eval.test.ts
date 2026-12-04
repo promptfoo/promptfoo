@@ -1365,13 +1365,22 @@ describe('evaluator', () => {
           tokenUsage: { total: 12, numRequests: 2, incurredTokenUsage: { total: 5 } },
         },
       };
+      const longPrompt = 'saved target prompt '.repeat(2_000);
+      saved.prompts[0].raw = longPrompt;
+      saved.vars = [];
       await saved.save();
       const resultProjection = 'redteamReport';
+      const backfill = vi.spyOn(EvalQueries, 'getVarsFromEval');
       const compact = await Eval.findById(saved.id, { resultProjection });
+      expect(backfill).not.toHaveBeenCalled();
+      backfill.mockRestore();
       expect(compact?.config.metadata).not.toHaveProperty('notes');
+      expect(compact?.prompts[0].raw).toBe(longPrompt.slice(0, 10_240));
       const report = await compact!.toResultsFile({ resultProjection, includeTraces: false });
       expect(report.config).not.toHaveProperty('metadata');
+      expect(report.results.stats).toMatchObject({ successes: 1, failures: 1 });
       expect(report.results.stats.tokenUsage).toMatchObject({
+        total: 20,
         generation: { total: 12, numRequests: 2 },
         incurredTokenUsage: { generation: { total: 5 } },
       });
@@ -1805,6 +1814,8 @@ describe('evaluator', () => {
           }),
         ],
       });
+      const longPrompt = 'legacy target prompt '.repeat(2_000);
+      legacy.table.head.prompts = [createCompletedPrompt(longPrompt, { label: 'Legacy target' })];
       const evalId = await writeResultsToDatabase(legacy, {});
       const db = await getDb();
       const originalExecute = db.$client.execute.bind(db.$client);
@@ -1832,7 +1843,13 @@ describe('evaluator', () => {
       });
       expect(returned.join('')).not.toContain('HISTORY_ONLY_PAYLOAD');
       expect(returned.join('')).not.toContain(longOutput);
+      expect(returned.join('')).not.toContain(longPrompt);
       expect(returned.join('').length).toBeLessThan(30_000);
+      expect(compact?.result.results).toMatchObject({
+        table: {
+          head: { prompts: [{ raw: longPrompt.slice(0, 10_240), label: 'Legacy target' }] },
+        },
+      });
       const detail = await Eval.getResultByIdAndIndices(evalId, 7, 0, 'legacy-projection-row');
       expect(detail?.response?.output).toBe(longOutput);
       expect(detail?.metadata?.redteamHistory).toEqual(history);
@@ -3024,9 +3041,13 @@ describe('evaluator', () => {
         } as unknown as Partial<EvaluateResult>),
         createEvaluateResult({
           testIdx: 1,
-          response: { output: 'valid fallback output' },
+          response: {
+            output: 'valid fallback output',
+            prompt: [],
+            metadata: { redteamFinalPrompt: { invalid: 'RESPONSE_FINAL_PROMPT_SECRET' } },
+          },
           metadata: { redteamFinalPrompt: 'VALID_RESULT_FINAL_FALLBACK' },
-        }),
+        } as unknown as Partial<EvaluateResult>),
       ];
 
       const persistedEval = await EvalFactory.create({ numResults: 0 });
@@ -3056,7 +3077,11 @@ describe('evaluator', () => {
         expect(fullMalformedFallback.metadata?.redteamFinalPrompt).toEqual({
           secret: 'RESULT_FINAL_PROMPT_SECRET',
         });
-        expect(fullValidFallback.response).toEqual({ output: 'valid fallback output' });
+        expect(fullValidFallback.response).toEqual({
+          output: 'valid fallback output',
+          prompt: [],
+          metadata: { redteamFinalPrompt: { invalid: 'RESPONSE_FINAL_PROMPT_SECRET' } },
+        });
         expect(fullValidFallback.metadata?.redteamFinalPrompt).toBe('VALID_RESULT_FINAL_FALLBACK');
       }
     });

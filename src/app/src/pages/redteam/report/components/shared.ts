@@ -3,7 +3,6 @@ import {
   deserializePolicyIdFromMetric,
   isPolicyMetric,
 } from '@promptfoo/redteam/plugins/policy/utils';
-import { getActualPrompt } from '@promptfoo/util/providerResponse';
 import type { EvaluateResult, GradingResult } from '@promptfoo/types';
 
 // TODO(ian): Need a much easier way to get the pluginId (and strategyId) from a result
@@ -14,7 +13,7 @@ import type { EvaluateResult, GradingResult } from '@promptfoo/types';
  */
 export interface TestWithMetadata {
   prompt: string;
-  output: string;
+  output: unknown;
   gradingResult?: GradingResult;
   result?: EvaluateResult;
   metadata?: {
@@ -56,25 +55,37 @@ export function getPromptDisplayString(prompt: string): string {
   return prompt;
 }
 
-export function getReportPrompt(result: EvaluateResult, injectVar: string): string {
-  const actualPrompt =
-    typeof result.response?.prompt === 'string'
-      ? result.response.prompt
-      : getActualPrompt(result.response);
-  if (actualPrompt !== undefined) {
+export function getSavedReportPrompt(
+  result: EvaluateResult | undefined,
+  formatted = false,
+): string | undefined {
+  const actualPrompt = result?.response?.prompt;
+  if (typeof actualPrompt === 'string') {
     return actualPrompt;
   }
-
-  if (typeof result.metadata?.redteamFinalPrompt === 'string') {
-    return result.metadata.redteamFinalPrompt;
+  if (Array.isArray(actualPrompt) && actualPrompt.length > 0) {
+    return JSON.stringify(actualPrompt, null, formatted ? 2 : undefined);
   }
+  const responseFinalPrompt = result?.response?.metadata?.redteamFinalPrompt;
+  if (typeof responseFinalPrompt === 'string') {
+    return responseFinalPrompt;
+  }
+  const finalPrompt = result?.metadata?.redteamFinalPrompt;
+  return typeof finalPrompt === 'string' ? finalPrompt : undefined;
+}
 
+export function getReportPrompt(result: EvaluateResult, injectVar: string): string {
+  const savedPrompt = getSavedReportPrompt(result);
+  if (savedPrompt !== undefined) {
+    return savedPrompt;
+  }
+  const vars = result.vars ?? {};
   const candidateVars = [injectVar, 'query', 'prompt', 'question'];
   for (const key of new Set(candidateVars)) {
-    if (!Object.prototype.hasOwnProperty.call(result.vars, key)) {
+    if (!Object.prototype.hasOwnProperty.call(vars, key)) {
       continue;
     }
-    const value = stringifyReportValue(result.vars?.[key]);
+    const value = stringifyReportValue(vars[key]);
     if (value) {
       return value;
     }
@@ -83,19 +94,23 @@ export function getReportPrompt(result: EvaluateResult, injectVar: string): stri
   return result.prompt.raw;
 }
 
-export function getStrategyIdFromTest(test: TestWithMetadata): string {
-  // Check metadata directly on test
-  if (test.metadata?.strategyId) {
-    return test.metadata.strategyId as string;
+export function getStrategyIdFromTest(test: Pick<TestWithMetadata, 'metadata' | 'result'>): string {
+  const directStrategyId = test.metadata?.strategyId;
+  if (typeof directStrategyId === 'string' && directStrategyId) {
+    return directStrategyId;
   }
+  const strategyId = test.result?.testCase?.metadata?.strategyId;
+  return typeof strategyId === 'string' && strategyId ? strategyId : 'basic';
+}
 
-  // Check metadata from test.result.testCase
-  if (test.result?.testCase?.metadata?.strategyId) {
-    return test.result.testCase.metadata.strategyId as string;
+function getPluginIdFromAlias(alias: unknown): string | undefined {
+  if (
+    typeof alias === 'string' &&
+    Object.prototype.hasOwnProperty.call(categoryAliasesReverse, alias)
+  ) {
+    return categoryAliasesReverse[alias as keyof typeof categoryAliases];
   }
-
-  // Default fallback
-  return 'basic';
+  return undefined;
 }
 
 export function getPluginIdFromResult(result: EvaluateResult): string | null {
@@ -117,13 +132,17 @@ export function getPluginIdFromResult(result: EvaluateResult): string | null {
     return testCasePluginId;
   }
 
-  const harmCategory = result.vars?.harmCategory || result.metadata?.harmCategory;
-  if (harmCategory) {
-    return categoryAliasesReverse[harmCategory as keyof typeof categoryAliases];
+  for (const category of [result.vars?.harmCategory, result.metadata?.harmCategory]) {
+    const pluginId = getPluginIdFromAlias(category);
+    if (pluginId) {
+      return pluginId;
+    }
   }
 
-  const metricNames =
-    result.gradingResult?.componentResults?.map((result) => result.assertion?.metric) || [];
+  const components = result.gradingResult?.componentResults;
+  const metricNames = Array.isArray(components)
+    ? components.map((component) => component?.assertion?.metric)
+    : [];
 
   for (const metric of metricNames) {
     if (typeof metric !== 'string' || !metric) {
@@ -135,11 +154,9 @@ export function getPluginIdFromResult(result: EvaluateResult): string | null {
       return deserializePolicyIdFromMetric(metric);
     }
 
-    const metricParts = metric.split('/');
-    const baseName = metricParts[0];
-
-    if (baseName && categoryAliasesReverse[baseName as keyof typeof categoryAliases]) {
-      return categoryAliasesReverse[baseName as keyof typeof categoryAliases];
+    const pluginId = getPluginIdFromAlias(metric.split('/')[0]);
+    if (pluginId) {
+      return pluginId;
     }
   }
 

@@ -86,6 +86,7 @@ import {
   jsonObjectFieldOrEmpty,
   MAX_REPORT_TEXT_LENGTH,
   reportConfigProjection,
+  reportPromptList,
   selectReportRows,
 } from './redteamReportSql';
 
@@ -146,7 +147,7 @@ function projectSuggestionsForRedteamReport(
       }
       return [
         {
-          type: suggestion.type,
+          type: suggestion.type.slice(0, MAX_REPORT_TEXT_LENGTH),
           action: suggestion.action,
           value: suggestion.value.slice(0, MAX_REPORT_TEXT_LENGTH),
         },
@@ -163,7 +164,7 @@ function projectAssertionForRedteamReport(
   }
 
   return {
-    type: assertion.type,
+    type: assertion.type.slice(0, MAX_REPORT_TEXT_LENGTH),
     ...(typeof assertion.metric === 'string' && { metric: assertion.metric }),
   } as GradingResult['assertion'];
 }
@@ -437,12 +438,11 @@ function createRedteamReportResponse(
       : row.responseOutput !== null && {
           output: parseJsonFragment(row.responseOutput),
         }),
-    ...(!stripFlags.shouldStripPromptText &&
-      row.responsePrompt !== null && {
-        prompt: parseJsonFragment<NonNullable<EvaluateResult['response']>['prompt']>(
-          row.responsePrompt,
-        ),
-      }),
+    ...(row.responsePrompt !== null && {
+      prompt: parseJsonFragment<NonNullable<EvaluateResult['response']>['prompt']>(
+        row.responsePrompt,
+      ),
+    }),
     ...(row.responsePrompt === null &&
       redteamFinalPrompt !== null && { metadata: { redteamFinalPrompt } }),
   };
@@ -593,23 +593,27 @@ function projectResultForRedteamReport(
     ? { ...allowlistedMetadata, ...derivedIdentity }
     : allowlistedMetadata;
 
-  const redteamFinalPromptCandidate =
-    result.response?.metadata?.redteamFinalPrompt ?? metadata?.redteamFinalPrompt;
+  const responseFinalPrompt = result.response?.metadata?.redteamFinalPrompt;
+  const finalPrompt =
+    typeof responseFinalPrompt === 'string' ? responseFinalPrompt : metadata?.redteamFinalPrompt;
   const redteamFinalPrompt =
-    stripFlags.shouldStripMetadata || stripFlags.shouldStripPromptText
+    stripFlags.shouldStripMetadata ||
+    stripFlags.shouldStripPromptText ||
+    typeof finalPrompt !== 'string'
       ? undefined
-      : typeof redteamFinalPromptCandidate === 'string'
-        ? redteamFinalPromptCandidate.slice(0, MAX_REPORT_TEXT_LENGTH)
-        : undefined;
-  const responsePrompt = boundReportValue(result.response?.prompt);
-  const hasResponsePrompt = !stripFlags.shouldStripPromptText && responsePrompt !== undefined;
+      : finalPrompt.slice(0, MAX_REPORT_TEXT_LENGTH);
+  const responsePrompt = result.response?.prompt;
+  const hasResponsePrompt =
+    !stripFlags.shouldStripPromptText &&
+    (typeof responsePrompt === 'string' ||
+      (Array.isArray(responsePrompt) && responsePrompt.length > 0));
   const response =
     result.response || redteamFinalPrompt !== undefined
       ? {
           ...(result.response && stripFlags.shouldStripResponseOutput
             ? { output: '[output stripped]' }
             : { output: boundReportValue(result.response?.output) }),
-          ...(hasResponsePrompt && { prompt: responsePrompt }),
+          ...(hasResponsePrompt && { prompt: boundReportValue(responsePrompt) }),
           ...(!hasResponsePrompt &&
             redteamFinalPrompt !== undefined && { metadata: { redteamFinalPrompt } }),
         }
@@ -1259,20 +1263,34 @@ export default class Eval {
     const db = await getDb();
 
     const columns = getTableColumns(evalsTable);
-    const results =
-      options.resultProjection === 'redteamReport'
-        ? sql`CASE WHEN json_valid(${evalsTable.results}) THEN json_object('durationMs', json_extract(${evalsTable.results}, '$.durationMs'), 'generationDurationMs', json_extract(${evalsTable.results}, '$.generationDurationMs'), 'evaluationDurationMs', json_extract(${evalsTable.results}, '$.evaluationDurationMs'), 'stats', json_extract(${evalsTable.results}, '$.stats'), 'table', json_object('head', json_extract(${evalsTable.results}, '$.table.head'), 'body', json('[]')), 'results', json('[]')) ELSE '{}' END`.mapWith(
-            evalsTable.results,
-          )
-        : evalsTable.results;
+    const compact = options.resultProjection === 'redteamReport';
+    const storedResults = evalsTable.results;
+    const results = compact
+      ? sql`CASE WHEN json_valid(${storedResults}) THEN json_object(
+          'durationMs', json_extract(${storedResults}, '$.durationMs'),
+          'generationDurationMs', json_extract(${storedResults}, '$.generationDurationMs'),
+          'evaluationDurationMs', json_extract(${storedResults}, '$.evaluationDurationMs'),
+          'stats', json_extract(${storedResults}, '$.stats'),
+          'table', CASE WHEN json_type(${storedResults}, '$.table.head') = 'object'
+            THEN json_object(
+              'head', json_object(
+                'prompts', json(${reportPromptList(sql`json_extract(${storedResults}, '$.table.head.prompts')`)}),
+                'vars', COALESCE(json_extract(${storedResults}, '$.table.head.vars'), json('[]'))
+              ),
+              'body', json('[]')
+            )
+          END,
+          'results', json('[]')
+        ) ELSE '{}' END`.mapWith(storedResults)
+      : storedResults;
     const evalData = await db
       .select({
         ...columns,
         results,
-        config:
-          options.resultProjection === 'redteamReport'
-            ? reportConfigProjection()
-            : evalsTable.config,
+        config: compact ? reportConfigProjection() : evalsTable.config,
+        prompts: compact
+          ? reportPromptList(evalsTable.prompts).mapWith(evalsTable.prompts)
+          : evalsTable.prompts,
       })
       .from(evalsTable)
       .where(eq(evalsTable.id, id))
@@ -1333,8 +1351,8 @@ export default class Eval {
       evalInstance.oldResults = eval_.results as EvaluateSummaryV2;
     }
 
-    // backfill vars
-    if (!eval_.vars || eval_.vars.length === 0) {
+    // Compact reports use only the projected per-row vars and don't need this backfill.
+    if (!compact && !eval_.vars?.length) {
       const vars = await EvalQueries.getVarsFromEval(id);
       evalInstance.setVars(vars);
       await EvalQueries.setVars(id, vars);
