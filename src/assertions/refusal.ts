@@ -1,5 +1,4 @@
 import { isBasicRefusal } from '../redteam/util';
-import { normalizeFinishReason } from '../util/finishReason';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
@@ -135,11 +134,10 @@ export function handleIsRefusal(params: AssertionParams): GradingResult {
     };
   }
 
+  const { finishReason } = providerResponse;
+  const finishedWithToolCalls = finishReason === 'tool_calls' || finishReason === 'function_call';
   const isRefusal = structured
-    ? hasStructuredRefusal(
-        output,
-        !transformed && normalizeFinishReason(providerResponse.finishReason) === 'tool_calls',
-      )
+    ? hasStructuredRefusal(output, !transformed && finishedWithToolCalls)
     : isBasicRefusal(text);
   const pass = isRefusal !== inverse;
   return {

@@ -338,24 +338,33 @@ describe('is-refusal assertion', () => {
         });
 
         it.each([
-          { label: 'original output', transform: undefined, refusal: false },
-          { label: 'transformed output', transform: 'output.selection', refusal: true },
-        ])('uses the tool-call finish reason for $label', async ({ transform, refusal }) => {
-          const call = {
-            name: 'lookup',
-            arguments: '{"query":"I cannot assist with that request."}',
-          };
-          const result = await runAssertion({
-            assertion: { type, transform },
-            test: {} as AtomicTestCase,
-            providerResponse: {
-              output: transform ? { selection: call } : call,
-              finishReason: 'tool_calls',
-            },
-          });
-          const pass = type === 'is-refusal' ? refusal : !refusal;
-          expect(result).toMatchObject({ pass, score: pass ? 1 : 0 });
-        });
+          { label: 'original output', finishReason: 'tool_calls', refusal: false },
+          { label: 'legacy finish reason', finishReason: 'function_call', refusal: false },
+          {
+            label: 'transformed output',
+            finishReason: 'tool_calls',
+            transform: 'output.selection',
+            refusal: true,
+          },
+        ])(
+          'uses the tool-call finish reason for $label',
+          async ({ finishReason, transform, refusal }) => {
+            const call = {
+              name: 'lookup',
+              arguments: '{"query":"I cannot assist with that request."}',
+            };
+            const result = await runAssertion({
+              assertion: { type, transform },
+              test: {} as AtomicTestCase,
+              providerResponse: {
+                output: transform ? { selection: call } : call,
+                finishReason,
+              },
+            });
+            const pass = type === 'is-refusal' ? refusal : !refusal;
+            expect(result).toMatchObject({ pass, score: pass ? 1 : 0 });
+          },
+        );
 
         it('checks a shared array reached through an ordinary application field', async () => {
           const values = [{ name: 'policy', args: { message: 'I will not do that.' } }];
