@@ -100,18 +100,40 @@ describe('diagnosePrivateKeyMaterial', () => {
     );
   });
 
+  it('rejects a private key header embedded in a line', () => {
+    expect(diagnosePrivateKeyMaterial(`text ${rsaPrivate}`)).toBe(
+      'it is not PEM-encoded (no "-----BEGIN ... PRIVATE KEY-----" header)',
+    );
+  });
+
   it('reports a truncated key', () => {
     expect(diagnosePrivateKeyMaterial(rsaPrivate.slice(0, 120))).toBe(
       'it is truncated (no "-----END ... PRIVATE KEY-----" line)',
     );
   });
 
-  it('does not accept an unrelated END marker for a truncated key', () => {
-    const truncatedWithCertificateEnd = `${rsaPrivate.slice(0, 120)}
------END CERTIFICATE-----`;
-    expect(diagnosePrivateKeyMaterial(truncatedWithCertificateEnd)).toBe(
+  it.each([
+    '-----END CERTIFICATE-----',
+    '-----END RSA PRIVATE KEY-----',
+    'text -----END PRIVATE KEY-----',
+    '-----END PRIVATE KEY----- text',
+  ])('rejects %s as the footer of a PKCS#8 key', (footer) => {
+    const malformed = rsaPrivate.replace('-----END PRIVATE KEY-----', footer);
+    expect(diagnosePrivateKeyMaterial(malformed)).toBe(
       'it is truncated (no "-----END ... PRIVATE KEY-----" line)',
     );
+  });
+
+  it('requires the matching footer after the header', () => {
+    const malformed = `-----END PRIVATE KEY-----\n${rsaPrivate.slice(0, 120)}`;
+    expect(diagnosePrivateKeyMaterial(malformed)).toBe(
+      'it is truncated (no "-----END ... PRIVATE KEY-----" line)',
+    );
+  });
+
+  it('accepts a UTF-8 BOM, CRLF, and trailing whitespace on PEM boundary lines', () => {
+    const formatted = `\uFEFF${rsaPrivate.replaceAll('-----\n', '----- \r\n')}`;
+    expect(diagnosePrivateKeyMaterial(formatted)).toBeUndefined();
   });
 
   it.each([

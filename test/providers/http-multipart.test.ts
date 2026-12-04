@@ -195,8 +195,6 @@ describe('HttpProvider structured multipart requests', () => {
   it('renders path sources with per-test variables before reading local files', async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-multipart-'));
     tempDirs.push(tempDir);
-    const previousBasePath = cliState.basePath;
-    cliState.basePath = tempDir;
     const reportPath = path.join(tempDir, 'report-a.txt');
     const standardFileUrl = pathToFileURL(reportPath).toString();
     fs.writeFileSync(reportPath, 'report-a contents');
@@ -223,38 +221,25 @@ describe('HttpProvider structured multipart requests', () => {
       },
     });
 
-    try {
-      await provider.callApi('Summarize local fixture', {
-        prompt: { raw: 'Summarize local fixture', label: 'query' },
-        vars: {
-          documentPath: reportPath,
-        },
-      });
-
-      expect(mockServer.getLastRequest()).toMatchObject({
-        documentQuery: 'Summarize local fixture',
-        files: [
-          expect.objectContaining({
-            filename: 'report-a.txt',
-            contentType: 'text/plain',
-            sizeBytes: Buffer.byteLength('report-a contents'),
-          }),
-        ],
-      });
-
-      await provider.callApi('Summarize local fixture', {
-        prompt: { raw: 'Summarize local fixture', label: 'query' },
-        vars: {
-          documentPath: standardFileUrl.slice('file://'.length),
-        },
-      });
-      expect(mockServer.getLastRequest()?.files[0]).toMatchObject({
-        filename: 'report-a.txt',
-        contentType: 'text/plain',
-      });
-    } finally {
-      cliState.basePath = previousBasePath;
-    }
+    await cliState.withBasePath(tempDir, async () => {
+      for (const documentPath of [reportPath, standardFileUrl.slice('file://'.length)]) {
+        const prompt = { raw: documentPath, label: 'query' };
+        await provider.callApi(prompt.raw, {
+          prompt,
+          vars: { documentPath },
+        });
+        expect(mockServer.getLastRequest()).toMatchObject({
+          documentQuery: prompt.raw,
+          files: [
+            expect.objectContaining({
+              filename: 'report-a.txt',
+              contentType: 'text/plain',
+              sizeBytes: Buffer.byteLength('report-a contents'),
+            }),
+          ],
+        });
+      }
+    });
   });
 
   it('rejects path sources that escape the configured base directory', async () => {
@@ -263,10 +248,7 @@ describe('HttpProvider structured multipart requests', () => {
     const outsidePath = path.join(path.dirname(tempDir), `${path.basename(tempDir)}-outside.txt`);
     fs.writeFileSync(outsidePath, 'outside');
     tempDirs.push(outsidePath);
-    const previousBasePath = cliState.basePath;
-    cliState.basePath = tempDir;
-
-    try {
+    await cliState.withBasePath(tempDir, async () => {
       const provider = new HttpProvider('http', {
         config: {
           url: 'http://127.0.0.1:1',
@@ -275,35 +257,24 @@ describe('HttpProvider structured multipart requests', () => {
               {
                 kind: 'file',
                 name: 'files',
-                source: { type: 'path', path: `../${path.basename(outsidePath)}` },
+                source: { type: 'path', path: '{{documentPath}}' },
               },
             ],
           },
         },
       });
 
-      await expect(provider.callApi('test')).rejects.toThrow(
-        `File path escapes allowed base directory: ../${path.basename(outsidePath)}`,
-      );
-
-      const missingProvider = new HttpProvider('http', {
-        config: {
-          url: 'http://127.0.0.1:1',
-          multipart: {
-            parts: [
-              {
-                kind: 'file',
-                name: 'files',
-                source: { type: 'path', path: 'missing.txt' },
-              },
-            ],
-          },
-        },
+      const documentPath = `../${path.basename(outsidePath)}`;
+      const prompt = { raw: 'test', label: 'query' };
+      await expect(
+        provider.callApi(prompt.raw, { prompt, vars: { documentPath } }),
+      ).rejects.toThrow(`File path escapes allowed base directory: ${documentPath}`);
+      await expect(
+        provider.callApi(prompt.raw, { prompt, vars: { documentPath: 'missing.txt' } }),
+      ).rejects.toMatchObject({
+        code: 'ENOENT',
       });
-      await expect(missingProvider.callApi('test')).rejects.toMatchObject({ code: 'ENOENT' });
-    } finally {
-      cliState.basePath = previousBasePath;
-    }
+    });
   });
 
   it.each([false, true])(
@@ -317,9 +288,7 @@ describe('HttpProvider structured multipart requests', () => {
       fs.mkdirSync(targetDir);
       fs.writeFileSync(path.join(targetDir, 'report.txt'), 'fixture contents');
       fs.symlinkSync(targetDir, path.join(baseDir, 'linked'), 'junction');
-      const previousBasePath = cliState.basePath;
-      cliState.basePath = baseDir;
-      try {
+      await cliState.withBasePath(baseDir, async () => {
         const mockServer = await createMultipartDocumentSummarizerServer();
         const provider = new HttpProvider('http', {
           config: {
@@ -349,9 +318,7 @@ describe('HttpProvider structured multipart requests', () => {
             sizeBytes: Buffer.byteLength('fixture contents'),
           });
         }
-      } finally {
-        cliState.basePath = previousBasePath;
-      }
+      });
     },
   );
 
