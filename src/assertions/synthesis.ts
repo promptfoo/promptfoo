@@ -222,6 +222,81 @@ export function generateNewQuestionsPrompt(
       </existing_assertions>`;
 }
 
+const OUTPUT_CONSTRAINTS = new Set([
+  'format',
+  'functioncall',
+  'functions',
+  'outputformat',
+  'outputschema',
+  'paralleltoolcalls',
+  'responseformat',
+  'responsejsonschema',
+  'responsemimetype',
+  'responseschema',
+  'stop',
+  'stopsequences',
+]);
+
+const OUTPUT_CONFIG_KEYS = new Set([
+  'extrabody',
+  'generationconfig',
+  'outputconfig',
+  'passthrough',
+  'text',
+  'toolconfig',
+]);
+
+// Agent providers also use `tools` for permission lists and presets.
+function hasToolDeclarations(value: unknown): boolean {
+  const tools = typeof value === 'string' ? [value] : value;
+  return (
+    Array.isArray(tools) &&
+    tools.length > 0 &&
+    tools.every((tool) =>
+      typeof tool === 'string' ? tool.startsWith('file://') : tool && typeof tool === 'object',
+    )
+  );
+}
+
+function toolsDisabled(choice: unknown): boolean {
+  if (choice && typeof choice === 'object') {
+    const { mode, type } = choice as Record<string, unknown>;
+    choice = mode ?? type;
+  }
+  return choice === 'none' || choice === 'NONE';
+}
+
+// Allow multiline Python or None while preserving other request settings.
+function plainTextOverrides(config: Record<string, unknown>): Record<string, unknown> {
+  const overrides: Record<string, unknown> = {};
+  for (const [key, nested] of Object.entries(config)) {
+    if (nested == null) {
+      continue;
+    }
+    const name = key.replaceAll('_', '').toLowerCase();
+    // Preserve explicit denials. An MCP client can inject tools independently of this config.
+    if (
+      OUTPUT_CONSTRAINTS.has(name) ||
+      ((name === 'toolchoice' || name === 'functioncallingconfig') && !toolsDisabled(nested)) ||
+      (name === 'tools' &&
+        hasToolDeclarations(nested) &&
+        !toolsDisabled(config.tool_choice ?? config.toolChoice))
+    ) {
+      overrides[key] = undefined;
+    } else if (
+      OUTPUT_CONFIG_KEYS.has(name) &&
+      typeof nested === 'object' &&
+      !Array.isArray(nested)
+    ) {
+      const changes = plainTextOverrides(nested as Record<string, unknown>);
+      if (Object.keys(changes).length) {
+        overrides[key] = { ...nested, ...changes };
+      }
+    }
+  }
+  return overrides;
+}
+
 export function convertQuestionToPythonPrompt(prompts: string[], question: string) {
   return dedent`
     You are a specialized system that analyzes an LLM evaluation question and generates a Python function to automatically check LLM responses against the specific criterion. 
@@ -463,11 +538,27 @@ export async function synthesize({
     newQuestionsPrompt = `${newQuestionsPrompt}\n${instructions}`;
   }
   logger.debug(`Generated questions prompt:\n${newQuestionsPrompt}`);
-  const resp = await providerModel.callApi(newQuestionsPrompt);
-  logger.debug(`Received questions response:\n${resp.output}`);
-  invariant(typeof resp.output !== 'undefined', 'resp.output must be defined');
-  const output = typeof resp.output === 'string' ? resp.output : JSON.stringify(resp.output);
-  const respObjects = extractJsonObjects(output);
+  // These parsers need the final answer, even when the provider uses extended thinking.
+  const questionConfig = { showThinking: false };
+  async function requestAnswer(prompt: string, label: string, config: Record<string, unknown>) {
+    const { output, finishReason } = await providerModel.callApi(prompt, {
+      prompt: { raw: prompt, label, config },
+      vars: {},
+    });
+    invariant(
+      finishReason !== 'length',
+      "Assertion synthesis received a truncated response. Increase the provider's output token limit or shorten the prompt.",
+    );
+    invariant(typeof output !== 'undefined', 'resp.output must be defined');
+    // Full-text generators prepend the prompt, including example questions and Python.
+    return typeof output === 'string' && output.startsWith(prompt)
+      ? output.slice(prompt.length)
+      : output;
+  }
+
+  const reply = await requestAnswer(newQuestionsPrompt, 'Generate questions', questionConfig);
+  logger.debug(`Received questions response:\n${reply}`);
+  const respObjects = extractJsonObjects(typeof reply === 'string' ? reply : JSON.stringify(reply));
   invariant(
     respObjects.length >= 1,
     `Expected at least one JSON object in the response for questions, got ${respObjects.length}`,
@@ -500,15 +591,22 @@ export async function synthesize({
   if (progressBar) {
     progressBar.increment();
   }
-  // Determine which dimensions should be objectively answered with python. If so, generate the python.
-  providerModel.config = {
+  // Conversion expects Python or "None", even when question generation requests JSON.
+  const originalConfig = providerModel.config;
+  const conversionConfig = {
+    ...plainTextOverrides(originalConfig ?? {}),
+    ...questionConfig,
     maxTokens: 3000,
   };
+  // Providers like SageMaker read maxTokens from the instance. Only change a locally loaded
+  // provider, since the default grading provider is shared and accepts prompt overrides.
+  if (provider !== undefined) {
+    providerModel.config = { ...originalConfig, ...conversionConfig };
+  }
   const assertions = await Promise.all(
     questions.map(async (q) => {
       const pythonConvertPrompt = convertQuestionToPythonPrompt(prompts, q.question);
-      const resp = await providerModel.callApi(pythonConvertPrompt);
-      const output: string = resp.output;
+      const output: string = await requestAnswer(pythonConvertPrompt, q.label, conversionConfig);
       if (progressBar) {
         progressBar.increment();
       }
@@ -523,7 +621,11 @@ export async function synthesize({
         };
       }
     }),
-  );
+  ).finally(() => {
+    if (provider !== undefined) {
+      providerModel.config = originalConfig;
+    }
+  });
   logger.debug(`Generated ${assertions.length} new assertions`);
   if (progressBar) {
     progressBar.stop();
