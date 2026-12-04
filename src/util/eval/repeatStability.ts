@@ -38,8 +38,8 @@ export function getWilsonScoreInterval(
   total: number,
 ): RepeatStabilityConfidenceInterval | undefined {
   if (
-    !Number.isInteger(passed) ||
-    !Number.isInteger(total) ||
+    !Number.isSafeInteger(passed) ||
+    !Number.isSafeInteger(total) ||
     total <= 0 ||
     passed < 0 ||
     passed > total

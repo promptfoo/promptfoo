@@ -326,6 +326,32 @@ describe('containsXml', () => {
     expect(containsXml('<!DOCTYPE root [<!ENTITY text "data">]><root/>').isValid).toBe(false);
   });
 
+  it.each(['<?xml-stylesheet type="text/xsl"?> ', 'Prose <unclosed> '])(
+    'preserves the declaration of an embedded document after %s',
+    (prefix) => {
+      const xml = '<?xml version="1.1"?><root>&#x1;</root>';
+      expect(containsXml(prefix + xml, ['root']).isValid).toBe(true);
+    },
+  );
+
+  it('rejects an internal DTD even when recovering a fragment after an unclosed tag', () => {
+    const input = 'Prose <unclosed> <!DOCTYPE root [<!ENTITY text "data">]><root/>';
+    expect(containsXml(input, ['root']).isValid).toBe(false);
+  });
+
+  it.each(['<!-- ] -->', '<?instruction ]?>'])(
+    'rejects internal DTDs that contain %s',
+    (subsetContent) => {
+      const xml = `<!DOCTYPE root [${subsetContent}<!ENTITY text "data">]><root/>`;
+      expect(containsXml(xml, ['root']).isValid).toBe(false);
+    },
+  );
+
+  it.each(['\u0085', '\u2028'])('preserves XML 1.1 prolog line breaks (%j)', (lineBreak) => {
+    const xml = `<?xml version="1.1"?>${lineBreak}<root>&#x1;</root>`;
+    expect(containsXml(xml, ['root']).isValid).toBe(true);
+  });
+
   it('should return true when valid XML is present', () => {
     const input = 'Some text <root><child>Content</child></root> more text';
     const result = containsXml(input);
@@ -414,6 +440,16 @@ describe('containsXml', () => {
     const input = '<xml1>content1</xml1> prose & more text <xml2>content2</xml2>';
 
     expect(containsXml(input, ['xml1', 'xml2']).isValid).toBe(true);
+  });
+
+  it('keeps repeated sibling roots indexed when traversing required paths', () => {
+    const input = '<root><child/></root> prose <root><child/></root>';
+    expect(containsXml(input, ['root.0.child', 'root.1.child']).isValid).toBe(true);
+    expect(containsXml(input, ['root.child']).isValid).toBe(false);
+  });
+
+  it('can match a sibling when another fragment uses a name rejected by the data extractor', () => {
+    expect(containsXml('<valid/> prose <constructor/>', ['valid']).isValid).toBe(true);
   });
 
   it('should validate namespace bindings within each fragment', () => {

@@ -400,6 +400,7 @@ describe('getWilsonScoreInterval', () => {
     [1, Number.NEGATIVE_INFINITY],
     [1.5, 3],
     [1, 3.5],
+    [1, Number.MAX_SAFE_INTEGER + 1],
     [-1, 3],
     [4, 3],
     [0, -1],
