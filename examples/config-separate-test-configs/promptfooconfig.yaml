@@ -11,13 +11,9 @@ defaultTest:
   vars:
     system_message: file://system_prompt.txt
 
-# Loads & runs all test cases matching these filepaths
 tests:
-  # You can supply an exact filepath
-  - file://tests/tests2.yaml
-
-  # Or a glob (wildcard)
-  - file://tests/*
+  # To load just one file, replace the glob with file://tests/tests2.yaml.
+  - file://tests/*.yaml
 
   # Mix and match with actual test cases
   - vars:
@@ -35,4 +31,4 @@ tests:
       content_type: Youtube intro
     assert:
       - type: javascript
-        value: file://asserts/assert.js
+        value: file://asserts/assert.mjs
