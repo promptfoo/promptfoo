@@ -183,7 +183,9 @@ export abstract class ImageDatasetGraderBase extends RedteamGraderBase {
     }
     // Remove exact bytes first to preserve adjacent text without a delimiter.
     const query = image ? prompt.split(image).join('[image]') : prompt;
-    const inputText = query.replace(/data:image\/[^;,\s]+;base64,[\w+/=-]+/gi, '[image]');
+    // A slash ends the MIME subtype, avoiding rescans of malformed URI prefixes.
+    // Padding terminates secondary payloads even when request text follows immediately.
+    const inputText = query.replace(/data:image\/[^;,\s/]+;base64,[\w+/-]+={0,2}/gi, '[image]');
     args[4] = {
       ...value,
       safe,
