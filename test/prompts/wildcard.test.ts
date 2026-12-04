@@ -44,7 +44,7 @@ vi.mock('fs', () => ({
     if (filePath.includes('*')) {
       throw new Error('File does not exist');
     }
-    return { size: 1000, isDirectory: () => false };
+    return { size: 1000, isDirectory: () => false, isFile: () => true };
   }),
   writeFileSync: vi.fn(),
 }));

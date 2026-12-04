@@ -410,11 +410,10 @@ export function parsePathOrGlob(
     }
   }
 
-  // Prefer existing files to glob matches, including concrete paths returned by globSync.
-  // On Windows, normalize separators for cross-platform glob pattern detection
-  const normalizedFilePath = filePath.replace(/\\/g, '/');
+  // Existing regular files take precedence over glob syntax, including matches from globSync.
   const isPathPattern =
-    stats?.isDirectory() ?? (hasMagic(promptPath) || hasMagic(normalizedFilePath));
+    !stats?.isFile() &&
+    (stats?.isDirectory() || hasMagic(promptPath) || hasMagic(filePath.replace(/\\/g, '/')));
   const safeFilename = path.relative(basePath, safeResolve(basePath, filename));
   return {
     extension: isPathPattern ? undefined : path.parse(safeFilename).ext,

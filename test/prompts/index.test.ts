@@ -43,6 +43,8 @@ vi.mock('../../src/prompts/utils', async () => {
 });
 
 describe('readPrompts', () => {
+  const fileStats = { isDirectory: () => false, isFile: () => true } as fs.Stats;
+
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -70,7 +72,7 @@ describe('readPrompts', () => {
 
   it('should throw an error when PROMPTFOO_STRICT_FILES is true and the file does not exist', async () => {
     mockProcessEnv({ PROMPTFOO_STRICT_FILES: 'true' });
-    vi.mocked(fs.statSync).mockReturnValueOnce({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
     vi.mocked(fs.readFileSync).mockImplementationOnce(() => {
       throw new Error("ENOENT: no such file or directory, stat 'non-existent-file.txt'");
     });
@@ -85,7 +87,7 @@ describe('readPrompts', () => {
 
   it('should throw an error for a .txt file with no prompts', async () => {
     vi.mocked(fs.readFileSync).mockReturnValueOnce('');
-    vi.mocked(fs.statSync).mockReturnValueOnce({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
     vi.mocked(maybeFilePath).mockReturnValueOnce(true);
     mockProcessEnv({ PROMPTFOO_STRICT_FILES: 'true' });
     await expect(readPrompts(['prompts.txt'])).rejects.toThrow(
@@ -95,7 +97,7 @@ describe('readPrompts', () => {
   });
 
   it('should throw an error for an unsupported file format', async () => {
-    vi.mocked(fs.statSync).mockReturnValueOnce({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
     vi.mocked(maybeFilePath).mockReturnValueOnce(true);
     mockProcessEnv({ PROMPTFOO_STRICT_FILES: 'true' });
     await expect(readPrompts(['unsupported.for.mat'])).rejects.toThrow(
@@ -130,7 +132,7 @@ describe('readPrompts', () => {
 
   it('should read a .txt file with a single prompt', async () => {
     vi.mocked(fs.readFileSync).mockReturnValueOnce('Sample Prompt');
-    vi.mocked(fs.statSync).mockReturnValueOnce({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
     await expect(readPrompts('prompts.txt')).resolves.toEqual([
       {
         label: 'prompts.txt: Sample Prompt',
@@ -143,7 +145,7 @@ describe('readPrompts', () => {
   it.each([['prompts.txt'], 'prompts.txt'])(
     `should read a single prompt file with input:%p`,
     async (promptPath) => {
-      vi.mocked(fs.statSync).mockReturnValueOnce({ isDirectory: () => false } as fs.Stats);
+      vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
       vi.mocked(fs.readFileSync).mockReturnValue('Test prompt 1\n---\nTest prompt 2');
       vi.mocked(globSync).mockImplementation((pathOrGlob) => [pathOrGlob.toString()]);
       await expect(readPrompts(promptPath)).resolves.toEqual([
@@ -169,7 +171,7 @@ describe('readPrompts', () => {
       }
       throw new Error(`Unexpected file path in test: ${filePath}`);
     });
-    vi.mocked(fs.statSync).mockReturnValue({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValue(fileStats);
     vi.mocked(globSync).mockImplementation((pathOrGlob) => [pathOrGlob.toString()]);
     await expect(readPrompts(['prompt1.txt', 'prompt2.txt'])).resolves.toEqual([
       {
@@ -198,7 +200,7 @@ describe('readPrompts', () => {
 
   it('should read with map input', async () => {
     vi.mocked(fs.readFileSync).mockReturnValue('some raw text');
-    vi.mocked(fs.statSync).mockReturnValue({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValue(fileStats);
     await expect(
       readPrompts({
         'prompts.txt': 'foo1',
@@ -218,7 +220,7 @@ describe('readPrompts', () => {
     ]);
 
     vi.mocked(fs.readFileSync).mockReturnValueOnce(mockJsonContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
 
     const filePath = 'file://path/to/mock.json';
     await expect(readPrompts([filePath])).resolves.toEqual([
@@ -245,15 +247,16 @@ describe('readPrompts', () => {
       vi.mocked(fs.readFileSync).mockReturnValueOnce(
         `${first}\n${'{}\n'.repeat(middleRows)}${last}`,
       );
-      vi.mocked(fs.statSync).mockImplementation((filePath) => {
-        if (String(filePath).includes('*')) {
+      if (source === '*.jsonl') {
+        vi.mocked(fs.statSync).mockImplementationOnce(() => {
           throw new Error('File does not exist');
-        }
-        return { isDirectory: () => false } as fs.Stats;
-      });
-      vi.mocked(globSync).mockReturnValue(['prompts.jsonl']);
+        });
+        vi.mocked(globSync).mockReturnValueOnce(['prompts.jsonl']);
+      }
+      vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
 
       const prompts = await readPrompts([source]);
+      expect(globSync).toHaveBeenCalledTimes(source === '*.jsonl' ? 1 : 0);
       expect(prompts).toHaveLength(middleRows + 2);
       expect(prompts[0]).toEqual({ raw: first, label: `prompts.jsonl: ${first}` });
       expect(prompts.at(-1)).toEqual({ raw: last, label: `prompts.jsonl: ${last}` });
@@ -287,7 +290,7 @@ describe('readPrompts', () => {
     ]);
 
     vi.mocked(fs.readFileSync).mockReturnValueOnce(yamlContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
 
     await expect(readPrompts('prompts.yaml')).resolves.toEqual([
       {
@@ -317,7 +320,7 @@ describe('readPrompts', () => {
     ]);
 
     vi.mocked(fs.readFileSync).mockReturnValueOnce(yamlContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
 
     await expect(readPrompts('image-summary.yml')).resolves.toEqual([
       {
@@ -333,7 +336,7 @@ describe('readPrompts', () => {
   it('should read a markdown file', async () => {
     const mdContent = '# Test Heading\n\nThis is a test markdown file.';
     vi.mocked(fs.readFileSync).mockReturnValueOnce(mdContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
     vi.mocked(maybeFilePath).mockReturnValueOnce(true);
 
     await expect(readPrompts('test.md')).resolves.toEqual([
@@ -350,7 +353,7 @@ describe('readPrompts', () => {
     const jinjaContent =
       'You are a helpful assistant.\nPlease answer the following question about {{ topic }}: {{ question }}';
     vi.mocked(fs.readFileSync).mockReturnValueOnce(jinjaContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
     vi.mocked(maybeFilePath).mockReturnValueOnce(true);
 
     const result = await readPrompts('template.j2');
@@ -413,7 +416,7 @@ describe('readPrompts', () => {
     const mockFunction = () => console.log('dummy prompt');
 
     vi.mocked(importModule).mockResolvedValueOnce(mockFunction);
-    vi.mocked(fs.statSync).mockReturnValue({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValue(fileStats);
 
     await expect(readPrompts(promptPath)).resolves.toEqual([
       {
@@ -435,7 +438,7 @@ describe('readPrompts', () => {
     }) => 'dummy prompt result';
 
     vi.mocked(importModule).mockResolvedValueOnce(mockFunction);
-    vi.mocked(fs.statSync).mockReturnValue({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValue(fileStats);
 
     const result = await readPrompts(promptPath);
     expect(result).toEqual([
@@ -462,9 +465,9 @@ describe('readPrompts', () => {
   it('should read a directory', async () => {
     vi.mocked(fs.statSync).mockImplementation((filePath) => {
       if (filePath.toString().endsWith('prompt1.txt')) {
-        return { isDirectory: () => false } as fs.Stats;
+        return fileStats;
       } else if (filePath.toString().endsWith('prompts')) {
-        return { isDirectory: () => true } as fs.Stats;
+        return { isDirectory: () => true, isFile: () => false } as fs.Stats;
       }
       throw new Error(`Unexpected file path in test: ${filePath}`);
     });
@@ -545,7 +548,7 @@ describe('readPrompts', () => {
       Write a poem about {{topic}}
     `;
     vi.mocked(fs.readFileSync).mockReturnValueOnce(csvContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
 
     const result = await readPrompts(['test.csv']);
 
@@ -571,7 +574,7 @@ describe('readPrompts', () => {
       Write a poem about {{topic}}
     `;
     vi.mocked(fs.readFileSync).mockReturnValueOnce(csvContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
 
     const result = await readPrompts(['test.csv']);
 
@@ -598,7 +601,7 @@ describe('readPrompts', () => {
       Write a poem about {{topic}},Poetry Generator
     `;
     vi.mocked(fs.readFileSync).mockReturnValueOnce(csvContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
 
     const result = await readPrompts(['test.csv']);
 
@@ -659,7 +662,7 @@ describe('processPrompts', () => {
 
   it('should process string prompts by calling readPrompts', async () => {
     vi.mocked(fs.readFileSync).mockReturnValueOnce('test prompt');
-    vi.mocked(fs.statSync).mockReturnValueOnce({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
 
     const result = await processPrompts(['test.txt']);
 
@@ -675,7 +678,7 @@ describe('processPrompts', () => {
     const jinjaContent =
       'You are a helpful assistant for {{ user }}.\nPlease provide information about {{ topic }}.';
     vi.mocked(fs.readFileSync).mockReturnValueOnce(jinjaContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
     vi.mocked(maybeFilePath).mockReturnValueOnce(true);
 
     const result = await processPrompts(['template.j2']);
@@ -730,7 +733,7 @@ describe('processPrompts', () => {
     };
 
     vi.mocked(fs.readFileSync).mockReturnValueOnce('file prompt');
-    vi.mocked(fs.statSync).mockReturnValueOnce({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
 
     const result = await processPrompts([testFunction, 'test.txt', validPrompt]);
 
@@ -753,7 +756,7 @@ describe('processPrompts', () => {
 Tell me about {{topic}},Basic Query
 Explain {{topic}} in simple terms,Simple Explanation`;
     vi.mocked(fs.readFileSync).mockReturnValueOnce(csvContent);
-    vi.mocked(fs.statSync).mockReturnValueOnce({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
 
     const result = await processPrompts(['test.csv']);
 
@@ -771,7 +774,7 @@ Explain {{topic}} in simple terms,Simple Explanation`;
 
   it('should flatten array results from readPrompts', async () => {
     vi.mocked(fs.readFileSync).mockReturnValueOnce('prompt1\n---\nprompt2');
-    vi.mocked(fs.statSync).mockReturnValueOnce({ isDirectory: () => false } as fs.Stats);
+    vi.mocked(fs.statSync).mockReturnValueOnce(fileStats);
 
     const result = await processPrompts(['test.txt']);
 

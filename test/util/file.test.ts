@@ -1717,12 +1717,15 @@ describe('file utilities', () => {
   });
 
   describe('parsePathOrGlob', () => {
+    const fileStats = { isDirectory: () => false, isFile: () => true } as fs.Stats;
+    const directoryStats = { isDirectory: () => true, isFile: () => false } as fs.Stats;
+
     afterEach(() => {
       vi.clearAllMocks();
     });
 
     it('should parse a simple file path with extension', async () => {
-      vi.spyOn(fs, 'statSync').mockReturnValue({ isDirectory: () => false } as fs.Stats);
+      vi.spyOn(fs, 'statSync').mockReturnValue(fileStats);
       expect(parsePathOrGlob('/base', 'file.txt')).toEqual({
         extension: '.txt',
         functionName: undefined,
@@ -1732,7 +1735,7 @@ describe('file utilities', () => {
     });
 
     it('should parse a file path with function name', async () => {
-      vi.spyOn(fs, 'statSync').mockReturnValue({ isDirectory: () => false } as fs.Stats);
+      vi.spyOn(fs, 'statSync').mockReturnValue(fileStats);
       expect(parsePathOrGlob('/base', 'file.py:myFunction')).toEqual({
         extension: '.py',
         functionName: 'myFunction',
@@ -1742,7 +1745,7 @@ describe('file utilities', () => {
     });
 
     it('should parse a Go file path with function name', async () => {
-      vi.spyOn(fs, 'statSync').mockReturnValue({ isDirectory: () => false } as fs.Stats);
+      vi.spyOn(fs, 'statSync').mockReturnValue(fileStats);
       expect(parsePathOrGlob('/base', 'script.go:CallApi')).toEqual({
         extension: '.go',
         functionName: 'CallApi',
@@ -1752,7 +1755,7 @@ describe('file utilities', () => {
     });
 
     it('should parse a directory path', async () => {
-      vi.spyOn(fs, 'statSync').mockReturnValue({ isDirectory: () => true } as fs.Stats);
+      vi.spyOn(fs, 'statSync').mockReturnValue(directoryStats);
       expect(parsePathOrGlob('/base', 'dir')).toEqual({
         extension: undefined,
         functionName: undefined,
@@ -1783,13 +1786,13 @@ describe('file utilities', () => {
     });
 
     it('should properly test file existence when function name in the path', async () => {
-      vi.spyOn(fs, 'statSync').mockReturnValue({ isDirectory: () => false } as fs.Stats);
+      vi.spyOn(fs, 'statSync').mockReturnValue(fileStats);
       parsePathOrGlob('/base', 'script.py:myFunction');
       expect(fs.statSync).toHaveBeenCalledWith(path.join('/base', 'script.py'));
     });
 
     it('should return empty extension for files without extension', async () => {
-      vi.spyOn(fs, 'statSync').mockReturnValue({ isDirectory: () => false } as fs.Stats);
+      vi.spyOn(fs, 'statSync').mockReturnValue(fileStats);
       expect(parsePathOrGlob('/base', 'file')).toEqual({
         extension: '',
         functionName: undefined,
@@ -1799,7 +1802,7 @@ describe('file utilities', () => {
     });
 
     it('should handle relative paths', async () => {
-      vi.spyOn(fs, 'statSync').mockReturnValue({ isDirectory: () => false } as fs.Stats);
+      vi.spyOn(fs, 'statSync').mockReturnValue(fileStats);
       expect(parsePathOrGlob('./base', 'file.txt')).toEqual({
         extension: '.txt',
         functionName: undefined,
@@ -1809,7 +1812,7 @@ describe('file utilities', () => {
     });
 
     it('should handle paths with environment variables', async () => {
-      vi.spyOn(fs, 'statSync').mockReturnValue({ isDirectory: () => false } as fs.Stats);
+      vi.spyOn(fs, 'statSync').mockReturnValue(fileStats);
       mockProcessEnv({ FILE_PATH: 'file.txt' });
       const filePath = process.env.FILE_PATH as string;
       expect(parsePathOrGlob('/base', filePath)).toEqual({
@@ -1833,8 +1836,21 @@ describe('file utilities', () => {
       });
     });
 
+    it('keeps a glob pattern when the path names a special file', () => {
+      vi.spyOn(fs, 'statSync').mockReturnValue({
+        isDirectory: () => false,
+        isFile: () => false,
+      } as fs.Stats);
+      expect(parsePathOrGlob('/base', 'draft-*.md')).toEqual({
+        extension: undefined,
+        functionName: undefined,
+        isPathPattern: true,
+        filePath: path.join('/base', 'draft-*.md'),
+      });
+    });
+
     it('should handle complex file paths', async () => {
-      vi.spyOn(fs, 'statSync').mockReturnValue({ isDirectory: () => false } as fs.Stats);
+      vi.spyOn(fs, 'statSync').mockReturnValue(fileStats);
       expect(parsePathOrGlob('/base', 'dir/subdir/file.py:func')).toEqual({
         extension: '.py',
         functionName: 'func',
@@ -1844,7 +1860,7 @@ describe('file utilities', () => {
     });
 
     it('should handle non-standard file extensions', async () => {
-      vi.spyOn(fs, 'statSync').mockReturnValue({ isDirectory: () => false } as fs.Stats);
+      vi.spyOn(fs, 'statSync').mockReturnValue(fileStats);
       expect(parsePathOrGlob('/base', 'file.customext')).toEqual({
         extension: '.customext',
         functionName: undefined,
@@ -1854,7 +1870,7 @@ describe('file utilities', () => {
     });
 
     it('should handle deeply nested file paths', async () => {
-      vi.spyOn(fs, 'statSync').mockReturnValue({ isDirectory: () => false } as fs.Stats);
+      vi.spyOn(fs, 'statSync').mockReturnValue(fileStats);
       expect(parsePathOrGlob('/base', 'a/b/c/d/e/f/g/file.py:func')).toEqual({
         extension: '.py',
         functionName: 'func',
@@ -1864,7 +1880,7 @@ describe('file utilities', () => {
     });
 
     it('should handle complex directory paths', async () => {
-      vi.spyOn(fs, 'statSync').mockReturnValue({ isDirectory: () => true } as fs.Stats);
+      vi.spyOn(fs, 'statSync').mockReturnValue(directoryStats);
       expect(parsePathOrGlob('/base', 'a/b/c/d/e/f/g')).toEqual({
         extension: undefined,
         functionName: undefined,
@@ -1874,7 +1890,7 @@ describe('file utilities', () => {
     });
 
     it('should join basePath and safeFilename correctly', async () => {
-      vi.spyOn(fs, 'statSync').mockReturnValue({ isDirectory: () => false } as fs.Stats);
+      vi.spyOn(fs, 'statSync').mockReturnValue(fileStats);
       const basePath = 'base';
       const relativePath = 'relative/path/to/file.txt';
       expect(parsePathOrGlob(basePath, relativePath)).toEqual({
@@ -1886,7 +1902,7 @@ describe('file utilities', () => {
     });
 
     it('should handle empty basePath', async () => {
-      vi.spyOn(fs, 'statSync').mockReturnValue({ isDirectory: () => false } as fs.Stats);
+      vi.spyOn(fs, 'statSync').mockReturnValue(fileStats);
       expect(parsePathOrGlob('', 'file.txt')).toEqual({
         extension: '.txt',
         functionName: undefined,
@@ -1896,7 +1912,7 @@ describe('file utilities', () => {
     });
 
     it('should handle file:// prefix', async () => {
-      vi.spyOn(fs, 'statSync').mockReturnValue({ isDirectory: () => false } as fs.Stats);
+      vi.spyOn(fs, 'statSync').mockReturnValue(fileStats);
       expect(parsePathOrGlob('', 'file://file.txt')).toEqual({
         extension: '.txt',
         functionName: undefined,
@@ -1906,7 +1922,7 @@ describe('file utilities', () => {
     });
 
     it('should handle file://./... with absolute base path', async () => {
-      vi.spyOn(fs, 'statSync').mockReturnValue({ isDirectory: () => false } as fs.Stats);
+      vi.spyOn(fs, 'statSync').mockReturnValue(fileStats);
       expect(parsePathOrGlob('/absolute/base', 'file://./prompts/file.txt')).toEqual({
         extension: '.txt',
         functionName: undefined,
@@ -1916,7 +1932,7 @@ describe('file utilities', () => {
     });
 
     it('should handle file://./... with relative base path', async () => {
-      vi.spyOn(fs, 'statSync').mockReturnValue({ isDirectory: () => false } as fs.Stats);
+      vi.spyOn(fs, 'statSync').mockReturnValue(fileStats);
       expect(parsePathOrGlob('relative/base', 'file://file.txt')).toEqual({
         extension: '.txt',
         functionName: undefined,
@@ -1926,7 +1942,7 @@ describe('file utilities', () => {
     });
 
     it('should handle file:// prefix with Go function', async () => {
-      vi.spyOn(fs, 'statSync').mockReturnValue({ isDirectory: () => false } as fs.Stats);
+      vi.spyOn(fs, 'statSync').mockReturnValue(fileStats);
       expect(parsePathOrGlob('/base', 'file://script.go:CallApi')).toEqual({
         extension: '.go',
         functionName: 'CallApi',
@@ -1936,7 +1952,7 @@ describe('file utilities', () => {
     });
 
     it('should handle file:// prefix with absolute path and Go function', async () => {
-      vi.spyOn(fs, 'statSync').mockReturnValue({ isDirectory: () => false } as fs.Stats);
+      vi.spyOn(fs, 'statSync').mockReturnValue(fileStats);
       expect(parsePathOrGlob('/base', 'file:///absolute/path/script.go:CallApi')).toEqual({
         extension: '.go',
         functionName: 'CallApi',
