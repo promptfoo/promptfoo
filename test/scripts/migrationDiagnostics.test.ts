@@ -226,6 +226,16 @@ describe('installed migration diagnostics', () => {
   });
 
   it('does not forward a real failed reader stderr outside the allowlisted result', () => {
+    // Drain the supplied request before exiting so a broken stdin pipe cannot
+    // replace the intentional exit status on platforms with different pipe timing.
+    const failedReader = `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  process.stderr.write('reader-secret-canary', () => {
+    process.exitCode = 1;
+  });
+});
+`;
     const run = (omitExplicitPipes: boolean) =>
       spawnSync(
         process.execPath,
@@ -238,7 +248,7 @@ const { collectCrashEvents } = await import(${JSON.stringify(helperUrl)});
 const result = collectCrashEvents(${JSON.stringify(request)}, {
   platform: 'win32', systemRoot: 'C:\\\\Windows',
   execute: (_file, _args, options) => execFileSync(process.execPath,
-    ['-e', "process.stderr.write('reader-secret-canary'); process.exit(1)"],
+    ['-e', ${JSON.stringify(failedReader)}],
     ${omitExplicitPipes ? '{ ...options, stdio: undefined }' : 'options'}),
 });
 console.log(JSON.stringify(result));
