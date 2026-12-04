@@ -21,6 +21,7 @@ import { writeMultipleOutputs } from '../util/output';
 import { getOutputFileFormat } from '../util/outputFormats';
 import { shouldShareResults } from '../util/sharing';
 import { accumulateGradingTokenUsage, accumulateResponseTokenUsage } from '../util/tokenUsageUtils';
+import { restoreEvalSelection } from './evalSelection';
 
 import type { PromptMetrics } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
@@ -85,6 +86,9 @@ async function resolveRetryConfigs(
   // set matches the original even when an instantiated id or label diverges from its
   // raw config reference.
   configs.testSuite.providers = filterProviders(configs.testSuite.providers, providerFilter);
+  if (!cmdObj.config) {
+    configs.testSuite = restoreEvalSelection(configs.testSuite, originalEval.runtimeOptions);
+  }
 
   assertRetryProviderFilterMatched(
     providerFilter,
