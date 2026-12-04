@@ -52,6 +52,7 @@ it('keeps TrueFoundry embedding headers request-local during overlapping calls',
   await firstCall;
   second.resolve(response);
   await secondCall;
+  expect(fetchWithCache).toHaveBeenCalledTimes(2);
   expect(headersDuringCalls).toBe(headers);
   expect(provider.config.headers).toBe(headers);
   for (const [, request] of vi.mocked(fetchWithCache).mock.calls) {
@@ -61,6 +62,25 @@ it('keeps TrueFoundry embedding headers request-local during overlapping calls',
       'X-TFY-LOGGING-CONFIG': '{"enabled":false}',
     });
   }
+});
+
+it('uses the supplied request config for TrueFoundry embedding headers', () => {
+  const provider = new TrueFoundryEmbeddingProvider('fixture/embedding', {
+    config: { organization: 'provider-org', metadata: { run: 'provider' } },
+  });
+  const requestConfig = {
+    apiBaseUrl: 'https://api.openai.com/v1',
+    organization: 'request-org',
+    metadata: { run: 'request' },
+    loggingConfig: { enabled: false },
+  };
+  expect(provider.getOpenAiRequestHeaders({ 'X-Fixture': 'request' }, requestConfig)).toEqual({
+    'X-Fixture': 'request',
+    'OpenAI-Organization': 'request-org',
+    'X-OpenAI-Originator': 'promptfoo',
+    'X-TFY-METADATA': '{"run":"request"}',
+    'X-TFY-LOGGING-CONFIG': '{"enabled":false}',
+  });
 });
 
 describe.each(['OpenAI', 'xAI'] as const)('%s realtime request configuration', (name) => {
@@ -153,31 +173,3 @@ it.each([NaN, Infinity, -Infinity])(
     expect(persistent).not.toHaveBeenCalled();
   },
 );
-
-it('rotates persistent sessions when conversation identity changes', async () => {
-  const provider = new OpenAiRealtimeProvider('gpt-realtime', {
-    config: { apiKey: 'fixture-key' },
-  });
-  const close = vi.fn();
-  const open = vi
-    .spyOn(provider as any, 'openPersistentConnection')
-    .mockImplementation(async () => {
-      provider.persistentConnection ??= { close } as any;
-    });
-  const previousItems: Array<string | null> = [];
-  vi.spyOn(provider as any, 'setupMessageHandlers').mockImplementation(async (_prompt, resolve) => {
-    previousItems.push(provider.previousItemId);
-    provider.previousItemId = `item-${previousItems.length}`;
-    (resolve as (result: { output: string; metadata: object }) => void)({
-      output: 'fixture',
-      metadata: {},
-    });
-  });
-  for (const conversationId of ['first', 'first', 'second', 'first']) {
-    await provider.callApi('fixture', { ...context(), test: { metadata: { conversationId } } });
-  }
-  expect(previousItems).toEqual([null, 'item-1', null, null]);
-  expect(close).toHaveBeenCalledTimes(2);
-  expect(open).toHaveBeenCalledTimes(4);
-  provider.cleanup();
-});

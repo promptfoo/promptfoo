@@ -11,6 +11,7 @@ import {
   appendOpenAiApiPath,
   assertOpenAiApiModel,
   isOpenAiFirstPartyApiUrl,
+  isRealtimeConversationId,
   NON_CONVERSATIONAL_REALTIME_MODELS,
   OPENAI_REALTIME_MODELS,
   resolveMaxToolIterations,
@@ -173,7 +174,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
   static OPENAI_REALTIME_MODEL_NAMES = OPENAI_REALTIME_MODELS.map((model) => model.id);
 
-  config: OpenAiRealtimeOptions;
+  declare config: OpenAiRealtimeOptions;
 
   // Add persistent connection handling
   persistentConnection: WebSocket | null = null;
@@ -185,13 +186,14 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
   // callers wait on this promise rather than racing each other to send on a
   // socket whose state is still CONNECTING.
   private connectionReady: Promise<void> | null = null;
-  private connectionConfig: { url: string; headers: Record<string, string> } | undefined;
+  private connectionConfig:
+    | { url: string; headers: Record<string, string>; conversationId?: string | number }
+    | undefined;
   // Per-provider serialization queue. Concurrent calls on the same provider
   // instance share one socket; the OpenAI Realtime wire shape is not designed
   // to multiplex unrelated turns over a single connection (events for one
   // turn would interleave with another's). Chain turns through this promise.
   private inflightTurn: Promise<unknown> = Promise.resolve();
-  private activeConversationId: string | number | undefined;
 
   // Add audio state management
   private lastAudioItemId: string | null = null;
@@ -482,7 +484,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     options: { config?: OpenAiRealtimeOptions; id?: string; env?: EnvOverrides } = {},
   ) {
     super(modelName, options);
-    this.config = { ...options.config, maintainContext: options.config?.maintainContext ?? true };
+    this.config.maintainContext ??= true;
     const apiUrl = this.getApiUrl();
     if (isOpenAiFirstPartyApiUrl(apiUrl) && NON_CONVERSATIONAL_REALTIME_MODELS.has(modelName)) {
       throw new Error(
@@ -765,10 +767,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     const functionCallHandler =
       typeof promptHandler === 'function' ? promptHandler : this.config.functionCallHandler;
     const conversationId = context?.test?.metadata?.conversationId;
-    const hasConversationId =
-      (typeof conversationId === 'string' && conversationId !== '') ||
-      (typeof conversationId === 'number' && Number.isFinite(conversationId));
-    const maintainContext = this.config.maintainContext === true && hasConversationId;
 
     try {
       const promptContent = this.getRealtimeUserContent(prompt);
@@ -776,7 +774,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
       // Use a persistent connection if we should maintain conversation context
       let result;
-      if (maintainContext) {
+      if (this.config.maintainContext === true && isRealtimeConversationId(conversationId)) {
         result = await this.persistentWebSocketRequest(
           promptContent,
           requestHeaders,
@@ -1491,7 +1489,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     if (this.persistentConnection != null) {
       logger.debug(`Tearing down persistent connection: ${reason}`);
     }
-    this.activeConversationId = undefined;
     this.persistentConnection = null;
     this.connectionReady = null;
     this.connectionConfig = undefined;
@@ -1553,16 +1550,24 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
    */
   private openPersistentConnection(
     requestHeaders = this.getRealtimeRequestHeaders(),
+    conversationId?: string | number,
   ): Promise<void> {
     const wsUrl = this.getWebSocketUrl(this.modelName);
     const headers = this.buildRealtimeWsHeaders(wsUrl, requestHeaders);
     const connectionConfig = {
       url: wsUrl,
+      conversationId,
       headers: Object.fromEntries(
         Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]),
       ),
     };
-    if (this.connectionConfig && !isDeepStrictEqual(this.connectionConfig, connectionConfig)) {
+    const current = this.connectionConfig;
+    if (
+      current &&
+      (current.conversationId !== conversationId ||
+        current.url !== wsUrl ||
+        !isDeepStrictEqual(current.headers, connectionConfig.headers))
+    ) {
       this.cleanup();
     }
     // Reuse the cached promise only if the underlying socket is still live.
@@ -1582,6 +1587,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     // sendEvent guard inside setupMessageHandlers is the runtime safety net.
     if (this.persistentConnection != null) {
       this.installPersistentConnectionLifecycleHandlers(this.persistentConnection);
+      this.connectionConfig = connectionConfig;
       this.connectionReady = Promise.resolve();
       return this.connectionReady;
     }
@@ -1647,24 +1653,14 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     conversationId?: string | number,
   ): Promise<RealtimeResponse> {
     const promptContent = this.normalizeRealtimePromptContent(prompt);
-    const previous = this.inflightTurn;
-    const turn = (async () => {
-      try {
-        await previous;
-      } catch {
-        // Prior turn errors don't poison the queue.
-      }
-      if (this.activeConversationId !== undefined && this.activeConversationId !== conversationId) {
-        this.cleanup();
-      }
-      await this.openPersistentConnection(requestHeaders);
-      this.activeConversationId = conversationId;
+    const turn = this.inflightTurn.then(async () => {
+      await this.openPersistentConnection(requestHeaders, conversationId);
       return new Promise<RealtimeResponse>((resolve, reject) => {
         void this.setupMessageHandlers(promptContent, resolve, reject, functionCallHandler).catch(
           reject,
         );
       });
-    })();
+    });
     this.inflightTurn = turn.catch(() => undefined);
     return turn;
   }
@@ -1722,7 +1718,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     let responseError = '';
     let textDone = false;
     let audioDone = true; // Default to true, set to false when audio processing starts
-    let responseDone = false;
+    let responseState: 'streaming' | 'runningTools' | 'done' = 'streaming';
     let _usage: {
       total_tokens?: number;
       prompt_tokens?: number;
@@ -1830,11 +1826,11 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
     const checkAndResolve = () => {
       // Only resolve after the server confirms the response is complete.
-      if (responseDone && textDone && audioDone) {
+      if (responseState === 'done' && textDone && audioDone) {
         resolveResponse();
       } else {
         logger.info(
-          `Waiting for completion - Response done: ${responseDone}, Text done: ${textDone}, Audio done: ${audioDone}`,
+          `Waiting for completion - Response state: ${responseState}, Text done: ${textDone}, Audio done: ${audioDone}`,
         );
       }
     };
@@ -1842,7 +1838,9 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     const messageHandler = async (data: Buffer) => {
       try {
         const message = JSON.parse(data.toString()) as WebSocketMessage;
-        resetRequestTimeout();
+        if (responseState !== 'runningTools') {
+          resetRequestTimeout();
+        }
 
         switch (message.type) {
           case 'conversation.item.created':
@@ -1935,7 +1933,9 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
           }
 
           case 'response.done':
-            responseDone = true;
+            if (responseState === 'runningTools') {
+              break;
+            }
             responseError = getRealtimeResponseError(message.response);
             if (message.response?.usage || message.usage) {
               _usage = message.response?.usage ?? message.usage;
@@ -1974,6 +1974,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
                 return;
               }
               toolIterations++;
+              responseState = 'runningTools';
               // Pause the inactivity timeout while user code runs — handler
               // execution time is not WebSocket inactivity.
               clearRequestTimeout();
@@ -1994,10 +1995,11 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
               audioDone = true;
               this.resetAudioState();
               pendingFunctionCalls = [];
-              responseDone = false;
+              responseState = 'streaming';
               return;
             }
 
+            responseState = 'done';
             // If response.done arrives with no audio in flight, finish the turn.
             // Only force-mark textDone when no deltas were ever observed — when
             // we did see deltas, the explicit *.done event will (or already did)
@@ -2038,6 +2040,9 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         // against an already-rejected promise (no harm functionally, but it
         // would re-trigger tearDown logic and produce confusing logs).
         cleanupMessageHandler?.();
+        if (pendingFunctionCalls.length > 0) {
+          this.cleanup();
+        }
         reject(new Error(`Error processing WebSocket message: ${error}`));
       }
     };

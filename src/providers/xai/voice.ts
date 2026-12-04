@@ -360,7 +360,7 @@ export class XAIVoiceProvider implements ApiProvider {
 
   private async webSocketRequest(
     prompt: string,
-    functionCallHandler = this.config.functionCallHandler,
+    functionCallHandler: XAIVoiceOptions['functionCallHandler'],
   ): Promise<{
     output: string;
     cost?: number;

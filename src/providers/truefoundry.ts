@@ -352,10 +352,11 @@ export class TrueFoundryEmbeddingProvider extends OpenAiEmbeddingProvider {
 
   override getOpenAiRequestHeaders(
     customHeaders: Record<string, string> | undefined = this.config.headers,
+    config: OpenAiSharedOptions = this.config,
   ): Record<string, string> {
-    const tfConfig = this.config as TrueFoundryCompletionOptions;
+    const tfConfig = config as TrueFoundryCompletionOptions;
     return {
-      ...super.getOpenAiRequestHeaders(customHeaders),
+      ...super.getOpenAiRequestHeaders(customHeaders, config),
       ...(tfConfig.metadata && { 'X-TFY-METADATA': JSON.stringify(tfConfig.metadata) }),
       ...(tfConfig.loggingConfig && {
         'X-TFY-LOGGING-CONFIG': JSON.stringify(tfConfig.loggingConfig),
