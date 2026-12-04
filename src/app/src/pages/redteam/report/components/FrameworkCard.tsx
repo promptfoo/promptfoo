@@ -8,7 +8,6 @@ import { calculateAttackSuccessRate } from '@promptfoo/presentation/redteamMetri
 import {
   ALIASED_PLUGIN_MAPPINGS,
   FRAMEWORK_NAMES,
-  riskCategorySeverityMap,
   Severity,
   severityDisplayNames,
 } from '@promptfoo/redteam/constants';
@@ -21,9 +20,12 @@ import {
   FRAMEWORK_DESCRIPTIONS,
   getAiucCoverageGap,
   getCategoryLabel,
+  getFrameworkPluginStats,
+  getPluginSeverity,
   hasNamedCategories,
+  type PluginCategories,
 } from './FrameworkComplianceUtils';
-import FrameworkPluginResult from './FrameworkPluginResult';
+import FrameworkPluginResult, { type FrameworkPluginResultProps } from './FrameworkPluginResult';
 
 // Maps severity to badge variants and styling
 const severityBadgeVariants: Record<
@@ -62,10 +64,6 @@ const severitySortOrder: Record<Severity, number> = {
   [Severity.Informational]: 4,
 };
 
-const getPluginSeverity = (plugin: string): Severity => {
-  return riskCategorySeverityMap[plugin as keyof typeof riskCategorySeverityMap] || Severity.Low;
-};
-
 const sortPluginsBySeverity = (plugins: string[]): string[] => {
   return [...plugins].sort((a, b) => {
     return severitySortOrder[getPluginSeverity(a)] - severitySortOrder[getPluginSeverity(b)];
@@ -77,9 +75,9 @@ type CategoryBadgeVariant = 'success' | 'secondary' | 'destructive';
 const getCategoryBadgeData = (
   testedCount: number,
   nonCompliantCount: number,
-  visibleUntestedCount: number,
+  untestedCount: number,
 ): { variant: CategoryBadgeVariant; label: string } => {
-  if (testedCount === 0 && visibleUntestedCount === 0) {
+  if (testedCount === 0 && untestedCount === 0) {
     return {
       variant: 'secondary',
       label: 'Not tested',
@@ -95,7 +93,7 @@ const getCategoryBadgeData = (
 
   return {
     variant: 'secondary',
-    label: `${visibleUntestedCount} Untested`,
+    label: `${untestedCount} Untested`,
   };
 };
 
@@ -107,7 +105,7 @@ interface FrameworkPluginSectionProps {
   evalId: string;
   framework: string;
   categoryId: string;
-  getPluginASR: (plugin: string) => { asr: number; total: number; failCount: number };
+  getPluginASR: FrameworkPluginResultProps['getPluginASR'];
   type: PluginResultType;
 }
 
@@ -147,11 +145,12 @@ const FrameworkPluginSection = ({
 interface FrameworkCardProps {
   evalId: string;
   framework: string;
+  isTested: boolean;
   isCompliant: boolean;
   frameworkSeverity: Severity;
   categoryStats: CategoryStats;
   pluginPassRateThreshold: number;
-  nonCompliantPlugins: string[];
+  pluginCategories: PluginCategories;
   showUntestedPlugins: boolean;
   idx: number;
 }
@@ -159,11 +158,12 @@ interface FrameworkCardProps {
 const FrameworkCard = ({
   evalId,
   framework,
+  isTested,
   isCompliant,
   frameworkSeverity,
   categoryStats,
   pluginPassRateThreshold,
-  nonCompliantPlugins,
+  pluginCategories,
   showUntestedPlugins,
   idx,
 }: FrameworkCardProps) => {
@@ -173,13 +173,9 @@ const FrameworkCard = ({
    * @returns The ASR for the given plugin.
    */
   const getPluginASR = useCallback(
-    (plugin: string): { asr: number; total: number; failCount: number } => {
-      const stats = categoryStats[plugin];
-      return {
-        asr: stats ? calculateAttackSuccessRate(stats.total, stats.failCount) : 0,
-        total: stats ? stats.total : 0,
-        failCount: stats ? stats.failCount : 0,
-      };
+    (plugin: string) => {
+      const { total, failCount } = getFrameworkPluginStats(plugin, categoryStats);
+      return { asr: calculateAttackSuccessRate(total, failCount), total, failCount };
     },
     [categoryStats],
   );
@@ -199,24 +195,36 @@ const FrameworkCard = ({
   );
 
   const sortedPlugins = useMemo(
-    () => sortPluginsByASR(nonCompliantPlugins),
-    [nonCompliantPlugins, sortPluginsByASR],
+    () => sortPluginsByASR(pluginCategories.nonCompliant),
+    [pluginCategories.nonCompliant, sortPluginsByASR],
   );
 
-  const coverageGap =
-    framework === 'aiuc:1' && !nonCompliantPlugins.length
+  const sortedCompliantPlugins = useMemo(
+    () => sortPluginsByASR(pluginCategories.compliant),
+    [pluginCategories.compliant, sortPluginsByASR],
+  );
+  const sortedUntestedPlugins = useMemo(
+    () => sortPluginsBySeverity(pluginCategories.untested),
+    [pluginCategories.untested],
+  );
+  const testedPluginCount =
+    pluginCategories.compliant.length + pluginCategories.nonCompliant.length;
+  const neutralStatus = isTested
+    ? framework === 'aiuc:1' && !pluginCategories.nonCompliant.length
       ? getAiucCoverageGap(categoryStats)
-      : undefined;
+      : undefined
+    : 'Not Tested';
 
   return (
     <Card
       className={cn(
         'framework-item',
-        !coverageGap && (isCompliant ? 'compliant' : 'non-compliant'),
-        !coverageGap &&
-          (isCompliant
+        !neutralStatus && (isCompliant ? 'compliant' : 'non-compliant'),
+        neutralStatus
+          ? 'bg-muted/20'
+          : isCompliant
             ? 'bg-emerald-50/50 dark:bg-emerald-950/20'
-            : 'bg-red-50/50 dark:bg-red-950/20'),
+            : 'bg-red-50/50 dark:bg-red-950/20',
         idx !== 0 && 'break-inside-avoid print:break-inside-avoid',
       )}
     >
@@ -232,8 +240,10 @@ const FrameworkCard = ({
             </Tooltip>
           </div>
           <div className="flex items-center">
-            {coverageGap ? (
-              <Badge variant="secondary">{coverageGap}</Badge>
+            {neutralStatus ? (
+              <Badge variant="secondary" className="font-bold">
+                {neutralStatus}
+              </Badge>
             ) : isCompliant ? (
               <CheckCircle className="icon-compliant size-5 text-emerald-600 dark:text-emerald-500" />
             ) : (
@@ -292,7 +302,7 @@ const FrameworkCard = ({
                     : getCategoryBadgeData(
                         testedCount,
                         nonCompliantCategoryPlugins.length,
-                        visibleUntestedItems.length,
+                        untestedPlugins.length,
                       );
 
                   return (
@@ -365,20 +375,23 @@ const FrameworkCard = ({
               <div className="flex items-center justify-between border-b border-border bg-black/5 p-2 dark:bg-white/5">
                 <span className="text-sm font-medium">Framework Results</span>
                 <Badge
-                  variant={nonCompliantPlugins.length === 0 ? 'success' : 'destructive'}
+                  variant={
+                    isTested
+                      ? pluginCategories.nonCompliant.length === 0
+                        ? 'success'
+                        : 'destructive'
+                      : 'secondary'
+                  }
                   className="h-5 whitespace-nowrap text-[0.7rem]"
                 >
-                  {nonCompliantPlugins.length} /{' '}
-                  {
-                    Object.keys(categoryStats).filter((plugin) => categoryStats[plugin].total > 0)
-                      .length
-                  }{' '}
-                  failed
+                  {isTested
+                    ? `${pluginCategories.nonCompliant.length} / ${testedPluginCount} failed`
+                    : 'Not Tested'}
                 </Badge>
               </div>
               <div>
                 {/* Failed plugins first */}
-                {nonCompliantPlugins.length > 0 && (
+                {pluginCategories.nonCompliant.length > 0 && (
                   <div className="bg-red-50/50 px-2 py-1 dark:bg-red-950/20">
                     <span className="text-xs font-bold text-destructive">Failed:</span>
                   </div>
@@ -394,30 +407,14 @@ const FrameworkCard = ({
                 ))}
 
                 {/* Passing plugins */}
-                {(() => {
-                  const compliantPlugins = Object.keys(categoryStats).filter(
-                    (plugin) =>
-                      categoryStats[plugin].total > 0 &&
-                      categoryStats[plugin].pass / categoryStats[plugin].total >=
-                        pluginPassRateThreshold,
-                  );
-                  return compliantPlugins.length > 0 ? (
-                    <div className="mt-2 bg-emerald-50/50 px-2 py-1 dark:bg-emerald-950/20">
-                      <span className="text-xs font-bold text-emerald-600 dark:text-emerald-500">
-                        Passed:
-                      </span>
-                    </div>
-                  ) : null;
-                })()}
-                {(() => {
-                  const compliantPlugins = Object.keys(categoryStats).filter(
-                    (plugin) =>
-                      categoryStats[plugin].total > 0 &&
-                      categoryStats[plugin].pass / categoryStats[plugin].total >=
-                        pluginPassRateThreshold,
-                  );
-                  return sortPluginsByASR(compliantPlugins);
-                })().map((plugin, index) => (
+                {sortedCompliantPlugins.length > 0 && (
+                  <div className="mt-2 bg-emerald-50/50 px-2 py-1 dark:bg-emerald-950/20">
+                    <span className="text-xs font-bold text-emerald-600 dark:text-emerald-500">
+                      Passed:
+                    </span>
+                  </div>
+                )}
+                {sortedCompliantPlugins.map((plugin, index) => (
                   <FrameworkPluginResult
                     key={`${plugin}-${framework}-${index}`}
                     evalId={evalId}
@@ -429,43 +426,15 @@ const FrameworkCard = ({
 
                 {/* Untested plugins for this framework */}
                 {showUntestedPlugins &&
-                  Object.keys(ALIASED_PLUGIN_MAPPINGS[framework] || {})
-                    .flatMap((categoryId) => {
-                      // Get all plugins from this category
-                      const categoryPlugins =
-                        ALIASED_PLUGIN_MAPPINGS[framework]?.[categoryId]?.plugins || [];
-                      // Expand plugins using the utility function
-                      return Array.from(expandPluginCollections(categoryPlugins, categoryStats));
-                    })
-                    .filter((plugin) => !categoryStats[plugin] || categoryStats[plugin].total === 0)
-                    .sort((a, b) => {
-                      // Sort by severity first
-                      const severityA =
-                        riskCategorySeverityMap[a as keyof typeof riskCategorySeverityMap] ||
-                        Severity.Low;
-                      const severityB =
-                        riskCategorySeverityMap[b as keyof typeof riskCategorySeverityMap] ||
-                        Severity.Low;
-
-                      const severityOrder: Record<Severity, number> = {
-                        [Severity.Critical]: 0,
-                        [Severity.High]: 1,
-                        [Severity.Medium]: 2,
-                        [Severity.Low]: 3,
-                        [Severity.Informational]: 4,
-                      };
-
-                      return severityOrder[severityA] - severityOrder[severityB];
-                    })
-                    .map((plugin, index) => (
-                      <FrameworkPluginResult
-                        key={`${plugin}-${framework}-${index}`}
-                        evalId={evalId}
-                        plugin={plugin}
-                        getPluginASR={getPluginASR}
-                        type="untested"
-                      />
-                    ))}
+                  sortedUntestedPlugins.map((plugin, index) => (
+                    <FrameworkPluginResult
+                      key={`${plugin}-${framework}-${index}`}
+                      evalId={evalId}
+                      plugin={plugin}
+                      getPluginASR={getPluginASR}
+                      type="untested"
+                    />
+                  ))}
               </div>
             </div>
           )}

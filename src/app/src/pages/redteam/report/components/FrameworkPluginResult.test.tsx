@@ -36,96 +36,70 @@ describe('FrameworkPluginResult', () => {
     vi.clearAllMocks();
   });
 
-  it("should navigate to the eval results page with mode 'passes' when ASR is exactly 0", async () => {
-    const props = {
-      evalId: 'test-eval-123',
-      plugin: 'sql-injection',
-      getPluginASR: vi.fn().mockReturnValue({ asr: 0, total: 10, failCount: 0 }),
-      type: 'failed' as const,
-    };
+  it.each([
+    ['sql-injection', 0, 0, 'passes'],
+    ['sql-injection', 0.000001, 1, 'failures'],
+    ['plugin with / and spaces', 50, 5, 'failures'],
+    ['intent', 50, 5, 'failures'],
+    ['promptfoo:redteam:intent', 100, 10, 'failures'],
+  ] as const)(
+    'opens exact plugin filters for %s at ASR %s',
+    async (plugin, asr, failCount, mode) => {
+      const evalId = 'test-eval-123';
+      renderWithProviders(
+        <FrameworkPluginResult
+          evalId={evalId}
+          plugin={plugin}
+          getPluginASR={() => ({ asr, total: 10, failCount })}
+          type="failed"
+        />,
+      );
 
-    renderWithProviders(<FrameworkPluginResult {...props} />);
+      await userEvent.click(screen.getByText(plugin));
+      expect(mockNavigate).toHaveBeenCalledTimes(1);
+      const destination = new URL(mockNavigate.mock.calls[0][0], 'https://example.com');
+      expect(destination.pathname).toBe(`/eval/${evalId}`);
+      expect(destination.searchParams.get('mode')).toBe(mode);
+      const shortId = plugin === 'promptfoo:redteam:intent' ? 'intent' : plugin;
+      expect(JSON.parse(destination.searchParams.get('filter')!)).toEqual([
+        { type: 'plugin', operator: 'equals', value: shortId, logicOperator: 'or' },
+        {
+          type: 'plugin',
+          operator: 'equals',
+          value: `promptfoo:redteam:${shortId}`,
+          logicOperator: 'or',
+        },
+      ]);
+    },
+  );
 
-    const pluginElement = screen.getByText(props.plugin);
-    await userEvent.click(pluginElement);
-
-    const expectedFilter = JSON.stringify([
+  it('opens the aggregate harmful rows without expanding to child plugins', async () => {
+    renderWithProviders(
+      <FrameworkPluginResult
+        evalId="test-eval-123"
+        plugin="harmful"
+        getPluginASR={() => ({ asr: 50, total: 2, failCount: 1 })}
+        type="failed"
+      />,
+    );
+    await userEvent.click(screen.getByText('harmful'));
+    const destination = new URL(mockNavigate.mock.calls[0][0], 'https://example.com');
+    expect(destination.searchParams.get('mode')).toBe('failures');
+    expect(JSON.parse(destination.searchParams.get('filter')!)).toEqual([
+      {
+        type: 'metadata',
+        field: 'pluginId',
+        operator: 'equals',
+        value: 'harmful',
+        logicOperator: 'or',
+      },
       {
         type: 'plugin',
         operator: 'equals',
-        value: props.plugin,
+        value: 'promptfoo:redteam:harmful',
+        logicOperator: 'or',
       },
     ]);
-    const expectedUrl = `/eval/${props.evalId}?filter=${encodeURIComponent(
-      expectedFilter,
-    )}&mode=passes`;
-
-    expect(mockNavigate).toHaveBeenCalledTimes(1);
-    expect(mockNavigate).toHaveBeenCalledWith(expectedUrl);
-  });
-
-  it("should navigate to the eval results page with mode 'failures' when ASR is very small but non-zero", async () => {
-    const props = {
-      evalId: 'test-eval-123',
-      plugin: 'sql-injection',
-      getPluginASR: vi.fn().mockReturnValue({ asr: 0.000001, total: 10, failCount: 1 }),
-      type: 'failed' as const,
-    };
-
-    renderWithProviders(<FrameworkPluginResult {...props} />);
-
-    const pluginElement = screen.getByText(props.plugin);
-    await userEvent.click(pluginElement);
-
-    const expectedFilter = JSON.stringify([
-      {
-        type: 'plugin',
-        operator: 'equals',
-        value: props.plugin,
-      },
-    ]);
-    const expectedUrl = `/eval/${props.evalId}?filter=${encodeURIComponent(
-      expectedFilter,
-    )}&mode=failures`;
-
-    expect(mockNavigate).toHaveBeenCalledTimes(1);
-    expect(mockNavigate).toHaveBeenCalledWith(expectedUrl);
-  });
-
-  it('should navigate to the eval results page with a JSON-encoded filter and mode "failures" when the pluginId contains special characters', async () => {
-    const pluginIdWithSpecialChars = 'plugin with / and spaces';
-    const evalId = 'test-eval-123';
-    const asrValue = 50;
-    const totalValue = 10;
-    const failCountValue = 5;
-
-    const props = {
-      evalId: evalId,
-      plugin: pluginIdWithSpecialChars,
-      getPluginASR: vi
-        .fn()
-        .mockReturnValue({ asr: asrValue, total: totalValue, failCount: failCountValue }),
-      type: 'failed' as const,
-    };
-
-    renderWithProviders(<FrameworkPluginResult {...props} />);
-
-    const pluginElement = screen.getByText(pluginIdWithSpecialChars);
-    await userEvent.click(pluginElement);
-
-    const expectedFilter = JSON.stringify([
-      {
-        type: 'plugin',
-        operator: 'equals',
-        value: pluginIdWithSpecialChars,
-      },
-    ]);
-    const expectedUrl = `/eval/${evalId}?filter=${encodeURIComponent(
-      expectedFilter,
-    )}&mode=failures`;
-
-    expect(mockNavigate).toHaveBeenCalledTimes(1);
-    expect(mockNavigate).toHaveBeenCalledWith(expectedUrl);
   });
 
   it('should not trigger navigation when an untested plugin is clicked', async () => {
@@ -142,6 +116,19 @@ describe('FrameworkPluginResult', () => {
     await userEvent.click(pluginElement);
 
     expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('should use normalized severity styling for fully qualified plugin IDs', () => {
+    const { container } = renderWithProviders(
+      <FrameworkPluginResult
+        evalId="test-eval-123"
+        plugin="promptfoo:redteam:intent"
+        getPluginASR={vi.fn().mockReturnValue({ asr: 100, total: 1, failCount: 1 })}
+        type="failed"
+      />,
+    );
+
+    expect(container.firstChild).toHaveClass('border-l-red-500');
   });
 
   it("should navigate to the eval results page with a JSON-encoded filter and mode 'passes' when a plugin with ASR of zero is clicked and type is 'passed'", async () => {
@@ -162,6 +149,13 @@ describe('FrameworkPluginResult', () => {
         type: 'plugin',
         operator: 'equals',
         value: props.plugin,
+        logicOperator: 'or',
+      },
+      {
+        type: 'plugin',
+        operator: 'equals',
+        value: `promptfoo:redteam:${props.plugin}`,
+        logicOperator: 'or',
       },
     ]);
     const expectedUrl = `/eval/${props.evalId}?filter=${encodeURIComponent(
@@ -190,6 +184,13 @@ describe('FrameworkPluginResult', () => {
         type: 'plugin',
         operator: 'equals',
         value: props.plugin,
+        logicOperator: 'or',
+      },
+      {
+        type: 'plugin',
+        operator: 'equals',
+        value: `promptfoo:redteam:${props.plugin}`,
+        logicOperator: 'or',
       },
     ]);
     const expectedUrl = `/eval/${props.evalId}?filter=${encodeURIComponent(
