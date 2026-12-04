@@ -1,4 +1,5 @@
 import { fetchWithCache } from '../cache';
+import { decodeLlamaResponse, type LlamaCompletionResponse } from './decodeLlamaResponse';
 import { resolveProviderEnv } from './env';
 import { getRequestTimeoutMs } from './shared';
 
@@ -73,10 +74,6 @@ export class LlamaProvider implements ApiProvider {
 
     const url = resolveProviderEnv(this.env, ['LLAMA_BASE_URL'])?.value || 'http://localhost:8080';
 
-    interface LlamaCompletionResponse {
-      content: string;
-    }
-
     let data: LlamaCompletionResponse;
     let cached = false;
     let latencyMs: number | undefined;
@@ -99,11 +96,7 @@ export class LlamaProvider implements ApiProvider {
     }
 
     try {
-      return {
-        output: data.content,
-        cached,
-        latencyMs,
-      };
+      return decodeLlamaResponse(data, cached, latencyMs);
     } catch (err) {
       return {
         error: `API response error: ${String(err)}: ${JSON.stringify(data)}`,
