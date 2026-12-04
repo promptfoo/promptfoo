@@ -5,9 +5,12 @@
  * code paths that bypass the main evaluator.
  */
 
+import { hasFunctionToolCallValidator } from '../contracts/providers';
+import { providerRegistry } from '../providers/providerRegistry';
 import { composeResponseHeadersObservers } from '../util/fetch/responseHeadersObserver';
 import { isSafeCost, isSafeTokenCount } from '../util/numeric';
 import { parseRetryAfter } from './headerParser';
+import { getProviderCallExecutionContext } from './providerCallExecutionContext';
 import {
   getProviderResponseHeaders,
   isProviderResponseRateLimited,
@@ -18,6 +21,7 @@ import type {
   ApiProvider,
   CallApiContextParams,
   CallApiOptionsParams,
+  CancellableEmbeddingProvider,
   ProviderResponse,
   TokenUsage,
 } from '../types/providers';
@@ -92,9 +96,9 @@ export function isRateLimitWrapped(provider: ApiProvider): boolean {
  * Create rate limit detection options for ProviderResponse.
  * Shared between providerWrapper and evaluator for consistency.
  */
-export function createProviderRateLimitOptions(
+export function createProviderRateLimitOptions<Result extends ProviderResponse = ProviderResponse>(
   abortSignal?: AbortSignal,
-): RateLimitExecuteOptions<ProviderResponse> {
+): RateLimitExecuteOptions<Result> {
   return {
     ...(abortSignal && { abortSignal }),
     // Provider errors are values carrying output, usage and HTTP metadata.
@@ -187,7 +191,7 @@ export function createProviderRateLimitOptions(
 /**
  * Wrap a provider with rate limiting.
  *
- * The wrapped provider will use the registry for all callApi calls,
+ * The wrapped provider uses the registry for every supported operation,
  * automatically handling rate limits, retries, and adaptive concurrency.
  *
  * @param provider - The provider to wrap
@@ -203,12 +207,72 @@ export function wrapProviderWithRateLimiting(
     return provider;
   }
 
-  const originalCallApi = provider.callApi.bind(provider);
+  const wrapOperation = <Args extends unknown[], Result extends ProviderResponse>(
+    operation: (...args: Args) => Promise<Result>,
+    signalFor?: (...args: Args) => AbortSignal | undefined,
+  ) => {
+    return (...args: Args): Promise<Result> => {
+      // Legacy operations still need evaluation cancellation for queued requests and retries.
+      const abortSignal = signalFor?.(...args) ?? getProviderCallExecutionContext()?.abortSignal;
+      return registry.execute<Result>(
+        provider,
+        // Keep resources owned by the wrapper active until the actual attempt settles.
+        () =>
+          providerRegistry.withProvider(
+            wrappedProvider,
+            () => operation.apply(provider, args),
+            abortSignal,
+          ),
+        createProviderRateLimitOptions<Result>(abortSignal),
+      );
+    };
+  };
 
   const wrappedProvider: ApiProvider = {
     ...provider,
+    promptfooCapabilities: provider.promptfooCapabilities,
     // Explicitly delegate id() since prototype methods aren't copied by spread
     id: () => provider.id(),
+    config: provider.config,
+    handlesOwnDelay: provider.handlesOwnDelay,
+    handlesOwnRetries: provider.handlesOwnRetries,
+    supportsEmbeddingCancellation: provider.supportsEmbeddingCancellation,
+    cleanup: provider.cleanup?.bind(provider),
+    cleanupAfterEvaluation: provider.cleanupAfterEvaluation?.bind(provider),
+    getSessionId: provider.getSessionId?.bind(provider),
+    getAudioInputFormat: provider.getAudioInputFormat?.bind(provider),
+    toJSON: provider.toJSON?.bind(provider),
+    ...(hasFunctionToolCallValidator(provider) && {
+      validateFunctionToolCall: provider.validateFunctionToolCall.bind(provider),
+    }),
+    callClassificationApi:
+      typeof provider.callClassificationApi === 'function'
+        ? wrapOperation(provider.callClassificationApi, (_input, options) => options?.abortSignal)
+        : undefined,
+    callEmbeddingApi:
+      typeof provider.callEmbeddingApi === 'function'
+        ? provider.supportsEmbeddingCancellation
+          ? wrapOperation(
+              (provider as CancellableEmbeddingProvider).callEmbeddingApi,
+              (_input: string, _context?: CallApiContextParams, options?: CallApiOptionsParams) =>
+                options?.abortSignal,
+            )
+          : wrapOperation(provider.callEmbeddingApi)
+        : undefined,
+    callSimilarityApi:
+      typeof provider.callSimilarityApi === 'function'
+        ? wrapOperation(
+            provider.callSimilarityApi,
+            (_first, _second, _context, options) => options?.abortSignal,
+          )
+        : undefined,
+    callModerationApi:
+      typeof provider.callModerationApi === 'function'
+        ? wrapOperation(
+            provider.callModerationApi,
+            (_first, _second, _context, options) => options?.abortSignal,
+          )
+        : undefined,
     callApi: async (
       prompt: string,
       context?: CallApiContextParams,
@@ -217,7 +281,7 @@ export function wrapProviderWithRateLimiting(
       return registry.execute(
         provider,
         (onResponseHeaders) =>
-          originalCallApi(
+          provider.callApi(
             prompt,
             context,
             onResponseHeaders
@@ -235,6 +299,9 @@ export function wrapProviderWithRateLimiting(
     },
   };
 
+  Object.defineProperty(wrappedProvider, Symbol.for('promptfoo.capabilityDelegate'), {
+    value: provider,
+  });
   // Mark as wrapped to prevent double-wrapping
   (wrappedProvider as WrappedApiProvider)[WRAPPED_SYMBOL] = true;
 

@@ -12,7 +12,7 @@ import { PromptConfigSchema, PromptSchema } from '../contracts/validators/prompt
 import { NunjucksFilterMapSchema, StringOrFunctionSchema } from '../contracts/validators/shared';
 import { isJavascriptFile, JAVASCRIPT_EXTENSIONS } from '../validation/fileExtensions';
 import { parseFilterRange } from '../validation/filterRange';
-import { ApiProviderSchema, ProviderOptionsSchema, ProvidersSchema } from '../validators/providers';
+import { ApiProviderSchema, ProviderSchema, ProvidersSchema } from '../validators/providers';
 import {
   CONFIG_PROVIDER_INPUT_ERROR,
   hasValidConfigProviders,
@@ -79,10 +79,11 @@ export interface ProviderCallQueueRef {
 export * from '../redteam/types';
 export * from './agent';
 export * from './prompts';
-export * from './providers';
+export { hasProviderCapability, isApiProvider, isProviderOptions } from './providers';
 export * from './shared';
 export * from './tracing';
 
+export type * from './providers';
 export type { EnvOverrides };
 
 const FilterRangeSchema = z
@@ -952,7 +953,7 @@ export const TestCaseSchema = z.object({
   vars: VarsSchema.optional(),
 
   // Override the provider.
-  provider: z.union([z.string(), ProviderOptionsSchema, ApiProviderSchema]).optional(),
+  provider: ProviderSchema.optional(),
 
   // Filter which providers this test runs against. Array of provider labels or IDs. Supports wildcards (e.g., 'openai:*').
   providers: z.array(z.string()).optional(),
