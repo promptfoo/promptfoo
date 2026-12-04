@@ -1220,6 +1220,38 @@ ${call}('external');`,
     ]);
   });
 
+  it.each(['cjs', 'cts'])(
+    'keeps CommonJS wrapper loaders after bare var redeclarations in .%s',
+    (extension) => {
+      write(
+        `packages/contracts/src/index.${extension}`,
+        `require('driver');
+       var require;
+       { var module; }
+       module.require('module-driver');
+       function load() { var require; require('nested-local'); }`,
+      );
+      expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
+        expect.objectContaining({
+          manifest: 'packages/contracts/package.json',
+          dependency: 'driver',
+        }),
+        expect.objectContaining({
+          manifest: 'packages/contracts/package.json',
+          dependency: 'module-driver',
+        }),
+      ]);
+    },
+  );
+
+  it('still treats assigned CommonJS wrapper variables as local loaders', () => {
+    write(
+      'src/index.cjs',
+      "var require = () => {}; require('local'); var module = {}; module.require('also-local');",
+    );
+    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([]);
+  });
+
   it('ignores require imported under that name', () => {
     write('src/index.js', "import require from './local.js'; require('local-only');");
     write('src/import-equals.ts', "import require = require('./local'); require('local-equals');");

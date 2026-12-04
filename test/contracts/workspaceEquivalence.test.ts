@@ -9,13 +9,18 @@ import * as workspacePrompts from '../../packages/contracts/src/prompts';
 import * as workspaceAnthropic from '../../packages/contracts/src/providerConfig/anthropic';
 import * as workspaceAuth from '../../packages/contracts/src/providerConfig/auth';
 import * as workspaceAzure from '../../packages/contracts/src/providerConfig/azure';
+import * as workspaceBedrock from '../../packages/contracts/src/providerConfig/bedrock';
+import * as workspaceGoogle from '../../packages/contracts/src/providerConfig/google';
 import * as workspaceHttp from '../../packages/contracts/src/providerConfig/http';
 import * as workspaceHttpAuth from '../../packages/contracts/src/providerConfig/httpAuth';
 import * as workspaceHttpMultipart from '../../packages/contracts/src/providerConfig/httpMultipart';
 import * as workspaceHttpSignature from '../../packages/contracts/src/providerConfig/httpSignature';
 import * as workspaceHttpTls from '../../packages/contracts/src/providerConfig/httpTls';
+import * as workspaceLiteLLM from '../../packages/contracts/src/providerConfig/litellm';
 import * as workspaceMcp from '../../packages/contracts/src/providerConfig/mcp';
 import * as workspaceProviderShared from '../../packages/contracts/src/providerConfig/shared';
+import * as workspaceVertexResponses from '../../packages/contracts/src/providerConfig/vertexResponses';
+import * as workspaceVertexResponsesModel from '../../packages/contracts/src/providerConfig/vertexResponsesModel';
 import * as workspaceProviders from '../../packages/contracts/src/providers';
 import * as workspaceShared from '../../packages/contracts/src/shared';
 import * as workspaceTraceProviderEndpoint from '../../packages/contracts/src/traceProviderEndpoint';
@@ -33,13 +38,18 @@ import * as contractsPrompts from '../../src/contracts/prompts';
 import * as contractsAnthropic from '../../src/contracts/providerConfig/anthropic';
 import * as contractsAuth from '../../src/contracts/providerConfig/auth';
 import * as contractsAzure from '../../src/contracts/providerConfig/azure';
+import * as contractsBedrock from '../../src/contracts/providerConfig/bedrock';
+import * as contractsGoogle from '../../src/contracts/providerConfig/google';
 import * as contractsHttp from '../../src/contracts/providerConfig/http';
 import * as contractsHttpAuth from '../../src/contracts/providerConfig/httpAuth';
 import * as contractsHttpMultipart from '../../src/contracts/providerConfig/httpMultipart';
 import * as contractsHttpSignature from '../../src/contracts/providerConfig/httpSignature';
 import * as contractsHttpTls from '../../src/contracts/providerConfig/httpTls';
+import * as contractsLiteLLM from '../../src/contracts/providerConfig/litellm';
 import * as contractsMcp from '../../src/contracts/providerConfig/mcp';
 import * as contractsProviderShared from '../../src/contracts/providerConfig/shared';
+import * as contractsVertexResponses from '../../src/contracts/providerConfig/vertexResponses';
+import * as contractsVertexResponsesModel from '../../src/contracts/providerConfig/vertexResponsesModel';
 import * as contractsProviders from '../../src/contracts/providers';
 import * as contractsShared from '../../src/contracts/shared';
 import * as contractsTraceProviderEndpoint from '../../src/contracts/traceProviderEndpoint';
@@ -53,6 +63,15 @@ describe('contracts workspace compatibility', () => {
     ['completionDetails', contractsCompletionDetails, workspaceCompletionDetails],
     ['providerConfig/anthropic', contractsAnthropic, workspaceAnthropic],
     ['providerConfig/azure', contractsAzure, workspaceAzure],
+    ['providerConfig/bedrock', contractsBedrock, workspaceBedrock],
+    ['providerConfig/google', contractsGoogle, workspaceGoogle],
+    ['providerConfig/litellm', contractsLiteLLM, workspaceLiteLLM],
+    ['providerConfig/vertexResponses', contractsVertexResponses, workspaceVertexResponses],
+    [
+      'providerConfig/vertexResponsesModel',
+      contractsVertexResponsesModel,
+      workspaceVertexResponsesModel,
+    ],
     ['providerConfig/shared', contractsProviderShared, workspaceProviderShared],
     ['index', contractsIndex, workspaceIndex],
     ['providerConfig/mcp', contractsMcp, workspaceMcp],

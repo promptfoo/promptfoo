@@ -121,15 +121,18 @@ function balancedEnd(source: string, start: number, open: string, close: string)
 function getShadowRanges(
   program: ReturnType<typeof parseSync>['program'],
   name: string,
+  hasCommonJsWrapper: boolean,
 ): Array<[number, number]> {
-  const ranges: Array<[number, number]> = [];
-  const lexicalScopes: Array<[number, number]> = [[0, Number.POSITIVE_INFINITY]];
-  const functionScopes: Array<[number, number]> = [[0, Number.POSITIVE_INFINITY]];
+  type Range = [number, number];
+  const ranges: Range[] = [];
+  const programScope: Range = [0, Number.POSITIVE_INFINITY];
+  const lexicalScopes: Range[] = [];
+  const functionScopes: Range[] = [];
   const addFunctionScope = (node: { body: { start: number; end: number } | null }) => {
     if (!node.body) {
       return;
     }
-    const scope: [number, number] = [node.body.start, node.body.end];
+    const scope: Range = [node.body.start, node.body.end];
     lexicalScopes.push(scope);
     functionScopes.push(scope);
   };
@@ -171,13 +174,12 @@ function getShadowRanges(
       }
     },
   }).visit(program);
-  const scopeFor = (offset: number, scopes: Array<[number, number]>) =>
-    scopes
-      .filter(([start, end]) => offset >= start && offset < end)
-      .sort(
-        ([leftStart, leftEnd], [rightStart, rightEnd]) =>
-          rightStart - leftStart || leftEnd - rightEnd,
-      )[0];
+  const innermostFirst = ([leftStart, leftEnd]: Range, [rightStart, rightEnd]: Range) =>
+    rightStart - leftStart || leftEnd - rightEnd;
+  lexicalScopes.sort(innermostFirst);
+  functionScopes.sort(innermostFirst);
+  const scopeFor = (offset: number, scopes: Range[]) =>
+    scopes.find(([start, end]) => offset >= start && offset < end) ?? programScope;
   const bindsName = (node: unknown): boolean => {
     if (!node || typeof node !== 'object') {
       return false;
@@ -242,8 +244,18 @@ function getShadowRanges(
       addParams(node);
     },
     VariableDeclaration(node) {
-      if (!node.declare && node.declarations.some((declaration) => bindsName(declaration.id))) {
-        ranges.push(scopeFor(node.start, node.kind === 'var' ? functionScopes : lexicalScopes));
+      if (node.declare || !node.declarations.some(({ id }) => bindsName(id))) {
+        return;
+      }
+      const scope = scopeFor(node.start, node.kind === 'var' ? functionScopes : lexicalScopes);
+      // An uninitialized var in the CommonJS wrapper redeclares its parameter
+      // without replacing the loader. Nested function vars introduce a binding.
+      const redeclaresWrapper = hasCommonJsWrapper && node.kind === 'var' && scope === programScope;
+      if (
+        !redeclaresWrapper ||
+        node.declarations.some(({ id, init }) => init !== null && bindsName(id))
+      ) {
+        ranges.push(scope);
       }
     },
     ImportDeclaration(node) {
@@ -255,7 +267,7 @@ function getShadowRanges(
             (specifier.type !== 'ImportSpecifier' || specifier.importKind !== 'type'),
         )
       ) {
-        ranges.push([0, Number.POSITIVE_INFINITY]);
+        ranges.push(programScope);
       }
     },
     TSImportEqualsDeclaration(node) {
@@ -834,8 +846,9 @@ export function reportDependencyOwnership(
           node.type === 'TSImportEqualsDeclaration' &&
           node.moduleReference.type === 'TSExternalModuleReference',
       );
-    const requireShadowRanges = getShadowRanges(result.program, 'require');
-    const moduleShadowRanges = getShadowRanges(result.program, 'module');
+    const hasCommonJsWrapper = /\.c[jt]s$/.test(file);
+    const requireShadowRanges = getShadowRanges(result.program, 'require', hasCommonJsWrapper);
+    const moduleShadowRanges = getShadowRanges(result.program, 'module', hasCommonJsWrapper);
     const isRequireShadowed = (offset: number) =>
       requireShadowRanges.some(([start, end]) => offset >= start && offset < end);
     const isModuleShadowed = (offset: number) =>
@@ -892,43 +905,43 @@ export function reportDependencyOwnership(
         load(node, node.source, 'dynamic');
       },
       CallExpression(node) {
-        const callee = unwrapTypeScriptExpression(node.callee);
-        const object =
-          callee.type === 'MemberExpression'
-            ? unwrapTypeScriptExpression(callee.object)
-            : undefined;
-        if (!node.arguments[0]) {
+        const argument = node.arguments[0];
+        if (!argument) {
           return;
         }
+        const callee = unwrapTypeScriptExpression(node.callee);
         if (
-          !isRequireShadowed(node.start) &&
           callee.type === 'Identifier' &&
-          callee.name === 'require'
+          callee.name === 'require' &&
+          !isRequireShadowed(node.start)
         ) {
-          load(node, node.arguments[0], 'value');
-        } else if (
-          !isModuleShadowed(node.start) &&
-          callee.type === 'MemberExpression' &&
-          object?.type === 'Identifier' &&
+          load(node, argument, 'value');
+          return;
+        }
+        if (callee.type !== 'MemberExpression') {
+          return;
+        }
+        const object = unwrapTypeScriptExpression(callee.object);
+        const property = callee.computed
+          ? staticSpecifier(callee.property)
+          : callee.property.type === 'Identifier'
+            ? callee.property.name
+            : undefined;
+        if (
+          property === 'require' &&
+          object.type === 'Identifier' &&
           object.name === 'module' &&
-          ((callee.computed && staticSpecifier(callee.property) === 'require') ||
-            (!callee.computed &&
-              callee.property.type === 'Identifier' &&
-              callee.property.name === 'require'))
+          !isModuleShadowed(node.start)
         ) {
-          load(node, node.arguments[0], 'value');
+          load(node, argument, 'value');
         } else if (
-          callee.type === 'MemberExpression' &&
-          ((callee.computed && staticSpecifier(callee.property) === 'resolve') ||
-            (!callee.computed &&
-              callee.property.type === 'Identifier' &&
-              callee.property.name === 'resolve')) &&
-          ((!isRequireShadowed(node.start) &&
-            object?.type === 'Identifier' &&
-            object.name === 'require') ||
-            (object?.type === 'MetaProperty' && object.meta.name === 'import'))
+          property === 'resolve' &&
+          ((object.type === 'Identifier' &&
+            object.name === 'require' &&
+            !isRequireShadowed(node.start)) ||
+            (object.type === 'MetaProperty' && object.meta.name === 'import'))
         ) {
-          load(node, node.arguments[0], 'resolve');
+          load(node, argument, 'resolve');
         }
       },
     }).visit(result.program);
