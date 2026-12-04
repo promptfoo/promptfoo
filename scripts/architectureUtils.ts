@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import { isBuiltin } from 'node:module';
 import path from 'node:path';
 
-import { escape as escapeGlob, globSync } from 'glob/raw';
 import { type Node, parseSync, Visitor } from 'oxc-parser';
 
 export interface LayerDefinition {
@@ -58,7 +57,7 @@ const SOURCE_EXTENSIONS_BY_RUNTIME_EXTENSION: Record<string, string[]> = {
   '.cjs': ['.cts', '.d.cts'],
 };
 export function normalizePath(filePath: string): string {
-  return filePath.split(path.sep).join('/');
+  return path.sep === '/' ? filePath : filePath.replaceAll(path.sep, '/');
 }
 
 function normalizeSourceRoot(repoRoot: string, root: unknown): string {
@@ -68,17 +67,28 @@ function normalizeSourceRoot(repoRoot: string, root: unknown): string {
     );
   }
   const relative = normalizePath(path.relative(repoRoot, path.resolve(repoRoot, root)));
-  if (!relative || relative === '..' || relative.startsWith('../')) {
+  if (!relative || relative === '..' || relative.startsWith('../') || path.isAbsolute(relative)) {
     throw new Error(`Architecture root "${root}" must be inside the repository.`);
   }
-  let current = repoRoot;
-  for (const segment of relative.split('/').filter(Boolean)) {
-    current = path.join(current, segment);
-    if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      throw new Error(`Architecture root "${root}" must not traverse a symbolic link.`);
-    }
+  if (lstatSourcePath(repoRoot, relative)?.isSymbolicLink()) {
+    throw new Error(`Architecture root "${root}" must not traverse a symbolic link.`);
   }
   return relative;
+}
+
+// Return a symlink at any component without following it, even if its target exists.
+function lstatSourcePath(repoRoot: string, relativePath: string): fs.Stats | undefined {
+  const segments = relativePath.split('/');
+  const filename = segments.pop()!;
+  let current = repoRoot;
+  for (const segment of segments) {
+    current = path.join(current, segment);
+    const entry = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!entry?.isDirectory()) {
+      return entry?.isSymbolicLink() ? entry : undefined;
+    }
+  }
+  return fs.lstatSync(path.join(current, filename), { throwIfNoEntry: false });
 }
 
 function validateLayerDefinition(
@@ -281,41 +291,47 @@ export function getSourceFiles(
   ignoredRoots: string[] = [],
   additionalRoots: string[] = [],
 ): string[] {
-  const roots = [
-    ...new Set(
-      [...DEFAULT_SOURCE_ROOTS, ...additionalRoots].map((root) =>
-        normalizeSourceRoot(repoRoot, root),
-      ),
-    ),
-  ];
-  return globSync(
-    roots.flatMap((root) => {
-      const literalRoot = escapeGlob(root);
-      return fs.statSync(path.join(repoRoot, root), { throwIfNoEntry: false })?.isFile()
-        ? TYPESCRIPT_EXTENSIONS.includes(path.extname(root))
-          ? [literalRoot]
-          : []
-        : TYPESCRIPT_EXTENSIONS.map((extension) => `${literalRoot}/**/*${extension}`);
-    }),
-    {
-      cwd: repoRoot,
-      nobrace: true,
-      dot: true,
-      ignore: [
-        ...['ts', 'mts', 'cts'].map((extension) => `**/*.d.${extension}`),
-        '**/node_modules/**',
-        'packages/**/dist/**',
-        ...(includeApp ? [] : ['src/app/**']),
-        ...ignoredRoots.flatMap((root) => {
-          const literalRoot = escapeGlob(normalizeSourceRoot(repoRoot, root));
-          return [literalRoot, `${literalRoot}/**`];
-        }),
-      ],
-      nodir: true,
-    },
-  )
-    .map(normalizePath)
-    .sort();
+  const roots = [...DEFAULT_SOURCE_ROOTS, ...additionalRoots].map((root) =>
+    normalizeSourceRoot(repoRoot, root),
+  );
+  const ignored = ignoredRoots.map((root) => normalizeSourceRoot(repoRoot, root));
+  if (!includeApp) {
+    ignored.push('src/app');
+  }
+  const files = new Set<string>();
+  const visitedDirectories = new Set<string>();
+
+  function visit(relativePath: string, entry: fs.Dirent | fs.Stats): void {
+    if (
+      /(?:^|\/)node_modules(?:\/|$)/.test(relativePath) ||
+      /^packages\/(?:.*\/)?dist(?:\/|$)/.test(relativePath) ||
+      ignored.some((root) => isWithinRoot(relativePath, root))
+    ) {
+      return;
+    }
+    if (entry.isDirectory() && !visitedDirectories.has(relativePath)) {
+      visitedDirectories.add(relativePath);
+      for (const child of fs.readdirSync(path.join(repoRoot, relativePath), {
+        withFileTypes: true,
+      })) {
+        visit(`${relativePath}/${child.name}`, child);
+      }
+    } else if (
+      entry.isFile() &&
+      TYPESCRIPT_EXTENSIONS.some((extension) => relativePath.endsWith(extension)) &&
+      !DECLARATION_EXTENSIONS.some((extension) => relativePath.endsWith(extension))
+    ) {
+      files.add(relativePath);
+    }
+  }
+
+  for (const root of roots) {
+    const entry = lstatSourcePath(repoRoot, root);
+    if (entry) {
+      visit(root, entry);
+    }
+  }
+  return [...files].sort();
 }
 
 function getArchitectureRoots(config: LayerConfig): string[] {
@@ -479,7 +495,7 @@ export function resolveInternalModule(
   aliases: Record<string, string> = {},
   additionalRoots: string[] = [],
 ): string | undefined {
-  if (isBuiltin(specifier)) {
+  if (isBuiltin(specifier) || specifier.includes('\0')) {
     return undefined;
   }
   const matchingAlias = Object.keys(aliases)
@@ -516,15 +532,17 @@ export function resolveInternalModule(
   ];
 
   for (const candidate of candidates) {
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-      const relativeCandidate = normalizePath(path.relative(repoRoot, candidate));
-      if (
-        sourceRoots.some((root) => isWithinRoot(relativeCandidate, root)) &&
-        !relativeCandidate.split('/').includes('node_modules') &&
-        TYPESCRIPT_EXTENSIONS.includes(path.extname(relativeCandidate))
-      ) {
-        return relativeCandidate;
-      }
+    if (!TYPESCRIPT_EXTENSIONS.some((extension) => candidate.endsWith(extension))) {
+      continue;
+    }
+    const relativeCandidate = normalizePath(path.relative(repoRoot, candidate));
+    if (
+      sourceRoots.some((root) => isWithinRoot(relativeCandidate, root)) &&
+      !relativeCandidate.split('/').includes('node_modules') &&
+      fs.existsSync(candidate) &&
+      lstatSourcePath(repoRoot, relativeCandidate)?.isFile()
+    ) {
+      return relativeCandidate;
     }
   }
 
@@ -1118,10 +1136,11 @@ export function buildArchitectureReport(
       ];
     }),
   );
-  const sourceRoots = ['src', 'packages', ...config.layers.flatMap((layer) => layer.roots)];
+  const sourceRoots = [...DEFAULT_SOURCE_ROOTS, ...getArchitectureRoots(config)];
   const unresolvedInternal = sourceScan.references.filter(
     (reference) =>
       !reference.resolvedImport &&
+      !isBuiltin(reference.specifier) &&
       (reference.specifier.startsWith('.') ||
         reference.specifier.startsWith('/') ||
         reference.specifier.startsWith('#') ||

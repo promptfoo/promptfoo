@@ -440,20 +440,40 @@ describe('getSourceFiles', () => {
     ]);
   });
 
-  it('rejects empty scan and ignore roots before starting the glob', () => {
+  it('rejects empty scan and ignore roots', () => {
     expect(() => getSourceFiles(repoRoot, true, [], [''])).toThrow('root');
     expect(() => getSourceFiles(repoRoot, true, [''])).toThrow('root');
+  });
+
+  it('does not scan or resolve through a symlink directory under a source root', () => {
+    write('external/index.ts');
+    write('packages/widget/index.ts');
+    fs.symlinkSync(
+      path.join(repoRoot, 'external'),
+      path.join(repoRoot, 'packages/widget/linked-dir'),
+      'junction',
+    );
+
+    expect(getSourceFiles(repoRoot)).toEqual(['packages/widget/index.ts']);
+    expect(
+      resolveInternalModule(repoRoot, 'src/index.ts', 'packages/widget/linked-dir/index'),
+    ).toBeUndefined();
+    expect(resolveInternalModule(repoRoot, 'src/index.ts', 'packages/widget')).toBe(
+      'packages/widget/index.ts',
+    );
   });
 
   it('includes dot-prefixed sources while retaining dependency and output exclusions', () => {
     write('packages/widget/src/.internal.ts');
     write('packages/widget/src/.private/index.ts');
+    write('packages/widget/src/.ts');
     write('packages/widget/.cache/node_modules/vendor/index.ts');
     write('packages/widget/dist/.internal.ts');
     write('packages/widget/src/.types.d.ts');
     expect(getSourceFiles(repoRoot)).toEqual([
       'packages/widget/src/.internal.ts',
       'packages/widget/src/.private/index.ts',
+      'packages/widget/src/.ts',
     ]);
   });
 

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { normalizePath, readLayerConfig } from './architectureUtils';
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
-const rootOwnedPrefixes = ['src/', 'test/', 'scripts/', 'packages/'];
+const rootOwnedPrefixes = ['src/', 'test/', 'scripts/'];
 const externalProjectPrefixes = ['src/app/', 'test/code-scan-action/'];
 
 interface ProjectConfig {
@@ -23,11 +23,11 @@ function hasPrefix(filePath: string, prefixes: string[]): boolean {
   return prefixes.some((prefix) => filePath.startsWith(prefix));
 }
 
-function isRootOwnedTypeScriptFile(filePath: string, configuredRoots: string[]): boolean {
+function isProductFile(filePath: string, configuredRoots: string[]): boolean {
   return (
-    !filePath.includes('/') ||
-    hasPrefix(filePath, rootOwnedPrefixes) ||
-    configuredRoots.some((root) => filePath === root || filePath.startsWith(`${root}/`))
+    filePath.startsWith('packages/') ||
+    (!hasPrefix(filePath, rootOwnedPrefixes) &&
+      configuredRoots.some((root) => filePath === root || filePath.startsWith(`${root}/`)))
   );
 }
 
@@ -37,8 +37,10 @@ function getConfiguredRoots(repositoryRoot: string): string[] {
     : [];
 }
 
-export function getTrackedTypeScriptFiles(repositoryRoot = repoRoot): string[] {
-  const configuredRoots = getConfiguredRoots(repositoryRoot);
+export function getTrackedTypeScriptFiles(
+  repositoryRoot = repoRoot,
+  configuredRoots = getConfiguredRoots(repositoryRoot),
+): string[] {
   return execFileSync('git', ['ls-files', '-z'], {
     cwd: repositoryRoot,
     encoding: 'utf8',
@@ -49,7 +51,9 @@ export function getTrackedTypeScriptFiles(repositoryRoot = repoRoot): string[] {
     .filter(
       (filePath) =>
         isTypeScriptFile(filePath) &&
-        isRootOwnedTypeScriptFile(filePath, configuredRoots) &&
+        (!filePath.includes('/') ||
+          hasPrefix(filePath, rootOwnedPrefixes) ||
+          isProductFile(filePath, configuredRoots)) &&
         !hasPrefix(filePath, externalProjectPrefixes),
     )
     .sort();
@@ -62,7 +66,7 @@ function runCompiler(configPath: string, repositoryRoot: string, args: string[])
   const result = spawnSync(process.execPath, [compilerPath, '--project', configPath, ...args], {
     cwd: repositoryRoot,
     encoding: 'utf8',
-    // The root project includes dependency declarations; its file list is large.
+    // The root project can produce a large file list.
     maxBuffer: 16 * 1024 * 1024,
   });
   if (result.error) {
@@ -85,8 +89,8 @@ function runCompiler(configPath: string, repositoryRoot: string, args: string[])
 
 function readProjectConfig(configPath: string, repositoryRoot: string): ProjectConfig {
   // --showConfig can discard invalid options without returning an error.
-  // Validate every project, including root reference diagnostics, without emitting.
-  runCompiler(configPath, repositoryRoot, ['--listFilesOnly', '--pretty', 'false']);
+  // Validate project and reference options without expanding transitive imports.
+  runCompiler(configPath, repositoryRoot, ['--listFilesOnly', '--noResolve', '--pretty', 'false']);
   return JSON.parse(runCompiler(configPath, repositoryRoot, ['--showConfig']));
 }
 
@@ -114,9 +118,7 @@ export function findMissingRootTypeScriptFiles(repositoryRoot = repoRoot): strin
   const rootConfig = readProjectConfig(rootConfigPath, repositoryRoot);
   const projectFiles = getProjectFiles(rootConfig, rootConfigPath, repositoryRoot);
   const productProjectFiles = new Map<string, Set<string>>();
-  const configuredRoots = getConfiguredRoots(repositoryRoot).filter(
-    (root) => !hasPrefix(`${root}/`, rootOwnedPrefixes),
-  );
+  const configuredRoots = getConfiguredRoots(repositoryRoot);
   const visited = new Set([rootConfigPath]);
 
   function visitReferences(config: ProjectConfig, configPath: string): void {
@@ -133,44 +135,15 @@ export function findMissingRootTypeScriptFiles(repositoryRoot = repoRoot): strin
       const projectDir = normalizePath(
         path.relative(repositoryRoot, path.dirname(referencedConfigPath)),
       );
-      if (!projectDir) {
-        // Root-level referenced configs can cover product files. A closer
-        // referenced project still takes precedence over this fallback.
-        for (const file of getProjectFiles(
-          referencedConfig,
-          referencedConfigPath,
-          repositoryRoot,
-        )) {
-          if (
-            file.startsWith('packages/') ||
-            (!hasPrefix(file, rootOwnedPrefixes) &&
-              configuredRoots.some((root) => root === file || file.startsWith(`${root}/`)))
-          ) {
-            projectFiles.add(file);
-          }
-        }
-        visitReferences(referencedConfig, referencedConfigPath);
-        continue;
-      }
-      const projectPrefix = `${projectDir}/`;
-
-      // Referenced product projects own only files beneath their own directory.
-      // Standard source and tooling directories keep the root compiler requirement.
-      if (
-        projectPrefix.startsWith('packages/') ||
-        configuredRoots.some(
-          (root) => root.startsWith(projectPrefix) || projectPrefix.startsWith(`${root}/`),
-        )
-      ) {
+      if (projectDir !== '..' && !projectDir.startsWith('../') && !path.isAbsolute(projectDir)) {
+        const projectPrefix = projectDir ? `${projectDir}/` : '';
         const ownedFiles = productProjectFiles.get(projectPrefix) ?? new Set<string>();
         for (const filePath of getProjectFiles(
           referencedConfig,
           referencedConfigPath,
           repositoryRoot,
         )) {
-          if (filePath.startsWith(projectPrefix)) {
-            ownedFiles.add(filePath);
-          }
+          ownedFiles.add(filePath);
         }
         productProjectFiles.set(projectPrefix, ownedFiles);
       }
@@ -179,11 +152,19 @@ export function findMissingRootTypeScriptFiles(repositoryRoot = repoRoot): strin
   }
 
   visitReferences(rootConfig, rootConfigPath);
-  // Prefer the closest project so a parent cannot mask a child's missing files.
+  // A root-level reference can supplement the root project. A nearer project
+  // owns its subtree, so parent membership cannot mask a missing file there.
+  const rootProductFiles = productProjectFiles.get('');
+  productProjectFiles.delete('');
   const productProjects = [...productProjectFiles].sort(([a], [b]) => b.length - a.length);
-  return getTrackedTypeScriptFiles(repositoryRoot).filter((filePath) => {
+  return getTrackedTypeScriptFiles(repositoryRoot, configuredRoots).filter((filePath) => {
+    if (!isProductFile(filePath, configuredRoots)) {
+      return !projectFiles.has(filePath);
+    }
     const owner = productProjects.find(([prefix]) => filePath.startsWith(prefix));
-    return !(owner?.[1] ?? projectFiles).has(filePath);
+    return owner
+      ? !owner[1].has(filePath)
+      : !projectFiles.has(filePath) && !rootProductFiles?.has(filePath);
   });
 }
 

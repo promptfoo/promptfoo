@@ -42,10 +42,15 @@ describe('package TypeScript coverage', () => {
 
   it('credits a root-level reference only for product sources', () => {
     write('packages/lib/index.ts', 'export {};');
+    write('internal/widget/index.ts', 'export {};');
     write('scripts/build.ts', 'export {};');
+    write('architecture/layers.json', {
+      publicFacade: 'src/index.ts',
+      layers: [{ name: 'widget', roots: ['internal/widget'], allowedDependencies: [] }],
+    });
     write('tsconfig.products.json', {
       compilerOptions: { composite: true },
-      include: ['packages', 'scripts'],
+      include: ['packages', 'internal/widget', 'scripts'],
     });
     write('tsconfig.json', {
       include: ['src'],
