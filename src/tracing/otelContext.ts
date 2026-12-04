@@ -26,6 +26,7 @@ interface OtelRoutingState {
   scope: AsyncLocalStorage<OtelScope>;
   handlers?: ReadonlyArray<readonly ['SIGTERM' | 'SIGINT' | 'beforeExit', () => Promise<void>]>;
   contextManager?: AsyncLocalStorageContextManager;
+  releaseTracerRouting?: () => void;
 }
 const globalScopes = globalThis as { [OTEL_ROUTING_KEY]?: OtelRoutingState };
 const noopProvider = new ProxyTracerProvider();

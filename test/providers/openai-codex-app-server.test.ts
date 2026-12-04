@@ -655,16 +655,19 @@ describe('OpenAICodexAppServerProvider', () => {
     mocks.spawn.mockReturnValue(server.proc);
     const provider = new OpenAICodexAppServerProvider({ config: { thread_cleanup: 'none' } });
     try {
-      for (const [index, serviceName] of ['app-first', 'app-second'].entries()) {
+      for (const [index, serviceName] of ['app-first', 'app-second', 'standalone'].entries()) {
         server.writes.length = 0;
-        const result = withOtelContext(async () => {
-          initializeOtel({ enabled: true, localExport: true, debug: false, serviceName });
-          try {
-            return await provider.callApi('hello');
-          } finally {
-            await shutdownOtel();
-          }
-        });
+        const standalone = serviceName === 'standalone';
+        const result = standalone
+          ? provider.callApi('hello')
+          : withOtelContext(async () => {
+              initializeOtel({ enabled: true, localExport: true, debug: false, serviceName });
+              try {
+                return await provider.callApi('hello');
+              } finally {
+                await shutdownOtel();
+              }
+            });
         // Deliver notifications outside the evaluation async scope, as a persistent transport can.
         if (index === 0) {
           const initialize = await waitForMessage(server, (msg) => msg.method === 'initialize');
@@ -677,21 +680,39 @@ describe('OpenAICodexAppServerProvider', () => {
           id: turnStart.id,
           result: { turn: { id: serviceName, status: 'inProgress' } },
         });
-        server.send({
-          method: 'item/completed',
-          params: {
-            threadId: serviceName,
-            turnId: serviceName,
-            item: { type: 'agentMessage', id: 'message', text: 'ok' },
-          },
-        });
-        server.send({
-          method: 'turn/completed',
-          params: {
-            threadId: serviceName,
-            turn: { id: serviceName, status: 'completed', items: [], error: null },
-          },
-        });
+        const sendNotifications = () => {
+          server.send({
+            method: 'item/completed',
+            params: {
+              threadId: serviceName,
+              turnId: serviceName,
+              item: { type: 'agentMessage', id: 'message', text: 'ok' },
+            },
+          });
+          server.send({
+            method: 'turn/completed',
+            params: {
+              threadId: serviceName,
+              turn: { id: serviceName, status: 'completed', items: [], error: null },
+            },
+          });
+        };
+        if (standalone) {
+          await withOtelContext(async () => {
+            initializeOtel({ enabled: true, localExport: true, debug: false, serviceName: 'peer' });
+            try {
+              sendNotifications();
+              expect(await result).toMatchObject({ output: 'ok' });
+            } finally {
+              await shutdownOtel();
+            }
+          });
+          expect(spans.some((span) => span.resource.attributes['service.name'] === 'peer')).toBe(
+            false,
+          );
+          continue;
+        }
+        sendNotifications();
         expect(await result).toMatchObject({ output: 'ok' });
         const owned = spans.filter(
           (span) => span.resource.attributes['service.name'] === serviceName,

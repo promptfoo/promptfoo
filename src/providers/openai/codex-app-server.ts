@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { type ChildProcessWithoutNullStreams, spawn } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -6,8 +7,6 @@ import readline from 'readline';
 
 import {
   type Attributes,
-  type Context,
-  context as otelContext,
   type Span,
   SpanKind,
   SpanStatusCode,
@@ -345,7 +344,7 @@ interface ServerRequestRecord {
 
 interface CodexAppServerTurnState {
   tracer: Tracer;
-  tracingContext: Context;
+  runInTurnContext: ReturnType<typeof AsyncLocalStorage.snapshot>;
   connection: CodexAppServerConnection;
   connectionKey: string;
   connectionInstanceId: string;
@@ -2613,7 +2612,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     return {
       // Notifications can arrive on a connection created by a different evaluation.
       tracer: getGenAITracer('promptfoo.codex-app-server'),
-      tracingContext: otelContext.active(),
+      runInTurnContext: AsyncLocalStorage.snapshot(),
       connection,
       connectionKey,
       connectionInstanceId,
@@ -3613,7 +3612,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     startTime?: number,
     turnIndex?: number,
   ): Span {
-    return otelContext.with(state.tracingContext, () =>
+    return state.runInTurnContext(() =>
       state.tracer.startSpan(this.getSpanNameForItem(item), {
         kind: SpanKind.INTERNAL,
         ...(startTime === undefined ? {} : { startTime }),
@@ -3644,7 +3643,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       state.rawTokenUsage = undefined;
       state.tokenUsage = undefined;
     }
-    otelContext.with(state.tracingContext, () =>
+    state.runInTurnContext(() =>
       openTurnSpan(state, {
         tracer: state.tracer,
         eventTime,

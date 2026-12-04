@@ -430,6 +430,37 @@ describe('evaluation-owned OpenTelemetry', () => {
     expect(localSpans.map((span) => span.name)).toEqual(['remaining eval']);
   });
 
+  it('reinstalls global routing after a different API copy releases the last scope', async () => {
+    const require = createRequire(import.meta.url);
+    const otherApi: typeof import('@opentelemetry/api') = require('@opentelemetry/api');
+    expect(otherApi.trace).not.toBe(trace);
+
+    vi.resetModules();
+    vi.doMock('@opentelemetry/api', () => otherApi);
+    try {
+      const other = await import('../../src/tracing/otelSdk');
+      const originalProxy = trace.getTracerProvider();
+      await runScoped({}, async () => {
+        // A process shutdown can be dispatched through whichever bundle handles it.
+        await other.shutdownOtel('process');
+      });
+      expect(trace.getTracerProvider()).not.toBe(originalProxy);
+
+      const cached = trace.getTracer('cached-between-evaluations');
+      await runScoped({}, async () => {
+        cached.startSpan('after cross-copy shutdown').end();
+        otherApi.trace.getTracer('cross-copy').startSpan('through the shared proxy').end();
+      });
+      expect(localSpans.map((span) => span.name)).toEqual([
+        'after cross-copy shutdown',
+        'through the shared proxy',
+      ]);
+    } finally {
+      vi.doUnmock('@opentelemetry/api');
+      vi.resetModules();
+    }
+  });
+
   it('releases owned context while leaving propagation process-wide', async () => {
     await runScoped({}, async () => {
       getGenAITracer().startSpan('owned').end();

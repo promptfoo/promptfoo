@@ -41,8 +41,20 @@ const contextProbeKey = createContextKey('promptfoo.contextProbe');
 function ensureGlobalTracerRouting(): void {
   const globalProvider = trace.getTracerProvider();
   // A host delegate owns global instrumentation, including its own delayed proxy.
-  if (isProxyTracerProvider(globalProvider) && !globalProvider.getDelegateTracer('promptfoo')) {
-    trace.setGlobalTracerProvider(routingState.provider);
+  if (
+    isProxyTracerProvider(globalProvider) &&
+    !globalProvider.getDelegateTracer('promptfoo') &&
+    trace.setGlobalTracerProvider(routingState.provider)
+  ) {
+    routingState.releaseTracerRouting = () => {
+      if (
+        trace.getTracerProvider() === globalProvider &&
+        globalProvider.getDelegate() === routingState.provider
+      ) {
+        // Only the registering API copy resets its own proxy when disabling the shared entry.
+        trace.disable();
+      }
+    };
   }
 }
 
@@ -54,15 +66,8 @@ function releaseGlobalTracingRegistrations(provider: SdkTracerProvider): void {
   for (const [event, handler] of handlers) {
     process.removeListener(event, handler);
   }
-  const globalProvider = trace.getTracerProvider();
-  if (
-    isProxyTracerProvider(globalProvider) &&
-    globalProvider.getDelegate() === routingState.provider
-  ) {
-    // Release only our router so a host can register its tracer provider later.
-    // Cached tracers still route through the same shared state on later calls.
-    trace.disable();
-  }
+  routingState.releaseTracerRouting?.();
+  routingState.releaseTracerRouting = undefined;
   const manager = routingState.contextManager;
   if (manager) {
     // Probe our manager directly: a replacement host manager cannot see its store.
