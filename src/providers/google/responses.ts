@@ -1,3 +1,4 @@
+import { vertexResponsesModelError } from '../../contracts/providerConfig/vertexResponsesModel';
 import { resolveProviderEnv } from '../env';
 import { OpenAiResponsesProvider } from '../openai/responses';
 import { waitForPromiseWithAbort } from '../shared';
@@ -19,6 +20,10 @@ export class VertexResponsesProvider extends OpenAiResponsesProvider {
   private readonly apiBaseUrl: string;
 
   constructor(modelName: string, options: VertexResponsesOptions = {}) {
+    const error = vertexResponsesModelError(modelName, options.config);
+    if (error) {
+      throw new Error(error);
+    }
     super(modelName, options);
     if (
       !this.config.apiBaseUrl &&
@@ -50,6 +55,16 @@ export class VertexResponsesProvider extends OpenAiResponsesProvider {
 
   id(): string {
     return `vertex:responses:${this.modelName}`;
+  }
+
+  override async getOpenAiBody(...args: Parameters<OpenAiResponsesProvider['getOpenAiBody']>) {
+    const error =
+      vertexResponsesModelError(this.modelName, this.config) ??
+      vertexResponsesModelError(this.modelName, args[1]?.prompt?.config);
+    if (error) {
+      throw new Error(error);
+    }
+    return super.getOpenAiBody(...args);
   }
 
   getApiUrl(): string {
