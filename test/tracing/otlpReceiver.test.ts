@@ -10,6 +10,7 @@ import {
   vi,
 } from 'vitest';
 import { OTLPReceiver, startOTLPReceiver, stopOTLPReceiver } from '../../src/tracing/otlpReceiver';
+import { UNRELIABLE_SPAN_ATTRIBUTE } from '../../src/tracing/store';
 import { encodeOTLPRequest } from './otlpRequestFixture';
 
 import type { TraceStore } from '../../src/tracing/store';
@@ -123,7 +124,9 @@ describe('OTLPReceiver', () => {
   });
 
   describe('Trace ingestion', () => {
-    it('should accept valid OTLP JSON traces', async () => {
+    it('preserves reported attribute loss on valid OTLP JSON traces, even through redaction', async () => {
+      receiver = new OTLPReceiver({ redactAttributes: [UNRELIABLE_SPAN_ATTRIBUTE] });
+      (receiver as any).traceStore = mockTraceStore;
       const otlpRequest = {
         resourceSpans: [
           {
@@ -149,7 +152,9 @@ describe('OTLPReceiver', () => {
                     kind: 1,
                     startTimeUnixNano: '1700000000000000000',
                     endTimeUnixNano: '1700000001000000000',
+                    droppedAttributesCount: 1,
                     attributes: [
+                      { key: UNRELIABLE_SPAN_ATTRIBUTE, value: { boolValue: false } },
                       { key: 'test.attribute', value: { stringValue: 'test-value' } },
                       { key: 'test.count', value: { intValue: '42' } },
                     ],
@@ -189,6 +194,7 @@ describe('OTLPReceiver', () => {
               'test.count': 42,
               'otel.scope.name': 'test-tracer',
               'otel.scope.version': '1.0.0',
+              [UNRELIABLE_SPAN_ATTRIBUTE]: true,
             }),
             statusCode: 0,
             statusMessage: 'OK',
@@ -450,7 +456,7 @@ describe('OTLPReceiver', () => {
       expect(mockTraceStore.addSpans).not.toHaveBeenCalled();
     });
 
-    it('should accept valid OTLP protobuf traces', async () => {
+    it('preserves reported resource attribute loss on valid OTLP protobuf traces', async () => {
       // Manually override the traceStore property for this test too
       (receiver as any).traceStore = mockTraceStore;
 
@@ -465,6 +471,7 @@ describe('OTLPReceiver', () => {
           {
             resource: {
               attributes: [{ key: 'service.name', value: { stringValue: 'test-python-service' } }],
+              droppedAttributesCount: 1,
             },
             scopeSpans: [
               {
@@ -519,6 +526,7 @@ describe('OTLPReceiver', () => {
               'http.status_code': 200,
               'otel.scope.name': 'opentelemetry.instrumentation.test',
               'otel.scope.version': '1.0.0',
+              [UNRELIABLE_SPAN_ATTRIBUTE]: true,
             }),
             statusCode: 1,
             statusMessage: 'Success',

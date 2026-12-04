@@ -10,7 +10,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '../../src/database/index';
 import { spansTable, tracesTable } from '../../src/database/tables';
 import { runDbMigrations } from '../../src/migrate';
-import { TraceStore } from '../../src/tracing/store';
+import { TraceStore, UNRELIABLE_SPAN_ATTRIBUTE } from '../../src/tracing/store';
 import EvalFactory from '../factories/evalFactory';
 import { createDeferred, removeTempDir } from '../util/utils';
 
@@ -122,6 +122,29 @@ describe('TraceStore span persistence', () => {
     const spans = await traceStore.getSpans('single-insertion');
     expect(spans).toHaveLength(1);
     expect(spans[0]).toMatchObject({ name: 'first', spanId: 'duplicate-span' });
+  });
+
+  it('retains evidence of attribute loss from any delivery of a span', async () => {
+    const traceId = 'duplicate-lossy-span';
+    const traceStore = await createTrace(traceId);
+    const span = { spanId: 'target', name: 'first', startTime: 1 };
+
+    await traceStore.addSpans(traceId, [{ ...span, attributes: { 'tool.name': 'search' } }]);
+    await traceStore.addSpans(traceId, [
+      {
+        ...span,
+        name: 'second',
+        attributes: { [UNRELIABLE_SPAN_ATTRIBUTE]: true },
+      },
+    ]);
+    await traceStore.addSpans(traceId, [span]);
+
+    expect((await traceStore.getTrace(traceId))?.spans).toEqual([
+      expect.objectContaining({
+        ...span,
+        attributes: { 'tool.name': 'search', [UNRELIABLE_SPAN_ATTRIBUTE]: true },
+      }),
+    ]);
   });
 
   it('ignores duplicate span IDs across concurrent insertions', async () => {

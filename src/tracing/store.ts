@@ -12,6 +12,7 @@ import type { TraceData } from '../types/tracing';
 
 // A downgrade marker only: its absence never establishes complete or reliable evidence.
 export const UNRELIABLE_SPAN_ATTRIBUTE = 'promptfoo.trace.evidence.unreliable';
+const UNRELIABLE_SPAN_ATTRIBUTE_PATH = `$."${UNRELIABLE_SPAN_ATTRIBUTE}"`;
 
 interface StoreTraceData extends Omit<TraceData, 'spans'> {
   evaluationId: string;
@@ -185,10 +186,18 @@ export class TraceStore {
         return { stored: true };
       }
 
+      // Keep the first payload, but preserve a loss report from any delivery of the span.
       const insert = db
         .insert(spansTable)
         .values(spanRecords)
-        .onConflictDoNothing({ target: [spansTable.traceId, spansTable.spanId] });
+        .onConflictDoUpdate({
+          target: [spansTable.traceId, spansTable.spanId],
+          set: {
+            attributes: sql`json_set(coalesce(${spansTable.attributes}, '{}'), ${UNRELIABLE_SPAN_ATTRIBUTE_PATH}, json('true'))`,
+          },
+          setWhere: sql`json_type(excluded.attributes, ${UNRELIABLE_SPAN_ATTRIBUTE_PATH}) = 'true'
+            AND json_type(${spansTable.attributes}, ${UNRELIABLE_SPAN_ATTRIBUTE_PATH}) IS NOT 'true'`,
+        });
       const { abortSignal, deadline } = options ?? {};
       if (abortSignal || deadline !== undefined) {
         const checkWrite = () => {
@@ -198,7 +207,7 @@ export class TraceStore {
             throw new DOMException('Span write deadline exceeded', 'TimeoutError');
           }
         };
-        // This conflict-ignored insert can safely replay after a lock at BEGIN or COMMIT.
+        // This idempotent insert can safely replay after a lock at BEGIN or COMMIT.
         for (let attempt = 1; ; attempt++) {
           checkWrite();
           try {

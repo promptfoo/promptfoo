@@ -259,6 +259,13 @@ async function loadTraceData(traceId: string): Promise<TraceData | null> {
     }
     const spanCount = latestTrace?.spans?.length ?? 0;
     if (spanCount > 0) {
+      if (
+        latestTrace?.metadata?.promptfooTraceEvidence === 'complete' &&
+        Array.isArray(latestTrace.metadata.promptfooTraceSpanIds)
+      ) {
+        // The target membership is sealed, so later timeline spans cannot extend it.
+        return latestTrace;
+      }
       stableObservations = spanCount === lastSpanCount ? stableObservations + 1 : 1;
       lastSpanCount = spanCount;
 

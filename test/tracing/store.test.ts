@@ -41,6 +41,7 @@ describe('TraceStore', () => {
     const mockInsertChain = {
       values: vi.fn().mockReturnThis(),
       onConflictDoNothing: vi.fn().mockReturnThis(),
+      onConflictDoUpdate: vi.fn().mockReturnThis(),
       run: vi.fn().mockResolvedValue(undefined),
     };
     const mockSelectChain = {
@@ -163,7 +164,7 @@ describe('TraceStore', () => {
         expect.objectContaining({ spanId: 'new', name: 'new' }),
         expect.objectContaining({ spanId: 'new', name: 'duplicate' }),
       ]);
-      expect(mockDb.insert().values().onConflictDoNothing).toHaveBeenCalledWith(
+      expect(mockDb.insert().values().onConflictDoUpdate).toHaveBeenCalledWith(
         expect.objectContaining({ target: expect.any(Array) }),
       );
     });

@@ -528,6 +528,25 @@ describe('trace assertions', () => {
       });
       expect(mockTraceStore.getTrace).toHaveBeenCalledOnce();
     });
+
+    it('uses a stored complete snapshot without waiting for later spans', async () => {
+      mockProcessEnv({ PROMPTFOO_TRACE_FETCH_STABLE_POLLS: '2' });
+      mockTraceStore.getTrace.mockResolvedValue({
+        ...mockTraceData,
+        metadata: {
+          promptfooTraceEvidence: 'complete',
+          promptfooTraceSpanIds: mockTraceData.spans.map((span) => span.spanId),
+        },
+      });
+      const result = await runAssertion({
+        assertion: absence,
+        test: mockTest,
+        providerResponse: mockProviderResponse,
+        traceId: mockTraceData.traceId,
+      });
+      expect(result.pass).toBe(true);
+      expect(mockTraceStore.getTrace).toHaveBeenCalledOnce();
+    });
   });
 
   it('grades only observed positive claims on a partial trace', async () => {

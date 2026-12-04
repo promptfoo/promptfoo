@@ -1008,7 +1008,6 @@ async function applyRunEvalResponseOutcome({
   ret,
   test,
   testIdx,
-  testSuite,
   traceContext,
   vars,
 }: {
@@ -1027,7 +1026,6 @@ async function applyRunEvalResponseOutcome({
   ret: EvaluateResult;
   test: AtomicTestCase;
   testIdx: number;
-  testSuite?: TestSuite;
   traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
   vars: Vars;
 }) {
@@ -1064,7 +1062,6 @@ async function applyRunEvalResponseOutcome({
     ret,
     test,
     testIdx,
-    testSuite,
     traceContext,
     vars,
   });
@@ -1074,11 +1071,11 @@ async function finalizeRunEvalTrace(
   traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>,
   testSuite?: TestSuite,
 ) {
-  if (traceContext?.traceEvidence) {
-    return traceContext.traceEvidence;
+  if (!traceContext) {
+    return;
   }
   const traceId = getTraceId(traceContext);
-  const localExport = traceContext?.localExport;
+  const localExport = traceContext.localExport;
   const localCapture = !isExternalTraceProvider(testSuite?.tracing?.provider);
   const captureSpanIds = localCapture ? (localExport?.seal?.() ?? []) : undefined;
   const traceEvidence = {
@@ -1092,11 +1089,11 @@ async function finalizeRunEvalTrace(
           // Local flushes cannot certify that remote OTLP exporters have finished.
           !!testSuite?.tracing?.otlp?.http?.enabled ||
           localExport.isComplete?.() === false ||
-          !!traceContext?.traceparent?.endsWith('-00')
-        : !traceContext?.externalTraceCollected),
+          !!traceContext.traceparent?.endsWith('-00')
+        : !traceContext.externalTraceCollected),
   };
 
-  await traceContext?.setTraceEvidence?.(
+  await traceContext.setTraceEvidence?.(
     traceEvidence.traceUnavailable
       ? 'unavailable'
       : traceEvidence.traceIncomplete
@@ -1105,10 +1102,7 @@ async function finalizeRunEvalTrace(
     captureSpanIds,
   );
 
-  if (traceContext) {
-    traceContext.traceEvidence = traceEvidence;
-  }
-  return traceEvidence;
+  traceContext.traceEvidence = traceEvidence;
 }
 
 async function gradeRunEvalResponse({
@@ -1127,7 +1121,6 @@ async function gradeRunEvalResponse({
   ret,
   test,
   testIdx,
-  testSuite,
   traceContext,
   vars,
 }: {
@@ -1146,7 +1139,6 @@ async function gradeRunEvalResponse({
   ret: EvaluateResult;
   test: AtomicTestCase;
   testIdx: number;
-  testSuite?: TestSuite;
   traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
   vars: Vars;
 }) {
@@ -1161,7 +1153,7 @@ async function gradeRunEvalResponse({
     vars,
   });
   const traceId = getTraceId(traceContext);
-  const traceEvidence = await finalizeRunEvalTrace(traceContext, testSuite);
+  const traceEvidence = traceContext?.traceEvidence;
 
   const assertionProviderResponse = {
     ...processedResponse,
@@ -1438,7 +1430,7 @@ export async function runEvalInternal(
         );
     const traceId = getTraceId(traceContext);
     if (traceContext && traceId && !isExternalTraceProvider(testSuite?.tracing?.provider)) {
-      traceContext = { ...traceContext, localExport: trackLocalTrace(traceId) };
+      traceContext.localExport = trackLocalTrace(traceId);
     }
     const executionTraceContext = traceContext;
     const runExecution = () =>
@@ -1532,7 +1524,6 @@ export async function runEvalInternal(
             ret,
             test,
             testIdx: testIndex,
-            testSuite,
             traceContext: executionTraceContext,
             vars: persistedVars,
           });
