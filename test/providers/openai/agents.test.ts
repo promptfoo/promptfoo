@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import OpenAI from 'openai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProviderOptionsSchema } from '../../../src/validators/providers';
+import { createDeferred } from '../../util/utils';
 
 const { createEsLoggerModule } = await vi.hoisted(() => import('../../factories/logger'));
 
@@ -1341,6 +1342,49 @@ describe('OpenAiAgentsProvider', () => {
 
     expect(mockRun).toHaveBeenCalledTimes(2);
     expect(mockRun.mock.calls[0][2].session).toBe(mockRun.mock.calls[1][2].session);
+  });
+
+  it('cancels a queued turn without letting later turns bypass the running turn', async () => {
+    const provider = new OpenAiAgentsProvider('gpt-5-mini', {
+      config: {
+        agent: createSupportAgentDefinition(),
+        session: createMemorySessionConfig(),
+      },
+    });
+    const started = createDeferred<void>();
+    const release = createDeferred<void>();
+    mockRun.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return { finalOutput: 'first', newItems: [] };
+    });
+
+    const first = provider.callApi('first');
+    await started.promise;
+    const controller = new AbortController();
+    const cancelled = provider
+      .callApi('cancelled', undefined, {
+        abortSignal: controller.signal,
+      })
+      .catch((error: unknown) => error);
+    const nextTick = () => new Promise((resolve) => setImmediate(() => resolve('pending')));
+    let last: ReturnType<typeof provider.callApi> | undefined;
+    try {
+      expect(await Promise.race([cancelled, nextTick()])).toBe('pending');
+      controller.abort(new Error('cancel queued turn'));
+      expect(await Promise.race([cancelled, nextTick()])).toMatchObject({
+        name: 'AbortError',
+        message: 'cancel queued turn',
+      });
+
+      last = provider.callApi('last');
+      expect(await Promise.race([last, nextTick()])).toBe('pending');
+      expect(mockRun).toHaveBeenCalledTimes(1);
+    } finally {
+      release.resolve();
+      await Promise.all([first, cancelled, last]);
+    }
+    expect(mockRun.mock.calls.map((call) => call[1])).toEqual(['first', 'last']);
   });
 
   it('serializes calls when a session factory reuses one Session instance', async () => {

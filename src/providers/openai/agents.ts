@@ -15,6 +15,7 @@ import cliState from '../../cliState';
 import { getEnvOverrides, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { fetchWithProxy } from '../../util/fetch/index';
+import { throwIfAborted, waitForPromiseWithAbort } from '../shared';
 import { getConfiguredTracingExport } from '../tracing';
 import {
   loadAgentDefinition,
@@ -66,11 +67,8 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
   readonly handlesOwnRetries = true;
   private agentConfig: OpenAiAgentsOptions;
   private agent?: Agent<any, any>;
-  private readonly defaultSessionState: { initialization?: Promise<Session> } = {};
-  private readonly scopedSessionStates = new WeakMap<
-    object,
-    { initialization?: Promise<Session> }
-  >();
+  private readonly defaultSessionScope = {};
+  private readonly sessionInitializations = new WeakMap<object, Promise<Session>>();
   private executionModelSettings?: ModelSettings;
   private sessionQueues = new WeakMap<Session, Promise<void>>();
 
@@ -303,7 +301,7 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
           },
         );
       const result = runOptions.session
-        ? await this.withSessionLock(runOptions.session, executeRun)
+        ? await this.withSessionLock(runOptions.session, executeRun, callApiOptions?.abortSignal)
         : await executeRun();
 
       logger.debug('[AgentsProvider] Agent run result', {
@@ -686,36 +684,45 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
       return initialize();
     }
 
-    const scope = getClient ? cliState.envScope : undefined;
-    let state = scope ? this.scopedSessionStates.get(scope) : this.defaultSessionState;
-    if (!state) {
-      state = {};
-      this.scopedSessionStates.set(scope!, state);
+    const scope = cliState.envScope ?? this.defaultSessionScope;
+    let initialization = this.sessionInitializations.get(scope);
+    if (!initialization) {
+      initialization = initialize().catch((error) => {
+        this.sessionInitializations.delete(scope);
+        throw error;
+      });
+      this.sessionInitializations.set(scope, initialization);
     }
-    const sessionState = state;
-    sessionState.initialization ??= initialize().catch((error) => {
-      sessionState.initialization = undefined;
-      throw error;
-    });
-    return sessionState.initialization;
+    return initialization;
   }
 
-  private async withSessionLock<T>(session: Session, callback: () => Promise<T>): Promise<T> {
+  private async withSessionLock<T>(
+    session: Session,
+    callback: () => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    throwIfAborted(signal);
     const previousRun = this.sessionQueues.get(session) ?? Promise.resolve();
     let release: () => void = () => {};
-    const currentRun = new Promise<void>((resolve) => {
+    const finished = new Promise<void>((resolve) => {
       release = resolve;
     });
-    this.sessionQueues.set(session, currentRun);
+    // A cancelled waiter releases its own turn while keeping the earlier turns in order.
+    const tail = previousRun
+      .then(() => finished)
+      .then(() => {
+        if (this.sessionQueues.get(session) === tail) {
+          this.sessionQueues.delete(session);
+        }
+      });
+    this.sessionQueues.set(session, tail);
 
-    await previousRun;
     try {
+      await waitForPromiseWithAbort(previousRun, signal);
+      throwIfAborted(signal);
       return await callback();
     } finally {
       release();
-      if (this.sessionQueues.get(session) === currentRun) {
-        this.sessionQueues.delete(session);
-      }
     }
   }
 }
