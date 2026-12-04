@@ -1276,6 +1276,7 @@ describe('AwsBedrockGenericProvider', () => {
       const credentials = await provider.getCredentials();
       expect(credentialProviderSsoFactory.fromSSO).toHaveBeenCalledWith({
         profile: 'test-profile',
+        ignoreCache: true,
       });
       expect(credentials).toBe('sso-provider');
     });

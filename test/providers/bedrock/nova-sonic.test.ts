@@ -391,7 +391,7 @@ describe('NovaSonic Provider', () => {
         });
         await (profileProvider as any).getBedrockClient();
 
-        expect(fromSSO).toHaveBeenCalledWith({ profile: 'test-profile' });
+        expect(fromSSO).toHaveBeenCalledWith({ profile: 'test-profile', ignoreCache: true });
         expect(vi.mocked(BedrockRuntimeClient).mock.calls.at(-1)?.[0]).toMatchObject({
           authSchemePreference: ['sigv4'],
           credentials: profileCredentials,

@@ -237,7 +237,7 @@ export async function resolveAwsCredentials(
     });
     return createScopedSsoProvider(
       fromSSO,
-      { ...getAwsCredentialProviderOptions(env), profile },
+      { ...getAwsCredentialProviderOptions(env), profile, ignoreCache: true },
       getMergedEnvOverrides(env),
     );
   }
@@ -324,20 +324,20 @@ function getScopedCredentialCacheNamespace(
   env?: EnvOverrides,
 ): string | undefined {
   const source = getScopedAwsCredentialConfig(config, env);
-  const options = getAwsCredentialProviderOptions(env);
-  const hasScopedProfileFiles =
-    source?.profile &&
-    !(source.accessKeyId && source.secretAccessKey) &&
-    (options.filepath !== undefined || options.configFilepath !== undefined);
-  if (!source || (source === config && !hasScopedProfileFiles)) {
+  if (!source) {
     return undefined;
   }
   if (source.accessKeyId && source.secretAccessKey) {
+    if (source === config) {
+      // Bedrock accounts for configured keys in its auth fingerprint.
+      return undefined;
+    }
     // An access key ID alone does not authenticate a caller to another invocation's cache.
     return getOpaqueCredentialCacheNamespace(
       JSON.stringify([source.accessKeyId, source.secretAccessKey, source.sessionToken]),
     );
   }
+  const options = getAwsCredentialProviderOptions(env);
   const scoped = getMergedEnvOverrides(env);
   const profileSourceAccessKey =
     source !== config &&

@@ -27,6 +27,26 @@ afterEach(() => {
 });
 
 describe('scoped SDK response cache compatibility', () => {
+  it('tracks the ambient shared-file revision for a configured SSO profile', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-sso-cache-'));
+    const configFile = path.join(dir, 'config');
+    restore = mockProcessEnv({ AWS_CONFIG_FILE: configFile });
+    try {
+      const config = { profile: 'fixture' };
+      fs.writeFileSync(configFile, '[profile fixture]\nsso_account_id=111122223333\n');
+      const before = getAwsCredentialCacheNamespace(config);
+      expect(before).toBeDefined();
+      expect(getAwsCredentialCacheNamespace(config)).toBe(before);
+
+      const replacement = `${configFile}.next`;
+      fs.writeFileSync(replacement, '[profile fixture]\nsso_account_id=999988887777\n');
+      fs.renameSync(replacement, configFile);
+      expect(getAwsCredentialCacheNamespace(config)).not.toBe(before);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('tracks public role-source availability separately from opaque process inputs', () => {
     restore = mockProcessEnv({ AWS_SECRET_ACCESS_KEY: undefined, AWS_SESSION_TOKEN: undefined });
     const env = { AWS_PROFILE: 'fixture', AWS_ACCESS_KEY_ID: 'source-access' };
@@ -156,7 +176,15 @@ describe('scoped SDK response cache compatibility', () => {
     expect(getAwsCredentialCacheNamespace({}, { ...env, AWS_ACCESS_KEY_ID: 'first-access' })).toBe(
       first,
     );
-    expect(getAwsCredentialCacheNamespace({ profile: 'configured-role' })).toBeUndefined();
+    const configured = { profile: 'configured-role' };
+    const configuredNamespace = getAwsCredentialCacheNamespace(configured);
+    expect(configuredNamespace).toBeDefined();
+    expect(
+      getAwsCredentialCacheNamespace(configured, {
+        AWS_ACCESS_KEY_ID: 'first-access',
+        AWS_SECRET_ACCESS_KEY: 'fixture-secret',
+      }),
+    ).toBe(configuredNamespace);
   });
 
   it('migrates ambiguous SageMaker embeddings to a full request digest', () => {
@@ -195,13 +223,15 @@ describe('scoped SDK response cache compatibility', () => {
 
   it('partitions scoped SSO files and routing files even with configured static IAM', () => {
     const config = { profile: 'fixture' };
-    expect(getAwsCredentialCacheNamespace(config)).toBeUndefined();
+    const ambient = getAwsCredentialCacheNamespace(config);
     const first = getAwsCredentialCacheNamespace(config, {
       AWS_CONFIG_FILE: '/fixture/first-config',
     });
     const second = getAwsCredentialCacheNamespace(config, {
       AWS_CONFIG_FILE: '/fixture/second-config',
     });
+    expect(ambient).toBeDefined();
+    expect(first).not.toBe(ambient);
     expect(first).not.toBe(second);
     expect(
       getAwsCredentialCacheNamespace(config, { AWS_CONFIG_FILE: '/fixture/first-config' }),

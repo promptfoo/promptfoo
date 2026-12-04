@@ -33,6 +33,36 @@ import type { CompletionOptions } from './types';
 // Unrelated warnings and other warning types still surface.
 const EXPECTED_GCP_METADATA_LOOKUP_WARNING_PREFIX = 'received unexpected error = ';
 
+function getHostAdcFilename(): string | undefined {
+  const filename = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  return filename || process.env.google_application_credentials || filename;
+}
+
+function getScopedAdcFilename(env?: EnvOverrides): string | undefined {
+  return (
+    getProviderEnvString(env, 'GOOGLE_APPLICATION_CREDENTIALS') ??
+    getEnvOverrides()?.GOOGLE_APPLICATION_CREDENTIALS ??
+    getEnvOverrides('file')?.GOOGLE_APPLICATION_CREDENTIALS
+  );
+}
+
+async function readAdcCredentials(filename: string): Promise<object> {
+  const content = await fs.promises.readFile(filename, 'utf8');
+  let credentials: unknown;
+  try {
+    credentials = JSON.parse(content);
+  } catch {
+    // The SDK's explicit keyFilename supports PEM, but ADC requires JSON.
+    throw new Error('[Google] GOOGLE_APPLICATION_CREDENTIALS must point to a valid ADC JSON file.');
+  }
+  if (!credentials || typeof credentials !== 'object' || Array.isArray(credentials)) {
+    throw new Error(
+      '[Google] GOOGLE_APPLICATION_CREDENTIALS must contain an ADC credential JSON object.',
+    );
+  }
+  return credentials;
+}
+
 let activeGcpMetadataLookupWarningSuppressions = 0;
 let restoreEmitWarning: (() => void) | undefined;
 
@@ -155,10 +185,7 @@ export class GoogleAuthManager {
 
   /** A scoped empty path masks ambient ADC. Callers decide whether credentials are required. */
   static getAdcFilename(env?: EnvOverrides): string | undefined {
-    return (
-      getProviderEnvString(env, 'GOOGLE_APPLICATION_CREDENTIALS') ??
-      getEnvString('GOOGLE_APPLICATION_CREDENTIALS')
-    );
+    return getScopedAdcFilename(env) ?? getHostAdcFilename();
   }
 
   /**
@@ -441,38 +468,17 @@ export class GoogleAuthManager {
       !authOptions.apiKey &&
       !authOptions.clientOptions?.apiKey
     ) {
-      const scopedFilename = [env, getEnvOverrides(), getEnvOverrides('file')]
-        .map((layer) => layer?.GOOGLE_APPLICATION_CREDENTIALS)
-        .find((value) => value !== undefined);
-      if (scopedFilename === '' && process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+      const adcFilename = this.getAdcFilename(env);
+      if (adcFilename === '' && getHostAdcFilename()) {
         throw new Error(
           '[Google] Scoped GOOGLE_APPLICATION_CREDENTIALS is empty, but the SDK would restore its host value. Supply explicit credentials or remove the host ADC setting.',
         );
       }
-      authOptions.keyFilename = scopedFilename ?? getEnvString('GOOGLE_APPLICATION_CREDENTIALS');
-      if (authOptions.keyFilename) {
-        const content = await fs.promises.readFile(authOptions.keyFilename, 'utf8');
-        let adcCredentials: unknown;
-        try {
-          adcCredentials = JSON.parse(content);
-        } catch {
-          // keyFilename supports legacy PEM keys, whereas ADC discovery requires JSON.
-          throw new Error(
-            '[Google] GOOGLE_APPLICATION_CREDENTIALS must point to a valid ADC JSON file.',
-          );
-        }
-        if (
-          !adcCredentials ||
-          typeof adcCredentials !== 'object' ||
-          Array.isArray(adcCredentials)
-        ) {
-          throw new Error(
-            '[Google] GOOGLE_APPLICATION_CREDENTIALS must contain an ADC credential JSON object.',
-          );
-        }
+      authOptions.keyFilename = adcFilename;
+      if (adcFilename) {
         // The constructor's credentials path validates fields without the key-file
         // loader's PEM fallback, and retains SDK client options and project caching.
-        authOptions.credentials = adcCredentials;
+        authOptions.credentials = await readAdcCredentials(adcFilename);
       }
     }
     authOptions.projectId =
@@ -697,18 +703,14 @@ export class GoogleAuthManager {
   static async hasDefaultCredentials(env?: EnvOverrides): Promise<boolean> {
     const scope = cliState.envScope ?? this.ambientScope;
     const resolvedEnv = {
-      GOOGLE_APPLICATION_CREDENTIALS:
-        env?.GOOGLE_APPLICATION_CREDENTIALS ?? getEnvString('GOOGLE_APPLICATION_CREDENTIALS'),
+      scopedAdcFilename: getScopedAdcFilename(env),
+      hostAdcFilename: getHostAdcFilename(),
       GOOGLE_CLOUD_PROJECT: env?.GOOGLE_CLOUD_PROJECT ?? getEnvString('GOOGLE_CLOUD_PROJECT'),
       GOOGLE_CLOUD_QUOTA_PROJECT:
         env?.GOOGLE_CLOUD_QUOTA_PROJECT ?? getEnvString('GOOGLE_CLOUD_QUOTA_PROJECT'),
     };
-    const scopedFilename =
-      env?.GOOGLE_APPLICATION_CREDENTIALS ??
-      getEnvOverrides()?.GOOGLE_APPLICATION_CREDENTIALS ??
-      getEnvOverrides('file')?.GOOGLE_APPLICATION_CREDENTIALS;
-    const settings = JSON.stringify({ ...resolvedEnv, scopedFilename });
-    const cached = scope ? this.credentialProbes.get(scope) : undefined;
+    const settings = JSON.stringify(resolvedEnv);
+    const cached = this.credentialProbes.get(scope);
     if (cached?.settings === settings) {
       return cached.result;
     }
@@ -720,9 +722,7 @@ export class GoogleAuthManager {
         return false;
       }
     })();
-    if (scope) {
-      this.credentialProbes.set(scope, { settings, result });
-    }
+    this.credentialProbes.set(scope, { settings, result });
     return result;
   }
 

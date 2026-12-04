@@ -1293,7 +1293,7 @@ export async function getGoogleAccessToken(
       resolvedCredentials,
       // A scoped empty filename is a mask; an empty host variable still permits SDK discovery.
       scopedAdc,
-      scopedAdc ?? getEnvString('GOOGLE_APPLICATION_CREDENTIALS'),
+      GoogleAuthManager.getAdcFilename(env),
       env?.GOOGLE_CLOUD_PROJECT ?? getEnvString('GOOGLE_CLOUD_PROJECT'),
       env?.GOOGLE_CLOUD_QUOTA_PROJECT ?? getEnvString('GOOGLE_CLOUD_QUOTA_PROJECT'),
     ];

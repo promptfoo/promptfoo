@@ -375,18 +375,21 @@ describe('GoogleAuthManager', () => {
 
   describe('validateAndWarn', () => {
     it.each([undefined, ''])('preserves the provider ADC diagnostic mask %j', (adc) => {
-      vi.mocked(getEnvString).mockImplementation((key) =>
-        key === 'GOOGLE_APPLICATION_CREDENTIALS' ? 'ambient.json' : '',
-      );
-      GoogleAuthManager.validateAndWarn(
-        { vertexai: true },
-        { GOOGLE_APPLICATION_CREDENTIALS: adc },
-      );
-      const warning = expect.stringContaining('no projectId, credentials, or ADC detected');
-      if (adc === '') {
-        expect(logger.debug).toHaveBeenCalledWith(warning);
-      } else {
-        expect(logger.debug).not.toHaveBeenCalledWith(warning);
+      const restore = mockProcessEnv({ GOOGLE_APPLICATION_CREDENTIALS: 'ambient.json' });
+      vi.mocked(getEnvString).mockReturnValue('');
+      try {
+        GoogleAuthManager.validateAndWarn(
+          { vertexai: true },
+          { GOOGLE_APPLICATION_CREDENTIALS: adc },
+        );
+        const warning = expect.stringContaining('no projectId, credentials, or ADC detected');
+        if (adc === '') {
+          expect(logger.debug).toHaveBeenCalledWith(warning);
+        } else {
+          expect(logger.debug).not.toHaveBeenCalledWith(warning);
+        }
+      } finally {
+        restore();
       }
     });
 

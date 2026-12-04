@@ -1,12 +1,69 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearCache, withCacheEnabled } from '../../../src/cache';
 import cliState from '../../../src/cliState';
 import { getEnvString } from '../../../src/envars';
 import { VertexChatProvider } from '../../../src/providers/google/vertex';
+import { mockProcessEnv } from '../../util/utils';
 
 afterEach(() => vi.restoreAllMocks());
 
 describe('Vertex scoped credential cache ownership', () => {
+  it('partitions requests when the SDK resolves different projects from GCLOUD_PROJECT', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-vertex-project-cache-'));
+    const adc = path.join(dir, 'adc.json');
+    fs.writeFileSync(
+      adc,
+      JSON.stringify({
+        type: 'authorized_user',
+        client_id: 'fixture-id',
+        client_secret: 'fixture-secret',
+        refresh_token: 'fixture-refresh-token',
+      }),
+    );
+    const restore = mockProcessEnv({
+      VERTEX_PROJECT_ID: undefined,
+      GOOGLE_PROJECT_ID: undefined,
+      GOOGLE_CLOUD_PROJECT: undefined,
+      GCLOUD_PROJECT: 'initial-project',
+    });
+    try {
+      const provider = new VertexChatProvider('gemini-2.5-flash', {
+        config: { expressMode: false },
+        env: { GOOGLE_APPLICATION_CREDENTIALS: adc },
+      });
+      const request = vi.fn(async ({ url }: { url: string }) => ({
+        data: {
+          candidates: [
+            {
+              content: { parts: [{ text: new URL(url).pathname.split('/')[3] }], role: 'model' },
+              finishReason: 'STOP',
+            },
+          ],
+        },
+      }));
+      vi.spyOn(provider, 'getClientWithCredentials').mockResolvedValue({ request });
+      await cliState.withEnv({ PROMPTFOO_CACHE_TYPE: 'memory' }, () =>
+        withCacheEnabled(true, async () => {
+          expect(await provider.callApi('same prompt')).toMatchObject({
+            output: 'initial-project',
+          });
+          mockProcessEnv({ GCLOUD_PROJECT: 'new-project' });
+          expect(await provider.callApi('same prompt')).toMatchObject({
+            output: 'new-project',
+          });
+          expect(request).toHaveBeenCalledTimes(2);
+        }),
+      );
+    } finally {
+      restore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps same-instance reuse while separating SDK owners and respecting bypass and clear', async () => {
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected network access'));
     await cliState.withEnv({ PROMPTFOO_CACHE_TYPE: 'memory' }, () =>

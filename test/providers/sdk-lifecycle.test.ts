@@ -83,7 +83,7 @@ describe('SDK client lifecycle', () => {
     },
   );
 
-  it('does not take over SIGTERM for standalone SDK-only consumers', () => {
+  it('does not take over SIGTERM for standalone SDK-only consumers', { timeout: 120_000 }, () => {
     const source = pathToFileURL(path.resolve('src/providers/bedrock/index.ts')).href;
     const terminate = `
       writeSync(1, 'SIGNAL_READY\\n');
@@ -109,7 +109,8 @@ describe('SDK client lifecycle', () => {
           ${terminate}
         `,
         ],
-        { encoding: 'utf8', timeout: 15000 },
+        // A cold tsx import can take tens of seconds on a contended runner.
+        { encoding: 'utf8', timeout: 60_000 },
       );
     // Windows reports self-termination differently from POSIX. Compare the
     // native outcome and prove initialization succeeded without new listeners.

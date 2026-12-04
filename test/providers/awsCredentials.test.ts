@@ -63,7 +63,7 @@ describe('explicit AWS SSO profiles', () => {
     const { resolveAwsCredentials } = await import('../../src/providers/awsCredentials');
 
     await expect(resolveAwsCredentials({ profile: 'fixture' })).resolves.toBe(provider);
-    expect(fromSSO).toHaveBeenCalledWith({ profile: 'fixture' });
+    expect(fromSSO).toHaveBeenCalledWith({ profile: 'fixture', ignoreCache: true });
     expect(provider).not.toHaveBeenCalled();
   });
 });

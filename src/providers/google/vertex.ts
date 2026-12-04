@@ -288,15 +288,18 @@ export class VertexChatProvider extends GoogleGenericProvider {
     ) {
       return undefined;
     }
-    const adc =
-      this.env?.GOOGLE_APPLICATION_CREDENTIALS ?? getEnvString('GOOGLE_APPLICATION_CREDENTIALS');
+    const adc = GoogleAuthManager.getAdcFilename(this.env);
     const project =
       this.config.projectId ||
       resolveProviderEnv(this.env, [
         'VERTEX_PROJECT_ID',
         'GOOGLE_PROJECT_ID',
         'GOOGLE_CLOUD_PROJECT',
-      ])?.value;
+      ])?.value ||
+      // ADC also recognizes these native project aliases.
+      process.env.GCLOUD_PROJECT ||
+      process.env.gcloud_project ||
+      process.env.google_cloud_project;
     const apiKey = this.isExpressMode() ? this.getApiKey() : undefined;
     return getCredentialCacheNamespace(
       [

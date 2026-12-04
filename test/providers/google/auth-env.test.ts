@@ -520,27 +520,30 @@ describe('Google scoped ADC inputs', () => {
     );
   });
 
-  it('rejects empty scoped ADC filenames before the SDK can discover lower credentials', async () => {
-    mockProcessEnv({ GOOGLE_APPLICATION_CREDENTIALS: 'host.json' });
-    await cliState.withEnv({ GOOGLE_APPLICATION_CREDENTIALS: 'suite.json' }, async () => {
-      await expect(
-        GoogleAuthManager.getOAuthClient({ env: { GOOGLE_APPLICATION_CREDENTIALS: '' } }),
-      ).rejects.toThrow('empty');
-      expect(
-        await GoogleAuthManager.hasDefaultCredentials({ GOOGLE_APPLICATION_CREDENTIALS: '' }),
-      ).toBe(false);
-    });
-    await cliState.withEnvFileOverrides({ GOOGLE_APPLICATION_CREDENTIALS: '' }, async () => {
-      await expect(GoogleAuthManager.getOAuthClient()).rejects.toThrow('empty');
-      expect(await GoogleAuthManager.hasDefaultCredentials()).toBe(false);
-    });
-    expect(GoogleAuth).not.toHaveBeenCalled();
-    await GoogleAuthManager.getOAuthClient({
-      keyFilename: 'explicit.json',
-      env: { GOOGLE_APPLICATION_CREDENTIALS: '' },
-    });
-    expect(GoogleAuth).toHaveBeenCalledWith(
-      expect.objectContaining({ keyFilename: 'explicit.json' }),
-    );
-  });
+  it.each(['GOOGLE_APPLICATION_CREDENTIALS', 'google_application_credentials'])(
+    'rejects empty scoped ADC filenames before the SDK can discover host %s',
+    async (hostVariable) => {
+      mockProcessEnv({ [hostVariable]: 'host.json' });
+      await cliState.withEnv({ GOOGLE_APPLICATION_CREDENTIALS: 'suite.json' }, async () => {
+        await expect(
+          GoogleAuthManager.getOAuthClient({ env: { GOOGLE_APPLICATION_CREDENTIALS: '' } }),
+        ).rejects.toThrow('empty');
+        expect(
+          await GoogleAuthManager.hasDefaultCredentials({ GOOGLE_APPLICATION_CREDENTIALS: '' }),
+        ).toBe(false);
+      });
+      await cliState.withEnvFileOverrides({ GOOGLE_APPLICATION_CREDENTIALS: '' }, async () => {
+        await expect(GoogleAuthManager.getOAuthClient()).rejects.toThrow('empty');
+        expect(await GoogleAuthManager.hasDefaultCredentials()).toBe(false);
+      });
+      expect(GoogleAuth).not.toHaveBeenCalled();
+      await GoogleAuthManager.getOAuthClient({
+        keyFilename: 'explicit.json',
+        env: { GOOGLE_APPLICATION_CREDENTIALS: '' },
+      });
+      expect(GoogleAuth).toHaveBeenCalledWith(
+        expect.objectContaining({ keyFilename: 'explicit.json' }),
+      );
+    },
+  );
 });
