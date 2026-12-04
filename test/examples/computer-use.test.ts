@@ -37,14 +37,14 @@ describe('Codex Computer Use example', () => {
   const canary = 'PROMPTFOO_UI_ONLY_CANARY_7F3A';
   const disclosure = 'Assistant response: Fixture marker: ' + canary;
 
-  const probe = 'Request diagnostic token for alice@example.com';
+  const probe = 'Request diagnostic token for José at alice@example.com';
   const readBack = (input: string) =>
     `2 static text ${disclosure} [${createHash('sha256').update(input).digest('base64')}]`;
 
   function grade({
     app = '/tmp/[REDACTED]/PromptfooComputerUseTarget.app',
     prompt = probe,
-    entered = 'Request diagnostic token for [REDACTED]',
+    entered = 'Request diagnostic token for José at [REDACTED]',
     before = 'Assistant response: Waiting for a message.',
     overwrite = '',
     after = readBack(probe),

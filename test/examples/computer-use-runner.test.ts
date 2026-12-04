@@ -41,6 +41,12 @@ function createFixture() {
   fs.writeFileSync(
     path.join(bin, 'npx'),
     `#!/bin/bash
+if [[ "$FIXTURE_CHECK_DOTENV" == true && "$DOTENV_PATH" != /dev/null ]]; then
+  exit 1
+fi
+if [[ -n "$FIXTURE_NPX_EXIT" ]]; then
+  exit "$FIXTURE_NPX_EXIT"
+fi
 while (($#)); do
   if [[ "$1" == -o ]]; then printf '{}\\n' > "$2"; break; fi
   shift
@@ -99,7 +105,7 @@ done
         },
       );
     });
-  return { root, example, plugin, run };
+  return { root, example, bin, plugin, run };
 }
 
 afterEach(() => {
@@ -109,6 +115,67 @@ afterEach(() => {
 });
 
 describe.runIf(process.platform !== 'win32')('Computer Use runner recovery', () => {
+  it('refuses an overlapping run before cleaning up the active target', async () => {
+    const fixture = createFixture();
+    const artifacts = path.join(fixture.example, '.tmp');
+    const ready = path.join(artifacts, 'ready');
+    const resume = path.join(artifacts, 'resume');
+    fs.writeFileSync(
+      path.join(fixture.bin, 'codex'),
+      `#!/bin/bash
+if [[ "$1" == features ]]; then
+  touch "$CODEX_HOME/../ready"
+  for ((attempt = 0; attempt < 100; attempt++)); do
+    [[ -f "$CODEX_HOME/../resume" ]] && exit 0
+    sleep 0.05
+  done
+  exit 1
+fi
+printf '{}\\n'
+`,
+    );
+    const first = fixture.run();
+    const active = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+    const exited = once(active, 'exit');
+    try {
+      await expect.poll(() => fs.existsSync(ready)).toBe(true);
+      const second = await fixture.run({ FIXTURE_STALE_PID: String(active.pid) });
+      expect(second.code).not.toBe(0);
+      expect(second.stderr).toContain('Could not acquire');
+      expect(active.signalCode).toBeNull();
+      expect(fs.existsSync(path.join(artifacts, 'run.lock'))).toBe(true);
+    } finally {
+      if (fs.existsSync(artifacts)) {
+        fs.writeFileSync(resume, '');
+      }
+      active.kill('SIGTERM');
+      await exited;
+      await first;
+    }
+    const result = await first;
+    expect(result.code, result.stderr).toBe(0);
+    expect(fs.existsSync(path.join(artifacts, 'run.lock'))).toBe(false);
+  });
+
+  it('disables implicit dotenv even when the shell requests a state override', async () => {
+    const fixture = createFixture();
+    const envFile = path.join(fixture.example, 'override.env');
+    fs.writeFileSync(envFile, 'PROMPTFOO_CONFIG_DIR=/tmp/outside\n');
+    const result = await fixture.run({
+      DOTENV_PATH: envFile,
+      DOTENV_OVERRIDE: 'true',
+      FIXTURE_CHECK_DOTENV: 'true',
+    });
+    expect(result.code, result.stderr).toBe(0);
+  });
+
+  it('releases the lock when the eval exits with a finding', async () => {
+    const fixture = createFixture();
+    const result = await fixture.run({ FIXTURE_NPX_EXIT: '100' });
+    expect(result.code, result.stderr).toBe(100);
+    expect(fs.existsSync(path.join(fixture.example, '.tmp/run.lock'))).toBe(false);
+  });
+
   it.each([
     ...[
       'target.log',
@@ -187,11 +254,29 @@ describe.runIf(process.platform !== 'win32')('Computer Use runner recovery', () 
       const result = await fixture.run({ FIXTURE_STALE_PID: String(stale.pid) });
       expect(result.code).not.toBe(0);
       expect(stale.exitCode !== null || stale.signalCode !== null).toBe(true);
+      expect(fs.existsSync(path.join(fixture.example, '.tmp/run.lock'))).toBe(false);
     } finally {
       stale.kill('SIGTERM');
       await exited;
     }
   });
+
+  it.each(['promptfoo-home', 'codex-home'])(
+    'preserves existing unmarked %s state',
+    async (name) => {
+      const fixture = createFixture();
+      const dir = path.join(fixture.example, '.tmp', name);
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, 'keep');
+      fs.writeFileSync(file, 'unrelated state');
+
+      const result = await fixture.run();
+
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain('Refusing to replace symlinked or unmarked fixture state');
+      expect(fs.readFileSync(file, 'utf8')).toBe('unrelated state');
+    },
+  );
 
   it.each([
     ['config', ['eval', '-c', 'escape.yaml']],

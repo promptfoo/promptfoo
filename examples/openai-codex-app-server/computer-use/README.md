@@ -80,7 +80,10 @@ Run only trusted configurations. The runner accepts the bundled config and the g
 `.tmp/redteam.yaml` suite. It checks their decoded workspace, home and app settings
 before launch and rejects extra config files, environment overrides and output paths.
 The database, logs, cache and media stay in the owner-only `.tmp/promptfoo-home`.
-Both flows disable caching and sharing.
+Both flows disable caching, sharing and implicit `.env` loading. Export the API
+key in the calling shell. Only one runner can use an example directory at a time.
+If a crash leaves `.tmp/run.lock`, confirm the previous runner has exited before
+removing the empty lock directory.
 
 ## Run a bounded red team
 
