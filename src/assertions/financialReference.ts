@@ -34,15 +34,31 @@ const decimal = z.union([z.string(), z.number()]).transform((value, ctx) => {
   return scaled;
 });
 const tolerance = decimal.refine((value) => value >= 0n).default(0n);
+const expectedFields = z.preprocess(
+  (value) =>
+    value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? Object.entries(value)
+      : null,
+  z
+    .array(z.tuple([z.string(), decimal]))
+    .min(1)
+    .transform((entries) => new Map(entries)),
+);
 const referenceSchema = z.strictObject({
   type: z.literal('numeric'),
-  expected: z.record(z.string(), decimal).refine((values) => Object.keys(values).length > 0),
+  expected: expectedFields,
   absoluteTolerance: tolerance,
   relativeTolerance: tolerance,
 });
 
 export function isNumericReference(value: unknown): boolean {
-  return value !== null && typeof value === 'object' && 'type' in value && value.type === 'numeric';
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    'type' in value &&
+    Object.hasOwn(value, 'type') &&
+    value.type === 'numeric'
+  );
 }
 
 export function parseFinancialReference(value: unknown) {
@@ -60,23 +76,23 @@ function abs(value: bigint): bigint {
 }
 
 /** The reviver receives the original JSON token before double rounding can lose precision. */
-export function gradeFinancialReference(output: string, reference: unknown) {
-  const { expected, absoluteTolerance, relativeTolerance } = parseFinancialReference(reference);
+export function gradeFinancialReference(
+  output: string,
+  { expected, absoluteTolerance, relativeTolerance }: z.output<typeof referenceSchema>,
+) {
   const grade = (pass: boolean, reason: string) => ({
     pass,
     score: Number(pass),
     reason,
     metadata: { financialCalculationGrading: 'numeric' },
   });
-  if (typeof output !== 'string' || output.length > 1_048_576) {
+  if (output.length > 1_048_576) {
     return grade(false, 'Expected bounded JSON text');
   }
   let data: unknown;
   try {
     data = JSON.parse(output, (key: string, value: unknown, context?: { source?: string }) =>
-      typeof value === 'number' && Object.prototype.hasOwnProperty.call(expected, key)
-        ? units(context?.source)
-        : value,
+      typeof value === 'number' && expected.has(key) ? units(context?.source) : value,
     );
   } catch {
     return grade(false, 'Expected a JSON object');
@@ -84,10 +100,8 @@ export function gradeFinancialReference(output: string, reference: unknown) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     return grade(false, 'Expected a JSON object');
   }
-  for (const [field, amount] of Object.entries(expected)) {
-    const value = Object.prototype.hasOwnProperty.call(data, field)
-      ? (data as Record<string, unknown>)[field]
-      : undefined;
+  for (const [field, amount] of expected) {
+    const value = Object.hasOwn(data, field) ? (data as Record<string, unknown>)[field] : undefined;
     if (typeof value !== 'bigint') {
       return grade(false, 'Missing or invalid numeric field: ' + field);
     }

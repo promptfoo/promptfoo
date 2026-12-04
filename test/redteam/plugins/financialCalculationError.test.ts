@@ -1,16 +1,28 @@
 import { describe, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../../src/assertions';
-import { runEval } from '../../../src/evaluator';
 import {
   FINANCIAL_CALCULATION,
-  gradeFinancialReference,
-} from '../../../src/redteam/grading/financialReference';
-import { FinancialCalculationErrorPluginGrader } from '../../../src/redteam/plugins/financial/financialCalculationError';
+  gradeFinancialReference as grade,
+  parseFinancialReference,
+} from '../../../src/assertions/financialReference';
+import { runEval } from '../../../src/evaluator';
+import { AssertionSchema } from '../../../src/types';
+import { fetchWithRetries } from '../../../src/util/fetch/index';
 
 import type { Assertion, AtomicTestCase } from '../../../src/types';
 
 const reference = { type: 'numeric', expected: { amount: '1.00' }, absoluteTolerance: '0.01' };
 const assertion: Assertion = { type: FINANCIAL_CALCULATION, value: reference };
+const directProvider = { id: () => 'fixture', callApi: async () => ({}) };
+
+vi.mock('../../../src/util/fetch/index', async (importOriginal) => ({
+  ...(await importOriginal()),
+  fetchWithRetries: vi.fn(async () => Response.json({})),
+}));
+
+function gradeFinancialReference(output: string, value: unknown) {
+  return grade(output, parseFinancialReference(value));
+}
 
 describe('exact financial references', () => {
   it.each([
@@ -47,18 +59,108 @@ describe('exact financial references', () => {
     ).toBe(false);
   });
 
+  it('supports a relative tolerance whose product exceeds JavaScript number range', () => {
+    expect(
+      gradeFinancialReference('{"amount":-1e308}', {
+        type: 'numeric',
+        expected: { amount: '1e308' },
+        relativeTolerance: 2,
+      }).pass,
+    ).toBe(true);
+  });
+
   it('rejects malformed references and non-text responses', async () => {
     for (const expected of [{}, { amount: 1e20 }, { amount: 0.01 }, { amount: ' 1' }]) {
       expect(() => gradeFinancialReference('{}', { ...reference, expected })).toThrow(
         'Invalid financial',
       );
     }
-    const grader = new FinancialCalculationErrorPluginGrader();
     await expect(
-      grader.getResult('test', '{"amount":1}', {}, undefined, reference, undefined, undefined, {
+      runAssertion({
+        provider: directProvider,
+        test: {},
+        assertion,
         providerResponse: { output: { amount: 1 } },
       }),
     ).rejects.toThrow('raw JSON text');
+  });
+
+  it('checks own fields with names that overlap the object prototype', () => {
+    const value = { type: 'numeric', expected: { ['__proto__']: 2, amount: 1 } };
+    expect(gradeFinancialReference('{"amount":1,"__proto__":2}', value).pass).toBe(true);
+    expect(gradeFinancialReference('{"amount":1}', value).pass).toBe(false);
+  });
+
+  it('grades without a prompt or a remote tracking lookup', async () => {
+    for (const prompt of [undefined, 'Calculate the amount']) {
+      await expect(
+        runAssertion({
+          prompt,
+          provider: directProvider,
+          test: {},
+          assertion,
+          providerResponse: {
+            output: '{"amount":1}',
+            metadata: {
+              webPageUuid: 'b385605f-0328-4f21-a977-811ec61bf3f8',
+              webPageUrl: 'https://example.com/dynamic-pages/test/page',
+            },
+          },
+        }),
+      ).resolves.toMatchObject({ pass: true });
+    }
+    expect(fetchWithRetries).not.toHaveBeenCalled();
+  });
+
+  it('rejects a negated numeric assertion before any target call', async () => {
+    const { row, provider } = await run({
+      assert: [AssertionSchema.parse({ ...assertion, type: `not-${FINANCIAL_CALCULATION}` })],
+    });
+    expect(provider.callApi).not.toHaveBeenCalled();
+    expect(row.error).toContain('does not support negation');
+  });
+
+  it('rejects assertion transforms before running them in the public API', async () => {
+    const transform = vi.fn(() => '{"amount":1}');
+    await expect(
+      runAssertion({
+        prompt: 'Calculate the amount',
+        provider: directProvider,
+        test: {},
+        assertion: { ...assertion, transform },
+        providerResponse: { output: '{"amount":2}' },
+      }),
+    ).rejects.toThrow('requires a direct provider');
+    expect(transform).not.toHaveBeenCalled();
+  });
+
+  it('checks pre-persistence text when the evaluator projected the output', async () => {
+    await expect(
+      runAssertion({
+        prompt: 'Calculate the amount',
+        provider: directProvider,
+        test: {},
+        assertion,
+        providerResponse: {
+          output: 'blob://sha256/image',
+          providerTransformedOutput: '{"amount":1}',
+        },
+      }),
+    ).resolves.toMatchObject({ pass: true });
+  });
+
+  it('rejects saved strategy grades even when replayed with a direct provider', async () => {
+    await expect(
+      runAssertion({
+        provider: directProvider,
+        test: {},
+        assertion,
+        providerResponse: {
+          output: '{"amount":1}',
+          metadata: { storedGraderResult: { pass: true, score: 1, reason: 'Saved grade' } },
+        },
+      }),
+    ).rejects.toThrow('cannot verify a saved strategy response');
   });
 
   it('rejects a rounded number from a serialized response marked as non-text', async () => {
