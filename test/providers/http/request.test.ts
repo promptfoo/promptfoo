@@ -243,15 +243,20 @@ describe('constructor validation', () => {
     }).toThrow(/expected string, received number/i);
   });
 
-  it('should require body or GET method', () => {
-    expect(() => {
-      new HttpProvider('http://test.com', {
-        config: {
-          method: 'POST',
-          // Missing body
-        },
-      });
-    }).toThrow(/Expected HTTP provider http:\/\/test.com to have a config containing {body}/);
+  it('does not turn a transformed prompt into an omitted JSON body', async () => {
+    const provider = new HttpProvider('http://test.com', {
+      config: {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        transformRequest: () => ({ unexpected: true }),
+      },
+    });
+    vi.mocked(fetchWithCache).mockResolvedValueOnce(createHttpResponse());
+
+    await provider.callApi('test');
+
+    expect(vi.mocked(fetchWithCache).mock.calls[0][1]).toMatchObject({ method: 'POST' });
+    expect(vi.mocked(fetchWithCache).mock.calls[0][1]).not.toHaveProperty('body');
   });
 });
 
