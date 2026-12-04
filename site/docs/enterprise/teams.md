@@ -28,17 +28,15 @@ Only system admins can create service accounts.
 
 ## Team Secrets (On-Prem)
 
-Before creating team secrets, a deployment administrator must configure `TEAM_SECRET_ENCRYPTION_KEY` in the Promptfoo server environment. Use the same persistent value for every server instance and preserve it with deployment backups. Without it, secret encryption and decryption fail.
-
-This deployment key is separate from the provider credentials stored in team secrets. Encrypted values become unreadable without the original key. Keep it unchanged when rotating a provider API key.
+Before creating team secrets, set `TEAM_SECRET_ENCRYPTION_KEY` in the Promptfoo server environment to a long, randomly generated value. Use the same key across server instances so their scan workers can decrypt the same secrets. Back it up securely and keep it unchanged when rotating provider credentials.
 
 Team secrets store encrypted provider credentials that can be reused within a team. Open the team's settings, select **Team Secrets**, and click **Create Secret**. Enter a name, value, and optional description. Names must be unique within the team.
 
-Select a team secret from the provider's API Key field. This saves a reference such as `%__PF_SECRET.OPENAI_API_KEY__%` instead of copying the credential into the provider configuration. Team Red Team Provider overrides can also use these references.
+For supported providers, select a team secret from the **API Key** field. The provider configuration stores a reference such as `%__PF_SECRET.OPENAI_API_KEY__%`. Custom team inference providers, including the Red Team Provider, can use the same references.
 
-Secret permissions are separate from provider permissions. **Read** lets users list secret metadata and select a saved credential. **Update** lets them reveal, copy, or change its value. Grant update access only to users trusted with the credential. Creating and deleting secrets require their respective permissions.
+Secret permissions are separate from provider permissions. **Read** lets users list secret metadata and select a saved credential when configuring a provider. Revealing, copying, or changing a value requires **Update**. Creating and deleting secrets require **Create** and **Delete**, respectively.
 
-To rotate a value without changing its references, use **Edit** in the Team Secrets table and enter the replacement value. For API-based rotation, find the secret ID with `GET /api/v1/teams/{teamId}/secrets`, then send `PATCH /api/v1/teams/{teamId}/secrets/{secretId}` with the replacement value. See your API host's `/static/openapi.json` for the schemas in your release.
+To rotate a value in place, choose **Edit** in the Team Secrets table, enter the replacement value, and click **Save Changes**. To rotate through the API, list secret IDs with `GET /api/v1/teams/{id}/secrets`, then send `PATCH /api/v1/teams/{id}/secrets/{secretId}` with the new value. See your API host's `/static/openapi.json` for your release's schemas.
 
 ```json
 { "value": "<replacement-provider-api-key>" }
@@ -46,13 +44,13 @@ To rotate a value without changing its references, use **Edit** in the Team Secr
 
 Start a new scan to verify the replacement before revoking the old key with your model provider.
 
-The **References** column lists saved targets and enabled team inference-provider overrides that block deletion. Replace or remove those references first. Disabled overrides are omitted, so check and clear their references before disabling them.
+The **References** column lists saved targets and enabled team inference providers that block deletion. Replace or remove their references before deleting a secret. Disabled overrides keep their configuration and are hidden from this list. Clear their references while the overrides are enabled to avoid blocking re-enablement after a secret is deleted.
 
 ## Team Probe Limits (On-Prem)
 
-When the organization has a licensed probe limit, an organization admin can set **Probe limit** in the team's settings and click **Save Changes**. Leave it blank to apply only the organization limit. The sum of configured team caps cannot exceed the organization's licensed limit.
+When the organization has a licensed probe limit, an organization admin can set **Probe limit** in the team's settings and click **Save Changes**. Leave it blank to apply only the organization limit. When you save, the server checks that the sum of configured team caps fits within the organization's licensed limit.
 
-The server checks recorded team usage when a job starts. With a limit of 100 probes, a job can still start at 100. Once usage exceeds 100, the server blocks new jobs. Running jobs can exceed the limit.
+The server checks recorded team and organization usage when a new scan job is submitted. At 100 recorded probes against a team cap of 100, a job can still be admitted and take usage over the cap. Once recorded usage exceeds the cap, the server rejects new submissions.
 
 For spending limits and alerts, use your model provider's billing controls.
 
