@@ -37,7 +37,7 @@ Promptfoo's OpenTelemetry integration allows you to:
 2. **Promptfoo generates a trace context** for each test case evaluation
 3. **The trace context is passed to providers** via the `traceparent` field
 4. **Providers create child spans** using standard OpenTelemetry SDKs
-5. **Traces are sent to Promptfoo's OTLP endpoint** (port 4318 by default)
+5. **The provider exports each completed workflow** to Promptfoo's OTLP endpoint before returning so the assertions can inspect its spans
 6. **Promptfoo correlates traces** with evaluations for analysis
 
 ## Files in This Example
@@ -65,7 +65,7 @@ tracing:
 
 ## Instrumenting Your Provider
 
-The provider receives trace context from Promptfoo via the `traceparent` field. Here's the pattern used in this example:
+The provider receives trace context from Promptfoo via the `traceparent` field. This snippet shows how to use it as the parent of your spans. See `provider-simple-traced.js` for how the example awaits export for each workflow.
 
 ```javascript
 const { trace, context, propagation, SpanStatusCode } = require('@opentelemetry/api');
@@ -189,7 +189,7 @@ Configure OpenTelemetry using standard environment variables:
 
 ```bash
 # Custom endpoint (defaults to Promptfoo's receiver)
-export OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:4318"
+export OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:4318/v1/traces"
 
 # Headers for authentication with external collectors
 export OTEL_EXPORTER_OTLP_HEADERS="api-key=your-key"
@@ -230,7 +230,7 @@ async callApi(prompt, promptfooContext) {
 1. Verify `tracing.enabled: true` in config
 2. Check OTLP receiver is running (look for port 4318 in logs)
 3. Ensure trace context is properly parsed from `promptfooContext.traceparent`
-4. Call `spanProcessor.forceFlush()` before returning from provider
+4. End the workflow span and await export before returning from the provider
 
 ## Dependencies
 
