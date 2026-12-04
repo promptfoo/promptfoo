@@ -109,6 +109,14 @@
       "allowedVersions": "<6"
     },
     {
+      "description": "Keep webpack-dev-server's Express override on v4 until webpack-dev-server supports Express 5. Direct Express dependencies remain independently upgradable.",
+      "matchManagers": ["npm"],
+      "matchFileNames": ["package.json"],
+      "matchDepTypes": ["overrides"],
+      "matchPackageNames": ["express"],
+      "allowedVersions": "<5"
+    },
+    {
       "description": "Keep the app's React Compiler compatibility alias on Babel 7 until the compiler supports Babel 8 for destructured defaults.",
       "matchManagers": ["npm"],
       "matchFileNames": ["src/app/package.json"],
