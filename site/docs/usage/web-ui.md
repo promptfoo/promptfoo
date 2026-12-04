@@ -99,7 +99,7 @@ The chart and table divide passes by all results, including runtime errors. The 
 
 Histogram of scores per prompt on the loaded results page. Scores use the configured [assertion weights](/docs/configuration/expected-outputs#weighted-assertions) or [custom scoring function](/docs/configuration/expected-outputs#custom-assertion-scoring).
 
-When the loaded page has at most three distinct scores and the eval has multiple named metrics, a **Relative metric scores** chart appears instead. It uses named and derived metric values across the full eval. Each metric is divided by its largest positive value across prompts, or its largest absolute value when all values are non-positive. Hover over a bar to see the original score. Missing metrics have no bar.
+If charts are available and the loaded page has at most three distinct finite scores, the **Relative metric scores** chart replaces the histogram when the eval has multiple named metrics with finite values. It uses named and derived metric values across the full eval. Each metric is divided by its largest positive value across prompts, or its largest absolute value when all values are non-positive. Hover over a bar to see the original score. Missing metrics have no bar.
 
 ### Scatter Plot
 
