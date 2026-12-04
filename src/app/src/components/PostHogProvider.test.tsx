@@ -4,7 +4,6 @@ import { useUserStore } from '@app/stores/userStore';
 import { render, screen, waitFor } from '@testing-library/react';
 import posthog from 'posthog-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PostHogContext } from './PostHogContext';
 
 vi.mock('posthog-js', () => {
   const mockPosthogInstance = {
@@ -25,22 +24,14 @@ const mockFetchEmail = vi.fn();
 const mockFetchUserId = vi.fn();
 vi.mock('@app/stores/userStore');
 
-const TestConsumer = () => {
-  const { posthog: posthogInstance, isInitialized } = useContext(PostHogContext);
-  return (
-    <div>
-      <div data-testid="is-initialized">{isInitialized.toString()}</div>
-      <div data-testid="posthog-instance">{posthogInstance ? 'loaded' : 'null'}</div>
-    </div>
-  );
-};
-
 describe('PostHogProvider', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(useUserStore).mockReset();
 
     vi.mocked(useUserStore).mockReturnValue({
       email: 'test@example.com',
+      telemetryEnabled: true,
       userId: 'user-123',
       fetchEmail: mockFetchEmail,
       fetchUserId: mockFetchUserId,
@@ -55,15 +46,55 @@ describe('PostHogProvider', () => {
     vi.resetModules();
   });
 
-  describe('when telemetry is enabled', () => {
+  it('loads user identity even when telemetry is disabled', async () => {
+    vi.stubEnv('VITE_POSTHOG_KEY', 'test-posthog-key');
+    vi.stubEnv('VITE_POSTHOG_HOST', 'https://test.posthog.com');
+    vi.stubEnv('VITE_PROMPTFOO_DISABLE_TELEMETRY', 'true');
+    const { PostHogProvider } = await import('./PostHogProvider');
+
+    render(
+      <PostHogProvider>
+        <span>Page content</span>
+      </PostHogProvider>,
+    );
+
+    expect(screen.getByText('Page content')).toBeInTheDocument();
+    expect(mockFetchEmail).toHaveBeenCalledTimes(1);
+    expect(mockFetchUserId).toHaveBeenCalledTimes(1);
+    expect(posthog.init).not.toHaveBeenCalled();
+  });
+
+  describe('when the build allows telemetry', () => {
     beforeEach(() => {
       vi.stubEnv('VITE_POSTHOG_KEY', 'test-posthog-key');
       vi.stubEnv('VITE_POSTHOG_HOST', 'https://test.posthog.com');
       vi.stubEnv('VITE_PROMPTFOO_DISABLE_TELEMETRY', 'false');
     });
 
+    it('skips PostHog until the server enables telemetry', async () => {
+      vi.mocked(useUserStore).mockReturnValue({
+        fetchEmail: mockFetchEmail,
+        fetchUserId: mockFetchUserId,
+        telemetryEnabled: false,
+      });
+      const { PostHogProvider } = await import('./PostHogProvider');
+      render(<PostHogProvider>Page content</PostHogProvider>);
+      expect(posthog.init).not.toHaveBeenCalled();
+    });
+
     it('should initialize PostHog, fetch user data, and provide context when telemetry is enabled', async () => {
       const { PostHogProvider } = await import('./PostHogProvider');
+      const { PostHogContext } = await import('./PostHogContext');
+
+      const TestConsumer = () => {
+        const { posthog: posthogInstance, isInitialized } = useContext(PostHogContext);
+        return (
+          <div>
+            <div data-testid="is-initialized">{isInitialized.toString()}</div>
+            <div data-testid="posthog-instance">{posthogInstance ? 'loaded' : 'null'}</div>
+          </div>
+        );
+      };
 
       render(
         <PostHogProvider>
