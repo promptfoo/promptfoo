@@ -107,9 +107,123 @@ describe('actual iterative manager child quota ownership', () => {
     return { state, done, controller };
   }
 
-  it.each(['response', 'exception'] as const)(
-    'does not replay a strategy after its target exhausts %s retries',
-    async (kind) => {
+  function runStrategy(provider: ApiProvider, prompt: string, scheduler = registry) {
+    return runEval({
+      provider,
+      prompt: { raw: prompt, label: prompt },
+      test: {},
+      delay: 0,
+      testIdx: 0,
+      promptIdx: 0,
+      repeatIndex: 0,
+      isRedteam: false,
+      conversations: {},
+      registers: {},
+      rateLimitRegistry: scheduler,
+    });
+  }
+
+  it('does not replay an outer provider when a recursive eval exhausts its own retry budget', async () => {
+    const innerRegistry = new RateLimitRegistry({ maxConcurrency: 1 });
+    const sharedId = () => 'recursive-eval-provider';
+    const child: ApiProvider = {
+      id: sharedId,
+      config: { maxRetries: 1 },
+      callApi: vi.fn(async () => ({
+        metadata: {
+          http: {
+            status: 429,
+            statusText: 'Too Many Requests',
+            headers: { 'retry-after-ms': '0', 'ratelimit-limit': '10' },
+          },
+        },
+      })),
+    };
+    const outer: ApiProvider = {
+      id: sharedId,
+      config: { maxRetries: 2 },
+      callApi: vi.fn(async () => {
+        const [row] = await runStrategy(child, 'inner', innerRegistry);
+        return { ...row.response, error: row.error ?? undefined };
+      }),
+    };
+
+    try {
+      const done = withCacheEnabled(false, () => runStrategy(outer, 'outer'));
+      await vi.advanceTimersByTimeAsync(10000);
+      const [row] = await done;
+
+      expect(row).toMatchObject({
+        success: false,
+        score: 0,
+        error: expect.stringMatching(/rate limit/i),
+      });
+      expect(outer.callApi).toHaveBeenCalledOnce();
+      expect(child.callApi).toHaveBeenCalledTimes(2);
+      expect(registry.getMetrics()[sharedId()]).toMatchObject({
+        retriedRequests: 0,
+        rateLimitHits: 0,
+        failedRequests: 1,
+      });
+      expect(innerRegistry.getMetrics()[sharedId()]).toMatchObject({
+        retriedRequests: 1,
+        rateLimitHits: 2,
+      });
+    } finally {
+      innerRegistry.dispose();
+    }
+  });
+
+  it('fails a status-only parent 429 after successful child work without retrying', async () => {
+    const quotaLearned = vi.fn();
+    registry.on('ratelimit:learned', quotaLearned);
+    const target: ApiProvider = {
+      id: () => 'successful-child',
+      callApi: vi.fn(async () => ({ output: 'ok' })),
+    };
+    const strategy: ApiProvider = {
+      id: () => 'limited-parent',
+      config: { maxRetries: 2 },
+      callApi: vi.fn(async () => {
+        await callTargetProvider(target, 'fixture');
+        return {
+          output: 'Too many requests',
+          metadata: {
+            http: {
+              status: 429,
+              statusText: 'Too Many Requests',
+              headers: { 'ratelimit-limit': '10', 'ratelimit-remaining': '0' },
+            },
+          },
+        };
+      }),
+    };
+    const [row] = await withCacheEnabled(false, () => runStrategy(strategy, 'fixture'));
+    expect(row).toMatchObject({
+      success: false,
+      score: 0,
+      error: expect.stringMatching(/rate limit/i),
+      response: { output: 'Too many requests' },
+    });
+    expect(strategy.callApi).toHaveBeenCalledOnce();
+    expect(target.callApi).toHaveBeenCalledOnce();
+    expect(quotaLearned).not.toHaveBeenCalled();
+    expect(registry.getMetrics()[getRateLimitKey(strategy)]).toMatchObject({
+      retriedRequests: 0,
+      rateLimitHits: 0,
+      failedRequests: 1,
+    });
+  });
+
+  it.each(
+    (['explicit context', 'native evaluator'] as const).flatMap((entry) =>
+      (['response', 'exception'] as const).flatMap((kind) =>
+        [0, 1].map((maxRetries) => ({ entry, kind, maxRetries })),
+      ),
+    ),
+  )(
+    'does not replay a strategy after its target exhausts $kind retries through $entry, maxRetries=$maxRetries',
+    async ({ entry, kind, maxRetries }) => {
       const failure = {
         error: '429 rate limit',
         metadata: {
@@ -122,7 +236,7 @@ describe('actual iterative manager child quota ownership', () => {
       };
       const target: ApiProvider = {
         id: () => 'exhausted-target',
-        config: { maxRetries: 1 },
+        config: { maxRetries },
         callApi: vi.fn(async () => {
           if (kind === 'exception') {
             throw new Error('429 rate limit; retry after 0');
@@ -135,21 +249,85 @@ describe('actual iterative manager child quota ownership', () => {
         config: { maxRetries: 2 },
         callApi: vi.fn(async () => callTargetProvider(target, 'fixture')),
       };
-      const result = withProviderCallExecutionContext({ rateLimitRegistry: registry }, () =>
-        wrapProviderWithRateLimiting(strategy, registry).callApi('fixture'),
-      ).catch((error) => error);
-      await vi.advanceTimersByTimeAsync(10000);
-      await result;
-      expect(target.callApi).toHaveBeenCalledTimes(2);
+      const error = expect.stringContaining('429');
+      const outcome =
+        entry === 'native evaluator'
+          ? expect(runStrategy(strategy, 'fixture')).resolves.toEqual([
+              expect.objectContaining({ error }),
+            ])
+          : kind === 'response'
+            ? expect(runWrapped()).resolves.toMatchObject({ error })
+            : expect(runWrapped()).rejects.toThrow('429');
+
+      function runWrapped() {
+        return withProviderCallExecutionContext({ rateLimitRegistry: registry }, () =>
+          wrapProviderWithRateLimiting(strategy, registry).callApi('fixture'),
+        );
+      }
+
+      await Promise.all([outcome, vi.advanceTimersByTimeAsync(10000)]);
+      expect(target.callApi).toHaveBeenCalledTimes(maxRetries + 1);
       expect(strategy.callApi).toHaveBeenCalledOnce();
       expect(registry.getMetrics()[getRateLimitKey(strategy)]).toMatchObject({
         retriedRequests: 0,
         rateLimitHits: 0,
       });
       expect(registry.getMetrics()[getRateLimitKey(target)]).toMatchObject({
-        retriedRequests: 1,
-        rateLimitHits: 2,
+        retriedRequests: maxRetries,
+        rateLimitHits: maxRetries + 1,
       });
+    },
+  );
+
+  it.each([0, 2])(
+    'preserves an overlapping native parent-only retry budget of %s after a sibling delegates',
+    async (maxRetries) => {
+      const failure = {
+        error: '429 rate limit',
+        metadata: {
+          http: {
+            status: 429,
+            statusText: 'Too Many Requests',
+            headers: { 'retry-after-ms': '0' },
+          },
+        },
+      };
+      const target: ApiProvider = {
+        id: () => 'nested-sibling-target',
+        config: { maxRetries: 1 },
+        callApi: vi.fn(async () => failure),
+      };
+      const strategy: ApiProvider = {
+        id: () => 'shared-sibling-strategy',
+        config: { maxRetries },
+        callApi: vi.fn(async (prompt) =>
+          prompt === 'nested' ? callTargetProvider(target, prompt) : failure,
+        ),
+      };
+      const done = Promise.all([
+        runStrategy(strategy, 'nested'),
+        runStrategy(strategy, 'parent-only'),
+      ]);
+      await vi.advanceTimersByTimeAsync(10000);
+      const rows = await done;
+
+      expect(rows).toEqual([
+        [expect.objectContaining({ error: expect.stringContaining('429') })],
+        [expect.objectContaining({ error: expect.stringContaining('429') })],
+      ]);
+      expect(vi.mocked(strategy.callApi).mock.calls.map(([prompt]) => prompt)).toEqual([
+        'nested',
+        ...Array<string>(maxRetries + 1).fill('parent-only'),
+      ]);
+      expect(target.callApi).toHaveBeenCalledTimes(2);
+      expect(registry.getMetrics()[getRateLimitKey(strategy)]).toMatchObject({
+        totalRequests: 2,
+        retriedRequests: maxRetries,
+        rateLimitHits: maxRetries + 1,
+        activeRequests: 0,
+        queueDepth: 0,
+      });
+      expect(getProviderCallExecutionContext()).toBeUndefined();
     },
   );
 
