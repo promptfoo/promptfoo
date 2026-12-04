@@ -658,14 +658,17 @@ export function resolveClaudeSamplingParams(
  * transform; user-facing warnings stay at the call sites that surface them.
  */
 export function normalizeClaudeThinkingConfig<
-  T extends { type: string },
-  Display extends 'summarized' | 'omitted' | null,
+  T extends { type: string; display?: 'summarized' | 'omitted' | null },
 >(
   modelId: string,
-  thinking: (T & { display?: Display }) | undefined,
+  thinking: T | undefined,
   effort: ClaudeEffort | null | undefined,
   options: { allowGenerationFallback?: boolean } = {},
-): T | { type: 'adaptive'; display?: Display } | { type: 'between_tools' } | undefined {
+):
+  | T
+  | { type: 'adaptive'; display?: 'summarized' | 'omitted' | null }
+  | { type: 'between_tools' }
+  | undefined {
   if (
     thinking?.type === 'enabled' &&
     (isSamplingParamsDeprecatedClaudeModel(modelId, options) ||

@@ -158,8 +158,8 @@ export interface Tool {
 }
 
 export type ClaudeThinkingConfig =
-  | { type: 'enabled'; budget_tokens?: number; display?: 'summarized' | 'omitted' }
-  | { type: 'adaptive'; display?: 'summarized' | 'omitted' }
+  | { type: 'enabled'; budget_tokens?: number; display?: 'summarized' | 'omitted' | null }
+  | { type: 'adaptive'; display?: 'summarized' | 'omitted' | null }
   | { type: 'disabled' }
   // Claude Sonnet 5.5's lowest setting: no up-front thinking. It takes no other field.
   | { type: 'between_tools' };
