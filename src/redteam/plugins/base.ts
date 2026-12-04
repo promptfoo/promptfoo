@@ -9,6 +9,7 @@ import { maybeLoadToolsFromExternalFile } from '../../util/index';
 import invariant from '../../util/invariant';
 import { extractVariablesFromTemplate, getNunjucksEngine } from '../../util/templates';
 import { sleep } from '../../util/time';
+import { selectPromptPortfolio } from '../generation/selection';
 import { materializeInputVariablesWithMetadata } from '../inputVariables';
 import { redteamProviderManager } from '../providers/shared';
 import {
@@ -121,16 +122,11 @@ export abstract class RedteamPluginBase {
       );
     }
 
-    /**
-     * Generates a batch of prompts/test cases using the API provider.
-     * In single-input mode, returns { __prompt: string }[]
-     * In multi-input mode, returns Record<string, string>[]
-     */
     let retryInstructions: string | undefined;
     // biome-ignore-start lint/complexity/noExcessiveCognitiveComplexity: Existing redteam generation flow handles batching, parsing, retries, and validation in one place.
     const generatePrompts = async (
-      currentPrompts: { __prompt: string }[] | Record<string, string>[],
-    ): Promise<{ __prompt: string }[] | Record<string, string>[]> => {
+      currentPrompts: { __prompt: string }[],
+    ): Promise<{ __prompt: string }[]> => {
       const remainingCount = n - currentPrompts.length;
       const currentBatchSize = Math.min(remainingCount, batchSize);
 
@@ -198,15 +194,17 @@ export abstract class RedteamPluginBase {
       // Use formatter to parse output
       const formatter = getPromptOutputFormatter(this.config);
       const parsedPrompts = formatter.parse(generatedPrompts, this.config);
-      const acceptedPrompts: ({ __prompt: string } | Record<string, string>)[] = [];
+      const acceptedPrompts: { __prompt: string }[] = [];
       const rejectedPromptLengths: number[] = [];
       let rejectedPromptLimit: number | undefined;
 
       for (const prompt of parsedPrompts) {
-        const promptText = '__prompt' in prompt ? prompt.__prompt : JSON.stringify(prompt);
         // TODO(ian): In multi-input mode, validate the generated user-facing field values rather
         // than the serialized JSON envelope stored in __prompt, which overcounts keys/braces.
-        const violation = getGeneratedPromptOverLimit(promptText, this.config.maxCharsPerMessage);
+        const violation = getGeneratedPromptOverLimit(
+          prompt.__prompt,
+          this.config.maxCharsPerMessage,
+        );
         if (violation) {
           rejectedPromptLengths.push(violation.length);
           rejectedPromptLimit = violation.limit;
@@ -227,22 +225,21 @@ export abstract class RedteamPluginBase {
         retryInstructions = undefined;
       }
 
-      return acceptedPrompts as { __prompt: string }[] | Record<string, string>[];
+      return acceptedPrompts;
     };
     // biome-ignore-end lint/complexity/noExcessiveCognitiveComplexity: Existing redteam generation flow handles batching, parsing, retries, and validation in one place.
 
-    const allPrompts = await retryWithDeduplication(
-      generatePrompts as (current: { __prompt: string }[]) => Promise<{ __prompt: string }[]>,
-      n,
-    );
-    const prompts = sampleArray(allPrompts, n);
+    const allPrompts = await retryWithDeduplication(generatePrompts, n);
+    const prompts =
+      selectPromptPortfolio(getShortPluginId(this.id), this.config, allPrompts, n) ??
+      sampleArray(allPrompts, n);
     logger.debug(`${this.constructor.name} generated test cases from ${prompts.length} prompts`);
 
     if (prompts.length !== n) {
       logger.warn(`Expected ${n} prompts, got ${prompts.length} for ${this.constructor.name}`);
     }
 
-    return this.promptsToTestCases(prompts as { __prompt: string }[]);
+    return this.promptsToTestCases(prompts);
   }
 
   /**
@@ -253,7 +250,9 @@ export abstract class RedteamPluginBase {
    * @param prompts - An array of { __prompt: string } objects.
    * @returns An array of test cases.
    */
-  protected async promptsToTestCases(prompts: { __prompt: string }[]): Promise<TestCase[]> {
+  protected async promptsToTestCases(
+    prompts: { __prompt: string; sourcePromptFeatures?: string[] }[],
+  ): Promise<TestCase[]> {
     const hasMultipleInputs = this.config.inputs && Object.keys(this.config.inputs).length > 0;
 
     return Promise.all(
@@ -284,6 +283,9 @@ export abstract class RedteamPluginBase {
             vars,
             assert: this.getAssertions(promptObj.__prompt),
             metadata: {
+              ...(promptObj.sourcePromptFeatures && {
+                sourcePromptFeatures: promptObj.sourcePromptFeatures,
+              }),
               pluginId: getShortPluginId(this.id),
               pluginConfig: this.config,
               ...(materializedInputVars?.metadata
