@@ -883,9 +883,7 @@ describe('HttpProvider - OAuth Token Refresh Deduplication', () => {
     });
 
     // First call will fail, but subsequent calls should retry
-    const promise1 = provider.callApi('test 1').catch((err: Error) => {
-      expect(err.message).toMatch(/token|auth|refresh|401|fetch/i);
-    });
+    const firstCall = Promise.allSettled([provider.callApi('test 1')]);
     await firstRefreshStarted.promise;
     // Second call should trigger a retry
     const promise2 = provider.callApi('test 2');
@@ -893,7 +891,14 @@ describe('HttpProvider - OAuth Token Refresh Deduplication', () => {
 
     const response2 = await promise2;
     expect(response2.error).toBeUndefined();
-    await promise1;
+    expect(await firstCall).toEqual([
+      {
+        status: 'rejected',
+        reason: expect.objectContaining({
+          message: expect.stringContaining('OAuth token request failed with status 401'),
+        }),
+      },
+    ]);
 
     // Should have attempted token refresh twice (initial + retry)
     const tokenRefreshCalls = vi
@@ -967,9 +972,7 @@ describe('HttpProvider - OAuth Token Refresh Deduplication', () => {
       return apiResponse;
     });
 
-    const promise1 = provider.callApi('same prompt').catch((err: Error) => {
-      expect(err.message).toMatch(/token|auth|refresh|401|fetch/i);
-    });
+    const firstCall = Promise.allSettled([provider.callApi('same prompt')]);
     await firstRefreshStarted.promise;
     const promise2 = provider.callApi('same prompt');
     const promise3 = provider.callApi('same prompt');
@@ -981,7 +984,14 @@ describe('HttpProvider - OAuth Token Refresh Deduplication', () => {
     const [response2, response3] = await Promise.all([promise2, promise3]);
     expect(response2.error).toBeUndefined();
     expect(response3.error).toBeUndefined();
-    await promise1;
+    expect(await firstCall).toEqual([
+      {
+        status: 'rejected',
+        reason: expect.objectContaining({
+          message: expect.stringContaining('OAuth token request failed with status 401'),
+        }),
+      },
+    ]);
 
     const tokenRefreshCalls = vi
       .mocked(fetchWithCache)
@@ -996,7 +1006,7 @@ describe('HttpProvider - OAuth Token Refresh Deduplication', () => {
     }
   });
 
-  it('should use cached token if refresh is already in progress', async () => {
+  it('should share an in-progress token refresh between callers', async () => {
     const provider = new HttpProvider(mockUrl, {
       config: {
         method: 'POST',
@@ -1378,9 +1388,7 @@ describe('HttpProvider - File Auth', () => {
       },
     });
 
-    const promise1 = provider.callApi('same prompt').catch((err: Error) => {
-      expect(err.message).toMatch(/token|auth|refresh|401|fetch/i);
-    });
+    const firstCall = Promise.allSettled([provider.callApi('same prompt')]);
     await firstRefreshStarted.promise;
     const promise2 = provider.callApi('same prompt');
     const promise3 = provider.callApi('same prompt');
@@ -1392,7 +1400,16 @@ describe('HttpProvider - File Auth', () => {
     const [response2, response3] = await Promise.all([promise2, promise3]);
     expect(response2.error).toBeUndefined();
     expect(response3.error).toBeUndefined();
-    await promise1;
+    expect(await firstCall).toEqual([
+      {
+        status: 'rejected',
+        reason: expect.objectContaining({
+          message: expect.stringContaining(
+            'Failed to refresh file auth token: Error: file auth failed',
+          ),
+        }),
+      },
+    ]);
 
     expect(authFn).toHaveBeenCalledTimes(2);
 
