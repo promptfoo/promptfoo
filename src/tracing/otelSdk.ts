@@ -5,8 +5,6 @@ import {
   DiagLogLevel,
   diag,
   ProxyTracerProvider,
-  propagation,
-  type TextMapPropagator,
   trace,
 } from '@opentelemetry/api';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
@@ -30,7 +28,7 @@ const require = createRequire(import.meta.url);
 
 interface OtelInstance {
   provider: TracerProvider;
-  propagator: TextMapPropagator;
+  unregister: () => void;
   config: OtelConfig;
   leases: number;
   hostOwned: boolean;
@@ -40,7 +38,8 @@ interface OtelInstance {
 let instance: OtelInstance | null = null;
 let shutdownPromise: Promise<void> | undefined;
 
-const noopTracer = new ProxyTracerProvider().getTracer('promptfoo.inactive');
+const noopProvider = new ProxyTracerProvider().getDelegate();
+const noopTracer = noopProvider.getTracer('promptfoo.inactive');
 
 // The API's ProxyTracer caches its first delegate. Keep that delegate independent
 // of any SDK generation so instrumentation can safely cache a tracer once.
@@ -120,7 +119,7 @@ function startOtel(config: OtelConfig, hostOwned: boolean): void {
   const globalProvider = trace.getTracerProvider();
   if (
     !(globalProvider instanceof ProxyTracerProvider) ||
-    globalProvider.getDelegateTracer('promptfoo') !== undefined
+    globalProvider.getDelegate() !== noopProvider
   ) {
     logger.debug('[OtelSdk] Using an externally registered tracer provider');
     return;
@@ -162,9 +161,8 @@ function startOtel(config: OtelConfig, hostOwned: boolean): void {
 
   // Create trace provider with resource and span processors
   const provider = new TracerProvider({ ...traceOptionsFromEnv(), resource, spanProcessors });
-  const propagator = new W3CTraceContextPropagator();
-  registerTracerProvider(lifecycleProvider, propagator);
-  instance = { provider, propagator, leases: 0, hostOwned, config: { ...config } };
+  const unregister = registerTracerProvider(lifecycleProvider, new W3CTraceContextPropagator());
+  instance = { provider, unregister, leases: 0, hostOwned, config: { ...config } };
   logger.info('[OtelSdk] OpenTelemetry SDK initialized successfully');
 
   // Set up graceful shutdown
@@ -253,15 +251,6 @@ export async function acquireOtel(config: OtelConfig): Promise<() => Promise<voi
   };
 }
 
-/**
- * Whether `propagator` is still the global one. The API has no public getter for it, so this uses
- * the API's own accessor and answers false when that is unavailable, leaving the global in place.
- */
-function isGlobalPropagator(propagator: TextMapPropagator): boolean {
-  const api = propagation as unknown as { _getGlobalPropagator?: () => TextMapPropagator };
-  return api._getGlobalPropagator?.() === propagator;
-}
-
 /** Remove the signal handlers registered by initializeOtel. */
 function removeShutdownHandlers(): void {
   const handlers = getHandlers();
@@ -288,16 +277,7 @@ export function shutdownOtel(): Promise<void> {
     return shutdownPromise ?? Promise.resolve();
   }
   instance = null;
-  const globalProvider = trace.getTracerProvider();
-  if (
-    globalProvider instanceof ProxyTracerProvider &&
-    globalProvider.getDelegate() === lifecycleProvider
-  ) {
-    trace.disable();
-  }
-  if (isGlobalPropagator(closing.propagator)) {
-    propagation.disable();
-  }
+  closing.unregister();
   removeShutdownHandlers();
 
   const shutdown = Promise.resolve(shutdownPromise)

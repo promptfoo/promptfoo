@@ -71,11 +71,12 @@ period, and receiver release together. SDK leases keep an evaluation-owned
 provider alive until its final evaluation completes. Concurrent evaluations using
 that SDK must agree on the OTLP endpoint, local export setting and service name.
 Run evaluations with different export settings separately. When shutdown begins,
-the SDK releases its global registrations so a host can initialize a new SDK
-synchronously while outstanding spans finish exporting. Cached tracers from Promptfoo's lifecycle
+the SDK releases the global tracer provider, context manager, and propagator
+registrations it still owns. A host can initialize a new SDK synchronously while
+outstanding spans finish exporting. Cached tracers from Promptfoo's lifecycle
 provider follow its managed SDK generations and remain non-recording while no
-managed SDK is active. They retain that provider ownership when an application
-replaces the global provider; they do not migrate to the replacement SDK.
+managed SDK is active. They stay bound to Promptfoo's lifecycle provider when an
+application replaces the global provider.
 Applications should obtain tracers from their host provider for host-owned spans,
 including spans created in host processor callbacks.
 

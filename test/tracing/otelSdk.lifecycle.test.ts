@@ -6,6 +6,7 @@ import {
   TraceFlags,
   trace,
 } from '@opentelemetry/api';
+import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
 import { ExportResultCode, W3CTraceContextPropagator } from '@opentelemetry/core';
 import {
   InMemorySpanExporter,
@@ -341,12 +342,14 @@ describe('real OTEL SDK lifecycle', () => {
     });
     registerTracerProvider(hostProvider, new W3CTraceContextPropagator());
     const hostGlobal = trace.getTracerProvider();
+    const hostGetTracer = vi.spyOn(hostProvider, 'getTracer');
     const hostShutdown = vi.spyOn(hostProvider, 'shutdown');
     const release = await acquireOtel(config);
     await release();
     await shutdownOtel();
     expect(isOtelInitialized()).toBe(false);
     expect(exportedSpans).toHaveLength(0);
+    expect(hostGetTracer).not.toHaveBeenCalled();
     expect(hostShutdown).not.toHaveBeenCalled();
     expect(trace.getTracerProvider()).toBe(hostGlobal);
 
@@ -378,8 +381,11 @@ describe('real OTEL SDK lifecycle', () => {
     hostProvider = new SDKTracerProvider({
       spanProcessors: [new SimpleSpanProcessor({ exporter: hostExporter })],
     });
-    // No trace.disable(): the final owned lease must free the registration slot.
-    trace.setGlobalTracerProvider(hostProvider);
+    // The final owned lease must free both global registration slots.
+    expect(trace.setGlobalTracerProvider(hostProvider)).toBe(true);
+    expect(context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())).toBe(
+      true,
+    );
     const hostGlobal = trace.getTracerProvider();
     const hostShutdown = vi.spyOn(hostProvider, 'shutdown');
     const releaseBorrowed = await acquireOtel(config);
@@ -734,5 +740,19 @@ describe('real OTEL SDK lifecycle', () => {
     });
     hostParent.end();
     expect(exportedSpans[0][0].parentSpanContext?.spanId).toBe(hostParent.spanContext().spanId);
+  });
+
+  it('preserves a host context manager that replaces the managed one before shutdown', async () => {
+    const release = await acquireOtel(config);
+    context.disable();
+    const hostContext = ROOT_CONTEXT.setValue(Symbol('host'), true);
+    expect(context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())).toBe(
+      true,
+    );
+
+    await context.with(hostContext, async () => {
+      await release();
+      expect(context.active()).toBe(hostContext);
+    });
   });
 });

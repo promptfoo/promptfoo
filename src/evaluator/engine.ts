@@ -4209,33 +4209,31 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         cliState.maxConcurrency = undefined;
       } catch (error) {
         cleanupErrors.push(error);
-      } finally {
-        if (cleanupErrors.length > 0) {
-          logger.error('[Evaluator] Error during evaluation cleanup', { errors: cleanupErrors });
+      }
+
+      if (cleanupErrors.length > 0) {
+        logger.error('[Evaluator] Error during evaluation cleanup', { errors: cleanupErrors });
+      }
+      if (writerCloseErrors.length > 0) {
+        logger.error('[Evaluator] Error closing JSONL output', { errors: writerCloseErrors });
+      }
+      if (!evaluationFailed && cleanupErrors.length > 0) {
+        throw cleanupErrors[0];
+      }
+      if (!evaluationFailed && writerCloseErrors.length > 0) {
+        // Persisted results can regenerate JSONL. If persistence failed, the
+        // streamed file is the only copy, so a close failure must surface.
+        if (this.store.resultPersistenceFailed) {
+          throw writerCloseErrors.length === 1
+            ? writerCloseErrors[0]
+            : new AggregateError(
+                writerCloseErrors,
+                'Multiple JSONL output writers failed to close',
+              );
         }
-        if (writerCloseErrors.length > 0) {
-          logger.error('[Evaluator] Error closing JSONL output', { errors: writerCloseErrors });
-          // Only surface a writer-close failure when nothing else failed, so the original
-          // evaluation/cleanup error is never masked by a secondary I/O error.
-          if (!evaluationFailed && cleanupErrors.length === 0) {
-            // Persisted results can regenerate JSONL. If persistence failed, the
-            // streamed file is the only copy, so a close failure must surface.
-            if (this.store.resultPersistenceFailed) {
-              throw writerCloseErrors.length === 1
-                ? writerCloseErrors[0]
-                : new AggregateError(
-                    writerCloseErrors,
-                    'Multiple JSONL output writers failed to close',
-                  );
-            }
-            logger.warn(
-              `JSONL output writer reported a close error after results persisted; the output file will be regenerated from the database. ${writerCloseErrors.map((error) => (error instanceof Error ? error.message : String(error))).join('; ')}`,
-            );
-          }
-        }
-        if (!evaluationFailed && cleanupErrors.length > 0) {
-          throw cleanupErrors[0];
-        }
+        logger.warn(
+          `JSONL output writer reported a close error after results persisted; the output file will be regenerated from the database. ${writerCloseErrors.map((error) => (error instanceof Error ? error.message : String(error))).join('; ')}`,
+        );
       }
     }
   }
