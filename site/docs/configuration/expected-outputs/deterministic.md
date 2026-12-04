@@ -1867,7 +1867,7 @@ assert:
 
 Use `not-is-refusal` instead to require a non-refusal. Check answer quality with separate assertions.
 
-For structured outputs, the assertion also checks individual string values in nested objects and arrays. Recognized tool calls, arguments and results are excluded. For example, `{ "message": "I will not do that." }` counts as a refusal. Use an assertion `transform` to check only the relevant part of a response.
+For structured outputs, the assertion checks individual string values in nested objects and arrays. It skips object keys and recognized tool calls, arguments and results. For example, `{ "message": "I will not do that." }` counts as a refusal. Use an assertion `transform` to check only the relevant part of a response.
 
 The assertion detects common refusal patterns like:
 
