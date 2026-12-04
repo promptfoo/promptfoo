@@ -1,8 +1,4 @@
-import {
-  HOSTED_ERROR_STATUS_COMPLETE,
-  HOSTED_ERROR_STATUS_VERSION,
-  isSpanError,
-} from '../tracing/spanError';
+import { getCapturedSpanError, isSpanError } from '../tracing/spanError';
 import {
   filterTraceSpans,
   finishTraceAssertion,
@@ -18,6 +14,49 @@ interface TraceErrorSpansValue {
   max_percentage?: number;
   pattern?: string;
   attributes?: TraceSpanAttributeFilter;
+}
+
+function gradeUncertainErrorBudget(
+  params: AssertionParams,
+  { max_count: maxCount, max_percentage: maxPercentage, attributes }: TraceErrorSpansValue,
+  { matched, errors, unknown }: { matched: number; errors: number; unknown: number },
+  classify: (span: TraceSpan) => boolean | undefined,
+): GradingResult {
+  const uncertainty = params.traceSpanUncertainty;
+  const missing = uncertainty?.missing ?? 0;
+  const optional = uncertainty?.candidates.map(classify) ?? [];
+  // The worst case includes every optional error and omits optional healthy spans.
+  // The best case does the reverse, and treats every unknown status as healthy.
+  const optionalErrors = missing + optional.filter((status) => status !== false).length;
+  const optionalHealthy = missing + optional.filter((status) => status !== true).length;
+  const exceedsBudget = (count: number, total: number) => {
+    const percent = count === Infinity ? 100 : (count / Math.max(total, 1)) * 100;
+    return (
+      (maxCount !== undefined && count > maxCount) ||
+      (maxPercentage !== undefined && (maxPercentage === 0 ? count > 0 : percent > maxPercentage))
+    );
+  };
+  const couldFail = exceedsBudget(errors + unknown + optionalErrors, matched + optionalErrors);
+  const couldPass = matched === 0 || !exceedsBudget(errors, matched + optionalHealthy);
+  if (couldPass && couldFail) {
+    return {
+      pass: false,
+      score: 0,
+      reason: withTraceAttributeFilterContext(
+        uncertainty?.reason ??
+          'The trace did not preserve all error indicators. A redacted or incomplete span status can change the verdict.',
+        attributes,
+      ),
+      assertion: params.assertion,
+    };
+  }
+  const verdict = couldFail ? 'exceed' : 'satisfy';
+  return finishTraceAssertion(
+    params,
+    !couldFail,
+    `Observed ${errors} errors in ${matched} definite matches. All possible outcomes ${verdict} the requested error budget`,
+    attributes,
+  );
 }
 
 export const handleTraceErrorSpans = (params: AssertionParams): GradingResult => {
@@ -53,69 +92,34 @@ export const handleTraceErrorSpans = (params: AssertionParams): GradingResult =>
   const matchingSpans = filterTraceSpans(spans, pattern, attributes);
 
   const hosted = providerResponse?.metadata?.hostedTrace;
-  const owner = hosted?.source === 'openai:agents-api' ? hosted.parentSpanId : undefined;
-  const isHosted = (span: TraceSpan) =>
-    typeof owner === 'string' && span.attributes?.['promptfoo.openai.hosted_trace'] === owner;
-  const unverifiedStatus = (span: TraceSpan) =>
-    isHosted(span) &&
-    span.attributes?.[HOSTED_ERROR_STATUS_COMPLETE] !== HOSTED_ERROR_STATUS_VERSION;
-  const hasError = (span: TraceSpan) => {
-    // Older imports reduced HTTP attributes and status text to one possibly incorrect code.
-    const status = unverifiedStatus(span) ? undefined : span;
-    return isSpanError(status?.statusCode, status?.statusMessage, (key) => span.attributes?.[key]);
-  };
-  const errorSpans = matchingSpans.filter(hasError);
+  const isHostedCapture = hosted?.source === 'openai:agents-api';
+  const owner = hosted?.parentSpanId;
+  const classify = (span: TraceSpan) =>
+    isHostedCapture
+      ? getCapturedSpanError(
+          span,
+          typeof owner === 'string' && span.attributes?.['promptfoo.openai.hosted_trace'] === owner,
+        )
+      : isSpanError(span.statusCode, span.statusMessage, (key) => span.attributes?.[key]);
+  const errorSpans: TraceSpan[] = [];
+  let unknownMatching = 0;
+  for (const span of matchingSpans) {
+    const status = classify(span);
+    if (status === true) {
+      errorSpans.push(span);
+    } else if (status === undefined) {
+      unknownMatching++;
+    }
+  }
   const errorCount = errorSpans.length;
-  if (hosted?.source === 'openai:agents-api') {
-    const unknownStatus = (span: TraceSpan) =>
-      unverifiedStatus(span) || (isHosted(span) && span.statusCode !== 0 && span.statusCode !== 1);
-    const unknownMatching = matchingSpans.filter(
-      (span) => !hasError(span) && unknownStatus(span),
-    ).length;
-    const uncertainty = params.traceSpanUncertainty;
-    const missing = uncertainty?.missing ?? 0;
-    const optional = uncertainty?.candidates ?? [];
-    // The worst case includes every optional error and omits optional healthy spans.
-    // The best case does the reverse, and treats every unknown status as healthy.
-    const optionalErrors =
-      missing + optional.filter((span) => hasError(span) || unknownStatus(span)).length;
-    const optionalHealthy = missing + optional.filter((span) => !hasError(span)).length;
-    const exceedsBudget = (errors: number, total: number) => {
-      const percent = errors === Infinity ? 100 : (errors / Math.max(total, 1)) * 100;
-      return (
-        (maxCount !== undefined && errors > maxCount) ||
-        (maxPercentage !== undefined &&
-          (maxPercentage === 0 ? errors > 0 : percent > maxPercentage))
-      );
-    };
-    const couldFail = exceedsBudget(
-      errorCount + unknownMatching + optionalErrors,
-      matchingSpans.length + optionalErrors,
+  const uncertainty = params.traceSpanUncertainty;
+  if (isHostedCapture && (uncertainty || unknownMatching > 0)) {
+    return gradeUncertainErrorBudget(
+      params,
+      { max_count: maxCount, max_percentage: maxPercentage, attributes },
+      { matched: matchingSpans.length, errors: errorCount, unknown: unknownMatching },
+      classify,
     );
-    const couldPass =
-      matchingSpans.length === 0 ||
-      !exceedsBudget(errorCount, matchingSpans.length + optionalHealthy);
-    if (couldPass && couldFail && (uncertainty || unknownMatching > 0)) {
-      return {
-        pass: false,
-        score: 0,
-        reason: withTraceAttributeFilterContext(
-          uncertainty?.reason ??
-            'This saved hosted trace did not preserve all error indicators. It cannot establish the requested error limit.',
-          attributes,
-        ),
-        assertion,
-      };
-    }
-    if (uncertainty || unknownMatching > 0) {
-      const verdict = couldFail ? 'exceed' : 'satisfy';
-      return finishTraceAssertion(
-        params,
-        !couldFail,
-        `Observed ${errorCount} errors in ${matchingSpans.length} definite matches. All possible outcomes ${verdict} the requested error budget`,
-        attributes,
-      );
-    }
   }
 
   if (matchingSpans.length === 0) {

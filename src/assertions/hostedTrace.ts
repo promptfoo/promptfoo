@@ -25,6 +25,15 @@ import type { TraceData, TraceSpan } from '../types/tracing';
 
 const ARGUMENT_FILTER_KEYS = new Set(['gen_ai.tool.call.arguments', 'tool.arguments']);
 
+export function isHostedRawTraceAssertion({ baseType, providerResponse }: AssertionParams) {
+  return (
+    providerResponse.metadata?.hostedTrace?.source === 'openai:agents-api' &&
+    (baseType === 'trace-span-count' ||
+      baseType === 'trace-error-spans' ||
+      baseType === 'trace-span-duration')
+  );
+}
+
 function isHostedToolSpan(span: TraceSpan): boolean {
   return (
     span.attributes?.['gen_ai.operation.name'] === 'execute_tool' ||
@@ -230,6 +239,40 @@ function couldMatchMissingNativeSpan(pattern: string, filters: [string, unknown]
   });
 }
 
+function getUncertainRawSpans(
+  trace: TraceData,
+  pattern: string,
+  filters: [string, unknown][],
+  parentId: string,
+  includeToolArguments: boolean,
+) {
+  const uncertain = new Map<TraceSpan, string>();
+  const selectsAllNames = /^\*+$/.test(pattern);
+  for (const span of trace.spans) {
+    const native = span.attributes?.['promptfoo.openai.hosted_trace'] === parentId;
+    // OTLP can replace a name that echoed a protected attribute. Its stored
+    // placeholder neither witnesses nor rules out a match on the original name.
+    const uncertainName =
+      !selectsAllNames &&
+      (native
+        ? hasUncertainHostedChatName(span) && isUncertainChatPattern(pattern)
+        : pattern !== '' && span.name.includes('[REDACTED]'));
+    if (!uncertainName && (!filters.length || !matchesPattern(span.name, pattern))) {
+      continue;
+    }
+    const missing = getRawFilterCoverageError(span, filters, {
+      native,
+      includeToolArguments,
+      metadata: trace.metadata,
+      uncertainName,
+    });
+    if (missing) {
+      uncertain.set(span, missing);
+    }
+  }
+  return uncertain;
+}
+
 /** Pass uncertain candidates to the raw handlers so they can bound the requested statistic. */
 function prepareRawTraceAssertion(
   params: AssertionParams,
@@ -286,41 +329,13 @@ function prepareRawTraceAssertion(
       reason = 'A local ancestor is missing from the stored OpenAI Agents API trace.';
     }
   }
-  const uncertain = new Set<TraceSpan>();
-  const selectsAllNames = /^\*+$/.test(pattern);
-  for (const span of trace.spans) {
-    const native = span.attributes?.['promptfoo.openai.hosted_trace'] === parentId;
-    // OTLP can replace a name that echoed a protected attribute. Its stored
-    // placeholder neither witnesses nor rules out a match on the original name.
-    const uncertainName =
-      !selectsAllNames &&
-      (native
-        ? hasUncertainHostedChatName(span) && isUncertainChatPattern(pattern)
-        : pattern !== '' && span.name.includes('[REDACTED]'));
-    if (!uncertainName && (!filters.length || !matchesPattern(span.name, pattern))) {
-      continue;
-    }
-    const missing = getRawFilterCoverageError(span, filters, {
-      native,
-      includeToolArguments,
-      metadata: trace.metadata,
-      uncertainName,
-    });
-    if (missing) {
-      reason ??= missing;
-      uncertain.add(span);
-    }
-  }
-  if (
-    reason &&
-    (params.baseType === 'trace-span-count' ||
-      params.baseType === 'trace-error-spans' ||
-      params.baseType === 'trace-span-duration')
-  ) {
+  const uncertain = getUncertainRawSpans(trace, pattern, filters, parentId, includeToolArguments);
+  reason ??= uncertain.values().next().value;
+  if (reason && isHostedRawTraceAssertion(params)) {
     // A lossy value can equal a filter in the stored JSON. Only the handler's
     // possible matches may use it when calculating the count, error or timing bounds.
     trace.spans = trace.spans.filter((span) => !uncertain.has(span));
-    params.traceSpanUncertainty = { missing: possible, candidates: [...uncertain], reason };
+    params.traceSpanUncertainty = { missing: possible, candidates: [...uncertain.keys()], reason };
     return undefined;
   }
   return reason;

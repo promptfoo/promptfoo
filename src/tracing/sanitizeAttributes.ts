@@ -73,9 +73,13 @@ export function isSensitiveTraceAttribute(
   );
 }
 
+export function isRedactedTraceAttribute(value: unknown): boolean {
+  return value === CUSTOM_REDACTION || value === SENSITIVE_REDACTION;
+}
+
 /** Replaced values can only rule out matches incompatible with the retained prefix. */
 export function isUncertainTraceAttributeMatch(stored: unknown, expected: unknown): boolean {
-  if (stored === CUSTOM_REDACTION || stored === SENSITIVE_REDACTION) {
+  if (isRedactedTraceAttribute(stored)) {
     return true;
   }
   if (typeof stored !== 'string' || typeof expected !== 'string') {
