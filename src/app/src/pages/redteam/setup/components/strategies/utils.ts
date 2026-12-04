@@ -2,7 +2,7 @@ import {
   getRedteamStrategyError,
   normalizeRedteamConfigForPreview,
 } from '@promptfoo/presentation/redteamConfig';
-import { isCustomStrategy, REDTEAM_DEFAULTS } from '@promptfoo/redteam/constants';
+import { REDTEAM_DEFAULTS } from '@promptfoo/redteam/constants';
 import type { Strategy } from '@promptfoo/redteam/constants';
 import type { RedteamStrategy } from '@promptfoo/redteam/types';
 
@@ -26,7 +26,7 @@ export function getLayerPluginSelectors(plugins: unknown): string[] {
   return plugins.map((plugin) => (typeof plugin === 'string' && plugin.trim() ? plugin : ''));
 }
 
-/** The editor also requires at least one step, available strategies, and text for custom steps. */
+/** The editor also requires at least one step and checks strategy availability. */
 export function getLayerConfigError(
   steps: unknown,
   isStrategyDisabled?: (id: string) => boolean,
@@ -38,14 +38,8 @@ export function getLayerConfigError(
   if (error) {
     return error;
   }
-  for (const [index, step] of steps.entries()) {
-    if (typeof step !== 'string' && getLayerPluginSelectors(step.config?.plugins).includes('')) {
-      return `Invalid layer step ${index + 1}. Remove the step or repair its plugin selectors.`;
-    }
+  for (const step of steps) {
     const id = getStrategyId(step);
-    if (isCustomStrategy(id) && !isCustomStrategyConfigValid(step)) {
-      return `The "${id}" step requires a nonempty strategyText in its config.`;
-    }
     if (isStrategyDisabled?.(id)) {
       return `Remove the unavailable strategy "${id}" to save this layer.`;
     }

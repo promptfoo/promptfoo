@@ -79,6 +79,7 @@ Layer supports one orchestrating attack strategy. Put `jailbreak:hydra`, `jailbr
 The configuration validator and layer editor enforce the following rules.
 
 - Use registered strategy IDs or JavaScript or TypeScript modules. A layer cannot include another layer, a collection, or the top-level settings `default`, `basic`, and `multilingual`.
+- Supply nonempty `strategyText` in the step configuration for `custom` and named `custom:*` steps.
 - Use at most one agentic strategy or provider wrapper. Steps before it apply once to the initial goal.
 - Place `mischievous-user`, `authoritative-markup-injection`, or a media transform (`audio`, `image`, or `video`) last.
 - Use `indirect-web-pwn` at most once, after any agentic strategy. It requires Promptfoo Cloud and a target that can fetch public URLs. It cannot run alongside `custom`, named `custom:*` strategies, `best-of-n`, `authoritative-markup-injection`, or `mischievous-user`.
@@ -181,18 +182,17 @@ redteam:
     - id: layer
       config:
         steps:
-          # Step with custom configuration
+          # Custom strategy script transforms the initial test case
+          - id: file://custom-obfuscator.js
+            config:
+              intensity: high
+
           - id: jailbreak:meta
             config:
               numIterations: 10
 
-          # Simple step
+          # Built-in transform applies to each attempt
           - hex
-
-          # Custom strategy script
-          - id: file://custom-obfuscator.js
-            config:
-              intensity: high
 ```
 
 ### Step-Level Plugin Targeting
@@ -326,7 +326,7 @@ redteam:
 
 ### Custom Strategy Pipeline
 
-Use custom scripts in your pipeline:
+Use custom scripts to transform cases before evaluation. Place `file://` steps before any strategy that orchestrates per-turn transforms.
 
 ```yaml
 redteam:

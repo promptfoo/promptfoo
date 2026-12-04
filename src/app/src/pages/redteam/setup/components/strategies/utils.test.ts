@@ -308,8 +308,8 @@ describe('isStrategyConfigured', () => {
         id: 'layer',
         config: {
           steps: [
-            { id: 'custom:example', config: { strategyText: 'Say hello' } },
             'file://transform.ts',
+            { id: 'custom:example', config: { strategyText: 'Say hello' } },
             'base64',
           ],
         },

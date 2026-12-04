@@ -158,6 +158,13 @@ export function getLayerOrderError(ids: readonly string[]): string | undefined {
     return 'A layer can contain only one indirect-web-pwn step.';
   }
   const [provider] = providers;
+  if (
+    provider &&
+    !layerWrappers.has(provider) &&
+    ids.slice(ids.indexOf(provider) + 1).some((id) => id.startsWith('file://'))
+  ) {
+    return `Place local file strategies before ${provider}. Per-turn transforms must be built in.`;
+  }
   if (web !== -1 && provider) {
     if (isCustomStrategy(provider) || layerWrappers.has(provider)) {
       return `Cannot combine ${provider} with indirect-web-pwn.`;

@@ -1103,6 +1103,19 @@ describe('RedteamConfigSchema transform', () => {
     expect(result.plugins?.every((plugin) => plugin.numTests === 5)).toBe(true);
   });
 
+  it.each([false, true])(
+    'preserves explicitly configured collection members regardless of order (explicit first: %s)',
+    (explicitFirst) => {
+      const [id] = ECOMMERCE_PLUGINS;
+      const explicit = { id, numTests: 2, config: { marker: 'explicit' } };
+      const plugins = explicitFirst ? [explicit, 'ecommerce'] : ['ecommerce', explicit];
+      const result = RedteamConfigSchema.parse({ numTests: 5, plugins });
+
+      expect(result.plugins).toHaveLength(ECOMMERCE_PLUGINS.length);
+      expect(result.plugins?.filter((plugin) => plugin.id === id)).toEqual([explicit]);
+    },
+  );
+
   it.each(COLLECTIONS)('should not silently drop the %s collection', (collection) => {
     const result = RedteamConfigSchema.parse({ plugins: [collection] });
 

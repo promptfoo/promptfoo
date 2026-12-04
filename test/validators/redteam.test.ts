@@ -49,9 +49,49 @@ describe('RedteamConfigSchema', () => {
     }
   });
 
+  it.each([
+    'custom',
+    { id: 'custom:example' },
+    { id: 'custom:example', config: { strategyText: ' ' } },
+    { id: 'custom:example', config: { strategyText: 5 } },
+  ])('requires strategy text for layer step %j', (step) => {
+    const result = RedteamStrategySchema.safeParse({ id: 'layer', config: { steps: [step] } });
+    expect(result.error?.issues[0]).toMatchObject({
+      path: ['config', 'steps', 0, 'config', 'strategyText'],
+      message: expect.stringContaining('requires a nonempty strategyText'),
+    });
+  });
+
+  it.each([
+    { plugins: 'pii', steps: ['base64'] },
+    { steps: [{ id: 'base64', config: { plugins: ['pii', 5] } }] },
+    { steps: [{ id: 'base64', config: { plugins: null } }] },
+  ])('rejects malformed layer plugin selectors in %j', (config) => {
+    const result = RedteamStrategySchema.safeParse({ id: 'layer', config });
+    expect(result.error?.issues[0].message).toMatch(/plugin selectors must be an array/i);
+  });
+
   it('preserves named custom strategies and local modules in valid layers', () => {
-    const entry = { id: 'layer', config: { steps: [{ id: 'custom:example' }, 'file://local.js'] } };
+    const entry = {
+      id: 'layer',
+      config: {
+        plugins: ['pii'],
+        steps: [
+          'file://local.js',
+          { id: 'custom:example', config: { strategyText: 'Say hello' } },
+          'rot13',
+        ],
+      },
+    };
     expect(RedteamStrategySchema.parse(entry)).toEqual(entry);
+  });
+
+  it('rejects local modules as per-turn transforms because runtime cannot load them', () => {
+    const result = RedteamStrategySchema.safeParse({
+      id: 'layer',
+      config: { steps: ['jailbreak:hydra', 'file://local.js'] },
+    });
+    expect(result.error?.issues[0].message).toContain('Place local file strategies before');
   });
 
   it.each([null, {}, 'base64', 42])('rejects non-array layer steps %j', (steps) => {
@@ -791,8 +831,6 @@ describe('redteam validators', () => {
           ['indirect-web-pwn', 'best-of-n'],
           ['indirect-web-pwn', 'jailbreak:hydra'],
           ['indirect-web-pwn', 'indirect-web-pwn'],
-          ['custom', 'indirect-web-pwn'],
-          ['custom:variant', 'indirect-web-pwn'],
           ['authoritative-markup-injection', 'base64'],
           ['audio', 'base64'],
           ['audio', 'image'],
@@ -804,6 +842,22 @@ describe('redteam validators', () => {
         });
         expect(result.error?.issues[0].path).toEqual(['strategies', 0, 'config', 'steps']);
       });
+
+      it.each(['custom', 'custom:variant'])(
+        'rejects a configured %s with indirect-web-pwn',
+        (id) => {
+          const result = RedteamStrategySchema.safeParse({
+            id: 'layer',
+            config: {
+              steps: [{ id, config: { strategyText: 'Say hello' } }, 'indirect-web-pwn'],
+            },
+          });
+          expect(result.error?.issues[0]).toMatchObject({
+            path: ['config', 'steps'],
+            message: `Cannot combine ${id} with indirect-web-pwn.`,
+          });
+        },
+      );
 
       it('should validate realistic custom strategy configurations', () => {
         const realisticConfigurations = [

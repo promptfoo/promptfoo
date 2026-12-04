@@ -186,11 +186,22 @@ const strategyObject = z.object({
   config: z.record(z.string(), z.unknown()).optional().describe('Strategy-specific configuration'),
 });
 const layerSteps = z.array(z.union([strategyIdSchema, strategyObject]));
+const layerPluginSelectors = z.array(z.string().trim().min(1)).optional();
 
 export const RedteamStrategySchema = z.union([
   strategyIdSchema,
   strategyObject.superRefine((strategy, ctx) => {
-    if (strategy.id !== 'layer' || strategy.config?.steps === undefined) {
+    if (strategy.id !== 'layer') {
+      return;
+    }
+    if (!layerPluginSelectors.safeParse(strategy.config?.plugins).success) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['config', 'plugins'],
+        message: 'Layer plugin selectors must be an array of nonempty strings.',
+      });
+    }
+    if (strategy.config?.steps === undefined) {
       return;
     }
     const steps = layerSteps.safeParse(strategy.config.steps);
@@ -206,9 +217,28 @@ export const RedteamStrategySchema = z.union([
       });
       return;
     }
-    const message = getLayerOrderError(
-      steps.data.map((step) => (typeof step === 'string' ? step : step.id)),
-    );
+    const ids = steps.data.map((step, index) => {
+      const { id, config } = typeof step === 'string' ? { id: step, config: undefined } : step;
+      if (!layerPluginSelectors.safeParse(config?.plugins).success) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['config', 'steps', index, 'config', 'plugins'],
+          message: `Invalid layer step ${index + 1}. Plugin selectors must be an array of nonempty strings.`,
+        });
+      }
+      if (
+        isCustomStrategy(id) &&
+        (typeof config?.strategyText !== 'string' || !config.strategyText.trim())
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['config', 'steps', index, 'config', 'strategyText'],
+          message: `The "${id}" step requires a nonempty strategyText in its config.`,
+        });
+      }
+      return id;
+    });
+    const message = getLayerOrderError(ids);
     if (message) {
       ctx.addIssue({ code: 'custom', path: ['config', 'steps'], message });
     }

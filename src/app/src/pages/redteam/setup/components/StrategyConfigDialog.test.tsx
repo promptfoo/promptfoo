@@ -1442,6 +1442,19 @@ describe('StrategyConfigDialog', () => {
       expect(mockOnSave).toHaveBeenCalledWith('layer', { steps: ['base64'] });
     });
 
+    it('can repair a local file transform by moving it before the per-turn strategy', async () => {
+      renderLayer(['jailbreak:hydra', 'file://transform.js']);
+      const save = screen.getByRole('button', { name: 'Save' });
+
+      expect(save).toBeDisabled();
+      await userEvent.click(screen.getAllByLabelText('move step up')[1]);
+      await userEvent.click(save);
+
+      expect(mockOnSave).toHaveBeenCalledWith('layer', {
+        steps: ['file://transform.js', 'jailbreak:hydra'],
+      });
+    });
+
     it('applies the parent strategy restrictions to layer choices and saved steps', async () => {
       renderLayer(['best-of-n'], (id) => id === 'best-of-n' || id === 'audio');
       expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
