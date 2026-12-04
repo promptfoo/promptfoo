@@ -228,7 +228,7 @@ Note that any valid JSON string within `body` will be converted to a JSON object
 
 ## Query parameters
 
-Query parameters can be specified in the provider config using the `queryParams` field. These will be appended to the URL as GET parameters.
+Use `queryParams` to append parameters to the URL for any HTTP method. For example, this endpoint takes the prompt in the query string and expects a POST with no request body:
 
 ```yaml
 providers:
@@ -236,12 +236,14 @@ providers:
     config:
       url: 'https://example.com/search'
       // highlight-start
-      method: 'GET'
+      method: 'POST'
       queryParams:
         q: '{{prompt}}'
         foo: 'bar'
       // highlight-end
 ```
+
+Omitting `body` or setting `body: ""` sends zero body bytes. Set `body: {}` to send an empty JSON object instead.
 
 ## Dynamic URLs
 
@@ -1511,7 +1513,7 @@ providers:
 :::info Dependencies
 
 - **JKS support** requires the opt-in `jks-js` package: `npm install promptfoo jks-js@^1.1.5` (add `-g` for npm-global Promptfoo). See [JKS installation guidance](#using-jks-java-keystore-certificates) for other package managers.
-- **PFX support** uses the optional `pem` runtime package: `npm install pem`
+- **PFX archive signing** with `pfxPath` or `pfxContent` requires OpenSSL on your PATH. Builds that invoke OpenSSL directly also accept `OPENSSL_BIN` for a custom executable and need no npm package for PFX. Promptfoo 0.125.1 invokes OpenSSL through the optional `pem` package, included in standard npm installs. If your CLI reports that `pem` is missing, run `npm install pem` in the project that contains Promptfoo, or `npm install -g pem` for a global npm installation.
 
 :::
 
@@ -1809,7 +1811,7 @@ Supported config options:
 | ----------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | url               | string                  | The URL to send the HTTP request to. Supports Nunjucks templates. If not provided, the `id` of the provider will be used as the URL.                                                |
 | request           | string                  | A raw HTTP request to send. This will override the `url`, `method`, `headers`, `body`, and `queryParams` options.                                                                   |
-| method            | string                  | HTTP method (GET, POST, etc). Defaults to POST if body is provided, GET otherwise.                                                                                                  |
+| method            | string                  | HTTP method (GET, POST, etc). Defaults to POST for multipart requests and GET otherwise.                                                                                            |
 | headers           | Record\<string, string> | Key-value pairs of HTTP headers to include in the request.                                                                                                                          |
 | body              | object \| string        | The request body. For POST requests, objects are automatically stringified as JSON.                                                                                                 |
 | multipart         | object                  | Multipart form configuration with ordered `parts`. Supports text fields, local file uploads, and generated PDF/PNG/JPEG documents.                                                  |

@@ -2,7 +2,7 @@ import os from 'os';
 import path from 'path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadApiProvider } from '../../src/providers';
+import { loadApiProvider, loadApiProviders } from '../../src/providers';
 import { isFoundationModelProvider } from '../../src/providers/constants';
 import { GolangProvider } from '../../src/providers/golangCompletion';
 import { LlamaApiProvider } from '../../src/providers/llamaApi';
@@ -154,6 +154,58 @@ vi.mock('../../src/redteam/remoteGeneration', async (importOriginal) => {
 });
 
 describe('Provider Registry', () => {
+  describe('Google Cloud OpenAI Responses', () => {
+    it('loads the explicit Vertex Responses route and preserves the model and label', async () => {
+      const provider = await loadApiProvider('vertex:responses:gpt-6-luna', {
+        options: { id: 'Google preview', config: { projectId: 'test-project' } },
+      });
+      expect(provider.constructor.name).toBe('VertexResponsesProvider');
+      expect(provider.id()).toBe('Google preview');
+      expect(provider).toHaveProperty('modelName', 'gpt-6-luna');
+    });
+
+    it('normalizes configured models to distinct runtime IDs and preserves labels', async () => {
+      const providers = await loadApiProviders(
+        ['a', 'b:v1'].map((model) => ({
+          id: 'vertex:responses',
+          label: 'Preview ' + model,
+          config: { model, projectId: 'project' },
+        })),
+      );
+      expect(providers.map((provider) => provider.id())).toEqual([
+        'vertex:responses:a',
+        'vertex:responses:b:v1',
+      ]);
+      expect(providers.map((provider) => provider.label)).toEqual(['Preview a', 'Preview b:v1']);
+    });
+
+    it.each([
+      ['vertex:responses', {}],
+      ['vertex:responses', { model: ' ' }],
+      ['vertex:responses:', { model: 'a' }],
+      ['vertex:responses:a', { model: 'b' }],
+      ['vertex:responses:a', { passthrough: { model: 'b' } }],
+      ['vertex:responses', { model: 'a', passthrough: { model: null } }],
+    ] as const)('rejects an invalid or conflicting model for %s', async (id, config) => {
+      await expect(
+        loadApiProvider(id, { options: { config: { projectId: 'project', ...config } } }),
+      ).rejects.toThrow(/model/i);
+    });
+
+    it.each(['google', 'palm'])(
+      'rejects %s:responses rather than routing it to Gemini',
+      async (prefix) => {
+        await expect(loadApiProvider(`${prefix}:responses:gpt-6-luna`)).rejects.toThrow(
+          'vertex:responses:<model>',
+        );
+      },
+    );
+
+    it('rejects an empty Responses model', async () => {
+      await expect(loadApiProvider('vertex:responses:')).rejects.toThrow('Missing model name');
+    });
+  });
+
   describe('OpenAI model lifecycle', () => {
     it.each([
       'openai:completion',
@@ -934,6 +986,8 @@ describe('Provider Registry', () => {
         'gpt-6.1',
         'gpt-6.1-sol',
         'gpt-6.1-sol-2026-09-29',
+        'gpt-6.2-astra',
+        'gpt-6.2-sol',
         'gpt-7-mini',
       ])('defaults bare %s to Responses', async (model) => {
         const provider = await registry.create(`openai:${model}`);
@@ -950,6 +1004,8 @@ describe('Provider Registry', () => {
         'gpt-6-sol',
         'gpt-6-luna',
         'gpt-6.1-sol',
+        'gpt-6.2-astra',
+        'gpt-6.2-sol',
         'gpt-7-mini',
       ])('honors the explicit Chat endpoint for %s', async (model) => {
         const provider = await registry.create(`openai:chat:${model}`);
@@ -1437,6 +1493,8 @@ describe('Provider Registry', () => {
       for (const model of [
         'claude-fable-5',
         'claude-mythos-5',
+        'claude-fable-5-2',
+        'claude-mythos-5-2',
         'claude-fable-5-1',
         'claude-mythos-5-1',
         'claude-opus-5',
@@ -2696,6 +2754,38 @@ describe('Provider Registry', () => {
       options: bareOptions,
     };
 
+    it.each([
+      'google:decisions:gemini-decision-1',
+      'google:gemini-decision-1',
+      'palm:decisions:gemini-decision-1',
+      'palm:gemini-decision-1',
+    ])('routes %s through the Gemini Decisions API', async (providerPath) => {
+      const factory = (await getProviderFactories(providerPath)).find((f) => f.test(providerPath))!;
+      const { GoogleDecisionsProvider } = await import('../../src/providers/google/decisions');
+      const provider = await factory.create(providerPath, bareOptions, bareContext);
+      expect(provider).toBeInstanceOf(GoogleDecisionsProvider);
+      expect(provider.id()).toBe(providerPath);
+
+      const custom = await factory.create(providerPath, { id: 'decision-eval' }, bareContext);
+      expect(custom.id()).toBe('decision-eval');
+    });
+
+    it.each([
+      'google:decisions',
+      'palm:decisions:',
+      'google:decisions:gemini-3.8-flash',
+      'google:chat:gemini-decision-1',
+      'palm:embedding:gemini-decision-1',
+      'vertex:decisions:gemini-decision-1',
+      'vertex:gemini-decision-1',
+      'vertex:live:gemini-decision-1',
+    ])('rejects an unsupported Gemini Decisions route %s', async (providerPath) => {
+      const factory = (await getProviderFactories(providerPath)).find((f) => f.test(providerPath))!;
+      await expect(factory.create(providerPath, bareOptions, bareContext)).rejects.toThrow(
+        /(?:google|palm):decisions:gemini-decision-1/,
+      );
+    });
+
     it('rejects a Vertex Live route without a model', async () => {
       const factory = (await getProviderFactories('vertex:live:')).find((f) =>
         f.test('vertex:live:'),
@@ -2824,6 +2914,14 @@ describe('Provider Registry', () => {
           (await import('../../src/providers/google/interactions')).GoogleInteractionsProvider,
       ],
       [
+        'google:gemini-4-argon',
+        async () => (await import('../../src/providers/google/ai.studio')).AIStudioChatProvider,
+      ],
+      [
+        'google:gemini-4-hydrogen',
+        async () => (await import('../../src/providers/google/ai.studio')).AIStudioChatProvider,
+      ],
+      [
         'google:gemini-3.8-flash',
         async () => (await import('../../src/providers/google/ai.studio')).AIStudioChatProvider,
       ],
@@ -2854,6 +2952,14 @@ describe('Provider Registry', () => {
       [
         'palm:chat-bison',
         async () => (await import('../../src/providers/google/ai.studio')).AIStudioChatProvider,
+      ],
+      [
+        'vertex:gemini-4-argon',
+        async () => (await import('../../src/providers/google/vertex')).VertexChatProvider,
+      ],
+      [
+        'vertex:gemini-4-hydrogen',
+        async () => (await import('../../src/providers/google/vertex')).VertexChatProvider,
       ],
       [
         'vertex:gemini-3.8-flash',
@@ -3093,6 +3199,8 @@ describe('Provider Registry', () => {
     );
 
     it.each([
+      ['google:interactions:gemini-4-argon', true],
+      ['google:interactions:gemini-4-hydrogen', true],
       ['google:interactions:gemini-omni-flash-preview', true],
       ['palm:interactions:gemini-omni-flash-preview', true],
       ['google:interactions:gemini-omni-1.1-flash', false],
@@ -3122,6 +3230,8 @@ describe('Provider Registry', () => {
     );
 
     it.each([
+      'google:interactions:gemini-4-argon',
+      'google:interactions:gemini-4-hydrogen',
       'google:interactions:gemini-robotics-er-2-preview',
       'palm:interactions:gemini-robotics-er-2-preview',
       'google:interactions:gemini-omni-flash-preview',
@@ -3155,6 +3265,8 @@ describe('Provider Registry', () => {
     it.each([
       'google:interactions:gemini-3.5-flash',
       'palm:interactions:gemini-3.5-flash',
+      'vertex:interactions:gemini-4-argon',
+      'vertex:interactions:gemini-4-hydrogen',
       'vertex:interactions:gemini-robotics-er-2-preview',
       'vertex:interactions:gemini-omni-1.1-flash',
     ])(
@@ -3368,5 +3480,14 @@ describe('Provider Registry', () => {
         );
       },
     );
+  });
+});
+
+describe('portable Gemini preview routing', () => {
+  it.each(['google', 'palm'])('keeps %s preview on GenerateContent', async (prefix) => {
+    const provider = await loadApiProvider(`${prefix}:gemini-omni-1.1-flash-preview`, {
+      options: { config: { apiKey: 'synthetic' } },
+    });
+    expect(provider.constructor.name).toBe('AIStudioChatProvider');
   });
 });
