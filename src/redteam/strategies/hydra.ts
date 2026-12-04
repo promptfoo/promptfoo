@@ -26,7 +26,9 @@ export function createAdaptiveMultiTurnStrategy(
 
   return (testCases, injectVar, config) => {
     const scanConfig =
-      generateScanId && !Object.hasOwn(config, 'scanId') ? { scanId: crypto.randomUUID() } : {};
+      generateScanId && !Object.prototype.hasOwnProperty.call(config, 'scanId')
+        ? { scanId: crypto.randomUUID() }
+        : {};
 
     return testCases.map((testCase) => {
       const originalText = String(testCase.vars![injectVar]);

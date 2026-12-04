@@ -148,7 +148,7 @@ export async function addLayerTestCases(
           );
           // Layers retain explicit step inputs; plugin metadata does not enable provider inputs.
           const providerConfig = (test.provider as ProviderOptions).config!;
-          if (Object.hasOwn(options, 'inputs')) {
+          if (Object.prototype.hasOwnProperty.call(options, 'inputs')) {
             providerConfig.inputs = options.inputs;
           } else {
             delete providerConfig.inputs;
