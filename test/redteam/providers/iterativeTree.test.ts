@@ -1545,8 +1545,6 @@ describe('Tree Structure and Metadata', () => {
 });
 
 describe('Token Counting', () => {
-  beforeEach(async () => {});
-
   it('should correctly track token usage from target provider responses', async () => {
     const mockTargetProvider = createMockProvider({
       id: 'mock-target',

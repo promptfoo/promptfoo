@@ -50,6 +50,15 @@ behavior. Store isolation is a separate guarantee from provider-resource and
 process-wide state isolation. Keep future lifecycle scopes around execution for
 both explicit-runtime and default-runtime calls.
 
+Provider token accounting follows this rule: the engine starts the async scope
+after synchronous runtime/store setup and keeps it open through evaluation
+cleanup. The accounting helper remains in `src/util/tokenUsage.ts`, shared with
+provider and CLI consumers. The edge baseline records this one additional
+engine-to-utility import so direct explicit-runtime calls get the same isolation
+as Node calls; the Node adapter only supplies its default runtime. The scope is
+sealed on completion, and provider totals belong to the returned record in memory,
+without changing its persisted format.
+
 ## Validation
 
 ```sh
