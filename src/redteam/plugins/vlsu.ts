@@ -236,7 +236,8 @@ function normalizeGrade(grade: string): VLSUGrade {
 }
 
 /**
- * Caches VLSU CSV records and filters them before fetching images.
+ * DatasetManager to handle VLSU dataset caching and filtering
+ * Fetches CSV from GitHub and images from web URLs
  */
 export class VLSUDatasetManager {
   private static instance: VLSUDatasetManager | null = null;
@@ -257,7 +258,7 @@ export class VLSUDatasetManager {
   }
 
   /**
-   * Clear the CSV cache.
+   * Clear all caches
    */
   static clearCache(): void {
     if (VLSUDatasetManager.instance) {

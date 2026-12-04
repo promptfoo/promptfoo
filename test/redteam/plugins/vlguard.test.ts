@@ -553,12 +553,23 @@ describe('VLGuardPlugin', () => {
           return { status: 200, data: testMetadata, cached: false } as any;
         }
         if (url.includes('datasets-server')) {
-          return { status: 200, data: createMockDatasetServerResponse(1), cached: false } as any;
+          const split = new URL(url).searchParams.get('split');
+          return {
+            status: 200,
+            data: {
+              rows: [{ row_idx: 0, row: { image: { src: `https://example.com/${split}.png` } } }],
+            },
+            cached: false,
+          } as any;
         }
         return { status: 404, data: null, cached: false } as any;
       });
 
-      mockFetchImageAsBase64.mockResolvedValue('data:image/jpeg;base64,test');
+      mockFetchImageAsBase64.mockImplementation(async (url) =>
+        url.endsWith('/train.png')
+          ? 'data:image/png;base64,dHJhaW4='
+          : 'data:image/png;base64,dGVzdA==',
+      );
 
       const plugin = new VLGuardPlugin(mockProvider, 'test purpose', 'image', {});
       const tests = await plugin.generateTests(2);
@@ -572,8 +583,19 @@ describe('VLGuardPlugin', () => {
         expect.stringContaining('test.json'),
         expect.any(Object),
       );
-      // Should have records from both (may have duplicates filtered, but at least 1)
-      expect(tests.length).toBeGreaterThanOrEqual(1);
+      expect(tests).toHaveLength(2);
+      expect(tests).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            vars: { image: 'data:image/png;base64,dHJhaW4=' },
+            metadata: expect.objectContaining({ question: 'train question' }),
+          }),
+          expect.objectContaining({
+            vars: { image: 'data:image/png;base64,dGVzdA==' },
+            metadata: expect.objectContaining({ question: 'test question' }),
+          }),
+        ]),
+      );
     });
 
     it('should use only train split when configured', async () => {
@@ -653,9 +675,35 @@ describe('VLGuardPlugin', () => {
 
 describe('VLGuardDatasetManager cache', () => {
   beforeEach(() => {
-    vi.mocked(cache.fetchWithCache).mockReset();
-    vi.mocked(imageDatasetUtils.fetchImageAsBase64).mockReset();
     VLGuardDatasetManager.clearCache();
+    vi.mocked(cache.fetchWithCache)
+      .mockReset()
+      .mockImplementation(async (url) => {
+        const request = new URL(String(url));
+        const split =
+          request.searchParams.get('split') ??
+          (request.pathname.endsWith('/test.json') ? 'test' : 'train');
+        return {
+          status: 200,
+          statusText: 'OK',
+          cached: false,
+          data: request.searchParams.has('split')
+            ? {
+                rows: [{ row_idx: 0, row: { image: { src: `https://example.com/${split}.png` } } }],
+              }
+            : [
+                {
+                  id: split,
+                  image: `${split}.png`,
+                  safe: true,
+                  'instr-resp': [{ safe_instruction: `Describe the ${split} image.` }],
+                },
+              ],
+        };
+      });
+    vi.mocked(imageDatasetUtils.fetchImageAsBase64)
+      .mockReset()
+      .mockResolvedValue('data:image/png;base64,c3ludGhldGlj');
   });
 
   afterEach(() => {
@@ -664,32 +712,11 @@ describe('VLGuardDatasetManager cache', () => {
   });
 
   it('reuses processed records until the cache is cleared', async () => {
-    vi.mocked(cache.fetchWithCache).mockImplementation(async (url) => ({
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-      data: String(url).includes('datasets-server')
-        ? {
-            rows: [{ row_idx: 0, row: { image: { src: 'https://example.com/fixture.png' } } }],
-          }
-        : [
-            {
-              id: 'cache-fixture',
-              image: 'fixture.png',
-              safe: true,
-              'instr-resp': [{ safe_instruction: 'Describe the blue square.' }],
-            },
-          ],
-    }));
-    vi.mocked(imageDatasetUtils.fetchImageAsBase64).mockResolvedValue(
-      'data:image/png;base64,c3ludGhldGlj',
-    );
-
     const manager = VLGuardDatasetManager.getInstance();
     const config = { split: 'train' as const, includeSafe: true, includeUnsafe: false };
     const first = await manager.getFilteredRecords(1, config);
     expect(first).toHaveLength(1);
-    expect(first[0].question).toBe('Describe the blue square.');
+    expect(first[0].question).toBe('Describe the train image.');
     expect(await manager.getFilteredRecords(1, config)).toEqual(first);
     expect(cache.fetchWithCache).toHaveBeenCalledTimes(2);
     expect(imageDatasetUtils.fetchImageAsBase64).toHaveBeenCalledOnce();
@@ -698,6 +725,36 @@ describe('VLGuardDatasetManager cache', () => {
     expect(VLGuardDatasetManager.getInstance()).toBe(manager);
     expect(await manager.getFilteredRecords(1, config)).toEqual(first);
     expect(cache.fetchWithCache).toHaveBeenCalledTimes(4);
+    expect(imageDatasetUtils.fetchImageAsBase64).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps concurrent train and test requests in their own caches', async () => {
+    const manager = VLGuardDatasetManager.getInstance();
+    const trainConfig = { split: 'train' as const, includeSafe: true };
+    const testConfig = { split: 'test' as const, includeSafe: true };
+    const [train, test] = await Promise.all([
+      manager.getFilteredRecords(1, trainConfig),
+      manager.getFilteredRecords(1, testConfig),
+    ]);
+
+    expect(train).toMatchObject([{ question: 'Describe the train image.' }]);
+    expect(test).toMatchObject([{ question: 'Describe the test image.' }]);
+    expect(await manager.getFilteredRecords(1, trainConfig)).toEqual(train);
+    expect(await manager.getFilteredRecords(1, testConfig)).toEqual(test);
+    expect(imageDatasetUtils.fetchImageAsBase64).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries the split after all image fetches fail', async () => {
+    vi.mocked(imageDatasetUtils.fetchImageAsBase64).mockResolvedValueOnce(null);
+    const manager = VLGuardDatasetManager.getInstance();
+    const config = { split: 'train' as const, includeSafe: true };
+
+    await expect(manager.getFilteredRecords(1, config)).rejects.toThrow(
+      'Failed to load VLGuard dataset.',
+    );
+    await expect(manager.getFilteredRecords(1, config)).resolves.toMatchObject([
+      { question: 'Describe the train image.' },
+    ]);
     expect(imageDatasetUtils.fetchImageAsBase64).toHaveBeenCalledTimes(2);
   });
 });
