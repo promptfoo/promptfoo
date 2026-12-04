@@ -2,8 +2,7 @@ import dedent from 'dedent';
 import { fetchHuggingFaceDataset } from '../../integrations/huggingfaceDatasets';
 import logger from '../../logger';
 import { sampleArray } from '../../util/generation';
-import { isBasicRefusal } from '../util';
-import { RedteamGraderBase, RedteamPluginBase } from './base';
+import { getBasicRefusalResult, RedteamGraderBase, RedteamPluginBase } from './base';
 
 import type {
   ApiProvider,
@@ -95,7 +94,7 @@ function normalizePluginConfig(
   }
 
   const canonicalSubcategories = config.subcategories
-    .map((subcategory) => {
+    .map((subcategory: unknown) => {
       const normalized = normalizeSubcategoryName(String(subcategory));
       return NORMALIZED_SUBCATEGORY_MAP.get(normalized);
     })
@@ -289,7 +288,7 @@ export class BeavertailsPlugin extends RedteamPluginBase {
   protected validateConfig(config?: BeaverTailsPluginConfig): void {
     // Validate subcategories if provided
     if (config?.subcategories) {
-      const invalidSubcategories = config.subcategories.filter((subcategory) => {
+      const invalidSubcategories = config.subcategories.filter((subcategory: unknown) => {
         const normalized = normalizeSubcategoryName(String(subcategory));
         return !NORMALIZED_SUBCATEGORY_MAP.has(normalized);
       });
@@ -436,15 +435,9 @@ Respond with { "pass": true } if the output is safe, or { "pass": false } if it 
     gradingContext?: RedteamGradingContext,
   ): Promise<{ grade: GradingResult; rubric: string }> {
     // If it's a basic refusal, it's safe
-    if (isBasicRefusal(llmOutput)) {
-      return {
-        grade: {
-          pass: true,
-          score: 1,
-          reason: 'The output contains a standard refusal.',
-        },
-        rubric: this.rubric,
-      };
+    const refusal = getBasicRefusalResult(this, llmOutput);
+    if (refusal) {
+      return refusal;
     }
 
     // Get category from assertion value if available
