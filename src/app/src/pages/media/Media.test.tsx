@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { FetchMediaItemResult } from './hooks/useMediaItems';
 import type { MediaItem } from './types';
 
 // Mock callApi and useTelemetry before importing the component
@@ -75,7 +76,19 @@ const makeItem = (hash: string, description = `Item ${hash}`): MediaItem => ({
 
 const mockItems = [makeItem('aaa111', 'First item'), makeItem('bbb222', 'Second item')];
 
-function mockApiResponses(items: MediaItem[] = mockItems, pendingList?: Promise<void>) {
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
+function mockApiResponses(
+  items: MediaItem[] = mockItems,
+  pendingList?: Promise<void>,
+  hasMore = false,
+) {
   vi.mocked(callApi).mockImplementation(async (url: string, _opts?: any) => {
     if (url.includes('/blobs/library/evals')) {
       return {
@@ -114,7 +127,7 @@ function mockApiResponses(items: MediaItem[] = mockItems, pendingList?: Promise<
           data: {
             items,
             total: items.length,
-            hasMore: false,
+            hasMore,
             blobStorageEnabled: true,
           },
         }),
@@ -195,28 +208,46 @@ describe('Media page URL state machine', () => {
     expect(screen.getByRole('button', { name: 'Download (1)' })).toBeEnabled();
   });
 
-  it('closes download confirmation when a pending sort replaces the selected page', async () => {
+  it('closes download confirmation when a pending page is appended', async () => {
     const user = userEvent.setup();
-    mockApiResponses(Array.from({ length: 11 }, (_, i) => makeItem(String(i), `Item ${i}`)));
+    const firstPage = Array.from({ length: 11 }, (_, i) => makeItem(String(i)));
+    mockApiResponses(firstPage, undefined, true);
     renderMedia();
     await screen.findByText('Item 0');
     await user.click(screen.getAllByRole('button', { name: /^Download$/ })[0]);
     await user.click(screen.getByRole('menuitem', { name: /Select Items/i }));
     await user.click(screen.getByRole('button', { name: 'Select All' }));
-    let finish!: () => void;
-    mockApiResponses(
-      mockItems,
-      new Promise<void>((resolve) => {
-        finish = resolve;
-      }),
-    );
-    await user.click(screen.getAllByRole('combobox')[0]);
-    await user.click(await screen.findByRole('option', { name: 'Oldest first' }));
+    const nextPage = createDeferred<void>();
+    mockApiResponses(mockItems, nextPage.promise);
+    await user.click(screen.getByRole('button', { name: 'Load more' }));
     await user.click(screen.getByRole('button', { name: 'Download (11)' }));
     expect(screen.getByRole('alertdialog')).toBeVisible();
-    await act(async () => finish());
+    await act(async () => nextPage.resolve());
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
     expect(downloadFile).not.toHaveBeenCalled();
+  });
+
+  it('blocks downloads of the old list while a sort reloads it', async () => {
+    const user = userEvent.setup();
+    mockApiResponses();
+    renderMedia();
+    await screen.findByText('First item');
+    await user.click(screen.getAllByRole('button', { name: /^Download$/ })[0]);
+    await user.click(screen.getByRole('menuitem', { name: /Select Items/i }));
+    await user.click(screen.getByRole('button', { name: 'Select All' }));
+
+    const sortedPage = createDeferred<void>();
+    mockApiResponses(mockItems, sortedPage.promise);
+    await user.click(screen.getAllByRole('combobox')[0]);
+    await user.click(await screen.findByRole('option', { name: 'Oldest first' }));
+
+    expect(screen.queryByText('First item')).not.toBeInTheDocument();
+    const download = screen.getByRole('button', { name: 'Download (2)' });
+    await user.click(download);
+    expect(downloadFile).not.toHaveBeenCalled();
+    expect(download).toBeDisabled();
+    await act(async () => sortedPage.resolve());
+    expect(download).toBeEnabled();
   });
 
   it('allows the header actions to wrap while a bulk download is running', async () => {
@@ -439,19 +470,13 @@ describe('Media page URL state machine', () => {
   it('deep-link error: ignores a retry response after navigation clears the hash during a sort', async () => {
     const user = userEvent.setup();
     const recoveredItem = makeItem('recovered', 'Recovered item');
-    let resolveRetry!: (
-      result: Awaited<ReturnType<typeof mediaItemHooks.fetchMediaItemByHash>>,
-    ) => void;
-    const pendingRetry = new Promise<
-      Awaited<ReturnType<typeof mediaItemHooks.fetchMediaItemByHash>>
-    >((resolve) => {
-      resolveRetry = resolve;
-    });
+    const retry = createDeferred<FetchMediaItemResult>();
+    const sortedPage = createDeferred<void>();
 
     mockApiResponses();
     vi.spyOn(mediaItemHooks, 'fetchMediaItemByHash')
       .mockResolvedValueOnce({ item: null, error: 'server_error' })
-      .mockReturnValueOnce(pendingRetry);
+      .mockReturnValueOnce(retry.promise);
 
     renderMedia('/media?hash=recovered');
 
@@ -459,7 +484,7 @@ describe('Media page URL state machine', () => {
       await screen.findByText('Server error while loading media item. Please try again later.'),
     ).toBeInTheDocument();
 
-    mockApiResponses(mockItems, new Promise<void>(() => {}));
+    mockApiResponses(mockItems, sortedPage.promise);
     await user.click(screen.getAllByRole('combobox')[0]);
     await user.click(await screen.findByRole('option', { name: 'Oldest first' }));
     await user.click(screen.getByRole('button', { name: 'Retry' }));
@@ -469,27 +494,21 @@ describe('Media page URL state machine', () => {
     });
 
     await act(async () => {
-      resolveRetry({ item: recoveredItem, error: null });
+      retry.resolve({ item: recoveredItem, error: null });
     });
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByTestId('location')).not.toHaveTextContent('hash=');
     expect(screen.queryByText('Loading media item...')).not.toBeInTheDocument();
+    await act(async () => sortedPage.resolve());
   });
 
   it('refetches a missing hash after another lookup clears its visible error', async () => {
-    let resolveSecond!: (
-      result: Awaited<ReturnType<typeof mediaItemHooks.fetchMediaItemByHash>>,
-    ) => void;
-    const pendingSecond = new Promise<
-      Awaited<ReturnType<typeof mediaItemHooks.fetchMediaItemByHash>>
-    >((resolve) => {
-      resolveSecond = resolve;
-    });
+    const second = createDeferred<FetchMediaItemResult>();
     mockApiResponses();
     vi.spyOn(mediaItemHooks, 'fetchMediaItemByHash')
       .mockResolvedValueOnce({ item: null, error: 'not_found' })
-      .mockReturnValueOnce(pendingSecond)
+      .mockReturnValueOnce(second.promise)
       .mockResolvedValueOnce({ item: null, error: 'not_found' });
 
     renderMedia('/media?hash=missing-a');
@@ -499,7 +518,31 @@ describe('Media page URL state machine', () => {
     await act(async () => navigateTo('/media?hash=missing-a'));
     await waitFor(() => expect(mediaItemHooks.fetchMediaItemByHash).toHaveBeenCalledTimes(3));
 
-    await act(async () => resolveSecond({ item: null, error: 'not_found' }));
+    await act(async () => second.resolve({ item: null, error: 'not_found' }));
+  });
+
+  it('hides the previous hash error while the list delays a new lookup', async () => {
+    const user = userEvent.setup();
+    mockApiResponses();
+    vi.spyOn(mediaItemHooks, 'fetchMediaItemByHash').mockResolvedValueOnce({
+      item: null,
+      error: 'server_error',
+    });
+
+    renderMedia('/media?hash=original');
+    await screen.findByRole('button', { name: 'Retry' });
+
+    const sortedPage = createDeferred<void>();
+    mockApiResponses(mockItems, sortedPage.promise);
+    await user.click(screen.getAllByRole('combobox')[0]);
+    await user.click(await screen.findByRole('option', { name: 'Oldest first' }));
+    await act(async () => navigateTo('/media?hash=replacement&sortField=createdAt&sortOrder=asc'));
+
+    expect(screen.getByTestId('location')).toHaveTextContent('hash=replacement');
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(mediaItemHooks.fetchMediaItemByHash).toHaveBeenCalledTimes(1);
+    await act(async () => sortedPage.resolve());
+    expect(await screen.findByText(/Media item not found/)).toBeInTheDocument();
   });
 
   it('closing modal removes hash from URL', async () => {

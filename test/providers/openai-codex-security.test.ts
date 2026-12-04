@@ -774,8 +774,7 @@ describe('OpenAICodexSecurityProvider', () => {
 
         const response = await provider.callApi('Scan');
 
-        expect(response.tokenUsage).toEqual(expectedUsage);
-        expect(response.tokenUsage).not.toHaveProperty('total');
+        expect(response.tokenUsage).toStrictEqual(expectedUsage);
         expect(response.cost).toBeUndefined();
       },
     );

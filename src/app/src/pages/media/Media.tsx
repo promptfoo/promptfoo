@@ -81,7 +81,11 @@ export default function Media() {
     total: 0,
     currentFile: '',
   });
-  const [deepLinkErrorCode, setDeepLinkErrorCode] = useState<FetchMediaItemResult['error']>(null);
+  const [deepLinkError, setDeepLinkError] = useState<{
+    hash: string;
+    code: NonNullable<FetchMediaItemResult['error']>;
+  } | null>(null);
+  const deepLinkErrorCode = deepLinkError?.hash === hashParam ? deepLinkError.code : null;
   const [isDeepLinkLoading, setIsDeepLinkLoading] = useState(false);
   const [showBulkDownloadConfirm, setShowBulkDownloadConfirm] = useState(false);
   const downloadAbortRef = useRef<AbortController | null>(null);
@@ -117,39 +121,24 @@ export default function Media() {
   const resolveDeepLinkByHash = useCallback(async (hash: string) => {
     const requestGeneration = ++deepLinkRequestGenerationRef.current;
     lastResolvedDeepLinkRef.current = null;
-    const isCancelled = () =>
-      requestGeneration !== deepLinkRequestGenerationRef.current || !isMountedRef.current;
-
-    setDeepLinkErrorCode(null);
+    setDeepLinkError(null);
     setIsDeepLinkLoading(true);
 
-    try {
-      const result = await fetchMediaItemByHash(hash);
-      if (isCancelled()) {
-        return;
-      }
+    const { item, error } = await fetchMediaItemByHash(hash).catch(
+      (): FetchMediaItemResult => ({ item: null, error: 'network_error' }),
+    );
+    if (requestGeneration !== deepLinkRequestGenerationRef.current || !isMountedRef.current) {
+      return;
+    }
 
-      if (result.item) {
-        lastResolvedDeepLinkRef.current = hash;
-        setSelectedItem(result.item);
-        return;
-      }
-
-      if (result.error === 'not_found') {
-        lastResolvedDeepLinkRef.current = hash;
-      }
-
-      setDeepLinkErrorCode(result.error);
-    } catch {
-      if (isCancelled()) {
-        return;
-      }
-
-      setDeepLinkErrorCode('network_error');
-    } finally {
-      if (!isCancelled()) {
-        setIsDeepLinkLoading(false);
-      }
+    setIsDeepLinkLoading(false);
+    if (item || error === 'not_found') {
+      lastResolvedDeepLinkRef.current = hash;
+    }
+    if (item) {
+      setSelectedItem(item);
+    } else if (error) {
+      setDeepLinkError({ hash, code: error });
     }
   }, []);
 
@@ -286,7 +275,7 @@ export default function Media() {
     if (!hashParam) {
       lastResolvedDeepLinkRef.current = null;
       lastInternalSelectionRef.current = null;
-      setDeepLinkErrorCode(null);
+      setDeepLinkError(null);
       // When the hash is removed from the URL (e.g. browser Back), close the modal
       // so UI state stays in sync with the URL.
       setSelectedItem(null);
@@ -318,7 +307,7 @@ export default function Media() {
     if (item) {
       lastResolvedDeepLinkRef.current = hashParam;
       setSelectedItem(item);
-      setDeepLinkErrorCode(null);
+      setDeepLinkError(null);
       return;
     }
 
@@ -434,6 +423,10 @@ export default function Media() {
   }, []);
 
   const handleBulkDownload = useCallback(async () => {
+    if (isLoading) {
+      return;
+    }
+
     // Use selected items if in selection mode, otherwise all items
     const itemsToDownload = isSelectionMode
       ? items.filter((item) => selectedHashes.has(item.hash))
@@ -507,7 +500,16 @@ export default function Media() {
         }
       }
     }
-  }, [items, isSelectionMode, selectedHashes, recordEvent]);
+  }, [isLoading, items, isSelectionMode, selectedHashes, recordEvent]);
+
+  const downloadCount = isSelectionMode ? selectedHashes.size : items.length;
+  const handleDownloadRequest = () => {
+    if (downloadCount > 10) {
+      setShowBulkDownloadConfirm(true);
+    } else {
+      void handleBulkDownload();
+    }
+  };
 
   const handleCancelDownload = useCallback(() => {
     downloadAbortRef.current?.abort();
@@ -578,14 +580,8 @@ export default function Media() {
                       {selectedHashes.size === items.length ? 'Deselect All' : 'Select All'}
                     </Button>
                     <Button
-                      onClick={() => {
-                        if (selectedHashes.size > 10) {
-                          setShowBulkDownloadConfirm(true);
-                        } else {
-                          handleBulkDownload();
-                        }
-                      }}
-                      disabled={isDownloading || selectedHashes.size === 0}
+                      onClick={handleDownloadRequest}
+                      disabled={isLoading || isDownloading || downloadCount === 0}
                     >
                       <Download className="h-4 w-4 mr-2" />
                       Download {selectedHashes.size > 0 ? `(${selectedHashes.size})` : ''}
@@ -598,22 +594,14 @@ export default function Media() {
                 ) : (
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <Button variant="outline" disabled={isDownloading}>
+                      <Button variant="outline" disabled={isLoading || isDownloading}>
                         <Download className="h-4 w-4 mr-2" />
                         {isDownloading ? 'Downloading...' : 'Download'}
                         <ChevronDown className="h-4 w-4 ml-2" />
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
-                      <DropdownMenuItem
-                        onClick={() => {
-                          if (items.length > 10) {
-                            setShowBulkDownloadConfirm(true);
-                          } else {
-                            handleBulkDownload();
-                          }
-                        }}
-                      >
+                      <DropdownMenuItem onClick={handleDownloadRequest} disabled={isLoading}>
                         <Download className="h-4 w-4 mr-2" />
                         Download All ({items.length}
                         {hasMore ? ` of ${total}` : ''} loaded)
@@ -703,7 +691,7 @@ export default function Media() {
                     variant="outline"
                     size="sm"
                     onClick={() => {
-                      setDeepLinkErrorCode(null);
+                      setDeepLinkError(null);
                       lastInternalSelectionRef.current = 'cleared';
                       // Clear the hash from URL
                       const params = new URLSearchParams(searchParams);
@@ -758,13 +746,11 @@ export default function Media() {
         <AlertDialog open={showBulkDownloadConfirm} onOpenChange={setShowBulkDownloadConfirm}>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>
-                Download {isSelectionMode ? selectedHashes.size : items.length} files?
-              </AlertDialogTitle>
+              <AlertDialogTitle>Download {downloadCount} files?</AlertDialogTitle>
               <AlertDialogDescription>
-                This will download {isSelectionMode ? selectedHashes.size : items.length} files to
-                your computer. Each file will be saved separately. Large downloads may take a while
-                and could be interrupted by your browser.
+                This will download {downloadCount} files to your computer. Each file will be saved
+                separately. Large downloads may take a while and could be interrupted by your
+                browser.
                 {!isSelectionMode && hasMore && (
                   <> Scroll down to load more items before downloading if you need all {total}.</>
                 )}
@@ -773,10 +759,8 @@ export default function Media() {
             <AlertDialogFooter>
               <AlertDialogCancel>Cancel</AlertDialogCancel>
               <AlertDialogAction
-                onClick={() => {
-                  setShowBulkDownloadConfirm(false);
-                  handleBulkDownload();
-                }}
+                disabled={isLoading || isDownloading || downloadCount === 0}
+                onClick={handleBulkDownload}
               >
                 Download {isSelectionMode ? 'Selected' : 'All'}
               </AlertDialogAction>
