@@ -1688,6 +1688,44 @@ describe('code-scan-action main', () => {
     });
   });
 
+  describe('guidance inputs', () => {
+    it.each(['  Review authentication\r\n\r\n', '  \t  '])(
+      'passes inline guidance through with whitespace intact: %j',
+      async (guidance) => {
+        const getDefaultInput = mocks.core.getInput.getMockImplementation();
+        mocks.core.getInput.mockImplementation(
+          (name: string, options?: { trimWhitespace?: boolean }) => {
+            if (name === 'guidance') {
+              return options?.trimWhitespace === false ? guidance : guidance.trim();
+            }
+            return getDefaultInput?.(name) ?? '';
+          },
+        );
+
+        await importActionAndGetPromptfooCall();
+
+        expect(mocks.config.generateConfigFile).toHaveBeenCalledWith('medium', guidance);
+      },
+    );
+
+    it('passes guidance file contents through with whitespace intact', async () => {
+      const guidancePath = '/tmp/scan-guidance.md';
+      const guidance = '  Review authentication\r\n\r\n';
+      const getDefaultInput = mocks.core.getInput.getMockImplementation();
+      const readDefaultFile = mocks.fs.readFileSync.getMockImplementation();
+      mocks.core.getInput.mockImplementation((name: string) =>
+        name === 'guidance-file' ? guidancePath : (getDefaultInput?.(name) ?? ''),
+      );
+      mocks.fs.readFileSync.mockImplementation((file: PathLike, encoding: string) =>
+        file === guidancePath ? guidance : readDefaultFile?.(file, encoding),
+      );
+
+      await importActionAndGetPromptfooCall();
+
+      expect(mocks.config.generateConfigFile).toHaveBeenCalledWith('medium', guidance);
+    });
+  });
+
   describe('minimum severity input resolution', () => {
     function mockSeverityInputs(values: {
       'min-severity'?: string;
