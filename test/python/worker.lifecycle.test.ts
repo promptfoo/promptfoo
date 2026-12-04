@@ -136,18 +136,18 @@ def call_api(mode):
       if (mode === 'shutdown') {
         operation = pool.shutdown();
       } else {
-        const realSleep = sleep;
+        const started = path.join(directory, 'started');
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-        operation = pool.execute('call_api', ['timeout']).catch((error) => error);
         try {
-          const started = path.join(directory, 'started');
+          operation = pool.execute('call_api', ['timeout']).catch((error) => error);
+          // Vitest's polling helpers advance fake timers between attempts.
           const startup = AbortSignal.timeout(3000);
           while (!existsSync(started)) {
-            await realSleep(10, undefined, { signal: startup });
+            await sleep(10, undefined, { signal: startup });
           }
-        } finally {
-          // Trigger the request deadline, then let process and pipe cleanup use real time.
+          // Fire the deadline synchronously so cleanup schedules its timers after restoration.
           vi.advanceTimersByTime(1000);
+        } finally {
           vi.useRealTimers();
         }
       }
