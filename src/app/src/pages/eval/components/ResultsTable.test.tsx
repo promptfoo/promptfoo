@@ -2682,6 +2682,32 @@ describe('ResultsTable Pass Rate Display', () => {
 
   beforeEach(() => mockPassRateTable(mockTable));
 
+  it('includes runtime errors in the displayed filtered and full-eval case totals', () => {
+    const prompt = createPromptWithMetrics();
+    vi.mocked(useTableStore).mockImplementation(() =>
+      createTableStore({
+        table: {
+          ...mockTable,
+          head: {
+            ...mockTable.head,
+            prompts: [
+              {
+                ...prompt,
+                metrics: { ...prompt.metrics, testPassCount: 1, testErrorCount: 1 },
+              },
+            ],
+          },
+        },
+        filteredMetrics: [{ testPassCount: 0, testFailCount: 0, testErrorCount: 1 }],
+      }),
+    );
+
+    renderWithProviders(<ResultsTable {...defaultProps} />);
+    expect(screen.getByText('0.00% passing').parentElement).toHaveTextContent(
+      '0/1 filtered, 1/2 total',
+    );
+  });
+
   it('displays 0% filtered pass rate when filtered results have zero test cases but total results have some', () => {
     const mockTableWithZeroFilteredTestCases = {
       body: Array(10).fill(createPassingRow()),
