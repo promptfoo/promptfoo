@@ -73,6 +73,27 @@ describe('ReportDownloadButton', () => {
       { result: {}, expected: 'seed prompt' },
       { result: { response: { output: 'answer', prompt: '' } }, expected: 'seed prompt' },
       { result: { vars: {} }, expected: 'rendered prompt' },
+      { result: { vars: { customInput: false } }, expected: 'false' },
+      { result: { vars: { customInput: 0 } }, expected: '0' },
+      {
+        result: {
+          response: {
+            output: 'answer',
+            prompt: [],
+            metadata: { redteamFinalPrompt: 'legacy response' },
+          },
+          metadata: { redteamFinalPrompt: 'older result' },
+        },
+        expected: 'legacy response',
+      },
+      {
+        result: {
+          vars: { customInput: 'visible seed' },
+          prompt: { raw: '[prompt stripped]' },
+          response: { output: 'answer', prompt: 'hidden executed prompt' },
+        },
+        expected: 'visible seed',
+      },
       {
         result: {
           vars: { customInput: 'seed', query: 'old' },

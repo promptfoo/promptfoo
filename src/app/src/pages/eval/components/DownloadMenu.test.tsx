@@ -462,7 +462,13 @@ describe('DownloadMenu', () => {
               { metadata: { redteamFinalPrompt: 'second' } },
               { response: { output: 'answer' } },
               { response: { prompt: '[prompt stripped]' } },
+              { prompt: '[prompt stripped]', response: { prompt: 'hidden' } },
             ],
+          },
+          {
+            test: { vars: { customInput: 'legacy seed' } },
+            vars: [''],
+            outputs: [{ response: { prompt: 'executed without seed' } }, { response: {} }],
           },
         ],
       },
@@ -471,7 +477,7 @@ describe('DownloadMenu', () => {
     });
     renderDownloadDialog();
     await userEvent.click(screen.getByText('Burp Payloads'));
-    expect(await readDownloadedBlob()).toBe('first\nsecond\nseed');
+    expect(await readDownloadedBlob()).toBe('first\nsecond\nseed\nexecuted%20without%20seed');
   });
 
   it.each([

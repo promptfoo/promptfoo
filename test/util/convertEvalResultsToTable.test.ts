@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { convertEvalResultToTableCell } from '../../src/presentation/evalTableCells';
 import { convertResultsToTable } from '../../src/util/convertEvalResultsToTable';
-import { convertEvalResultToTableCell } from '../../src/util/exportToFile/index';
 import { createCompletedPrompt, createEvaluateSummaryV2 } from '../factories/eval';
 
 import type { EvaluateResult, EvaluateTable, ResultsFile } from '../../src/types/index';
@@ -1031,6 +1031,20 @@ describe('pure table projection', () => {
     expect(table.body[0].vars).toEqual(['injected display', 'Hello Ada', 'one\ntwo']);
     expect(table.body[0].test.vars).toEqual({ name: 'Ada' });
     expect(input).toEqual(original);
+  });
+
+  it('projects runtime variables whose names match Object.prototype properties', () => {
+    const transformDisplayVars = {
+      ['__proto__']: 'runtime value',
+      constructor: 'constructor value',
+    };
+    const input = fixture({ response: { output: 'ok', metadata: { transformDisplayVars } } });
+
+    const table = convertResultsToTable(input);
+
+    expect(table.head.vars).toEqual(['__proto__', 'constructor', 'name']);
+    expect(table.body[0].vars).toEqual(['runtime value', 'constructor value', 'Ada']);
+    expect(input.results.results[0].vars).toEqual({ name: 'Ada' });
   });
 
   it.each([undefined, null, '', 0, false, 'output', { nested: ['value'] }])(

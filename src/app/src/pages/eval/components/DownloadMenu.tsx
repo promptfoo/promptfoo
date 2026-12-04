@@ -280,12 +280,12 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
       return;
     }
 
-    const varName = config.redteam.injectVar || 'prompt';
+    const varName = config.redteam.injectVar ?? 'prompt';
     const varIndex = table.head.vars.indexOf(varName);
     const payloads = table.body
       .flatMap((row) => {
         const seed = varIndex >= 0 ? row.vars[varIndex] : row.test.vars?.[varName];
-        if (!seed || seed === '[prompt stripped]') {
+        if (seed === '[prompt stripped]') {
           return [];
         }
         // Persisted tables keep seeds in row.vars and executed prompts on individual outputs.
