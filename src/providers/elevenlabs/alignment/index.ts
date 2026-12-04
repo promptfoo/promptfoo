@@ -5,6 +5,7 @@
  */
 
 import { promises as fs } from 'fs';
+import path from 'path';
 
 import logger from '../../../logger';
 import { getElevenLabsApiKey } from '../auth';
@@ -94,8 +95,8 @@ export class ElevenLabsAlignmentProvider implements ApiProvider {
 
     try {
       // Read audio file
-      const audioBuffer = await fs.readFile(audioFile);
-      const filename = audioFile.split('/').pop() || 'audio.mp3';
+      const audioBuffer = await fs.readFile(path.resolve(this.config.basePath || '.', audioFile));
+      const filename = path.basename(audioFile) || 'audio.mp3';
 
       logger.debug('[ElevenLabs Alignment] Uploading audio for alignment', {
         filename,
@@ -286,6 +287,7 @@ export class ElevenLabsAlignmentProvider implements ApiProvider {
     return {
       apiKey: config?.apiKey,
       apiKeyEnvar: config?.apiKeyEnvar || 'ELEVENLABS_API_KEY',
+      basePath: config?.basePath,
       baseUrl: config?.baseUrl,
       timeout: config?.timeout || 120000,
       label: options.label || config?.label || options.id,
