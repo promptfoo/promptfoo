@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fetchWithCache } from '../../src/cache';
+import logger from '../../src/logger';
 import { createDeepSeekProvider } from '../../src/providers/deepseek';
 import { mockProcessEnv } from '../util/utils';
 import { createMockFetchResponse } from './mockProviderResponses';
@@ -48,10 +49,14 @@ describe('DeepSeek current models', () => {
   });
 
   it('forwards reasoning effort and lets DeepSeek choose the output budget', async () => {
+    const warnSpy = vi.spyOn(logger, 'warn');
+    onTestFinished(() => warnSpy.mockRestore());
+
     const { body } = await provider({ reasoning_effort: 'max' }).getOpenAiBody('Hello');
     expect(body.reasoning_effort).toBe('max');
     expect(body).not.toHaveProperty('max_tokens');
     expect(body).not.toHaveProperty('max_completion_tokens');
+    expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it('preserves explicit prompt-level effort and output limits', async () => {

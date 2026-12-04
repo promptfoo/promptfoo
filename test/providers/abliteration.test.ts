@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { disableCache, enableCache, fetchWithCache } from '../../src/cache';
+import logger from '../../src/logger';
 import { AbliterationProvider, createAbliterationProvider } from '../../src/providers/abliteration';
 import { mockProcessEnv } from '../util/utils';
 import { createMockFetchResponse } from './mockProviderResponses';
@@ -69,6 +70,8 @@ describe('AbliterationProvider', () => {
       const provider = new AbliterationProvider(modelName, {
         config: { reasoning_effort: 'high', max_tokens: 16384, temperature: 0.2 },
       });
+      const warnSpy = vi.spyOn(logger, 'warn');
+      onTestFinished(() => warnSpy.mockRestore());
 
       const { body } = await provider.getOpenAiBody('Test prompt');
 
@@ -79,6 +82,7 @@ describe('AbliterationProvider', () => {
         temperature: 0.2,
       });
       expect(body).not.toHaveProperty('max_completion_tokens');
+      expect(warnSpy).not.toHaveBeenCalled();
     },
   );
 
