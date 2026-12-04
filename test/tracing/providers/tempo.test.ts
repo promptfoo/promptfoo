@@ -237,6 +237,28 @@ describe('TempoProvider', () => {
     expect((await provider.fetchTrace(TRACE_ID))?.spans).toHaveLength(2);
   });
 
+  it.each(['resource', 'scope', 'span'])(
+    'rejects dropped %s telemetry when the child trace ID is malformed',
+    async (location) => {
+      const span = {
+        ...traceResponse.batches[0].scopeSpans[0].spans[0],
+        traceId: 'invalid',
+        droppedEventsCount: location === 'span' ? 1 : 0,
+      };
+      const ambiguousBatch = {
+        resource: { droppedAttributesCount: location === 'resource' ? 1 : 0 },
+        scopeSpans: [
+          { scope: { droppedAttributesCount: location === 'scope' ? 1 : 0 }, spans: [span] },
+        ],
+      };
+      mockedFetch.mockResolvedValueOnce(
+        response({ batches: [...traceResponse.batches, ambiguousBatch] }),
+      );
+      const provider = new TempoProvider({ id: 'tempo', endpoint: 'http://tempo:3200' });
+      await expect(provider.fetchTrace(TRACE_ID)).rejects.toThrow('dropped telemetry');
+    },
+  );
+
   it('fetches and normalizes OpenTelemetry trace spans', async () => {
     const provider = new TempoProvider({ id: 'tempo', endpoint: 'http://tempo:3200/' });
 
@@ -433,10 +455,12 @@ describe('TempoProvider', () => {
       },
       cancel,
     });
-    mockedFetch.mockResolvedValueOnce(new Response(body, { headers: { 'content-length': '1' } }));
+    const streamedResponse = new Response(body, { headers: { 'content-length': '1' } });
+    mockedFetch.mockResolvedValueOnce(streamedResponse);
     const provider = new TempoProvider({ id: 'tempo', endpoint: 'http://tempo:3200' });
 
     await expect(provider.fetchTrace(TRACE_ID)).rejects.toThrow('maximum response size');
     expect(cancel).toHaveBeenCalledOnce();
+    expect(streamedResponse.body?.locked).toBe(false);
   });
 });

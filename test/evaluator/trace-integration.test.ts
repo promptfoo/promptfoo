@@ -846,7 +846,7 @@ describe('evaluator trace integration', () => {
       expect(next.success).toBe(true);
     });
 
-    it.each(['trace', 'script', 'output'] as const)(
+    it.each(['trace', 'script', 'optional', 'output'] as const)(
       'retains completed work after an earlier rejected snapshot with %s grading',
       async (grading) => {
         const { fetchTraceContext } = await vi.importActual<
@@ -862,16 +862,24 @@ describe('evaluator trace integration', () => {
           },
         });
         const options = createRunOptions(provider);
-        options.test.assert = [
-          grading === 'trace'
-            ? { type: 'trace-span-count', value: { pattern: 'target.call', min: 1 } }
-            : grading === 'script'
-              ? { type: 'javascript', value: 'Boolean(context.trace)' }
-              : { type: 'equals', value: 'Target output' },
-        ];
+        const traceAssertion = {
+          type: 'trace-span-count' as const,
+          value: { pattern: 'target.call', min: 1 },
+        };
+        const outputAssertion = { type: 'equals' as const, value: 'Target output' };
+        options.test.assert = {
+          trace: [traceAssertion],
+          script: [{ type: 'javascript' as const, value: 'Boolean(context.trace)' }],
+          optional: [outputAssertion, { ...traceAssertion, metric: 'trace', weight: 0 }],
+          output: [outputAssertion],
+        }[grading];
         const [result] = await runEval(options);
         expect(mockFetchTraceContext).toHaveBeenCalledOnce();
-        expect(result.success).toBe(grading === 'output');
+        expect(result.success).toBe(grading === 'output' || grading === 'optional');
+        if (grading === 'optional') {
+          expect(mockTraceStore.getTrace).not.toHaveBeenCalled();
+          expect(result.namedScores.trace).toBe(0);
+        }
         expect(result.response?.output).toBe('Target output');
         expect(result.cost).toBe(0.01);
         expect(result.tokenUsage?.total).toBe(3);

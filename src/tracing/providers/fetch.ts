@@ -64,18 +64,22 @@ export async function readLimitedResponse(
   let byteLength = 0;
   let body = '';
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) {
-      return body + decoder.decode();
-    }
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        return body + decoder.decode();
+      }
 
-    byteLength += value.byteLength;
-    if (byteLength > maxResponseBytes) {
-      reader.releaseLock();
-      await releaseResponse(response, providerName);
-      throw new IncompleteTraceError(`${providerName} trace exceeds the maximum response size`);
+      byteLength += value.byteLength;
+      if (byteLength > maxResponseBytes) {
+        break;
+      }
+      body += decoder.decode(value, { stream: true });
     }
-    body += decoder.decode(value, { stream: true });
+  } finally {
+    reader.releaseLock();
   }
+  await releaseResponse(response, providerName);
+  throw new IncompleteTraceError(`${providerName} trace exceeds the maximum response size`);
 }

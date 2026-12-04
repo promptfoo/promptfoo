@@ -250,9 +250,8 @@ interface RenderedRunEvalPrompt {
 
 interface ProviderCallResult {
   latencyMs: number;
-  missingRequiredTrace: boolean;
+  externalTraceCollected: boolean;
   response: ProviderResponse;
-  traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
 }
 
 function mergeProviderPromptConfig(
@@ -494,7 +493,7 @@ async function callProviderForRunEval({
   const startTime = performance.now();
   let response: ProviderResponse | undefined;
   let latencyMs: number;
-  let missingRequiredTrace = false;
+  let externalTraceCollected = false;
   let providerInvoked = false;
   let providerFailed = false;
 
@@ -536,19 +535,16 @@ async function callProviderForRunEval({
     providerFailed = true;
     throw error;
   } finally {
-    if (isExternalTraceProvider(testSuite?.tracing?.provider)) {
-      let collected = false;
+    if (providerInvoked && isExternalTraceProvider(testSuite?.tracing?.provider)) {
       try {
-        if (providerInvoked) {
-          collected = await collectExternalTraceAfterProviderCall({
-            abortSignal,
-            providerFailed,
-            response,
-            test,
-            testSuite,
-            traceContext,
-          });
-        }
+        externalTraceCollected = await collectExternalTraceAfterProviderCall({
+          abortSignal,
+          providerFailed,
+          response,
+          test,
+          testSuite,
+          traceContext,
+        });
       } catch (error) {
         // Trace collection must not discard a target response that completed
         // before CLI pause. Real caller/deadline cancellation still propagates.
@@ -560,14 +556,9 @@ async function callProviderForRunEval({
           throw error;
         }
       }
-      const rejected = getProviderCallTracingContext()?.externalTraceRejected ?? false;
-      if ((!collected || rejected) && !response?.error && response?.output != null) {
-        missingRequiredTrace =
-          test.assert?.some((assertion) => assertionRequiresTrace(assertion, rejected)) ?? false;
-      }
     }
   }
-  return { latencyMs, missingRequiredTrace, response, traceContext };
+  return { latencyMs, externalTraceCollected, response };
 }
 
 async function collectExternalTraceAfterProviderCall({
@@ -1008,8 +999,8 @@ async function applyRunEvalResponseOutcome({
   deferGrading,
   deferredGradingAbortSignal,
   evalId,
+  externalTraceCollected,
   latencyMs,
-  missingRequiredTrace,
   prompt,
   promptIdx,
   provider,
@@ -1028,8 +1019,8 @@ async function applyRunEvalResponseOutcome({
   deferGrading?: boolean;
   deferredGradingAbortSignal?: AbortSignal;
   evalId?: string;
+  externalTraceCollected: boolean;
   latencyMs: number;
-  missingRequiredTrace: boolean;
   prompt: Prompt;
   promptIdx: number;
   provider: ApiProvider;
@@ -1066,8 +1057,8 @@ async function applyRunEvalResponseOutcome({
     deferGrading,
     deferredGradingAbortSignal,
     evalId,
+    externalTraceCollected,
     latencyMs,
-    missingRequiredTrace,
     prompt,
     promptIdx,
     provider,
@@ -1089,8 +1080,8 @@ async function gradeRunEvalResponse({
   deferGrading,
   deferredGradingAbortSignal,
   evalId,
+  externalTraceCollected,
   latencyMs,
-  missingRequiredTrace,
   prompt,
   promptIdx,
   provider,
@@ -1109,8 +1100,8 @@ async function gradeRunEvalResponse({
   deferGrading?: boolean;
   deferredGradingAbortSignal?: AbortSignal;
   evalId?: string;
+  externalTraceCollected: boolean;
   latencyMs: number;
-  missingRequiredTrace: boolean;
   prompt: Prompt;
   promptIdx: number;
   provider: ApiProvider;
@@ -1136,7 +1127,13 @@ async function gradeRunEvalResponse({
     vars,
   });
   ret.response = processedResponse;
-  if (missingRequiredTrace) {
+  const usesExternalTrace = isExternalTraceProvider(testSuite?.tracing?.provider);
+  const rejected = Boolean(traceContext && getProviderCallTracingContext()?.externalTraceRejected);
+  if (
+    usesExternalTrace &&
+    (!externalTraceCollected || rejected) &&
+    test.assert?.some((assertion) => assertionRequiresTrace(assertion, rejected))
+  ) {
     // Local spans alone would make missing external evidence look like an empty trace.
     applyGradingError(
       ret,
@@ -1146,12 +1143,9 @@ async function gradeRunEvalResponse({
     );
     return;
   }
-  const traceId = getTraceId(traceContext);
-  if (
-    traceId &&
-    hasTraceAwareAssertions(test.assert) &&
-    !isExternalTraceProvider(testSuite?.tracing?.provider)
-  ) {
+  // Preserve the trace linkage for inspection, but keep rejected evidence out of graders.
+  const traceId = rejected ? undefined : getTraceId(traceContext);
+  if (traceId && !usesExternalTrace && hasTraceAwareAssertions(test.assert)) {
     await flushOtel();
   }
 
@@ -1506,8 +1500,8 @@ export async function runEvalInternal(
             deferredGradingAbortSignal: orchestrationOptions.abortSignal,
             deferGrading,
             evalId,
+            externalTraceCollected: providerCall.externalTraceCollected,
             latencyMs,
-            missingRequiredTrace: providerCall.missingRequiredTrace,
             prompt,
             promptIdx: promptIndex,
             provider,

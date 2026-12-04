@@ -310,7 +310,7 @@ export class TempoProvider implements TraceProvider {
     let malformedSpans = 0;
 
     for (const batch of data.batches) {
-      const resourceCount = batch?.resource?.droppedAttributesCount;
+      let resourceCount = batch?.resource?.droppedAttributesCount;
       if (!Array.isArray(batch?.scopeSpans) || batch.scopeSpans.length === 0) {
         // Without children we cannot establish that the lost telemetry belongs elsewhere.
         assertNoDroppedTelemetry(resourceCount);
@@ -319,27 +319,35 @@ export class TempoProvider implements TraceProvider {
       }
       let resourceAttributes: Record<string, unknown> | undefined;
       for (const scopeSpan of batch.scopeSpans) {
-        const scopeCount = scopeSpan?.scope?.droppedAttributesCount;
+        let scopeCount = scopeSpan?.scope?.droppedAttributesCount;
         if (!Array.isArray(scopeSpan?.spans) || scopeSpan.spans.length === 0) {
           assertNoDroppedTelemetry(resourceCount, scopeCount);
+          resourceCount = undefined;
           malformedSpans++;
           continue;
         }
-        const matching = scopeSpan.spans.filter(
-          (span) =>
-            decodeId(span?.traceId, TRACE_ID_PATTERN, BASE64_TRACE_ID_PATTERN, 16) === requestedId,
-        );
-        malformedSpans += scopeSpan.spans.length - matching.length;
-        if (!matching.length) {
-          continue;
-        }
-        if (!resourceAttributes) {
-          assertNoDroppedTelemetry(resourceCount);
-          resourceAttributes = attributesToRecord(batch.resource?.attributes);
-        }
-        assertNoDroppedTelemetry(scopeCount);
-        for (const span of matching) {
-          assertCompleteSpan(span);
+        for (const span of scopeSpan.spans) {
+          const spanTraceId = decodeId(
+            span?.traceId,
+            TRACE_ID_PATTERN,
+            BASE64_TRACE_ID_PATTERN,
+            16,
+          );
+          if (spanTraceId && spanTraceId !== requestedId) {
+            malformedSpans++;
+            continue;
+          }
+          // An invalid ID cannot establish that reported losses belong to another trace.
+          assertNoDroppedTelemetry(resourceCount, scopeCount);
+          resourceCount = undefined;
+          scopeCount = undefined;
+          if (span != null) {
+            assertCompleteSpan(span);
+          }
+          if (!spanTraceId) {
+            malformedSpans++;
+            continue;
+          }
           const id = decodeId(span.spanId, SPAN_ID_PATTERN, BASE64_SPAN_ID_PATTERN, 8);
           if (!id) {
             malformedSpans++;
@@ -351,6 +359,7 @@ export class TempoProvider implements TraceProvider {
           if (!spans.has(id) && spans.size >= MAX_SPANS) {
             throw new IncompleteTraceError('Tempo trace exceeds the maximum span count');
           }
+          resourceAttributes ??= attributesToRecord(batch.resource?.attributes);
           try {
             spans.set(id, transformSpan(span, id, resourceAttributes, scopeSpan.scope?.name));
           } catch {

@@ -600,14 +600,16 @@ export async function fetchTraceContext(
   try {
     return await resolveTraceContext(traceId, options);
   } catch (error) {
-    const execution = getProviderCallTracingContext();
-    if (!execution || !(error instanceof IncompleteTraceError)) {
+    if (!(error instanceof IncompleteTraceError)) {
       throw error;
     }
     // Mark every subscriber to a shared fetch. Observers can retain completed
     // responses, while grading must reject partial evidence from any turn.
-    execution.externalTraceRejected = true;
-    logger.warn('[TraceContext] Discarding incomplete external trace');
+    const execution = getProviderCallTracingContext();
+    if (execution) {
+      execution.externalTraceRejected = true;
+    }
+    logger.warn('[TraceContext] Discarding incomplete external trace', { reason: error.message });
     return null;
   }
 }
