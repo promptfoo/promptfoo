@@ -92,6 +92,25 @@ const defaultParams = {
 };
 
 describe('handleTraceErrorSpans', () => {
+  it.each([400, '503', 302])('prefers HTTP response status %s to the legacy status', (status) => {
+    const attributes = {
+      'http.response.status_code': status,
+      'http.status_code': Number(status) < 400 ? 500 : 200,
+    };
+    const result = handleTraceErrorSpans({
+      ...defaultParams,
+      assertion: createNoErrorSpansAssertion(),
+      assertionValueContext: {
+        ...defaultParams.assertionValueContext,
+        trace: {
+          ...mockTraceDataWithErrors,
+          spans: [{ ...mockTraceDataWithErrors.spans[0], attributes }],
+        },
+      },
+    });
+    expect(result.pass).toBe(Number(status) < 400);
+  });
+
   it('should pass when no errors exist and max_count is 0', () => {
     const params: AssertionParams = {
       ...defaultParams,
