@@ -531,6 +531,55 @@ describe('OpenAiAgentsApiProvider', () => {
       });
     });
 
+    it('collects artifacts while optional subagent history uses the remaining deadline', async () => {
+      vi.useFakeTimers();
+      vi.mocked(fetchWithRetries).mockImplementation(async (url, options) => {
+        const { pathname } = new URL(String(url));
+        if (pathname === endpoint) {
+          return json(page([artifact]));
+        }
+        if (pathname.endsWith('/art_test/content')) {
+          return new Response('example');
+        }
+        if (pathname.endsWith('/subagents')) {
+          return json(page([{ id: 'child' }]));
+        }
+        if (pathname.endsWith('/subagents/child/items')) {
+          const signal = options!.signal!;
+          return new Promise<Response>((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          });
+        }
+        if (pathname.endsWith('/items')) {
+          return json(
+            page([message, { id: 'call_child', type: 'create_subagent_call', turn_id: turn.id }]),
+          );
+        }
+        return defaultResponse(pathname, options?.method);
+      });
+
+      const pending = provider({ artifactPaths: [path], timeoutMs: 25 }).callApi('hi');
+      await vi.advanceTimersByTimeAsync(25);
+      const result = await pending;
+      expect(result.error).toBeUndefined();
+      expect(result).toMatchObject({
+        output: '42',
+        metadata: {
+          sessionDeleted: true,
+          subagentToolCallsUnavailable: true,
+          artifacts: [
+            {
+              path,
+              status: 'available',
+              sizeBytes: 7,
+              sha256: '50d858e0985ecc7f60418aaf0cc5ab587f42c2570a884095a9e8ccacd0f6545c',
+            },
+          ],
+        },
+      });
+      expect(calls().at(-1)?.method).toBe('DELETE');
+    });
+
     it('cancels an oversized download even when the list advertises a small file', async () => {
       const cancel = vi.fn();
       const body = new ReadableStream<Uint8Array>({
@@ -3115,6 +3164,62 @@ describe('OpenAiAgentsApiProvider', () => {
     const pending = provider({ usageTimeoutMs: 500, pollIntervalMs: 1_000 }).callApi('hi');
     await vi.advanceTimersByTimeAsync(0);
     expect(sessionReads).toBe(2);
+    await expect(pending).resolves.toMatchObject({
+      output: '42',
+      tokenUsage: { total: usage.total_tokens },
+      metadata: { sessionDeleted: true },
+    });
+  });
+
+  it('uses session totals immediately and cancels a stalled root-turn usage read', async () => {
+    vi.useFakeTimers();
+    let turnSignal: AbortSignal | null | undefined;
+    let sessionReads = 0;
+    vi.mocked(fetchWithRetries).mockImplementation(async (url, options) => {
+      const path = new URL(String(url)).pathname;
+      const method = options?.method ?? 'GET';
+      if (path.endsWith('/turns/turn_test')) {
+        turnSignal = options?.signal;
+        return new Promise((_resolve, reject) => {
+          turnSignal?.addEventListener('abort', () => reject(turnSignal?.reason), { once: true });
+        });
+      }
+      if (method === 'GET' && path.endsWith('/sess_test') && ++sessionReads > 1) {
+        return json({ usage });
+      }
+      return withoutUsage(path, method) ?? defaultResponse(path, method);
+    });
+
+    const pending = provider({ usageTimeoutMs: 1_000 }).callApi('hi');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(turnSignal?.aborted).toBe(true);
+    const result = await pending;
+    expect(result).toMatchObject({
+      output: '42',
+      tokenUsage: { total: usage.total_tokens },
+      metadata: { model: session.agent.model, sessionDeleted: true },
+    });
+    expect(result.error).toBeUndefined();
+  });
+
+  it('keeps a root-turn usage read that completes after a session read fails', async () => {
+    vi.useFakeTimers();
+    let sessionReads = 0;
+    vi.mocked(fetchWithRetries).mockImplementation(async (url, options) => {
+      const path = new URL(String(url)).pathname;
+      const method = options?.method ?? 'GET';
+      if (path.endsWith('/turns/turn_test')) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return json(turn);
+      }
+      if (method === 'GET' && path.endsWith('/sess_test') && ++sessionReads > 1) {
+        return apiError(403, 'session usage unavailable');
+      }
+      return withoutUsage(path, method) ?? defaultResponse(path, method);
+    });
+
+    const pending = provider({ usageTimeoutMs: 1_000 }).callApi('hi');
+    await vi.advanceTimersByTimeAsync(5);
     await expect(pending).resolves.toMatchObject({
       output: '42',
       tokenUsage: { total: usage.total_tokens },
