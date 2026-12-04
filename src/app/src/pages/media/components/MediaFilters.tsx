@@ -80,7 +80,7 @@ export function MediaFilters({
   total,
 }: MediaFiltersProps) {
   const [evalSearchOpen, setEvalSearchOpen] = useState(false);
-  const [highlightedEvalIndex, setHighlightedEvalIndex] = useState(-1);
+  const [highlightedEvalId, setHighlightedEvalId] = useState<string | null>(null);
   const currentSortValue = `${sort.field}:${sort.order}`;
   const evalFilterListboxId = useId();
   const evalFilterDescriptionId = useId();
@@ -110,11 +110,9 @@ export function MediaFilters({
       : []),
   ];
 
-  useEffect(() => {
-    if (highlightedEvalIndex >= evalOptions.length) {
-      setHighlightedEvalIndex(-1);
-    }
-  }, [evalOptions.length, highlightedEvalIndex]);
+  const highlightedEvalIndex = evalOptions.findIndex(
+    (option) => option.value === highlightedEvalId,
+  );
 
   useEffect(() => {
     if (highlightedEvalIndex < 0) {
@@ -129,7 +127,7 @@ export function MediaFilters({
 
   const closeEvalFilter = () => {
     setEvalSearchOpen(false);
-    setHighlightedEvalIndex(-1);
+    setHighlightedEvalId(null);
   };
 
   const selectEvalOption = (evalId: string) => {
@@ -140,17 +138,13 @@ export function MediaFilters({
   };
 
   const moveHighlightedEval = (direction: 1 | -1) => {
-    setHighlightedEvalIndex((currentIndex) => {
-      if (currentIndex === -1) {
-        return direction === 1 ? 0 : evalOptions.length - 1;
-      }
-
-      if (direction === 1) {
-        return Math.min(currentIndex + 1, evalOptions.length - 1);
-      }
-
-      return Math.max(currentIndex - 1, 0);
-    });
+    const nextIndex =
+      highlightedEvalIndex < 0
+        ? direction === 1
+          ? 0
+          : evalOptions.length - 1
+        : Math.max(0, Math.min(highlightedEvalIndex + direction, evalOptions.length - 1));
+    setHighlightedEvalId(evalOptions[nextIndex].value);
   };
 
   const handleEvalFilterKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -252,7 +246,7 @@ export function MediaFilters({
           onOpenChange={(open) => {
             setEvalSearchOpen(open);
             if (!open) {
-              setHighlightedEvalIndex(-1);
+              setHighlightedEvalId(null);
             }
           }}
         >
@@ -264,9 +258,6 @@ export function MediaFilters({
               ref={evalFilterTriggerRef}
               variant="outline"
               aria-describedby={evalFilterDescriptionId}
-              aria-expanded={evalSearchOpen}
-              aria-haspopup="listbox"
-              aria-controls={evalFilterListboxId}
               onKeyDown={handleEvalFilterKeyDown}
               className={cn(
                 'w-[160px] sm:w-[220px] h-9 justify-between font-normal bg-white dark:bg-zinc-900',
@@ -278,6 +269,7 @@ export function MediaFilters({
             </Button>
           </PopoverTrigger>
           <PopoverContent
+            aria-label="Filter media by evaluation"
             className="w-[280px] sm:w-[320px] p-0"
             align="start"
             onEscapeKeyDown={(event) => {
@@ -330,7 +322,7 @@ export function MediaFilters({
                 placeholder="Search evaluations..."
                 value={evalSearchQuery}
                 onChange={(e) => {
-                  setHighlightedEvalIndex(-1);
+                  setHighlightedEvalId(null);
                   onEvalSearchQueryChange(e.target.value);
                 }}
                 onKeyDown={handleEvalFilterKeyDown}
@@ -344,7 +336,7 @@ export function MediaFilters({
                   className="h-6 w-6 p-0"
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => {
-                    setHighlightedEvalIndex(-1);
+                    setHighlightedEvalId(null);
                     onEvalSearchQueryChange('');
                     evalSearchInputRef.current?.focus();
                   }}
@@ -380,7 +372,7 @@ export function MediaFilters({
                       isSelected && 'bg-accent',
                     )}
                     onMouseDown={(event) => event.preventDefault()}
-                    onMouseEnter={() => setHighlightedEvalIndex(optionIndex)}
+                    onMouseEnter={() => setHighlightedEvalId(option.value)}
                     onClick={() => selectEvalOption(option.value)}
                   >
                     <Check

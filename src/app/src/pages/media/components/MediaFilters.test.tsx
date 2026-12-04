@@ -138,7 +138,7 @@ describe('MediaFilters', () => {
       render(<MediaFilters {...defaultProps} evals={mockEvals} />);
 
       const evalFilterButton = screen.getByRole('button', { name: 'All Evaluations' });
-      expect(evalFilterButton).toHaveAttribute('aria-haspopup', 'listbox');
+      expect(evalFilterButton).toHaveAttribute('aria-haspopup', 'dialog');
       expect(evalFilterButton).toHaveAttribute('aria-expanded', 'false');
       expect(evalFilterButton).toHaveAccessibleDescription('Filter media by evaluation');
     });
@@ -213,6 +213,33 @@ describe('MediaFilters', () => {
 
       expect(onEvalFilterChange).toHaveBeenCalledWith('eval-1');
       expect(evalFilterButton).toHaveAttribute('aria-expanded', 'false');
+    });
+
+    it('does not select a replacement result at the same index when results update', async () => {
+      const user = userEvent.setup();
+      const onEvalFilterChange = vi.fn();
+      const { rerender } = render(
+        <MediaFilters
+          {...defaultProps}
+          evals={mockEvals}
+          onEvalFilterChange={onEvalFilterChange}
+        />,
+      );
+      await user.click(screen.getByRole('button', { name: 'All Evaluations' }));
+      await user.keyboard('{ArrowDown}{ArrowDown}');
+      const input = screen.getByRole('combobox', { name: 'Search evaluations' });
+      expect(input).toHaveAttribute('aria-activedescendant');
+
+      rerender(
+        <MediaFilters
+          {...defaultProps}
+          evals={mockEvals.map((option) => ({ ...option, evalId: `new-${option.evalId}` }))}
+          onEvalFilterChange={onEvalFilterChange}
+        />,
+      );
+      expect(input).not.toHaveAttribute('aria-activedescendant');
+      await user.keyboard('{Enter}');
+      expect(onEvalFilterChange).not.toHaveBeenCalled();
     });
 
     it.each([false, true])('lets Tab leave the picker (shift %s)', async (shift) => {

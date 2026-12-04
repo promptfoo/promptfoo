@@ -79,7 +79,7 @@ export function MediaGrid({
   // Handle keyboard navigation within the grid
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      if (items.length === 0) {
+      if (!(e.target instanceof HTMLElement) || !e.target.matches('[data-media-card]')) {
         return;
       }
 

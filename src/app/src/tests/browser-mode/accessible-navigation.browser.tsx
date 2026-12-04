@@ -52,6 +52,34 @@ it('selects an evaluation with the keyboard and returns focus to the trigger', a
   await expect.element(page.getByRole('combobox', { name: 'Sort media' })).toHaveFocus();
 });
 
+it('tabs through the evaluation search and resumes the page tab order', async () => {
+  render(
+    <>
+      <MediaFilters
+        typeFilter="all"
+        onTypeFilterChange={vi.fn()}
+        evalFilter=""
+        onEvalFilterChange={vi.fn()}
+        sort={{ field: 'createdAt', order: 'desc' }}
+        onSortChange={vi.fn()}
+        evals={[{ evalId: 'eval-one', description: 'First evaluation' }]}
+        evalSearchQuery="first"
+        onEvalSearchQueryChange={vi.fn()}
+        total={1}
+      />
+      <button type="button">After filters</button>
+    </>,
+  );
+
+  const trigger = page.getByRole('button', { name: 'All Evaluations' });
+  await trigger.click();
+  await userEvent.keyboard('{Tab}');
+  await expect.element(page.getByRole('button', { name: 'Clear evaluation search' })).toHaveFocus();
+  await userEvent.keyboard('{Tab}');
+  await expect.element(page.getByRole('button', { name: 'After filters' })).toHaveFocus();
+  await expect.element(trigger).toHaveAttribute('aria-expanded', 'false');
+});
+
 it('keeps logical row positions while a large table scrolls', async () => {
   const data = Array.from({ length: 1000 }, (_, index) => ({
     id: String(index),

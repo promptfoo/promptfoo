@@ -289,6 +289,27 @@ describe('MediaGrid', () => {
   });
 
   describe('keyboard navigation', () => {
+    it('leaves arrow and Home keys to controls inside a card', async () => {
+      const user = userEvent.setup();
+      renderWithProviders(
+        <MediaGrid
+          items={createMockItems(3)}
+          isLoading={false}
+          isLoadingMore={false}
+          hasMore={false}
+          onLoadMore={vi.fn()}
+          onItemClick={vi.fn()}
+          isSelectionMode
+          onToggleSelection={vi.fn()}
+        />,
+      );
+
+      const select = screen.getByRole('button', { name: 'Select Evaluation 2, hash-1' });
+      select.focus();
+      await user.keyboard('{ArrowRight}{Home}');
+      expect(select).toHaveFocus();
+    });
+
     it('navigates right with ArrowRight', async () => {
       const user = userEvent.setup();
       const items = createMockItems(6);

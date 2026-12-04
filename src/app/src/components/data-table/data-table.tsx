@@ -800,7 +800,8 @@ export function DataTable<TData, TValue = unknown>({
     );
   }
 
-  const renderTableRow = (row: Row<TData>, virtualIndex?: number) => {
+  const renderTableRow = (row: Row<TData>, rowIndex: number) => {
+    const virtualIndex = isPrinting ? undefined : rowIndex;
     const canToggleExpansionFromRow =
       !onRowClick && Boolean(renderSubComponent && row.getCanExpand());
     const canActivateRow = Boolean(onRowClick);
@@ -817,9 +818,7 @@ export function DataTable<TData, TValue = unknown>({
         <tr
           data-index={virtualIndex}
           data-rowindex={virtualIndex ?? row.index}
-          aria-rowindex={
-            hasExplicitRowIndices ? headerRowCount + (virtualIndex ?? row.index) + 1 : undefined
-          }
+          aria-rowindex={hasExplicitRowIndices ? headerRowCount + rowIndex + 1 : undefined}
           ref={virtualIndex === undefined || isPrinting ? undefined : rowVirtualizer.measureElement}
           onClick={activateRow}
           onKeyDown={(event) => {

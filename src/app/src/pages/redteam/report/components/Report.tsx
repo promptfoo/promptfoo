@@ -127,6 +127,20 @@ interface ReportProps {
   onActionsReady?: (actions: React.ReactNode) => void;
 }
 
+const REPORT_SECTIONS = [
+  { id: 'report-overview', label: 'Overview' },
+  { id: 'report-attack-methods', label: 'Attack Methods' },
+  { id: 'report-risk-categories', label: 'Risk Categories' },
+  { id: 'report-vulnerabilities', label: 'Vulnerabilities' },
+  { id: 'report-frameworks', label: 'Frameworks' },
+];
+
+function focusReportSection(id: string) {
+  const target = document.getElementById(id);
+  target?.focus({ preventScroll: true });
+  target?.scrollIntoView();
+}
+
 const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {}) => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -145,13 +159,6 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
   const [searchQuery, setSearchQuery] = useState('');
   // Scroll tracking for persistent header
   const [isScrolled, setIsScrolled] = useState(false);
-  const reportSections = [
-    { id: 'report-overview', label: 'Overview' },
-    { id: 'report-attack-methods', label: 'Attack Methods' },
-    { id: 'report-risk-categories', label: 'Risk Categories' },
-    { id: 'report-vulnerabilities', label: 'Vulnerabilities' },
-    { id: 'report-frameworks', label: 'Frameworks' },
-  ];
 
   // Vulnerabilities table reference for scroll navigation
   const vulnerabilitiesDataGridRef = useRef<HTMLDivElement>(null);
@@ -227,10 +234,9 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
   }, []);
 
   useEffect(() => {
-    if (evalData && location.hash) {
-      const target = document.getElementById(location.hash.slice(1));
-      target?.focus({ preventScroll: true });
-      target?.scrollIntoView();
+    const section = REPORT_SECTIONS.find(({ id }) => location.hash === `#${id}`);
+    if (evalData && section) {
+      focusReportSection(section.id);
     }
   }, [evalData, location.hash]);
 
@@ -821,7 +827,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
             data-testid="report-section-nav"
           >
             <div className="flex flex-wrap gap-2 rounded-xl border border-border bg-card p-3 shadow-sm">
-              {reportSections.map((section) => (
+              {REPORT_SECTIONS.map((section) => (
                 <Link
                   key={section.id}
                   to={{ search: location.search, hash: `#${section.id}` }}
@@ -829,12 +835,17 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                   state={location.state}
                   preventScrollReset
                   onClick={(event) => {
-                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
-                      return;
+                    if (
+                      location.hash === `#${section.id}` &&
+                      event.button === 0 &&
+                      !event.metaKey &&
+                      !event.ctrlKey &&
+                      !event.shiftKey &&
+                      !event.altKey
+                    ) {
+                      event.preventDefault();
+                      focusReportSection(section.id);
                     }
-                    const target = document.getElementById(section.id);
-                    target?.focus({ preventScroll: true });
-                    target?.scrollIntoView();
                   }}
                   className="inline-flex h-9 items-center rounded-md border border-border bg-background px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >

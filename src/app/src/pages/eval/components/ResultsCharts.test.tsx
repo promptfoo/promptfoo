@@ -70,6 +70,29 @@ describe('ResultsCharts', () => {
     }
   });
 
+  it('summarizes finite scores across a large evaluation', () => {
+    const outputs = [
+      { score: 0, pass: false },
+      { score: 1, pass: true },
+    ];
+    const table = {
+      head: { prompts: [{ provider: 'one' }, { provider: 'two' }], vars: [] },
+      body: [
+        ...Array.from({ length: 70_000 }, () => ({ outputs })),
+        { outputs: [{ score: Infinity }, { score: -Infinity }] },
+      ],
+    };
+    vi.mocked(useTableStore).mockReturnValue({ table, evalId: 'large-eval', config: {} });
+
+    render(<ResultsCharts scores={[0, 1]} />);
+    expect(
+      screen.getByRole('region', { name: 'Score distribution chart' }),
+    ).toHaveAccessibleDescription(expect.stringContaining('140000 scored outputs'));
+    expect(
+      screen.getByRole('region', { name: 'Prompt score comparison chart' }),
+    ).toHaveAccessibleDescription(expect.stringContaining('70000 paired scores'));
+  });
+
   it('renders chart canvases without a close button', () => {
     const mockTable = {
       head: {

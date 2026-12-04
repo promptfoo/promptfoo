@@ -66,6 +66,7 @@ export default function Prompts({
             variant="link"
             size="sm"
             className="h-auto max-w-full justify-start whitespace-normal px-0 text-left"
+            aria-label={`View prompt ${getValue<string>()}`}
             onClick={(event) => {
               event.stopPropagation();
               setSelectedIndex(row.index);
