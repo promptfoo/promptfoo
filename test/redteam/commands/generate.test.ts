@@ -465,14 +465,10 @@ describe('doGenerateRedteam', () => {
 
   it.each([
     { cached: 0, completion: 7, numRequests: 2, prompt: 13, total: 20 },
+    { numRequests: 1 },
+    { numRequests: 0, total: 12 },
     { numRequests: 0, total: 0, incurredTokenUsage: { numRequests: 1, total: 12 } },
   ])('persists observed generation usage in both metadata fields (%j)', async (usage) => {
-    const expected = expect.objectContaining({
-      ...usage,
-      ...('incurredTokenUsage' in usage && {
-        incurredTokenUsage: expect.objectContaining(usage.incurredTokenUsage!),
-      }),
-    });
     const options: RedteamCliGenerateOptions = {
       output: 'output.yaml',
       config: 'config.yaml',
@@ -506,17 +502,18 @@ describe('doGenerateRedteam', () => {
     expect(writePromptfooConfig).toHaveBeenCalledWith(
       expect.objectContaining({
         metadata: expect.objectContaining({
-          generationTokenUsage: expected,
           generation: expect.objectContaining({
             id: expect.any(String),
             generatedAt: expect.any(String),
-            tokenUsage: expected,
           }),
         }),
       }),
       'output.yaml',
       expect.any(Array),
     );
+    const metadata = vi.mocked(writePromptfooConfig).mock.calls[0][0].metadata;
+    expect(metadata?.generationTokenUsage).toMatchObject(usage);
+    expect(metadata?.generation?.tokenUsage).toEqual(metadata?.generationTokenUsage);
   });
 
   it('should remove stale generation token usage when regenerated output has no current values', async () => {

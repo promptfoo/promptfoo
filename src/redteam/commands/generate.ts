@@ -846,14 +846,19 @@ async function doGenerateRedteamInternal(
       sharing: config.sharing,
       ...(contexts && contexts.length > 0 ? { contexts } : {}),
     };
-    const hasUsage = hasGenerationTokenUsage(generationTokenUsage);
-    const generationRequestCount = generationTokenUsage.numRequests ?? 0;
-    const generation = {
-      id: options.generationRunId ?? randomUUID(),
-      generatedAt: new Date().toISOString(),
-      ...(hasUsage && { tokenUsage: generationTokenUsage }),
+    const tokenUsage = hasGenerationTokenUsage(generationTokenUsage)
+      ? generationTokenUsage
+      : undefined;
+    const generationMetadata = {
+      ...(tokenUsage && { generationTokenUsage: tokenUsage }),
+      generation: {
+        id: options.generationRunId ?? randomUUID(),
+        generatedAt: new Date().toISOString(),
+        ...(tokenUsage && { tokenUsage }),
+      },
     };
-    if (generationRequestCount > 0) {
+    const generationRequestCount = generationTokenUsage.numRequests ?? 0;
+    if (tokenUsage && generationRequestCount > 0) {
       const hasReportedGenerationTokens =
         (generationTokenUsage.total ?? 0) > 0 ||
         (generationTokenUsage.prompt ?? 0) > 0 ||
@@ -916,8 +921,7 @@ async function doGenerateRedteamInternal(
           ...(configPath && redteamTests.length > 0
             ? { configHash: await getConfigHash(configPath, options) }
             : { configHash: 'force-regenerate' }),
-          ...(hasUsage && { generationTokenUsage }),
-          generation,
+          ...generationMetadata,
           ...(pluginSeverityOverridesId ? { pluginSeverityOverridesId } : {}),
         },
       };
@@ -986,8 +990,7 @@ async function doGenerateRedteamInternal(
       existingConfig.metadata = {
         ...existingMetadata,
         configHash: await getConfigHash(configPath, options),
-        ...(hasUsage && { generationTokenUsage }),
-        generation,
+        ...generationMetadata,
       };
       const author = getAuthor();
       const userEmail = getUserEmail();
@@ -1029,10 +1032,7 @@ async function doGenerateRedteamInternal(
         {
           ...(options.description ? { description: options.description } : {}),
           ...(parsedConfig.data.frameworks && { redteam: updatedRedteamConfig }),
-          metadata: {
-            ...(hasUsage && { generationTokenUsage }),
-            generation,
-          },
+          metadata: generationMetadata,
           tests: redteamTests,
         },
         'redteam.yaml',

@@ -506,38 +506,47 @@ export function accumulateResponseTokenUsage(
   });
 }
 
-function readGenerationUsage({
-  attacker: _attacker,
-  assertions: _assertions,
-  generation: _generation,
-  incurredTokenUsage,
-  ...logical
-}: TokenUsage) {
+function getUsageCounters(usage: TokenUsage | undefined): number[] {
+  return [...Object.values(usage ?? {}), ...Object.values(usage?.completionDetails ?? {})].filter(
+    (value): value is number => typeof value === 'number',
+  );
+}
+
+function readGenerationUsage(update: unknown) {
+  const parsed = BaseTokenUsageSchema.safeParse(update);
+  if (!parsed.success) {
+    return undefined;
+  }
+
+  const {
+    attacker: logicalAttacker,
+    assertions: logicalAssertions,
+    generation: logicalGeneration,
+    incurredTokenUsage,
+    ...logical
+  } = parsed.data;
   const { attacker, assertions, generation, ...direct } = incurredTokenUsage ?? {};
   const billed = incurredTokenUsage && [direct, attacker, assertions, generation];
-  const counters = [logical, ...(billed ?? [])]
-    .flatMap((part) => [
-      ...Object.values(part ?? {}),
-      ...Object.values(part?.completionDetails ?? {}),
-    ])
-    .filter((value) => typeof value === 'number');
+  const counters = [logical, ...(billed ?? [])].flatMap(getUsageCounters);
   if (
     !counters.some((value) => value > 0) ||
-    counters.some((value) => !Number.isFinite(value) || value < 0)
+    [
+      ...counters,
+      ...[logicalAttacker, logicalAssertions, logicalGeneration].flatMap(getUsageCounters),
+    ].some((value) => value < 0)
   ) {
     return undefined;
   }
   return { logical, billed };
 }
 
-export function hasGenerationTokenUsage(usage: TokenUsage): boolean {
+export function hasGenerationTokenUsage(usage: unknown): boolean {
   return Boolean(readGenerationUsage(usage));
 }
 
 /** Attribute all billed generation work to generation, without inflating target probes. */
 export function accumulateGenerationTokenUsage(target: TokenUsage, update: unknown): boolean {
-  const parsed = BaseTokenUsageSchema.safeParse(update);
-  const usage = parsed.success && readGenerationUsage(parsed.data);
+  const usage = readGenerationUsage(update);
   if (!usage) {
     return false;
   }
