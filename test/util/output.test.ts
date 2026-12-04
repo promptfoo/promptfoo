@@ -370,7 +370,16 @@ describe('writeOutput', () => {
       const restoreEnv = mockProcessEnv(
         Object.fromEntries(Object.keys(flags).map((key) => [key, String(!strip)])),
       );
+      const grader = { id: 'echo', prompts: ['private-nested-selector'] };
+      const application = { prompts: ['ordinary-map-application'] };
+      const graderMap = {
+        text: grader,
+        label: 'ordinary map label',
+        config: { prompts: ['ordinary map configuration'] },
+        application,
+      };
       const testCase = {
+        options: { provider: graderMap },
         vars: { input: 'private-input' },
         metadata: { note: 'private-note' },
         providerOutput: 'private-output',
@@ -394,10 +403,25 @@ describe('writeOutput', () => {
           ],
         },
       ]);
-      const eval_ = new Eval({ env: flags, tests: [testCase], prompts: ['private-config-prompt'] });
+      const provider = { id: 'echo', prompts: ['private-provider-selector'] };
+      const providerPromptMap = { echo: ['private-explicit-selector'] };
+      const config = {
+        providerPromptMap,
+        env: flags,
+        tests: [testCase],
+        prompts: ['private-config-prompt'],
+        providers: [provider],
+      };
+      const eval_ = new Eval(config);
       await eval_.addResult(
         createEvaluateResult({
-          prompt: { raw: 'private-prompt', template: 'private-template', label: 'label' },
+          prompt: {
+            raw: 'private-prompt',
+            template: 'private-template',
+            label: 'label',
+            config: { provider: grader },
+          },
+          provider,
           testCase,
           response: { output: 'private-output', raw: 'private-raw-output' },
           metadata: { note: 'private-note' },
@@ -418,8 +442,13 @@ describe('writeOutput', () => {
         expect(JSON.stringify(resultsFile).includes('private-')).toBe(!strip);
         const output = await createOutputData(eval_, null);
         expect(JSON.stringify(output).includes('private-')).toBe(!strip);
+        expect(Object.hasOwn(output.config, 'providerPromptMap')).toBe(!strip);
         expect(output.results.results[0]).toMatchObject({ success: true, score: 1 });
+        expect(output.config).toMatchObject({
+          tests: [{ options: { provider: { application, config: graderMap.config } } }],
+        });
         if (!strip) {
+          expect(output.config).toMatchObject({ providerPromptMap });
           expect(output.results.results[0]).toMatchObject({
             prompt: { raw: 'private-prompt' },
             testCase,
@@ -441,8 +470,13 @@ describe('writeOutput', () => {
             .join('');
           expect(contents, extension).not.toBe('');
           expect(contents.includes('private-'), extension).toBe(!strip);
+          expect(contents, extension).toContain('ordinary-map-application');
         }
 
+        expect(grader.prompts).toEqual(['private-nested-selector']);
+        expect(provider.prompts).toEqual(['private-provider-selector']);
+        expect(eval_.config.providers).toEqual([provider]);
+        expect(eval_.config).toMatchObject({ providerPromptMap });
         expect(eval_.config.tests).toEqual([testCase]);
         expect(eval_.config.prompts).toEqual(['private-config-prompt']);
         expect(eval_.prompts[0].template).toBe('private-template');
@@ -1749,54 +1783,46 @@ describe('writeOutput', () => {
     expect(fsPromises.rename).toHaveBeenCalledWith(expect.stringMatching(/\.tmp$/), outputPath);
   });
 
-  it('keeps newly streamed retry rows ahead of stale persisted rows after a save failure', async () => {
-    const outputPath = 'output.jsonl';
-    const staleResult: EvaluateResult = {
+  it('recovers healthy and redirected reports while preserving an unreadable original', async () => {
+    const stale = createEvaluateResult({
       success: false,
-      failureReason: ResultFailureReason.ERROR,
       score: 0,
-      namedScores: {},
-      latencyMs: 100,
-      provider: { id: 'provider' },
-      prompt: { raw: 'Test prompt', label: 'Test prompt' },
+      failureReason: ResultFailureReason.ERROR,
       response: { error: 'stale persisted error' },
-      vars: {},
-      promptIdx: 0,
-      testIdx: 0,
-      testCase: {},
-      promptId: 'prompt',
-    };
-    const retriedResult: EvaluateResult = {
-      ...staleResult,
-      success: true,
-      failureReason: ResultFailureReason.NONE,
-      score: 1,
-      response: { output: 'fresh streamed retry' },
-    };
-    const eval_ = new Eval({});
-    eval_.recordResultPersistenceFailure(retriedResult);
-    vi.mocked(fsPromises.readFile).mockResolvedValue(
-      `${JSON.stringify(staleResult)}\n${JSON.stringify(retriedResult)}\n`,
-    );
-    vi.spyOn(eval_, 'fetchResultsBatched').mockImplementation(async function* () {
-      yield [staleResult as any];
     });
+    const retry = createEvaluateResult({ response: { output: 'fresh retry' } });
+    const streamed = createEvaluateResult({ testIdx: 1, response: { output: 'streamed only' } });
+    const record = new Eval({ outputPath: ['blocked.jsonl', 'healthy.jsonl'] });
+    record.recordResultPersistenceFailure(retry);
+    vi.spyOn(record, 'fetchResultsBatched').mockImplementation(async function* () {
+      yield [stale as any];
+    });
+    const error = new Error('EACCES: blocked.jsonl');
+    vi.mocked(fsPromises.readFile)
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce([stale, retry, streamed].map((row) => JSON.stringify(row)).join('\n'));
 
-    await writeOutput(outputPath, eval_, null);
-
-    const written = vi.mocked(fsPromises.appendFile).mock.calls[0][1] as string;
-    expect(
-      written
-        .trim()
-        .split(/\r?\n/)
-        .map((line) => JSON.parse(line)),
-    ).toEqual([
-      expect.objectContaining({
+    await expect(
+      writeMultipleOutputs(['./blocked.jsonl', 'healthy.jsonl', 'redirected.jsonl'], record, null),
+    ).rejects.toMatchObject({ errors: [error] });
+    expect(fsPromises.readFile).toHaveBeenCalledTimes(2);
+    const targets = vi.mocked(fsPromises.rename).mock.calls.map(([, destination]) => destination);
+    expect(targets.sort()).toEqual(['healthy.jsonl', 'redirected.jsonl']);
+    expect(fsPromises.appendFile).toHaveBeenCalledTimes(2);
+    const [[, healthy], [, redirected]] = vi.mocked(fsPromises.appendFile).mock.calls;
+    expect(healthy).toEqual(redirected);
+    const rows = String(healthy)
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    expect(rows).toMatchObject([
+      {
         failureReason: ResultFailureReason.NONE,
-        response: { output: 'fresh streamed retry' },
+        response: { output: 'fresh retry' },
         score: 1,
         success: true,
-      }),
+      },
+      { testIdx: 1, response: { output: 'streamed only' } },
     ]);
   });
 
