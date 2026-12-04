@@ -810,6 +810,41 @@ describe('tokenUsageUtils', () => {
       });
     });
 
+    it('uses reported incurred work ahead of legacy cache inference', () => {
+      const target = createEmptyTokenUsage();
+
+      accumulateGradingResponseTokenUsage(target, {
+        tokenUsage: {
+          total: 25,
+          cached: 25,
+          numRequests: 0,
+          incurredTokenUsage: { total: 5, numRequests: 1 },
+        },
+      });
+
+      expect(target.assertions).toMatchObject({ total: 25, numRequests: 1 });
+      expect(target.incurredTokenUsage?.assertions).toMatchObject({ total: 5, numRequests: 1 });
+    });
+
+    it.each([undefined, 'Grader failed after cached work'])(
+      'preserves explicit zero incurred requests (error: %s)',
+      (error) => {
+        const target = createEmptyTokenUsage();
+
+        accumulateGradingResponseTokenUsage(target, {
+          error,
+          tokenUsage: {
+            total: 25,
+            numRequests: 1,
+            incurredTokenUsage: { total: 0, numRequests: 0 },
+          },
+        });
+
+        expect(target.assertions).toMatchObject({ total: 25, numRequests: 1 });
+        expect(target.incurredTokenUsage?.assertions).toMatchObject({ total: 0, numRequests: 0 });
+      },
+    );
+
     it('keeps earlier incurred work when a later task fails before sending', () => {
       const target = createEmptyTokenUsage();
       accumulateGradingResponseTokenUsage(target, { tokenUsage: { total: 5, numRequests: 1 } });

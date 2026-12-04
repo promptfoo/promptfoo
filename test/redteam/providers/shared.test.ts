@@ -157,6 +157,21 @@ describe('shared redteam provider utilities', () => {
       expect(tokenUsage).not.toHaveProperty('numRequests');
     });
 
+    it('preserves the incurred ledger for nested blocking-analysis usage', () => {
+      const tokenUsage: TokenUsage = {};
+
+      accumulateUnblockingTokenUsage(tokenUsage, {
+        attempted: true,
+        tokenUsage: {
+          assertions: { total: 34, numRequests: 1 },
+          incurredTokenUsage: { assertions: { total: 0, numRequests: 0 } },
+        },
+      });
+
+      expect(tokenUsage.assertions).toMatchObject({ total: 34, numRequests: 1 });
+      expect(tokenUsage.incurredTokenUsage?.assertions).toMatchObject({ total: 0, numRequests: 0 });
+    });
+
     it('omits disabled unblocking tasks and keeps cached tasks out of incurred usage', () => {
       const disabledUsage = {};
       accumulateUnblockingTokenUsage(disabledUsage, { attempted: false });

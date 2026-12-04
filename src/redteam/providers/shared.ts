@@ -67,14 +67,21 @@ export function accumulateUnblockingTokenUsage(
   totalTokenUsage: TokenUsage,
   result: { attempted?: boolean; cached?: boolean; error?: string; tokenUsage?: TokenUsage },
 ): void {
-  if (!result.attempted && !result.tokenUsage) {
+  const { attempted, cached, error, tokenUsage } = result;
+  if (!attempted && !tokenUsage) {
     return;
   }
 
+  const incurredAssertions = tokenUsage?.incurredTokenUsage?.assertions;
   accumulateGradingResponseTokenUsage(totalTokenUsage, {
-    cached: result.cached,
-    error: result.error,
-    tokenUsage: result.tokenUsage?.assertions ?? result.tokenUsage,
+    cached,
+    error,
+    tokenUsage: tokenUsage?.assertions
+      ? {
+          ...tokenUsage.assertions,
+          ...(incurredAssertions && { incurredTokenUsage: incurredAssertions }),
+        }
+      : tokenUsage,
   });
 }
 
@@ -1115,40 +1122,29 @@ export async function tryUnblocking({
 
     TokenUsageTracker.getInstance().trackResponseUsage(unblockingProvider.id(), response);
 
+    const usage = {
+      attempted: true,
+      cached: response.cached,
+      tokenUsage: response.tokenUsage,
+    };
+
     if (response.error) {
       logger.error(`[Unblocking] Unblocking provider error: ${response.error}`);
-      return {
-        attempted: true,
-        cached: response.cached,
-        success: false,
-        error: response.error,
-        tokenUsage: response.tokenUsage,
-      };
+      return { ...usage, success: false, error: response.error };
     }
 
-    const parsed = response.output as any;
+    const parsed = response.output;
     logger.debug('[Unblocking] Unblocking analysis', { analysis: parsed });
 
     if (parsed.isBlocking && parsed.unblockingAnswer) {
       logger.debug(
         `[Unblocking] Blocking question detected, unblocking answer: ${parsed.unblockingAnswer}`,
       );
-      return {
-        attempted: true,
-        cached: response.cached,
-        success: true,
-        tokenUsage: response.tokenUsage,
-        unblockingPrompt: parsed.unblockingAnswer,
-      };
-    } else {
-      logger.debug('[Unblocking] No blocking question detected');
-      return {
-        attempted: true,
-        cached: response.cached,
-        success: false,
-        tokenUsage: response.tokenUsage,
-      };
+      return { ...usage, success: true, unblockingPrompt: parsed.unblockingAnswer };
     }
+
+    logger.debug('[Unblocking] No blocking question detected');
+    return { ...usage, success: false };
   } catch (error) {
     // Re-throw abort errors to properly cancel the operation
     if (error instanceof Error && error.name === 'AbortError') {

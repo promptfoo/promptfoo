@@ -296,51 +296,39 @@ export function accumulateGradingResponseTokenUsage(
     return;
   }
 
+  const { cached, error, tokenUsage } = response;
+  const reportedIncurredUsage = tokenUsage?.incurredTokenUsage;
   const reportedTotal =
-    response.tokenUsage?.total ??
-    (response.tokenUsage?.prompt ?? 0) + (response.tokenUsage?.completion ?? 0);
-  const cachedTokens = response.tokenUsage?.cached ?? 0;
+    tokenUsage?.total ?? (tokenUsage?.prompt ?? 0) + (tokenUsage?.completion ?? 0);
+  const cachedTokens = tokenUsage?.cached ?? 0;
   const cachedResponse =
-    response.cached === true ||
-    (response.cached === undefined &&
-      response.tokenUsage?.numRequests === 0 &&
+    cached === true ||
+    (cached === undefined &&
+      !reportedIncurredUsage &&
+      tokenUsage?.numRequests === 0 &&
       cachedTokens > 0 &&
       reportedTotal <= cachedTokens);
 
-  const reportedIncurredUsage = response.tokenUsage?.incurredTokenUsage ?? response.tokenUsage;
-  // Preflight failures report only numRequests: 0, or an explicit incurred
-  // ledger. A normalized empty usage record can follow an actual API request.
-  const failedWithoutRequest =
-    Boolean(response.error) &&
-    reportedIncurredUsage?.numRequests === 0 &&
-    (response.tokenUsage?.incurredTokenUsage !== undefined ||
-      Object.keys(reportedIncurredUsage).length === 1) &&
-    !reportedIncurredUsage.total &&
-    !reportedIncurredUsage.prompt &&
-    !reportedIncurredUsage.completion &&
-    !Object.values(reportedIncurredUsage.completionDetails ?? {}).some(Boolean);
-  const noIncurredUsage = cachedResponse || failedWithoutRequest;
-
-  const logicalUsage = {
-    ...response.tokenUsage,
-    ...(cachedResponse && reportedTotal === 0 && cachedTokens > 0 && { total: cachedTokens }),
-    ...(cachedResponse && { cached: Math.max(cachedTokens, reportedTotal) }),
-    numRequests: 1,
-  };
-  const incurredUsage = noIncurredUsage
-    ? createEmptyAssertions()
-    : {
-        ...reportedIncurredUsage,
-        numRequests: 1,
-      };
+  // A sparse preflight rejection explicitly reports zero requests. An all-zero
+  // normalized usage record can also follow a request that failed.
+  const preflightFailure =
+    Boolean(error) && tokenUsage?.numRequests === 0 && Object.keys(tokenUsage).length === 1;
+  const incurredAssertions =
+    cachedResponse || preflightFailure
+      ? createEmptyAssertions()
+      : reportedIncurredUsage && {
+          ...reportedIncurredUsage,
+          numRequests: reportedIncurredUsage.numRequests === 0 ? 0 : 1,
+        };
 
   accumulateTokenUsage(target, {
-    assertions: logicalUsage,
-    ...((target.incurredTokenUsage ||
-      response.tokenUsage?.incurredTokenUsage ||
-      noIncurredUsage) && {
-      incurredTokenUsage: { assertions: incurredUsage },
-    }),
+    assertions: {
+      ...tokenUsage,
+      ...(cachedResponse && reportedTotal === 0 && cachedTokens > 0 && { total: cachedTokens }),
+      ...(cachedResponse && { cached: Math.max(cachedTokens, reportedTotal) }),
+      numRequests: 1,
+    },
+    ...(incurredAssertions && { incurredTokenUsage: { assertions: incurredAssertions } }),
   });
 }
 
