@@ -74,6 +74,19 @@ describe('ephemeral agent lifecycle', () => {
     },
   );
 
+  it('lets queued cleanup cancel ephemeral agent creation before sending a request', async () => {
+    const provider = createProvider();
+    const call = provider.callApi('hello');
+    const cleanup = Promise.resolve().then(() => provider.cleanup());
+
+    await cleanup;
+    expect((await call).error).toContain('aborted');
+    expect(client.post).not.toHaveBeenCalled();
+    expect(client.delete).not.toHaveBeenCalled();
+
+    expect((await provider.callApi('again')).metadata?.agentId).toBe('owned-1');
+  });
+
   it('aborts pending creation during cleanup and can create a new agent later', async () => {
     let creationStarted!: () => void;
     const started = new Promise<void>((resolve) => {

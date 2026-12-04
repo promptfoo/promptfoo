@@ -189,6 +189,11 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
     if (this.ephemeralAgentId) {
       return this.ephemeralAgentId;
     }
+    if (!this.agentCreationPromise) {
+      // Let queued cleanup cancel this call before it sends a non-idempotent create request.
+      await Promise.resolve();
+      providerRegistry.throwIfResourceUseAborted(signal);
+    }
     if (this.agentCreationController.signal.aborted) {
       // A cancelled caller can be followed by a new call before the old fetch's
       // rejection handler runs. Retire that promise before admitting a replacement.
