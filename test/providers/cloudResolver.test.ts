@@ -24,8 +24,16 @@ afterEach(() => {
 });
 
 describe('prepared cloud provider loading', () => {
+  it('rejects direct exec selection by a cloud target', async () => {
+    await expect(
+      withCloudProviderResolver(
+        () => ({ id: 'exec:fixture' }),
+        () => loadApiProviders([cloudPath]),
+      ),
+    ).rejects.toThrow('Cloud targets cannot select exec providers');
+  });
+
   it.each([
-    'exec:fixture',
     'python:fixture.py',
     'golang:fixture.go',
     'ruby:fixture.rb',

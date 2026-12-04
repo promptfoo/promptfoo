@@ -944,12 +944,12 @@ export async function resolveConfigs(
         resolveLoadedConfig(
           cmdObj,
           fileConfig,
-          defaultConfig,
+          localDefaults,
           promptReferenceSources,
           type,
           testSources,
           promptBasePaths,
-          cloudConfig !== undefined,
+          cloudConfig,
         ),
       ),
     ),
@@ -982,13 +982,14 @@ function stringifyEnvValues(env: UnifiedConfig['env']): TestSuite['env'] {
 async function resolveLoadedConfig(
   cmdObj: Partial<CommandLineOptions>,
   fileConfig: Partial<UnifiedConfig>,
-  defaultConfig: Partial<UnifiedConfig>,
+  localDefaults: Partial<UnifiedConfig>,
   promptReferenceSources: PromptReferenceSource[],
   type?: 'DatasetGeneration' | 'AssertionGeneration',
   testSources?: TestSource[],
   promptBasePaths?: string[],
-  fromCloud = false,
+  cloudConfig?: UnifiedConfig,
 ) {
+  const defaultConfig = cloudConfig ?? localDefaults;
   const configPaths = cmdObj.config;
   // Standalone assertion mode
   if (cmdObj.assertions) {
@@ -1026,7 +1027,7 @@ async function resolveLoadedConfig(
   // Use base path in cases where path was supplied in the config file
   const basePath = path.resolve(
     fileConfig.basePath ??
-      (fromCloud ? undefined : defaultConfig.basePath) ??
+      localDefaults.basePath ??
       (configPaths ? path.dirname(configPaths[0]) : ''),
   );
   let commandLineOptions = normalizeConfiguredCommandLineOptions(
@@ -1177,7 +1178,8 @@ async function resolveLoadedConfig(
   let parsedPrompts: Prompt[];
   // A persisted cloud prompt stays literal even if it happens to match a local path on replay.
   const savedInline = config.metadata?.__promptfoo?.inlinePrompts === true;
-  const inline = !cmdObj.prompts && !cmdObj.assertions && (fromCloud || savedInline);
+  const inline =
+    !cmdObj.prompts && !cmdObj.assertions && (cloudConfig !== undefined || savedInline);
   if (inline !== savedInline) {
     config.metadata = {
       ...config.metadata,
@@ -1189,8 +1191,9 @@ async function resolveLoadedConfig(
   } else if (inline) {
     parsedPrompts = readCloudPrompts(config.prompts);
   } else {
+    // Only local configuration sources may reach the file prompt resolver.
     parsedPrompts = await readPrompts(
-      config.prompts,
+      fileConfig.prompts || localDefaults.prompts || [],
       basePath,
       path.relative(process.cwd(), basePath),
       cmdObj.assertions ? undefined : promptBasePaths,

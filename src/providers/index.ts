@@ -187,6 +187,10 @@ async function createApiProvider(
       );
     }
 
+    if (resolvedCloudPath.startsWith('exec:')) {
+      throw new Error('Cloud targets cannot select exec providers');
+    }
+
     // Merge local config overrides with cloud provider config
     // Local config takes precedence to allow per-eval customization
     const mergedOptions: ProviderOptions = {

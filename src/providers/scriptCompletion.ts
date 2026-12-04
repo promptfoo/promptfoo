@@ -24,6 +24,7 @@ function stripText(text: string | Buffer) {
 }
 
 export function parseScriptParts(scriptPath: string): string[] {
+  requireLocalCommand(scriptPath);
   const scriptPartsRegex = /[^\s"']+|"([^"]*)"|'([^']*)'/g;
   let match;
   const scriptParts = [];
