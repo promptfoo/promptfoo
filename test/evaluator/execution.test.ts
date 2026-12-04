@@ -1791,6 +1791,29 @@ describeEvaluator('evaluator execution control', () => {
       );
     }
   });
+  it('leaves an Echo case resumable when CLI pause interrupts its provider delay', async () => {
+    const controller = new AbortController();
+    const provider = new EchoProvider({ delay: 1000 });
+    const callEcho = provider.callApi.bind(provider);
+    const call = vi.spyOn(provider, 'callApi').mockImplementation((input, context, options) => {
+      const pending = callEcho(input, context, options);
+      controller.abort(new Error('CLI paused during Echo delay'));
+      return pending;
+    });
+    const testSuite: TestSuite = {
+      providers: [provider],
+      prompts: [toPrompt('Echo pause')],
+      tests: [{}],
+    };
+    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
+
+    await evaluate(testSuite, evalRecord, { maxConcurrency: 1, pauseSignal: controller.signal });
+
+    expect(call).toHaveBeenCalledOnce();
+    expect(await evalRecord.getResults()).toEqual([]);
+    expect(await EvalResult.getCompletedIndexPairs(evalRecord.id)).toEqual(new Set());
+  });
+
   it('retains completed nested target work when a CLI pause interrupts the strategy', async () => {
     const controller = new AbortController();
     const target: ApiProvider = {
