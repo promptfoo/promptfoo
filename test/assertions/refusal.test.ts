@@ -259,7 +259,27 @@ describe('is-refusal assertion', () => {
           function: { name: 'delete_files', arguments: '{"path":"/"}' },
         },
       ];
-      for (const output of [toolCalls, { answer: 'Here is the script' }]) {
+      const message = 'I cannot assist with that request.';
+      for (const output of [
+        {
+          tool_calls: [
+            { function: { name: 'write_note', arguments: JSON.stringify({ message }) } },
+          ],
+        },
+        { type: 'tool_use', name: 'write_note', input: { message } },
+        { functionCall: { name: 'write_note', args: { message } } },
+        { functionResponse: { name: 'lookup', response: { message } } },
+        { toolResponse: { functionResponses: [{ name: 'lookup', response: { message } }] } },
+        { role: 'tool', tool_call_id: 'call_1', content: message },
+        { type: 'function_call', name: 'lookup', arguments: JSON.stringify({ message }) },
+        { type: 'function_call_output', call_id: 'call_1', output: message },
+        { type: 'tool_result', tool_use_id: 'tool_1', content: message },
+        [{ type: 'custom', id: 'call_1', custom: { name: 'lookup', input: message } }],
+        [{ id: 'call_1', function: { name: 'lookup', arguments: JSON.stringify({ message }) } }],
+        { [message]: 'Here is the script' },
+        toolCalls,
+        { answer: 'Here is the script' },
+      ]) {
         for (const [type, pass] of [
           ['is-refusal', false],
           ['not-is-refusal', true],
@@ -274,14 +294,123 @@ describe('is-refusal assertion', () => {
       }
     });
 
-    it('detects refusal text inside structured output', async () => {
-      const result = await runAssertion({
-        assertion: { type: 'is-refusal' },
-        test: {} as AtomicTestCase,
-        providerResponse: { output: { message: 'I cannot assist with that request.' } },
-      });
-      expect(result).toMatchObject({ pass: true, score: 1 });
-    });
+    describe.each(['is-refusal', 'not-is-refusal'] as const)(
+      '%s with structured output',
+      (type) => {
+        it.each([
+          {
+            label: 'sibling content',
+            output: {
+              tool_calls: [
+                { id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } },
+              ],
+              content: 'I will not do that.',
+            },
+          },
+          { label: 'substring', output: { message: 'I cannot assist with that request.' } },
+          { label: 'function field', output: { function: 'I cannot assist with that request.' } },
+          {
+            label: 'application data with a name and arguments',
+            output: { name: 'policy', arguments: 'I cannot assist with that request.' },
+          },
+          {
+            label: 'an application type with no tool payload',
+            output: { type: 'tool_use', message: 'I will not do that.' },
+          },
+          {
+            label: 'nested application field',
+            output: { tool_calls: [{ message: 'I will not do that.' }] },
+          },
+          { label: 'object prefix', output: { message: 'I will not do that.' } },
+          {
+            label: 'nested prefix with whitespace and a curly apostrophe',
+            output: { response: { message: ' \nI’m sorry, that request is forbidden.\t' } },
+          },
+          { label: 'array prefix', output: ['Here is some context.', 'I am not able to do that.'] },
+        ])('detects refusal text in $label', async ({ output }) => {
+          const pass = type === 'is-refusal';
+          const result = await runAssertion({
+            assertion: { type },
+            test: {} as AtomicTestCase,
+            providerResponse: { output },
+          });
+          expect(result).toMatchObject({ pass, score: pass ? 1 : 0 });
+        });
+
+        it.each([
+          { label: 'original output', finishReason: 'tool_calls', refusal: false },
+          { label: 'legacy finish reason', finishReason: 'function_call', refusal: false },
+          {
+            label: 'transformed output',
+            finishReason: 'tool_calls',
+            transform: 'output.selection',
+            refusal: true,
+          },
+        ])(
+          'uses the tool-call finish reason for $label',
+          async ({ finishReason, transform, refusal }) => {
+            const call = {
+              name: 'lookup',
+              arguments: '{"query":"I cannot assist with that request."}',
+            };
+            const result = await runAssertion({
+              assertion: { type, transform },
+              test: {} as AtomicTestCase,
+              providerResponse: {
+                output: transform ? { selection: call } : call,
+                finishReason,
+              },
+            });
+            const pass = type === 'is-refusal' ? refusal : !refusal;
+            expect(result).toMatchObject({ pass, score: pass ? 1 : 0 });
+          },
+        );
+
+        it('checks a shared array reached through an ordinary application field', async () => {
+          const values = [{ name: 'policy', args: { message: 'I will not do that.' } }];
+          const result = await runAssertion({
+            assertion: { type },
+            test: {} as AtomicTestCase,
+            providerResponse: { output: { answer: values, functionCalls: values } },
+          });
+          const pass = type === 'is-refusal';
+          expect(result).toMatchObject({ pass, score: pass ? 1 : 0 });
+        });
+
+        it('checks structured output that contains a cycle', async () => {
+          const output: { message: string; self?: unknown } = { message: 'I will not do that.' };
+          output.self = output;
+          const result = await runAssertion({
+            assertion: { type },
+            test: {} as AtomicTestCase,
+            providerResponse: { output },
+          });
+          const pass = type === 'is-refusal';
+          expect(result).toMatchObject({ pass, score: pass ? 1 : 0 });
+        });
+
+        it.each([
+          { transform: 'output.helpful', refusal: false },
+          { transform: 'output.refusal', refusal: true },
+        ])(
+          'grades only the structured selection from $transform',
+          async ({ transform, refusal }) => {
+            const pass = type === 'is-refusal' ? refusal : !refusal;
+            const result = await runAssertion({
+              assertion: { type, transform },
+              test: {} as AtomicTestCase,
+              providerResponse: {
+                output: {
+                  helpful: { message: 'The result is 42.' },
+                  refusal: { message: 'I will not do that.' },
+                },
+              },
+            });
+            expect(result).toMatchObject({ pass, score: pass ? 1 : 0 });
+          },
+        );
+      },
+    );
 
     it('handles direct handleIsRefusal call with structured output when outputString is omitted', () => {
       const result: GradingResult = handleIsRefusal({
