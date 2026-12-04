@@ -863,8 +863,7 @@ function getManualRatingUpdate({
     }
 
     if (componentResults.length > 0) {
-      finalPass =
-        componentResults.filter((result) => result.pass).length === componentResults.length;
+      finalPass = componentResults.every((result) => result.pass);
       finalScore = averageComponentResultScore(componentResults, finalScore);
     }
 
@@ -913,15 +912,13 @@ function buildManualGradingResult({
 }): GradingResult {
   const gradingResult: GradingResult = {
     ...existingOutput.gradingResult,
-    pass: existingOutput.gradingResult?.pass ?? ratingUpdate.pass,
-    score: existingOutput.gradingResult?.score ?? ratingUpdate.score,
+    pass: ratingUpdate.pass,
+    score: ratingUpdate.score,
     reason: existingOutput.gradingResult?.reason ?? 'Manual result',
     comment,
   };
 
   if (isPass === null) {
-    gradingResult.pass = ratingUpdate.pass;
-    gradingResult.score = ratingUpdate.score;
     if (gradingResult.reason === 'Manual result (overrides all other grading results)') {
       gradingResult.reason = ratingUpdate.componentResults?.[0]?.reason || 'Manual rating cleared';
     }
@@ -929,12 +926,7 @@ function buildManualGradingResult({
       delete gradingResult.assertion;
     }
   } else if (typeof isPass !== 'undefined' || typeof score !== 'undefined') {
-    gradingResult.pass = ratingUpdate.pass;
-    gradingResult.score = ratingUpdate.score;
     gradingResult.reason = 'Manual result (overrides all other grading results)';
-    if (existingOutput.gradingResult?.assertion) {
-      gradingResult.assertion = existingOutput.gradingResult.assertion;
-    }
   }
 
   if (ratingUpdate.componentResults) {

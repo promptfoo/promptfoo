@@ -201,29 +201,26 @@ export default class EvalResult {
       }
       const { result, prompts } = row;
       const metrics = prompts?.[result.promptIdx]?.metrics;
-      if (!metrics) {
+      if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)) {
         return 'missing-metrics' as const;
       }
 
-      const gradingResult = { ...update };
-      const passChange = Number(gradingResult.pass) - Number(result.success);
-      const scoreChange = gradingResult.score - result.score;
+      const passChange = Number(update.pass) - Number(result.success);
+      const scoreChange = update.score - result.score;
       const stored = result.gradingResult?.componentResults;
       const previous = Array.isArray(stored)
         ? stored.filter((component) => component !== null && typeof component === 'object')
         : [];
-      if (gradingResult.componentResults === undefined) {
+      const { componentResults = previous } = update;
+      const gradingResult = { ...update, componentResults };
+      if (update.componentResults === undefined && (passChange || scoreChange)) {
+        const reason =
+          typeof update.reason === 'string'
+            ? update.reason
+            : 'Manual result (overrides all other grading results)';
         gradingResult.componentResults = previous.map((component) =>
-          (passChange || scoreChange) && component.assertion?.type === HUMAN_ASSERTION_TYPE
-            ? {
-                ...component,
-                pass: gradingResult.pass,
-                score: gradingResult.score,
-                reason:
-                  typeof gradingResult.reason === 'string'
-                    ? gradingResult.reason
-                    : 'Manual result (overrides all other grading results)',
-              }
+          component.assertion?.type === HUMAN_ASSERTION_TYPE
+            ? { ...component, pass: update.pass, score: update.score, reason }
             : component,
         );
       }
@@ -232,11 +229,29 @@ export default class EvalResult {
       const assertPassChange =
         updated.filter((component) => component.pass).length -
         previous.filter((component) => component.pass).length;
-      metrics.testPassCount += passChange;
-      metrics.testFailCount -= passChange;
-      metrics.score += scoreChange;
-      metrics.assertPassCount += assertPassChange;
-      metrics.assertFailCount += updated.length - previous.length - assertPassChange;
+      // The evaluator counts unsuccessful provider errors separately from assertion failures.
+      const nonPassingCount =
+        result.failureReason === ResultFailureReason.ERROR ? 'testErrorCount' : 'testFailCount';
+      const deltas = [
+        ['testPassCount', passChange],
+        [nonPassingCount, -passChange],
+        ['score', scoreChange],
+        ['assertPassCount', assertPassChange],
+        ['assertFailCount', updated.length - previous.length - assertPassChange],
+      ] as const;
+      let metricsChanged = false;
+      for (const [key, delta] of deltas) {
+        if (delta === 0) {
+          continue;
+        }
+        // An absent historical total cannot be inferred from a single row.
+        const current = metrics[key];
+        if (!Number.isFinite(current) || !Number.isFinite(current + delta)) {
+          return 'missing-metrics' as const;
+        }
+        metrics[key] = current + delta;
+        metricsChanged = true;
+      }
 
       const rating = {
         gradingResult: sanitizeGradingResultForDb(gradingResult),
@@ -245,7 +260,9 @@ export default class EvalResult {
         updatedAt: getCurrentTimestamp(),
       };
       await tx.update(evalResultsTable).set(rating).where(eq(evalResultsTable.id, id));
-      await tx.update(evalsTable).set({ prompts }).where(eq(evalsTable.id, evalId));
+      if (metricsChanged) {
+        await tx.update(evalsTable).set({ prompts }).where(eq(evalsTable.id, evalId));
+      }
       return new EvalResult({ ...result, ...rating, persisted: true });
     });
     if (saved instanceof EvalResult) {

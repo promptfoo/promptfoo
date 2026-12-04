@@ -1842,6 +1842,7 @@ describe('ResultsTable rating actions', () => {
     ['missing grade', undefined],
     ['legacy assertions', { reason: 'Legacy', componentResults: [{ pass: 'true' }] }],
     ['missing pass and score', { reason: 'Existing reason' }],
+    ['a stale grade verdict and score', { pass: true, score: 1, reason: 'Existing reason' }],
     [
       'empty assertions',
       { pass: false, score: 0.2, reason: 'Existing reason', componentResults: [] },

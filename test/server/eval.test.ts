@@ -391,6 +391,86 @@ describe('eval routes', () => {
       expect((await Eval.findById(eval_.id))?.prompts[result.promptIdx].metrics?.score).toBe(0.25);
     });
 
+    it('preserves partial legacy metrics on annotation and rejects a delta without a baseline', async () => {
+      const eval_ = await EvalFactory.create();
+      testEvalIds.add(eval_.id);
+      const [result] = await eval_.getResults();
+      invariant(result.id, 'Result ID is required');
+      const metrics = { testPassCount: 1, assertPassCount: 1, assertFailCount: null };
+      const prompts = JSON.stringify(eval_.prompts.map((prompt) => ({ ...prompt, metrics })));
+      const db = await getDb();
+      await db.run(sql`UPDATE evals SET prompts = ${prompts} WHERE id = ${eval_.id}`);
+      const url = `/api/eval/${eval_.id}/results/${result.id}/rating`;
+
+      const annotation = await api.post(url).send({ pass: true, score: 1, comment: 'Reviewed' });
+      expect(annotation.status).toBe(200);
+      expect(annotation.body.gradingResult.comment).toBe('Reviewed');
+      expect(annotation.body.gradingResult.componentResults).toEqual(
+        result.gradingResult?.componentResults,
+      );
+      expect((await Eval.findById(eval_.id))?.prompts[result.promptIdx].metrics).toEqual(metrics);
+
+      vi.mocked(updateSignalFile).mockClear();
+      const rating = await api.post(url).send({ pass: true, score: 0.5 });
+      expect(rating.status).toBe(400);
+      expect(rating.body).toEqual({ error: 'Prompt metrics not found' });
+      expect((await EvalResult.findById(result.id))?.gradingResult).toEqual(
+        annotation.body.gradingResult,
+      );
+      expect((await Eval.findById(eval_.id))?.prompts[result.promptIdx].metrics).toEqual(metrics);
+      expect(updateSignalFile).not.toHaveBeenCalled();
+    });
+
+    it('moves a rated provider error between the pass and error totals', async () => {
+      const eval_ = await EvalFactory.create({ numResults: 1, resultTypes: ['error'] });
+      testEvalIds.add(eval_.id);
+      const [result] = await eval_.getResults();
+      const metrics = eval_.prompts[result.promptIdx].metrics;
+      invariant(metrics, 'Metrics are required');
+      Object.assign(metrics, {
+        score: result.score,
+        testPassCount: 0,
+        testFailCount: 0,
+        testErrorCount: 1,
+      });
+      await eval_.save();
+      const url = `/api/eval/${eval_.id}/results/${result.id}/rating`;
+
+      for (const pass of [true, false]) {
+        const res = await api.post(url).send({ pass, score: Number(pass) });
+        expect(res.status).toBe(200);
+        expect(res.body.failureReason).toBe(result.failureReason);
+        expect((await Eval.findById(eval_.id))?.prompts[result.promptIdx].metrics).toEqual({
+          ...metrics,
+          score: Number(pass),
+          testPassCount: Number(pass),
+          testErrorCount: Number(!pass),
+        });
+      }
+    });
+
+    it('keeps both score deltas when two results for the same prompt are rated concurrently', async () => {
+      const eval_ = await EvalFactory.create();
+      testEvalIds.add(eval_.id);
+      const results = await eval_.getResults();
+
+      const responses = await Promise.all(
+        results.map((result, index) =>
+          api.post(`/api/eval/${eval_.id}/results/${result.id}/rating`).send({
+            pass: result.success,
+            score: index === 0 ? 0.25 : 0.5,
+          }),
+        ),
+      );
+
+      expect(responses.map((res) => res.status)).toEqual([200, 200]);
+      expect(responses.map((res) => res.body.score)).toEqual([0.25, 0.5]);
+      expect((await Eval.findById(eval_.id))?.prompts[0].metrics).toEqual({
+        ...eval_.prompts[0].metrics,
+        score: 0.75,
+      });
+    });
+
     it.each([
       { name: 'verdict', payload: { pass: false, score: 0 }, score: 0, passes: 0, failures: 2 },
       { name: 'score', payload: { pass: true, score: 0.25 }, score: 0.25, passes: 1, failures: 1 },
