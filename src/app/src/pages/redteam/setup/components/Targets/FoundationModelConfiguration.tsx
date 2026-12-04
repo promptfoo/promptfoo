@@ -17,7 +17,6 @@ import {
   isRejectedPrefixedMythosId,
   requiresBedrockAnthropicMessagesModel,
 } from '@promptfoo/providers/bedrock/routing';
-import { getOpenAiTokenLimitField } from '@promptfoo/providers/constants';
 import {
   DEFAULT_BEDROCK_TARGET_ID,
   DEFAULT_GOOGLE_TARGET_ID,
@@ -29,6 +28,7 @@ import {
 import { SetupSection } from '../SetupSection';
 import BedrockAuthentication from './BedrockAuthentication';
 import {
+  getFoundationOpenAiTokenLimitField,
   getVertexTokenLimit,
   getVertexTokenRoute,
   hasNativeTokenLimitFallback,
@@ -88,27 +88,12 @@ function resolveTokenLimit(
     !mode &&
     (usesNativeGoogleTokenLimit(modelId) ||
       (ownsNative && isVertexTextTarget(modelId) && !isVertexResponses));
-  const chatRoute =
-    !mode && (modelId.startsWith('openai:') || isAzureChatProviderId(modelId))
-      ? getVertexTokenRoute(modelId, config)
-      : undefined;
-  const openAiField = mode
-    ? undefined
-    : isVertexResponses
-      ? 'max_output_tokens'
-      : chatRoute === 'gpt6-chat' ||
-          chatRoute === 'max_completion_tokens' ||
-          chatRoute === 'azure-gpt6-chat' ||
-          chatRoute === 'azure-generated-chat'
-        ? 'max_completion_tokens'
-        : chatRoute === 'max_tokens' || isAzureChatProviderId(modelId)
-          ? undefined
-          : getOpenAiTokenLimitField(modelId, config);
+  const route = mode ? undefined : getVertexTokenRoute(modelId, config);
   const providerField = isNative
-    ? getVertexTokenRoute(modelId, config) === 'claude'
+    ? route === 'claude'
       ? 'max_tokens'
       : 'maxOutputTokens'
-    : openAiField;
+    : getFoundationOpenAiTokenLimitField(route);
   const key =
     providerField ??
     (mode === 'responses' || mode === 'runtime-responses'
@@ -446,14 +431,14 @@ const FoundationModelConfiguration = ({
           selectedTarget.id?.startsWith('openai:') &&
           getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === undefined &&
           tokenLimit == null));
+    const fillsMissingNativeLimit =
+      destination.native &&
+      destination.value === undefined &&
+      tokenLimit != null &&
+      destinationRoute !== getVertexTokenRoute(sourceId, selectedTarget.config);
     // An uncapped source must not erase existing native destination settings.
     if (
-      (tokenLimitKey !== destination.key ||
-        hasCompetingLimit ||
-        (completeDraft &&
-          (destinationRoute === 'other' || destinationRoute === 'google-legacy') &&
-          destination.value === undefined &&
-          tokenLimit != null)) &&
+      (tokenLimitKey !== destination.key || hasCompetingLimit || fillsMissingNativeLimit) &&
       !(
         retainedDraftSource &&
         !completeDraft &&

@@ -18,6 +18,7 @@ import CustomTargetConfiguration from './CustomTargetConfiguration';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
 import HttpEndpointConfiguration from './HttpEndpointConfiguration';
 import {
+  getFoundationOpenAiTokenLimitField,
   getVertexTokenLimit,
   getVertexTokenRoute,
   isBedrockAgentProviderId,
@@ -460,7 +461,9 @@ function ProviderConfigEditor({
       if (
         isVertexResponsesId(provider.id) ||
         (editorKind === 'vertex' &&
-          (provider.id?.startsWith('vertex:') || tokenRoute !== undefined))
+          (provider.id?.startsWith('vertex:') || tokenRoute !== undefined)) ||
+        (editorKind === 'foundation' &&
+          (usesNativeGoogleTokenLimit(provider.id) || isVertexTextTarget(provider.id)))
       ) {
         const limit = getVertexTokenLimit(structuredProvider);
         if (limit != null) {
@@ -477,35 +480,18 @@ function ProviderConfigEditor({
             errors.push('Max tokens must be greater than 0 and a whole number');
           }
         }
-      } else if (
-        editorKind === 'foundation' &&
-        (usesNativeGoogleTokenLimit(provider.id) || isVertexTextTarget(provider.id))
-      ) {
-        // Keep Foundation's positive-value rule on the native field actually shown.
-        const limit = getVertexTokenLimit(structuredProvider);
+      } else {
+        // Use the normal cap shown by Foundation, including its legacy fallback.
+        const { config } = structuredProvider;
+        const field = getFoundationOpenAiTokenLimitField(tokenRoute);
+        const normalLimit = field === undefined ? undefined : config[field];
+        const limit = normalLimit === undefined ? config.max_tokens : normalLimit;
         if (
           limit != null &&
           ((typeof limit !== 'number' && typeof limit !== 'string') || Number(limit) <= 0)
         ) {
           errors.push('Max tokens must be greater than 0');
         }
-      } else if (
-        editorKind === 'foundation' &&
-        ((provider.id?.startsWith('openai:') &&
-          (tokenRoute === 'gpt6-chat' || tokenRoute === 'max_completion_tokens')) ||
-          tokenRoute === 'azure-gpt6-chat' ||
-          tokenRoute === 'azure-generated-chat')
-      ) {
-        // Validate the normal field shown by Foundation, not a passthrough override.
-        const limit =
-          provider.config?.max_completion_tokens === undefined
-            ? provider.config?.max_tokens
-            : provider.config.max_completion_tokens;
-        if (limit != null && limit <= 0) {
-          errors.push('Max tokens must be greater than 0');
-        }
-      } else if (provider.config?.max_tokens !== undefined && provider.config.max_tokens <= 0) {
-        errors.push('Max tokens must be greater than 0');
       }
       // Validate that top_p is between 0 and 1 if provided
       if (

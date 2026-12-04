@@ -132,6 +132,19 @@ export function isAzureChatProviderId(id = '') {
   return (family === 'azure' || family === 'azureopenai') && api === 'chat';
 }
 
+/** Normal field displayed by Foundation for OpenAI and Azure. */
+export function getFoundationOpenAiTokenLimitField(route: ReturnType<typeof getVertexTokenRoute>) {
+  switch (route) {
+    case 'responses':
+      return 'max_output_tokens';
+    case 'gpt6-chat':
+    case 'max_completion_tokens':
+    case 'azure-gpt6-chat':
+    case 'azure-generated-chat':
+      return 'max_completion_tokens';
+  }
+}
+
 function tokenField(container: VertexConfig, key: TokenKey, fallback?: VertexCap) {
   const value: VertexCap = container[key] === undefined ? fallback : container[key];
   return { container, key, value };

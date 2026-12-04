@@ -279,9 +279,11 @@ describe('ProviderConfigEditor', () => {
       { name: 'zero numeric string', value: '0', valid: false },
       { name: 'negative numeric string', value: '-1', valid: false },
       { name: 'template', value: '{{ token_budget }}', valid: true },
-      { name: 'fraction', value: 1.5, valid: true },
-      { name: 'infinity', value: Infinity, valid: true },
-      { name: 'NaN', value: NaN, valid: true },
+      { name: 'fraction', value: 1.5, valid: false },
+      { name: 'fractional string', value: '1.5', valid: false },
+      { name: 'infinity', value: Infinity, valid: false },
+      { name: 'NaN', value: NaN, valid: false },
+      { name: 'unsafe integer', value: Number.MAX_SAFE_INTEGER + 1, valid: false },
     ])('validates an imported Google cap safely: $name', ({ value, valid }) => {
       const setError = vi.fn();
       let validate: (() => boolean) | undefined;
@@ -291,6 +293,31 @@ describe('ProviderConfigEditor', () => {
           setProvider={vi.fn()}
           setError={setError}
           providerType="google"
+          onValidationRequest={(validator) => {
+            validate = validator;
+          }}
+        />,
+      );
+      expect(validate?.()).toBe(valid);
+      expect(setError).toHaveBeenLastCalledWith(
+        valid ? null : 'Max tokens must be greater than 0 and a whole number',
+      );
+    });
+
+    it.each([
+      { max_output_tokens: -1, max_tokens: 64, valid: false },
+      { max_output_tokens: 64, max_tokens: -1, valid: true },
+      { max_output_tokens: null, max_tokens: -1, valid: true },
+    ])('validates the visible Foundation Responses cap ($max_output_tokens)', (row) => {
+      const { valid, ...config } = row;
+      const setError = vi.fn();
+      let validate: (() => boolean) | undefined;
+      renderWithProviders(
+        <ProviderConfigEditor
+          provider={{ id: 'openai:responses:gpt-6-luna', config }}
+          setProvider={vi.fn()}
+          setError={setError}
+          providerType="openai"
           onValidationRequest={(validator) => {
             validate = validator;
           }}

@@ -2317,6 +2317,28 @@ it.each([
   },
 );
 
+it('carries a Google passthrough cap into the Live API generation config', async () => {
+  renderEditor({
+    id: 'google:gemini-3.8-flash',
+    config: {
+      generationConfig: { topP: 0.8 },
+      passthrough: { generationConfig: { maxOutputTokens: 64, temperature: 0.4 } },
+    },
+  });
+  const id = 'google:live:gemini-3.8-live';
+  await page.getByLabelText('Model ID', { exact: false }).fill(id);
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(64);
+  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    id,
+    config: {
+      maxOutputTokens: 64,
+      generationConfig: { topP: 0.8 },
+      passthrough: { generationConfig: { maxOutputTokens: 64, temperature: 0.4 } },
+    },
+  });
+});
+
 it.each([
   {
     id: 'google:gemini-3.8-flash',
@@ -2414,7 +2436,6 @@ it.each([
   { value: 64, raw: -1 },
   { value: null, raw: undefined },
   { value: '{{ limit }}', raw: undefined },
-  { value: 64.5, raw: undefined },
 ])(
   'preserves allowed Google value $value independently of dormant raw $raw',
   async ({ value, raw }) => {
@@ -2875,18 +2896,23 @@ it.each([128, undefined])(
   },
 );
 
-it('recovers an imported Google cap after a controlled Save validation error', async () => {
+it.each([
+  { capValue: { toString: null }, displayed: '' },
+  { capValue: 64.5, displayed: '64.5' },
+])('recovers an invalid imported Google cap ($capValue)', async ({ capValue, displayed }) => {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
-  const initial = JSON.parse(
-    '{"id":"google:gemini-3.8-flash","label":"Imported native cap","config":{"maxOutputTokens":{"toString":null},"seed":7}}',
-  );
+  const initial = {
+    id: 'google:gemini-3.8-flash',
+    label: 'Imported native cap',
+    config: { maxOutputTokens: capValue, seed: 7 },
+  };
   flushSync(() => root?.render(<SavedProviderEditor initial={initial} />));
   await page.getByRole('button', { name: 'Edit Imported native cap' }).click();
   await page.getByRole('button', { name: /Advanced Configuration/ }).click();
   const cap = page.getByLabelText('Max Tokens');
-  expect((cap.element() as HTMLInputElement).value).toBe('');
+  expect((cap.element() as HTMLInputElement).value).toBe(displayed);
   const save = page.getByRole('button', { name: 'Save Changes' });
   await save.click();
   expect((save.element() as HTMLButtonElement).disabled).toBe(true);

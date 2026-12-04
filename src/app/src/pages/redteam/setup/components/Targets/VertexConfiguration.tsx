@@ -3,7 +3,6 @@ import { useRef, useState } from 'react';
 import { Button } from '@app/components/ui/button';
 import { Input } from '@app/components/ui/input';
 import { Label } from '@app/components/ui/label';
-import { getOpenAiTokenLimitField } from '@promptfoo/providers/constants';
 import {
   DEFAULT_VERTEX_TARGET_ID,
   VERTEX_RESPONSES_ID,
@@ -112,10 +111,7 @@ export default function VertexConfiguration({
     if (modelEditLimit.current) {
       return modelEditLimit.current.value;
     }
-    const foundationKey = getOpenAiTokenLimitField(sourceId, config) ?? 'max_tokens';
-    const sourceLimit = hasTokenLimitField
-      ? getVertexTokenLimit(capTarget)
-      : (config?.[foundationKey] ?? config?.max_tokens);
+    const sourceLimit = hasTokenLimitField ? getVertexTokenLimit(capTarget) : config?.max_tokens;
     return normalizeTokenLimitForTransfer(sourceLimit);
   };
 

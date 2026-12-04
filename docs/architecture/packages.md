@@ -142,10 +142,8 @@ roots.
 `src/providers/constants.ts` is the allowed browser metadata surface for provider
 token fields, model families, and explicit endpoint classification. Its queries
 reuse the provider predicates without loading credentials, reading server
-environment state, or making requests. The Vertex editor and its target helpers
-each add one import of this existing surface, accounting for the reviewed
-`app -> providers` baseline increase from eight to ten. Direct browser imports of
-the OpenAI request and billing implementation modules remain outside the allowlist.
+environment state, or making requests. The target editor helpers own the import
+for both the Foundation and Vertex editors.
 
 ## Shared presentation helpers
 
