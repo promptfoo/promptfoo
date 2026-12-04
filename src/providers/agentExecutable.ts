@@ -2,9 +2,9 @@ import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-async function getProjectRoots(workspace: string, basePath?: string): Promise<string[]> {
+async function getProjectRoots(workspaces: string[], basePath?: string): Promise<string[]> {
   const projectRoots = new Set(
-    [workspace, basePath ?? process.cwd(), process.cwd()]
+    [...workspaces, basePath ?? process.cwd(), process.cwd()]
       .map((root) => path.resolve(root))
       .filter((root) => path.dirname(root) !== root),
   );
@@ -40,8 +40,8 @@ async function getProjectRoots(workspace: string, basePath?: string): Promise<st
   return [...projectRoots];
 }
 
-export async function getProjectPathCheck(workspace: string, basePath?: string) {
-  const roots = await getProjectRoots(workspace, basePath);
+export async function getProjectPathCheck(workspaces: string[], basePath?: string) {
+  const roots = await getProjectRoots(workspaces, basePath);
   return (candidate: string) =>
     roots.some((root) => {
       const relative = path.relative(root, candidate);

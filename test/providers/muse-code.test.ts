@@ -419,6 +419,25 @@ describe('MuseCodeProvider', () => {
     },
   );
 
+  it('excludes executables in the Git checkout that contains a workspace alias', async () => {
+    const workspace = path.join(testDir, 'workspace');
+    const checkout = path.join(testDir, 'checkout');
+    const checkoutBin = path.join(checkout, 'bin');
+    const alias = path.join(checkout, 'workspace');
+    await fs.mkdir(workspace);
+    await fs.mkdir(checkoutBin, { recursive: true });
+    await fs.writeFile(path.join(checkout, '.git'), 'gitdir: ../worktree');
+    await fs.writeFile(path.join(checkoutBin, executableName('muse')), '', { mode: 0o700 });
+    await fs.symlink(workspace, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    vi.stubEnv('PATH', [checkoutBin, binDir].join(path.delimiter));
+
+    const response = await provider({ config: { working_dir: alias } }).callApi(prompt);
+
+    expect(response.error).toBeUndefined();
+    expect(vi.mocked(spawn).mock.calls[0][0]).toBe(path.join(binDir, executableName('muse')));
+    expect(vi.mocked(spawn).mock.calls[0][2]?.env?.PATH).toBe(binDir);
+  });
+
   it.skipIf(process.platform === 'win32')('excludes workspace executable symlinks', async () => {
     const workspace = path.join(testDir, 'target');
     const firstBin = path.join(testDir, 'first-bin');
@@ -796,6 +815,22 @@ describe('MuseCodeProvider', () => {
     expect(result).toMatchObject({ output: 'current result', metadata: { runId: 'new-run' } });
   });
 
+  it('does not return a previous result when the newest turn has no linked run', async () => {
+    const accepted = structuredClone(fixtureEvents[0]);
+    accepted.payload.command_id = 'new-turn';
+    onSpawn = (child) => {
+      child.stdout.write(
+        [...fixtureEvents, accepted].map((event) => JSON.stringify(event)).join('\n'),
+      );
+      child.close();
+    };
+
+    const result = await provider().callApi(prompt);
+
+    expect(result.error).toContain('without a terminal event');
+    expect(result.output).toBeUndefined();
+  });
+
   it('decodes split UTF-8 chunks and accepts a final line without a newline', async () => {
     const events = structuredClone(fixtureEvents);
     events.at(-1)!.payload.text = '音楽 🎵';
@@ -807,6 +842,19 @@ describe('MuseCodeProvider', () => {
       child.close();
     };
     expect((await provider().callApi(prompt)).output).toBe('音楽 🎵');
+  });
+
+  it('counts raw stderr bytes toward the combined output limit', async () => {
+    onSpawn = (child) => {
+      child.stdout.write(fixture);
+      child.stderr.write(Buffer.from([0xff]));
+      child.close();
+    };
+    const response = await provider({
+      config: { max_output_bytes: Buffer.byteLength(fixture) + 1 },
+    }).callApi(prompt);
+
+    expect(response.output).toBe(`echo: ${prompt}`);
   });
 
   it('kills the process when the output limit is exceeded', async () => {

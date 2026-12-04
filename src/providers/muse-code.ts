@@ -24,6 +24,8 @@ import type {
   ProviderResponse,
 } from '../types/providers';
 
+const SessionIdSchema = z.uuid().toLowerCase();
+
 const MuseCodeConfigSchema = z.object({
   basePath: z.string().optional(),
   prefix: z.string().optional(),
@@ -47,7 +49,7 @@ const MuseCodeConfigSchema = z.object({
   trust_workspace: z.boolean().optional(),
   no_foreign_personal_context: z.boolean().optional(),
   no_session_log: z.boolean().optional(),
-  session_id: z.uuid().toLowerCase().optional(),
+  session_id: SessionIdSchema.optional(),
   max_model_steps: z.number().int().positive().optional(),
   timeout_ms: z.number().int().positive().max(2_147_483_647).optional(),
   max_output_bytes: z.number().int().positive().optional(),
@@ -67,14 +69,12 @@ const MuseCodeInputSchema = MuseCodeConfigSchema.extend(TurnSchema.shape).strict
 type MuseCodeInputConfig = z.infer<typeof MuseCodeInputSchema>;
 
 // Muse Code 1.0.2 emits versioned journal envelopes, not Codex's item.* events.
-const MuseEventSchema = z
-  .object({
-    schema_version: z.literal(1),
-    stream: z.object({ kind: z.string(), id: z.string() }),
-    payload_type: z.string(),
-    payload: z.record(z.string(), z.unknown()),
-  })
-  .passthrough();
+const MuseEventSchema = z.object({
+  schema_version: z.literal(1),
+  stream: z.object({ kind: z.string(), id: z.string() }),
+  payload_type: z.string(),
+  payload: z.record(z.string(), z.unknown()),
+});
 
 type MuseEvent = z.infer<typeof MuseEventSchema>;
 
@@ -137,22 +137,42 @@ function parseResponse(result: ProcessResult): ProviderResponse {
     return { error: processError ?? 'Muse Code returned invalid or unsupported JSONL events' };
   }
 
-  const sessionId = events.find((event) => event.stream.kind === 'session')?.stream.id;
-  if (sessionId && !z.uuid().safeParse(sessionId).success) {
+  const streamId = events.find((event) => event.stream.kind === 'session')?.stream.id;
+  const sessionId = SessionIdSchema.optional().safeParse(streamId);
+  if (!sessionId.success) {
     return { error: 'Muse Code returned an invalid session ID' };
   }
-  const sessionEvents = events
-    .filter((event) => event.stream.kind === 'session' && event.stream.id === sessionId)
-    .reverse();
-  const linkedRun = sessionEvents.find((event) => event.payload_type === 'session.run.linked');
-  const runId = linkedRun && getRunId(linkedRun);
-  const terminal = runId
-    ? sessionEvents.find(
-        (event) => event.payload_type.startsWith('run.terminal.') && getRunId(event) === runId,
-      )
-    : undefined;
+  let turnCommand: unknown;
+  let runId: string | undefined;
+  let terminal: MuseEvent | undefined;
+  for (const event of events) {
+    if (event.stream.kind !== 'session' || event.stream.id !== streamId) {
+      continue;
+    }
+    if (
+      event.payload_type === 'runtime.command.accepted' &&
+      event.payload.command_kind === 'turn.submit'
+    ) {
+      // A resumed journal can contain a completed run before the new turn starts.
+      turnCommand = event.payload.command_id;
+      runId = undefined;
+      terminal = undefined;
+    } else if (
+      event.payload_type === 'session.run.linked' &&
+      (turnCommand === undefined || event.payload.command_id === turnCommand)
+    ) {
+      runId = getRunId(event);
+      terminal = undefined;
+    } else if (
+      runId &&
+      event.payload_type.startsWith('run.terminal.') &&
+      getRunId(event) === runId
+    ) {
+      terminal = event;
+    }
+  }
   const response: ProviderResponse = {
-    sessionId: sessionId?.toLowerCase(),
+    sessionId: sessionId.data,
     metadata: { runId },
   };
 
@@ -406,7 +426,8 @@ export class MuseCodeProvider implements ApiProvider {
     try {
       signal.throwIfAborted();
       const basePath = config.basePath ?? cliState.basePath;
-      let workspace = resolveAgenticWorkingDir(config.working_dir, basePath);
+      const configuredWorkspace = resolveAgenticWorkingDir(config.working_dir, basePath);
+      let workspace = configuredWorkspace;
       if (workspace) {
         workspace = await fs.realpath(workspace);
         if (!(await fs.stat(workspace)).isDirectory()) {
@@ -437,7 +458,10 @@ export class MuseCodeProvider implements ApiProvider {
       await fs.writeFile(promptFile, prompt, { mode: 0o600 });
       signal.throwIfAborted();
       const configuredPath = config.muse_path ?? process.env.MUSE_CLI_PATH ?? 'muse';
-      const isLocal = await getProjectPathCheck(workspace, basePath);
+      const isLocal = await getProjectPathCheck(
+        [workspace, configuredWorkspace ?? workspace],
+        basePath,
+      );
       const command = await resolveAgentExecutable(configuredPath, env, isLocal, basePath);
       if (!command) {
         throw new Error(CLI_NOT_FOUND_MESSAGE);
@@ -499,7 +523,7 @@ export class MuseCodeProvider implements ApiProvider {
         stdio: ['ignore', 'pipe', 'pipe'],
         shell: false,
       });
-      let stdout = '';
+      const stdout: Buffer[] = [];
       let bytes = 0;
       let error: string | undefined;
       let settled = false;
@@ -531,7 +555,12 @@ export class MuseCodeProvider implements ApiProvider {
         clearTimeout(timer);
         clearTimeout(killTimer);
         signal.removeEventListener('abort', onAbort);
-        resolve({ stdout, exitCode: code, signal: processSignal, error });
+        resolve({
+          stdout: error ? '' : Buffer.concat(stdout).toString('utf8'),
+          exitCode: code,
+          signal: processSignal,
+          error,
+        });
       };
       const boundCleanup = () => {
         if (killTimer) {
@@ -559,19 +588,20 @@ export class MuseCodeProvider implements ApiProvider {
       const onAbort = () => stop('Muse Code call aborted');
       const timeoutMs = config.timeout_ms ?? 300_000;
       const timer = setTimeout(() => stop(`Muse Code timed out after ${timeoutMs}ms`), timeoutMs);
-      const collect = (chunk: string, stream: 'stdout' | 'stderr') => {
+      const maxOutputBytes = config.max_output_bytes ?? 10 * 1024 * 1024;
+      const collect = (chunk: Buffer, output?: Buffer[]) => {
         if (error || settled) {
           return;
         }
-        bytes += Buffer.byteLength(chunk);
-        if (bytes > (config.max_output_bytes ?? 10 * 1024 * 1024)) {
+        bytes += chunk.length;
+        if (bytes > maxOutputBytes) {
           stop('Muse Code exceeded max_output_bytes');
-        } else if (stream === 'stdout') {
-          stdout += chunk;
+        } else {
+          output?.push(chunk);
         }
       };
-      child.stdout!.setEncoding('utf8').on('data', (chunk: string) => collect(chunk, 'stdout'));
-      child.stderr!.setEncoding('utf8').on('data', (chunk: string) => collect(chunk, 'stderr'));
+      child.stdout!.on('data', (chunk: Buffer) => collect(chunk, stdout));
+      child.stderr!.on('data', (chunk: Buffer) => collect(chunk));
       child.on('error', (spawnError: NodeJS.ErrnoException) => {
         stop(
           spawnError.code === 'ENOENT'
