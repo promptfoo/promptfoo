@@ -195,7 +195,9 @@ describe('PythonProvider', () => {
         filters: { uppercase: () => '' },
       };
 
+      context.vars = { context };
       await provider.callApi('test prompt', context);
+      expect(context.vars.context).toBe(context);
 
       // Input context is preserved for callers that reuse it across turns.
       expect(context.originalProvider).toBe(originalProvider);
@@ -207,7 +209,7 @@ describe('PythonProvider', () => {
       expect(mockPoolInstance.execute).toHaveBeenCalledWith('call_api', [
         'test prompt',
         { config: {} },
-        { someContext: true },
+        { someContext: true, vars: { context: undefined } },
       ]);
     });
 
@@ -334,6 +336,35 @@ describe('PythonProvider', () => {
   });
 
   describe('caching', () => {
+    it('does not share a vars-only cache entry when a context hook changes the payload shape', async () => {
+      const provider = new PythonProvider('script.py');
+      mockIsCacheEnabled.mockReturnValue(true);
+      const entries = new Map<string, string>();
+      const mockCache = {
+        get: vi.fn(async (key: string) => entries.get(key)),
+        set: vi.fn(async (key: string, value: string) => entries.set(key, value)),
+      };
+      mockGetCache.mockResolvedValue(mockCache as never);
+      mockPoolInstance.execute.mockImplementation(async (_method, args) => ({
+        output: args[2].name,
+      }));
+
+      for (const name of ['Ada', 'Grace']) {
+        const context = {
+          prompt: { raw: '', label: '' },
+          vars: { name },
+          toJSON() {
+            return { name: this.vars.name };
+          },
+        };
+        await expect(provider.callApi('same prompt', context)).resolves.toMatchObject({
+          output: name,
+        });
+      }
+      expect(mockCache.get).not.toHaveBeenCalled();
+      expect(mockCache.set).not.toHaveBeenCalled();
+    });
+
     it('should use cached result when available', async () => {
       const provider = new PythonProvider('script.py');
       mockIsCacheEnabled.mockReturnValue(true);
