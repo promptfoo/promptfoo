@@ -60,6 +60,10 @@ and test generation. A failed request still increments `numRequests` when its to
 unavailable. Reusing a complete cached response adds neither requests nor newly consumed tokens;
 provider-side prompt caching during an actual model request still counts that request.
 
+When generation providers report incurred usage separately, the generated config preserves it
+under `metadata.generation.tokenUsage.incurredTokenUsage`, even if logical usage is zero.
+The scan reports those charges separately from target probes and preserves any target cache savings.
+
 `promptfoo redteam run` attributes generation tokens to the evaluation only when it generated the
 suite during that run. Running an existing generated suite does not charge its historical
 generation usage again. `metadata.generationAccounting` is reserved for internally persisted
