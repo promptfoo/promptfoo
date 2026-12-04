@@ -17,6 +17,16 @@
     ]
   },
   "ignorePaths": ["examples/**/go.mod", "test/**/go.mod"],
+  "customDatasources": {
+    "promptfoo-agents": {
+      "defaultRegistryUrlTemplate": "https://registry.npmjs.org/promptfoo",
+      "transformTemplates": [
+        "versions.*[$not($contains(version, '-'))].{'latest': version = $$.`dist-tags`.latest, 'version': devDependencies.`@openai/agents`, 'releaseTimestamp': $lookup($$.time, version)}",
+        "($sdk := $[latest].version; $[version = $sdk and releaseTimestamp])",
+        "{'releases': [($^(releaseTimestamp))[0]], 'sourceUrl': 'https://github.com/openai/openai-agents-js'}"
+      ]
+    }
+  },
   "packageRules": [
     {
       "description": "Disable major Node.js version updates",
@@ -173,17 +183,6 @@
       "groupName": "OpenAI packages"
     },
     {
-      "description": "Keep standalone Agents examples compatible with the published Promptfoo CLI. Remove this limit once a published Promptfoo release supports Agents 0.22.",
-      "matchManagers": ["npm"],
-      "matchFileNames": [
-        "examples/openai-agents-basic/package.json",
-        "examples/openai-agents-advanced/package.json"
-      ],
-      "matchDepTypes": ["dependencies"],
-      "matchPackageNames": ["@openai/agents"],
-      "allowedVersions": "<0.22.0"
-    },
-    {
       "description": "Group fal.ai packages together across all dependency types",
       "matchPackagePatterns": ["^@fal-ai/"],
       "matchDepTypes": [
@@ -337,6 +336,19 @@
       "description": "All npm packages: wait 10 days, a buffer above the 7-day Socket minimum release age floor",
       "matchDatasources": ["npm"],
       "minimumReleaseAge": "10 days"
+    },
+    {
+      "description": "Match standalone examples to the Agents SDK used by promptfoo@latest. Start the cooldown at the first stable CLI release with that SDK range.",
+      "matchManagers": ["npm"],
+      "matchFileNames": [
+        "examples/openai-agents-basic/package.json",
+        "examples/openai-agents-advanced/package.json"
+      ],
+      "matchDepTypes": ["dependencies"],
+      "matchPackageNames": ["@openai/agents"],
+      "overrideDatasource": "custom.promptfoo-agents",
+      "versionCompatibility": "^(?<compatibility>[~^]?)(?<version>[0-9]+[.][0-9]+[.][0-9]+)$",
+      "rangeStrategy": "replace"
     },
     {
       "description": "@opencode-ai/sdk: weekly updates to reduce noise from daily releases",
