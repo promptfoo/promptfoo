@@ -127,7 +127,9 @@ export function attachTargetLink(
   // Signal ready — unblocks server's waitForReady
   const readyPayload: ReadyPayload = {
     clientName: options?.clientName,
-    capabilities: options?.capabilities,
+    capabilities: [
+      ...new Set([...(options?.capabilities ?? []), 'http-probe-same-origin-redirects']),
+    ],
   };
   client.emit(TargetLinkEvents.READY, readyPayload);
 }
@@ -171,14 +173,8 @@ async function followRedirects(
         break;
       }
       const nextUrl = new URL(location, currentUrl);
-      const previousUrl = new URL(currentUrl);
-      const isHttpsUpgrade =
-        previousUrl.protocol === 'http:' &&
-        nextUrl.protocol === 'https:' &&
-        nextUrl.hostname === previousUrl.hostname &&
-        nextUrl.port === previousUrl.port;
-      if (nextUrl.origin !== previousUrl.origin && !isHttpsUpgrade) {
-        throw new Error('TargetLink HTTP probes do not follow cross-origin redirects');
+      if (nextUrl.origin !== new URL(currentUrl).origin) {
+        throw new Error('Cross-origin redirects are not allowed for automatic setup probes.');
       }
       currentUrl = nextUrl.href;
 
