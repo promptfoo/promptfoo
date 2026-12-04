@@ -122,7 +122,7 @@ A successful job prints the passed and total test counts and the required pass r
 
 1. **Template integrity mismatch:** Review the updated template before changing its hash. Calculate it with `openssl dgst -sha256 -binary gitlab-ci.yml | openssl base64 -A` and prefix the value with `sha256-`.
 2. **Provider credentials are unavailable:** Check the variable's protected status and whether the pipeline meets GitLab's protected-resource requirements.
-3. **Artifact directory already exists:** Keep `.promptfoo-results` out of your checkout contents, caches, and incoming artifacts. Preflight moves a nonempty directory, symlink, or other entry under `.promptfoo-rejected-*` before failing. GitLab collects only from the original report paths.
+3. **Preflight rejects the artifact directory.** Keep `.promptfoo-results` out of your checkout contents, caches, and incoming artifacts. Preflight moves a nonempty directory, symlink, or other entry under `.promptfoo-rejected-*` before failing. GitLab collects only from the original report paths.
 4. **Missing or invalid results:** Inspect the CLI logs and confirm the configured file contains runnable tests. A successful process exit alone does not pass the job.
 5. **Job timing out:** Set `timeout` on the extending job, for example `timeout: 2 hours`.
 
