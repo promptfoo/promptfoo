@@ -261,7 +261,7 @@ Use trajectory assertions when your spans identify tools, commands, searches, re
 
 The three raw-span assertions accept `value.attributes` to select spans by exact attributes in addition to their name pattern. For example, `attributes: { 'gen_ai.tool.name': 'search' }` limits a count, duration, or error-rate check to the search tool even when every tool emits a span named `execute_tool`. All supplied attributes must match; missing attributes are excluded. See the [attribute-filter examples](/docs/configuration/expected-outputs/deterministic/#trace-span-count) for supported values and presence checks.
 
-Span name patterns and string attribute filters can include a named test variable such as `{{ operation }}`. This also works in externally loaded values. Numeric thresholds must be numbers. Use a numeric value or return a number from an assertion function for a dynamic error budget.
+Span name patterns and string attribute filters can include a named test variable such as `{{ operation }}`. This also works in externally loaded values. An attribute filter consisting of a single variable preserves its string, number, or boolean type. Numeric thresholds must be numbers. Use a numeric value or return a number from an assertion function for a dynamic error budget.
 
 ### Turn marker spans {#per-llm-turn-spans}
 

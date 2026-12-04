@@ -16,27 +16,14 @@ interface TraceSpanDurationValue {
   attributes?: TraceSpanAttributeFilter;
 }
 
-function calculatePercentile(
-  durations: number[],
-  percentile: number,
-  method: PercentileMethod = 'nearest',
-): number {
-  if (durations.length === 0) {
-    return 0;
-  }
-
-  const sorted = [...durations].sort((a, b) => a - b);
+function calculatePercentile(durations: number[], percentile: number, method: PercentileMethod) {
+  const sorted = durations.sort((a, b) => a - b);
 
   if (method === 'linear') {
-    if (sorted.length === 1) {
-      return sorted[0];
-    }
     // Linear interpolation between closest ranks (NumPy "linear" / Excel PERCENTILE.INC).
     const rank = (percentile / 100) * (sorted.length - 1);
     const lower = Math.floor(rank);
-    const upper = Math.min(sorted.length - 1, lower + 1);
-    const weight = rank - lower;
-    return sorted[lower] + (sorted[upper] - sorted[lower]) * weight;
+    return sorted[lower] + (sorted[Math.ceil(rank)] - sorted[lower]) * (rank - lower);
   }
 
   // Nearest-rank returns an observed duration.
@@ -48,13 +35,13 @@ export const handleTraceSpanDuration = ({
   assertion,
   assertionValueContext,
   inverse,
-  renderedValue,
+  renderedValue = assertion.value,
 }: AssertionParams): GradingResult => {
   if (!assertionValueContext.trace || !assertionValueContext.trace.spans) {
     throw new Error('No trace data available for trace-span-duration assertion');
   }
 
-  const value = (renderedValue ?? assertion.value) as TraceSpanDurationValue;
+  const value = renderedValue as TraceSpanDurationValue;
   if (!value || typeof value !== 'object' || typeof value.max !== 'number') {
     throw new Error('trace-span-duration assertion must have a value object with max property');
   }
@@ -73,12 +60,24 @@ export const handleTraceSpanDuration = ({
   }
   const spans = assertionValueContext.trace.spans as TraceSpan[];
 
-  // Filter spans by pattern and calculate durations
-  const matchingSpans = filterTraceSpans(spans, pattern, attributes).filter(
-    (span) => span.startTime !== undefined && span.endTime !== undefined,
-  );
+  const spanDurations = filterTraceSpans(spans, pattern, attributes).flatMap((span) => {
+    const { name, startTime, endTime } = span;
+    if (startTime === undefined || endTime === undefined) {
+      return [];
+    }
+    const duration = endTime - startTime;
+    if (
+      !Number.isFinite(startTime) ||
+      !Number.isFinite(endTime) ||
+      !Number.isFinite(duration) ||
+      duration < 0
+    ) {
+      throw new Error('trace-span-duration assertion encountered a span with invalid timing data');
+    }
+    return [{ name, duration }];
+  });
 
-  if (matchingSpans.length === 0) {
+  if (spanDurations.length === 0) {
     const pass = !inverse && !requirePresence;
     const reason = inverse
       ? requirePresence
@@ -92,24 +91,6 @@ export const handleTraceSpanDuration = ({
       assertion,
     };
   }
-
-  if (
-    matchingSpans.some(
-      (span) =>
-        !Number.isFinite(span.startTime) ||
-        !Number.isFinite(span.endTime) ||
-        span.endTime! < span.startTime,
-    )
-  ) {
-    throw new Error('trace-span-duration assertion encountered a span with invalid timing data');
-  }
-
-  const spanDurations = matchingSpans.map((span) => {
-    return {
-      name: span.name,
-      duration: span.endTime! - span.startTime,
-    };
-  });
 
   let basePass = true;
   let reason = '';
@@ -125,8 +106,11 @@ export const handleTraceSpanDuration = ({
       reason = `${slowSpans.length} span(s) exceed duration threshold ${max}ms. `;
       reason += `Slowest: ${top3Slow.map((s) => `${s.name} (${s.duration}ms)`).join(', ')}`;
     } else {
-      const maxDuration = Math.max(...spanDurations.map((s) => s.duration));
-      reason = `All ${matchingSpans.length} spans matching pattern "${pattern}" completed within ${max}ms (max: ${maxDuration}ms)`;
+      const maxDuration = spanDurations.reduce(
+        (highest, span) => Math.max(highest, span.duration),
+        0,
+      );
+      reason = `All ${spanDurations.length} spans matching pattern "${pattern}" completed within ${max}ms (max: ${maxDuration}ms)`;
     }
   } else {
     // Check percentile
@@ -134,9 +118,11 @@ export const handleTraceSpanDuration = ({
     const percentileValue = calculatePercentile(durations, percentile, method);
 
     const rounded = percentileValue.toFixed(2);
+    const exceedsThreshold = percentileValue > max;
+    const roundedExceedsThreshold = Number(rounded) > max;
     const displayDuration =
-      percentileValue > max && Number(rounded) <= max ? String(percentileValue) : rounded;
-    if (percentileValue > max) {
+      exceedsThreshold === roundedExceedsThreshold ? rounded : String(percentileValue);
+    if (exceedsThreshold) {
       basePass = false;
       const slowestSpans = spanDurations
         .filter((s) => s.duration >= percentileValue)

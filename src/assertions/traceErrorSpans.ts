@@ -13,44 +13,23 @@ interface TraceErrorSpansValue {
   requirePresence?: boolean;
 }
 
-interface ResolvedTraceErrorSpansValue {
-  maxCount?: number;
-  maxPercentage?: number;
-  pattern: string;
-  requirePresence: boolean;
-  attributes?: TraceSpanAttributeFilter;
-}
-
-function resolveTraceErrorSpansValue(value: unknown): ResolvedTraceErrorSpansValue {
+function resolveTraceErrorSpansValue(value: unknown) {
   const configError = traceErrorSpansConfigError(value);
   if (configError) {
     throw new Error(configError);
   }
 
-  let maxCount: number | undefined;
-  let maxPercentage: number | undefined;
-  let pattern = '*';
-  let requirePresence = false;
-  let attributes: TraceSpanAttributeFilter | undefined;
+  const config = typeof value === 'number' ? { max_count: value } : (value as TraceErrorSpansValue);
+  const {
+    max_count,
+    max_percentage,
+    pattern = '*',
+    requirePresence = false,
+    attributes,
+  } = config ?? {};
+  const maxCount = max_percentage === undefined ? (max_count ?? 0) : max_count;
 
-  if (typeof value === 'number') {
-    maxCount = value;
-  } else if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const objValue = value as TraceErrorSpansValue;
-    attributes = objValue.attributes;
-    maxCount = objValue.max_count;
-    maxPercentage = objValue.max_percentage;
-    if (objValue.pattern !== undefined) {
-      pattern = objValue.pattern;
-    }
-    requirePresence = objValue.requirePresence === true;
-  }
-
-  if (maxCount === undefined && maxPercentage === undefined) {
-    maxCount = 0;
-  }
-
-  return { maxCount, maxPercentage, pattern, requirePresence, attributes };
+  return { maxCount, maxPercentage: max_percentage, pattern, requirePresence, attributes };
 }
 
 function isErrorSpan(span: TraceSpan): boolean {
@@ -110,14 +89,14 @@ export const handleTraceErrorSpans = ({
   assertion,
   assertionValueContext,
   inverse,
-  renderedValue,
+  renderedValue = assertion.value,
 }: AssertionParams): GradingResult => {
   if (!assertionValueContext.trace || !assertionValueContext.trace.spans) {
     throw new Error('No trace data available for trace-error-spans assertion');
   }
 
   const { maxCount, maxPercentage, pattern, requirePresence, attributes } =
-    resolveTraceErrorSpansValue(renderedValue ?? assertion.value);
+    resolveTraceErrorSpansValue(renderedValue);
 
   const spans = assertionValueContext.trace.spans as TraceSpan[];
 
@@ -142,13 +121,18 @@ export const handleTraceErrorSpans = ({
   // Find error spans
   const errorSpans = matchingSpans.filter(isErrorSpan);
   const errorCount = errorSpans.length;
-  const errorPercentage = (errorCount / matchingSpans.length) * 100;
+  const errorPercentage = (errorCount * 100) / matchingSpans.length;
 
-  let basePass = true;
+  const countExceeded = maxCount !== undefined && errorCount > maxCount;
+  const percentageExceeded = maxPercentage !== undefined && errorPercentage > maxPercentage;
+  const basePass = !countExceeded && !percentageExceeded;
   let reason = '';
 
-  if (maxCount !== undefined && errorCount > maxCount) {
-    basePass = false;
+  if (inverse) {
+    reason = basePass
+      ? `not-trace-error-spans: error budget was satisfied for pattern "${pattern}" (${errorCount} errors), which violates the inverse assertion`
+      : `not-trace-error-spans: error budget was not satisfied for pattern "${pattern}" (${errorCount} errors), which is the expected outcome for the inverse assertion`;
+  } else if (countExceeded) {
     const errorDetails = errorSpans.slice(0, 3).map((span) => {
       let detail = span.name;
       if (span.statusMessage) {
@@ -164,9 +148,10 @@ export const handleTraceErrorSpans = ({
     if (errorSpans.length > 3) {
       reason += ` and ${errorSpans.length - 3} more`;
     }
-  } else if (maxPercentage !== undefined && errorPercentage > maxPercentage) {
-    basePass = false;
-    reason = `Error rate ${errorPercentage.toFixed(1)}% exceeds threshold ${maxPercentage}% `;
+  } else if (percentageExceeded) {
+    const rounded = errorPercentage.toFixed(1);
+    const displayPercentage = Number(rounded) > maxPercentage ? rounded : String(errorPercentage);
+    reason = `Error rate ${displayPercentage}% exceeds threshold ${maxPercentage}% `;
     reason += `(${errorCount} errors out of ${matchingSpans.length} spans)`;
   } else if (errorCount === 0) {
     reason = `No errors found in ${matchingSpans.length} spans matching pattern "${pattern}"`;
@@ -181,11 +166,6 @@ export const handleTraceErrorSpans = ({
   }
 
   const pass = inverse ? !basePass : basePass;
-  if (inverse) {
-    reason = basePass
-      ? `not-trace-error-spans: error budget was satisfied for pattern "${pattern}" (${errorCount} errors), which violates the inverse assertion`
-      : `not-trace-error-spans: error budget was not satisfied for pattern "${pattern}" (${errorCount} errors), which is the expected outcome for the inverse assertion`;
-  }
 
   return {
     pass,

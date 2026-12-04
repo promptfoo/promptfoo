@@ -279,6 +279,29 @@ describe('handleTraceErrorSpans', () => {
     });
   });
 
+  it('accepts an error rate exactly equal to its percentage budget', () => {
+    const value = { max_percentage: 28 };
+    const result = handleTraceErrorSpans({
+      ...defaultParams,
+      assertion: { type: 'trace-error-spans', value },
+      renderedValue: value,
+      assertionValueContext: {
+        ...defaultParams.assertionValueContext,
+        trace: {
+          ...mockTraceDataWithErrors,
+          spans: Array.from({ length: 25 }, (_, index) => ({
+            name: 'op',
+            spanId: String(index),
+            startTime: 0,
+            endTime: 1,
+            statusCode: index < 7 ? 500 : 200,
+          })),
+        },
+      },
+    });
+    expect(result.pass).toBe(true);
+  });
+
   it('should pass when error percentage is within limit', () => {
     const params: AssertionParams = {
       ...defaultParams,

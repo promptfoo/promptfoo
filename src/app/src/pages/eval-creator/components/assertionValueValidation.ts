@@ -358,27 +358,35 @@ function getTrajectoryToolSequenceValueError(value: unknown): string | undefined
   return undefined;
 }
 
-function getStructuredValueError(assertion: Assertion): string | undefined {
+export function getTraceAssertionValueError(assertion: Assertion): string | undefined {
+  const { value } = assertion;
   const type = assertion.type.startsWith('not-') ? assertion.type.slice(4) : assertion.type;
-  if (
-    type.startsWith('trace-') &&
-    typeof assertion.value === 'string' &&
-    (assertion.value.startsWith('file://') || assertion.value.startsWith('package:'))
-  ) {
-    if (
-      assertion.value.startsWith('package:') &&
-      !/^package:[^:\s]+:[^:\s]+$/.test(assertion.value)
-    ) {
-      return 'Use package:packageName:exportedFunction for a trace assertion.';
-    }
-    if (assertion.value.startsWith('file://') && !assertion.value.slice(7).trim()) {
-      return 'Enter a path for the trace assertion.';
-    }
+  if (!type.startsWith('trace-')) {
     return undefined;
   }
-  if (type === 'trace-error-spans') {
-    return traceErrorSpansConfigError(assertion.value);
+  if (typeof value === 'string') {
+    if (value.startsWith('package:')) {
+      return /^package:[^:\s]+:[^:\s]+$/.test(value)
+        ? undefined
+        : 'Use package:packageName:exportedFunction for a trace assertion.';
+    }
+    if (value.startsWith('file://')) {
+      return value.slice(7).trim() ? undefined : 'Enter a path for the trace assertion.';
+    }
   }
+  switch (type) {
+    case 'trace-span-count':
+      return getTraceSpanCountValueError(value);
+    case 'trace-span-duration':
+      return getTraceSpanDurationValueError(value);
+    case 'trace-error-spans':
+      return traceErrorSpansConfigError(value);
+    default:
+      return undefined;
+  }
+}
+
+function getStructuredValueError(assertion: Assertion): string | undefined {
   if (
     OPTIONAL_SQL_CONFIGURATION_TYPES.has(assertion.type) &&
     assertion.value !== undefined &&
@@ -387,12 +395,6 @@ function getStructuredValueError(assertion: Assertion): string | undefined {
     return 'Enter optional SQL validation settings as a JSON object.';
   }
 
-  if (assertion.type === 'trace-span-count' || assertion.type === 'not-trace-span-count') {
-    return getTraceSpanCountValueError(assertion.value);
-  }
-  if (assertion.type === 'trace-span-duration' || assertion.type === 'not-trace-span-duration') {
-    return getTraceSpanDurationValueError(assertion.value);
-  }
   if (
     assertion.type === 'trajectory:tool-args-match' ||
     assertion.type === 'not-trajectory:tool-args-match'
@@ -575,6 +577,7 @@ export function getRunnableAssertionValueError(assertion: Assertion): string | u
   return (
     getThresholdError(assertion) ||
     getWordCountError(assertion) ||
+    getTraceAssertionValueError(assertion) ||
     getStructuredValueError(assertion) ||
     getExpectedValueError(assertion)
   );

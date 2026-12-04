@@ -16,13 +16,13 @@ export const handleTraceSpanCount = ({
   assertion,
   assertionValueContext,
   inverse,
-  renderedValue,
+  renderedValue = assertion.value,
 }: AssertionParams): GradingResult => {
   if (!assertionValueContext.trace || !assertionValueContext.trace.spans) {
     throw new Error('No trace data available for trace-span-count assertion');
   }
 
-  const value = (renderedValue ?? assertion.value) as TraceSpanCountValue;
+  const value = renderedValue as TraceSpanCountValue;
   if (
     !value ||
     typeof value !== 'object' ||

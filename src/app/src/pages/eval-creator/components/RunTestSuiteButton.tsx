@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Alert, AlertContent, AlertDescription } from '@app/components/ui/alert';
 import { Button } from '@app/components/ui/button';
@@ -9,7 +9,13 @@ import { normalizeLocalProviders } from '@app/pages/redteam/setup/components/Tar
 import { useStore } from '@app/stores/evalConfig';
 import { callApi } from '@app/utils/api';
 import { useLocation, useNavigate } from 'react-router';
-import { getSetupReadiness, normalizePromptsForJob } from './setupReadiness';
+import {
+  countTests,
+  getTraceSetupIssue,
+  normalizePrompts,
+  normalizePromptsForJob,
+  normalizeProviders,
+} from './setupReadiness';
 import type { CreateJobResponse, GetJobResponse } from '@promptfoo/types/api/eval';
 
 const POLL_TIMEOUT_MS = 30_000;
@@ -56,7 +62,16 @@ const RunTestSuiteButton = () => {
     };
   }, [clearPollInterval]);
 
-  const isDisabled = isRunning || !getSetupReadiness(config).isReadyToRun;
+  const traceSetupIssue = useMemo(
+    () => getTraceSetupIssue({ tests, defaultTest }),
+    [tests, defaultTest],
+  );
+  const isDisabled =
+    isRunning ||
+    Boolean(traceSetupIssue) ||
+    normalizeProviders(providers).length === 0 ||
+    normalizePrompts(prompts).length === 0 ||
+    countTests(tests) === 0;
 
   const runTestSuite = async () => {
     setIsRunning(true);
@@ -194,10 +209,10 @@ const RunTestSuiteButton = () => {
           'Run Eval'
         )}
       </Button>
-      {runError && (
+      {(runError || traceSetupIssue) && (
         <Alert variant="destructive">
           <AlertContent>
-            <AlertDescription>{runError}</AlertDescription>
+            <AlertDescription>{runError || traceSetupIssue}</AlertDescription>
           </AlertContent>
         </Alert>
       )}
