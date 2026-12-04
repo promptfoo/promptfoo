@@ -325,6 +325,10 @@ ${nativeSource}`,
       path.resolve(__dirname, '../fixtures/package-artifact/isolated.mjs'),
       path.join(root, 'isolated.mjs'),
     );
+    fs.copyFileSync(
+      path.resolve(__dirname, '../fixtures/package-artifact/migrationDiagnostics.mjs'),
+      path.join(root, 'migrationDiagnostics.mjs'),
+    );
     return { root, temporary, nativeDir, fixture };
   }
 
@@ -437,7 +441,7 @@ if (process.argv[2] === '--child') {
 
   it('preserves loader paths, isolates credentials, and cleans state when a native child fails', () => {
     const loaderPath = process.env.LD_LIBRARY_PATH || 'artifact-loader-path';
-    const { temporary, nativeDir, fixture } = prepareConsumer(
+    const { root, temporary, nativeDir, fixture } = prepareConsumer(
       `require('node:assert/strict').equal(process.env.LD_LIBRARY_PATH, ${JSON.stringify(loaderPath)});
 require('node:assert/strict').equal(process.env.OPENAI_API_KEY, undefined);
 throw new Error('artifact-native-binding-sentinel');`,
@@ -456,10 +460,16 @@ throw new Error('artifact-native-binding-sentinel');`,
     });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('artifact-native-binding-sentinel');
+    expect(result.stderr).toContain('"phase":"seed-start"');
+    expect(result.stderr).not.toContain('fixture-key');
+    expect(result.stderr).not.toContain('"phase":"supervisor-complete"');
     expect(Number(fs.readFileSync(path.join(nativeDir, 'native-pid'), 'utf8'))).not.toBe(
       result.pid,
     );
     expect(fs.readdirSync(temporary)).toEqual([]);
+    expect(
+      fs.readdirSync(root).filter((name) => name.startsWith('.migration-diagnostics-')),
+    ).toEqual([]);
   });
 
   it('removes owned state and signal listeners after a successful child exits', () => {

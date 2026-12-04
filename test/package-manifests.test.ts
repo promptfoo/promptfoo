@@ -245,7 +245,8 @@ const KNOWN_BAD_RELEASES = new Map([
   // GHSA-mqg3-3v4r-cm32, GHSA-7xg3-fphp-28hg, GHSA-5rm8-gv32-r954,
   // GHSA-9v6h-8rgp-m69f, GHSA-3g9m-rv3r-w5w2, GHSA-r4pc-4jcp-7pqc, GHSA-3xpg-4rpp-hhhm.
   ['undici', '<7.30.2 || >=8.0.0 <8.12.4'],
-  ['ws', '<5.2.5 || >=6.0.0 <6.2.4 || >=7.0.0 <7.5.11 || >=8.0.0 <8.21.0'], // GHSA-96hv-2xvq-fx4p
+  // GHSA-96hv-2xvq-fx4p, GHSA-37g9-w4hg-h9qr.
+  ['ws', '<5.2.8 || >=6.0.0 <6.2.7 || >=7.0.0 <7.5.14 || >=8.0.0 <8.23.0'],
 ]);
 
 function collectSourceFiles(rootDir: string, excluded: Set<string>): string[] {
@@ -395,6 +396,42 @@ describe('package manifests', () => {
 
     expect(npmReleaseAgeRule?.minimumReleaseAge).toBe('10 days');
     expect(renovateConfig.npmrc).toMatch(/^min-release-age=10$/m);
+  });
+
+  it('applies Python example safeguards even when Renovate selects Poetry for pyproject.toml', () => {
+    const { packageRules } = readPackageJson<{
+      packageRules: Array<{
+        matchPackageNames?: string[];
+        matchCurrentValue?: string;
+        allowedVersions?: string;
+      }>;
+    }>('renovate.json');
+    expect(packageRules).toContainEqual(
+      expect.objectContaining({
+        matchManagers: expect.arrayContaining(['pip_requirements', 'pep621', 'poetry']),
+        matchFileNames: ['examples/**/requirements*.txt', 'examples/**/pyproject.toml'],
+        schedule: ['before 6am on the first day of the month'],
+        minimumReleaseAge: '10 days',
+      }),
+    );
+
+    const ceiling = packageRules.find((rule) =>
+      rule.matchPackageNames?.includes('opentelemetry-api'),
+    );
+    expect(ceiling).toMatchObject({
+      matchDatasources: ['pypi'],
+      matchFileNames: [
+        'examples/redteam-api-top-10/pyproject.toml',
+        'examples/integration-browser/headless/requirements.txt',
+      ],
+      allowedVersions: expect.stringMatching(/^</),
+    });
+    expect(ceiling).not.toHaveProperty('matchManagers');
+    expect(ceiling?.matchCurrentValue).toMatch(/^\/.*\/$/);
+    const currentRange = new RegExp(ceiling!.matchCurrentValue!.slice(1, -1));
+    // Build fixture ranges from the policy so lifting the example's ceiling remains possible.
+    expect(`>=0.1,${ceiling!.allowedVersions}`).toMatch(currentRange);
+    expect('>=0.1').not.toMatch(currentRange);
   });
 
   it('keeps Renovate from automatically changing the code-scan runtime', () => {
