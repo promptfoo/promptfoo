@@ -151,6 +151,41 @@ describe('RunTestSuiteButton', () => {
     expect(button).not.toBeDisabled();
   });
 
+  it('blocks a nested trace assertion missing its required bounds and explains why', () => {
+    useStore.getState().updateConfig({
+      prompts: ['Check'],
+      providers: ['echo'],
+      tests: [
+        {
+          assert: [
+            { type: 'assert-set', assert: [{ type: 'trace-span-count', value: { pattern: '*' } }] },
+          ],
+        },
+      ],
+    });
+    renderWithProvider(<RunTestSuiteButton />);
+    expect(screen.getByRole('button', { name: 'Run Eval' })).toBeDisabled();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Test case 1: trace-span-count assertion must include a min or max property',
+    );
+  });
+
+  it('keeps YAML workflows runnable when the default trace assertion is disabled', () => {
+    useStore.getState().updateConfig({
+      prompts: ['Check'],
+      providers: ['echo'],
+      defaultTest: { assert: [{ type: 'trace-span-count', value: { pattern: '*' } }] },
+      tests: [
+        {
+          options: { disableDefaultAsserts: true },
+          assert: [{ type: 'trajectory:tool-sequence', value: 'file://steps.yaml' }],
+        },
+      ],
+    });
+    renderWithProvider(<RunTestSuiteButton />);
+    expect(screen.getByRole('button', { name: 'Run Eval' })).toBeEnabled();
+  });
+
   it('should be enabled for scalar provider, prompt, and test configs', () => {
     useStore.getState().updateConfig({
       prompts: 'file://prompt.txt',

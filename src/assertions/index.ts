@@ -93,6 +93,7 @@ import { handleToolCallF1 } from './toolCallF1';
 import { handleTraceErrorSpans } from './traceErrorSpans';
 import { handleTraceSpanCount } from './traceSpanCount';
 import { handleTraceSpanDuration } from './traceSpanDuration';
+import { renderTraceFilters } from './traceUtils';
 import {
   handleTrajectoryGoalSuccess,
   handleTrajectoryStepCount,
@@ -615,6 +616,10 @@ async function runAssertionInternal({
     renderedValue = valueFromScript as AssertionValue;
   }
 
+  if (baseType.startsWith('trace-')) {
+    renderedValue = renderTraceFilters(renderedValue, resolvedVars);
+  }
+
   // Construct CallApiContextParams for model-graded assertions that need originalProvider
   // Generate traceparent for grader calls to link them to the main trace
   const activeTraceparent = getProviderCallTracingContext()?.getActiveTraceparent();
@@ -639,7 +644,7 @@ async function runAssertionInternal({
 
   const assertionParams: AssertionParams = {
     assertion,
-    baseType: getAssertionBaseType(assertion),
+    baseType,
     providerCallContext,
     assertionValueContext: context,
     cost,

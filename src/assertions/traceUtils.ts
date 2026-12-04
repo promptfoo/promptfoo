@@ -1,8 +1,49 @@
+import { traceAttributesError } from '../contracts/validators/traceAssertionConfig';
+
 /**
  * Shared utilities for trace assertions
  */
 
 export type TraceSpanAttributeFilter = Record<string, string | number | boolean>;
+
+// Script results can contain target data. Substitute named variables once without
+// interpreting that data as template code or mutating the original configuration.
+export function renderTraceFilters<T>(config: T, vars: Record<string, unknown>): T {
+  if (
+    !config ||
+    typeof config !== 'object' ||
+    ![Object.prototype, null].includes(Object.getPrototypeOf(config))
+  ) {
+    return config;
+  }
+  const rendered = { ...config } as Record<string, unknown>;
+  const getVariable = (key: string | undefined) => {
+    const value = key && Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : undefined;
+    if (typeof value !== 'string' && typeof value !== 'boolean' && !Number.isFinite(value)) {
+      throw new Error('Trace filters require a named test variable with a scalar value');
+    }
+    return value;
+  };
+  const renderString = (value: string) =>
+    value.replace(/\{\{\s*([\w.-]+)\s*\}\}|\{\{|\{%/g, (_match, key: string | undefined) =>
+      String(getVariable(key)),
+    );
+  if (typeof rendered.pattern === 'string') {
+    rendered.pattern = renderString(rendered.pattern);
+  }
+  if (rendered.attributes && !traceAttributesError(rendered.attributes)) {
+    rendered.attributes = Object.fromEntries(
+      Object.entries(rendered.attributes).map(([key, value]) => {
+        if (typeof value !== 'string') {
+          return [key, value];
+        }
+        const variable = /^\{\{\s*([\w.-]+)\s*\}\}$/.exec(value);
+        return [key, variable ? getVariable(variable[1]) : renderString(value)];
+      }),
+    );
+  }
+  return rendered as T;
+}
 
 export function withTraceAttributeFilterContext(
   reason: string,
@@ -19,28 +60,16 @@ export function filterTraceSpans<T extends { name: string; attributes?: Record<s
   pattern: string,
   attributes?: unknown,
 ): T[] {
-  if (attributes !== undefined) {
-    if (
-      attributes === null ||
-      typeof attributes !== 'object' ||
-      ![Object.prototype, null].includes(Object.getPrototypeOf(attributes)) ||
-      Object.values(attributes).some(
-        (value) =>
-          typeof value !== 'string' &&
-          typeof value !== 'boolean' &&
-          !(typeof value === 'number' && Number.isFinite(value)),
-      )
-    ) {
-      throw new Error(
-        'Trace assertion attributes must be an object with string, boolean, or finite number values',
-      );
-    }
+  const error = traceAttributesError(attributes);
+  if (error) {
+    throw new Error(error);
   }
 
   const entries = Object.entries(attributes ?? {});
+  const regex = compileSpanPattern(pattern);
   return spans.filter(
     (span) =>
-      matchesPattern(span.name, pattern) &&
+      regex.test(span.name) &&
       entries.every(
         ([key, value]) =>
           span.attributes !== undefined &&
@@ -60,12 +89,15 @@ export function filterTraceSpans<T extends { name: string; attributes?: Record<s
  * @returns true if the span name matches the pattern
  */
 export function matchesPattern(spanName: string, pattern: string): boolean {
+  return compileSpanPattern(pattern).test(spanName);
+}
+
+function compileSpanPattern(pattern: string): RegExp {
   // Convert glob-like pattern to regex
   const regexPattern = pattern
     .replace(/[.+^${}()|[\]\\]/g, '\\$&') // Escape special regex chars
-    .replace(/\*/g, '.*') // Convert * to .*
+    .replace(/\*+/g, '.*') // Convert * to .*
     .replace(/\?/g, '.'); // Convert ? to .
 
-  const regex = new RegExp(`^${regexPattern}$`, 'i');
-  return regex.test(spanName);
+  return new RegExp(`^${regexPattern}$`, 'i');
 }

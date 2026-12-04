@@ -14,6 +14,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { pathToFileURL } from 'url';
 
 import { beforeAll, describe, expect, it } from 'vitest';
 
@@ -59,20 +60,13 @@ function readModuleClosure(entryPath: string): { totalBytes: number; bareSpecifi
 
 describeIfBuildExists('Library Exports', () => {
   describe('Build artifacts', () => {
-    it('should have ESM library build (index.js)', () => {
-      const esmPath = path.join(distDir, 'index.js');
-      expect(fs.existsSync(esmPath)).toBe(true);
-
-      const stats = fs.statSync(esmPath);
-      expect(stats.size).toBeGreaterThan(100000); // Should be substantial
-    });
-
-    it('should have CJS library build (index.cjs)', () => {
-      const cjsPath = path.join(distDir, 'index.cjs');
-      expect(fs.existsSync(cjsPath)).toBe(true);
-
-      const stats = fs.statSync(cjsPath);
-      expect(stats.size).toBeGreaterThan(100000); // Should be substantial
+    it.each([
+      ['index.js', 'index.d.ts'],
+      ['index.cjs', 'index.d.cts'],
+    ])('should emit %s and its declarations %s', (entry, declaration) => {
+      // The runtime import tests below exercise the entry and its shared chunks together.
+      expect(fs.statSync(path.join(distDir, entry)).size).toBeGreaterThan(0);
+      expect(fs.statSync(path.join(distDir, declaration)).size).toBeGreaterThan(0);
     });
 
     it('should have lightweight, zod-only contracts builds', () => {
@@ -144,6 +138,27 @@ describeIfBuildExists('Library Exports', () => {
     });
   });
 
+  it.each(['esm', 'cjs'])(
+    'exports trace assertion validators through %s contracts',
+    async (format) => {
+      const contractsModule =
+        format === 'esm'
+          ? await import(pathToFileURL(path.join(distDir, 'contracts.js')).href)
+          : require(path.join(distDir, 'contracts.cjs'));
+
+      expect(contractsModule.traceSpanCountBoundsError({ min: 0, max: 0 })).toBeUndefined();
+      expect(contractsModule.traceSpanCountBoundsError({ min: 2, max: 1 })).toContain(
+        'greater than or equal to min',
+      );
+      expect(contractsModule.traceSpanDurationConfigError({ max: 0 })).toBeUndefined();
+      expect(contractsModule.traceSpanDurationConfigError({ max: -1 })).toContain('non-negative');
+      expect(contractsModule.traceErrorSpansConfigError({ max_count: 0 })).toBeUndefined();
+      expect(contractsModule.traceErrorSpansConfigError({ max_percentage: 101 })).toContain(
+        'between 0 and 100',
+      );
+    },
+  );
+
   describe('CJS contracts import', () => {
     it('should export portable contract schemas', () => {
       const contractsModule = require(path.join(distDir, 'contracts.cjs'));
@@ -172,7 +187,7 @@ describeIfBuildExists('Library Exports', () => {
 
   describe('ESM library import', () => {
     it('should be importable via dynamic import', async () => {
-      const esmPath = `file://${path.join(distDir, 'index.js')}`;
+      const esmPath = pathToFileURL(path.join(distDir, 'index.js')).href;
       const esmModule = await import(esmPath);
 
       // Check for Zod schemas (common exports)
@@ -181,7 +196,7 @@ describeIfBuildExists('Library Exports', () => {
     });
 
     it('should export the same keys in ESM and CJS', async () => {
-      const esmPath = `file://${path.join(distDir, 'index.js')}`;
+      const esmPath = pathToFileURL(path.join(distDir, 'index.js')).href;
       const cjsPath = path.join(distDir, 'index.cjs');
 
       const esmModule = await import(esmPath);
@@ -208,7 +223,7 @@ describeIfBuildExists('Library Exports', () => {
 
   describe('ESM contracts import', () => {
     it('should export portable contract schemas', async () => {
-      const contractsModule = await import(`file://${path.join(distDir, 'contracts.js')}`);
+      const contractsModule = await import(pathToFileURL(path.join(distDir, 'contracts.js')).href);
       expect(contractsModule.EmailSchema).toBeDefined();
       expect(contractsModule.GetUserResponseSchema).toBeDefined();
       expect(contractsModule.InputsSchema).toBeDefined();
