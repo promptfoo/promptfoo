@@ -75,7 +75,50 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+function legacyCacheKey(requestVersion: number, referenceText?: string) {
+  const shortHash = (value: string) =>
+    crypto.createHash('sha256').update(value).digest('hex').slice(0, 16);
+  const config = {
+    requestVersion,
+    modelId: 'scribe_v2',
+    language: 'en',
+    diarization: false,
+    ...(referenceText !== undefined && { calculateWER: true, referenceText }),
+  };
+  return `elevenlabs:stt:${shortHash(JSON.stringify(config))}:${shortHash(`${audioPath}:${mtime.getTime()}`)}`;
+}
+
 describe('ElevenLabs STT full-response caching', () => {
+  it.each(['', '   ', '...'])(
+    'bypasses cached pre-fix silence scores for %j',
+    async (referenceText) => {
+      const legacyKey = legacyCacheKey(3, referenceText);
+      entries.set(legacyKey, {
+        output: 'hello world',
+        metadata: { wer: referenceText ? { wer: 0 } : undefined },
+      });
+      const provider = createProvider({ referenceText, calculateWER: true });
+      const response = await provider.callApi(audioPath);
+      expect(response).toMatchObject({
+        cached: false,
+        metadata: { wer: { wer: 2, insertions: 2, totalWords: 0 } },
+      });
+      expect(cache.get).not.toHaveBeenCalledWith(legacyKey);
+      expect(ElevenLabsClient.prototype.upload).toHaveBeenCalledTimes(1);
+      expect(await provider.callApi(audioPath)).toMatchObject({
+        cached: true,
+        metadata: { wer: { wer: 2 } },
+      });
+      expect(entries.has(legacyKey)).toBe(true);
+    },
+  );
+
+  it('omits WER when no reference is supplied', async () => {
+    const response = await createProvider({ calculateWER: true }).callApi(audioPath);
+    expect(response.error).toBeUndefined();
+    expect(response.metadata?.wer).toBeUndefined();
+  });
+
   it('calculates WER when enabled after the same audio was cached without it', async () => {
     const withoutWER = createProvider({ referenceText: 'hello world', calculateWER: false });
     const withWER = createProvider({ referenceText: 'hello world', calculateWER: true });
@@ -123,15 +166,7 @@ describe('ElevenLabs STT full-response caching', () => {
   });
 
   it('bypasses a request-version-2 entry with stale WER and a fabricated zero cost', async () => {
-    const shortHash = (value: string) =>
-      crypto.createHash('sha256').update(value).digest('hex').slice(0, 16);
-    const legacyConfig = {
-      requestVersion: 2,
-      modelId: 'scribe_v2',
-      language: 'en',
-      diarization: false,
-    };
-    const legacyKey = `elevenlabs:stt:${shortHash(JSON.stringify(legacyConfig))}:${shortHash(`${audioPath}:${mtime.getTime()}`)}`;
+    const legacyKey = legacyCacheKey(2);
     const legacyResponse = {
       output: transcription.text,
       metadata: { transcription, wer: { wer: 0 } },
