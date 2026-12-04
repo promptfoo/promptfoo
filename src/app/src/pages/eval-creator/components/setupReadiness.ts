@@ -175,7 +175,10 @@ export function getTraceSetupIssue(config: Partial<UnifiedConfig>): string | und
     if (
       config.tests.every(
         (test) =>
-          isRecord(test) && isRecord(test.options) && test.options.disableDefaultAsserts === true,
+          isRecord(test) &&
+          'options' in test &&
+          isRecord(test.options) &&
+          test.options.disableDefaultAsserts === true,
       )
     ) {
       return undefined;

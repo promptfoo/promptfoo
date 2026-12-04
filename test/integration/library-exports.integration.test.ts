@@ -60,20 +60,13 @@ function readModuleClosure(entryPath: string): { totalBytes: number; bareSpecifi
 
 describeIfBuildExists('Library Exports', () => {
   describe('Build artifacts', () => {
-    it('should have ESM library build (index.js)', () => {
-      const esmPath = path.join(distDir, 'index.js');
-      expect(fs.existsSync(esmPath)).toBe(true);
-
-      const stats = fs.statSync(esmPath);
-      expect(stats.size).toBeGreaterThan(100000); // Should be substantial
-    });
-
-    it('should have CJS library build (index.cjs)', () => {
-      const cjsPath = path.join(distDir, 'index.cjs');
-      expect(fs.existsSync(cjsPath)).toBe(true);
-
-      const stats = fs.statSync(cjsPath);
-      expect(stats.size).toBeGreaterThan(100000); // Should be substantial
+    it.each([
+      ['index.js', 'index.d.ts'],
+      ['index.cjs', 'index.d.cts'],
+    ])('should emit %s and its declarations %s', (entry, declaration) => {
+      // The runtime import tests below exercise the entry and its shared chunks together.
+      expect(fs.statSync(path.join(distDir, entry)).size).toBeGreaterThan(0);
+      expect(fs.statSync(path.join(distDir, declaration)).size).toBeGreaterThan(0);
     });
 
     it('should have lightweight, zod-only contracts builds', () => {

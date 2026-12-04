@@ -18,7 +18,7 @@ export function renderTraceFilters<T>(config: T, vars: Record<string, unknown>):
   }
   const rendered = { ...config } as Record<string, unknown>;
   const getVariable = (key: string | undefined) => {
-    const value = key && Object.hasOwn(vars, key) ? vars[key] : undefined;
+    const value = key && Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : undefined;
     if (typeof value !== 'string' && typeof value !== 'boolean' && !Number.isFinite(value)) {
       throw new Error('Trace filters require a named test variable with a scalar value');
     }
