@@ -66,6 +66,7 @@ import type {
   CellContext,
   ColumnDef,
   ColumnSizingState,
+  PaginationState,
   Row,
   VisibilityState,
 } from '@tanstack/react-table';
@@ -1616,11 +1617,12 @@ function ResultsTable({
     config,
     version,
     filteredResultsCount,
+    activeEvalQuery,
     fetchEvalData,
     isFetching,
     filters,
   } = useTableStore();
-  const { inComparisonMode, comparisonEvalIds, renderMarkdown, stickyHeader, setStickyHeader } =
+  const { inComparisonMode, renderMarkdown, stickyHeader, setStickyHeader } =
     useResultsViewSettingsStore();
   const { setFilterMode } = useFilterMode();
 
@@ -1642,11 +1644,9 @@ function ResultsTable({
 
   const [lightboxOpen, setLightboxOpen] = React.useState(false);
   const [lightboxImage, setLightboxImage] = React.useState<string | null>(null);
-  const [pagination, setPagination] = React.useState<{ pageIndex: number; pageSize: number }>({
-    pageIndex: 0,
-    // Eval's initial table request always uses a limit of 50, even when the
-    // previous eval's count is still visible while switching evaluations.
-    pageSize: 50,
+  const [pagination, setPagination] = React.useState<PaginationState>(() => {
+    const options = activeEvalQuery?.evalId === evalId ? activeEvalQuery?.options : undefined;
+    return { pageIndex: options?.pageIndex ?? 0, pageSize: options?.pageSize ?? 50 };
   });
 
   // Persist column sizing state to prevent header resize flicker during pagination.
@@ -1894,7 +1894,7 @@ function ResultsTable({
   // Reset pagination when evalId changes. Do not mark previousEvalIdRef here to
   // allow the fetch effect to skip the first fetch after an eval switch.
   React.useEffect(() => {
-    if (evalId !== previousEvalIdRef.current) {
+    if (previousEvalIdRef.current !== null && evalId !== previousEvalIdRef.current) {
       // Use functional update to avoid stale closure over pagination state
       setPagination((prev) => ({ pageIndex: 0, pageSize: prev.pageSize }));
 
@@ -1912,7 +1912,7 @@ function ResultsTable({
 
     // Skip fetching if this is the first render for a new evalId
     // Data should already be loaded by Eval.tsx
-    if (pagination.pageIndex === 0 && evalId !== previousEvalIdRef.current) {
+    if (evalId !== previousEvalIdRef.current) {
       previousEvalIdRef.current = evalId;
       return;
     }
@@ -1930,7 +1930,6 @@ function ResultsTable({
     pagination.pageIndex,
     pagination.pageSize,
     filterMode,
-    comparisonEvalIds,
     debouncedSearchText,
     fetchEvalData,
     appliedFiltersString, // Use the stable string representation instead of filters.values
