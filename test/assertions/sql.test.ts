@@ -881,23 +881,26 @@ describe('is-sql parser loading', () => {
     ).rejects.toBe(error);
   });
 
-  it('preserves errors from missing transitive parser dependencies', async () => {
-    const error = Object.assign(new Error("Cannot find module 'parser-internal-dependency'"), {
-      code: 'MODULE_NOT_FOUND',
-    });
-    vi.doMock('node-sql-parser', () => {
-      throw error;
-    });
+  it.each(['parser-internal-dependency', 'node-sql-parser/missing-internal-file'])(
+    'preserves the error when an installed parser fails to load %s',
+    async (specifier) => {
+      const error = Object.assign(new Error(`Cannot find module '${specifier}'`), {
+        code: 'MODULE_NOT_FOUND',
+      });
+      vi.doMock('node-sql-parser', () => {
+        throw error;
+      });
 
-    await expect(
-      handleIsSql({
-        assertion,
-        renderedValue: undefined,
-        outputString: 'SELECT 1',
-        inverse: false,
-      } as AssertionParams),
-    ).rejects.toMatchObject({ cause: error });
-  });
+      await expect(
+        handleIsSql({
+          assertion,
+          renderedValue: undefined,
+          outputString: 'SELECT 1',
+          inverse: false,
+        } as AssertionParams),
+      ).rejects.toMatchObject({ cause: error });
+    },
+  );
 
   it('should report when node-sql-parser has no Parser export', async () => {
     vi.doMock('node-sql-parser', () => ({ Parser: undefined, default: {} }));

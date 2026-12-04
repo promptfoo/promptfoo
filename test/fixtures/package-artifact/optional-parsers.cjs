@@ -54,7 +54,9 @@ async function main() {
   assert.equal(ordinary.results?.[0].success, true, JSON.stringify(ordinary));
 
   const filename = path.join(process.cwd(), 'optional-parser-fixture.pdf');
-  writePdf(filename);
+  if (parser === 'pdf-parse') {
+    writePdf(filename);
+  }
   const result =
     parser === 'pdf-parse'
       ? await run({
@@ -84,6 +86,7 @@ async function main() {
     });
     assert.equal(denied.results?.[0].success, false, JSON.stringify(denied));
     assert.equal(denied.results[0].score, 0);
+    assert.match(denied.results[0].gradingResult.reason, /SQL references unauthorized table/);
   } else {
     const range = parser === 'pdf-parse' ? '^2.4.5' : '^5.4.0';
     const serialized = JSON.stringify(result);

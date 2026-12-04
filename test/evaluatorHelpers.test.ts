@@ -205,13 +205,14 @@ describe('evaluatorHelpers', () => {
       );
     });
 
-    it('should handle PDF extraction errors', async () => {
+    it('cleans up the parser after a PDF extraction error', async () => {
       vi.spyOn(fs, 'readFileSync').mockReturnValueOnce(Buffer.from('mock pdf content'));
       mockGetText.mockRejectedValueOnce(new Error('PDF parsing failed'));
 
       await expect(extractTextFromPDF('test.pdf')).rejects.toThrow(
         'Failed to extract text from PDF test.pdf: PDF parsing failed',
       );
+      expect(mockDestroy).toHaveBeenCalledOnce();
     });
   });
 
