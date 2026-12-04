@@ -6,17 +6,29 @@ it('shares the active base path across module copies and isolates concurrent eva
   const { default: extensionState } = await import('../src/cliState');
   expect(extensionState).not.toBe(cliState);
 
-  const original = extensionState.basePath;
-  await Promise.all(
-    ['first/config', 'second/config'].map((basePath) =>
-      cliState.withBasePath(basePath, async () => {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        expect(extensionState.basePath).toBe(basePath);
-        extensionState.withBasePath(undefined, () => expect(cliState.basePath).toBeUndefined());
-        expect(extensionState.basePath).toBe(basePath);
-      }),
-    ),
-  );
+  const originalCliBasePath = cliState.basePath;
+  const originalExtensionBasePath = extensionState.basePath;
+  cliState.basePath = 'cli/fallback';
+  extensionState.basePath = 'extension/fallback';
+  try {
+    await Promise.all(
+      ['first/config', 'second/config'].map((basePath) =>
+        cliState.withBasePath(basePath, async () => {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(extensionState.basePath).toBe(basePath);
+          extensionState.withBasePath(undefined, () => {
+            expect(cliState.basePath).toBeUndefined();
+            expect(extensionState.basePath).toBeUndefined();
+          });
+          expect(extensionState.basePath).toBe(basePath);
+        }),
+      ),
+    );
 
-  expect(extensionState.basePath).toBe(original);
+    expect(cliState.basePath).toBe('cli/fallback');
+    expect(extensionState.basePath).toBe('extension/fallback');
+  } finally {
+    cliState.basePath = originalCliBasePath;
+    extensionState.basePath = originalExtensionBasePath;
+  }
 });
