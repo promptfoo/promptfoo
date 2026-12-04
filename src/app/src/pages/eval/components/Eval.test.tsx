@@ -363,6 +363,58 @@ describe('Eval', () => {
     expect(queryByText('Waiting for eval data')).not.toBeInTheDocument();
   });
 
+  it.each(['before', 'after'])(
+    'shows the valid eval when the previous request fails %s navigation',
+    async (order) => {
+      const fetchEvalDataMock = vi.fn((id: string) =>
+        id === 'missing'
+          ? new Promise<null>((resolve) => setTimeout(() => resolve(null), 50))
+          : Promise.resolve({ table: mockTable, config: {}, totalCount: 0, filteredCount: 0 }),
+      );
+      vi.mocked(useTableStore).mockReturnValue({
+        ...baseMockTableStore,
+        fetchEvalData: fetchEvalDataMock,
+      });
+      const { getByTestId, queryByText, rerender } = render(<Eval fetchId="missing" />, {
+        wrapper: MemoryRouter,
+      });
+
+      if (order === 'before') {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        expect(queryByText('404 Eval not found')).toBeInTheDocument();
+      }
+
+      rerender(<Eval fetchId="available" />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+
+      expect(queryByText('404 Eval not found')).not.toBeInTheDocument();
+      expect(getByTestId('results-view')).toHaveAttribute('data-default-eval-id', 'available');
+    },
+  );
+
+  it('ignores a hosted recents lookup that completes after navigation', async () => {
+    const constants = await import('@app/constants');
+    const local = vi.spyOn(constants, 'IS_RUNNING_LOCALLY', 'get').mockReturnValue(false);
+    vi.mocked(callApi).mockImplementationOnce(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve(Response.json({ data: [{ evalId: 'old' }] })), 50),
+        ),
+    );
+    vi.mocked(useTableStore).mockReturnValue(baseMockTableStore);
+    const { rerender } = render(<Eval fetchId={null} />, { wrapper: MemoryRouter });
+    rerender(<Eval fetchId="pinned" />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    local.mockRestore();
+    expect(baseMockTableStore.setEvalId).toHaveBeenLastCalledWith('pinned');
+  });
+
   it('should correctly display the most recent eval data when rapidly switching between fetchIds', async () => {
     const fetchEvalDataMock = vi.fn();
     vi.mocked(useTableStore).mockReturnValue({
