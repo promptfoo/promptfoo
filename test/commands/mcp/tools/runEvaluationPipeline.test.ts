@@ -1176,10 +1176,12 @@ describe('MCP evaluation execution contract', () => {
     'replays a selected callable prompt with its original generation target and grader via %s',
     async (command) => {
       let fail = true;
-      const call = vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async function (
+      const providerLabels: Array<string | undefined> = [];
+      vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async function (
         this: EchoProvider,
         prompt,
       ) {
+        providerLabels.push(this.label);
         if (this.label === 'Grader') {
           return { output: '{"pass":true,"score":1,"reason":"local"}' };
         }
@@ -1211,11 +1213,7 @@ describe('MCP evaluation execution contract', () => {
           eventSource: 'mcp',
         });
       }
-      expect(call.mock.contexts.map((provider) => provider.label)).toEqual([
-        'Target',
-        'Target',
-        'Grader',
-      ]);
+      expect(providerLabels).toEqual(['Target', 'Target', 'Grader']);
       expect((await retried.toEvaluateSummary()).stats).toMatchObject({ successes: 1, errors: 0 });
     },
   );
