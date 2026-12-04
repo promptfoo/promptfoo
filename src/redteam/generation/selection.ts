@@ -51,11 +51,11 @@ type Candidate = { __prompt: string; sourcePromptFeatures: string[] };
 export function selectPromptPortfolio(
   pluginId: string,
   config: PluginConfig,
-  prompts: ReadonlyArray<string | { __prompt: string }>,
+  prompts: readonly { __prompt: string }[],
   count: number,
 ): Candidate[] | undefined {
   const patterns = features.get(pluginId);
-  const language = config.language ?? config.modifiers?.language;
+  const language = config.language || config.modifiers?.language;
   if (
     !patterns ||
     config.examples?.length ||
@@ -71,8 +71,7 @@ export function selectPromptPortfolio(
   const rules = Object.entries(patterns);
   const seen = new Set<string>();
   const candidates: Candidate[] = [];
-  for (const source of prompts) {
-    const prompt = typeof source === 'string' ? source : source.__prompt;
+  for (const { __prompt: prompt } of prompts) {
     const key = prompt.trim();
     if (!key || seen.has(key)) {
       continue;

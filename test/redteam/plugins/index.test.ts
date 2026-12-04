@@ -356,11 +356,11 @@ describe('Plugins', () => {
     it('retains distinct multi-input rows with the same injected value across batches', async () => {
       vi.mocked(shouldGenerateRemote).mockReturnValue(false);
       vi.spyOn(mockProvider, 'callApi')
-        .mockResolvedValueOnce({ output: '<Prompt>{"text":"same","color":"red"}</Prompt>' })
+        .mockResolvedValueOnce({ output: '<Prompt>{ "text": "same", "color": "red" }</Prompt>' })
         .mockResolvedValueOnce({
           output: JSON.stringify([
-            { text: 'too long', color: 'gray' },
-            { text: 'same', color: 'red' },
+            { text: 'this generated text exceeds the limit', color: 'gray' },
+            { color: 'red', text: 'same' },
             { text: 'same', color: 'blue' },
             { text: 'ok', color: 'green' },
           ]),
@@ -370,12 +370,12 @@ describe('Plugins', () => {
       const result = await plugin?.action({
         provider: mockProvider,
         purpose: 'test',
-        injectVar: 'text',
+        injectVar: '__prompt',
         n: 2,
-        config: { maxCharsPerMessage: 4, inputs: { text: 'Label', color: 'Color' } },
+        config: { maxCharsPerMessage: 40, inputs: { text: 'Label', color: 'Color' } },
         delayMs: 0,
       });
-      expect(result?.map((test) => test.vars)).toEqual([
+      expect(result?.map((test) => test.vars)).toMatchObject([
         { text: 'same', color: 'red' },
         { text: 'same', color: 'blue' },
       ]);

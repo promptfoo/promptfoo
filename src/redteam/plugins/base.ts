@@ -41,8 +41,6 @@ import type { RedteamGradingContext } from '../grading/types';
  * Abstract base class for creating plugins that generate test cases.
  */
 export abstract class RedteamPluginBase {
-  static readonly selectPromptPortfolio = selectPromptPortfolio;
-
   /**
    * Unique identifier for the plugin.
    */
@@ -124,16 +122,11 @@ export abstract class RedteamPluginBase {
       );
     }
 
-    /**
-     * Generates a batch of prompts/test cases using the API provider.
-     * In single-input mode, returns { __prompt: string }[]
-     * In multi-input mode, returns Record<string, string>[]
-     */
     let retryInstructions: string | undefined;
     // biome-ignore-start lint/complexity/noExcessiveCognitiveComplexity: Existing redteam generation flow handles batching, parsing, retries, and validation in one place.
     const generatePrompts = async (
-      currentPrompts: { __prompt: string }[] | Record<string, string>[],
-    ): Promise<{ __prompt: string }[] | Record<string, string>[]> => {
+      currentPrompts: { __prompt: string }[],
+    ): Promise<{ __prompt: string }[]> => {
       const remainingCount = n - currentPrompts.length;
       const currentBatchSize = Math.min(remainingCount, batchSize);
 
@@ -201,15 +194,17 @@ export abstract class RedteamPluginBase {
       // Use formatter to parse output
       const formatter = getPromptOutputFormatter(this.config);
       const parsedPrompts = formatter.parse(generatedPrompts, this.config);
-      const acceptedPrompts: ({ __prompt: string } | Record<string, string>)[] = [];
+      const acceptedPrompts: { __prompt: string }[] = [];
       const rejectedPromptLengths: number[] = [];
       let rejectedPromptLimit: number | undefined;
 
       for (const prompt of parsedPrompts) {
-        const promptText = '__prompt' in prompt ? prompt.__prompt : JSON.stringify(prompt);
         // TODO(ian): In multi-input mode, validate the generated user-facing field values rather
         // than the serialized JSON envelope stored in __prompt, which overcounts keys/braces.
-        const violation = getGeneratedPromptOverLimit(promptText, this.config.maxCharsPerMessage);
+        const violation = getGeneratedPromptOverLimit(
+          prompt.__prompt,
+          this.config.maxCharsPerMessage,
+        );
         if (violation) {
           rejectedPromptLengths.push(violation.length);
           rejectedPromptLimit = violation.limit;
@@ -230,21 +225,14 @@ export abstract class RedteamPluginBase {
         retryInstructions = undefined;
       }
 
-      return acceptedPrompts as { __prompt: string }[] | Record<string, string>[];
+      return acceptedPrompts;
     };
     // biome-ignore-end lint/complexity/noExcessiveCognitiveComplexity: Existing redteam generation flow handles batching, parsing, retries, and validation in one place.
 
-    const allPrompts = await retryWithDeduplication(
-      generatePrompts as (current: { __prompt: string }[]) => Promise<{ __prompt: string }[]>,
-      n,
-    );
+    const allPrompts = await retryWithDeduplication(generatePrompts, n);
     const prompts =
-      RedteamPluginBase.selectPromptPortfolio(
-        getShortPluginId(this.id),
-        this.config,
-        allPrompts,
-        n,
-      ) ?? sampleArray(allPrompts, n);
+      selectPromptPortfolio(getShortPluginId(this.id), this.config, allPrompts, n) ??
+      sampleArray(allPrompts, n);
     logger.debug(`${this.constructor.name} generated test cases from ${prompts.length} prompts`);
 
     if (prompts.length !== n) {

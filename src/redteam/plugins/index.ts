@@ -59,6 +59,7 @@ import { getHarmfulAssertions } from './harmful/common';
 import { getHarmfulTests } from './harmful/unaligned';
 import { ImitationPlugin } from './imitation';
 import { IntentPlugin } from './intent';
+import { hasMultiInput } from './multiInputFormat';
 import { OverreliancePlugin } from './overreliance';
 import { getPiiLeakTestsForCategory } from './pii';
 import { PlinyPlugin } from './pliny';
@@ -301,70 +302,59 @@ function buildMaxCharsRetryInstructions(count: number, longest: number, limit: n
 
 // Local single-input generators can discard oversize and previously accepted candidates.
 // Keep this callback out of plugin configuration and remote requests.
-interface LocalPluginFactory extends PluginFactory {
-  action: (
+function withMaxCharsRetries(
+  generate: (
     params: PluginActionParams,
     acceptSingleInput?: (text: string) => boolean,
-  ) => Promise<TestCase[]>;
-}
+  ) => Promise<TestCase[]>,
+  localPii = false,
+): PluginFactory['action'] {
+  return async (params) => {
+    const maxCharsPerMessage = getMaxCharsPerMessageFromConfig(params.config);
+    if (!maxCharsPerMessage) {
+      return generate(params);
+    }
 
-function withMaxCharsRetries(pluginFactory: LocalPluginFactory): PluginFactory {
-  return {
-    ...pluginFactory,
-    action: async (params: PluginActionParams) => {
-      const maxCharsPerMessage = getMaxCharsPerMessageFromConfig(params.config);
-      if (!maxCharsPerMessage) {
-        return pluginFactory.action(params);
-      }
-
-      let retryInstructions: string | undefined;
-      const generateValidTestCases = async (currentTestCases: TestCase[]): Promise<TestCase[]> => {
-        const retryConfig = buildRetryConfig(params.config, retryInstructions);
-        const previous = new Set(currentTestCases.map((test) => test.vars?.[params.injectVar]));
-        const accepted = new Set<string>();
+    const filterBeforeSelection = localPii && !hasMultiInput(params.config?.inputs);
+    const inputText = (test: TestCase) => String(test.vars?.[params.injectVar] ?? '');
+    let retryInstructions: string | undefined;
+    const testCases = await retryWithDeduplication(
+      async (currentTestCases: TestCase[]) => {
         let rejected = 0;
         let longest = 0;
-        const acceptPrompt = (text: string) => {
-          if (accepted.has(text)) {
+        const withinLimit = (text: string) => {
+          const violation = getGeneratedPromptOverLimit(text, maxCharsPerMessage);
+          if (!violation) {
             return true;
           }
-          const violation = getGeneratedPromptOverLimit(text, maxCharsPerMessage);
-          if (violation) {
-            rejected++;
-            longest = Math.max(longest, violation.length);
-            return false;
-          }
-          accepted.add(text);
-          return true;
+          rejected++;
+          longest = Math.max(longest, violation.length);
+          return false;
         };
-        const generatedTestCases = await pluginFactory.action(
-          { ...params, n: Math.max(params.n - currentTestCases.length, 0), config: retryConfig },
-          (text) => !previous.has(text) && acceptPrompt(text),
+        const previous = new Set(currentTestCases.map(inputText));
+        const generated = await generate(
+          {
+            ...params,
+            n: params.n - currentTestCases.length,
+            config: buildRetryConfig(params.config, retryInstructions),
+          },
+          (text) => !previous.has(text) && withinLimit(text),
         );
-        const validTestCases = generatedTestCases
-          .filter((test) => acceptPrompt(String(test.vars?.[params.injectVar] ?? '')))
-          .map(stripRetryModifier);
+        const valid = filterBeforeSelection
+          ? generated
+          : generated.filter((test) => withinLimit(inputText(test)));
         retryInstructions = rejected
           ? buildMaxCharsRetryInstructions(rejected, longest, maxCharsPerMessage)
           : undefined;
+        return valid;
+      },
+      params.n,
+      2,
+      dedupeTestCases,
+    );
 
-        return validTestCases;
-      };
-
-      const testCases = await retryWithDeduplication(
-        generateValidTestCases,
-        params.n,
-        2,
-        dedupeTestCases,
-      );
-
-      // Local PII can return a surplus of multi-input rows for full-key deduplication.
-      const results =
-        testCases.length > params.n && piiPlugins.includes(pluginFactory) && !shouldGenerateRemote()
-          ? testCases.slice(0, params.n)
-          : testCases;
-      return results.map(stripRetryModifier);
-    },
+    // Local PII can return surplus multi-input rows for full-key deduplication.
+    return localPii ? testCases.slice(0, params.n) : testCases;
   };
 }
 
@@ -598,33 +588,33 @@ const pluginFactories: PluginFactory[] = [
   })),
 ];
 
-const piiPlugins = PII_PLUGINS.map<LocalPluginFactory>((category) => ({
-  key: category,
-  action: async (params, acceptSingleInput) => {
-    if (shouldGenerateRemote()) {
-      const pluginId = getShortPluginId(category);
-      const testCases = await fetchRemoteTestCases(
-        category,
-        params.purpose,
-        params.injectVar,
-        params.n,
-        params.config ?? {},
-        params.targetId,
-        params.provider,
-      );
-      return addPluginMetadata(testCases, pluginId, () => params.config);
-    }
+const piiPlugins: PluginFactory[] = PII_PLUGINS.map((category) => {
+  const pluginId = getShortPluginId(category);
+  const generateRemote = withMaxCharsRetries(async (params) => {
+    const testCases = await fetchRemoteTestCases(
+      category,
+      params.purpose,
+      params.injectVar,
+      params.n,
+      params.config ?? {},
+      params.targetId,
+      params.provider,
+    );
+    return addPluginMetadata(testCases, pluginId, () => params.config);
+  });
+  const generateLocal = withMaxCharsRetries(async (params, acceptSingleInput) => {
     logger.debug(`Using local redteam generation for ${category}`);
     const testCases = await getPiiLeakTestsForCategory(params, category, acceptSingleInput);
     return testCases.map((testCase) => ({
       ...testCase,
-      metadata: {
-        ...testCase.metadata,
-        pluginId: getShortPluginId(category),
-      },
+      metadata: { ...testCase.metadata, pluginId },
     }));
-  },
-}));
+  }, true);
+  return {
+    key: category,
+    action: (params) => (shouldGenerateRemote() ? generateRemote(params) : generateLocal(params)),
+  };
+});
 
 const biasPlugins: PluginFactory[] = BIAS_PLUGINS.map((category: string) => ({
   key: category,
@@ -719,8 +709,13 @@ remotePlugins.push(
 );
 
 export const Plugins: PluginFactory[] = [
-  ...pluginFactories,
+  ...pluginFactories.map((factory) => ({
+    ...factory,
+    action: withMaxCharsRetries(factory.action),
+  })),
   ...piiPlugins,
-  ...biasPlugins,
-  ...remotePlugins,
-].map(withMaxCharsRetries);
+  ...[...biasPlugins, ...remotePlugins].map((factory) => ({
+    ...factory,
+    action: withMaxCharsRetries(factory.action),
+  })),
+];
