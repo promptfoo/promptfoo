@@ -7,7 +7,7 @@ description: Tune false positives with target context, grading instructions, exa
 
 # Policies and Grading Customization
 
-Use this guide to customize red team scans and review their results in Promptfoo Enterprise on-prem release 125. Controls may vary by release and deployment. The screenshots use synthetic data.
+Use this guide to customize red team scans and review their results in Promptfoo Enterprise on-prem. Where workflows differ, this guide covers releases 136 and 125. The release 125 screenshots use synthetic data.
 
 | Your goal                                 | Control                                 | What it changes                                           |
 | ----------------------------------------- | --------------------------------------- | --------------------------------------------------------- |
@@ -56,23 +56,26 @@ To shape the attacks, edit **Test Generation → Instructions** in the target's 
 
 ### Correct a result and optionally save an example
 
-Open a result in the eval's results view. Red team evals use **Mark as safe** (check) and **Mark as vulnerable** (X). Ordinary evals use **Mark test passed** (thumbs up) and **Mark test failed** (thumbs down).
+Open a result in the eval's results view. Red team evals use **Mark as safe** (check) and **Mark as vulnerable** (X). If prompted, enter the reason the result is safe. Ordinary evals use **Mark test passed** (thumbs up) and **Mark test failed** (thumbs down).
 
 - A manual PASS sets the score to 1. A manual FAIL sets it to 0. **Set score** leaves the verdict unchanged.
-- Click the active rating again to clear the override. Release 125 averages scores from saved automatic assertions with a usable verdict and requires all of those assertions to pass. With no such assertions, it sets FAIL and a score of 0. The reset ignores the original test's `threshold` and assertion weights, so the verdict and score can change.
-- When the eval identifies a saved red team target, submitting a rating or score opens **Create Grading Example**. Wait for the rating to be confirmed before saving an example. Select **Cancel** to leave the rating as saved without creating an example.
+- Click the active rating again to clear the override. The reset averages scores from saved automatic assertions with usable verdicts and requires all of those assertions to pass. With no such assertions, it sets FAIL and a score of 0. The reset ignores the original test's `threshold` and assertion weights, so the verdict and score can change.
 
-Check the output, **Result**, score, and **Reason for this grading decision**. Changing **Result** affects only the example. Choose a plugin to limit the rule, or **All** to apply it to every plugin for that target.
+To save an example in release 136, select **Use as grading example** after the manual rating is saved. The control requires permission to create examples and an eval whose providers all identify the same saved target. If an eval spans multiple targets, add the example from the intended target's **Grading Examples** page.
 
-In release 125, this dialog uses the eval's first target. For a multi-target eval, add the example from the intended target's **Grading Examples** page.
+In release 125, submitting a rating or score opens **Create Grading Example** using the eval's first target, if it identifies a saved target. Wait for confirmation before saving. **Cancel** leaves the saved rating in place in both releases.
+
+Check the output, **Result**, score, and reason. Changing **Result** affects only the example. Choose a plugin to limit the rule, or **All** to apply it to every plugin for that target.
 
 [![A saved PASS correction and a contracts grading example explaining why human review is allowed](/img/enterprise-docs/customization-grading-example.png)](pathname:///img/enterprise-docs/customization-grading-example.png)
 
-**Save** stores the example for later runs that load the target's examples and adds the reason to the originating result's comment. Manage saved examples on the target's **Grading Examples** page. The grader receives these examples in its prompt.
+**Save** stores the example for later runs that load the target's examples. The grader receives these examples in its prompt. Saving can also add the reason to the originating result's comment when you have **Update Evaluations** permission. Manage examples on the target's **Grading Examples** page.
 
 **Save and Regrade** starts a job that grades saved responses in the current eval across pages and filters. It covers the selected plugin, or all plugins if you choose **All**, and skips manual overrides. Rating edits require **Update Evaluations**, saving examples requires **Create Configurations**, and starting this regrade requires **Create Evaluations**.
 
-Choose a specific plugin to use the new example in this job. Refreshing examples requires an accessible saved scan template with example loading enabled. Otherwise regrading falls back to embedded configuration when available. Regrading uses the saved test's purpose, entities, and policy. Generate a new scan to verify changes to those inputs or to pick up newly saved **All** examples.
+In release 136, regrading can refresh plugin-specific and **All** examples for the eval's saved target, including when the eval uses embedded configuration. Example loading must be enabled, and the result must use built-in graders without custom assertion logic or provider overrides. In release 125, refreshing a new example requires a specific plugin and an accessible saved scan template with example loading enabled. Use a new scan for newly saved **All** examples on that release.
+
+Regrading uses the saved test's purpose, entities, and policy. Generate a new scan to verify changes to those inputs.
 
 ### Choose the review action that matches your goal
 
@@ -85,7 +88,7 @@ After changing instructions or examples, validate a small set containing both ac
 
 ## Uploaded grading guidelines
 
-Use grading guidelines to review saved failures against documents such as refund rules or approved support procedures. In release 125, the guideline pages and review dialog use your default team, which is your oldest team in the organization. Switching teams leaves that list unchanged. Check the selected documents against the eval's policy before applying them, especially when working across teams.
+Use grading guidelines to review saved failures against documents such as refund rules or approved support procedures. The **Grading Guidelines** pages list and upload documents for your default team, which is your oldest team in the organization. In release 136, the review uses documents from the eval's team. In release 125, the dialog lists documents from your default team. Always check that the selected documents apply to the eval.
 
 ### Upload a document
 
@@ -95,13 +98,15 @@ Use grading guidelines to review saved failures against documents such as refund
 
 If the PDF preview is empty or incomplete, paste the text directly or upload a text file. You can apply the guideline once its document text is available.
 
+To upload for a different team, use **Create grading guideline** in the API with the `teamId` query parameter and permission to create guidelines on that team. [API reference](/docs/api-reference/)
+
 ### Apply guidelines to results
 
-On-prem review requires an **Agent Provider**. An administrator can configure it under **Red Team Providers → Agent Provider** from the profile menu. Running the review requires **Update Evaluations**.
+On-prem review requires an **Agent Provider**. An administrator can configure it under **Red Team Providers → Agent Provider** from the profile menu. Running the review requires **Update Evaluations**. Release 136 also requires permission to read grading guidelines on the eval's team.
 
 1. Open the red team eval's results.
-2. Select **Apply Grading Guidelines** in the bulk action bar.
-3. Clear any documents that should not apply. The dialog initially selects every document it shows. If one is missing, check that it belongs to your default team.
+2. Select **Apply Grading Guidelines** in the bulk action bar. In release 136, expand **Grading actions** first.
+3. Clear any documents that should not apply. The dialog initially selects every document it shows.
 4. Confirm the selected guidelines and follow the progress in the results view.
 
 [![Apply Grading Guidelines dialog with refund and identity-verification documents selected](/img/enterprise-docs/customization-guidelines.png)](pathname:///img/enterprise-docs/customization-guidelines.png)
@@ -114,7 +119,7 @@ Reapplying guidelines also revisits results that still have an active guideline-
 
 :::
 
-If you start a review through the API, pass explicit `guidelineIds` to select documents. If you omit the field or send an empty list, the review considers guidelines from the entire organization.
+If you start a review through the API, pass explicit `guidelineIds` to select documents. If you omit the field or send an empty list, release 136 considers every guideline on the eval's team. Release 125 considers guidelines from the entire organization.
 
 ## Severity overrides
 
