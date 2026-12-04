@@ -15,33 +15,38 @@ it('watches literal template directories using the Nunjucks watcher dependency',
   const directory = await mkdtemp(path.join(os.tmpdir(), 'promptfoo-template-watch-'));
   const template = path.join(directory, 'prompt.njk');
   let watcher: FSWatcher | undefined;
+  let pendingWrite: Promise<unknown> | undefined;
   try {
     await writeFile(template, 'Hello {{ name }}');
+    const signal = AbortSignal.timeout(5000);
     // Nunjucks passes literal search directories to chokidar, not glob patterns.
     watcher = requireFromNunjucks('chokidar').watch([directory]) as FSWatcher;
-    await once(watcher, 'ready');
+    await once(watcher, 'ready', { signal });
 
     // Chokidar finishes its initial scan before macOS necessarily starts delivering events.
     // Observe a directory addition before making the single template edit under test.
-    const signal = AbortSignal.timeout(5000);
+    signal.throwIfAborted();
     const directoryAdded = once(watcher, 'addDir', { signal });
     for (;;) {
-      const [event] = await Promise.all([
-        Promise.race([directoryAdded, delay(25)]),
-        mkdtemp(path.join(directory, 'ready-')),
-      ]);
+      pendingWrite = mkdtemp(path.join(directory, 'ready-'));
+      const [event] = await Promise.all([Promise.race([directoryAdded, delay(25)]), pendingWrite]);
+      signal.throwIfAborted();
       if (event) {
         break;
       }
     }
 
-    const [changed] = await Promise.all([
-      once(watcher, 'change', { signal }),
-      appendFile(template, '!'),
-    ]);
-    expect(path.resolve(changed[0])).toBe(template);
+    const changed = once(watcher, 'change', { signal });
+    pendingWrite = appendFile(template, '!');
+    const [[changedPath]] = await Promise.all([changed, pendingWrite]);
+    expect(path.resolve(changedPath)).toBe(template);
   } finally {
-    await watcher?.close();
-    await rm(directory, { recursive: true, force: true });
+    try {
+      await watcher?.close();
+    } finally {
+      // An event error can win before the concurrent filesystem operation finishes.
+      await pendingWrite?.catch(() => {});
+      await rm(directory, { recursive: true, force: true });
+    }
   }
 });
