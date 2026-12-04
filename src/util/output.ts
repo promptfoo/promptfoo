@@ -43,6 +43,21 @@ export interface OutputOptions {
   includeMedia?: boolean;
 }
 
+// XML 1.0 element names without a namespace prefix.
+const XML_NAME_START = String.raw`A-Z_a-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u0370-\u037D\u037F-\u1FFF\u200C-\u200D\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD\u{10000}-\u{EFFFF}`;
+const XML_NAME = new RegExp(
+  String.raw`^[${XML_NAME_START}][${XML_NAME_START}0-9.\-\u00B7\u0300-\u036F\u203F-\u2040]*$`,
+  'u',
+);
+const ENCODED_XML_KEY_PREFIX = '_promptfoo_key_';
+
+function encodeXmlKey(key: string): string {
+  if (XML_NAME.test(key) && !key.startsWith(ENCODED_XML_KEY_PREFIX)) {
+    return key;
+  }
+  return `${ENCODED_XML_KEY_PREFIX}${Buffer.from(key, 'utf16le').toString('hex')}`;
+}
+
 // Every output path is always finalized post-run now (JSONL included), so nothing is
 // filtered. This only emits a heads-up when a row failed to persist, so operators know the
 // JSONL artifact was reconciled from the streamed rows and the eval record (the degraded
@@ -742,11 +757,9 @@ async function writeReport(
         return obj.map(sanitizeForXml);
       }
       if (typeof obj === 'object') {
-        const sanitized: any = {};
-        for (const [key, value] of Object.entries(obj)) {
-          sanitized[key] = sanitizeForXml(value);
-        }
-        return sanitized;
+        return Object.fromEntries(
+          Object.entries(obj).map(([key, value]) => [encodeXmlKey(key), sanitizeForXml(value)]),
+        );
       }
       // For any other type, convert to string
       return String(obj);

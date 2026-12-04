@@ -860,6 +860,36 @@ describe('writeOutput', () => {
     expect(fsPromises.writeFile).toHaveBeenCalledTimes(1);
   });
 
+  it('preserves variable values whose keys need encoding in a Promptfoo XML report', async () => {
+    const vars = {
+      question: 'How many?',
+      'Expected answer': '42',
+      'locale:code': 'en',
+      入力: '例',
+      '1st variant': 'A',
+      _promptfoo_key_reserved: 'literal',
+    };
+    const eval_ = new Eval({ tests: [{ vars }] });
+    await eval_.addResult(createEvaluateResult({ vars, testCase: { vars } }));
+
+    await writeOutput('output.xml', eval_, null);
+
+    const xml = vi.mocked(fsPromises.writeFile).mock.calls[0][1] as string;
+    expect(() => new SaxesParser({ xmlns: true }).write(xml).close()).not.toThrow();
+    const parsed = new XMLParser({ parseTagValue: false }).parse(xml);
+    const decodeKeys = (fields: Record<string, string>) =>
+      Object.fromEntries(
+        Object.entries(fields).map(([key, value]) => [
+          key.startsWith('_promptfoo_key_')
+            ? Buffer.from(key.slice('_promptfoo_key_'.length), 'hex').toString('utf16le')
+            : key,
+          value,
+        ]),
+      );
+    expect(decodeKeys(parsed.promptfoo.config.tests.vars)).toEqual(vars);
+    expect(decodeKeys(parsed.promptfoo.results.results.vars)).toEqual(vars);
+  });
+
   it('writes compact JUnit XML grouped by provider and prompt', async () => {
     const eval_ = new Eval({});
     await eval_.addResult({
