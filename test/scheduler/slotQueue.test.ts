@@ -1,33 +1,9 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SlotQueue } from '../../src/scheduler/slotQueue';
 
 import type { ParsedRateLimitHeaders } from '../../src/scheduler/headerParser';
 
 describe('SlotQueue', () => {
-  // Scoped unhandledRejection handler - saves and restores original listeners
-  // Note: Vitest may still report these as "unhandled errors" but they won't fail tests
-  let originalListeners: NodeJS.UnhandledRejectionListener[];
-
-  beforeAll(() => {
-    originalListeners = process.listeners(
-      'unhandledRejection',
-    ) as NodeJS.UnhandledRejectionListener[];
-    process.removeAllListeners('unhandledRejection');
-    process.on('unhandledRejection', (reason: unknown) => {
-      if (reason instanceof Error && reason.message === 'Queue disposed') {
-        return; // Suppress expected dispose errors
-      }
-      throw reason;
-    });
-  });
-
-  afterAll(() => {
-    process.removeAllListeners('unhandledRejection');
-    for (const listener of originalListeners) {
-      process.on('unhandledRejection', listener);
-    }
-  });
-
   let queue: SlotQueue;
   beforeEach(() => {
     vi.useFakeTimers();
@@ -71,7 +47,7 @@ describe('SlotQueue', () => {
 
       // Default timeout is 5 minutes (300000ms), we'll verify this indirectly
       // by checking that a request doesn't timeout before 5 minutes
-      const _promise = queue.acquire('test-1').catch(() => {}); // Handle rejection on dispose
+      trackAcquire(queue.acquire('test-1'));
       vi.advanceTimersByTime(4 * 60 * 1000); // 4 minutes
       expect(queue.getQueueDepth()).toBe(1); // Still waiting
     });
