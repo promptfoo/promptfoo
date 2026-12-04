@@ -3,12 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import logger from '../logger';
 import { sha256 } from '../util/createHash';
-import {
-  readGlobalConfig,
-  updateAccountEmail,
-  updateGlobalConfig,
-  writeGlobalConfig,
-} from './globalConfig';
+import { readGlobalConfig, updateAccountEmail, updateGlobalConfig } from './globalConfig';
 
 import type { GlobalConfig } from '../configTypes';
 
@@ -99,7 +94,9 @@ export class CloudConfig {
   }
 
   private update(update: (config: CloudConfigState) => void): void {
-    updateGlobalConfig((config) => update((config.cloud ??= {})));
+    updateGlobalConfig((config) => {
+      update((config.cloud ??= {}));
+    });
   }
 
   /**
@@ -267,20 +264,23 @@ export class CloudConfig {
       next.currentTeamId = undefined;
     }
 
-    const config = readGlobalConfig();
-    const cloud = config.cloud ?? {};
-    const current = this.getSelection(cloud);
-    if (
-      this.getSessionId(cloud) !== expected.request.sessionId ||
-      (!isDeepStrictEqual(current, expected.selection) && !isDeepStrictEqual(current, next))
-    ) {
-      throw new CloudSelectionChangedError();
-    }
-    // Identical concurrent lookups are harmless, and need no second file replacement.
-    if (!isDeepStrictEqual(current, next)) {
+    updateGlobalConfig((config) => {
+      const cloud = config.cloud ?? {};
+      const current = this.getSelection(cloud);
+      const unchanged = isDeepStrictEqual(current, next);
+      if (
+        this.getSessionId(cloud) !== expected.request.sessionId ||
+        !!cloud.apiKey !== expected.hasSavedApiKey ||
+        (!unchanged && !isDeepStrictEqual(current, expected.selection))
+      ) {
+        throw new CloudSelectionChangedError();
+      }
+      // Identical concurrent lookups are harmless, and need no second file replacement.
+      if (unchanged) {
+        return false;
+      }
       config.cloud = { ...cloud, ...next };
-      writeGlobalConfig(config);
-    }
+    });
   }
 
   setApiHost(apiHost: string): void {

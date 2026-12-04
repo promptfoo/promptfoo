@@ -122,6 +122,19 @@ describe('global configuration persistence', () => {
     expect(config.getRequestConfig().teamId).toBeUndefined();
   });
 
+  it('rejects an environment team lookup after the same key is saved', () => {
+    vi.stubEnv('PROMPTFOO_API_KEY', 'same-token');
+    const config = new CloudConfig();
+    const selection = config.getTeamSelection();
+    config.setApiKey('same-token');
+
+    expect(config.getRequestConfig().sessionId).toBe(selection.request.sessionId);
+    expect(() => config.saveTeamSelection(selection, 'org', 'team')).toThrow(
+      'Cloud login or team selection changed',
+    );
+    expect(readFile().cloud).toEqual({ apiKey: 'same-token' });
+  });
+
   it('does not restore deleted credentials through an older instance', () => {
     writeGlobalConfig(oldConfig);
     const first = new CloudConfig();
@@ -163,6 +176,30 @@ describe('global configuration persistence', () => {
     expect(readFile()).toEqual(oldConfig);
     expect(config.getApiKey()).toBe('old-token');
     expect(fs.readdirSync(directory)).toEqual(['promptfoo.yaml']);
+  });
+
+  it.skipIf(process.platform === 'win32')('replaces the config symlink target on logout', () => {
+    const target = path.join(directory, 'config.yaml');
+    fs.writeFileSync(target, yaml.dump(oldConfig), { mode: 0o600 });
+    fs.symlinkSync(target, configPath);
+    const before = fs.statSync(target);
+    const config = new CloudConfig();
+    vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw new Error('disk unavailable');
+    });
+
+    expect(() => config.delete()).toThrow('disk unavailable');
+    expect(readFile()).toEqual(oldConfig);
+
+    config.delete();
+    expect(fs.readlinkSync(configPath)).toBe(target);
+    expect(fs.statSync(target).ino).not.toBe(before.ino);
+    expect(fs.statSync(target).mode).toBe(before.mode);
+    expect(readFile()).toEqual({
+      id: oldConfig.id,
+      hasHarmfulRedteamConsent: true,
+      account: {},
+    });
   });
 });
 

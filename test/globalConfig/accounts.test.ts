@@ -61,7 +61,9 @@ describe('accounts', () => {
     vi.clearAllMocks();
     vi.mocked(updateGlobalConfig).mockImplementation((update) => {
       const config = structuredClone(readGlobalConfig() ?? {});
-      update(config);
+      if (update(config) === false) {
+        return;
+      }
       writeGlobalConfig(config);
       vi.mocked(readGlobalConfig).mockReturnValue(config);
     });
@@ -711,6 +713,23 @@ describe('accounts', () => {
         expect(telemetry.saveConsent).toHaveBeenCalledWith('test@example.com', {
           source: 'promptForEmailValidated',
         });
+      });
+
+      it('does not save verification from an earlier email after the account changes', async () => {
+        vi.mocked(fetchWithTimeout).mockImplementationOnce(async () => {
+          setUserEmail('new@example.com');
+          return Response.json({ status: 'ok' });
+        });
+
+        await expect(checkEmailStatusAndMaybeExit({ validate: true })).rejects.toThrow(
+          'Email changed during verification',
+        );
+        expect(readGlobalConfig().account).toEqual({
+          email: 'new@example.com',
+          emailValidated: false,
+          emailNeedsValidation: true,
+        });
+        expect(writeGlobalConfig).toHaveBeenCalledTimes(1);
       });
 
       it('should skip remote validation for the CI placeholder email', async () => {

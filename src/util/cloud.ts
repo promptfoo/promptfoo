@@ -591,8 +591,9 @@ export function findTeam<
  */
 export async function getTeamById(
   teamId: string,
+  request = cloudConfig.getRequestConfig(),
 ): Promise<{ id: string; name: string; organizationId: string; createdAt: string }> {
-  const teams = await getUserTeams();
+  const teams = await getUserTeams(undefined, undefined, undefined, request);
   const team = teams.find((t) => t.id === teamId);
 
   if (!team) {
@@ -1069,17 +1070,21 @@ export async function validateLinkedTargetId(linkedTargetId: string): Promise<vo
  * Returns null if cloud is not enabled or if fetching fails.
  * @returns Promise resolving to organization name and optional team name, or null
  */
-export async function getOrgContext(team?: ResolvedCloudTeam): Promise<{
+export async function getOrgContext(
+  team?: ResolvedCloudTeam,
+  request = cloudConfig.getRequestConfig(),
+): Promise<{
   organizationName: string;
   teamName?: string;
 } | null> {
-  if (!cloudConfig.isEnabled()) {
+  if (!request.headers || (team?.sessionId && team.sessionId !== request.sessionId)) {
     return null;
   }
 
+  const selectedOrganizationId = team ? undefined : cloudConfig.getCurrentOrganizationId();
   if (team && (!team.name || !team.organizationId)) {
     try {
-      team = await getTeamById(team.id);
+      team = await getTeamById(team.id, request);
     } catch {
       // Preserve the actual destination label when optional name lookup fails.
       return { organizationName: team.id };
@@ -1087,19 +1092,14 @@ export async function getOrgContext(team?: ResolvedCloudTeam): Promise<{
   }
 
   try {
-    const { apiHost, headers } = cloudConfig.getRequestConfig();
-    const response = await fetchWithProxy(`${apiHost}/api/v1/users/me`, {
-      headers,
-      skipCloudAuthInjection: true,
-    });
+    const response = await makeRequest('/users/me', 'GET', undefined, request);
 
     if (!response.ok) {
       return null;
     }
 
     const { organization } = await response.json();
-    const organizationId =
-      team?.organizationId ?? cloudConfig.getCurrentOrganizationId() ?? organization.id;
+    const organizationId = team?.organizationId ?? selectedOrganizationId ?? organization.id;
     const organizationName = getCloudOrganizationLabel(organization, organizationId);
     const currentTeamId = team?.id ?? cloudConfig.getCurrentTeamId(organizationId);
 
@@ -1107,7 +1107,7 @@ export async function getOrgContext(team?: ResolvedCloudTeam): Promise<{
     let teamName: string | undefined;
     if (currentTeamId) {
       try {
-        const selectedTeam = team ?? (await getTeamById(currentTeamId));
+        const selectedTeam = team ?? (await getTeamById(currentTeamId, request));
         if (
           selectedTeam.organizationId === organizationId &&
           selectedTeam.name !== organizationName

@@ -111,6 +111,29 @@ describe('useUserStore', () => {
       expect(mockedCallApi).not.toHaveBeenCalled();
       expect(useUserStore.getState().email).toBe(initialEmail);
     });
+
+    it.each(['login', 'logout'] as const)('ignores an email response after %s', async (action) => {
+      let resolveEmail!: (response: Response) => void;
+      const pending = new Promise<Response>((resolve) => {
+        resolveEmail = resolve;
+      });
+      mockedCallApi
+        .mockReturnValueOnce(pending)
+        .mockResolvedValueOnce(new Response(null, { status: 200 }));
+      const store = useUserStore.getState();
+      const fetchEmail = store.fetchEmail();
+
+      if (action === 'login') {
+        store.setEmail('new@example.com');
+      } else {
+        await store.logout();
+      }
+      resolveEmail(Response.json({ email: 'old@example.com' }));
+      await fetchEmail;
+
+      expect(useUserStore.getState().email).toBe(action === 'login' ? 'new@example.com' : null);
+      expect(useUserStore.getState().isLoading).toBe(false);
+    });
   });
 
   describe('fetchUserId', () => {

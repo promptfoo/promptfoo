@@ -521,7 +521,7 @@ describe('createShareableUrl', () => {
       cloudTeam,
       cloudConfig.getRequestConfig(),
     );
-    expect(getOrgContext).toHaveBeenCalledWith(cloudTeam);
+    expect(getOrgContext).toHaveBeenCalledWith(cloudTeam, expect.any(Object));
     const requestBody = JSON.parse(mockFetch.mock.calls[0][1].body);
     expect(requestBody.config.metadata).toMatchObject({
       configId: 'org-scoped-template',
@@ -621,7 +621,7 @@ describe('createShareableUrl', () => {
       cloudTeam,
       cloudConfig.getRequestConfig(),
     );
-    expect(getOrgContext).toHaveBeenCalledWith(cloudTeam);
+    expect(getOrgContext).toHaveBeenCalledWith(cloudTeam, expect.any(Object));
     expect(JSON.parse(mockFetch.mock.calls[0][1].body).config.metadata.teamId).toBe('runtime-b');
   });
 

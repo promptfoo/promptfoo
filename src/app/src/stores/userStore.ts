@@ -22,10 +22,12 @@ export const useUserStore = create<UserState>((set, getState) => ({
   isLoading: true,
   authVersion: 0,
   // The same email can authenticate with different cloud credentials or organizations.
-  setEmail: (email: string) => set((state) => ({ email, authVersion: state.authVersion + 1 })),
+  setEmail: (email: string) =>
+    set((state) => ({ email, isLoading: false, authVersion: state.authVersion + 1 })),
   setUserId: (userId: string) => set({ userId }),
   fetchEmail: async () => {
-    if (getState().email) {
+    const { email, authVersion } = getState();
+    if (email) {
       set({ isLoading: false });
       return;
     }
@@ -37,13 +39,17 @@ export const useUserStore = create<UserState>((set, getState) => ({
         const telemetryEnabled =
           data.telemetryEnabled === true &&
           (import.meta.env.DEV || response.url.startsWith(`${window.location.origin}/`));
-        set({ email: data.email, telemetryEnabled, isLoading: false });
+        if (getState().authVersion === authVersion) {
+          set({ email: data.email, telemetryEnabled, isLoading: false });
+        }
       } else {
         throw new Error('Failed to fetch user email');
       }
     } catch (error) {
       console.error('Error fetching user email:', error);
-      set({ email: null, isLoading: false });
+      if (getState().authVersion === authVersion) {
+        set({ email: null, isLoading: false });
+      }
     }
   },
   fetchUserId: async () => {

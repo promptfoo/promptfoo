@@ -2067,6 +2067,39 @@ describe('cloud utils', () => {
       expect(mockCloudConfig.setCurrentTeamId).not.toHaveBeenCalled();
     });
 
+    it('keeps the same host and credential for both display lookups', async () => {
+      mockFetchWithProxy
+        .mockImplementationOnce(async () => {
+          mockCloudConfig.getApiHost.mockReturnValue('https://new.example.com');
+          mockCloudConfig.getAuthHeaders.mockReturnValue({ Authorization: 'Bearer new-key' });
+          return Response.json([
+            {
+              id: 'runtime-team',
+              name: 'Runtime Team',
+              slug: 'runtime-team',
+              organizationId: 'org-1',
+              createdAt: '2024-01-01',
+            },
+          ]);
+        })
+        .mockResolvedValueOnce(
+          Response.json({ organization: { id: 'org-1', name: 'Organization' } }),
+        );
+
+      await expect(cloudModule.getOrgContext({ id: 'runtime-team' })).resolves.toEqual({
+        organizationName: 'Organization',
+        teamName: 'Runtime Team',
+      });
+      expect(mockFetchWithProxy).toHaveBeenNthCalledWith(
+        2,
+        'https://api.example.com/api/v1/users/me',
+        expect.objectContaining({
+          headers: expect.objectContaining({ Authorization: 'Bearer test-api-key' }),
+          skipCloudAuthInjection: true,
+        }),
+      );
+    });
+
     it('uses the runtime team ID when its display lookup fails', async () => {
       mockCloudConfig.isEnabled.mockReturnValue(true);
       mockCloudConfig.getCurrentTeamId.mockReturnValue('active-a');

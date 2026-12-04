@@ -721,9 +721,7 @@ async function sendChunkedResults(
 
     return evalId;
   } catch (e) {
-    if (progressBar) {
-      progressBar.stop();
-    }
+    progressBar?.stop();
 
     logger.error(`Upload failed: ${e instanceof Error ? e.message : String(e)}`);
 
@@ -733,9 +731,7 @@ async function sendChunkedResults(
     }
     return null;
   } finally {
-    if (progressBar) {
-      progressBar.stop();
-    }
+    progressBar?.stop();
   }
 }
 
@@ -843,10 +839,11 @@ export async function createShareableUrl(
   const requestConfig = cloudConfig.getRequestConfig();
   const cloudTeam = options.cloudTeam ?? (await resolveCloudTeam(evalRecord.config));
   assertTeamSession(cloudTeam, requestConfig);
+  assertSameCloudSession(requestConfig);
 
   // Show org/team context before uploading (only when cloud is enabled and not silent)
   if (!silent) {
-    const orgContext = await getOrgContext(cloudTeam);
+    const orgContext = await getOrgContext(cloudTeam, requestConfig);
     if (orgContext) {
       const teamSuffix = orgContext.teamName ? ` > ${orgContext.teamName}` : '';
       logger.info(
