@@ -1,0 +1,2 @@
+fastembed>=0.7.4,<1
+qdrant-client>=1.16.1,<2

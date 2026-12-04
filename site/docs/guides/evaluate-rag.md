@@ -136,6 +136,8 @@ Running the eval with `promptfoo eval` will create a comparison view between Pin
 
 In this particular example, the metrics that we set up indicate that PGVector performs the best. But results will vary based on how you tune the database and how you format or transform the query before sending it to the database.
 
+The same approach compares retrieval settings within one database. The [eval-rag-qdrant example](https://github.com/promptfoo/promptfoo/tree/main/examples/eval-rag-qdrant) runs dense search and hybrid (dense + BM25) search in Qdrant side by side, with local embeddings and no API keys.
+
 ## Evaluating LLM output
 
 Once you are confident that your retrieval step is performing well, it's time to evaluate the LLM itself.
