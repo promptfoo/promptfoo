@@ -83,6 +83,7 @@ We particularly welcome contributions in the following areas:
 
    This will run the express server on port 15500 and the web UI on port 15501.
    Both the API and UI will be automatically reloaded when you make changes.
+   Settings and drafts saved in browser local storage stay with the `localhost:3000` origin. Re-enter any custom API URL when you first use `localhost:15501`.
 
    :::info
 
