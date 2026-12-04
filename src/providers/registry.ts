@@ -1712,6 +1712,7 @@ export const providerMap: ProviderFactory[] = [
   },
   {
     test: (providerPath: string) => isJavascriptFile(providerPath),
+    usesLocalScript: true,
     create: async (
       providerPath: string,
       providerOptions: ProviderOptions,
