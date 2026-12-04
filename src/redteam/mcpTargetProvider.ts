@@ -1,11 +1,11 @@
 import logger from '../logger';
 import { MCPProvider } from '../providers/mcp';
-import { isHttpRateLimitError } from '../util/fetch/errors';
 import {
   accumulateAttackerTokenUsage,
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
   getErrorTokenUsage,
+  getHttpRateLimitErrorDetails,
 } from '../util/tokenUsageUtils';
 import { materializeMcpToolCallRemote } from './extraction/util';
 import { materializeMcpValue } from './mcpMaterialization';
@@ -203,16 +203,16 @@ class RedteamMcpTargetProvider implements ApiProvider {
         if (materializationUsage.tokenUsage) {
           // Retrying the entire target call would hide the materializer's bill.
           errorResponse.metadata = { rateLimitRetryable: false };
-        } else if (error instanceof Error && isHttpRateLimitError(error.cause)) {
-          const { kind, retryAfterMs, resetAt } = error.cause;
-          const delayMs =
-            retryAfterMs ?? (resetAt === undefined ? undefined : Math.max(0, resetAt - Date.now()));
-          errorResponse.metadata = {
-            rateLimitKind: kind,
-            ...(delayMs !== undefined && {
-              headers: { 'retry-after-ms': String(Math.ceil(delayMs)) },
-            }),
-          };
+        } else if (error instanceof Error) {
+          const rateLimit = getHttpRateLimitErrorDetails(error.cause);
+          if (rateLimit) {
+            errorResponse.metadata = {
+              rateLimitKind: rateLimit.kind,
+              ...(rateLimit.retryAfterMs !== undefined && {
+                headers: { 'retry-after-ms': String(Math.ceil(rateLimit.retryAfterMs)) },
+              }),
+            };
+          }
         }
       }
       return mergeMaterializationTokenUsage(errorResponse, materializationUsage, targetWasCalled);
