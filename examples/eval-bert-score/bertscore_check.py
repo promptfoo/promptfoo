@@ -1,5 +1,7 @@
 """Measure semantic similarity with BERTScore."""
 
+from math import isfinite
+
 from bert_score import BERTScorer
 
 
@@ -28,7 +30,10 @@ def get_assert(output, context):
             num_layers=variables.get("bertScoreLayers"),
         )
         _, _, f1 = scorer.score([output], [references])
-        return f1.item()
+        score = f1.item()
+        if not isfinite(score):
+            raise ValueError("scorer returned a non-finite F1")
+        return score
     except Exception as error:  # noqa: BLE001 - Surface package failures in the result.
         return {
             "pass": False,

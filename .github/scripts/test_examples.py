@@ -30,7 +30,6 @@ SCRIPT = Path(__file__).with_name("examples.py")
 class SelectionTests(unittest.TestCase):
     def test_full_run_preserves_every_registered_runtime(self):
         rows = select_examples(None)
-        self.assertEqual(len(rows), 24)
         self.assertEqual(
             [(row["example"], row["python"]) for row in rows],
             [
@@ -54,6 +53,8 @@ class SelectionTests(unittest.TestCase):
                 ("image-classification", "3.14"),
                 ("f-score", "3.10"),
                 ("f-score", "3.14"),
+                ("bert-score", "3.10"),
+                ("bert-score", "3.14"),
                 ("google-adk", "3.12"),
                 ("google-adk", "3.14"),
                 ("google-adk-minimums", "3.10"),
@@ -87,6 +88,24 @@ class SelectionTests(unittest.TestCase):
             ["python-provider-upgrade", "python-provider-minimums"],
         )
         self.assertTrue(all(not row["node"] for row in rows))
+
+    def test_bert_score_runs_on_example_and_runtime_changes(self):
+        for path in (
+            "examples/eval-bert-score/promptfooconfig-advanced.yaml",
+            "src/evaluator/engine.ts",
+            "src/providers/registry.ts",
+        ):
+            with self.subTest(path=path):
+                rows = select_examples([path])
+                if path.startswith("src/"):
+                    rows = [row for row in rows if row["example"] == "bert-score"]
+                self.assertEqual(
+                    rows,
+                    [
+                        {"example": "bert-score", "python": version, "node": True}
+                        for version in ("3.10", "3.14")
+                    ],
+                )
 
     def test_adk_changes_select_default_minimum_and_optional_profiles(self):
         rows = select_examples(["examples/integration-google-adk/agent.py"])
@@ -444,6 +463,25 @@ def mock_example_runtime(python_minor, *, side_effect=None):
 
 
 class RunnerTests(unittest.TestCase):
+    def test_bert_score_keeps_cpu_torch_when_resolving_dependencies(self):
+        with (
+            mock_example_runtime(10) as (run, _),
+            patch("examples.Path.is_file", return_value=True),
+        ):
+            run_example("bert-score")
+        seed, install, check, unit, smoke = [
+            invocation.args[0] for invocation in run.call_args_list
+        ]
+        self.assertEqual(
+            seed[-4:-1],
+            ("--no-deps", "--index-url", "https://download.pytorch.org/whl/cpu"),
+        )
+        self.assertRegex(seed[-1], r"^torch==\d+\.\d+\.\d+\+cpu$")
+        self.assertEqual(install[-1], seed[-1])
+        self.assertEqual(check[1:], ("-m", "pip", "check"))
+        self.assertEqual(unit[-1], "*_test.py")
+        self.assertEqual(smoke[-1], "test_cli.py")
+
     def test_example_failure_is_never_retried(self):
         def fail_example(command, **_kwargs):
             if command[1:3] == (str(SCRIPT), "test"):

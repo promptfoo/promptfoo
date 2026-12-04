@@ -44,6 +44,34 @@ class BertscoreAssertionTest(unittest.TestCase):
                 self.assertIn("nonempty reference", result["reason"])
                 factory.assert_not_called()
 
+    def test_reports_scoring_failures_in_assertion_reason(self):
+        with patch("bertscore_check.BERTScorer") as factory:
+            factory.return_value.score.side_effect = RuntimeError("Scoring unavailable")
+            result = bertscore_check.get_assert(
+                "candidate", {"vars": {"reference": "a"}}
+            )
+        self.assertFalse(result["pass"])
+        self.assertEqual(result["score"], 0)
+        self.assertIn("Scoring unavailable", result["reason"])
+
+    def test_rejects_non_finite_f1_before_serialization(self):
+        for score in (float("nan"), float("inf")):
+            with (
+                self.subTest(score=score),
+                patch("bertscore_check.BERTScorer") as factory,
+            ):
+                factory.return_value.score.return_value = (
+                    None,
+                    None,
+                    MagicMock(item=lambda: score),
+                )
+                result = bertscore_check.get_assert(
+                    "candidate", {"vars": {"reference": "a"}}
+                )
+            self.assertFalse(result["pass"])
+            self.assertEqual(result["score"], 0)
+            self.assertIn("non-finite F1", result["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()
