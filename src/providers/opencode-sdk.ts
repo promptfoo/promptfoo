@@ -19,6 +19,14 @@ import {
 } from './agentic-utils';
 import { AgenticRunQueue } from './agenticRunQueue';
 import { assertIsolatedWorkingDir, clearRepositoryEnv } from './agentWorkspace';
+import { classifyProviderSdkRateLimit } from './fetch';
+import {
+  getHeaderCredentialForms,
+  getHeadersCredentialForms,
+  isCredentialName,
+  redactDiagnosticText,
+} from './providerLogging';
+import { waitForPromiseWithAbort } from './shared';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -427,6 +435,7 @@ interface OpenCodeClient {
     ) => Promise<OpenCodeSdkResult<Record<string, unknown>>>;
     prompt: (
       parameters: Record<string, unknown>,
+      options?: { signal: AbortSignal },
     ) => Promise<OpenCodeSdkResult<OpenCodePromptResponse>>;
     messages: (
       parameters: Record<string, unknown>,
@@ -504,6 +513,7 @@ type OpenCodeTokenCache =
 interface OpenCodeAssistantMessage {
   id?: string;
   parentID?: string;
+  error?: unknown;
   tokens?: {
     total?: number;
     input?: number;
@@ -541,7 +551,330 @@ type OpenCodeSdkResult<T> =
   | {
       data?: T;
       error?: unknown;
+      response?: { status?: number; headers?: unknown };
     };
+
+interface OpenCodePromptError {
+  error: unknown;
+  status?: number;
+  headers?: unknown;
+  assistant?: boolean;
+}
+
+/**
+ * The generated SDK resolves HTTP failures as `{ error, response }` instead of throwing, and a
+ * completed prompt reports model-provider failures on the assistant message rather than its parts.
+ */
+function getOpenCodePromptError(
+  response: OpenCodeSdkResult<OpenCodePromptResponse>,
+): OpenCodePromptError | undefined {
+  if (response && typeof response === 'object' && ('error' in response || 'response' in response)) {
+    const { error, response: transport } = response;
+    const status = transport?.status;
+    if (error != null || (typeof status === 'number' && (status < 200 || status >= 300))) {
+      return { error, status, headers: transport?.headers };
+    }
+  }
+  const data = unwrapOpenCodeResult(response);
+  const error = data?.info?.error;
+  if (error != null) {
+    return { error, assistant: true };
+  }
+  if (!asRecord(data?.info) && !Array.isArray(data?.parts)) {
+    return { error: 'OpenCode returned no assistant message or prompt parts' };
+  }
+  return undefined;
+}
+
+function isOpenCodeContentFilterRefusal(promptError: OpenCodePromptError | undefined): boolean {
+  return (
+    promptError?.assistant === true &&
+    parseOpenCodeError(promptError.error).name === 'ContentFilterError'
+  );
+}
+
+/** OpenCode `NamedError` tags. Any other upstream-controlled name is left out of diagnostics. */
+const OPEN_CODE_ERROR_NAMES = new Set([
+  'APIError',
+  'BadRequest',
+  'ContentFilterError',
+  'ContextOverflowError',
+  'InternalServerError',
+  'InvalidRequestError',
+  'MessageAbortedError',
+  'MessageOutputLengthError',
+  'NotFoundError',
+  'ProviderAuthError',
+  'StructuredOutputError',
+  'UnknownError',
+]);
+
+interface OpenCodeErrorDetails {
+  name?: string;
+  status?: number;
+  message?: string;
+  data?: Record<string, unknown>;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : undefined;
+}
+
+function toHttpStatus(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599
+    ? value
+    : undefined;
+}
+
+function getOpenCodeDiagnosticMessage(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  if (value.length > 4_096) {
+    return 'Upstream diagnostic omitted because it is too large';
+  }
+  return value.trim() ? value : undefined;
+}
+
+function getGatewayErrorMessage(value: unknown): string | undefined {
+  const error = asRecord(value)?.error;
+  return getOpenCodeDiagnosticMessage(asRecord(error)?.message ?? error);
+}
+
+/**
+ * Read an OpenCode `NamedError` (`{ name, data: { message, statusCode } }`), an untagged gateway
+ * body, a thrown `Error`, or a string. Response bodies, headers, and causes are never rendered.
+ * The SDK's sibling HTTP status is authoritative, since a gateway body can imitate an SDK tag.
+ */
+function parseOpenCodeError(error: unknown, transportStatus?: number): OpenCodeErrorDetails {
+  if (typeof error === 'string') {
+    return { status: toHttpStatus(transportStatus), message: getOpenCodeDiagnosticMessage(error) };
+  }
+  const item = asRecord(error);
+  const data = asRecord(item?.data);
+  const tag = typeof item?.name === 'string' ? item.name : item?._tag;
+  const name = typeof tag === 'string' && OPEN_CODE_ERROR_NAMES.has(tag) ? tag : undefined;
+  const status =
+    toHttpStatus(transportStatus) ??
+    toHttpStatus(item?.statusCode) ??
+    toHttpStatus(data?.statusCode);
+  const message =
+    getOpenCodeDiagnosticMessage(item?.message) ?? getOpenCodeDiagnosticMessage(data?.message);
+  return { name, status, message, data };
+}
+
+function describeOpenCodeError({ name, status, message }: OpenCodeErrorDetails): string {
+  return (
+    [name, status === undefined ? undefined : `HTTP ${status}`, message]
+      .filter(Boolean)
+      .join(': ') || 'Unknown OpenCode error'
+  );
+}
+
+type OpenCodeRateLimit = ReturnType<typeof classifyProviderSdkRateLimit>;
+
+/**
+ * Classify an HTTP 429 with the shared fetch contract. `APIError` nests the upstream body and
+ * headers; an untagged gateway body is the error itself.
+ */
+function getOpenCodeRateLimit(
+  error: unknown,
+  { status, message, data }: OpenCodeErrorDetails,
+  transportHeaders?: unknown,
+): OpenCodeRateLimit | undefined {
+  if (status !== 429) {
+    return undefined;
+  }
+  let body = data?.responseBody;
+  if (typeof body === 'string') {
+    if (body.length > 32_768) {
+      body = undefined;
+    } else {
+      try {
+        body = JSON.parse(body);
+      } catch {
+        // Plain-text and truncated bodies are scanned for codes as text.
+      }
+    }
+  }
+  const headers: Record<string, string> = Object.create(null);
+  // The SDK's transport headers may come from a gateway, so upstream values take precedence.
+  for (const source of [transportHeaders, data?.responseHeaders]) {
+    const entries =
+      source instanceof Headers ? source.entries() : Object.entries(asRecord(source) ?? {});
+    for (const [name, value] of entries) {
+      if (typeof value === 'string') {
+        headers[name.toLowerCase()] = value;
+      }
+    }
+  }
+  return classifyProviderSdkRateLimit({
+    records: [body, data, error],
+    texts: [
+      typeof body === 'string' ? body : getGatewayErrorMessage(body),
+      message,
+      getGatewayErrorMessage(error),
+    ],
+    headers,
+  });
+}
+
+/** Longest upstream retry hint passed to the scheduler, whose shared queue state honors it. */
+const OPEN_CODE_MAX_RETRY_AFTER_MS = 60_000;
+
+function getOpenCodeRateLimitMetadata(rateLimit: OpenCodeRateLimit): Record<string, unknown> {
+  const retryAfterMs =
+    rateLimit.kind === 'rate_limit'
+      ? (rateLimit.retryAfterMs ??
+        (rateLimit.resetAt === undefined ? undefined : Math.max(0, rateLimit.resetAt - Date.now())))
+      : undefined;
+  return {
+    rateLimitKind: rateLimit.kind,
+    http: {
+      status: rateLimit.status,
+      statusText: rateLimit.statusText,
+      // Longer hints still decide the classification above but would stall every queued call.
+      ...(retryAfterMs === undefined || retryAfterMs > OPEN_CODE_MAX_RETRY_AFTER_MS
+        ? {}
+        : { headers: { 'retry-after-ms': String(Math.ceil(retryAfterMs)) } }),
+    },
+  };
+}
+
+function getOpenCodeAccounting(
+  message: OpenCodeAssistantMessage | undefined,
+): Pick<ProviderResponse, 'tokenUsage' | 'cost'> {
+  const isCount = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+  const source = asRecord(message?.tokens);
+  const tokens: NonNullable<OpenCodeAssistantMessage['tokens']> = {};
+  for (const key of ['total', 'input', 'output', 'reasoning'] as const) {
+    const value = source?.[key];
+    if (isCount(value)) {
+      tokens[key] = value;
+    }
+  }
+  const cache = source?.cache;
+  if (isCount(cache)) {
+    tokens.cache = cache;
+  } else {
+    const raw = asRecord(cache);
+    const read = raw?.read;
+    const write = raw?.write;
+    if (isCount(read) || isCount(write)) {
+      tokens.cache = {
+        ...(isCount(read) ? { read } : {}),
+        ...(isCount(write) ? { write } : {}),
+      };
+    }
+  }
+  const tokenUsage = Object.keys(tokens).length ? buildOpenCodeTokenUsage(tokens) : undefined;
+  if (tokenUsage && !isCount(tokenUsage.total)) {
+    delete tokenUsage.total;
+  }
+  const cost = message?.cost;
+  return {
+    ...(tokenUsage ? { tokenUsage } : {}),
+    ...(typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? { cost } : {}),
+  };
+}
+
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/** Endpoint words carry useful diagnostic context; other configured path segments may be tokens. */
+const OPEN_CODE_PUBLIC_PATH_SEGMENT =
+  /^(?:api|connect|events|healthz?|http|https|mcp|openapi|prompts|ready|resources|sessions?|sse|stream|tools|v\d+(?:\.\d+)*|webhook)$/i;
+
+/**
+ * Add a configured URL's userinfo, private path segments, and query and fragment values (split on
+ * `&` and `;`), raw and decoded. A URL that does not parse is split by hand, since OpenCode may
+ * still echo its parts.
+ */
+function addOpenCodeUrlCredentials(value: unknown, add: (value: unknown) => void): void {
+  if (typeof value !== 'string' || !value.includes('://')) {
+    return;
+  }
+  let userinfo: string[];
+  let path: string;
+  let parameters: string;
+  try {
+    const url = new URL(value.replace(/^jdbc:/i, ''));
+    [userinfo, path, parameters] = [
+      [url.username, url.password],
+      url.pathname,
+      url.search + url.hash,
+    ];
+  } catch {
+    const [, rawUserinfo = '', rawPath = '', rawParameters = ''] =
+      value.slice(value.indexOf('://') + 3).match(/^(?:([^@/?#]*)@)?[^/?#]*([^?#]*)(.*)$/s) ?? [];
+    [userinfo, path, parameters] = [rawUserinfo.split(':'), rawPath, rawParameters];
+    add(value);
+  }
+  const pathSegments = path
+    .split('/')
+    .filter((segment) => !OPEN_CODE_PUBLIC_PATH_SEGMENT.test(segment));
+  for (const part of [...userinfo, ...pathSegments]) {
+    add(part);
+    add(safeDecodeURIComponent(part));
+  }
+  for (const parameter of parameters.split(/[?#&;]/).filter(Boolean)) {
+    // Bare query or fragment tokens can end in Base64 padding.
+    const parameterValue = /^[^=]+={1,2}$/.test(parameter)
+      ? parameter
+      : parameter.slice(parameter.indexOf('=') + 1);
+    add(parameterValue);
+    add(safeDecodeURIComponent(parameterValue));
+    add(safeDecodeURIComponent(parameterValue.replace(/\+/g, ' ')));
+  }
+}
+
+/**
+ * Add the values an MCP server definition hands to OpenCode. Local environment names are
+ * user-defined and command arguments can embed credentials in shell strings (`sh -c "TOKEN=x"`),
+ * so explicit environment values, command arguments, and URL credentials are treated as secret.
+ */
+function addOpenCodeMcpCredentials(
+  server: unknown,
+  add: (value: unknown) => void,
+  addStrong: (value: unknown) => void,
+): void {
+  const mcp = asRecord(server);
+  if (mcp?.type === 'remote') {
+    addOpenCodeUrlCredentials(mcp.url, addStrong);
+    addStrong(asRecord(mcp.oauth)?.clientSecret);
+    getHeadersCredentialForms(mcp.headers).forEach(addStrong);
+  } else if (mcp?.type === 'local') {
+    const environment = Object.values(asRecord(mcp.environment) ?? {});
+    environment.forEach(addStrong);
+    const values = [...environment, ...(Array.isArray(mcp.command) ? mcp.command.slice(1) : [])];
+    for (const value of values.filter((item): item is string => typeof item === 'string')) {
+      add(value);
+      // Flags and shell strings: `--key=x`, `-H "X-Key: x"`, `sh -c "exec mcp --token x"`.
+      for (const part of value.split(/[\s"'`;&|()<>=]+/)) {
+        add(part);
+        if (part.includes('://')) {
+          addOpenCodeUrlCredentials(part, addStrong);
+        } else {
+          part.split(/[:,]/).forEach(add);
+        }
+      }
+    }
+  }
+}
+
+// Local commands and remote servers can transform credentials, including stored OAuth tokens.
+function hasEnabledMcp(config: OpenCodeSDKConfig): boolean {
+  return Object.values(asRecord(config.mcp) ?? {}).some((server) => {
+    const mcp = asRecord(server);
+    return (mcp?.type === 'local' || mcp?.type === 'remote') && mcp.enabled !== false;
+  });
+}
 
 /**
  * Resolve ESM-only package entry point by reading package.json exports
@@ -753,32 +1086,24 @@ function openCodeMcpContainsCacheSensitiveData(
     ) {
       return true;
     }
-    if (server.type !== 'remote') {
-      return false;
-    }
-    try {
-      const url = new URL(server.url);
-      return Boolean(url.username || url.password || url.search);
-    } catch {
-      return server.url.includes('?') || server.url.includes('@');
-    }
+    return server.type === 'remote' && openCodeUrlContainsCacheSensitiveData(server.url);
   });
 }
 
-function openCodeBaseUrlContainsCacheSensitiveData(baseUrl: string | undefined): boolean {
-  if (!baseUrl) {
+function openCodeUrlContainsCacheSensitiveData(value: string | undefined): boolean {
+  if (!value) {
     return false;
   }
   try {
-    const url = new URL(baseUrl);
-    return Boolean(url.username || url.password || url.search);
+    const url = new URL(value);
+    return Boolean(url.username || url.password || url.search || url.hash);
   } catch {
-    return baseUrl.includes('?') || baseUrl.includes('@');
+    return /[?@#]/.test(value);
   }
 }
 
 function getCacheSafeOpenCodeBaseUrl(baseUrl: string | undefined): string | undefined {
-  if (!baseUrl || !openCodeBaseUrlContainsCacheSensitiveData(baseUrl)) {
+  if (!baseUrl || !openCodeUrlContainsCacheSensitiveData(baseUrl)) {
     return baseUrl;
   }
   try {
@@ -786,6 +1111,7 @@ function getCacheSafeOpenCodeBaseUrl(baseUrl: string | undefined): string | unde
     url.username = '';
     url.password = '';
     url.search = '';
+    url.hash = '';
     return url.toString();
   } catch {
     return undefined;
@@ -916,6 +1242,11 @@ export class OpenCodeSDKProvider implements ApiProvider {
   private client?: OpenCodeClient;
   private clientInitialization?: Promise<void>;
   private server?: OpenCodeServer;
+  // Every configured value an OpenCode diagnostic could echo. Kept for the provider's lifetime:
+  // a reused server keeps the configuration of the call that started it.
+  private readonly knownCredentials = new Set<string>();
+  private readonly shortCredentials = new Set<string>();
+  private activeClientHasMcp = false;
   private sessions: Map<string, OpenCodeSessionHandle> = new Map(); // cacheKey -> session info
   private sessionOrder: string[] = []; // Track insertion order for LRU eviction
   private sessionQueues = new AgenticRunQueue('OpenCode SDK session wait aborted');
@@ -964,7 +1295,8 @@ export class OpenCodeSDKProvider implements ApiProvider {
     }
 
     // Check provider-specific env vars based on provider_id
-    const providerId = config?.provider_id?.toLowerCase();
+    const providerId =
+      typeof config?.provider_id === 'string' ? config.provider_id.toLowerCase() : undefined;
     if (providerId === 'anthropic') {
       return env?.ANTHROPIC_API_KEY || getEnvString('ANTHROPIC_API_KEY');
     }
@@ -999,7 +1331,9 @@ export class OpenCodeSDKProvider implements ApiProvider {
       try {
         await this.deleteSession(session);
       } catch (err) {
-        logger.debug(`Failed to delete persistent session ${session.id}: ${err}`);
+        logger.debug('Failed to delete persistent OpenCode session', {
+          error: this.formatCallError(err, this.config),
+        });
       }
     }
     this.sessions.clear();
@@ -1019,13 +1353,78 @@ export class OpenCodeSDKProvider implements ApiProvider {
       try {
         this.server.close();
       } catch (err) {
-        logger.debug(`Failed to close OpenCode server: ${err}`);
+        logger.debug('Failed to close OpenCode server', {
+          error: this.formatCallError(err, this.config),
+        });
       }
       this.server = undefined;
     }
     this.client = undefined;
     this.activeTraceparent = undefined;
     this.serverHasRepositoryEnv = false;
+    this.activeClientHasMcp = false;
+  }
+
+  /** Keep configured credentials and their encoded forms for subsequent diagnostics. */
+  private rememberCredentials(config: OpenCodeSDKConfig): void {
+    const remember = (value: unknown, strong: boolean) => {
+      if (typeof value !== 'string' || !value.trim()) {
+        return;
+      }
+      const addForm = (form: string) => {
+        this.knownCredentials.add(form);
+        if (strong && form.length >= 4 && form.length < 8) {
+          this.shortCredentials.add(form);
+        }
+      };
+      for (const form of new Set([value, value.trim()])) {
+        addForm(form);
+        addForm(JSON.stringify(form).slice(1, -1));
+        addForm(new URLSearchParams({ form }).toString().slice('form='.length));
+        try {
+          addForm(encodeURIComponent(form));
+        } catch {
+          // Lone surrogates cannot be URI-encoded; the raw and JSON forms are still covered.
+        }
+      }
+    };
+    const add = (value: unknown) => remember(value, false);
+    const addStrong = (value: unknown) => remember(value, true);
+    addStrong(config.apiKey);
+    addStrong(this.getApiKey(config));
+    addOpenCodeUrlCredentials(config.baseUrl, addStrong);
+    for (const server of Object.values(asRecord(config.mcp) ?? {})) {
+      addOpenCodeMcpCredentials(server, add, addStrong);
+    }
+    // The SDK client runs in-process; a spawned server also receives invocation env-file values.
+    for (const env of new Set([process.env, getProcessEnv(), this.env ?? {}])) {
+      for (const [name, value] of Object.entries(env)) {
+        if (typeof value === 'string' && isCredentialName(name)) {
+          getHeaderCredentialForms(value).forEach(addStrong);
+        }
+        addOpenCodeUrlCredentials(value, addStrong);
+      }
+    }
+  }
+
+  private formatCallError(
+    error: unknown,
+    config: OpenCodeSDKConfig,
+    details = parseOpenCodeError(error),
+  ): string {
+    if (details.message && (this.activeClientHasMcp || hasEnabledMcp(config))) {
+      details = {
+        ...details,
+        message: 'Upstream diagnostic withheld because an MCP server may transform credentials',
+      };
+    }
+    return redactDiagnosticText(
+      describeOpenCodeError(details),
+      this.knownCredentials,
+      this.shortCredentials,
+    )
+      .replace(/[\r\n]+/g, ' ')
+      .slice(0, 500);
   }
 
   /**
@@ -1331,17 +1730,6 @@ export class OpenCodeSDKProvider implements ApiProvider {
     await this.client?.session?.delete?.(this.buildDeleteSessionParameters(session));
   }
 
-  private buildAbortSessionParameters(
-    sessionId: string,
-    sessionQuery: OpenCodeSessionQuery | undefined,
-  ): Record<string, unknown> {
-    // session.abort is v2-only. v1 has no equivalent endpoint.
-    return {
-      sessionID: sessionId,
-      ...sessionQuery,
-    };
-  }
-
   /**
    * Add a session to the cache with LRU eviction
    */
@@ -1355,7 +1743,9 @@ export class OpenCodeSDKProvider implements ApiProvider {
         // Best-effort cleanup of old session
         if (oldSession) {
           this.deleteSession(oldSession).catch((err) => {
-            logger.debug(`Failed to delete evicted session ${oldSession.id}: ${err}`);
+            logger.debug('Failed to delete evicted OpenCode session', {
+              error: this.formatCallError(err, this.config),
+            });
           });
         }
       }
@@ -1530,6 +1920,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
         this.client = createOpencodeClient({
           baseUrl: config.baseUrl,
         });
+        this.activeClientHasMcp = hasEnabledMcp(config);
         return;
       }
 
@@ -1580,6 +1971,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
           })
         : opencode.client;
       this.activeTraceparent = desiredTraceparent;
+      this.activeClientHasMcp = hasEnabledMcp(config);
       logger.debug(`OpenCode server started at ${opencode.server.url}`);
     })();
     this.clientInitialization = initialization;
@@ -1640,10 +2032,13 @@ export class OpenCodeSDKProvider implements ApiProvider {
       };
     }
 
-    const sessionCacheKey = this.buildSessionKey(config, workingDir);
-    if (config.persist_sessions && this.sessions.has(sessionCacheKey)) {
+    const sessionCacheKey = config.persist_sessions
+      ? this.buildSessionKey(config, workingDir)
+      : undefined;
+    const existingSession = sessionCacheKey ? this.sessions.get(sessionCacheKey) : undefined;
+    if (existingSession) {
       return {
-        sessionId: this.sessions.get(sessionCacheKey)!.id,
+        sessionId: existingSession.id,
         sessionQuery,
       };
     }
@@ -1665,7 +2060,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
       query: sessionQuery,
     };
 
-    if (config.persist_sessions) {
+    if (sessionCacheKey) {
       this.addSession(sessionCacheKey, session);
       return {
         sessionId,
@@ -1867,14 +2262,14 @@ export class OpenCodeSDKProvider implements ApiProvider {
     const startIndex = messages.findIndex((m) => m.info?.id === parentId);
     if (startIndex === -1) {
       logger.debug(
-        `[OpenCode SDK] Parent message ${parentId} not found in ${messages.length} fetched messages; falling back to final-message parts for skill tracking`,
+        `[OpenCode SDK] Parent message not found in ${messages.length} fetched messages; falling back to final-message parts for skill tracking`,
       );
       return [];
     }
     const endIndex = messages.findIndex((m) => m.info?.id === assistantId);
     if (endIndex < startIndex) {
       logger.debug(
-        `[OpenCode SDK] Assistant message ${assistantId} not found after its parent in ${messages.length} fetched messages; falling back to final-message parts for skill tracking`,
+        `[OpenCode SDK] Assistant message not found after its parent in ${messages.length} fetched messages; falling back to final-message parts for skill tracking`,
       );
       return [];
     }
@@ -1893,6 +2288,65 @@ export class OpenCodeSDKProvider implements ApiProvider {
       return generateCacheKey('opencode:sdk:explicit-session', { sessionId: config.session_id });
     }
     return config.persist_sessions ? this.buildSessionKey(config, workingDir) : undefined;
+  }
+
+  private async promptSession(
+    client: OpenCodeClient,
+    session: OpenCodeSessionContext,
+    config: OpenCodeSDKConfig,
+    prompt: string,
+    abortSignal: AbortSignal | undefined,
+    deferQueueRelease: (pending: Promise<unknown>) => void,
+  ): Promise<OpenCodeSdkResult<OpenCodePromptResponse>> {
+    const options = this.buildPromptParameters(
+      config,
+      prompt,
+      session.sessionId,
+      session.sessionQuery,
+    );
+    if (!abortSignal) {
+      return client.session.prompt(options);
+    }
+
+    const isV2 = this.opencodeModule?.apiVersion === 'v2';
+    let remoteAbort: Promise<unknown> | undefined;
+    const logAbortError = (error: unknown) => {
+      logger.debug('[OpenCode SDK] Failed to abort session', {
+        error: this.formatCallError(error, config),
+      });
+    };
+    const abortRemoteSession = () => {
+      try {
+        remoteAbort = client.session
+          .abort?.({
+            sessionID: session.sessionId,
+            ...session.sessionQuery,
+          })
+          .catch(logAbortError);
+        if (remoteAbort) {
+          deferQueueRelease(remoteAbort);
+        }
+      } catch (error) {
+        logAbortError(error);
+      }
+    };
+    if (isV2 && client.session.abort) {
+      abortSignal.addEventListener('abort', abortRemoteSession, { once: true });
+    }
+    try {
+      const request = isV2
+        ? client.session.prompt(options, { signal: abortSignal })
+        : client.session.prompt({ ...options, signal: abortSignal });
+      return await waitForPromiseWithAbort(request, abortSignal).catch((error) => {
+        if (abortSignal.aborted && !remoteAbort) {
+          // A custom transport can ignore the signal, leaving the request active.
+          deferQueueRelease(request);
+        }
+        throw error;
+      });
+    } finally {
+      abortSignal.removeEventListener('abort', abortRemoteSession);
+    }
   }
 
   private buildProviderResponse(
@@ -1963,9 +2417,48 @@ export class OpenCodeSDKProvider implements ApiProvider {
     });
   }
 
-  private handleCallError(error: unknown, callOptions?: CallApiOptionsParams): ProviderResponse {
+  /**
+   * Grade an assistant content-filter failure as a refusal. Filtered text, structured output,
+   * and tool metadata stay private.
+   */
+  private buildRefusalResponse(
+    response: OpenCodeSdkResult<OpenCodePromptResponse>,
+    sessionId: string,
+  ): ProviderResponse {
+    return {
+      output: 'I cannot assist with this request because it was blocked by a content filter.',
+      isRefusal: true,
+      guardrails: { flagged: true, flaggedOutput: true },
+      ...getOpenCodeAccounting(unwrapOpenCodeResult(response)?.info),
+      sessionId,
+    };
+  }
+
+  private buildPromptErrorResponse(
+    config: OpenCodeSDKConfig,
+    response: OpenCodeSdkResult<OpenCodePromptResponse>,
+    { error, status, headers, assistant }: OpenCodePromptError,
+    sessionId: string,
+  ): ProviderResponse {
+    return {
+      ...this.handleCallError(error, config, undefined, { status, headers }),
+      // An assistant failure still used (and billed) the session.
+      ...(assistant
+        ? { ...getOpenCodeAccounting(unwrapOpenCodeResult(response)?.info), sessionId }
+        : {}),
+    };
+  }
+
+  private handleCallError(
+    error: unknown,
+    config: OpenCodeSDKConfig,
+    callOptions?: CallApiOptionsParams,
+    promptError?: { status?: number; headers?: unknown },
+  ): ProviderResponse {
     const isAbort =
-      (error instanceof Error && error.name === 'AbortError') || callOptions?.abortSignal?.aborted;
+      !promptError &&
+      ((error instanceof Error && error.name === 'AbortError') ||
+        callOptions?.abortSignal?.aborted);
 
     if (isAbort) {
       logger.warn('OpenCode SDK call aborted');
@@ -1973,6 +2466,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
     }
 
     if (
+      !promptError &&
       error &&
       typeof error === 'object' &&
       'code' in error &&
@@ -1993,10 +2487,18 @@ export class OpenCodeSDKProvider implements ApiProvider {
       return { error: cliError };
     }
 
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    logger.error('Error calling OpenCode SDK', { error });
+    const details = parseOpenCodeError(error, promptError?.status);
+    const description = this.formatCallError(error, config, details);
+    const errorMessage = promptError ? `OpenCode SDK prompt error: ${description}` : description;
+    const rateLimit = getOpenCodeRateLimit(error, details, promptError?.headers);
+    logger.error('Error calling OpenCode SDK', { error: errorMessage });
     return {
       error: `Error calling OpenCode SDK: ${errorMessage}`,
+      ...(rateLimit
+        ? { metadata: getOpenCodeRateLimitMetadata(rateLimit) }
+        : details.status === undefined
+          ? {}
+          : { metadata: { http: { status: details.status } } }),
     };
   }
 
@@ -2009,6 +2511,8 @@ export class OpenCodeSDKProvider implements ApiProvider {
     const perCallTracing = Boolean(config.restart_server_per_call);
 
     try {
+      // A running server can still report credentials from an earlier call.
+      this.rememberCredentials(config);
       this.buildEffectivePermissionRules(config);
       await this.ensureOpenCodeModule();
       this.validateSessionPolicyConfiguration(config);
@@ -2035,7 +2539,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
       const statefulSession = Boolean(config.session_id || config.persist_sessions);
       const hasPermissionRules = this.buildConfiguredPermissionRules(config).length > 0;
       const sensitiveMcpConfig = openCodeMcpContainsCacheSensitiveData(mcpConfig);
-      const sensitiveBaseUrl = openCodeBaseUrlContainsCacheSensitiveData(config.baseUrl);
+      const sensitiveBaseUrl = openCodeUrlContainsCacheSensitiveData(config.baseUrl);
       // Cached responses cannot emit spans for the current request.
       const cacheResult =
         inIsolatedWorkspace ||
@@ -2047,7 +2551,8 @@ export class OpenCodeSDKProvider implements ApiProvider {
           ? { shouldReadCache: false, shouldWriteCache: false }
           : await initializeAgenticCache(
               {
-                cacheKeyPrefix: 'opencode:sdk',
+                // The unversioned cache can contain assistant errors or filtered text as successes.
+                cacheKeyPrefix: 'opencode:sdk:response:v2',
                 workingDir: config.working_dir ? workingDir : undefined,
                 bustCache: context?.bustCache,
                 mcp: mcpConfig,
@@ -2064,7 +2569,8 @@ export class OpenCodeSDKProvider implements ApiProvider {
         return cachedResponse;
       }
 
-      if (callOptions?.abortSignal?.aborted) {
+      const abortSignal = callOptions?.abortSignal;
+      if (abortSignal?.aborted) {
         return { error: 'OpenCode SDK call aborted before it started' };
       }
 
@@ -2072,62 +2578,44 @@ export class OpenCodeSDKProvider implements ApiProvider {
       const sessionQueueKey = perCallTracing
         ? SERVER_LIFECYCLE_QUEUE_KEY
         : this.getSessionQueueKey(config, workingDir);
-      return await this.sessionQueues.run(sessionQueueKey, callOptions?.abortSignal, async () => {
+      return await this.sessionQueues.run(sessionQueueKey, abortSignal, async (turn) => {
         let ephemeralSession: OpenCodeSessionHandle | undefined;
-        let abortListener: (() => void) | undefined;
         try {
           await this.ensureClient(config, context?.traceparent);
           this.assertServerWorkspace(config, inIsolatedWorkspace);
           const session = await this.getOrCreateSession(config, workingDir);
           ephemeralSession = session.ephemeralSession;
-          if (callOptions?.abortSignal?.aborted) {
+          if (abortSignal?.aborted) {
             return { error: 'OpenCode SDK call aborted before it started' };
           }
-
-          const promptOptions = this.buildPromptParameters(
-            config,
-            prompt,
-            session.sessionId,
-            session.sessionQuery,
-          );
-          logger.debug(`OpenCode SDK prompt options:`, promptOptions);
 
           const client = this.client;
           if (!client) {
             throw new Error('OpenCode SDK client is not initialized');
           }
 
-          // If the caller's abortSignal fires mid-prompt, ask the server to stop
-          // rather than letting it run to completion while we discard the result.
-          // session.abort is only on v2; v1 has no abort primitive, so we still
-          // honor cancellation locally via the response check below.
-          const abortSignal = callOptions?.abortSignal;
-          if (abortSignal && client.session.abort && this.opencodeModule?.apiVersion === 'v2') {
-            const abortParams = this.buildAbortSessionParameters(
-              session.sessionId,
-              session.sessionQuery,
-            );
-            abortListener = () => {
-              client.session.abort?.(abortParams).catch((err) => {
-                logger.debug(`[OpenCode SDK] Failed to abort session ${session.sessionId}: ${err}`);
-              });
-            };
-            abortSignal.addEventListener('abort', abortListener, { once: true });
-          }
-
-          const response = await client.session.prompt(promptOptions);
-          logger.debug(`OpenCode SDK response received`);
-
-          // The prompt has returned, so an abort from here on must not ask the
-          // server to kill the session it already answered.
-          if (abortListener && abortSignal) {
-            abortSignal.removeEventListener('abort', abortListener);
-            abortListener = undefined;
-          }
+          const response = await this.promptSession(
+            client,
+            session,
+            config,
+            prompt,
+            abortSignal,
+            (pending) => {
+              turn.releaseAfter = pending;
+            },
+          );
 
           if (abortSignal?.aborted) {
             return { error: 'OpenCode SDK call aborted' };
           }
+
+          const promptError = getOpenCodePromptError(response);
+          if (promptError) {
+            return isOpenCodeContentFilterRefusal(promptError)
+              ? this.buildRefusalResponse(response, session.sessionId)
+              : this.buildPromptErrorResponse(config, response, promptError, session.sessionId);
+          }
+          logger.debug('OpenCode SDK response received');
 
           // Fetch only the parts that belong to the current prompt from the session
           // history so that deriveSkillCalls captures skill calls from intermediate
@@ -2142,10 +2630,10 @@ export class OpenCodeSDKProvider implements ApiProvider {
                 response,
                 abortSignal,
               );
-            } catch (e) {
-              logger.debug(
-                `[OpenCode SDK] Could not fetch session history for skill tracking: ${e}`,
-              );
+            } catch (error) {
+              logger.debug('[OpenCode SDK] Could not fetch session history for skill tracking', {
+                error: this.formatCallError(error, config),
+              });
             }
             if (abortSignal?.aborted) {
               return { error: 'OpenCode SDK call aborted' };
@@ -2159,29 +2647,29 @@ export class OpenCodeSDKProvider implements ApiProvider {
             allSessionParts,
           );
           await cacheResponse(cacheResult, providerResponse, 'OpenCode SDK');
-          logger.debug(`OpenCode SDK response: ${providerResponse.output.slice(0, 100)}...`);
           return providerResponse;
         } finally {
-          if (abortListener && callOptions?.abortSignal) {
-            callOptions.abortSignal.removeEventListener('abort', abortListener);
-          }
           if (ephemeralSession) {
             try {
               await this.deleteSession(ephemeralSession);
             } catch (err) {
-              logger.debug(
-                `Failed to delete non-persistent session ${ephemeralSession.id}: ${err}`,
-              );
+              logger.debug('Failed to delete non-persistent OpenCode session', {
+                error: this.formatCallError(err, config),
+              });
             }
           }
         }
       });
     } catch (error) {
-      return this.handleCallError(error, callOptions);
+      return this.handleCallError(error, config, callOptions);
     } finally {
-      // Clean up temp directory
+      // Clean up temp directory without masking the call result on cleanup failure.
       if (isTempDir && workingDir) {
-        await fsPromises.rm(workingDir, { recursive: true, force: true });
+        try {
+          await fsPromises.rm(workingDir, { recursive: true, force: true });
+        } catch (error) {
+          logger.debug('Failed to remove temp directory for OpenCode', { workingDir, error });
+        }
       }
     }
   }
