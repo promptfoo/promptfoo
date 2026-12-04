@@ -3,7 +3,7 @@ import { access } from 'fs/promises';
 import * as path from 'path';
 
 import { type Options as CsvOptions, parse as csvParse } from 'csv-parse/sync';
-import { escape as escapeGlob, globSync, hasMagic } from 'glob';
+import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
 import nunjucks from 'nunjucks';
 import cliState from '../cliState';
 import {
@@ -646,10 +646,10 @@ export async function maybeLoadToolsFromExternalFile(
     }
   }
 
-  // Handle arrays by recursively processing each item
+  // Array entries are already rendered; only load their file references.
   if (Array.isArray(rendered)) {
     const results = await Promise.all(
-      rendered.map((item) => maybeLoadToolsFromExternalFile(item, vars, abortSignal)),
+      rendered.map((item) => maybeLoadToolsFromExternalFile(item, undefined, abortSignal)),
     );
     // Flatten if all items are arrays (common case: multiple file:// references)
     if (results.every((r) => Array.isArray(r))) {
