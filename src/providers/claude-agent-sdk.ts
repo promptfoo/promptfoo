@@ -1485,7 +1485,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
       return { error: ABORTED_BEFORE_START_ERROR };
     }
 
-    const promptConfig = context?.prompt?.config;
+    const promptConfig: ClaudeCodeOptions | undefined = context?.prompt?.config;
     const config: ClaudeCodeOptions = { ...this.config, ...promptConfig };
     // A fresh workspace must not be served from, or written to, the response cache.
     const inIsolatedWorkspace = assertIsolatedWorkingDir(config);
