@@ -178,13 +178,16 @@ describe('global configuration persistence', () => {
     expect(fs.readdirSync(directory)).toEqual(['promptfoo.yaml']);
   });
 
-  it.skipIf(process.platform === 'win32')('replaces the config symlink target on logout', () => {
-    const target = path.join(directory, 'config.yaml');
+  it('preserves the previous config on logout failure and clears it on retry', () => {
+    const useSymlink = process.platform !== 'win32';
+    const target = useSymlink ? path.join(directory, 'config.yaml') : configPath;
     fs.writeFileSync(target, yaml.dump(oldConfig), { mode: 0o600 });
-    fs.symlinkSync(target, configPath);
+    if (useSymlink) {
+      fs.symlinkSync(target, configPath);
+    }
     const before = fs.statSync(target);
     const config = new CloudConfig();
-    vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+    vi.spyOn(fs, useSymlink ? 'renameSync' : 'writeFileSync').mockImplementationOnce(() => {
       throw new Error('disk unavailable');
     });
 
@@ -192,9 +195,12 @@ describe('global configuration persistence', () => {
     expect(readFile()).toEqual(oldConfig);
 
     config.delete();
-    expect(fs.readlinkSync(configPath)).toBe(target);
-    expect(fs.statSync(target).ino).not.toBe(before.ino);
-    expect(fs.statSync(target).mode).toBe(before.mode);
+    const after = fs.statSync(target);
+    if (useSymlink) {
+      expect(fs.readlinkSync(configPath)).toBe(target);
+      expect(after.ino).not.toBe(before.ino);
+    }
+    expect(after.mode).toBe(before.mode);
     expect(readFile()).toEqual({
       id: oldConfig.id,
       hasHarmfulRedteamConsent: true,
