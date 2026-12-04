@@ -22,6 +22,7 @@ import type {
 import type { OpenAiSharedOptions } from './types';
 
 export interface OpenAiTranscriptionOptions extends OpenAiSharedOptions {
+  basePath?: string;
   language?: string;
   languages?: string[];
   keywords?: string[];
@@ -194,8 +195,8 @@ export class OpenAiTranscriptionProvider extends OpenAiGenericProvider {
       }
     }
 
-    // The prompt should be a file path to an audio file
-    const audioFilePath = prompt.trim();
+    const filePath = prompt.trim();
+    const audioFilePath = config.basePath ? path.resolve(config.basePath, filePath) : filePath;
 
     let fileBuffer: Awaited<ReturnType<typeof fs.readFile>>;
     try {
