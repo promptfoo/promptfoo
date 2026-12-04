@@ -779,7 +779,8 @@ describe('SageMaker invocation-local pacing', () => {
   );
 
   it.each([
-    { kind: 'self', delay: 20, cached: false },
+    { kind: 'self-completion', delay: 20, cached: false },
+    { kind: 'self-embedding', delay: 20, cached: false },
     { kind: 'completion', delay: undefined, cached: false },
     { kind: 'completion', delay: 20, cached: false },
     { kind: 'completion', delay: 0, cached: false },
@@ -791,31 +792,35 @@ describe('SageMaker invocation-local pacing', () => {
   ] as const)(
     'preserves context delay for $kind (delay=$delay, cached=$cached)',
     async ({ kind, delay, cached }) => {
+      const selfGrading = kind.startsWith('self-');
       const target: ApiProvider = {
         id: () => 'offline-target',
         callApi: async () => ({ output: 'ok' }),
       };
       const context: CallApiContextParams = {
         originalProvider: target,
+        isGrading: selfGrading,
         prompt: { raw: 'hello', label: 'hello' },
         vars: {},
       };
       const options = {
-        delay: kind === 'self' ? undefined : 50,
+        delay: selfGrading ? undefined : 50,
         config: { region: 'us-east-1', modelType: 'openai' as const },
       };
       mockIsCacheEnabled.mockReturnValue(cached);
       mockCacheGet.mockResolvedValue(JSON.stringify({ output: 'ok', embedding: [0.1, 0.2] }));
-      const provider =
-        kind === 'embedding'
-          ? new SageMakerEmbeddingProvider('offline-endpoint', options)
-          : new SageMakerCompletionProvider('offline-endpoint', options);
+      const provider = kind.endsWith('embedding')
+        ? new SageMakerEmbeddingProvider('offline-endpoint', options)
+        : new SageMakerCompletionProvider('offline-endpoint', options);
       const timeout = vi.spyOn(global, 'setTimeout');
       const delayState = { handled: false };
-      const original = kind === 'self' ? provider : target;
+      const original = selfGrading ? provider : target;
       context.originalProvider = original;
       const response = withProviderCallExecutionContext(
-        { providerDelay: { provider: original, delay, state: delayState } },
+        {
+          rateLimitProvider: selfGrading ? provider : undefined,
+          providerDelay: { provider: original, delay, state: delayState },
+        },
         () =>
           provider instanceof SageMakerCompletionProvider
             ? provider.callApi('hello', context)
@@ -831,7 +836,7 @@ describe('SageMaker invocation-local pacing', () => {
         .map(([, ms]) => ms)
         .filter((ms) => ms === 20 || ms === 50);
       expect(pacingTimers).toEqual(expectedDelay > 0 && !cached ? [expectedDelay] : []);
-      expect(delayState.handled).toBe(expectedDelay > 0 && !cached);
+      expect(delayState.handled).toBe(expectedDelay > 0 && !cached && !selfGrading);
       expect(mockSend).toHaveBeenCalledTimes(cached ? 0 : 1);
       expect(target.delay).toBeUndefined();
       expect(provider.delay).toBe(options.delay);

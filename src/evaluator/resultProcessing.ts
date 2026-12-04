@@ -61,6 +61,13 @@ export function projectOutputMetadata<T>(
   testMetadata?: AtomicTestCase['metadata'],
   stripGrading = false,
 ): T {
+  // Older interrupted rows stored full copies of nested prompts and responses.
+  // Keep those out of artifacts, where they bypass the normal field projections.
+  const record = asRecord(metadata);
+  if (responseMetadata?.interruptedStrategy === true && record?.completedTargetResponses) {
+    const { completedTargetResponses: _responses, ...rest } = record;
+    metadata = rest as T;
+  }
   // Comparison recovery stores the previous verdict and reason in the row.
   // Exports must not disclose it when grading or output has been stripped.
   if (stripGrading || stripOutput) {
@@ -96,13 +103,18 @@ export function projectProviderResponse(
     return response;
   }
 
-  if (!options.stripMetadata && !options.stripOutput) {
+  const { metadata } = response;
+  if (!options.stripMetadata && !options.stripOutput && !metadata?.completedTargetResponses) {
     return response;
   }
-
   const projectedResponse: ProviderResponse = options.stripMetadata
     ? (({ metadata: _metadata, ...rest }) => rest)(response)
-    : { ...response };
+    : {
+        ...response,
+        ...(metadata && {
+          metadata: projectOutputMetadata(metadata, options.stripOutput, metadata),
+        }),
+      };
 
   if (options.stripOutput) {
     projectedResponse.output = '[output stripped]';
@@ -112,13 +124,6 @@ export function projectProviderResponse(
     delete projectedResponse.audio;
     delete projectedResponse.video;
     delete projectedResponse.images;
-    if (projectedResponse.metadata) {
-      projectedResponse.metadata = projectOutputMetadata(
-        projectedResponse.metadata,
-        true,
-        projectedResponse.metadata,
-      );
-    }
   }
 
   return projectedResponse;

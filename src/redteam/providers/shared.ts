@@ -544,7 +544,7 @@ export function callTargetProvider(
     return registry.execute(
       targetProvider,
       invoke,
-      createProviderRateLimitOptions(options?.abortSignal),
+      createProviderRateLimitOptions(getProviderCallAbortSignal(options?.abortSignal)),
     );
   }
   return invoke();

@@ -40,7 +40,7 @@ export interface ProviderCallExecutionContext {
   /** A child scheduler owns retries; the parent must not replay the whole operation. */
   onNestedScheduledCall?: () => void;
   /** Preserve completed target work if a CLI pause interrupts its enclosing strategy. */
-  onTargetResponse?: (prompt: string, response: ProviderResponse) => void;
+  onTargetResponse?: (response: ProviderResponse) => void;
 }
 
 interface TracedProviderCallOptions {
@@ -97,20 +97,21 @@ export function getProviderDelay(provider?: ApiProvider): number | undefined {
 
 /** Apply provider-owned pacing after a cache miss. */
 export async function paceProviderCall(
-  provider: Pick<ApiProvider, 'delay'>,
-  original?: ApiProvider,
+  provider: ApiProvider,
+  callContext?: CallApiContextParams,
   signal?: AbortSignal,
 ): Promise<void> {
   const context = getProviderCallExecutionContext();
+  const original = callContext?.originalProvider;
   // The evaluator paces calls to its target. Self-grading has no outer pacing step.
   const delay =
-    original === provider && context?.rateLimitProvider
+    !callContext?.isGrading && original === provider && context?.rateLimitProvider
       ? provider.delay
       : (getProviderDelay(original) ?? provider.delay);
   if (delay && delay > 0) {
     await sleepWithAbort(delay, signal);
     const invocation = context?.providerDelay;
-    if (invocation?.state && invocation.provider === original) {
+    if (!callContext?.isGrading && invocation?.state && invocation.provider === original) {
       invocation.state.handled = true;
     }
   }
@@ -196,7 +197,7 @@ export async function callProviderWithContext(
     const call = async (callContext?: CallApiContextParams) => {
       signal?.throwIfAborted();
       const response = await provider.callApi(prompt, callContext, callOptions);
-      executionContext?.onTargetResponse?.(prompt, response);
+      executionContext?.onTargetResponse?.(response);
       return response;
     };
     const response = tracingContext
