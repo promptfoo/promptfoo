@@ -608,6 +608,7 @@ export const useTableStore = create<TableState>()(
         filters = [],
       } = options;
 
+      const offset = pageIndex * pageSize;
       const query: EvalTableQuery = {
         evalId: id,
         options: { pageIndex, pageSize, filterMode, searchText, filters },
@@ -665,7 +666,7 @@ export const useTableStore = create<TableState>()(
           window.location.origin,
         );
 
-        url.searchParams.set('offset', (pageIndex * pageSize).toString());
+        url.searchParams.set('offset', offset.toString());
         url.searchParams.set('limit', pageSize.toString());
         url.searchParams.set('filterMode', filterMode);
 
@@ -709,7 +710,7 @@ export const useTableStore = create<TableState>()(
 
           set((prevState) => ({
             table: data.table,
-            tablePageOffset: pageIndex * pageSize,
+            tablePageOffset: offset,
             filteredResultsCount: data.filteredCount,
             totalResultsCount: data.totalCount,
             highlightedResultsCount: computeHighlightCount(data.table),

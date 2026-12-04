@@ -1485,11 +1485,8 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
       return { error: ABORTED_BEFORE_START_ERROR };
     }
 
-    // Merge configs from the provider and the prompt
-    const config: ClaudeCodeOptions = {
-      ...this.config,
-      ...context?.prompt?.config,
-    };
+    const promptConfig = context?.prompt?.config;
+    const config: ClaudeCodeOptions = { ...this.config, ...promptConfig };
     // A fresh workspace must not be served from, or written to, the response cache.
     const inIsolatedWorkspace = assertIsolatedWorkingDir(config);
 
@@ -1502,10 +1499,10 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
     validateClaudeToolPolicyConfig(config);
 
     // Preserve provider environment values when a prompt overrides individual keys.
-    // Precedence: process.env < provider config.env < prompt config.env < EnvOverrides.
+    // Precedence: inherited environment < configured environment < EnvOverrides.
     const env: Record<string, string> = {};
     const inherited = { ...getProcessEnv(), ANTHROPIC_API_KEY: getEnvString('ANTHROPIC_API_KEY') };
-    for (const source of [inherited, this.config.env, config.env, this.env]) {
+    for (const source of [inherited, this.config.env, promptConfig?.env, this.env]) {
       for (const [key, value] of Object.entries(source ?? {})) {
         if (value !== undefined) {
           env[key] = value;
@@ -1567,7 +1564,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
     }
 
     // Prompt config overrides provider config; explicit keys take precedence over env.
-    const effectiveApiKey = config.apiKey ?? this.config.apiKey ?? env.ANTHROPIC_API_KEY;
+    const effectiveApiKey = promptConfig?.apiKey ?? this.config.apiKey ?? env.ANTHROPIC_API_KEY;
     if (effectiveApiKey !== undefined) {
       env.ANTHROPIC_API_KEY = effectiveApiKey;
     }

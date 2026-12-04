@@ -3,6 +3,7 @@ import React, { useEffect, useRef } from 'react';
 import ErrorBoundary from '@app/components/ErrorBoundary';
 import { Button } from '@app/components/ui/button';
 import { Checkbox } from '@app/components/ui/checkbox';
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@app/components/ui/dialog';
 import {
   Select,
   SelectContent,
@@ -296,18 +297,12 @@ function renderMediaVariableCell({
   output,
   mediaMetadata,
   value,
-  lightboxOpen,
-  lightboxImage,
   maxTextLength,
-  toggleLightbox,
 }: {
   output: EvaluateTableOutput | null;
   mediaMetadata?: { path: string; type: string; format?: string };
   value: string | object;
-  lightboxOpen: boolean;
-  lightboxImage: string | null;
   maxTextLength: number;
-  toggleLightbox?: (url?: string) => void;
 }): React.ReactNode | null {
   if (!output || !mediaMetadata || typeof value !== 'string') {
     return null;
@@ -343,13 +338,10 @@ function renderMediaVariableCell({
         />
         Your browser does not support the video element.
       </video>
-    ) : mediaType === 'image' && imageSrc && toggleLightbox ? (
+    ) : mediaType === 'image' && imageSrc ? (
       renderImageCellContent({
         imgSrc: imageSrc,
-        lightboxOpen,
-        lightboxImage,
         maxTextLength,
-        toggleLightbox,
         alt: 'Input image',
       })
     ) : null;
@@ -449,18 +441,12 @@ function renderVariableCell({
   injectVarName,
   maxTextLength,
   renderMarkdown,
-  lightboxOpen,
-  lightboxImage,
-  toggleLightbox,
 }: {
   info: CellContext<EvaluateTableRow, string>;
   varName: string;
   injectVarName: string;
   maxTextLength: number;
   renderMarkdown: boolean;
-  lightboxOpen: boolean;
-  lightboxImage: string | null;
-  toggleLightbox: (url?: string) => void;
 }): React.ReactNode {
   const row = info.row.original;
   let value = getVariableCellValue({
@@ -478,10 +464,7 @@ function renderVariableCell({
     output,
     mediaMetadata: fileMetadata?.[varName],
     value,
-    lightboxOpen,
-    lightboxImage,
     maxTextLength,
-    toggleLightbox,
   });
 
   if (mediaCell) {
@@ -1299,43 +1282,35 @@ function renderImageCellContent({
   imgSrc,
   originalImageText,
   alt = 'Base64 encoded image',
-  lightboxOpen,
-  lightboxImage,
   maxTextLength,
-  toggleLightbox,
 }: {
   imgSrc: string;
   originalImageText?: string;
   alt?: string;
-  lightboxOpen: boolean;
-  lightboxImage: string | null;
   maxTextLength: number;
-  toggleLightbox: (url?: string) => void;
 }): React.ReactNode {
   return (
     <>
-      <Button
-        type="button"
-        variant="ghost"
-        className="h-auto max-w-full p-0 hover:bg-transparent"
-        aria-label={`Open image preview: ${alt}`}
-        onClick={() => toggleLightbox(imgSrc)}
-      >
-        <img src={imgSrc} alt={alt} className="max-h-[200px] max-w-full h-auto object-contain" />
-      </Button>
-      {lightboxOpen && lightboxImage === imgSrc && (
-        <div className="lightbox" onClick={() => toggleLightbox()}>
-          <img
-            src={lightboxImage}
-            alt="Lightbox"
-            style={{
-              maxWidth: '90%',
-              maxHeight: '90vh',
-              objectFit: 'contain',
-            }}
-          />
-        </div>
-      )}
+      <Dialog>
+        <DialogTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            className="h-auto max-w-full p-0 hover:bg-transparent"
+            aria-label={`Open image preview: ${alt}`}
+          >
+            <img
+              src={imgSrc}
+              alt={alt}
+              className="max-h-[200px] max-w-full h-auto object-contain"
+            />
+          </Button>
+        </DialogTrigger>
+        <DialogContent className="max-w-[90vw] justify-items-center pt-10">
+          <DialogTitle className="sr-only">{alt} preview</DialogTitle>
+          <img src={imgSrc} alt={alt} className="max-h-[80vh] max-w-full object-contain" />
+        </DialogContent>
+      </Dialog>
       {originalImageText ? (
         <div className="mt-1.5 text-muted-foreground text-[0.8em]">
           <strong>Original (image text):</strong>{' '}
@@ -1353,9 +1328,6 @@ function renderResultsTableCell({
   injectVarName,
   shouldDrawColBorder,
   maxTextLength,
-  lightboxOpen,
-  lightboxImage,
-  toggleLightbox,
 }: {
   cell: Cell<EvaluateTableRow, unknown>;
   row: Row<EvaluateTableRow>;
@@ -1363,9 +1335,6 @@ function renderResultsTableCell({
   injectVarName: string;
   shouldDrawColBorder: boolean;
   maxTextLength: number;
-  lightboxOpen: boolean;
-  lightboxImage: string | null;
-  toggleLightbox: (url?: string) => void;
 }): React.ReactNode {
   const columnId = cell.column.id;
   const isMetadataCol = isMetadataColumn(columnId);
@@ -1390,10 +1359,7 @@ function renderResultsTableCell({
           headVars,
           injectVarName,
         }),
-        lightboxOpen,
-        lightboxImage,
         maxTextLength,
-        toggleLightbox,
       })
     : renderedCellContent;
 
@@ -1416,27 +1382,19 @@ function renderResultsTableCell({
 
 function ResultsTableBodyRow({
   row,
-  pageSize,
   headVars,
   injectVarName,
   maxTextLength,
-  lightboxOpen,
-  lightboxImage,
-  toggleLightbox,
 }: {
   row: Row<EvaluateTableRow>;
-  pageSize: number;
   headVars: string[];
   injectVarName: string;
   maxTextLength: number;
-  lightboxOpen: boolean;
-  lightboxImage: string | null;
-  toggleLightbox: (url?: string) => void;
 }) {
   let colBorderDrawn = false;
 
   return (
-    <tr id={`row-${row.index % pageSize}`}>
+    <tr id={`row-${row.index}`}>
       {row.getVisibleCells().map((cell) => {
         const shouldDrawColBorder = !isMetadataColumn(cell.column.id) && !colBorderDrawn;
         if (shouldDrawColBorder) {
@@ -1450,9 +1408,6 @@ function ResultsTableBodyRow({
           injectVarName,
           shouldDrawColBorder,
           maxTextLength,
-          lightboxOpen,
-          lightboxImage,
-          toggleLightbox,
         });
       })}
     </tr>
@@ -1638,8 +1593,6 @@ function ResultsTable({
     [head.prompts, columnVisibility],
   );
 
-  const [lightboxOpen, setLightboxOpen] = React.useState(false);
-  const [lightboxImage, setLightboxImage] = React.useState<string | null>(null);
   const [pagination, setPagination] = React.useState<{ pageIndex: number; pageSize: number }>({
     pageIndex: 0,
     // Eval's initial table request always uses a limit of 50, even when the
@@ -1660,11 +1613,6 @@ function ResultsTable({
       return prev.pageIndex > lastPageIndex ? { ...prev, pageIndex: lastPageIndex } : prev;
     });
   }, [filteredResultsCount]);
-
-  const toggleLightbox = (url?: string) => {
-    setLightboxImage(url || null);
-    setLightboxOpen(!lightboxOpen);
-  };
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   const handleRating = React.useCallback(
@@ -1808,10 +1756,6 @@ function ResultsTable({
     [body, hasDescriptionColumn],
   );
 
-  const parseQueryParams = (queryString: string) => {
-    return Object.fromEntries(new URLSearchParams(queryString));
-  };
-
   // Clear both deep-link forms in the browser URL before synchronizing React Router.
   // The row-jump effect below reads the live URL in this same effect cycle.
   const clearRowDeepLink = React.useCallback(() => {
@@ -1938,7 +1882,6 @@ function ResultsTable({
 
   const columnHelper = React.useMemo(() => createColumnHelper<EvaluateTableRow>(), []);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   const variableColumns = React.useMemo(() => {
     if (head.vars.length > 0) {
       return [
@@ -1958,9 +1901,6 @@ function ResultsTable({
                   injectVarName,
                   maxTextLength,
                   renderMarkdown,
-                  lightboxOpen,
-                  lightboxImage,
-                  toggleLightbox,
                 }),
               size: variableColumnSizes[idx],
             }),
@@ -1975,8 +1915,6 @@ function ResultsTable({
     head.vars,
     maxTextLength,
     renderMarkdown,
-    lightboxOpen,
-    lightboxImage,
     injectVarName,
     variableColumnSizes,
   ]);
@@ -2183,9 +2121,8 @@ function ResultsTable({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   useEffect(() => {
-    const params = parseQueryParams(window.location.search);
     const detailsHashTarget = parseEvalOutputPromptHash(window.location.hash);
-    const rowId = params['rowId'];
+    const rowId = new URLSearchParams(window.location.search).getAll('rowId').at(-1);
     const rowIndexFromQuery =
       rowId && Number.isInteger(Number(rowId)) ? Number(rowId) - 1 : undefined;
     // Copied detail links carry both forms:
@@ -2205,53 +2142,28 @@ function ResultsTable({
       const rowIndex = Math.max(0, Math.min(requestedRowIndex, filteredResultsCount - 1));
 
       const rowPageIndex = Math.floor(rowIndex / pagination.pageSize);
-
-      const maxPageIndex = pageCount - 1;
-      const safeRowPageIndex = Math.min(rowPageIndex, maxPageIndex);
-
-      if (pagination.pageIndex !== safeRowPageIndex) {
-        setPagination((prev) => ({
-          ...prev,
-          pageIndex: safeRowPageIndex,
-        }));
+      if (pagination.pageIndex !== rowPageIndex) {
+        setPagination((prev) => ({ ...prev, pageIndex: rowPageIndex }));
         return;
       }
 
-      // A failed or pending page may leave old rows visible with the same local IDs.
-      // Ratings clone the body, so depend only on the loaded range to avoid scrolling again.
+      // A failed or pending page can leave the previous page's rows visible.
       const localRowIndex = rowIndex - tablePageOffset;
       if (
         isFetching ||
-        tablePageOffset !== safeRowPageIndex * pagination.pageSize ||
+        tablePageOffset !== rowPageIndex * pagination.pageSize ||
         localRowIndex >= body.length
       ) {
         return;
       }
 
-      let frame: number | undefined;
-      const scrollToRow = () => {
-        const row = document.querySelector(`#row-${localRowIndex}`);
-        if (row) {
-          observer.disconnect();
-          frame = requestAnimationFrame(() => {
-            row.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-          });
-        }
-      };
-
-      const observer = new MutationObserver(scrollToRow);
-      observer.observe(document.getElementById('results-table-container') ?? document.body, {
-        childList: true,
-        subtree: true,
+      // Rows render synchronously with the table payload. Read the scoped DOM after commit.
+      const frame = requestAnimationFrame(() => {
+        tableRef.current
+          ?.querySelector(`#row-${localRowIndex}`)
+          ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       });
-      scrollToRow();
-
-      return () => {
-        observer.disconnect();
-        if (frame !== undefined) {
-          cancelAnimationFrame(frame);
-        }
-      };
+      return () => cancelAnimationFrame(frame);
     }
   }, [
     pagination.pageIndex,
@@ -2400,13 +2312,9 @@ function ResultsTable({
               <ResultsTableBodyRow
                 key={row.id}
                 row={row}
-                pageSize={pagination.pageSize}
                 headVars={head.vars}
                 injectVarName={injectVarName}
                 maxTextLength={maxTextLength}
-                lightboxOpen={lightboxOpen}
-                lightboxImage={lightboxImage}
-                toggleLightbox={toggleLightbox}
               />
             ))}
           </tbody>

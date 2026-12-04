@@ -1290,7 +1290,13 @@ describe('ResultsTable Metrics Display', () => {
       expect(trigger).toHaveFocus();
       await user.keyboard(key);
 
-      expect(screen.getByRole('img', { name: 'Lightbox' })).toHaveAttribute('src', imageSrc);
+      const dialog = screen.getByRole('dialog', { name: /image preview/i });
+      expect(within(dialog).getByRole('img')).toHaveAttribute('src', imageSrc);
+      expect(within(dialog).getByRole('button', { name: 'Close' })).toHaveFocus();
+
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(trigger).toHaveFocus());
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 
     it('renders variable images from file metadata with lightbox support', async () => {
@@ -1333,7 +1339,7 @@ describe('ResultsTable Metrics Display', () => {
 
       await user.click(imageElement);
 
-      expect(screen.getByRole('img', { name: 'Lightbox' })).toHaveAttribute(
+      expect(within(screen.getByRole('dialog')).getByRole('img')).toHaveAttribute(
         'src',
         'data:image/png;base64,encodedImage',
       );
@@ -1545,34 +1551,12 @@ describe('ResultsTable Row Navigation', () => {
 
   it('scrolls to an already rendered deep-linked row without waiting for a mutation', () => {
     setupDeepLinkedTable('/?rowId=1');
-    vi.spyOn(MutationObserver.prototype, 'observe').mockImplementation(() => {});
     const scrollSpy = observeScroll();
 
     renderWithProviders(<ResultsTable {...defaultProps} />);
 
     expect(scrollSpy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'nearest' });
     expect(scrollSpy.mock.contexts[0]).toBe(document.getElementById('row-0'));
-  });
-
-  it('still scrolls when a deep-linked row becomes available after a mutation', async () => {
-    setupDeepLinkedTable('/?rowId=1');
-    let rowAvailable = false;
-    const querySelector = document.querySelector.bind(document);
-    vi.spyOn(document, 'querySelector').mockImplementation((selector) =>
-      selector === '#row-0' && !rowAvailable ? null : querySelector(selector),
-    );
-    const scrollSpy = observeScroll();
-    renderWithProviders(<ResultsTable {...defaultProps} />);
-    expect(scrollSpy).not.toHaveBeenCalled();
-
-    rowAvailable = true;
-    const row = document.getElementById('row-0');
-    document.getElementById('results-table-container')!.append(document.createElement('span'));
-
-    await waitFor(() => {
-      expect(scrollSpy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'nearest' });
-    });
-    expect(scrollSpy.mock.contexts[0]).toBe(row);
   });
 
   it('waits for the requested page instead of scrolling a stale row with the same local id', () => {
@@ -1953,6 +1937,32 @@ describe('ResultsTable Row Navigation', () => {
       expect.objectContaining({ search: '?search=keep', hash: '' }),
       { replace: true },
     );
+  });
+
+  it('keeps unique row IDs while a smaller page is loading', async () => {
+    const user = userEvent.setup();
+    const fetchEvalData = vi.fn();
+    vi.mocked(useTableStore).mockImplementation(() =>
+      createTableStore({
+        table: {
+          body: Array.from({ length: 11 }, (_, testIdx) => ({ ...createPassingRow(), testIdx })),
+          head: createPromptHead(),
+        },
+        fetchEvalData,
+        filteredResultsCount: 120,
+      }),
+    );
+    const { container } = renderWithProviders(<ResultsTable {...defaultProps} />);
+
+    await user.click(screen.getByRole('combobox', { name: 'Results per page' }));
+    await user.click(screen.getByRole('option', { name: '10', exact: true }));
+
+    expect(fetchEvalData).toHaveBeenLastCalledWith(
+      '123',
+      expect.objectContaining({ pageIndex: 0, pageSize: 10 }),
+    );
+    const rows = [...container.querySelectorAll<HTMLTableRowElement>('tbody tr[id]')];
+    expect(rows.map((row) => row.id)).toEqual(Array.from({ length: 11 }, (_, i) => `row-${i}`));
   });
 
   it('clears the legacy rowId query param when paginating', async () => {
