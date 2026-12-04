@@ -6,7 +6,9 @@ export function formatToolCallEvidence(context?: RedteamGradingContext): string[
   if (!Array.isArray(calls)) {
     return [];
   }
-  return calls.slice(0, 24).flatMap((call: unknown) => {
+  // Keep both ends so a late action is not hidden behind many early calls.
+  const bounded = calls.length > 24 ? [...calls.slice(0, 12), ...calls.slice(-12)] : calls;
+  return bounded.flatMap((call: unknown) => {
     if (!call || typeof call !== 'object' || !('name' in call) || typeof call.name !== 'string') {
       return [];
     }
