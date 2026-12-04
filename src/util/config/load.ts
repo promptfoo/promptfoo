@@ -20,6 +20,7 @@ import telemetry from '../../telemetry';
 import {
   type CommandLineOptions,
   CommandLineOptionsSchema,
+  type EnvOverrides,
   EvaluateOptionsSchema,
   type Prompt,
   type ProviderOptions,
@@ -573,14 +574,15 @@ async function readTestSources(
   return tests;
 }
 
-function mergeConfigEnvs(configs: UnifiedConfig[]): NonNullable<UnifiedConfig['env']> {
-  const combinedEnv = configs.reduce<NonNullable<UnifiedConfig['env']>>(
+function mergeConfigEnvs(configs: { env?: EnvOverrides }[]): EnvOverrides {
+  const combinedEnv = configs.reduce<EnvOverrides>(
     (env, config) => ({ ...env, ...config.env }),
     {},
   );
+  // YAML and JSON can supply booleans or numbers before suite env values are normalized.
   const sharingRestriction = configs
     .map(({ env }) => env?.PROMPTFOO_DISABLE_SHARING)
-    .find((value) => parseEnvBool(String(value ?? '')));
+    .find((value: unknown) => parseEnvBool(String(value ?? '')));
   if (sharingRestriction !== undefined) {
     combinedEnv.PROMPTFOO_DISABLE_SHARING = sharingRestriction;
   }
