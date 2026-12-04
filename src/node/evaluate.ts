@@ -9,19 +9,19 @@ import type { EvaluateOptions, EvaluateTestSuite } from '../types';
  * against all providers, runs assertions, and returns an eval record.
  *
  * @param testSuite Configuration containing prompts, providers, tests, and metadata
- * @param testSuite.prompts Array of prompts (strings or file paths)
- * @param testSuite.providers Array of provider configurations (e.g., 'openai:gpt-4')
- * @param testSuite.tests Array of test cases with variables and assertions
- * @param testSuite.sharing Optional sharing configuration
- * @param testSuite.outputPath Local file paths (format selected by extension) or Google Sheets URLs
- * @param testSuite.writeLatestResults Whether to persist results to database
+ * @param testSuite.prompts Array of prompt strings, objects, functions, or file references
+ * @param testSuite.providers Provider ID, function, instance, or array of provider configurations
+ * @param testSuite.tests Optional inline tests, test file references, or test generator configuration
+ * @param testSuite.sharing Optional sharing configuration for persisted evals
+ * @param testSuite.outputPath Local paths (format selected by extension) or Google Sheets URLs with write access
+ * @param testSuite.writeLatestResults Set true to save the eval in the local database
  *
  * @param options Optional evaluation settings
  * @param options.cache Set false to bypass cached provider responses for this call
- * @param options.maxConcurrency Max parallel provider calls
+ * @param options.maxConcurrency Maximum number of eval rows to run concurrently
  * @param options.progressCallback Receives progress counts, row context and aggregate metrics
  *
- * @returns Eval record with helpers such as toEvaluateSummary(); writeLatestResults persists it locally
+ * @returns Eval record. Call `toEvaluateSummary()` to read the completed results.
  *
  * @example Basic usage
  * ```typescript

@@ -61,7 +61,7 @@ await evaluate({
 
 **Key Options:**
 
-- `cache: boolean` - Enable/disable caching
+- `cache: false` - Bypass caching for this eval
 - `maxConcurrency: number` - Parallel execution limit
 - `progressCallback` - Report execution progress
 
@@ -302,7 +302,7 @@ console.log(`v1: ${v1.stats.successes}, v2: ${v2.stats.successes}`);
 
 ### Pattern: Streaming Results
 
-Report progress during the run, then read completed results. The API does not provide a per-result streaming callback.
+Report progress during the run, then read completed results from the eval record.
 
 ```typescript
 const evalRecord = await evaluate(testSuite, {

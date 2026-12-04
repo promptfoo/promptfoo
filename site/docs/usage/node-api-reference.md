@@ -41,36 +41,11 @@ async function evaluate(testSuite: EvaluateTestSuite, options?: EvaluateOptions)
 
 **Returns:** `Eval` record. Call `toEvaluateSummary()` when you need the serializable results summary.
 
-**Example:**
-
-```typescript
-import { evaluate } from 'promptfoo';
-
-const evalRecord = await evaluate({
-  prompts: ['What is 2+2?'],
-  providers: ['openai:chat:gpt-5.5', 'anthropic:messages:claude-opus-5'],
-  tests: [
-    {
-      vars: { query: 'math question' },
-      assert: [
-        {
-          type: 'contains',
-          value: '4',
-          metric: 'is_correct',
-        },
-      ],
-    },
-  ],
-});
-const results = await evalRecord.toEvaluateSummary();
-
-console.log(`Passed: ${results.stats.successes}/${results.results.length}`);
-console.log(`Shareable URL: ${evalRecord.shareableUrl}`);
-```
-
 **Suite settings and runtime options:**
 
-Pass `outputPath`, `writeLatestResults`, and `sharing` in the first argument. The second argument controls execution, including caching, concurrency, deadlines, and progress reporting. The example uses the package’s public types.
+Set `outputPath` on the suite to export results and `writeLatestResults: true` to save the eval to the local database. With persistence enabled, `sharing: true` requests a shareable URL, available on `evalRecord.shareableUrl` if sharing succeeds.
+
+The second argument controls execution. Use `cache: false` to bypass the cache for this call and `progressCallback` to report counts. The callback receives the completed count, total count, row index, execution context, and aggregate prompt metrics. Read individual results from the record after `evaluate()` resolves.
 
 ```typescript
 import { evaluate, type EvaluateOptions, type EvaluateTestSuite } from 'promptfoo';
@@ -96,7 +71,7 @@ const summary = await evalRecord.toEvaluateSummary();
 console.log(summary.results.map(({ success, score, error }) => ({ success, score, error })));
 ```
 
-`cache: false` applies to this call. `progressCallback` receives counts, the row index, execution context, and aggregate prompt metrics. It does not receive completed results. Read final results from `toEvaluateSummary()` after `evaluate()` resolves. `onTestComplete` and `formatOutput` are not supported options. Set `outputPath` to a local file path, a [Google Sheets URL](/docs/integrations/google-sheets/), or an array of destinations. For local files, the extension determines the export format.
+Set `outputPath` to a local file path, a [Google Sheets URL](/docs/integrations/google-sheets/#writing-evaluation-results-to-google-sheets), or an array of destinations. Local file extensions select the export format. Google Sheets exports require Google Application Default Credentials with write access to the spreadsheet.
 
 ---
 
