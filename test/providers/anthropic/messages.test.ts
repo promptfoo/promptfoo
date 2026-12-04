@@ -1854,6 +1854,7 @@ describe('AnthropicMessagesProvider', () => {
           output_tokens_details: null,
           server_tool_use: null,
           service_tier: null,
+          speed: null,
         },
       }));
       if (options.combined) {
@@ -2734,6 +2735,118 @@ describe('AnthropicMessagesProvider', () => {
       ]);
     });
 
+    describe('streamed tool argument parsing', () => {
+      const createStreamResponse = (fragments?: string[]) => {
+        const events = [
+          {
+            type: 'message_start',
+            message: {
+              id: 'msg_stream',
+              type: 'message',
+              role: 'assistant',
+              model: 'claude-sonnet-4-6',
+              content: [],
+              stop_reason: null,
+              stop_sequence: null,
+              usage: { input_tokens: 10, output_tokens: 0 },
+            },
+          },
+          {
+            type: 'content_block_start',
+            index: 0,
+            content_block: fragments
+              ? { type: 'tool_use', id: 'toolu_json', name: 'search_companies', input: {} }
+              : { type: 'text', text: '' },
+          },
+          ...(fragments
+            ? fragments.map((partial_json) => ({
+                type: 'content_block_delta',
+                index: 0,
+                delta: { type: 'input_json_delta', partial_json },
+              }))
+            : [
+                {
+                  type: 'content_block_delta',
+                  index: 0,
+                  delta: { type: 'text_delta', text: 'Final answer' },
+                },
+              ]),
+          { type: 'content_block_stop', index: 0 },
+          {
+            type: 'message_delta',
+            delta: { stop_reason: fragments ? 'tool_use' : 'end_turn', stop_sequence: null },
+            usage: { output_tokens: 5 },
+          },
+          { type: 'message_stop' },
+        ];
+        return new Response(
+          events
+            .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+            .join(''),
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      };
+
+      beforeEach(() => {
+        provider = createProvider('claude-sonnet-4-6', {
+          config: { stream: true, mcp: createMcpServerOptions() },
+        });
+        mcpMocks.callTool.mockResolvedValue({ content: 'Found Acme Solar.' });
+      });
+
+      it('assembles streamed JSON before dispatching an MCP tool and continuing the conversation', async () => {
+        const fetch = vi
+          .fn<typeof globalThis.fetch>()
+          .mockResolvedValueOnce(createStreamResponse(['{"query":', '"clean ', 'energy"}']))
+          .mockResolvedValueOnce(createStreamResponse());
+        // Keep the SDK's SSE decoder and tool-input parser on the real provider path.
+        provider.anthropic = provider.anthropic.withOptions({ fetch, maxRetries: 0 });
+
+        const result = await provider.callApi('Find clean energy companies');
+
+        expect(result.error).toBeUndefined();
+        expect(result.output).toBe('Final answer');
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(mcpMocks.callTool).toHaveBeenCalledExactlyOnceWith('search_companies', {
+          query: 'clean energy',
+        });
+        const continuation = JSON.parse(String(fetch.mock.calls[1][1]?.body));
+        expect(continuation.messages.at(-1)).toEqual({
+          role: 'user',
+          content: [
+            { type: 'tool_result', tool_use_id: 'toolu_json', content: 'Found Acme Solar.' },
+          ],
+        });
+        expect(result.metadata?.toolCalls).toEqual([
+          {
+            id: 'toolu_json',
+            name: 'search_companies',
+            input: { query: 'clean energy' },
+            output: 'Found Acme Solar.',
+            is_error: false,
+          },
+        ]);
+      });
+
+      it.each([
+        ['adjacent numbers', '{"query": 12 3}'],
+        ['a JavaScript comment', '{"query": /* ignored */ "clean energy"}'],
+      ])('rejects streamed tool JSON containing %s before MCP dispatch', async (_label, json) => {
+        const fetch = vi
+          .fn<typeof globalThis.fetch>()
+          .mockResolvedValue(createStreamResponse([json]));
+        provider.anthropic = provider.anthropic.withOptions({ fetch, maxRetries: 0 });
+
+        const result = await provider.callApi('Find clean energy companies');
+
+        expect(result.error).toMatch(/^API call error: .*JSON/s);
+        expect(result.output).toBeUndefined();
+        expect(mcpMocks.callTool).not.toHaveBeenCalled();
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(result.metadata?.toolCalls).toBeUndefined();
+      });
+    });
+
     it('returns a streaming error once further MCP execution exceeds max_tool_calls', async () => {
       provider = createProvider('claude-sonnet-4-6', {
         config: {
@@ -2821,6 +2934,7 @@ describe('AnthropicMessagesProvider', () => {
         output_tokens_details: null,
         server_tool_use: null,
         service_tier: null,
+        speed: null,
       },
     };
     const finishedTurn: Anthropic.Messages.Message = {
@@ -3603,6 +3717,7 @@ describe('AnthropicMessagesProvider', () => {
           cache_read_input_tokens: 0,
           server_tool_use: null,
           service_tier: null,
+          speed: null,
           inference_geo: null,
           output_tokens_details: null,
         },
@@ -4432,26 +4547,35 @@ describe('AnthropicMessagesProvider', () => {
       expect(params.thinking?.budget_tokens).toBe(5000);
     });
 
-    it('omits the built-in temperature default for Sonnet 5 (no explicit config)', async () => {
-      // Regression for the live-API 400: `temperature` is deprecated for this model.
-      const provider = createProvider('claude-sonnet-5', { config: {} });
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ ...mockResp, model: 'claude-sonnet-5' });
+    it.each(['claude-sonnet-5', 'claude-haiku-5-5'])(
+      'omits default temperature on %s',
+      async (model) => {
+        // Regression for the live-API 400: `temperature` is deprecated for this model.
+        const provider = createProvider(model, { config: {} });
+        const createSpy = vi
+          .spyOn(provider.anthropic.messages, 'create')
+          .mockResolvedValue({ ...mockResp, model });
 
-      await provider.callApi('Hello');
+        await provider.callApi('Hello');
 
-      const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
-      expect(params).not.toHaveProperty('temperature');
-    });
+        const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
+        expect(params).not.toHaveProperty('temperature');
+        if (model === 'claude-haiku-5-5') {
+          expect(params.max_tokens).toBe(2048);
+        }
+      },
+    );
 
-    it('omits temperature/top_p/top_k and warns with a Sonnet 5 message', async () => {
-      const provider = createProvider('claude-sonnet-5', {
+    it.each([
+      ['claude-sonnet-5', 'Claude Sonnet 5'],
+      ['claude-haiku-5-5', 'Claude Haiku 5.5'],
+    ])('omits explicit sampling parameters and warns on %s', async (model, displayName) => {
+      const provider = createProvider(model, {
         config: { temperature: 0.5, top_p: 0.9, top_k: 40 },
       });
       const createSpy = vi
         .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ ...mockResp, model: 'claude-sonnet-5' });
+        .mockResolvedValue({ ...mockResp, model });
       const warnSpy = vi.spyOn(logger, 'warn');
 
       await provider.callApi('Hello');
@@ -4461,7 +4585,7 @@ describe('AnthropicMessagesProvider', () => {
       expect(params).not.toHaveProperty('top_p');
       expect(params).not.toHaveProperty('top_k');
       expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('temperature is deprecated on Claude Sonnet 5'),
+        expect.stringContaining(`temperature is deprecated on ${displayName}`),
       );
     });
 
@@ -4965,6 +5089,8 @@ describe('AnthropicMessagesProvider', () => {
     'claude-mythos-5',
     'claude-fable-5-1',
     'claude-mythos-5-1',
+    'claude-fable-5-2',
+    'claude-mythos-5-2',
     'claude-opus-5-5',
   ])('%s model', (model) => {
     const mockResponse = (modelName: string) =>
@@ -5035,49 +5161,53 @@ describe('AnthropicMessagesProvider', () => {
     });
   });
 
-  describe.each(['claude-fable-5-1', 'claude-mythos-5-1', 'claude-opus-5-5', 'claude-sonnet-5-5'])(
-    '%s tool choice',
-    (model) => {
-      it.each([
-        { type: 'any' as const },
-        { type: 'tool' as const, name: 'get_weather' },
-        { type: 'auto' as const },
-        { type: 'none' as const },
-      ])('omits only unsupported forced tool choice: %j', async (tool_choice) => {
-        const warnSpy = vi.spyOn(logger, 'warn');
-        const provider = createProvider(model, {
-          config: {
-            tools: [{ name: 'get_weather', input_schema: { type: 'object', properties: {} } }],
-            tool_choice,
-            thinking: { type: 'adaptive' },
-          },
-        });
-        const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-          id: 'msg-51',
-          type: 'message',
-          role: 'assistant',
-          model,
-          content: [{ type: 'text', text: 'ok' }],
-          stop_reason: 'end_turn',
-          stop_sequence: null,
-          usage: { input_tokens: 10, output_tokens: 5 },
-        } as Anthropic.Messages.Message);
-
-        await provider.callApi('Check the weather');
-
-        const params = createSpy.mock.calls[0][0];
-        expect(params.tools).toHaveLength(1);
-        if (tool_choice.type === 'any' || tool_choice.type === 'tool') {
-          expect(params).not.toHaveProperty('tool_choice');
-          expect(warnSpy).toHaveBeenCalledWith(
-            expect.stringContaining('(forced tool use) is not supported on Claude'),
-          );
-        } else {
-          expect(params.tool_choice).toEqual(tool_choice);
-        }
+  describe.each([
+    'claude-fable-5-1',
+    'claude-mythos-5-1',
+    'claude-fable-5-2',
+    'claude-mythos-5-2',
+    'claude-opus-5-5',
+    'claude-sonnet-5-5',
+  ])('%s tool choice', (model) => {
+    it.each([
+      { type: 'any' as const },
+      { type: 'tool' as const, name: 'get_weather' },
+      { type: 'auto' as const },
+      { type: 'none' as const },
+    ])('omits only unsupported forced tool choice: %j', async (tool_choice) => {
+      const warnSpy = vi.spyOn(logger, 'warn');
+      const provider = createProvider(model, {
+        config: {
+          tools: [{ name: 'get_weather', input_schema: { type: 'object', properties: {} } }],
+          tool_choice,
+          thinking: { type: 'adaptive' },
+        },
       });
-    },
-  );
+      const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
+        id: 'msg-51',
+        type: 'message',
+        role: 'assistant',
+        model,
+        content: [{ type: 'text', text: 'ok' }],
+        stop_reason: 'end_turn',
+        stop_sequence: null,
+        usage: { input_tokens: 10, output_tokens: 5 },
+      } as Anthropic.Messages.Message);
+
+      await provider.callApi('Check the weather');
+
+      const params = createSpy.mock.calls[0][0];
+      expect(params.tools).toHaveLength(1);
+      if (tool_choice.type === 'any' || tool_choice.type === 'tool') {
+        expect(params).not.toHaveProperty('tool_choice');
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('(forced tool use) is not supported on Claude'),
+        );
+      } else {
+        expect(params.tool_choice).toEqual(tool_choice);
+      }
+    });
+  });
 
   describe('claude-sonnet-5-5 thinking', () => {
     const mockResponse = () =>
