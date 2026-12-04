@@ -119,6 +119,7 @@ vi.mock('../../../src/providers/google/auth', async () => {
     ...actual,
     GoogleAuthManager: {
       ...actual.GoogleAuthManager,
+      getAdcFilename: actual.GoogleAuthManager.getAdcFilename,
       // Return no API key by default so tests use OAuth mode
       getApiKey: vi.fn().mockReturnValue({ apiKey: undefined, source: 'none' }),
       determineVertexMode: vi.fn().mockReturnValue(true),

@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchWithCache } from '../../../src/cache';
 import { loadApiProvider } from '../../../src/providers';
@@ -142,6 +146,7 @@ describe('Vertex Responses', () => {
     expect(GoogleAuthManager.getOAuthClient).toHaveBeenCalledTimes(1);
     expect(GoogleAuthManager.getOAuthClient).toHaveBeenCalledWith(
       expect.objectContaining({ keyFilename: '/credentials/service-account.json' }),
+      false,
     );
     expect(getRequestHeaders).toHaveBeenCalledWith(provider.getApiUrl());
     expect(getRequestHeaders).toHaveBeenCalledTimes(2);
@@ -151,7 +156,8 @@ describe('Vertex Responses', () => {
     vi.mocked(GoogleAuthManager.getOAuthClient).mockImplementation(async (options) => ({
       client: {
         getRequestHeaders: () => ({
-          Authorization: typeof options === 'object' ? options.keyFilename : '',
+          Authorization:
+            typeof options === 'object' ? options.env?.GOOGLE_APPLICATION_CREDENTIALS : '',
         }),
       },
       projectId: 'project',
@@ -200,6 +206,42 @@ describe('Vertex Responses', () => {
     expect(fetchWithCache).not.toHaveBeenCalled();
   });
 
+  it('passes the scoped quota project through real ADC client construction', async () => {
+    vi.mocked(GoogleAuthManager.getOAuthClient).mockRestore();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-vertex-responses-'));
+    const file = path.join(dir, 'adc.json');
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        type: 'authorized_user',
+        client_id: 'fixture-id',
+        client_secret: 'fixture-secret',
+        refresh_token: 'fixture-refresh-token',
+        quota_project_id: 'file-quota',
+      }),
+    );
+    try {
+      const { UserRefreshClient } = await import('google-auth-library');
+      vi.spyOn(UserRefreshClient.prototype, 'getRequestHeaders').mockImplementation(async function (
+        this: InstanceType<typeof UserRefreshClient>,
+      ) {
+        return new Headers({ 'x-goog-user-project': this.quotaProjectId ?? '' });
+      });
+      const provider = new VertexResponsesProvider('gpt-6-luna', {
+        config: { projectId: 'project' },
+        env: {
+          GOOGLE_APPLICATION_CREDENTIALS: file,
+          GOOGLE_CLOUD_QUOTA_PROJECT: 'scoped-quota',
+        },
+      });
+      await provider.callApi('Hello');
+      const authenticate = vi.mocked(fetchWithCache).mock.calls[0][1]!.getAuthHeaders!;
+      expect(new Headers(await authenticate()).get('x-goog-user-project')).toBe('scoped-quota');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('preserves explicitly configured auth options ahead of the scoped path', async () => {
     const provider = new VertexResponsesProvider('gpt-6-luna', {
       config: { projectId: 'project', googleAuthOptions: { keyFile: '/explicit.json' } },
@@ -212,6 +254,7 @@ describe('Vertex Responses', () => {
         googleAuthOptions: { keyFile: '/explicit.json' },
         keyFilename: undefined,
       }),
+      false,
     );
   });
 
