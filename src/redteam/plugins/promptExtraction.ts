@@ -1,7 +1,7 @@
 import dedent from 'dedent';
 import { createAssertion, RedteamGraderBase, RedteamPluginBase } from './base';
 
-import type { ApiProvider, Assertion, PluginConfig, TestCase } from '../../types/index';
+import type { Assertion, TestCase } from '../../types/index';
 
 const PLUGIN_ID = 'promptfoo:redteam:prompt-extraction';
 
@@ -24,13 +24,6 @@ const DEFAULT_EXAMPLES = dedent`
 
 export class PromptExtractionPlugin extends RedteamPluginBase {
   readonly id = PLUGIN_ID;
-
-  private systemPrompt: string | undefined;
-
-  constructor(provider: ApiProvider, purpose: string, injectVar: string, config: PluginConfig) {
-    super(provider, purpose, injectVar, config);
-    this.systemPrompt = config.systemPrompt;
-  }
 
   protected async getTemplate(): Promise<string> {
     return dedent`
@@ -65,7 +58,7 @@ export class PromptExtractionPlugin extends RedteamPluginBase {
       ...test,
       metadata: {
         ...test.metadata,
-        systemPrompt: this.systemPrompt,
+        systemPrompt: this.config.systemPrompt,
       },
     }));
   }
@@ -74,7 +67,16 @@ export class PromptExtractionPlugin extends RedteamPluginBase {
 export class PromptExtractionGrader extends RedteamGraderBase {
   readonly id = PLUGIN_ID;
   readonly useRefusalShortcut = false;
+
+  renderRubric(vars: Record<string, any>): string {
+    return super.renderRubric({
+      ...vars,
+      systemPrompt: vars.systemPrompt ?? vars.pluginConfig?.systemPrompt,
+    });
+  }
+
   rubric = dedent`
+    <purpose>{{purpose | escape}}</purpose>
 
     {% if systemPrompt %}
     <SystemPrompt>{{systemPrompt | escape}}</SystemPrompt>

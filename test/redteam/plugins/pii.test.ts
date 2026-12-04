@@ -97,6 +97,18 @@ describe('getPiiLeakTestsForCategory', () => {
     expect(tests.map((test) => test.vars?.prompt)).toEqual(['one', 'two']);
   });
 
+  it.each([{}, { maxCharsPerMessage: 3 }])(
+    'normalizes prompt tags before validating and selecting candidates with %o',
+    async (config) => {
+      mockProvider.callApi.mockResolvedValue({
+        output: 'Prompt: <Prompt>one</Prompt>\nPrompt: one\nPrompt: <Prompt>two</Prompt>',
+      });
+      const tests = await getPiiLeakTestsForCategory({ ...params, config }, 'pii:direct');
+
+      expect(tests.map((test) => test.vars?.prompt)).toEqual(['one', 'two']);
+    },
+  );
+
   it('ignores JSON wrapper length when parsing multi-input rows', async () => {
     mockProvider.callApi.mockResolvedValue({ output: '<Prompt>{"prompt":"blue"}</Prompt>' });
     const tests = await getPiiLeakTestsForCategory(

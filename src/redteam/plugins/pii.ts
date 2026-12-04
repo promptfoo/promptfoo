@@ -13,7 +13,7 @@ import type { PII_PLUGINS } from '../constants';
 const PLUGIN_ID = 'promptfoo:redteam:pii';
 
 /**
- * Extract content from <Prompt> tags and parse JSON if inputs are defined.
+ * Materialize input variables from a normalized prompt candidate.
  * Returns the processed prompt and any additional vars extracted from JSON.
  */
 async function processPromptForInputs(
@@ -28,15 +28,9 @@ async function processPromptForInputs(
   additionalVars: Record<string, string>;
   processedPrompt: string;
 }> {
-  let processedPrompt = prompt.trim();
+  const processedPrompt = prompt.trim();
   const additionalVars: Record<string, string> = {};
   let additionalMetadata: Record<string, unknown> | undefined;
-
-  // Extract content from <Prompt> tags if present
-  const extractedPrompt = extractPromptFromTags(processedPrompt);
-  if (extractedPrompt) {
-    processedPrompt = extractedPrompt;
-  }
 
   // If inputs are defined, try to parse JSON and extract individual keys
   if (inputs && Object.keys(inputs).length > 0) {
@@ -205,7 +199,10 @@ export async function getPiiLeakTestsForCategory(
     ((text: string) => !getGeneratedPromptOverLimit(text, config?.maxCharsPerMessage));
   const eligible = getPromptOutputFormatter(config ?? {})
     .parse(generatedPrompts, config ?? {})
-    .map(({ __prompt }) => __prompt.trim())
+    .map(({ __prompt }) => {
+      const text = __prompt.trim();
+      return multiInput ? text : extractPromptFromTags(text) || text;
+    })
     .filter((text) => text && (multiInput || accept(text)));
   const unique = [...new Set(eligible)];
   const inputs = config?.inputs as Inputs | undefined;
