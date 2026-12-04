@@ -130,6 +130,8 @@ When a prompt changes the endpoint without supplying `headers`, inherited header
 
 If filtering or explicit header replacement removes inherited gateway credentials at a non-OpenAI endpoint, the ambient `OPENAI_API_KEY` is not substituted for them. Select replacement credentials with `apiKey`, `apiKeyEnvar`, or explicit `headers`; an intentionally unauthenticated endpoint can use `apiKeyRequired: false`.
 
+The provider follows redirects only within the configured origin (scheme, host, and port). If a gateway redirects to another origin, configure its final API URL directly.
+
 ## Results and lifecycle
 
 The provider returns completed assistant messages marked `final_answer`, with a fallback for messages whose phase is unset. Commentary, tool output, and subagent messages are excluded from the scored answer. An idle session or a completed subagent turn does not establish success.
