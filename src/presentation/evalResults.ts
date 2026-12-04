@@ -1,9 +1,103 @@
 import logger from '../logger';
 import invariant from '../util/invariant';
-import { getActualPrompt } from '../util/providerResponse';
-import { getTableCellMedia, getTableCellText } from './evalTableCells';
+import { convertEvalResultToTableCell } from './evalTableCells';
 
-import type { EvaluateTable, EvaluateTableRow, ResultsFile } from '../types/index';
+import type {
+  EvaluateResult,
+  EvaluateTable,
+  EvaluateTableOutput,
+  EvaluateTableRow,
+  ResultsFile,
+  Vars,
+} from '../types/index';
+
+/** Historical prompt values can be structured JSON, including a literal toString field. */
+export function promptText(value: unknown): string {
+  if (value == null || (Array.isArray(value) && value.length === 0)) {
+    return '';
+  }
+  if (typeof value === 'string') {
+    return value;
+  }
+  try {
+    return JSON.stringify(value) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function getExecutedPrompt(
+  result: Pick<EvaluateResult | EvaluateTableOutput, 'prompt' | 'response' | 'metadata'>,
+): string {
+  const rawPrompt = typeof result.prompt === 'string' ? result.prompt : result.prompt?.raw;
+  if (rawPrompt === '[prompt stripped]') {
+    return '';
+  }
+  return (
+    promptText(result.response?.prompt) ||
+    promptText(result.response?.metadata?.redteamFinalPrompt || undefined) ||
+    promptText(result.metadata?.redteamFinalPrompt || undefined)
+  );
+}
+
+/** Build display-only variables without changing stored evaluation results. */
+function projectDisplayVars(result: EvaluateResult, injectVar = 'prompt') {
+  // Variable names can match Object.prototype properties.
+  const displayVars = Object.assign(Object.create(null) as Vars, result.vars);
+  let promptKey = injectVar;
+  const actualPrompt = getExecutedPrompt(result);
+  if (actualPrompt) {
+    const keys = Object.keys(displayVars);
+    const target = (keys.length === 1 ? keys : [injectVar, 'prompt', 'query', 'question']).find(
+      (key) => key !== 'harmCategory' && displayVars[key],
+    );
+    if (target) {
+      promptKey = target;
+      if (displayVars[target] !== '[prompt stripped]') {
+        displayVars[target] = actualPrompt;
+      }
+    }
+  }
+
+  // Session metadata supplies display values for single and multi-turn runs.
+  if (!displayVars.sessionId) {
+    const metadataSessionIds = result.metadata?.sessionIds;
+    if (Array.isArray(metadataSessionIds) && metadataSessionIds.length > 0) {
+      displayVars.sessionId = metadataSessionIds.map(promptText).filter(Boolean).join('\n');
+    } else if (result.metadata?.sessionId) {
+      displayVars.sessionId = result.metadata.sessionId;
+    }
+  }
+
+  // Runtime transforms can add variables absent from the test case.
+  const transformDisplayVars = result.response?.metadata?.transformDisplayVars as
+    | Record<string, string>
+    | undefined;
+  if (transformDisplayVars) {
+    for (const [key, value] of Object.entries(transformDisplayVars)) {
+      // Preserve existing values, including empty strings, zero, and false.
+      if (!(key in displayVars)) {
+        displayVars[key] = value;
+      } else if (displayVars[key] !== value) {
+        logger.debug(
+          `[convertResultsToTable] transformDisplayVars key '${key}' collides with result.vars; preserving original value`,
+        );
+      }
+    }
+  }
+
+  return { displayVars, promptKey };
+}
+
+export function getReportPrompt(result: EvaluateResult, injectVar?: string): string {
+  const { displayVars: vars, promptKey } = projectDisplayVars(result, injectVar);
+  return (
+    promptText(vars[promptKey]) ||
+    promptText(vars.query) ||
+    promptText(vars.prompt) ||
+    promptText(result.prompt?.raw)
+  );
+}
 
 /** Convert version 4+ results to display rows and ordered variable columns. */
 export function convertResultsToTable(eval_: ResultsFile): EvaluateTable {
@@ -26,15 +120,10 @@ export function convertResultsToTable(eval_: ResultsFile): EvaluateTable {
   // payload would otherwise render duplicate header columns and row cells.
   const varsForHeader = new Set<string>(Array.isArray(rawPersistedVars) ? rawPersistedVars : []);
   const persistedVars = Array.from(varsForHeader);
-  const varValuesForRow = new Map<number, Record<string, string>>();
+  const varValuesForRow = new Map<number, Vars>();
 
   const rowMap: Record<number, EvaluateTableRow> = {};
   for (const result of results.results) {
-    // vars
-    for (const varName of Object.keys(result.vars || {})) {
-      varsForHeader.add(varName);
-    }
-
     // row.vars is reassigned later from `orderedVars`; initialize empty.
     const row = rowMap[result.testIdx] || {
       description: result.description || undefined,
@@ -43,84 +132,15 @@ export function convertResultsToTable(eval_: ResultsFile): EvaluateTable {
       test: result.testCase,
     };
 
-    // Get the actual prompt from response.prompt (provider-reported) or legacy redteamFinalPrompt
-    // Check both result.response.metadata and result.metadata for legacy compatibility
-    const actualPrompt =
-      getActualPrompt(result.response) || (result.metadata?.redteamFinalPrompt as string);
-
-    if (result.vars && actualPrompt) {
-      const varKeys = Object.keys(result.vars);
-      if (varKeys.length === 1 && varKeys[0] !== 'harmCategory') {
-        result.vars[varKeys[0]] = actualPrompt;
-      } else if (varKeys.length > 1) {
-        // The injection variable is unavailable here; use the first populated prompt field.
-        const targetKeys = ['prompt', 'query', 'question'];
-        const keyToUpdate = targetKeys.find((key) => result.vars[key]);
-        if (keyToUpdate) {
-          result.vars[keyToUpdate] = actualPrompt;
-        }
-      }
+    const { displayVars } = projectDisplayVars(result, eval_.config?.redteam?.injectVar);
+    for (const varName of Object.keys(displayVars)) {
+      varsForHeader.add(varName);
     }
 
-    // Copy sessionId from metadata to vars for display if not already present
-    // Multi-turn strategies (IterativeMeta, Crescendo, etc.) store multiple sessionIds in metadata.sessionIds array
-    // Single-turn strategies store a single sessionId in metadata.sessionId
-    if (!result.vars?.sessionId) {
-      const metadataSessionIds = result.metadata?.sessionIds;
-      if (Array.isArray(metadataSessionIds) && metadataSessionIds.length > 0) {
-        result.vars = result.vars || {};
-        result.vars.sessionId = metadataSessionIds
-          .filter((id) => id != null && id !== '')
-          .map(String)
-          .join('\n');
-        varsForHeader.add('sessionId');
-      } else if (result.metadata?.sessionId) {
-        result.vars = result.vars || {};
-        result.vars.sessionId = result.metadata.sessionId;
-        varsForHeader.add('sessionId');
-      }
-    }
-
-    // Copy transformDisplayVars from response metadata to vars for display
-    // This handles layer mode where embeddedInjection is set at runtime, not in test case vars
-    const transformDisplayVars = result.response?.metadata?.transformDisplayVars as
-      | Record<string, string>
-      | undefined;
-    if (transformDisplayVars) {
-      result.vars = result.vars || {};
-      for (const [key, value] of Object.entries(transformDisplayVars)) {
-        // Use `key in` so a legitimate falsy value (empty string, 0, false)
-        // is not silently overwritten by the transform display value.
-        if (!(key in result.vars)) {
-          result.vars[key] = value;
-          varsForHeader.add(key);
-        } else if (result.vars[key] !== value) {
-          // Leave a breadcrumb for users debugging a "missing" display var.
-          logger.debug(
-            `[convertResultsToTable] transformDisplayVars key '${key}' collides with result.vars; preserving original value`,
-          );
-        }
-      }
-    }
-
-    varValuesForRow.set(result.testIdx, result.vars as Record<string, string>);
+    varValuesForRow.set(result.testIdx, displayVars);
     rowMap[result.testIdx] = row;
 
-    // format text
-    const resultText = getTableCellText(result);
-
-    row.outputs[result.promptIdx] = {
-      id: result.id || `${result.testIdx}-${result.promptIdx}`,
-      ...result,
-      text: resultText || '',
-      prompt: result.prompt.raw,
-      provider: result.provider?.label || result.provider?.id || 'unknown provider',
-      pass: result.success,
-      failureReason: result.failureReason,
-      cost: result.cost || 0,
-      tokenUsage: result.tokenUsage,
-      ...getTableCellMedia(result),
-    };
+    row.outputs[result.promptIdx] = convertEvalResultToTableCell(result);
     invariant(result.promptId, 'Prompt ID is required');
 
     row.testIdx = result.testIdx;
