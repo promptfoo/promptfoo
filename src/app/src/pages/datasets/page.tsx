@@ -16,6 +16,9 @@ function DatasetsPageContent() {
       setError(null);
       try {
         const response = await callApi('/datasets');
+        if (!response.ok) {
+          throw new Error(`Server error (${response.status})`);
+        }
         const data = await response.json();
         if (data?.data) {
           setTestCases(data.data);

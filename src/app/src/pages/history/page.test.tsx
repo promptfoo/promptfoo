@@ -6,11 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import HistoryPage from './page';
 
 vi.mock('@app/utils/api', () => ({
-  callApi: vi.fn(() =>
-    Promise.resolve({
-      json: () => Promise.resolve({ data: [] }),
-    }),
-  ),
+  callApi: vi.fn(async () => Response.json({ data: [] })),
 }));
 
 const renderWithProviders = (ui: React.ReactElement) => {
