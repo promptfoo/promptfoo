@@ -1691,6 +1691,21 @@ describe('evaluator', () => {
       expect(file.results.results[0].response?.output).toBe('ordinary response');
     });
 
+    it('projects a legacy summary that only has a table', async () => {
+      const stored = await EvalFactory.createOldResult();
+      const evaluation = (await Eval.findById(stored.id))!;
+      const old = evaluation.oldResults!;
+      Reflect.deleteProperty(old, 'results');
+      const tableRow = old.table.body[0];
+      tableRow.test = schemaRow().testCase;
+
+      const summary = await evaluation.toEvaluateSummary();
+      expect(summary.version).toBe(2);
+      expect(JSON.stringify(summary)).not.toContain('opaque');
+      expect(summary.results).toBeUndefined();
+      expect(JSON.stringify(old.table)).toContain('opaque');
+    });
+
     it('preserves saved assertion schema definitions without exposing config credentials', async () => {
       const schema = {
         type: 'object',

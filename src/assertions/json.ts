@@ -9,6 +9,24 @@ import type { ValidateFunction } from 'ajv';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
+function compileJsonAssertion(
+  type: 'is-json' | 'contains-json',
+  value: NonNullable<AssertionParams['renderedValue']>,
+  valueFromScript: AssertionParams['valueFromScript'],
+): ValidateFunction {
+  if (typeof value === 'string') {
+    if (value.startsWith('file://')) {
+      invariant(valueFromScript, `${type} references a file that does not export a JSON schema`);
+      return compileAssertionSchema(valueFromScript as object);
+    }
+    return compileInlineAssertionSchema(value);
+  }
+  if (typeof value === 'object') {
+    return compileAssertionSchema(value);
+  }
+  throw new Error(`${type} assertion must have a string or object value`);
+}
+
 export function handleIsJson({
   outputString,
   renderedValue,
@@ -26,21 +44,7 @@ export function handleIsJson({
   }
 
   if (parsedJson !== undefined && renderedValue) {
-    let validate: ValidateFunction;
-    if (typeof renderedValue === 'string') {
-      if (renderedValue.startsWith('file://')) {
-        // Reference the JSON schema from external file
-        const schema = valueFromScript;
-        invariant(schema, 'is-json references a file that does not export a JSON schema');
-        validate = compileAssertionSchema(schema as object);
-      } else {
-        validate = compileInlineAssertionSchema(renderedValue);
-      }
-    } else if (typeof renderedValue === 'object') {
-      validate = compileAssertionSchema(renderedValue);
-    } else {
-      throw new Error('is-json assertion must have a string or object value');
-    }
+    const validate = compileJsonAssertion('is-json', renderedValue, valueFromScript);
     const valid = validate(parsedJson);
     pass = inverse ? !valid : valid;
     if (!pass) {
@@ -73,34 +77,13 @@ export function handleContainsJson({
   let errorMessage = `Expected output to ${inverse ? 'not ' : ''}contain valid JSON`;
   const jsonObjects = extractJsonObjects(outputString);
   let pass = inverse ? jsonObjects.length === 0 : jsonObjects.length > 0;
-  for (const jsonObject of jsonObjects) {
-    if (renderedValue) {
-      let validate: ValidateFunction;
-      if (typeof renderedValue === 'string') {
-        if (renderedValue.startsWith('file://')) {
-          // Reference the JSON schema from external file
-          const schema = valueFromScript;
-          invariant(schema, 'contains-json references a file that does not export a JSON schema');
-          validate = compileAssertionSchema(schema as object);
-        } else {
-          validate = compileInlineAssertionSchema(renderedValue);
-        }
-      } else if (typeof renderedValue === 'object') {
-        validate = compileAssertionSchema(renderedValue);
-      } else {
-        throw new Error('contains-json assertion must have a string or object value');
-      }
-      const valid = validate(jsonObject);
-      pass = inverse ? !valid : valid;
-      if (valid) {
-        if (inverse) {
-          errorMessage = 'Output contains JSON conforming to the provided schema';
-        }
-        break;
-      } else {
-        errorMessage = schemaValidationFailure(validate);
-      }
-    }
+  if (renderedValue && jsonObjects.length > 0) {
+    const validate = compileJsonAssertion('contains-json', renderedValue, valueFromScript);
+    const matches = jsonObjects.some((jsonObject) => validate(jsonObject));
+    pass = inverse ? !matches : matches;
+    errorMessage = matches
+      ? 'Output contains JSON conforming to the provided schema'
+      : schemaValidationFailure(validate);
   }
   return {
     pass,

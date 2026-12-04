@@ -1633,6 +1633,11 @@ export class SchemaDiagnostics {
     }
     const prefix = 'must match pattern "';
     if (message.includes(prefix)) {
+      // AJV does not escape the pattern when formatting an error. If its
+      // source is missing, a newline or an apparent next error can be part of it.
+      if (this.incompletePatterns && /[\r\n]|", data/.test(message)) {
+        return `Value ${prefix}${REDACTED_PATTERN}"`;
+      }
       for (const [pattern, safe] of this.patterns) {
         if (pattern !== safe) {
           message = message.split(`${prefix}${pattern}"`).join(`${prefix}${safe}"`);

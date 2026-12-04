@@ -173,6 +173,20 @@ describe('handleIsJson', () => {
 });
 
 describe('handleContainsJson', () => {
+  it('reuses the inline schema when a later JSON object matches', () => {
+    const result = handleContainsJson(
+      makeParams({
+        assertion: { type: 'contains-json' },
+        renderedValue: JSON.stringify({
+          $id: 'https://example.test/contains-json-fixture',
+          ...createNameSchema(),
+        }),
+        outputString: 'First {"name":1}, then {"name":"fixture"}',
+      }),
+    );
+    expect(result.pass).toBe(true);
+  });
+
   it('passes when the output contains JSON with no schema', () => {
     const result = handleContainsJson(
       makeParams({

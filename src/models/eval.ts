@@ -1520,7 +1520,9 @@ export default class Eval {
       return {
         version: 2,
         timestamp: new Date(this.createdAt).toISOString(),
-        results: this.oldResults.results.map((row) => projectResultSchemas(row)),
+        results: Array.isArray(this.oldResults.results)
+          ? this.oldResults.results.map((row) => row && projectResultSchemas(row))
+          : this.oldResults.results,
         table: await this.getTable(),
         stats: this.oldResults.stats,
       };

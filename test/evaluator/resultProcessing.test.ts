@@ -41,6 +41,8 @@ describe('model-independent result processing', () => {
     const testCase = { assert: [{ type: 'is-json', value }] };
     for (const error of [
       'data/password must match pattern "^opaque$"',
+      'data/password must match pattern "^first"\nopaque$"',
+      'data/password must match pattern "^first", data/opaque must be string$"',
       'SyntaxError: Invalid regular expression: /[opaque/u: Unterminated character class',
       'Error: invalid anchor "quoted"\nBearer opaque %FF"',
       "can't resolve reference #/$defs/https://example.test/\n\udfff?token=opaque from id #",
@@ -205,6 +207,28 @@ describe('model-independent result processing', () => {
     expect(safe.gradingResult.reason).toContain('^ok$');
     expect(safe.error).toBe(safe.gradingResult.componentResults[0].reason);
     expect(projectResultSchemas({ error: reason })).toEqual({ error: reason });
+  });
+
+  it('uses schemas from later components to redact earlier saved diagnostics', () => {
+    const reason = 'data/password must match pattern "^opaque$"';
+    const row = {
+      gradingResult: {
+        componentResults: [
+          { reason },
+          {
+            assertion: {
+              type: 'is-json',
+              value: { properties: { password: { pattern: '^opaque$' } } },
+            },
+          },
+        ],
+      },
+    };
+    const projected = projectResultSchemas(row);
+    expect(projected.gradingResult.componentResults[0].reason).toBe(
+      String.raw`data/password must match pattern "^\[REDACTED\]$"`,
+    );
+    expect(row.gradingResult.componentResults[0].reason).toBe(reason);
   });
 
   it('round-trips trace linkage while preserving user metadata', () => {

@@ -237,7 +237,7 @@ export function projectTestCase(
 function mapGradingAssertions<T>(
   gradingResult: T,
   mapAssertion: (assertion: unknown) => unknown,
-  diagnostics?: SchemaDiagnostics,
+  projectFields?: (projected: Record<string, unknown>) => void,
 ): T {
   const visited = new WeakMap<object, Record<string, unknown>>();
   const project = (value: unknown): unknown => {
@@ -253,23 +253,10 @@ function mapGradingAssertions<T>(
     visited.set(result, projected);
     if (result.assertion) {
       projected.assertion = mapAssertion(result.assertion);
-      const metadata = asRecord(result.metadata);
-      if (diagnostics && metadata?.renderedAssertionValue != null) {
-        const rendered = {
-          type: asRecord(result.assertion)?.type,
-          value: metadata.renderedAssertionValue,
-        };
-        projected.metadata = {
-          ...metadata,
-          renderedAssertionValue: projectAssertionSchemas(rendered, rendered, diagnostics).value,
-        };
-      }
     }
+    projectFields?.(projected);
     if (Array.isArray(result.componentResults)) {
       projected.componentResults = result.componentResults.map(project);
-    }
-    if (diagnostics && typeof result.reason === 'string') {
-      projected.reason = diagnostics.sanitize(result.reason);
     }
     return projected;
   };
@@ -282,30 +269,59 @@ export function projectGradingResult<T>(gradingResult: T, stripPromptText: boole
     : gradingResult;
 }
 
-/** Project schema copies together so nested and aggregate diagnostics use the same masks. */
-export function projectResultSchemas<T extends object>(
-  result: T,
-  diagnostics = new SchemaDiagnostics(),
-): T {
-  const row = { ...result } as Record<string, unknown>;
-  const test = asRecord(row.testCase);
-  if (Array.isArray(test?.assert)) {
-    row.testCase = {
-      ...test,
-      assert: projectAssertionSchemas(test.assert, test.assert, diagnostics),
-    };
+function createResultSchemaProjection() {
+  const diagnostics = new SchemaDiagnostics();
+  const pending: (() => void)[] = [];
+  const projectAssertion = <T>(assertion: T): T =>
+    projectAssertionSchemas(assertion, assertion, diagnostics);
+
+  function projectDiagnostic(record: Record<string, unknown>, key: 'error' | 'reason') {
+    const value = record[key];
+    if (typeof value === 'string') {
+      pending.push(() => {
+        record[key] = diagnostics.sanitize(value);
+      });
+    }
   }
-  if (row.gradingResult) {
-    row.gradingResult = mapGradingAssertions(
-      row.gradingResult,
-      (assertion) => projectAssertionSchemas(assertion, assertion, diagnostics),
-      diagnostics,
-    );
+
+  function project<T extends object>(result: T): T {
+    const row = { ...result } as Record<string, unknown>;
+    const test = asRecord(row.testCase);
+    if (Array.isArray(test?.assert)) {
+      row.testCase = { ...test, assert: projectAssertion(test.assert) };
+    }
+    if (row.gradingResult) {
+      row.gradingResult = mapGradingAssertions(row.gradingResult, projectAssertion, (projected) => {
+        const metadata = asRecord(projected.metadata);
+        if (projected.assertion && metadata?.renderedAssertionValue != null) {
+          const rendered = {
+            type: asRecord(projected.assertion)?.type,
+            value: metadata.renderedAssertionValue,
+          };
+          projected.metadata = {
+            ...metadata,
+            renderedAssertionValue: projectAssertion(rendered).value,
+          };
+        }
+        projectDiagnostic(projected, 'reason');
+      });
+    }
+    projectDiagnostic(row, 'error');
+    return row as T;
   }
-  if (typeof row.error === 'string') {
-    row.error = diagnostics.sanitize(row.error);
-  }
-  return row as T;
+
+  return {
+    project,
+    // A sibling or a later legacy cell can supply a schema missing from this result.
+    finish: () => pending.forEach((sanitize) => sanitize()),
+  };
+}
+
+export function projectResultSchemas<T extends object>(result: T): T {
+  const projection = createResultSchemaProjection();
+  const projected = projection.project(result);
+  projection.finish();
+  return projected;
 }
 
 export function projectLegacyTableSchemas(table: EvaluateTable): EvaluateTable {
@@ -315,20 +331,28 @@ export function projectLegacyTableSchemas(table: EvaluateTable): EvaluateTable {
   return {
     ...table,
     body: table.body.map((row) => {
-      const diagnostics = new SchemaDiagnostics();
-      const test = projectResultSchemas({ testCase: row.test }, diagnostics).testCase;
-      const outputs = row.outputs?.map((cell) => {
-        if (!cell) {
-          return cell;
+      if (!row) {
+        return row;
+      }
+      const projection = createResultSchemaProjection();
+      const test = projection.project({ testCase: row.test }).testCase;
+      const outputs = Array.isArray(row.outputs)
+        ? row.outputs.map((cell) => cell && projection.project(cell))
+        : undefined;
+      projection.finish();
+      outputs?.forEach((output, index) => {
+        if (!output) {
+          return;
         }
-        const output = projectResultSchemas(cell, diagnostics);
+        const cell = row.outputs[index];
         // Older table cells can display the diagnostic in place of a missing response.
-        if (cell.text && (cell.text === cell.error || cell.text === cell.gradingResult?.reason)) {
-          output.text = diagnostics.sanitize(cell.text);
+        if (cell.text && cell.text === cell.error) {
+          output.text = output.error ?? cell.text;
+        } else if (cell.text && cell.text === cell.gradingResult?.reason) {
+          output.text = output.gradingResult?.reason ?? cell.text;
         }
-        return output;
       });
-      return { ...row, test, outputs };
+      return { ...row, test, outputs: outputs ?? row.outputs };
     }),
   };
 }
