@@ -1,9 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import {
   startFilesystemMcpServer,
   stopFilesystemMcpServer,
@@ -13,6 +16,10 @@ import { createFilesystemSnapshot } from '../../../src/codeScan/mcp/snapshot';
 import { SocketIoMcpBridge } from '../../../src/codeScan/mcp/transport';
 import { createTempDir, removeTempDir } from '../../util/utils';
 import type { Socket } from 'socket.io-client';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 // On Node 22 the CLI supports diff-only scans and npm omits the optional filesystem server.
 it.runIf(Number.parseInt(process.versions.node, 10) >= 24)(
@@ -105,6 +112,82 @@ it.runIf(Number.parseInt(process.versions.node, 10) >= 24)(
         isError: true,
         content: [{ type: 'text', text: 'Filesystem request failed' }],
       });
+    }
+  },
+);
+
+// Directory listings are anchored on POSIX. The upstream Windows race remains a
+// documented limitation; the existing test above still exercises Windows stdio.
+it
+  .runIf(Number.parseInt(process.versions.node, 10) >= 24 && process.platform !== 'win32')
+  .each(['list_directory', 'list_directory_with_sizes', 'search_files'])(
+  '%s refuses a POSIX directory replaced after validation',
+  async (tool) => {
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+    const require = createRequire(import.meta.url);
+    const { createServer } = await import(
+      pathToFileURL(require.resolve('@modelcontextprotocol/server-filesystem/dist/server.js')).href
+    );
+    const fixture = realpathSync(createTempDir('promptfoo-filesystem-listing-'));
+    onTestFinished(() => removeTempDir(fixture));
+    const root = join(fixture, 'root');
+    const listed = join(root, 'listed');
+    const outside = join(fixture, 'outside');
+    mkdirSync(listed, { recursive: true });
+    mkdirSync(outside);
+    writeFileSync(join(listed, 'inside.txt'), 'inside');
+    writeFileSync(join(outside, 'outside-name-canary.txt'), 'outside');
+
+    const server = createServer([root], { readOnly: true, confineRoots: true });
+    onTestFinished(() => server.close());
+    const client = new Client({ name: 'listing-regression', version: '1' });
+    onTestFinished(() => client.close());
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const call = () =>
+      client.callTool({
+        name: tool,
+        arguments: { path: listed, ...(tool === 'search_files' ? { pattern: '**/*.txt' } : {}) },
+      });
+    const unchanged = await call();
+    expect(unchanged.isError).not.toBe(true);
+    expect(JSON.stringify(unchanged)).toContain('inside.txt');
+
+    // Inject the change at the real validation boundary, without mocking either
+    // the directory listing or its result. Both directories are disposable fixtures.
+    const realRealpath = fs.realpath.bind(fs);
+    let swaps = 0;
+    const realpathSpy = vi.spyOn(fs, 'realpath').mockImplementation(async (path, options) => {
+      const resolved = await realRealpath(path, options);
+      if (String(path) === listed && swaps === 0) {
+        renameSync(listed, join(root, 'original'));
+        symlinkSync(outside, listed);
+        swaps++;
+      }
+      return resolved;
+    });
+    onTestFinished(() => realpathSpy.mockRestore());
+
+    const previousCwd = process.cwd();
+    try {
+      const changed = await call();
+      expect(process.cwd()).toBe(previousCwd);
+      expect(swaps).toBe(1);
+      expect(JSON.stringify(changed)).not.toContain('outside-name-canary.txt');
+      expect(changed).toMatchObject({
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: expect.stringContaining(
+              'Access denied - a directory on the path changed during the operation',
+            ),
+          },
+        ],
+      });
+    } finally {
+      process.chdir(previousCwd);
     }
   },
 );
