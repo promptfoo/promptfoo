@@ -950,6 +950,7 @@ describe('active chart resource cleanup', () => {
   it.each([false, true])(
     'releases replaced charts and their final replacements (switch to metrics: %s)',
     (metrics) => {
+      vi.mocked(useTableStore).mockReturnValue({ table: createTable(!metrics) });
       const view = render(<ResultsCharts scores={[0.5, 0.8]} />);
       const initialCharts = createdCharts();
       vi.mocked(useTableStore).mockReturnValue({ table: createTable(metrics) });
@@ -986,6 +987,28 @@ describe('active chart resource cleanup', () => {
     }
   });
 });
+
+it.each([{}, { accuracy: 0.2, relevance: 0.8 }])(
+  'shows the score distribution for a single prompt with named scores %j',
+  (namedScores) => {
+    vi.clearAllMocks();
+    const scores = [0.3, 0.4, 0.7 + 0.1];
+    vi.mocked(useTableStore).mockReturnValue({
+      table: {
+        head: { prompts: [{ provider: 'first', metrics: { namedScores } }], vars: [] },
+        body: scores.map((score) => ({ outputs: [{ score }], vars: [] })),
+      },
+    });
+
+    render(<ResultsCharts scores={scores} />);
+
+    const histogram = vi
+      .mocked(Chart)
+      .mock.calls.map(([, config]) => config)
+      .find((config) => config.options?.plugins?.title?.text === 'Score Distribution');
+    expect(histogram?.data.datasets[0].data).toEqual([0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0]);
+  },
+);
 
 describe('scatter prompt selection', () => {
   function setPrompts(count: number) {

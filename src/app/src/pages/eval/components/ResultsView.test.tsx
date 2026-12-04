@@ -760,7 +760,10 @@ describe('ResultsView Charts', () => {
 
     renderResultsView(mockOnRecentEvalSelected);
 
-    await expectChartsUnavailable();
+    await expectChartsUnavailable(
+      'Charts require at least one prompt.',
+      'Charts require at least one valid numeric score.',
+    );
   });
 
   it('shows an unavailable reason on demand when scores are all the same binary edge value', async () => {

@@ -96,9 +96,12 @@ function HistogramChart({ table }: ChartProps) {
       const scores = table.body
         .map((row) => row.outputs[promptIdx]?.score)
         .filter((score) => typeof score === 'number' && !Number.isNaN(score));
-      const counts = bins.map(
-        (bin) => scores.filter((score) => score >= bin && score < bin + binSize).length,
-      );
+      const counts = bins.map((lowerBound, index) => {
+        const upperBound = bins[index + 1];
+        return scores.filter(
+          (score) => score >= lowerBound && (upperBound === undefined || score < upperBound),
+        ).length;
+      });
       return {
         label: prompt.provider,
         data: counts,
@@ -132,7 +135,7 @@ function HistogramChart({ table }: ChartProps) {
                 const labelIndex = context.dataIndex;
                 const lowerBound = bins[labelIndex];
                 const upperBound = bins[labelIndex + 1];
-                if (!upperBound) {
+                if (upperBound === undefined) {
                   return `${lowerBound} <= score`;
                 }
                 return `${lowerBound} <= score < ${upperBound}`;
@@ -214,13 +217,12 @@ function ScatterChart({ table }: ChartProps) {
   const scatterCanvasRef = useRef(null);
   const [selectedXAxisPrompt, setXAxisPrompt] = useState(0);
   const [selectedYAxisPrompt, setYAxisPrompt] = useState(1);
-  const promptCount = table.head.prompts.length;
-  const xAxisPrompt = selectedXAxisPrompt < promptCount ? selectedXAxisPrompt : 0;
-  const yAxisPrompt =
-    selectedYAxisPrompt < promptCount
-      ? selectedYAxisPrompt
-      : Math.max(0, Math.min(1, promptCount - 1));
   const [open, setOpen] = useState(false);
+
+  const promptCount = table.head.prompts.length;
+  const defaultYAxisPrompt = promptCount > 1 ? 1 : 0;
+  const xAxisPrompt = selectedXAxisPrompt < promptCount ? selectedXAxisPrompt : 0;
+  const yAxisPrompt = selectedYAxisPrompt < promptCount ? selectedYAxisPrompt : defaultYAxisPrompt;
 
   useEffect(() => {
     if (!scatterCanvasRef.current) {
@@ -502,7 +504,12 @@ function ResultsCharts({ scores }: ResultsChartsProps) {
 
   const chartWidth = '33%';
 
-  const scoreSet = new Set(scores);
+  const prompts = table!.head.prompts;
+  // The metric chart normalizes scores across prompts for comparison.
+  const showMetricChart =
+    prompts.length > 1 &&
+    new Set(scores).size <= 3 &&
+    Object.keys(prompts[0].metrics?.namedScores || {}).length > 1;
 
   return (
     <ErrorBoundary fallback={null}>
@@ -512,12 +519,7 @@ function ResultsCharts({ scores }: ResultsChartsProps) {
             <PassRateChart table={table!} />
           </div>
           <div style={{ width: chartWidth }}>
-            {scoreSet.size <= 3 &&
-            Object.keys(table!.head.prompts[0].metrics?.namedScores || {}).length > 1 ? (
-              <MetricChart table={table!} />
-            ) : (
-              <HistogramChart table={table!} />
-            )}
+            {showMetricChart ? <MetricChart table={table!} /> : <HistogramChart table={table!} />}
           </div>
           <div style={{ width: chartWidth }}>
             <ScatterChart table={table!} />
