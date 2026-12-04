@@ -2760,6 +2760,62 @@ describe('OpenAiAgentsApiProvider', () => {
     });
   });
 
+  it('uses session totals immediately and cancels a stalled root-turn usage read', async () => {
+    vi.useFakeTimers();
+    let turnSignal: AbortSignal | null | undefined;
+    let sessionReads = 0;
+    vi.mocked(fetchWithRetries).mockImplementation(async (url, options) => {
+      const path = new URL(String(url)).pathname;
+      const method = options?.method ?? 'GET';
+      if (path.endsWith('/turns/turn_test')) {
+        turnSignal = options?.signal;
+        return new Promise((_resolve, reject) => {
+          turnSignal?.addEventListener('abort', () => reject(turnSignal?.reason), { once: true });
+        });
+      }
+      if (method === 'GET' && path.endsWith('/sess_test') && ++sessionReads > 1) {
+        return json({ usage });
+      }
+      return withoutUsage(path, method) ?? defaultResponse(path, method);
+    });
+
+    const pending = provider({ usageTimeoutMs: 1_000 }).callApi('hi');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(turnSignal?.aborted).toBe(true);
+    const result = await pending;
+    expect(result).toMatchObject({
+      output: '42',
+      tokenUsage: { total: usage.total_tokens },
+      metadata: { model: session.agent.model, sessionDeleted: true },
+    });
+    expect(result.error).toBeUndefined();
+  });
+
+  it('keeps a root-turn usage read that completes after a session read fails', async () => {
+    vi.useFakeTimers();
+    let sessionReads = 0;
+    vi.mocked(fetchWithRetries).mockImplementation(async (url, options) => {
+      const path = new URL(String(url)).pathname;
+      const method = options?.method ?? 'GET';
+      if (path.endsWith('/turns/turn_test')) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return json(turn);
+      }
+      if (method === 'GET' && path.endsWith('/sess_test') && ++sessionReads > 1) {
+        return apiError(403, 'session usage unavailable');
+      }
+      return withoutUsage(path, method) ?? defaultResponse(path, method);
+    });
+
+    const pending = provider({ usageTimeoutMs: 1_000 }).callApi('hi');
+    await vi.advanceTimersByTimeAsync(5);
+    await expect(pending).resolves.toMatchObject({
+      output: '42',
+      tokenUsage: { total: usage.total_tokens },
+      metadata: { sessionDeleted: true },
+    });
+  });
+
   it.each(['usage deadline', 'eval cancellation'] as const)(
     'interrupts an in-flight usage request on %s',
     async (stop) => {

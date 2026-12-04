@@ -969,11 +969,7 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
         signal,
         options?.abortSignal,
       );
-      const {
-        session: finished,
-        usage,
-        usageMetadata,
-      } = await this.waitForFinalUsage(
+      const { usage, usageMetadata } = await this.waitForFinalUsage(
         completedSession,
         turn,
         endpoint,
@@ -986,7 +982,7 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
       const subagentUsageMetadata = hasSubagents
         ? await this.getSubagentUsageMetadata(endpoint, headers, signal, options?.abortSignal)
         : {};
-      const model = finished.agent.model;
+      const { model, service_tier: serviceTier } = completedSession.agent;
       result.output = output;
       result.tokenUsage = usage ? toTokenUsage(usage) : undefined;
       // Aggregate session tokens do not identify each subagent's model or service tier.
@@ -994,7 +990,7 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
         result.cost = calculateOpenAIUsageCost(model, this.config, usage, {
           apiUrl: this.getApiUrl(),
           createdAt: turn.started_at ?? turn.created_at,
-          serviceTier: finished.agent.service_tier ?? this.config.agent?.service_tier,
+          serviceTier: serviceTier ?? this.config.agent?.service_tier,
         });
       }
       Object.assign(metadata, {
@@ -1086,52 +1082,65 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
     deadline: number,
     hasSubagents: boolean,
     evalSignal?: AbortSignal,
-  ): Promise<{ session: Session; usage?: Usage; usageMetadata: Record<string, true> }> {
+  ): Promise<{ usage?: Usage; usageMetadata: Record<string, true> }> {
+    let sessionUsage = isUsage(session.usage) ? session.usage : undefined;
+    let turnUsage = isUsage(turn.usage) ? turn.usage : undefined;
+    if (sessionUsage) {
+      return { usage: sessionUsage, usageMetadata: {} };
+    }
     const waitUntil = Math.min(Date.now() + (this.config.usageTimeoutMs ?? 15_000), deadline);
     const pollIntervalMs = Math.min(this.config.pollIntervalMs ?? 1_000, 1_000);
     const turnEndpoint = `${endpoint}/turns/${encodeURIComponent(turn.id)}`;
-    const latest = { session, turn };
     const usageController = new AbortController();
     const usageTimer = setTimeout(
       () => usageController.abort(),
       Math.max(0, waitUntil - Date.now()),
     );
     const usageSignal = AbortSignal.any([signal, usageController.signal]);
-    let turnUsageSeenAt: number | undefined;
-    let firstRead = true;
+    let turnUsageSeenAt = turnUsage ? Date.now() : undefined;
     try {
-      while (!isUsage(latest.session.usage) && Date.now() < waitUntil) {
-        if (isUsage(latest.turn.usage) && !hasSubagents) {
-          turnUsageSeenAt ??= Date.now();
-          if (Date.now() - turnUsageSeenAt >= TURN_USAGE_GRACE_MS) {
-            break;
-          }
+      while (Date.now() < waitUntil) {
+        if (
+          !hasSubagents &&
+          turnUsageSeenAt !== undefined &&
+          Date.now() - turnUsageSeenAt >= TURN_USAGE_GRACE_MS
+        ) {
+          break;
         }
-        if (!firstRead) {
-          await sleepWithAbort(Math.min(pollIntervalMs, waitUntil - Date.now()), usageSignal);
-          if (Date.now() >= waitUntil) {
-            break;
-          }
-        }
-        firstRead = false;
-        // Keep either completed read when its sibling outlasts the usage deadline.
-        await Promise.all([
-          this.request<Session | undefined>(endpoint, 'GET', headers, usageSignal).then((next) => {
-            latest.session = next ?? latest.session;
-          }),
-          // Root-turn usage is only a fallback; a failed turn read must not stop session polling.
-          this.request<Turn | undefined>(turnEndpoint, 'GET', headers, usageSignal)
-            .then((next) => {
-              latest.turn = next ?? latest.turn;
-            })
-            .catch((error: unknown) => {
-              usageSignal.throwIfAborted();
+        const sessionRead = this.request<Session | undefined>(
+          endpoint,
+          'GET',
+          headers,
+          usageSignal,
+        );
+        const turnRead = this.request<Turn | undefined>(turnEndpoint, 'GET', headers, usageSignal)
+          .then((next) => {
+            if (isUsage(next?.usage)) {
+              turnUsage = next.usage;
+              turnUsageSeenAt ??= Date.now();
+            }
+          })
+          .catch((error: unknown) => {
+            if (!usageSignal.aborted) {
               logger.debug('[OpenAI Agents API] Root turn usage read failed', {
                 sessionId: session.id,
                 error: this.redact(error instanceof Error ? error.message : String(error)),
               });
-            }),
-        ]);
+            }
+          });
+        try {
+          const next = await sessionRead;
+          if (isUsage(next?.usage)) {
+            sessionUsage = next.usage;
+            break;
+          }
+        } finally {
+          // A session total is enough. Otherwise give the fallback the same deadline.
+          if (!sessionUsage) {
+            await turnRead;
+          }
+        }
+        await sleepWithAbort(Math.min(pollIntervalMs, waitUntil - Date.now()), usageSignal);
       }
     } catch (error) {
       evalSignal?.throwIfAborted();
@@ -1144,13 +1153,11 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
       clearTimeout(usageTimer);
       usageController.abort();
     }
-    const sessionUsage = isUsage(latest.session.usage) ? latest.session.usage : undefined;
-    const usage = sessionUsage ?? (isUsage(latest.turn.usage) ? latest.turn.usage : undefined);
+    const usage = sessionUsage ?? turnUsage;
     if (!usage) {
-      return { session: latest.session, usageMetadata: { usageUnavailable: true } };
+      return { usageMetadata: { usageUnavailable: true } };
     }
     return {
-      session: latest.session,
       usage,
       // Without session totals, a run with subagents reports its root turn's usage and says so.
       usageMetadata: hasSubagents && !sessionUsage ? { usageFromRootTurn: true } : {},
