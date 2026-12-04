@@ -88,9 +88,7 @@ export class PythonProvider implements ApiProvider {
   }
 
   /**
-   * Process any file:// references in the configuration and initialize worker pool
-   * This should be called after initialization
-   * @returns A promise that resolves when all file references have been processed
+   * Resolve configuration file references and start the worker pool.
    */
   public async initialize(): Promise<void> {
     // If already initialized, return immediately
@@ -105,55 +103,66 @@ export class PythonProvider implements ApiProvider {
 
     const controller = new AbortController();
     this.initializationController = controller;
-    let pool: PythonWorkerPool | undefined;
-    const initialization = (async () => {
-      // Values returned by a config file are application data and may themselves be file URLs.
-      if (this.config !== this.resolvedConfig) {
-        const config = await processConfigFileReferences(
-          this.config,
-          this.options?.config.basePath || '',
-          controller.signal,
+    const { signal } = controller;
+    // Publish the promise and register before config reads or worker startup can begin.
+    const initialization = Promise.resolve()
+      .then(async () => {
+        signal.throwIfAborted();
+        // Values returned by a config file are application data and may themselves be file URLs.
+        if (this.config !== this.resolvedConfig) {
+          const config = await processConfigFileReferences(
+            this.config,
+            this.options?.config.basePath || '',
+            signal,
+          );
+          signal.throwIfAborted();
+          this.config = config;
+          this.resolvedConfig = config;
+        }
+
+        // Initialize worker pool
+        const workerCount = this.getWorkerCount();
+        const absPath = path.resolve(
+          path.join(this.options?.config.basePath || '', this.scriptPath),
         );
-        controller.signal.throwIfAborted();
-        this.config = config;
-        this.resolvedConfig = config;
-      }
 
-      // Initialize worker pool
-      const workerCount = this.getWorkerCount();
-      const absPath = path.resolve(path.join(this.options?.config.basePath || '', this.scriptPath));
+        const pool = new PythonWorkerPool(
+          absPath,
+          this.functionName || 'call_api',
+          workerCount,
+          getConfiguredPythonPath(
+            this.config.pythonExecutable,
+            this.options?.env?.PROMPTFOO_PYTHON,
+          ),
+          this.config.timeout,
+        );
+        this.pool = pool;
 
-      pool = new PythonWorkerPool(
-        absPath,
-        this.functionName || 'call_api',
-        workerCount,
-        getConfiguredPythonPath(this.config.pythonExecutable, this.options?.env?.PROMPTFOO_PYTHON),
-        this.config.timeout,
-      );
-      this.pool = pool;
+        await pool.initialize();
+        signal.throwIfAborted();
 
-      await pool.initialize();
-      controller.signal.throwIfAborted();
-
-      this.isInitialized = true;
-      logger.debug(`Initialized Python provider ${this.id()} with ${workerCount} workers`);
-    })().catch(async (error) => {
-      if (!controller.signal.aborted) {
+        logger.debug(`Initialized Python provider ${this.id()} with ${workerCount} workers`);
+        this.isInitialized = true;
+        this.initializationController = undefined;
         this.initializationPromise = null;
-        providerRegistry.unregister(this);
-        if (pool && this.pool === pool) {
+      })
+      .catch(async (error) => {
+        if (!signal.aborted) {
+          const pool = this.pool;
           this.pool = null;
+          this.initializationController = undefined;
+          this.initializationPromise = null;
+          providerRegistry.unregister(this);
           try {
-            await pool.shutdown();
+            await pool?.shutdown();
           } catch (shutdownError) {
             logger.warn('Failed to shut down a Python provider after initialization failed', {
               error: shutdownError,
             });
           }
         }
-      }
-      throw error;
-    });
+        throw error;
+      });
     // Registration can synchronously trigger shutdown for a process that is already stopping.
     this.initializationPromise = initialization;
     providerRegistry.register(this);
@@ -328,9 +337,7 @@ export class PythonProvider implements ApiProvider {
   }
 
   async shutdown(): Promise<void> {
-    this.initializationController?.abort(
-      new Error('Python provider initialization interrupted by cleanup'),
-    );
+    const controller = this.initializationController;
     this.initializationController = undefined;
     const initialization = this.initializationPromise;
     this.initializationPromise = null;
@@ -338,6 +345,7 @@ export class PythonProvider implements ApiProvider {
     const pool = this.pool;
     this.pool = null;
     providerRegistry.unregister(this);
+    controller?.abort(new Error('Python provider initialization interrupted by cleanup'));
     await Promise.all([pool?.shutdown(), initialization?.catch(() => {})]);
   }
 }

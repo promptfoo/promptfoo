@@ -4,7 +4,7 @@ import path from 'path';
 import { importModule } from '../esm';
 import logger from '../logger';
 import { runPython } from '../python/pythonUtils';
-import { waitForPromiseWithAbort } from './fetch/requestSignal';
+import { isCallerAbortError, waitForPromiseWithAbort } from './fetch/requestSignal';
 import { isJavascriptFile } from './fileExtensions';
 import { parseFileUrl } from './functions/loadFunction';
 import { loadYaml } from './yamlLoad';
@@ -64,7 +64,9 @@ export async function loadFileReference(
       throw new Error(`Unsupported file extension: ${extension}`);
     }
   } catch (error) {
-    logger.error(`Error loading file reference ${fileRef}: ${error}`);
+    if (!isCallerAbortError(error, abortSignal, { requireReasonMatch: true })) {
+      logger.error(`Error loading file reference ${fileRef}: ${error}`);
+    }
     throw error;
   }
 }

@@ -124,6 +124,26 @@ describe('fileReference utility functions', () => {
       expect(result).toEqual(parsedContent);
     });
 
+    it('passes the signal to native reads and does not log caller cancellation as a read failure', async () => {
+      const controller = new AbortController();
+      const reason = new Error('Stopped');
+      const readError = new Error('The operation was aborted', { cause: reason });
+      readFileMock.mockImplementationOnce(async () => {
+        controller.abort(reason);
+        throw readError;
+      });
+
+      await expect(loadFileReference('file:///config.yaml', '', controller.signal)).rejects.toBe(
+        readError,
+      );
+      expect(readFileMock).toHaveBeenCalledWith('/config.yaml', {
+        encoding: 'utf8',
+        signal: controller.signal,
+      });
+      expect(loadYaml).not.toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+
     it('should load JavaScript files correctly', async () => {
       const fileRef = 'file:///path/to/config.js';
       const moduleOutput = { settings: { temperature: 0.7 } };
