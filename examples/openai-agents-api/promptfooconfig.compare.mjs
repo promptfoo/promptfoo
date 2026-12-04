@@ -3,9 +3,10 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { receiptFile, receiptFilename, workspace } from './comparison/receipt-tools.mjs';
+
 const model = 'gpt-6-astra';
-const workspace = new URL('./comparison/workspace/', import.meta.url);
-const receipt = readFileSync(new URL('receipt.txt', workspace));
+const receipt = readFileSync(receiptFile);
 
 // Replays load the saved provider config in a fresh process, so the private home must outlive this run.
 const codexHome = resolve(
@@ -29,7 +30,11 @@ export default {
           type: 'openai_hosted',
           network: { access: 'disabled' },
           files: [
-            { type: 'inline', path: '/workspace/receipt.txt', data: receipt.toString('base64') },
+            {
+              type: 'inline',
+              path: `/workspace/${receiptFilename}`,
+              data: receipt.toString('base64'),
+            },
           ],
         },
         hostedTrace: { includeToolArguments: true, timeoutMs: 30000 },
@@ -74,7 +79,10 @@ export default {
             receipt: {
               command: process.execPath,
               args: [fileURLToPath(new URL('./comparison/receipt-mcp.mjs', import.meta.url))],
+              // Wait for the reader before sending the first model request.
+              required: true,
               enabled_tools: ['read_receipt'],
+              // Codex's 'approve' mode permits this tool without an approval prompt.
               tools: { read_receipt: { approval_mode: 'approve' } },
             },
           },
@@ -110,7 +118,7 @@ export default {
       assert: [
         {
           type: 'trajectory:tool-args-match',
-          value: { name: 'read_receipt', args: { filename: 'receipt.txt' } },
+          value: { name: 'read_receipt', args: { filename: receiptFilename } },
         },
       ],
     },
