@@ -80,6 +80,26 @@ const defaultParams = {
 };
 
 describe('handleTraceSpanDuration', () => {
+  it('grades a trace larger than the function argument limit', () => {
+    const spans = Array.from({ length: 200_000 }, (_, i) => ({
+      spanId: String(i),
+      name: 'operation',
+      startTime: i,
+      endTime: i + (i === 199_999 ? 750 : 1),
+    }));
+    const result = handleTraceSpanDuration({
+      ...defaultParams,
+      assertion: createSpanDurationAssertion(),
+      assertionValueContext: {
+        ...defaultParams.assertionValueContext,
+        trace: { ...mockTraceData, spans },
+      },
+    });
+    expect(result.pass).toBe(true);
+    expect(result.reason).toContain('200000 spans');
+    expect(result.reason).toContain('max: 750ms');
+  });
+
   it('should pass when all spans are within duration limit', () => {
     const params: AssertionParams = {
       ...defaultParams,
