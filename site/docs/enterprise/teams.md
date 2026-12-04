@@ -26,6 +26,34 @@ You can also create service accounts at the team level, which will allow you to 
 Only system admins can create service accounts.
 :::
 
+## Team Secrets (On-Prem)
+
+Before creating team secrets, set `TEAM_SECRET_ENCRYPTION_KEY` in the Promptfoo server environment to a long, randomly generated value. Use the same key across server instances so their scan workers can decrypt the same secrets. Back it up securely and keep it unchanged when rotating provider credentials.
+
+Team secrets store encrypted provider credentials that can be reused within a team. Open the team's settings, select **Team Secrets**, and click **Create Secret**. Enter a name, value, and optional description. Names must be unique within the team.
+
+For supported providers, select a team secret from the **API Key** field. The provider configuration stores a reference such as `%__PF_SECRET.OPENAI_API_KEY__%`. Custom team inference providers, including the Red Team Provider, can use the same references.
+
+Secret permissions are separate from provider permissions. **Read** lets users list secret metadata and select a saved credential when configuring a provider. Revealing, copying, or changing a value requires **Update**. Creating and deleting secrets require **Create** and **Delete**, respectively.
+
+To rotate a value in place, choose **Edit** in the Team Secrets table, enter the replacement value, and click **Save Changes**. To rotate through the API, list secret IDs with `GET /api/v1/teams/{id}/secrets`, then send `PATCH /api/v1/teams/{id}/secrets/{secretId}` with the new value. See your API host's `/static/openapi.json` for your release's schemas.
+
+```json
+{ "value": "<replacement-provider-api-key>" }
+```
+
+Start a new scan to verify the replacement before revoking the old key with your model provider.
+
+The **References** column lists saved targets and enabled team inference providers that block deletion. Replace or remove their references before deleting a secret. Disabled overrides keep their configuration and are hidden from this list. Clear their references while the overrides are enabled to avoid blocking re-enablement after a secret is deleted.
+
+## Team Probe Limits (On-Prem)
+
+When the organization has a licensed probe limit, an organization admin can set **Probe limit** in the team's settings and click **Save Changes**. Leave it blank to apply only the organization limit. When you save, the server checks that the sum of configured team caps fits within the organization's licensed limit.
+
+The server checks recorded team and organization usage when a new scan job is submitted. At 100 recorded probes against a team cap of 100, a job can still be admitted and take usage over the cap. Once recorded usage exceeds the cap, the server rejects new submissions.
+
+For spending limits and alerts, use your model provider's billing controls.
+
 ## CLI Team Context
 
 When using the Promptfoo CLI with multiple teams, you can control which team context your operations use:
