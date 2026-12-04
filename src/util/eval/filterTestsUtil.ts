@@ -1,6 +1,11 @@
 import logger from '../../logger';
 import Eval from '../../models/eval';
-import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
+import {
+  deduplicateTestCases,
+  extractRuntimeVars,
+  filterRuntimeVars,
+  getTestCaseDeduplicationKey,
+} from '../../util/comparison';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
@@ -12,6 +17,19 @@ type Tests = NonNullable<TestSuite['tests']>;
  */
 type ResultFilterFn = (result: EvaluateResult) => boolean;
 type TestFilterFn = (test: TestCase) => boolean;
+
+function getResultTestKey(result: EvaluateResult): string {
+  return getTestCaseDeduplicationKey({
+    vars: result.vars,
+    description: result.testCase?.description,
+    metadata: result.testCase?.metadata,
+  });
+}
+
+function restoreRuntimeVars(test: TestCase, result: EvaluateResult): TestCase {
+  const runtimeVars = extractRuntimeVars(result.vars);
+  return runtimeVars ? { ...test, vars: { ...test.vars, ...runtimeVars } } : test;
+}
 
 /**
  * Merges defaultTest.vars into a test case's vars for comparison purposes.
@@ -144,26 +162,7 @@ export async function filterTestsByResults(
     }
 
     if (matchedResult) {
-      // Restore runtime variables from the matched result into the test.
-      // This ensures variables like _conversation and sessionId are available
-      // during re-evaluation, preventing template render errors.
-      const runtimeVars = extractRuntimeVars(matchedResult.vars);
-      if (runtimeVars) {
-        const testWithRuntimeVars: TestCase = {
-          ...test,
-          vars: {
-            ...test.vars,
-            ...runtimeVars,
-          },
-        };
-        logger.debug('[filterTestsByResults] Restored runtime vars for test', {
-          varKeys: Object.keys(runtimeVars),
-        });
-        matchedTests.push(testWithRuntimeVars);
-      } else {
-        logger.debug('[filterTestsByResults] Matched test has no runtime vars to restore');
-        matchedTests.push(test);
-      }
+      matchedTests.push(restoreRuntimeVars(test, matchedResult));
     }
   }
 
@@ -185,7 +184,7 @@ export async function filterTestsByResults(
   for (const result of filteredResults) {
     for (const testWithDefaults of matchedTestsWithDefaults) {
       if (resultIsForTestCase(result, testWithDefaults)) {
-        matchedResultKeys.add(JSON.stringify(filterRuntimeVars(result.vars)));
+        matchedResultKeys.add(getResultTestKey(result));
         break;
       }
     }
@@ -193,7 +192,7 @@ export async function filterTestsByResults(
 
   // Extract tests from unmatched results
   for (const result of filteredResults) {
-    const resultKey = JSON.stringify(filterRuntimeVars(result.vars));
+    const resultKey = getResultTestKey(result);
 
     // Skip if this result already matched a config test
     if (matchedResultKeys.has(resultKey)) {
@@ -206,11 +205,32 @@ export async function filterTestsByResults(
       continue;
     }
 
+    // Reordering CSV or JSON rows changes generated labels. Keep the current
+    // definition when the row's variables and provider uniquely identify it.
+    const rowLabel = /^Row #\d+$/;
+    if (rowLabel.test(result.testCase.description ?? '')) {
+      const matches = testSuite.tests.filter((test) => {
+        if (!rowLabel.test(test.description ?? '')) {
+          return false;
+        }
+        const unnamed = { ...test, description: undefined };
+        return (
+          resultIsForTestCase(result, mergeDefaultVars(unnamed, testSuite.defaultTest)) ||
+          resultIsForTestCase(result, unnamed)
+        );
+      });
+      if (matches.length === 1) {
+        matchedTests.push(restoreRuntimeVars(matches[0], result));
+        matchedResultKeys.add(resultKey);
+        continue;
+      }
+    }
+
     if (extractedTestFilter && !extractedTestFilter(result.testCase)) {
       continue;
     }
 
-    // Skip if we already extracted a test with these vars (dedup within extraction)
+    // Do not extract a second copy of the same test.
     if (extractedTestKeys.has(resultKey)) {
       continue;
     }
@@ -225,7 +245,7 @@ export async function filterTestsByResults(
       // Intentionally omit: provider (security - may contain stale credentials)
     };
     extractedTests.push(extractedTest);
-    extractedTestKeys.add(JSON.stringify(filterRuntimeVars(extractedTest.vars)));
+    extractedTestKeys.add(resultKey);
   }
 
   if (extractedTests.length > 0) {
