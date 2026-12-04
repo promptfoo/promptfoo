@@ -1955,7 +1955,7 @@ describe('ResultsTable Row Navigation', () => {
     const { container } = renderWithProviders(<ResultsTable {...defaultProps} />);
 
     await user.click(screen.getByRole('combobox', { name: 'Results per page' }));
-    await user.click(screen.getByRole('option', { name: '10', exact: true }));
+    await user.click(screen.getByRole('option', { name: /^10$/ }));
 
     expect(fetchEvalData).toHaveBeenLastCalledWith(
       '123',

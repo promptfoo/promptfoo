@@ -2122,7 +2122,8 @@ function ResultsTable({
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   useEffect(() => {
     const detailsHashTarget = parseEvalOutputPromptHash(window.location.hash);
-    const rowId = new URLSearchParams(window.location.search).getAll('rowId').at(-1);
+    const rowIds = new URLSearchParams(window.location.search).getAll('rowId');
+    const rowId = rowIds[rowIds.length - 1];
     const rowIndexFromQuery =
       rowId && Number.isInteger(Number(rowId)) ? Number(rowId) - 1 : undefined;
     // Copied detail links carry both forms:
