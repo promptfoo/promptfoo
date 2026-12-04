@@ -242,6 +242,94 @@ export function isProviderOptions(provider: any): provider is ProviderOptions {
   );
 }
 
+// Index loaded providers and config references consistently. IDs win over labels
+// regardless of input order. The null prototype allows arbitrary provider names.
+export function buildConfiguredProviderMap<T extends ProviderConfig>(
+  providers: T[],
+): Record<string, T> {
+  const map: Record<string, T> = Object.create(null);
+  for (const provider of providers) {
+    if (typeof provider === 'string') {
+      map[provider] = provider;
+      continue;
+    }
+
+    let id: string | undefined;
+    let label: string | undefined;
+    if (isApiProvider(provider) || isProviderOptions(provider)) {
+      id = typeof provider.id === 'function' ? provider.id() : provider.id;
+      label = provider.label;
+    } else if (provider && typeof provider === 'object') {
+      // The loader accepts single-key maps and needs the path even for a custom ID.
+      const entries = Object.entries(provider);
+      if (entries.length === 1) {
+        const [path, options] = entries[0];
+        id = options?.id || path;
+        label = options?.label;
+      }
+    }
+    if (id !== undefined) {
+      map[id] = provider;
+    }
+    if (label) {
+      map[label] ??= provider;
+    }
+  }
+  return map;
+}
+
+export function normalizeGraderProvider<T extends { provider?: unknown; graderProvider?: unknown }>(
+  options: T | undefined,
+  path: string,
+): T | undefined {
+  if (options?.graderProvider === undefined) {
+    return options;
+  }
+  if (options.provider !== undefined) {
+    throw new Error(
+      `Invariant failed: Specify only one of ${path}.provider or ${path}.graderProvider`,
+    );
+  }
+  const { graderProvider, ...rest } = options;
+  return { ...rest, provider: graderProvider } as T;
+}
+
+export const GRADING_PROVIDER_TYPE_KEYS = [
+  'text',
+  'embedding',
+  'classification',
+  'moderation',
+] as const;
+
+function isTypedProviderValue(value: unknown): boolean {
+  if (typeof value === 'string') {
+    return value.length > 0;
+  }
+  if (isApiProvider(value)) {
+    return true;
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const id = (value as { id?: unknown }).id;
+  return typeof id === 'string' && id.length > 0;
+}
+
+export function isProviderTypeMap(provider: unknown): provider is ProviderTypeMap {
+  return Boolean(
+    provider &&
+      typeof provider === 'object' &&
+      !Array.isArray(provider) &&
+      !isApiProvider(provider) &&
+      !Object.prototype.hasOwnProperty.call(provider, 'id') &&
+      GRADING_PROVIDER_TYPE_KEYS.some(
+        (providerType) =>
+          Object.prototype.hasOwnProperty.call(provider, providerType) &&
+          isTypedProviderValue((provider as Record<string, unknown>)[providerType]),
+      ),
+  );
+}
+
 export interface ProviderTestResponse {
   testResult: {
     message?: string;

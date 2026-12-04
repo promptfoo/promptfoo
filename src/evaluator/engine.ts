@@ -71,6 +71,7 @@ import { loadFunction, parseFileUrl } from '../util/functions/loadFunction';
 import {
   buildConfiguredProviderMap,
   isProviderTypeMap,
+  normalizeGraderProvider,
   resolveConfiguredProviderReference,
 } from '../util/gradingProvider';
 import invariant from '../util/invariant';
@@ -1064,9 +1065,9 @@ function mergeScenarioTest(
       ...test.vars,
     },
     options: {
-      ...(defaultTest?.options || {}),
-      ...data.options,
-      ...test.options,
+      ...normalizeGraderProvider(defaultTest?.options, 'defaultTest.options'),
+      ...normalizeGraderProvider(data.options, 'scenario.config.options'),
+      ...normalizeGraderProvider(test.options, 'scenario.tests.options'),
     },
     assert: [...(data.assert || []), ...(test.assert || [])],
     metadata: mergedMetadata,
@@ -1150,6 +1151,20 @@ async function buildRunEvalOptions({
   const runEvalOptions: RunEvalOptions[] = [];
   const configuredProviderMap = buildConfiguredProviderMap(testSuite.providers);
 
+  // Strategies can request the default grader without a test. Resolve references
+  // in the evaluation's scoped config too, never in the persisted config.
+  const defaultTest = getDefaultTest(testSuite);
+  const grading = normalizeGraderProvider(defaultTest?.options, 'defaultTest.options');
+  if (grading?.provider && cliState.config) {
+    cliState.config.defaultTest = {
+      ...defaultTest,
+      options: {
+        ...grading,
+        provider: resolveConfiguredProviderReference(grading.provider, configuredProviderMap),
+      },
+    };
+  }
+
   let testIdx = 0;
   for (let index = 0; index < tests.length; index++) {
     const testCase = tests[index];
@@ -1197,8 +1212,8 @@ async function prepareTestCaseForEval(
   ];
   testCase.threshold = testCase.threshold ?? defaultTest?.threshold;
   testCase.options = {
-    ...(defaultTest?.options || {}),
-    ...testCase.options,
+    ...normalizeGraderProvider(defaultTest?.options, 'defaultTest.options'),
+    ...normalizeGraderProvider(testCase.options, 'test.options'),
   };
   testCase.metadata = {
     ...(defaultTest?.metadata || {}),

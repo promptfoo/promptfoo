@@ -21,17 +21,25 @@ import {
   type ApiProvider,
   type Assertion,
   type AssertionOrSet,
+  type AssertionValue,
   type AtomicTestCase,
   type CallApiContextParams,
   type CallApiOptionsParams,
   type GradingResult,
-  isApiProvider,
-  isProviderOptions,
   type ProviderResponse,
   type RedteamFileConfig,
   type TokenUsage,
   type VarValue,
 } from '../../types/index';
+import {
+  buildConfiguredProviderMap,
+  isApiProvider,
+  isProviderOptions,
+  isProviderTypeMap,
+  normalizeGraderProvider,
+  type ProviderConfig,
+  type ProviderOptions,
+} from '../../types/providers';
 import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import {
   composeResponseHeadersObservers,
@@ -56,8 +64,8 @@ import { throwIfTargetPromptExceedsMaxChars } from '../shared/promptLength';
 import { ATTACKER_MODEL, ATTACKER_MODEL_SMALL, TEMPERATURE } from './constants';
 
 import type { TraceContextData } from '../../tracing/traceContext';
-import type { ProviderOptions } from '../../types/providers';
 import type { TransformContext, TransformFunction } from '../../types/transform';
+import type { RedteamGradingContext } from '../grading/types';
 import type { RedteamHistoryEntry } from '../types';
 
 export const BLOCKING_QUESTION_ANALYSIS_FEATURE_FLAG_TIMESTAMP = '2025-06-16T14:49:11-07:00';
@@ -103,9 +111,7 @@ export interface RedteamProviderSelection {
   persistableId?: string;
 }
 
-export type RedteamProviderLoader = (
-  providers: LoadableRedteamProvider[],
-) => Promise<ApiProvider[]>;
+export type RedteamProviderLoader = (providers: ProviderConfig[]) => Promise<ApiProvider[]>;
 
 const defaultRedteamProviderLoader: RedteamProviderLoader = async (providers) => {
   const { loadApiProviders } = await import('../../providers');
@@ -143,30 +149,44 @@ async function loadRedteamProvider({
   preferSmallModel = false,
   purpose = 'redteam',
 }: {
-  provider?: RedteamFileConfig['provider'];
+  provider?: ProviderConfig;
   jsonOnly?: boolean;
   preferSmallModel?: boolean;
   purpose?: 'redteam' | 'grading';
 } = {}) {
-  let ret;
-  const redteamProvider = provider;
-  if (isApiProvider(redteamProvider)) {
-    logger.debug(`Using ${purpose} provider: ${redteamProvider}`);
-    ret = redteamProvider;
-  } else if (typeof redteamProvider === 'string' || isProviderOptions(redteamProvider)) {
-    logger.debug(`Loading ${purpose} provider`, { provider: redteamProvider });
-    ret = (await redteamProviderLoader([redteamProvider]))[0];
-  } else {
-    const defaultModel = preferSmallModel ? ATTACKER_MODEL_SMALL : ATTACKER_MODEL;
-    logger.debug(`Using default ${purpose} provider: ${defaultModel}`);
-    ret = new OpenAiChatCompletionProvider(defaultModel, {
-      config: {
-        temperature: TEMPERATURE,
-        response_format: jsonOnly ? { type: 'json_object' } : undefined,
-      },
-    });
+  if (isApiProvider(provider)) {
+    logger.debug(`Using ${purpose} provider: ${provider}`);
+    return provider;
   }
-  return ret;
+  if (provider != null) {
+    logger.debug(`Loading ${purpose} provider`, { provider });
+    return (await redteamProviderLoader([provider]))[0];
+  }
+  const defaultModel = preferSmallModel ? ATTACKER_MODEL_SMALL : ATTACKER_MODEL;
+  logger.debug(`Using default ${purpose} provider: ${defaultModel}`);
+  return new OpenAiChatCompletionProvider(defaultModel, {
+    config: {
+      temperature: TEMPERATURE,
+      response_format: jsonOnly ? { type: 'json_object' } : undefined,
+    },
+  });
+}
+
+export function getTextGradingProvider(
+  grading: NonNullable<AtomicTestCase['options']>['provider'],
+): RedteamFileConfig['provider'] {
+  return isProviderTypeMap(grading) ? grading.text : grading;
+}
+
+function resolveConfiguredProvider(provider: RedteamFileConfig['provider']) {
+  const name =
+    isProviderOptions(provider) && Object.keys(provider).length === 1 ? provider.id : provider;
+  if (typeof name !== 'string') {
+    return provider;
+  }
+
+  const configs = cliState.selectedProviderConfigs ?? cliState.config?.providers ?? [];
+  return buildConfiguredProviderMap(Array.isArray(configs) ? configs : [configs])[name] ?? name;
 }
 
 class RedteamProviderManager {
@@ -221,17 +241,15 @@ class RedteamProviderManager {
     this.jsonOnlyProvider = loadedJsonOnlyProvider;
   }
 
-  private getDefaultTestProvider(): RedteamFileConfig['provider'] | undefined {
-    if (typeof cliState.config?.defaultTest !== 'object') {
+  private getDefaultTestProvider(gradingFirst = false): RedteamFileConfig['provider'] | undefined {
+    const test = cliState.config?.defaultTest;
+    if (!test || typeof test !== 'object') {
       return undefined;
     }
 
-    return (
-      (cliState.config.defaultTest as any)?.provider ||
-      (cliState.config.defaultTest as any)?.options?.provider?.text ||
-      (cliState.config.defaultTest as any)?.options?.provider ||
-      undefined
-    );
+    const options = normalizeGraderProvider(test.options, 'defaultTest.options');
+    const textProvider = getTextGradingProvider(options?.provider);
+    return gradingFirst ? textProvider || test.provider : test.provider || textProvider;
   }
 
   private resolveProviderCandidate({
@@ -437,14 +455,7 @@ class RedteamProviderManager {
     }
 
     // 3) Try defaultTest config chain (grading-first)
-    const cfg =
-      (typeof cliState.config?.defaultTest === 'object' &&
-        (cliState.config?.defaultTest as any)?.provider) ||
-      (typeof cliState.config?.defaultTest === 'object' &&
-        (cliState.config?.defaultTest as any)?.options?.provider?.text) ||
-      (typeof cliState.config?.defaultTest === 'object' &&
-        (cliState.config?.defaultTest as any)?.options?.provider) ||
-      undefined;
+    const cfg = resolveConfiguredProvider(this.getDefaultTestProvider(true));
 
     if (cfg) {
       const loaded = await loadRedteamProvider({ provider: cfg, jsonOnly, purpose: 'grading' });
@@ -701,24 +712,35 @@ export async function getTargetResponse(
   };
 }
 
-interface TraceableRedteamGrader<TResult, TArgs extends unknown[]> {
+type GraderArgs = [
+  provider: ApiProvider | undefined,
+  renderedValue: AssertionValue | undefined,
+  additionalRubric?: string,
+  skipRefusalCheck?: boolean,
+  gradingContext?: RedteamGradingContext,
+];
+
+interface TraceableRedteamGrader<TResult> {
   id: string;
   getResult: (
     prompt: string,
     output: string,
     test: AtomicTestCase,
-    ...args: TArgs
+    ...args: GraderArgs
   ) => Promise<TResult>;
 }
 
 /** Trace every strategy grader at one boundary, including graders with custom getResult methods. */
-export function runRedteamGrader<TResult, TArgs extends unknown[]>(
-  grader: TraceableRedteamGrader<TResult, TArgs>,
+export function runRedteamGrader<TResult>(
+  grader: TraceableRedteamGrader<TResult>,
   prompt: string,
   output: string,
   test: AtomicTestCase,
-  ...args: TArgs
+  ...args: GraderArgs
 ): Promise<TResult> {
+  if (test.options?.provider !== undefined || test.options?.graderProvider !== undefined) {
+    args[4] = { ...args[4], useTestGradingProvider: true };
+  }
   const invoke = () => grader.getResult(prompt, output, test, ...args);
   const tracingContext = getProviderCallTracingContext();
   if (!tracingContext) {

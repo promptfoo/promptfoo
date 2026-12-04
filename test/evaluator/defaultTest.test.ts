@@ -11,6 +11,7 @@ import { runExtensionHook } from '../../src/evaluatorHelpers';
 import * as llmGrading from '../../src/matchers/llmGrading';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import { redteamProviderManager } from '../../src/redteam/providers/shared';
 import { type ApiProvider, type TestSuite } from '../../src/types/index';
 import { createEmptyTokenUsage } from '../../src/util/tokenUsageUtils';
 import { mockApiProvider, resetMockProviders, toPrompt } from './helpers';
@@ -97,6 +98,33 @@ describe('evaluator defaultTest merging', () => {
         },
       },
     });
+  });
+
+  it('reuses the configured default grader for assertions and strategy scoring', async () => {
+    const grade = vi.spyOn(llmGrading, 'matchesLlmRubric').mockResolvedValue({
+      pass: true,
+      score: 1,
+      reason: 'Fixture grading result',
+    });
+    const target: ApiProvider = {
+      id: () => 'fixture',
+      label: 'judge',
+      config: { region: 'local' },
+      callApi: async () => {
+        const judge = await redteamProviderManager.getGradingProvider();
+        return { output: judge.config?.region };
+      },
+    };
+    const suite: TestSuite = {
+      prompts: [toPrompt('Test prompt')],
+      providers: [target],
+      tests: [{ assert: [{ type: 'llm-rubric', value: 'Output is correct' }] }],
+      defaultTest: { options: { graderProvider: { text: 'judge' } } },
+    };
+    const record = await evaluate(suite, new Eval({}), {});
+    expect(record.results[0].response?.output).toBe('local');
+    expect(grade.mock.calls[0][2]?.provider.text).toBe(target);
+    expect(suite.defaultTest).toEqual({ options: { graderProvider: { text: 'judge' } } });
   });
 
   it('should allow test case options to override defaultTest options', async () => {

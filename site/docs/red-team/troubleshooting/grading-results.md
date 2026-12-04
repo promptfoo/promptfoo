@@ -47,20 +47,22 @@ The user should not have access to:
 
 ## Overriding the Grader
 
-You can override the grader model within your `promptfooconfig.yaml` file through modifying the `defaultTest`:
+Set `defaultTest.options.graderProvider` in `promptfooconfig.yaml` to choose the model that grades your results.
 
 ```yaml
 defaultTest:
   options:
-    provider: 'ollama:chat:llama3.3:70b'
+    graderProvider: 'ollama:chat:llama3.3:70b'
 ```
 
-In this example, we can override the default grader to use Azure OpenAI:
+`options.provider` is an alias for `options.graderProvider`. Use only one per `options` block. Test options override scenario `config[].options`, which override `defaultTest.options`. You can reference a configured provider by ID or label. For a provider type map, red team grading uses the `text` entry.
+
+To configure an Azure OpenAI grader, include the deployment name and API host.
 
 ```yaml
 defaultTest:
   options:
-    provider:
+    graderProvider:
       id: azureopenai:chat:gpt-4-deployment-name
       config:
         apiHost: 'xxxxxxx.openai.azure.com'
