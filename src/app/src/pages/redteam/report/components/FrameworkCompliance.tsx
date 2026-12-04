@@ -2,7 +2,6 @@ import React from 'react';
 
 import { Card, CardContent } from '@app/components/ui/card';
 import { cn } from '@app/lib/utils';
-import { formatASRForDisplay } from '@app/utils/redteam';
 import { calculateAttackSuccessRate } from '@promptfoo/presentation/redteamMetrics';
 import {
   FRAMEWORK_COMPLIANCE_IDS,
@@ -18,6 +17,7 @@ import {
   type TestResultStats,
 } from './FrameworkComplianceUtils';
 import FrameworkExporter from './FrameworkExporter';
+import { formatFindingASR } from './shared';
 import { useReportStore } from './store';
 import type { UnifiedConfig } from '@promptfoo/types';
 
@@ -171,8 +171,8 @@ const FrameworkCompliance = ({ evalId, categoryStats, config }: FrameworkComplia
               'No test results for the mapped framework plugins.'
             ) : (
               <>
-                {formatASRForDisplay(pluginComplianceStats.attackSuccessRate)}% Attack Success Rate
-                ({pluginComplianceStats.failedTests}/{pluginComplianceStats.totalTests} tests failed
+                {formatFindingASR(pluginComplianceStats.attackSuccessRate)} Attack Success Rate (
+                {pluginComplianceStats.failedTests}/{pluginComplianceStats.totalTests} tests failed
                 across {pluginComplianceStats.total} plugins)
               </>
             )}
