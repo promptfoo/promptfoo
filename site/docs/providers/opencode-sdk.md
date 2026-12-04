@@ -472,6 +472,9 @@ Session reuse is separate from the response cache and lasts for the lifetime of 
 
 Calling the provider's `cleanup()` method deletes all sessions it created for reuse, including sessions evicted from its reuse cache. It leaves sessions supplied through `session_id` intact.
 
+Cleanup of remote sessions reconnects to the provider's original `baseUrl` and uses the original
+directory and workspace for each session. Create a new provider to connect to a different server.
+
 ### Session Resumption
 
 Resume a specific session:
