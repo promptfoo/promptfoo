@@ -30,6 +30,7 @@ describe('validateStrategies', () => {
       { id: 'basic' },
       { id: 'base64' },
       { id: 'arabic-presentation-forms' },
+      { id: 'fullwidth' },
       { id: 'video' },
       { id: 'morse' },
       { id: 'piglatin' },
@@ -107,6 +108,18 @@ describe('loadStrategy', () => {
     expect(logger.debug).toHaveBeenCalledWith(
       'Added 1 Arabic presentation forms encoded test cases',
     );
+  });
+
+  it('converts printable ASCII while preserving other characters', async () => {
+    const strategy = await loadStrategy('fullwidth');
+    const prompt = '\t !A9z~\x7f\n雪🌿';
+    const [test] = await strategy.action(
+      [{ vars: { prompt }, metadata: { pluginId: 'policy' } }],
+      'prompt',
+      {},
+    );
+    expect(test.vars?.prompt).toBe('\t\u3000！Ａ９ｚ～\x7f\n雪🌿');
+    expect(String(test.vars?.prompt).normalize('NFKC')).toBe(prompt);
   });
 
   it('should load video strategy', async () => {
