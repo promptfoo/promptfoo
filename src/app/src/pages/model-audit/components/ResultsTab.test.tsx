@@ -154,6 +154,31 @@ describe('ResultsTab', () => {
     });
   });
 
+  it.each([
+    { failed_checks: 0, failedChecks: 2, savedCount: 0 },
+    { failed_checks: 2, failedChecks: 0, savedCount: 0 },
+    { failed_checks: 0, failedChecks: 0, savedCount: 2 },
+  ])('shows reported failures when another counter is zero: %j', ({ savedCount, ...counts }) => {
+    const scanResults: ScanResult = {
+      path: '/path/to/scan',
+      success: true,
+      issues: [],
+      rawOutput: '',
+      ...counts,
+    };
+
+    render(
+      <ResultsTab
+        scanResults={scanResults}
+        failedChecks={savedCount}
+        onShowFilesDialog={vi.fn()}
+      />,
+    );
+
+    expect(MockedChecksSection.mock.lastCall?.[0].failedChecks).toBe(2);
+    expect(screen.getByText('No issue rows returned')).toBeInTheDocument();
+  });
+
   it('should not show a clean empty state when failed checks exist without issue rows', () => {
     const mockScanResults: ScanResult = {
       path: '/path/to/scan',

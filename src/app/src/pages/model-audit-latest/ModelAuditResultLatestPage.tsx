@@ -77,7 +77,7 @@ export default function ModelAuditResultLatestPage() {
 
   const severityCounts = useSeverityCounts(latestScan?.results?.issues);
   const hasFindings = latestScan
-    ? latestScan.hasErrors || hasModelAuditFindings(latestScan.results)
+    ? latestScan.hasErrors || hasModelAuditFindings(latestScan.results, latestScan.failedChecks)
     : false;
 
   if (isLoading) {

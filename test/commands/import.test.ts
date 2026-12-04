@@ -1145,6 +1145,50 @@ describe('importCommand', () => {
       expect(await Eval.getMany(10)).toHaveLength(2);
     });
 
+    it('only replaces a legacy multi-run import with the same complete run IDs', async () => {
+      const legacyRunIds = ['b\nc', 'a'];
+      const legacyId = `openai-evals-runs-${sha256('a\nb\nc').slice(0, 24)}`;
+      await Eval.create(
+        {
+          metadata: {
+            openaiEvalsImport: {
+              format: 'dashboard-output-items-jsonl',
+              runIds: legacyRunIds,
+            },
+          },
+        },
+        [],
+        { id: legacyId },
+      );
+
+      const filePath = path.join(__dirname, `temp-openai-evals-${Date.now()}.jsonl`);
+      tempFilePath = filePath;
+      const forceImport = async (runIds: string[]) => {
+        fs.writeFileSync(
+          filePath,
+          runIds
+            .map((run_id) =>
+              JSON.stringify({ run_id, data_source_idx: 0, item: { input: run_id }, grades: {} }),
+            )
+            .join('\n'),
+        );
+        const cli = new Command();
+        importCommand(cli);
+        await cli.parseAsync(['node', 'test', 'import', filePath, '--force']);
+        expect(process.exitCode).toBeUndefined();
+      };
+
+      await forceImport(['a\nb', 'c']);
+      expect(await EvalResult.findManyByEvalId(legacyId)).toHaveLength(0);
+      const [separate] = (await Eval.getMany(10)).filter(({ id }) => id !== legacyId);
+      expect(separate.id).toMatch(/^openai-evals-runs-encoded-/);
+      expect(await EvalResult.findManyByEvalId(separate.id)).toHaveLength(2);
+
+      await forceImport(['a', 'b\nc']);
+      expect(await EvalResult.findManyByEvalId(legacyId)).toHaveLength(2);
+      expect(await Eval.getMany(10)).toHaveLength(2);
+    });
+
     it('imports distinct run IDs that previously sanitized to the same eval ID', async () => {
       const runIds = ['evalrun/a', 'evalrun_a', 'evalrun?a', 'evalrunéa', 'evalrun中a'];
       const filePath = path.join(__dirname, `temp-openai-evals-${Date.now()}.jsonl`);

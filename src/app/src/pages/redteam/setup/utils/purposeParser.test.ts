@@ -252,6 +252,34 @@ Valid features
       expect(result.features).toBe('Valid features');
     });
 
+    it('reads the first known heading after introductory prose and supports mixed sections', () => {
+      const purpose = [
+        'Legacy application setup',
+        'Application Purpose:',
+        '```` \t',
+        'A support agent',
+        '```` \t',
+        '',
+        'Key Features and Capabilities:',
+        'Order tracking',
+      ].join('\n');
+
+      const result = purposeToApplicationDefinition(purpose);
+
+      expect(result.purpose).toBe('A support agent');
+      expect(result.features).toBe('Order tracking');
+    });
+
+    it('keeps heading-like lines inside code samples in unfenced sections', () => {
+      const example = 'Example configuration follows.\n```yaml\nIndustry/Domain:\n```';
+      const result = purposeToApplicationDefinition(
+        `Application Purpose:\n${example}\nIndustry/Domain:\nRetail`,
+      );
+
+      expect(result.purpose).toBe(example);
+      expect(result.industry).toBe('Retail');
+    });
+
     it('handles missing closing backticks gracefully', () => {
       // This tests that malformed content doesn't crash
       const purpose = `Application Purpose:

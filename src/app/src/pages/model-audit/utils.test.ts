@@ -104,6 +104,7 @@ describe('hasModelAuditFindings', () => {
     { failed_checks: 0, failedChecks: 1 },
     { failed_checks: 1, failedChecks: 0 },
     { failed_checks: 1, failedChecks: 2 },
+    { failed_checks: Number.NaN, failedChecks: 1 },
   ])('treats a positive failure count in either naming variant as findings: %j', (results) => {
     expect(hasModelAuditFindings(results)).toBe(true);
   });

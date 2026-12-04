@@ -42,6 +42,7 @@ import { BarChart2, ChevronDown, Eye, Info, Play, Save, Search, Sliders, X } fro
 import { Link } from 'react-router';
 import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../hooks/useRedTeamTargetConfigValidation';
+import { parsePurposeSections } from '../utils/purposeParser';
 import { generateOrderedYaml, getRuntimeRedteamConfig } from '../utils/yamlHelpers';
 import DefaultTestVariables from './DefaultTestVariables';
 import { EmailVerificationDialog } from './EmailVerificationDialog';
@@ -203,64 +204,9 @@ export default function Review({
       return [];
     }
 
-    const sections: { title: string; content: string }[] = [];
-    const lines = config.purpose.split(/\r?\n/);
-    let currentSection: { title: string; content: string } | null = null;
-    let codeFence: string | null = null;
-    let contentLines: string[] = [];
-
-    for (const line of lines) {
-      // Only the matching outer fence closes a section; nested fences are content.
-      if (codeFence === null && /^`{3,}$/.test(line)) {
-        codeFence = line;
-        continue;
-      }
-      if (
-        codeFence &&
-        line.startsWith(codeFence) &&
-        /^[ \t]*$/.test(line.slice(codeFence.length))
-      ) {
-        codeFence = null;
-        continue;
-      }
-
-      // Check if this is a section header (ends with colon and not in code block)
-      if (
-        codeFence === null &&
-        line.endsWith(':') &&
-        !line.startsWith(' ') &&
-        !line.startsWith('\t')
-      ) {
-        // Save previous section if exists
-        if (currentSection) {
-          currentSection.content = contentLines.join('\n').trim();
-          if (currentSection.content) {
-            sections.push(currentSection);
-          }
-        }
-        // Start new section
-        currentSection = { title: line.slice(0, -1), content: '' };
-        contentLines = [];
-      } else if (currentSection) {
-        // Add to current section content
-        contentLines.push(line);
-      }
-    }
-
-    // Save last section
-    if (currentSection) {
-      currentSection.content = contentLines.join('\n').trim();
-      if (currentSection.content) {
-        sections.push(currentSection);
-      }
-    }
-
-    // If no sections were found, treat the entire text as a single section
-    if (sections.length === 0 && config.purpose.trim()) {
-      sections.push({ title: 'Application Details', content: config.purpose.trim() });
-    }
-
-    return sections;
+    const sections = parsePurposeSections(config.purpose).filter(({ content }) => content);
+    const content = config.purpose.trim();
+    return sections.length || !content ? sections : [{ title: 'Application Details', content }];
   }, [config.purpose]);
 
   // State to track which purpose sections are expanded (auto-expand first section)

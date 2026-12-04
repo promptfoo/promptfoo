@@ -1480,12 +1480,10 @@ Application Details:
           } as any;
         }
         if (url.startsWith('/eval/job/')) {
-          return {
-            json: async () => ({
-              status: 'running',
-              logs: ['Running tests...'],
-            }),
-          } as any;
+          return Response.json({
+            status: 'in-progress',
+            logs: ['Running tests...'],
+          });
         }
         return { json: async () => ({}) } as any;
       });

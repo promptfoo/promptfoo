@@ -5,12 +5,9 @@ import { BLOB_MAX_SIZE, isSafeInlineBlobMimeType, recordBlobReference, storeBlob
 import { BLOB_HASH_REGEX, collectBlobHashes } from '../blobs/blobRefs';
 import { getDb } from '../database/index';
 import { evalsTable } from '../database/tables';
-import {
-  createOpenAIEvalsId,
-  IMPORT_SOURCE_OPENAI_EVALS,
-  type OpenAIEvalsImportResult,
-  parseImportFile,
-} from '../importers';
+import { createOpenAIEvalsId } from '../importers/openaiEvals/convert';
+import { parseImportFile } from '../importers/parse';
+import { IMPORT_SOURCE_OPENAI_EVALS } from '../importers/types';
 import logger from '../logger';
 import Eval, { createEvalId } from '../models/eval';
 import { notifyEvaluationChanged, notifyEvaluationsDeleted } from '../models/evalMutation';
@@ -21,6 +18,7 @@ import { sha256 } from '../util/createHash';
 import { sanitizeTracingConfigForPersistence } from '../util/sanitizer';
 import type { Command } from 'commander';
 
+import type { OpenAIEvalsImportResult } from '../importers/openaiEvals/types';
 import type {
   EvaluateResult,
   EvaluateSummaryV2,
@@ -36,12 +34,14 @@ function extractEvalId(evalData: any): string | undefined {
 
 async function findExistingOpenAIEval(data: OpenAIEvalsImportResult): Promise<Eval | undefined> {
   const { format, runIds } = data.config.metadata.openaiEvalsImport;
+  const sortedRunIds = [...runIds].sort();
   const matches = (saved: Eval) => {
     const identity = saved.config.metadata?.openaiEvalsImport;
     return (
       identity?.format === format &&
       Array.isArray(identity.runIds) &&
-      JSON.stringify([...identity.runIds].sort()) === JSON.stringify([...runIds].sort())
+      identity.runIds.length === sortedRunIds.length &&
+      [...identity.runIds].sort().every((id, index) => id === sortedRunIds[index])
     );
   };
 

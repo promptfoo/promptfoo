@@ -24,6 +24,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tool
 import { cn } from '@app/lib/utils';
 import {
   getIssueFilePath,
+  getModelAuditFailedChecks,
   getSeverityLabel,
   hasModelAuditFindings,
   isCriticalSeverity,
@@ -104,8 +105,8 @@ export default function ResultsTab({
   // Compute check counts
   const checksTotal = totalChecks ?? scanResults.total_checks ?? scanResults.totalChecks ?? 0;
   const checksPassed = passedChecks ?? scanResults.passed_checks ?? scanResults.passedChecks ?? 0;
-  const checksFailed = failedChecks ?? scanResults.failed_checks ?? scanResults.failedChecks ?? 0;
-  const hasFindings = hasModelAuditFindings(scanResults);
+  const checksFailed = getModelAuditFailedChecks(scanResults, failedChecks);
+  const hasFindings = hasModelAuditFindings(scanResults, failedChecks);
 
   // Filter issues
   const filteredIssues = useMemo(() => {
