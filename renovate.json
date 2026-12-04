@@ -436,7 +436,7 @@
     },
     {
       "description": "Update Python dependencies monthly in separate branches for each example",
-      "matchManagers": ["pip_requirements", "pep621"],
+      "matchManagers": ["pip_requirements", "pep621", "poetry"],
       "matchFileNames": ["examples/**/requirements*.txt", "examples/**/pyproject.toml"],
       "additionalBranchPrefix": "{{packageFileDir}}-",
       "groupName": null,
@@ -446,12 +446,13 @@
     },
     {
       "description": "Keep FastAPI examples below OpenTelemetry API 1.46 until FastAPI supports its keyword-only logger arguments",
-      "matchManagers": ["pep621", "pip_requirements"],
+      "matchDatasources": ["pypi"],
       "matchFileNames": [
         "examples/redteam-api-top-10/pyproject.toml",
         "examples/integration-browser/headless/requirements.txt"
       ],
       "matchPackageNames": ["opentelemetry-api"],
+      "matchCurrentValue": "/<\\s*1\\.46(?:\\.0)?\\s*(?:,|$)/",
       "allowedVersions": "<1.46"
     },
     {
