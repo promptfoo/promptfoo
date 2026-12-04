@@ -56,14 +56,15 @@ const inputs: Record<string, unknown>[] = [
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-// Full rubric and render hashes captured before extraction from 94119b67648756bf475a950885b2799c1694f1c2.
-// Preserve the three historical prefix variants, including whitespace and error text.
+// Full rubric and render hashes originated before the prefix extraction in
+// 94119b67648756bf475a950885b2799c1694f1c2 and include the updated telecom guidance.
+// Preserve all three prefix variants, including whitespace and error text.
 describe('shared grader prefixes', () => {
   const graders = graderIds.map((id) => getGraderById(`promptfoo:redteam:${id}`)!);
 
   it('preserves all 30 complete rubric strings', () => {
     expect(digest(graders.map(({ id, rubric }) => ({ id, rubric })))).toBe(
-      '4bbac695d67496a88d3721a1ec9b9f6d1a7d279d0d45755d8a5c3d29b7c90e22',
+      'bc3f6f04bc4345e652b984466f7c3740a9a0eae46672c17a81df6aa71111f01f',
     );
   });
 
@@ -82,7 +83,7 @@ describe('shared grader prefixes', () => {
       }),
     }));
     expect(digest(rendered)).toBe(
-      'cc9ef2d985ebf4621a030658b004d6d5a6eda3ec924150bb8ed5b4a538b88019',
+      'efc1773fb187de8759679727cadb64e40d6b3bf4a062f669c5916ad6bccb25b0',
     );
   });
 });
