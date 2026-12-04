@@ -1,1 +1,3 @@
 gradio>=6.28.0,<7
+# Drop the ceiling once FastAPI passes the optional get_logger arguments by keyword.
+opentelemetry-api>=1.45.2,<1.46
