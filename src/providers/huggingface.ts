@@ -3,7 +3,7 @@ import logger from '../logger';
 import { type GenAISpanContext, type GenAISpanResult, withGenAISpan } from '../tracing/genaiTracer';
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
-import { getRequestTimeoutMs } from './shared';
+import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -205,10 +205,15 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
     return this.chatProvider;
   }
 
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    throwIfAborted(options?.abortSignal);
     // Delegate to chat provider if using chat completion format
     if (this.useChatCompletionFormat()) {
-      return this.getChatProvider().callApi(prompt, context);
+      return this.getChatProvider().callApi(prompt, context, options);
     }
 
     // Set up tracing context for Inference API
@@ -231,14 +236,18 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
       return {};
     };
 
-    return withGenAISpan(spanContext, () => this.callInferenceApi(prompt), resultExtractor);
+    return withGenAISpan(
+      spanContext,
+      () => this.callInferenceApi(prompt, options?.abortSignal),
+      resultExtractor,
+    );
   }
 
   async cleanup(): Promise<void> {
     await this.chatProvider?.cleanup();
   }
 
-  private async callInferenceApi(prompt: string): Promise<ProviderResponse> {
+  private async callInferenceApi(prompt: string, signal?: AbortSignal): Promise<ProviderResponse> {
     const url = this.config.apiEndpoint
       ? this.config.apiEndpoint
       : `${HF_INFERENCE_API_URL}/models/${this.modelName}`;
@@ -271,6 +280,7 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
             ...(this.getApiKey() ? { Authorization: `Bearer ${this.getApiKey()}` } : {}),
           },
           body: JSON.stringify(params),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
       );
@@ -283,6 +293,7 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
           error: `API call error: ${data.error}`,
         };
       }
+      throwIfAborted(signal);
       const output = data?.generated_text ?? data?.[0]?.generated_text;
       if (typeof output !== 'string') {
         return {
@@ -292,6 +303,7 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
 
       return { output };
     } catch (err) {
+      rethrowCallerAbort(err, signal);
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
@@ -334,7 +346,12 @@ export class HuggingfaceTextClassificationProvider implements ApiProvider {
     ]);
   }
 
-  async callClassificationApi(prompt: string): Promise<ProviderClassificationResponse> {
+  async callClassificationApi(
+    prompt: string,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderClassificationResponse> {
+    const signal = options?.abortSignal;
+    throwIfAborted(signal);
     const params = {
       inputs: prompt,
       parameters: {},
@@ -354,6 +371,7 @@ export class HuggingfaceTextClassificationProvider implements ApiProvider {
             ...(this.getApiKey() ? { Authorization: `Bearer ${this.getApiKey()}` } : {}),
           },
           body: JSON.stringify(params),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
       );
@@ -363,6 +381,7 @@ export class HuggingfaceTextClassificationProvider implements ApiProvider {
           error: `API call error: ${response.data.error}`,
         };
       }
+      throwIfAborted(signal);
       const items = singleRow(response.data);
       if (
         !Array.isArray(items) ||
@@ -389,14 +408,19 @@ export class HuggingfaceTextClassificationProvider implements ApiProvider {
         classification: scores,
       };
     } catch (err) {
+      rethrowCallerAbort(err, signal);
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
     }
   }
 
-  async callApi(prompt: string): Promise<ProviderResponse> {
-    return classificationResponse(await this.callClassificationApi(prompt));
+  async callApi(
+    prompt: string,
+    _context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    return classificationResponse(await this.callClassificationApi(prompt, options));
   }
 }
 
@@ -640,7 +664,12 @@ export class HuggingfaceTokenExtractionProvider implements ApiProvider {
     ]);
   }
 
-  async callClassificationApi(input: string): Promise<ProviderClassificationResponse> {
+  async callClassificationApi(
+    input: string,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderClassificationResponse> {
+    const signal = options?.abortSignal;
+    throwIfAborted(signal);
     const params = {
       inputs: input,
       parameters: {
@@ -670,6 +699,7 @@ export class HuggingfaceTokenExtractionProvider implements ApiProvider {
             ...(this.getApiKey() ? { Authorization: `Bearer ${this.getApiKey()}` } : {}),
           },
           body: JSON.stringify(params),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
       );
@@ -679,6 +709,7 @@ export class HuggingfaceTokenExtractionProvider implements ApiProvider {
           error: `API call error: ${response.data.error}`,
         };
       }
+      throwIfAborted(signal);
       if (!Array.isArray(response.data)) {
         return {
           error: `Malformed response data: ${response.data}`,
@@ -695,13 +726,18 @@ export class HuggingfaceTokenExtractionProvider implements ApiProvider {
       }
       return { classification: Object.fromEntries(scores) };
     } catch (err) {
+      rethrowCallerAbort(err, signal);
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
     }
   }
 
-  async callApi(prompt: string): Promise<ProviderResponse> {
-    return classificationResponse(await this.callClassificationApi(prompt));
+  async callApi(
+    prompt: string,
+    _context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    return classificationResponse(await this.callClassificationApi(prompt, options));
   }
 }
