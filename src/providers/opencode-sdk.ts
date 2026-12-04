@@ -498,7 +498,7 @@ interface OpenCodeSessionPath {
 interface OpenCodeSessionHandle {
   id: string;
   query?: OpenCodeSessionQuery;
-  cancelledDeletion?: Promise<boolean>;
+  deletion?: Promise<boolean>;
 }
 
 interface OpenCodePreparedCall {
@@ -1474,10 +1474,27 @@ export class OpenCodeSDKProvider implements ApiProvider {
     if (!client.session.abort) {
       throw new Error('OpenCode SDK does not expose session cancellation');
     }
+    const abort = client.session.abort.bind(client.session);
+    const result = await this.withProcessDeadline((signal) =>
+      this.opencodeModule?.apiVersion === 'v2'
+        ? abort(parameters, { signal })
+        : abort({ ...parameters, signal }),
+    );
+    const envelope = asRecord(result);
+    if (
+      result !== true &&
+      (envelope?.data !== true || envelope.error || asRecord(envelope.response)?.ok === false)
+    ) {
+      throw new Error('OpenCode did not acknowledge session cancellation');
+    }
+  }
+
+  // Allow ordinary requests to settle. Process exit imposes a deadline on
+  // requests already in flight as well as requests started during cancellation.
+  private async withProcessDeadline<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const controller = new AbortController();
     const processSignal = this.processTermination.signal;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    // A live session may be reused only after cancellation settles. Process exit is bounded.
     const startDeadline = () => {
       timer = setTimeout(() => controller.abort(), SESSION_ABORT_TIMEOUT_MS);
     };
@@ -1487,18 +1504,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
       processSignal.addEventListener('abort', startDeadline, { once: true });
     }
     try {
-      const request =
-        this.opencodeModule?.apiVersion === 'v2'
-          ? client.session.abort(parameters, { signal: controller.signal })
-          : client.session.abort({ ...parameters, signal: controller.signal });
-      const result = await waitForPromiseWithAbort(request, controller.signal);
-      const envelope = asRecord(result);
-      if (
-        result !== true &&
-        (envelope?.data !== true || envelope.error || asRecord(envelope.response)?.ok === false)
-      ) {
-        throw new Error('OpenCode did not acknowledge session cancellation');
-      }
+      return await waitForPromiseWithAbort(run(controller.signal), controller.signal);
     } finally {
       processSignal.removeEventListener('abort', startDeadline);
       clearTimeout(timer);
@@ -1866,24 +1872,6 @@ export class OpenCodeSDKProvider implements ApiProvider {
     }
   }
 
-  private buildDeleteSessionParameters(session: OpenCodeSessionHandle): Record<string, unknown> {
-    if (!this.opencodeModule) {
-      throw new Error('OpenCode SDK module is not loaded');
-    }
-
-    if (this.opencodeModule.apiVersion === 'v2') {
-      return {
-        sessionID: session.id,
-        ...session.query,
-      };
-    }
-
-    return {
-      path: getSessionPath(session.id),
-      query: session.query,
-    };
-  }
-
   private async deleteSession(
     session: OpenCodeSessionHandle,
     client: OpenCodeClient | undefined,
@@ -1892,7 +1880,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
     if (!client?.session?.delete) {
       throw new Error('OpenCode SDK does not expose session deletion');
     }
-    const parameters = this.buildDeleteSessionParameters(session);
+    const parameters = this.buildSessionParameters(session.id, session.query);
     const result = await (signal
       ? this.opencodeModule?.apiVersion === 'v2'
         ? client.session.delete(parameters, { signal })
@@ -1911,50 +1899,26 @@ export class OpenCodeSDKProvider implements ApiProvider {
     }
   }
 
-  private deleteCancelledSession(
-    session: OpenCodeSessionHandle,
-    client: OpenCodeClient | undefined,
-  ): Promise<boolean> {
-    if (!session.cancelledDeletion) {
-      const signal = AbortSignal.timeout(SESSION_ABORT_TIMEOUT_MS);
-      session.cancelledDeletion = waitForPromiseWithAbort(
-        this.deleteSession(session, client, signal),
-        signal,
-      ).then(
-        () => true,
-        (error) => {
-          logger.debug('Failed to delete cancelled OpenCode session', {
-            error: this.formatCallError(error, this.config),
-          });
-          return false;
-        },
-      );
-    }
-    return session.cancelledDeletion;
-  }
-
-  private async cleanupEphemeralSession(
+  private deleteSessionOnce(
     session: OpenCodeSessionHandle,
     client: OpenCodeClient | undefined,
     config: OpenCodeSDKConfig,
-  ): Promise<void> {
-    try {
-      if (this.processTermination.signal.aborted) {
-        if (!(await this.deleteCancelledSession(session, client))) {
-          this.sessionsForCleanup.add(session);
-        }
-      } else {
-        await this.deleteSession(session, client);
-      }
-    } catch (error) {
-      this.sessionsForCleanup.add(session);
-      logger.debug('Failed to delete non-persistent session', {
-        error: this.formatCallError(error, config),
-      });
-    }
+  ): Promise<boolean> {
+    // Shutdown and the call's finally block can both try to delete a new session.
+    return (session.deletion ??= this.withProcessDeadline((signal) =>
+      this.deleteSession(session, client, signal),
+    ).then(
+      () => true,
+      (error) => {
+        logger.debug('Failed to delete OpenCode session', {
+          error: this.formatCallError(error, config),
+        });
+        return false;
+      },
+    ));
   }
 
-  private buildAbortSessionParameters(
+  private buildSessionParameters(
     sessionId: string,
     sessionQuery: OpenCodeSessionQuery | undefined,
   ): Record<string, unknown> {
@@ -2128,6 +2092,9 @@ export class OpenCodeSDKProvider implements ApiProvider {
       );
       // A trace restart must preserve failed ephemeral deletions for explicit cleanup.
       await this.shutdown();
+      if (this.server) {
+        throw new Error('Failed to stop the OpenCode server before restarting it');
+      }
     }
     if (this.clientInitialization !== undefined) {
       return this.clientInitialization;
@@ -2305,7 +2272,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
       if (processSignal) {
         const discard = async () => {
           this.sessionsForCleanup.add(session);
-          if (await this.deleteCancelledSession(session, client)) {
+          if (await this.deleteSessionOnce(session, client, config)) {
             this.sessionsForCleanup.delete(session);
             if (this.sessions.get(sessionCacheKey) === session) {
               this.sessions.delete(sessionCacheKey);
@@ -2850,7 +2817,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
             remote ||
             (abortSignal && client.session.abort && this.opencodeModule?.apiVersion === 'v2')
           ) {
-            const abortParams = this.buildAbortSessionParameters(
+            const abortParams = this.buildSessionParameters(
               session.sessionId,
               session.sessionQuery,
             );
@@ -2908,7 +2875,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
           releaseRemoteSession?.();
           releaseRemoteSession = undefined;
 
-          if (abortSignal?.aborted || processSignal.aborted) {
+          if (remoteSignal.aborted) {
             return { error: 'OpenCode SDK call aborted' };
           }
 
@@ -2926,20 +2893,19 @@ export class OpenCodeSDKProvider implements ApiProvider {
           // skipped whenever the skill tool is denied and no skill parts can exist.
           let allSessionParts: OpenCodePromptPart[] = [];
           if (this.isSkillToolEnabled(config)) {
-            const historySignal = transportSignal;
             try {
               allSessionParts = await this.fetchCurrentPromptParts(
                 client,
                 session,
                 response,
-                historySignal,
+                transportSignal,
               );
             } catch (error) {
               logger.debug('[OpenCode SDK] Could not fetch session history for skill tracking', {
                 error: this.formatCallError(error, config),
               });
             }
-            if (historySignal?.aborted) {
+            if (transportSignal?.aborted) {
               return { error: 'OpenCode SDK call aborted' };
             }
           }
@@ -2958,8 +2924,11 @@ export class OpenCodeSDKProvider implements ApiProvider {
           }
           releaseCreation?.();
           releaseRemoteSession?.();
-          if (ephemeralSession) {
-            await this.cleanupEphemeralSession(ephemeralSession, sessionClient, config);
+          if (
+            ephemeralSession &&
+            !(await this.deleteSessionOnce(ephemeralSession, sessionClient, config))
+          ) {
+            this.sessionsForCleanup.add(ephemeralSession);
           }
         }
       });

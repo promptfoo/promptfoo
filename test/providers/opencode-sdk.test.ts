@@ -1734,9 +1734,10 @@ describe('OpenCodeSDKProvider', () => {
 
         await provider.callApi('Test prompt');
 
-        expect(mockSessionDelete).toHaveBeenCalledWith({
-          sessionID: 'test-session-123',
-        });
+        expect(mockSessionDelete).toHaveBeenCalledWith(
+          { sessionID: 'test-session-123' },
+          { signal: expect.any(AbortSignal) },
+        );
       });
 
       it('should swallow delete errors for non-persistent sessions', async () => {
@@ -1748,7 +1749,7 @@ describe('OpenCodeSDKProvider', () => {
         const result = await provider.callApi('Test prompt');
 
         expect(result.output).toBe('Test response');
-        expect(debugSpy).toHaveBeenCalledWith('Failed to delete non-persistent session', {
+        expect(debugSpy).toHaveBeenCalledWith('Failed to delete OpenCode session', {
           error: 'delete failed',
         });
 
@@ -2644,6 +2645,46 @@ describe('OpenCodeSDKProvider', () => {
       await provider.cleanup();
       expect(mockSessionDelete).toHaveBeenCalledTimes(2);
     });
+
+    it.each([
+      ['v1', 'remote'],
+      ['v2', 'remote'],
+      ['v2', 'local'],
+    ] as const)(
+      'bounds an in-flight %s %s ephemeral deletion when process shutdown starts',
+      async (apiVersion, transport) => {
+        const registry = isolateProcessRegistry();
+        await useApiVersion(apiVersion);
+        const deleting = createDeferred<AbortSignal>();
+        mockSessionDelete.mockImplementationOnce((parameters, options) => {
+          deleting.resolve(options?.signal ?? parameters.signal);
+          return new Promise(() => {});
+        });
+        const provider = new OpenCodeSDKProvider({
+          config: { baseUrl: transport === 'remote' ? 'http://remote.test' : undefined },
+        });
+        const call = registry.withProvider(provider, () => provider.callApi('completed prompt'));
+        const signal = await deleting.promise;
+        vi.useFakeTimers();
+        try {
+          const completed = vi.fn();
+          const shutdown = registry.shutdownForProcess().then(completed);
+          await vi.advanceTimersByTimeAsync(1000);
+          expect(signal?.aborted).toBe(true);
+          await shutdown;
+          expect(completed).toHaveBeenCalledOnce();
+          await expect(call).resolves.toMatchObject({ output: 'Test response' });
+          if (transport === 'remote') {
+            await provider.cleanup();
+            expect(mockSessionDelete).toHaveBeenCalledTimes(2);
+          } else {
+            expect(mockServerClose).toHaveBeenCalledOnce();
+          }
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
 
     it.each(['v1', 'v2'] as const)(
       'bounds unacknowledged %s process cancellation with a fresh transport',
@@ -5075,15 +5116,20 @@ describe('OpenCodeSDKProvider', () => {
             ...contextWith(undefined),
             prompt: { raw: '', label: '', config: { working_dir: '/ordinary' } },
           });
-          const isolated = provider.callApi('Hello', {
-            ...contextWith(undefined),
-            prompt: { raw: '', label: '', config: { working_dir: '/isolated' } },
-          });
           await initialized.promise;
+          const isolated = expect(
+            provider.callApi('Hello', {
+              ...contextWith(undefined),
+              prompt: { raw: '', label: '', config: { working_dir: '/isolated' } },
+            }),
+          ).rejects.toThrow('cannot isolate OpenCode');
           release.resolve();
-          const results = await Promise.all([ordinary, isolated]);
-          expect(results[0].error).toContain('Session creation stopped by fixture');
-          expect(results[1].error).toContain('cannot isolate OpenCode');
+          await Promise.all([
+            isolated,
+            expect(ordinary).resolves.toMatchObject({
+              error: expect.stringContaining('Session creation stopped by fixture'),
+            }),
+          ]);
           expect(mockSessionCreate).toHaveBeenCalledTimes(1);
           expect(mockSessionPrompt).not.toHaveBeenCalled();
         };
@@ -5199,6 +5245,26 @@ describe('OpenCodeSDKProvider', () => {
 
         expect(spawnedTraceparents).toEqual([TRACEPARENT_A, TRACEPARENT_B]);
         expect(mockServerClose).toHaveBeenCalledTimes(1);
+      });
+
+      it('keeps the original server when closing it for a new trace fails', async () => {
+        captureSpawnEnv();
+        mockServerClose.mockImplementationOnce(() => {
+          throw new Error('Temporary close failure');
+        });
+        const provider = new OpenCodeSDKProvider({ config: { restart_server_per_call: true } });
+        await provider.callApi('first', contextWith(TRACEPARENT_A));
+
+        await expect(provider.callApi('second', contextWith(TRACEPARENT_B))).resolves.toMatchObject(
+          {
+            error: expect.stringContaining('Failed to stop the OpenCode server'),
+          },
+        );
+        expect(mockCreateOpencode).toHaveBeenCalledOnce();
+        expect(mockSessionPrompt).toHaveBeenCalledOnce();
+
+        await provider.cleanup();
+        expect(mockServerClose).toHaveBeenCalledTimes(2);
       });
 
       it('finishes session deletion before replacing the server for the next call', async () => {
