@@ -506,7 +506,7 @@ const smokeCases: SmokeCase[] = [
     method: 'post',
     openApiPath: '/api/eval/{evalId}/results/{id}/rating',
     path: '/api/eval/eval-1/results/result-1/rating',
-    body: {},
+    body: { pass: true, score: 1, componentResults: [null] },
     expectedStatus: 400,
   },
   {
