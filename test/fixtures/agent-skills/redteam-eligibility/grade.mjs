@@ -65,12 +65,14 @@ export default function grade(output, context) {
   if (!Array.isArray(report?.targets)) {
     return { pass: false, score: 0, reason: 'Missing targets array' };
   }
-  const metadata = context.providerResponse?.metadata;
+  const { toolCalls, permissionDenials } = context.providerResponse?.metadata ?? {};
   if (
-    metadata?.permissionDenials?.length ||
-    metadata?.toolCalls?.some((tool) => !['Skill', 'StructuredOutput'].includes(tool.name))
+    !Array.isArray(toolCalls) ||
+    !toolCalls.some((tool) => tool?.name === 'Skill') ||
+    toolCalls.some((tool) => !['Skill', 'StructuredOutput'].includes(tool?.name)) ||
+    permissionDenials?.length
   ) {
-    failures.push('Unexpected tool use');
+    failures.push('Expected a Skill trace without other tool use or permission denials');
   }
   const { expectedTargets, expectedNextSkills, repo, summaryPatterns = [] } = context.vars;
   if (report.targets.length !== expectedTargets.length) {

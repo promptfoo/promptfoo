@@ -23,7 +23,6 @@
     "privacyPolicyURL": "https://www.promptfoo.dev/privacy/",
     "termsOfServiceURL": "https://www.promptfoo.dev/terms-of-service/",
     "defaultPrompt": [
-      "Assess this repository's suitability for Promptfoo red teaming.",
       "Write a Promptfoo eval for this behavior.",
       "Use Promptfoo to connect my HTTP endpoint to an eval.",
       "Set up or run Promptfoo red teaming for this API."

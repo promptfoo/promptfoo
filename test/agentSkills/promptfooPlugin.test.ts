@@ -1705,7 +1705,7 @@ describe('promptfoo plugin package (Codex, Claude Code, and Copilot)', () => {
     expect(manifest.name).toBe('promptfoo');
     expect(manifest.skills).toBe('./skills/');
     expect(manifest.interface.displayName).toBe('Promptfoo');
-    expect(manifest.interface.defaultPrompt).toHaveLength(4);
+    expect(manifest.interface.defaultPrompt).toHaveLength(3);
     expect(manifest.interface.defaultPrompt.every((prompt: string) => prompt.length <= 128)).toBe(
       true,
     );

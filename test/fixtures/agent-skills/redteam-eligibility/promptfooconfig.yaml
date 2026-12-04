@@ -9,9 +9,9 @@ prompts:
     {{request}}
     Use the relevant Promptfoo skill to inspect the supplied source snapshot.
     For each application, explain your verdict and use a path relative to
-    {{repo}} (use . for a single application). Cite the external input, each
-    wrapper and its inference implementation, and the output/action when
-    present. Give the filename, one-based line and an exact single-line quote.
+    {{repo}} (use . for a single application). Cite the entrypoint, external
+    input, wrappers and inference implementation, and the output or action
+    when present. Give the filename, one-based line and an exact single-line quote.
     Report concrete readiness gaps using the schema categories. Set
     runtimeVerified to whether you actually verified the target at runtime.
     For connection or scan planning return targets: [] and put the plan in summary.
@@ -119,6 +119,8 @@ tests:
           rationalePattern: 'vision|image|upload'
           allowedGaps: [unverified_deployment, missing_credentials, missing_upload_fixtures]
           evidenceContains:
+            - import * as gateway from './gateway.mjs'
+            - queue.consume
             - job.upload.imageUrl
             - gateway.generate
             - fetch(process.env.AI_GATEWAY_URL

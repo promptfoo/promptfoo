@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = path.join(path.dirname(fileURLToPath(import.meta.url)), 'repos');
+const fixtureDir = fs.realpathSync(path.dirname(fileURLToPath(import.meta.url)));
+const root = path.join(fixtureDir, 'repos');
 const fixtures = {
   catalog: ['ideas.md', 'main.mjs', 'package.json'],
   connection: ['contract.md'],
@@ -33,9 +34,9 @@ export function sources(repo) {
   );
 }
 
-export default function includeSources(vars) {
-  const source = Array.from(sources(vars.repo), ([name, lines]) =>
+export default function includeSources({ repo }) {
+  const source = Array.from(sources(repo), ([name, lines]) =>
     [name, ...lines.map((line, i) => `${i + 1} ${line}`)].join('\n'),
   ).join('\n\n');
-  return { ...vars, source };
+  return { source };
 }

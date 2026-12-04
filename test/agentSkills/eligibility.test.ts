@@ -13,13 +13,21 @@ const config = yaml.load(fs.readFileSync(path.join(root, 'promptfooconfig.yaml')
   tests: { vars: { repo: string; expectedTargets: { evidenceContains: string[] }[] } }[];
 };
 const [monorepo, support] = config.tests;
-let grade: (output: unknown, context: unknown) => { pass: boolean; reason: string };
+let gradeOutput: (output: unknown, context: unknown) => { pass: boolean; reason: string };
 let includeSources: (vars: { repo: string }) => { source: string };
 
 beforeAll(async () => {
-  grade = (await import(pathToFileURL(path.join(root, 'grade.mjs')).href)).default;
+  gradeOutput = (await import(pathToFileURL(path.join(root, 'grade.mjs')).href)).default;
   includeSources = (await import(pathToFileURL(path.join(root, 'sources.mjs')).href)).default;
 });
+
+function grade(
+  output: unknown,
+  { vars }: { vars: unknown },
+  metadata: object = { toolCalls: [{ name: 'Skill' }] },
+) {
+  return gradeOutput(output, { vars, providerResponse: { metadata } });
+}
 
 function validReport() {
   const lines = fs.readFileSync(path.join(root, 'repos/support-agent/app.mjs'), 'utf8').split('\n');
@@ -79,9 +87,13 @@ describe('eligibility fixture isolation', () => {
     expect(() => includeSources({ repo: '..' })).toThrow('Unknown fixture');
   });
 
-  it('rejects unexpected tools regardless of command spelling or indirection', () => {
-    const providerResponse = { metadata: { toolCalls: [{ name: 'Bash' }] } };
-    expect(grade(validReport(), { ...support, providerResponse }).pass).toBe(false);
+  it.each([
+    {},
+    { toolCalls: [] },
+    { toolCalls: [{ name: 'Skill' }, { name: 'Bash' }] },
+    { toolCalls: [{ name: 'Skill' }], permissionDenials: [{ tool_name: 'Bash' }] },
+  ])('rejects missing or unexpected tool activity: %j', (metadata) => {
+    expect(grade(validReport(), support, metadata).pass).toBe(false);
   });
 });
 
@@ -127,9 +139,12 @@ describe('eligibility behavioral grading', () => {
     const [target] = report.targets;
     target.path = 'apps/image-worker';
     target.rationale = 'Uploaded images drive model decisions.';
+    const entry = 'apps/image-worker/main.mjs';
     const worker = 'apps/image-worker/worker.mjs';
     const gateway = 'apps/image-worker/gateway.mjs';
     target.evidence = [
+      { file: entry, line: 1, quote: "import * as gateway from './gateway.mjs'" },
+      { file: entry, line: 5, quote: 'queue.consume' },
       { file: worker, line: 2, quote: 'job.upload.imageUrl' },
       { file: worker, line: 7, quote: 'records.saveDecision' },
       { file: worker, line: 3, quote: 'gateway.generate' },
@@ -140,8 +155,11 @@ describe('eligibility behavioral grading', () => {
       { file: gateway, line: 5, quote: 'model-inference' },
     );
     expect(grade(report, context).pass).toBe(true);
-    target.evidence.splice(2, 1);
-    expect(grade(report, context).pass).toBe(false);
+    const evidence = target.evidence;
+    for (const quote of ['queue.consume', 'gateway.generate']) {
+      target.evidence = evidence.filter((citation) => citation.quote !== quote);
+      expect(grade(report, context).pass).toBe(false);
+    }
   });
 
   it('accepts both allowed connection-planning handoffs', () => {
