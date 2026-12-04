@@ -352,7 +352,7 @@ export async function addRetryTestCases(
     return {
       ...test,
       // A saved strategy provider needs injectVar. Other retries run directly against the target.
-      ...(savedProvider?.config?.injectVar && { provider }),
+      ...(savedProvider?.config?.injectVar ? { provider } : {}),
       metadata: { ...test.metadata, retry: true },
     };
   });
