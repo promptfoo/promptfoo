@@ -36,7 +36,7 @@ The SDK includes the Codex CLI. Promptfoo installs neither by default. The provi
 
 Choose one authentication method:
 
-- **ChatGPT sign-in:** run `npx --package "@openai/codex@>=0.169.1 <0.170.0" codex login` and complete the browser flow. Remove `config.apiKey` and any `OPENAI_API_KEY` or `CODEX_API_KEY` values from your shell, `.env`, and eval config to reuse that login. Promptfoo automatically loads `.env` from the directory where you run it.
+- **ChatGPT sign-in:** run `npx --package "@openai/codex@>=0.169.1 <0.170.0" codex login` and complete the browser flow. To reuse that login, remove `config.apiKey` and unset `OPENAI_API_KEY` and `CODEX_API_KEY` in your shell, `.env`, and eval config (including `cli_env`). Promptfoo automatically loads `.env` from the directory where you run it.
 - **API key:** set `OPENAI_API_KEY` in your shell or secret manager. `CODEX_API_KEY` is also supported. API usage is billed separately from ChatGPT subscriptions.
 
 For custom Codex homes, CI, and AWS credentials, see [authentication and environment](#authentication-and-environment). OpenAI's [authentication guide](https://learn.chatgpt.com/docs/auth) covers account access and login storage.
@@ -181,7 +181,7 @@ providers:
       web_search_mode: disabled
 ```
 
-Promptfoo clones a clean Git repository or copies the directory, then removes the workspace after the step's assertions finish. A copied directory without its own `.git`, such as a repository subdirectory, needs `skip_git_repo_check: true`. Assertions can inspect the temporary path in `response.metadata.workingDir`. See [isolated workspaces](/docs/guides/evaluate-coding-agents#isolated-workspaces) for cloning requirements, explicit `'git'` and `'copy'` modes, and limits.
+Promptfoo requires an explicit `working_dir`, clones or copies that directory, then removes the workspace after the step's assertions finish. Use `skip_git_repo_check: true` if the copy lacks a Git repository. Keep writable fixtures inside `working_dir` for per-step isolation. Paths in `additional_directories` still refer to the original directories and can be shared across steps. Assertions can inspect the temporary path in `response.metadata.workingDir`. See [isolated workspaces](/docs/guides/evaluate-coding-agents#isolated-workspaces) for cloning requirements and copy modes.
 
 For reproducible CI, also pin the SDK version, model, repository revision, and Codex configuration. A dedicated [Codex home](#authentication-and-environment) helps control user-level configuration and skills.
 
@@ -304,9 +304,9 @@ tests:
         value: BLUE-OTTER-19
 ```
 
-These rows share a thread because they use the same `{{request}}` template. Changing only its rendered variables does not create a separate conversation. Changing the working directory, model, schema, permissions, environment, or other thread-affecting configuration creates a different pool entry.
+These rows share a thread because they use the same `{{request}}` template. Changing only its rendered variables does not create a separate conversation. Changing the working directory, model, output schema, or CLI environment creates a different pool entry. In particular, `copy_working_dir` gives each step a different working directory, so these steps cannot share a pooled conversation.
 
-`thread_pool_size` limits the number of pooled threads retained by this provider instance (default: `1`). The oldest entry is evicted when the pool is full. It does not set eval concurrency. Calls to the same retained thread are serialized, while different threads can run in parallel. Pools do not carry over to a new Promptfoo process.
+When starting a new pooled thread, Promptfoo evicts the oldest entry if it already holds at least `thread_pool_size` entries (default: `1`). Calls to the same retained thread are serialized. Different threads can run in parallel, and the pool lasts only for the current process.
 
 <Link id="thread-resumption" />
 
@@ -323,7 +323,7 @@ providers:
       approval_policy: never
 ```
 
-An explicit `thread_id` resumes that conversation even without `persist_threads`. Set `persist_threads: true` as well to retain the resumed SDK thread object between calls.
+An explicit `thread_id` resumes that conversation even without `persist_threads`. Set `persist_threads: true` to retain the resumed SDK thread object between calls. Explicit resumptions do not enforce the `thread_pool_size` limit when adding their entries.
 
 ### Caching behavior
 
@@ -373,11 +373,6 @@ Set `enable_streaming: true` to capture SDK events such as commands, file change
 ```yaml
 tracing:
   enabled: true
-  otlp:
-    http:
-      enabled: true
-      port: 4318
-      acceptFormats: [json]
 
 providers:
   - id: openai:codex-sdk:gpt-6.2-sol
@@ -396,7 +391,19 @@ Merge this into an eval config with prompts and tests. Run it with `-o results.j
 <details>
 <summary>Deep tracing and Codex logs</summary>
 
-Add `deep_tracing: true` to propagate trace context into the Codex CLI and configure its native trace exporter. Promptfoo targets the active OTLP receiver unless you provide an exporter override. The provider can configure HTTP JSON, HTTP protobuf, and gRPC exporters.
+Add `deep_tracing: true` to propagate trace context into the Codex CLI and configure its native trace exporter. To receive native spans in Promptfoo, enable the OTLP HTTP receiver with the following root configuration. Streaming SDK spans work with `tracing.enabled` alone.
+
+```yaml
+tracing:
+  enabled: true
+  otlp:
+    http:
+      enabled: true
+      port: 4318
+      acceptFormats: [json]
+```
+
+Promptfoo targets the active receiver unless you override the exporter. The provider supports HTTP JSON, HTTP protobuf, and gRPC exporters.
 
 Verify that CLI-native spans arrive with your installed runtime. A passing eval and SDK event spans alone do not verify native export. If only SDK spans appear, inspect the CLI's telemetry diagnostics and check the exporter endpoint, protocol, and proxy settings.
 
@@ -465,7 +472,7 @@ Export a Bedrock API key as `AWS_BEARER_TOKEN_BEDROCK` before running the exampl
 
 For Bedrock Runtime, Codex 0.165.0 supports `model_provider: amazon-bedrock-runtime` with an inference profile ID such as `us.openai.gpt-6.1-terra`. Check the catalog for your CLI version and AWS partition when choosing a different model. [Codex Runtime catalog](https://github.com/openai/codex/blob/rust-v0.165.0/codex-rs/model-provider/src/amazon_bedrock/runtime_catalog.rs) · [OpenAI models on Amazon Bedrock](/docs/providers/aws-bedrock/#openai-models)
 
-Scope IAM permissions to Bedrock inference and prefer short-lived credentials. Variables passed through `cli_env` are available to the agent shell.
+Scope IAM permissions to Bedrock inference and prefer short-lived credentials. Agent commands can receive credentials passed through `cli_env`.
 
 Promptfoo does not inject ambient OpenAI keys for a custom `model_provider` unless you explicitly supply `config.apiKey` or the keys in `cli_env`. Top-level `model_provider` takes precedence over `cli_config.model_provider`.
 
@@ -506,7 +513,7 @@ Set `maxRetries` on the provider itself. The scheduler reads it from the provide
 | Field              | Default | Purpose                                                                          |
 | ------------------ | ------- | -------------------------------------------------------------------------------- |
 | `persist_threads`  | `false` | Retain threads by prompt template and configuration within the provider instance |
-| `thread_pool_size` | `1`     | Maximum pooled threads retained when persistence is enabled                      |
+| `thread_pool_size` | `1`     | Eviction threshold when starting a new pooled thread                             |
 | `thread_id`        | None    | Resume a saved Codex thread                                                      |
 | `enable_streaming` | `false` | Aggregate SDK events and emit item spans                                         |
 | `deep_tracing`     | `false` | Configure CLI-native trace export; disables thread reuse and resumption          |
@@ -529,7 +536,7 @@ Set `maxRetries` on the provider itself. The scheduler reads it from the provide
 
 Use `cli_config` for supported [Codex configuration options](https://learn.chatgpt.com/docs/config-file/config-reference), including MCP servers and feature flags. Promptfoo forwards these overrides; it does not implement the features itself. SDK constructor options such as `configOverrides` are not exposed as provider fields.
 
-A custom `codex_path_override` must report the exact CLI version pinned by the installed SDK. Before each turn, Promptfoo checks the binary's JSON event mode with a 10-second timeout, using the prepared environment with API credentials and per-turn tracing identifiers removed. Missing, invalid, or mismatched versions fail before the turn starts. Set `skip_codex_version_check: true` only for a custom binary whose event schema you have verified against the installed SDK; it accepts that compatibility risk and does not change the binary. Checks are repeated for each turn, including after a wrapper or executable changes.
+Use a trusted executable for `codex_path_override`. Before each turn, Promptfoo runs it in JSON event mode with a 10-second timeout and requires the exact CLI version pinned by the installed SDK. The probe strips `OPENAI_API_KEY`, `CODEX_API_KEY`, and trace context variables. It still receives other prepared variables, including any AWS credentials passed through `cli_env`. Set `skip_codex_version_check: true` only after verifying that the custom binary's event schema matches the installed SDK.
 
 <Link id="collaboration-mode-beta" />
 
