@@ -62,6 +62,28 @@ describe('resolveTestsWatchPaths', () => {
     );
   });
 
+  it('watches the literal workbook when its sheet reference also matches a file glob', async () => {
+    const workbook = path.join(base, 'literal-{a,b}.xlsx');
+    fs.copyFileSync(path.join(__dirname, '../fixtures/xlsx-xml-entities.xlsx'), workbook);
+    fs.writeFileSync(path.join(base, 'literal-a.xlsx#checksa.yaml'), '- description: sibling');
+
+    const reference = 'file://literal-{a,b}.xlsx#checks{a,b}.yaml';
+    await expect(readTests(reference, base)).rejects.toThrow('Sheet "checks{a,b}.yaml" not found');
+    expect(resolve(reference)).toEqual([workbook]);
+  });
+
+  it('still loads and watches a literal YAML file when there is no workbook', async () => {
+    const filename = 'absent.xlsx#checks.yaml';
+    const file = path.join(base, filename);
+    fs.writeFileSync(file, '- description: literal YAML\n  vars: { question: hello }\n');
+
+    const reference = `file://${filename}`;
+    expect(await readTests(reference, base)).toMatchObject([
+      { description: 'literal YAML', vars: { question: 'hello' } },
+    ]);
+    expect(resolve(reference)).toEqual([file]);
+  });
+
   it('expands a glob, because chokidar does not', () => {
     // Exactly the matches, and nothing else: glob order is not guaranteed.
     const watched = resolve('file://tests/*.yaml' as TestSuiteConfig['tests']);

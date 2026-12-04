@@ -199,14 +199,21 @@ function getAzureBlobTestFileExtension(varsPath: string): AzureBlobTestFileExten
   return undefined;
 }
 
-// A literal generator filename can contain '#'. Prefer an existing workbook so
-// selecting a sheet never runs a sibling script of the same name.
-function testWorkbookPath(reference: string): string | undefined {
+// Preserve literal YAML files and generators when the workbook is absent.
+// An existing workbook takes precedence over a sibling file named like a selector.
+function getLocalTestWorkbookPath(reference: string): string | undefined {
   const workbook = getExcelWorkbookPath(reference);
+  if (!workbook || workbook === reference) {
+    return workbook;
+  }
+
   const script = stripFunctionSuffix(reference);
-  return workbook && isJavascriptFile(script) && !fs.existsSync(workbook) && fs.existsSync(script)
-    ? undefined
-    : workbook;
+  const literal = isJavascriptFile(script)
+    ? script
+    : reference.endsWith('.yaml') || reference.endsWith('.yml')
+      ? reference
+      : undefined;
+  return literal && !fs.existsSync(workbook) && fs.existsSync(literal) ? undefined : workbook;
 }
 
 async function readLocalStandaloneTestsFile(
@@ -217,7 +224,7 @@ async function readLocalStandaloneTestsFile(
   const { resolvedVarsPath, pathWithoutFunction, maybeFunctionName, fileExtension } =
     getStandaloneTestsFileMetadata(varsPath, basePath);
 
-  if (testWorkbookPath(pathWithoutFunction)) {
+  if (getLocalTestWorkbookPath(resolvedVarsPath)) {
     telemetry.record('feature_used', {
       feature: 'xlsx tests file - local',
     });
@@ -700,7 +707,7 @@ async function loadTestsFromGlobWithEnv(
       testFile.startsWith('https://docs.google.com/spreadsheets/') ||
       isJavascriptFile(pathWithoutFunction) ||
       pathWithoutFunction.endsWith('.py') ||
-      getExcelWorkbookPath(testFile)
+      getLocalTestWorkbookPath(testFile)
     ) {
       testCases = await readStandaloneTestsFile(testFile, basePath);
     } else if (testFile.endsWith('.yaml') || testFile.endsWith('.yml')) {
@@ -770,13 +777,12 @@ function usesStandaloneWorkbookLoader(source: string, basePath: string): boolean
   if (isRemoteTestsReference(source)) {
     return false;
   }
-  const workbookPath = getExcelWorkbookPath(source);
+  const resolved = path.resolve(basePath, source);
+  const workbookPath = getLocalTestWorkbookPath(resolved);
   // A sheet name can contain glob characters. Expand only bare workbook globs.
   return (
     workbookPath !== undefined &&
-    (workbookPath !== source ||
-      !hasGlobMagic(workbookPath) ||
-      fs.existsSync(path.resolve(basePath, workbookPath)))
+    (workbookPath !== resolved || !hasGlobMagic(source) || fs.existsSync(resolved))
   );
 }
 
@@ -935,7 +941,14 @@ function resolveTestsFileReference(reference: string, basePath: string): string[
   }
 
   const resolved = path.resolve(basePath, withoutScheme);
-  if (hasGlobMagic(withoutScheme)) {
+  const workbook = getExcelWorkbookPath(resolved);
+  // Sheet selectors are literal, including those that resemble a glob.
+  if (workbook && workbook !== resolved) {
+    const actualWorkbook = getLocalTestWorkbookPath(resolved);
+    if (actualWorkbook) {
+      return [actualWorkbook];
+    }
+  } else if (hasGlobMagic(withoutScheme) && !(workbook && fs.existsSync(resolved))) {
     const matches = globSync(
       path.resolve(
         escapeGlob(path.resolve(basePath), { windowsPathsNoEscape: true }),
@@ -944,7 +957,7 @@ function resolveTestsFileReference(reference: string, basePath: string): string[
       { windowsPathsNoEscape: true },
     );
     if (matches.length > 0) {
-      return matches.map((match) => testWorkbookPath(match) ?? match);
+      return matches.map((match) => getLocalTestWorkbookPath(match) ?? match);
     }
     // No matches: fall through, since the reference may be a literal filename that
     // happens to contain a glob metacharacter.
@@ -952,10 +965,9 @@ function resolveTestsFileReference(reference: string, basePath: string): string[
 
   // A concrete path. Only strip a `:functionName` suffix for script references, so that
   // a vars file whose name legally contains a colon is still watched in full.
-  const withoutSheet = testWorkbookPath(resolved) ?? resolved;
-  const withoutFunction = stripFunctionSuffix(withoutSheet);
+  const withoutFunction = stripFunctionSuffix(resolved);
   const isScript = isJavascriptFile(withoutFunction) || withoutFunction.endsWith('.py');
-  return [isScript ? withoutFunction : withoutSheet];
+  return [isScript ? withoutFunction : resolved];
 }
 
 /**
