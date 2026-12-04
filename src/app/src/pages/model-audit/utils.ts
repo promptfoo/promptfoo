@@ -57,16 +57,25 @@ export const isCriticalSeverity = (severity: string): boolean => {
   return severity === 'critical' || severity === 'error';
 };
 
-export const hasModelAuditFindings = (results: {
-  has_errors?: boolean;
-  failed_checks?: number;
-  failedChecks?: number;
-  checks?: Array<{ status?: string }>;
-  issues?: Array<{ severity?: string }>;
-}): boolean => {
+type FailedCheckCounts = { failed_checks?: number; failedChecks?: number };
+
+export function getModelAuditFailedChecks(results: FailedCheckCounts, savedCount?: number | null) {
+  // These counters describe the same checks and may come from different export formats.
+  const counts = [savedCount, results.failed_checks, results.failedChecks];
+  return Math.max(0, ...counts.filter((count): count is number => Number.isFinite(count)));
+}
+
+export const hasModelAuditFindings = (
+  results: FailedCheckCounts & {
+    has_errors?: boolean;
+    checks?: Array<{ status?: string }>;
+    issues?: Array<{ severity?: string }>;
+  },
+  savedCount?: number | null,
+): boolean => {
   return Boolean(
     results.has_errors ||
-      (results.failed_checks ?? results.failedChecks ?? 0) > 0 ||
+      getModelAuditFailedChecks(results, savedCount) > 0 ||
       results.checks?.some((check) => check.status === 'failed') ||
       results.issues?.some(
         (issue) =>

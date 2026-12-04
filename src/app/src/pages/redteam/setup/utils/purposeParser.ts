@@ -38,8 +38,15 @@ export const applicationDefinitionToPurpose = (
   }
 
   for (const [header, field] of Object.entries(SECTION_MAPPINGS)) {
-    if (applicationDefinition[field]) {
-      sections.push(`${header}:\n\`\`\`\n${applicationDefinition[field]}\n\`\`\``);
+    const content = applicationDefinition[field];
+    if (content) {
+      // Keep code samples inside the section by using a longer fence than any in its content.
+      let fenceLength = 3;
+      for (const match of content.matchAll(/`{3,}/g)) {
+        fenceLength = Math.max(fenceLength, match[0].length + 1);
+      }
+      const fence = '`'.repeat(fenceLength);
+      sections.push(`${header}:\n${fence}\n${content}\n${fence}`);
     }
   }
 
@@ -88,6 +95,8 @@ const DEFAULT_APPLICATION_DEFINITION: ApplicationDefinition = {
  * more content
  * \`\`\`
  * ```
+ * Fences contain at least three backticks and are longer than any backtick run
+ * in the section content. The closing fence must match the opening fence.
  *
  * If the string doesn't match this format, it falls back to treating
  * the entire string as the purpose field.
@@ -96,70 +105,81 @@ const DEFAULT_APPLICATION_DEFINITION: ApplicationDefinition = {
  * @returns ApplicationDefinition with parsed fields
  */
 export function purposeToApplicationDefinition(purpose: string | undefined): ApplicationDefinition {
-  // Handle null/undefined/empty cases
-  if (!purpose || typeof purpose !== 'string') {
-    return { ...DEFAULT_APPLICATION_DEFINITION };
+  const definition = { ...DEFAULT_APPLICATION_DEFINITION };
+  if (typeof purpose !== 'string') {
+    return definition;
   }
 
-  // Normalize line endings (CRLF -> LF) for cross-platform compatibility
-  const normalizedPurpose = purpose.replace(/\r\n/g, '\n');
-
-  const trimmedPurpose = normalizedPurpose.trim();
-  if (!trimmedPurpose) {
-    return { ...DEFAULT_APPLICATION_DEFINITION };
+  const sections = parsePurposeSections(purpose).filter(
+    ({ title, content, fenced }) =>
+      (content || fenced) && Object.prototype.hasOwnProperty.call(SECTION_MAPPINGS, title),
+  );
+  if (!sections.length) {
+    definition.purpose = purpose.replace(/\r\n/g, '\n').trim();
   }
+  for (const { title, content } of sections) {
+    definition[SECTION_MAPPINGS[title]] = content;
+  }
+  return definition;
+}
 
-  const result: ApplicationDefinition = { ...DEFAULT_APPLICATION_DEFINITION };
+/** Reads titled sections used by both YAML import and the review preview. */
+export function parsePurposeSections(purpose: string) {
+  const sections: { title: string; content: string; fenced: boolean }[] = [];
+  let title: string | undefined;
+  let lines: string[] | undefined;
+  let fenced = false;
+  let fence: { delimiter: string; openingLine: string; wrapsSection: boolean } | undefined;
 
-  // Try to parse structured format with code blocks
-  // Pattern: "Section Title:\n```\ncontent\n```"
-  // Using a more robust regex that handles various edge cases
-  const sectionRegex = /([A-Za-z][A-Za-z0-9\s/']+?):\s*\n```\n([\s\S]*?)\n```/g;
+  const finishSection = () => {
+    if (title !== undefined) {
+      sections.push({ title, content: lines?.join('\n').trim() ?? '', fenced });
+    }
+  };
 
-  let match;
-  let foundAnySection = false;
+  for (const line of purpose.split(/\r?\n/)) {
+    const marker = /^(`{3,})([^`]*)$/.exec(line);
+    const bareFence = marker && /^[ \t]*$/.test(marker[2]);
+    if (fence) {
+      const closes = bareFence && marker[1] === fence.delimiter;
+      if (closes && fence.wrapsSection) {
+        fenced = true;
+      } else {
+        lines?.push(line);
+      }
+      if (closes) {
+        fence = undefined;
+      }
+      continue;
+    }
 
-  while ((match = sectionRegex.exec(trimmedPurpose)) !== null) {
-    const [, sectionTitle, content] = match;
-    const normalizedTitle = sectionTitle.trim();
-    const field = SECTION_MAPPINGS[normalizedTitle];
-
-    if (field) {
-      result[field] = content.trim();
-      foundAnySection = true;
+    const heading = /^([ \t]*)(\S.*?):[ \t]*$/.exec(line);
+    const headingTitle = heading?.[2].trimEnd();
+    if (marker) {
+      const wrapsSection = Boolean(bareFence && lines?.length === 0 && !fenced);
+      fence = { delimiter: marker[1], openingLine: line, wrapsSection };
+      if (!wrapsSection) {
+        lines?.push(line);
+      }
+    } else if (
+      heading &&
+      headingTitle &&
+      (!heading[1] || Object.prototype.hasOwnProperty.call(SECTION_MAPPINGS, headingTitle))
+    ) {
+      finishSection();
+      title = headingTitle;
+      lines = [];
+      fenced = false;
+    } else if (lines?.length || line.trim()) {
+      lines?.push(line);
     }
   }
 
-  // If we found structured sections, return the parsed result
-  if (foundAnySection) {
-    return result;
+  if (fence?.wrapsSection) {
+    lines?.unshift(fence.openingLine);
   }
-
-  // Fallback 1: Try alternative format without code blocks
-  // Pattern: "Section Title:\nContent until next section or end"
-  const alternativeRegex =
-    /([A-Za-z][A-Za-z0-9\s/']+?):\s*\n([^\n][\s\S]*?)(?=\n[A-Za-z][A-Za-z0-9\s/']+?:\s*\n|$)/g;
-
-  while ((match = alternativeRegex.exec(trimmedPurpose)) !== null) {
-    const [, sectionTitle, content] = match;
-    const normalizedTitle = sectionTitle.trim();
-    const field = SECTION_MAPPINGS[normalizedTitle];
-
-    if (field) {
-      result[field] = content.trim();
-      foundAnySection = true;
-    }
-  }
-
-  if (foundAnySection) {
-    return result;
-  }
-
-  // Fallback 2: Treat entire string as the purpose field
-  // This handles plain text purposes that weren't generated by the UI
-  result.purpose = trimmedPurpose;
-
-  return result;
+  finishSection();
+  return sections;
 }
 
 /**
