@@ -17,7 +17,15 @@ import CommonConfigurationOptions from './CommonConfigurationOptions';
 import CustomTargetConfiguration from './CustomTargetConfiguration';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
 import HttpEndpointConfiguration from './HttpEndpointConfiguration';
-import { getProviderEditorKind } from './providerCatalog';
+import {
+  isBedrockAgentProviderId,
+  isLocalOpenAiProviderType,
+  isOpenAiChatProviderId,
+  isVertexResponsesId,
+  withLocalProviderType,
+} from './helpers';
+import { getProviderEditorKind, getVertexResponsesModelIdError } from './providerCatalog';
+import VertexConfiguration from './VertexConfiguration';
 import WebSocketEndpointConfiguration from './WebSocketEndpointConfiguration';
 
 import type { ProviderOptions } from '../../types';
@@ -37,15 +45,6 @@ export interface ProviderConfigEditorProps {
   /** Set to 'eval' to hide red-team-specific options like Test Generation */
   mode?: 'eval' | 'redteam';
 }
-
-const shouldRemoveMcpConfig = (
-  previousTargetId: string,
-  nextTargetId: string,
-  currentProviderType?: string,
-): boolean =>
-  currentProviderType === 'bedrock' &&
-  previousTargetId.startsWith('bedrock:converse:') &&
-  !nextTargetId.startsWith('bedrock:converse:');
 
 const containsNunjucksTemplate = (value: string): boolean =>
   /{{[\s\S]*}}|{%[\s\S]*%}|{#[\s\S]*#}/.test(value);
@@ -113,7 +112,7 @@ function ProviderConfigEditor({
   const [rawConfigJson, setRawConfigJson] = useState<string>(() =>
     isRedTeam && targetConfigDraft !== null
       ? targetConfigDraft
-      : JSON.stringify(provider.config, null, 2),
+      : (JSON.stringify(provider.config, null, 2) ?? '{}'),
   );
   const [extensionErrors, setExtensionErrors] = useState(false);
   const [a2aAdvancedConfigError, setA2AAdvancedConfigError] = useState<string | null>(null);
@@ -172,7 +171,7 @@ function ProviderConfigEditor({
   useEffect(() => {
     if (previousProviderType.current !== providerType) {
       previousProviderType.current = providerType;
-      setRawConfigJson(JSON.stringify(provider.config, null, 2));
+      setRawConfigJson(JSON.stringify(provider.config, null, 2) ?? '{}');
       if (isRedTeam) {
         let cleared = false;
         try {
@@ -232,9 +231,6 @@ function ProviderConfigEditor({
       updatedTarget.id = value as string;
       if (providerType === 'codex-security') {
         delete updatedTarget.config.model;
-      }
-      if (shouldRemoveMcpConfig(currentProvider.id, updatedTarget.id, providerType)) {
-        delete updatedTarget.config.mcp;
       }
     } else if (field === 'url') {
       updatedTarget.config.url = value as string;
@@ -308,6 +304,11 @@ function ProviderConfigEditor({
       updatedTarget.config[field] = value;
     }
 
+    updatedTarget.config = withLocalProviderType(
+      updatedTarget.id,
+      updatedTarget.config,
+      providerType,
+    );
     providerRef.current = updatedTarget;
     setProvider(updatedTarget);
   };
@@ -434,10 +435,13 @@ function ProviderConfigEditor({
       if (provider.config.max_cost_usd !== undefined && provider.config.max_cost_usd <= 0) {
         errors.push('Maximum scan cost must be greater than 0');
       }
-    } else if (editorKind === 'foundation') {
+    } else if (editorKind === 'foundation' || editorKind === 'vertex') {
       // Foundation model providers validation
-      if (!provider.id || provider.id.trim() === '') {
-        errors.push('Model ID is required');
+      const modelError = provider.id?.trim()
+        ? getVertexResponsesModelIdError(provider)
+        : 'Model ID is required';
+      if (modelError) {
+        errors.push(modelError);
       }
       // Validate that temperature is within reasonable bounds if provided
       if (
@@ -449,6 +453,13 @@ function ProviderConfigEditor({
       // Validate that max_tokens is positive if provided
       if (provider.config?.max_tokens !== undefined && provider.config.max_tokens <= 0) {
         errors.push('Max tokens must be greater than 0');
+      }
+      if (
+        isVertexResponsesId(provider.id) &&
+        provider.config?.max_output_tokens !== undefined &&
+        provider.config.max_output_tokens <= 0
+      ) {
+        errors.push('Max output tokens must be greater than 0');
       }
       // Validate that top_p is between 0 and 1 if provided
       if (
@@ -465,6 +476,7 @@ function ProviderConfigEditor({
         errors.push('Provider ID must start with file:// for Python agent files');
       }
     } else if (
+      isLocalOpenAiProviderType(providerType) ||
       [
         'a2a',
         'javascript',
@@ -481,6 +493,43 @@ function ProviderConfigEditor({
       // Custom providers validation
       if (!provider.id || provider.id.trim() === '') {
         errors.push('Provider ID is required');
+      }
+      if (isLocalOpenAiProviderType(providerType)) {
+        if (isOpenAiChatProviderId(provider.id)) {
+          const servedModel = provider.id.slice('openai:chat:'.length);
+          if (
+            (servedModel && !servedModel.trim()) ||
+            (!servedModel &&
+              (typeof provider.config?.model !== 'string' || !provider.config.model.trim()))
+          ) {
+            errors.push('A served model is required in the provider ID or config.model');
+          }
+        } else {
+          errors.push(
+            'Local provider ID must be openai:chat:<model> or openai:chat with config.model',
+          );
+        }
+      }
+      if (providerType === 'bedrock-agent') {
+        if (isBedrockAgentProviderId(provider.id)) {
+          const pathAgentId = provider.id
+            .split(':')
+            .slice(provider.id.startsWith('bedrock:') ? 2 : 1)
+            .join(':');
+          // Match the constructor: an explicit configured ID takes precedence.
+          const agentId = provider.config?.agentId || pathAgentId;
+          if (typeof agentId !== 'string' || !agentId.trim()) {
+            errors.push('Agent ID is required in the provider path or config.agentId');
+          }
+        } else {
+          errors.push('Bedrock agent ID must use bedrock:agents or bedrock-agent:');
+        }
+        if (
+          typeof provider.config?.agentAliasId !== 'string' ||
+          !provider.config.agentAliasId.trim()
+        ) {
+          errors.push('Agent Alias ID is required');
+        }
       }
       if (
         providerType === 'openinterpreter' &&
@@ -635,6 +684,13 @@ function ProviderConfigEditor({
       {editorKind === 'codex-security' && (
         <CodexSecurityConfiguration
           selectedTarget={provider}
+          updateCustomTarget={updateCustomTarget}
+        />
+      )}
+
+      {editorKind === 'vertex' && (
+        <VertexConfiguration
+          selectedTarget={structuredProvider}
           updateCustomTarget={updateCustomTarget}
         />
       )}

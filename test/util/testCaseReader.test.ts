@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import dedent from 'dedent';
-import { globSync } from 'glob';
+import { globSync } from 'glob/raw';
 import * as yaml from 'js-yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { testCaseFromCsvRow } from '../../src/csv';
@@ -39,8 +39,8 @@ vi.mock('../../src/util/fetch/index', () => ({
 vi.mock('proxy-agent', () => ({
   ProxyAgent: vi.fn().mockImplementation(() => ({})),
 }));
-vi.mock('glob', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('glob')>()),
+vi.mock('glob/raw', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('glob/raw')>()),
   globSync: vi.fn(),
 }));
 vi.mock('../../src/providers', () => ({
@@ -878,7 +878,7 @@ describe('readTest', () => {
     clearAllMocks();
   });
 
-  it('readTest with string input (path to test config)', async () => {
+  const verifyFileTestConfig = async () => {
     const testPath = 'test1.yaml';
     const testContent = {
       description: 'Test 1',
@@ -891,7 +891,9 @@ describe('readTest', () => {
 
     expect(fs.readFileSync).toHaveBeenCalledTimes(1);
     expect(result).toEqual(testContent);
-  });
+  };
+
+  it('readTest with string input (path to test config)', verifyFileTestConfig);
 
   it('readTest with TestCase input', async () => {
     const input: TestCase = {
@@ -1073,20 +1075,7 @@ describe('readTest', () => {
     await expect(readTest(invalidTestInput, '', false)).rejects.toThrow('Test case must contain');
   });
 
-  it('should read test from file', async () => {
-    const testPath = 'test1.yaml';
-    const testContent = {
-      description: 'Test 1',
-      vars: { var1: 'value1', var2: 'value2' },
-      assert: [{ type: 'equals', value: 'value1' }],
-    };
-    vi.mocked(fs.readFileSync).mockReturnValueOnce(yaml.dump(testContent));
-
-    const result = await readTest(testPath);
-
-    expect(fs.readFileSync).toHaveBeenCalledTimes(1);
-    expect(result).toEqual(testContent);
-  });
+  it('should read test from file', verifyFileTestConfig);
 });
 
 describe('readTests', () => {
@@ -1961,6 +1950,29 @@ describe('loadTestsFromGlob', () => {
     vi.mocked(globSync).mockReturnValue([]);
     await expect(loadTestsFromGlob('fixtures/{first,second}.yaml')).resolves.toEqual([]);
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('No test files found'));
+  });
+
+  it("loads a row's vars files and Python provider from its tests file directory", async () => {
+    const configDir = path.resolve('fixture-config');
+    const testsFile = path.join(configDir, 'tests', 'cases.yaml');
+    const varsFile = path.join(configDir, 'vars', 'extra.yaml');
+    vi.mocked(fs.existsSync).mockImplementation((file) => file === testsFile);
+    vi.mocked(globSync).mockImplementation((pattern) =>
+      pattern === path.join(configDir, 'vars', '*.yaml') ? [varsFile] : [],
+    );
+    vi.mocked(fs.readFileSync).mockImplementation((file) =>
+      file === varsFile
+        ? 'topic: nested'
+        : '- vars: ../vars/*.yaml\n  provider: python:provider.py\n',
+    );
+
+    const [test] = await loadTestsFromGlob('tests/cases.yaml', configDir);
+
+    expect(test.vars).toEqual({ topic: 'nested' });
+    expect(loadApiProvider).toHaveBeenCalledWith(
+      'python:provider.py',
+      expect.objectContaining({ basePath: path.dirname(testsFile) }),
+    );
   });
 
   it('should handle Hugging Face dataset URLs', async () => {
