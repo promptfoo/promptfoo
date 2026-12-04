@@ -49,6 +49,8 @@ export HF_TOKEN=your_token_here
 promptfoo scan-model hf://your-org/private-model
 ```
 
+With a ModelAudit version that supports revision selectors, use `"hf://your-org/model?revision=v1"` to scan a specific revision. Promptfoo uses the selected revision for metadata lookups, including Hugging Face `/resolve/<revision>/<file>` URLs.
+
 #### JFrog Artifactory
 
 - `JFROG_URL`: The base URL of your JFrog Artifactory instance.
