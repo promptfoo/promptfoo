@@ -432,7 +432,10 @@ async function aggregateNamedScores(
         END
       ) as metric_weight_total
     FROM eval_results
-    JOIN json_each(eval_results.named_scores) as score_entries
+    JOIN json_each(
+      CASE WHEN json_valid(named_scores) AND json_type(named_scores) = 'object'
+        THEN named_scores END
+    ) as score_entries
     LEFT JOIN json_each(
       CASE
         WHEN grading_result IS NOT NULL
@@ -444,8 +447,6 @@ async function aggregateNamedScores(
     ) as weight_entries
       ON weight_entries.key = score_entries.key
     WHERE ${whereSql}
-      AND named_scores IS NOT NULL
-      AND json_valid(named_scores)
     GROUP BY prompt_idx, score_entries.key
   `;
 

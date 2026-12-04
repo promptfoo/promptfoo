@@ -101,6 +101,34 @@ describe('table search and filtered metrics', () => {
   );
 
   it.each([
+    ['named_scores', sql`named_scores`],
+    ['metadata', sql`metadata`],
+  ])(
+    'does not search non-object %s artifacts discarded during hydration',
+    async (_name, column) => {
+      for (const artifact of ['"needle"', '["needle"]']) {
+        const eval_ = await create([{}, { response: { output: 'needle' } }]);
+        const db = await getDb();
+        await db.run(sql`UPDATE eval_results SET ${column} = ${artifact}
+        WHERE eval_id = ${eval_.id}`);
+
+        const page = await eval_.getTablePage({ searchQuery: 'needle' });
+        expect(page.body.map((row) => row.testIdx)).toEqual([1]);
+        expect(page.filteredCount).toBe(1);
+        const metrics = await eval_.getFilteredMetrics({ searchQuery: 'needle' });
+        expect(metrics[0].testPassCount).toBe(1);
+        if (_name === 'named_scores') {
+          expect(metrics[0].namedScores).toEqual({});
+        }
+        const stored = await db.all<{ artifact: string }>(
+          sql`SELECT ${column} AS artifact FROM eval_results WHERE eval_id = ${eval_.id}`,
+        );
+        expect(stored.map((row) => row.artifact)).toEqual([artifact, artifact]);
+      }
+    },
+  );
+
+  it.each([
     ['grading_result', sql`grading_result`],
     ['named_scores', sql`named_scores`],
     ['metadata', sql`metadata`],

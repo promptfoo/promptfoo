@@ -59,6 +59,7 @@ import {
 } from './evalMutation';
 import { getCachedResultsCount, getTotalResultRowCount } from './evalPerformance';
 import EvalResult, {
+  asEvaluateResult,
   getResultIndexKey,
   getStripFlags,
   PROMPTFOO_METADATA_KEY,
@@ -768,8 +769,19 @@ export default class Eval {
     }
   }
 
+  // A redirected report may have no prior stream. Comparison grading and
+  // final updates take precedence over the original row that failed to save.
+  private getRecoveredResults() {
+    return new Map<string, EvalResult | EvaluateResult>([
+      ...this.failedResults,
+      ...this.failedEvalResults,
+      ...this.finalJsonlResults,
+    ]);
+  }
+
   getFinalJsonlResults() {
-    return Array.from(this.finalJsonlResults.values());
+    const flags = getStripFlags(this.config.env);
+    return Array.from(this.getRecoveredResults().values(), (row) => asEvaluateResult(row, flags));
   }
 
   async getObservedRepeatStability(): Promise<RepeatStabilitySummary | undefined> {
@@ -1150,14 +1162,15 @@ export default class Eval {
     if (opts.searchQuery && opts.searchQuery.trim() !== '') {
       const searchPattern = `%${opts.searchQuery}%`;
 
-      // Legacy artifacts can contain malformed JSON. Treat only that artifact as absent.
-      const validJson = (column: SQL) => sql`CASE WHEN json_valid(${column}) THEN ${column} END`;
-      const grading = validJson(sql`grading_result`);
-      const scores = validJson(sql`named_scores`);
-      const metadata = validJson(sql`metadata`);
-      const testCase = validJson(sql`test_case`);
+      // Match hydration: malformed or non-object artifacts are absent, not search hits.
+      const objectJson = (column: SQL) =>
+        sql`CASE WHEN json_valid(${column}) AND json_type(${column}) = 'object' THEN ${column} END`;
+      const grading = objectJson(sql`grading_result`);
+      const scores = objectJson(sql`named_scores`);
+      const metadata = objectJson(sql`metadata`);
+      const testCase = objectJson(sql`test_case`);
       const searchConditions = [
-        sql`CASE WHEN json_valid(response) THEN json_type(response) = 'object' AND response LIKE ${searchPattern} END`,
+        sql`${objectJson(sql`response`)} LIKE ${searchPattern}`,
         sql`json_extract(${grading}, '$.reason') LIKE ${searchPattern}`,
         sql`json_extract(${grading}, '$.comment') LIKE ${searchPattern}`,
         sql`json_extract(${scores}, '$') LIKE ${searchPattern}`,
@@ -1429,15 +1442,7 @@ export default class Eval {
     }
 
     const calculator = new RepeatStabilityCalculator();
-    // Failed writes and their finalized comparisons are already retained for artifact
-    // recovery. Prefer those authoritative rows over stale or missing database rows.
-    const recovered = new Map<string, EvalResult | EvaluateResult>(this.failedResults);
-    for (const [key, result] of this.failedEvalResults) {
-      recovered.set(key, result);
-    }
-    for (const [key, result] of this.finalJsonlResults) {
-      recovered.set(key, result);
-    }
+    const recovered = this.getRecoveredResults();
     for await (const batch of this.fetchResultsBatched()) {
       for (const result of batch) {
         const key = getResultIndexKey(result);
