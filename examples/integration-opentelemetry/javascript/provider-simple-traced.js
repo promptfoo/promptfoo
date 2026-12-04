@@ -1,9 +1,9 @@
 // Simulated RAG provider with OpenTelemetry spans for each operation.
 
-const { trace, context, propagation, SpanStatusCode } = require('@opentelemetry/api');
-const { BatchSpanProcessor, TracerProvider } = require('@opentelemetry/sdk-trace');
+const { trace, context, createContextKey, SpanStatusCode } = require('@opentelemetry/api');
+const { TracerProvider } = require('@opentelemetry/sdk-trace');
 const { AsyncLocalStorageContextManager } = require('@opentelemetry/context-async-hooks');
-const { W3CTraceContextPropagator } = require('@opentelemetry/core');
+const { ExportResultCode, suppressTracing } = require('@opentelemetry/core');
 const { OTLPTraceExporter } = require('@opentelemetry/exporter-trace-otlp-http');
 const { resourceFromAttributes } = require('@opentelemetry/resources');
 const { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION } = require('@opentelemetry/semantic-conventions');
@@ -14,29 +14,45 @@ const exporter = new OTLPTraceExporter({
   url: exporterUrl,
 });
 
-// Batch completed spans before exporting.
-const spanProcessor = new BatchSpanProcessor({
-  exporter,
-  maxQueueSize: 100,
-  maxExportBatchSize: 10,
-  scheduledDelayMillis: 500, // Wait 500ms before exporting
-  exportTimeoutMillis: 30000,
-});
-
-// Initialize OpenTelemetry with span processor in constructor (v3.x API)
+// Collect finished spans in the current workflow so concurrent calls export independently.
+const workflowSpans = createContextKey('workflow spans');
 const provider = new TracerProvider({
   resource: resourceFromAttributes({
     [ATTR_SERVICE_NAME]: 'simple-traced-provider',
     [ATTR_SERVICE_VERSION]: '1.0.0',
   }),
-  spanProcessors: [spanProcessor],
+  spanProcessors: [
+    {
+      onStart() {},
+      onEnd(span) {
+        context.active().getValue(workflowSpans)?.push(span);
+      },
+      async forceFlush() {},
+      async shutdown() {},
+    },
+  ],
 });
-trace.setGlobalTracerProvider(provider);
 context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
-propagation.setGlobalPropagator(new W3CTraceContextPropagator());
+const tracer = provider.getTracer('simple-traced-provider', '1.0.0');
 
-// Get a tracer
-const tracer = trace.getTracer('simple-traced-provider', '1.0.0');
+async function exportSpans(spans) {
+  if (spans.length === 0) {
+    return;
+  }
+  await context.with(
+    suppressTracing(context.active()),
+    () =>
+      new Promise((resolve, reject) => {
+        exporter.export(spans, (result) => {
+          if (result.code === ExportResultCode.SUCCESS) {
+            resolve();
+          } else {
+            reject(result.error ?? new Error('Failed to export workflow spans'));
+          }
+        });
+      }),
+  );
+}
 
 // Run a callback in a span and record its result.
 async function runInSpan(name, attributes, fn) {
@@ -91,8 +107,19 @@ class SimpleTracedProvider {
           isRemote: true,
         });
 
-        // Run our operations within the parent context
-        return context.with(parentCtx, () => this._tracedCallApi(prompt, promptfooContext));
+        const spans = [];
+        let result;
+        try {
+          result = await context.with(parentCtx.setValue(workflowSpans, spans), () =>
+            this._tracedCallApi(prompt, promptfooContext),
+          );
+        } catch (error) {
+          // Export the failed spans and preserve the workflow error for the caller.
+          await exportSpans(spans).catch(() => {});
+          throw error;
+        }
+        await exportSpans(spans);
+        return result;
       }
     }
 
@@ -101,7 +128,7 @@ class SimpleTracedProvider {
   }
 
   async _tracedCallApi(prompt, promptfooContext) {
-    const result = await runInSpan(
+    return runInSpan(
       'rag_agent_workflow',
       {
         'promptfoo.evaluation_id': promptfooContext.evaluationId,
@@ -176,7 +203,7 @@ class SimpleTracedProvider {
                 },
                 async () => {
                   const docSpan = trace.getSpan(context.active());
-                  const retrievalDelay = 150 + i * 50 + Math.random() * 50;
+                  const retrievalDelay = 150 + i * 40;
                   await new Promise((resolve) => setTimeout(resolve, retrievalDelay));
 
                   const doc = {
@@ -300,8 +327,7 @@ class SimpleTracedProvider {
           },
           async () => {
             const span = trace.getSpan(context.active());
-            const generationDelay = 750 + Math.random() * 200;
-            await new Promise((resolve) => setTimeout(resolve, generationDelay));
+            await new Promise((resolve) => setTimeout(resolve, 750));
 
             response = {
               text:
@@ -366,10 +392,6 @@ class SimpleTracedProvider {
         };
       },
     );
-
-    // End the workflow span before exporting it for trace assertions.
-    await spanProcessor.forceFlush();
-    return result;
   }
 
   async _untracedCallApi(prompt, promptfooContext) {
