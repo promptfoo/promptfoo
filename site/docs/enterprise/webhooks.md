@@ -29,19 +29,19 @@ Supported webhook event types include:
 - `target.created`, `target.updated`, `target.deleted`: Target lifecycle events
 - `scan_template.created`, `scan_template.updated`, `scan_template.deleted`: Scan-template lifecycle events
 
-> Note: When multiple properties of a vulnerability are updated simultaneously (for example, both status and severity), a single issue.updated event will be sent rather than separate issue.status_changed and issue.severity_changed events. This helps prevent webhook consumers from receiving multiple notifications for what is logically a single update operation.
+A single update that changes both an issue's status and severity sends one `issue.updated` event.
 
 ## Managing Webhooks
 
-On-prem organization administrators can manage webhooks under **Organization → Webhooks** or through the API. Use your administrator session or an administrator [service account key](./service-accounts.md). The API rejects team-scoped user tokens.
+On-prem organization administrators can manage webhooks under **Organization → Webhooks** or through the API. Use an organization administrator session or a [service account key with global admin privileges](./service-accounts.md). The API rejects team-scoped tokens.
 
 Webhooks deliver the selected events from **every team in the organization**. Choose a receiver authorized to handle data from all those teams. A subscription's `teamId` defaults to the organization's default team and does not filter deliveries.
 
-For request and response schemas, download `/static/openapi.json` from your installation's API host. The public [API reference](/docs/api-reference/) may describe a different release.
+Download `/static/openapi.json` from your installation's API host for management API schemas and the `WebhookPayload` schema. The public [API reference](/docs/api-reference/) may describe a different release.
 
 ### Creating a Webhook
 
-This example uses an administrator service account key. Set `teamId` to your team's UUID or omit it to use the default. If you use an authenticated administrator session, omit the `Authorization` header.
+This example uses a global admin service account key and leaves `teamId` at its default. If you use an authenticated administrator session, omit the `Authorization` header.
 
 ```http
 POST /api/v1/webhooks
@@ -52,42 +52,17 @@ Authorization: Bearer YOUR_SERVICE_ACCOUNT_API_KEY
   "url": "https://your-webhook-endpoint.com/callback",
   "name": "My SIEM Integration",
   "events": ["issue.created", "issue.status_changed"],
-  "teamId": "123e4567-e89b-42d3-a456-426614174000",
   "enabled": true
 }
 ```
 
-Upon creation, a secret is generated for the webhook. This secret is used to sign webhook payloads and should be stored securely.
+Store the returned `webhook.secret` securely. Use the secret as returned when verifying signatures.
 
 Use `GET /api/v1/webhooks/event-types` to list the events supported by your installed version. To rotate a secret, use **Regenerate** in the webhook's edit dialog or `POST /api/v1/webhooks/{webhookId}/regenerate-secret`. Update the receiver with the returned secret immediately.
 
 ### Webhook Payload Structure
 
-Webhook payloads are sent as JSON with `event`, `timestamp`, and `data` fields. The examples omit issue history and other metadata from `data.issue`.
-
-```json
-{
-  "event": "issue.created",
-  "timestamp": "2025-03-14T12:34:56Z",
-  "data": {
-    "issue": {
-      "id": "123e4567-e89b-42d3-a456-426614174001",
-      "pluginId": "hijacking",
-      "status": "open",
-      "severity": "high",
-      "createdAt": "2025-03-14T12:30:00Z",
-      "updatedAt": "2025-03-14T12:30:00Z"
-    },
-    "eventData": {
-      "status": "open",
-      "severity": "high",
-      "pluginId": "hijacking"
-    }
-  }
-}
-```
-
-The optional `eventData` field varies by event type. An `issue.updated` event for a combined status and severity update includes the current issue state and, for user-initiated changes, `userId`:
+Each JSON payload contains `event`, `timestamp`, and `data`. Issue events include the issue's current state. They can also include `userId` and event-specific `eventData`. This example omits issue history and other metadata.
 
 ```json
 {
@@ -107,11 +82,17 @@ The optional `eventData` field varies by event type. An `issue.updated` event fo
 }
 ```
 
-For `remediation.created`, `data` contains `issueId` and `remediation`. All eval events include `jobId`. Creation includes `config`, completion includes `evalId`, `partial`, and `progress`, and failure includes `error` and `progress` when available.
+For `remediation.created`, `data` contains `issueId` and `remediation`. All eval events include `jobId`. Creation includes `config`, completion includes `progress` and may include `partial` and `evalId`, and failure may include `error`, `progress`, and `evalId`.
 
 ## Verifying Webhook Signatures
 
-To verify that a webhook is coming from Promptfoo Enterprise, the payload is signed using HMAC SHA-256. The hex-encoded signature is included in the `X-Promptfoo-Signature` header. Verify the raw body before parsing JSON. Reserializing parsed JSON can change the signed bytes.
+Promptfoo signs the exact JSON body using HMAC SHA-256 and sends the hex-encoded signature in `X-Promptfoo-Signature`. Verify the raw body before parsing JSON. Reserializing parsed JSON can change the signed bytes.
+
+Use HTTPS to protect the payload and signature in transit. The signed `timestamp` is the dispatch time. The example accepts timestamps within five minutes of the receiver's clock. Keep the receiver clock synchronized and choose a window that accounts for clock skew and delivery time.
+
+A valid request can still be replayed within that window. Make side effects idempotent across receiver instances. For example, use `data.issue.id` as a unique external key when creating a ticket for `issue.created`.
+
+To deduplicate identical payloads, atomically record a digest of the verified raw body when accepting work in a shared durable store. Scope the digest to the receiving integration and keep it until the payload can no longer pass the timestamp check. `X-Webhook-Id` identifies the subscription and stays the same across events.
 
 The Node.js receiver below sets its own `5mb` body limit. Allow for your largest payloads, including eval configurations, on both the receiver and any reverse proxy.
 
@@ -148,8 +129,20 @@ app.post(
       return res.status(401).send('Invalid signature');
     }
 
-    const payload = JSON.parse(req.body.toString('utf8'));
-    // Process the webhook
+    let payload;
+    try {
+      payload = JSON.parse(req.body.toString('utf8'));
+    } catch {
+      return res.status(400).send('Invalid JSON');
+    }
+
+    const timestamp = typeof payload?.timestamp === 'string' ? Date.parse(payload.timestamp) : NaN;
+    const timestampToleranceMs = 5 * 60 * 1000;
+    if (!Number.isFinite(timestamp) || Math.abs(Date.now() - timestamp) > timestampToleranceMs) {
+      return res.status(400).send('Invalid webhook timestamp');
+    }
+
+    // Apply idempotency when accepting work.
     console.log(`Received ${payload.event} event`);
 
     res.status(200).send('Webhook received');
@@ -159,7 +152,7 @@ app.post(
 
 ## Delivery and troubleshooting
 
-Promptfoo sends an HTTP `POST` and expects a `2xx` response within 10 seconds. Redirects are not followed. Deliveries are asynchronous, with no automatic retries for failures. The `X-Webhook-Id` header identifies the subscription and stays the same across events.
+Promptfoo sends an HTTP `POST` and expects a `2xx` response within 10 seconds. Deliveries are asynchronous. Promptfoo rejects redirects and makes no automatic retries.
 
 To test the integration, trigger a subscribed event in the webhook's organization, such as adding an issue comment. If it does not arrive, check that the webhook is enabled, its organization and event subscription match, and the Promptfoo server can reach the endpoint. For HTTPS, check that the server trusts the endpoint's certificate. On managed Promptfoo Cloud, private and reserved network destinations are blocked. On-prem receivers can use internal addresses reachable from the deployment.
 
@@ -173,20 +166,8 @@ Subscribe to `issue.created`, `issue.updated`, `issue.status_changed`, and `issu
 
 ### Task Tracking Integration
 
-For task tracking systems like JIRA, you can:
-
-- Listen for `issue.created` to create new tickets for vulnerabilities
-- Listen for `issue.updated` to update tickets when any vulnerability properties change
-- Listen for `issue.status_changed` if you only care about vulnerability status transitions
-- Listen for `issue.comment_added` to sync comments between systems
-
-Use the issue's current state and history to add appropriate comments to your task tracking system (e.g., "Vulnerability status changed from open to fixed"). Do not assume every event includes `eventData` or a `changes` array.
+Use `issue.created` to create tickets, `issue.updated` and `issue.status_changed` to sync state, and `issue.comment_added` to sync comments. Use the issue's state and history to describe changes when `eventData` is absent.
 
 ### Custom Notification System
 
-You could build a custom notification system that:
-
-1. Creates different notification channels based on event types
-2. Routes notifications to different teams based on severity levels
-3. Uses issue state and history to craft appropriately detailed messages
-4. Filters out specific types of changes that aren't relevant to particular teams
+Route notifications by event type and severity. Apply team filters in the receiver before sending notifications.
