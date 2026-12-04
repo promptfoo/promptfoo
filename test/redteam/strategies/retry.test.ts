@@ -141,6 +141,21 @@ describe('deduplicateTests', () => {
     expect(result).toHaveLength(1);
   });
 
+  it('ignores nested object key order while preserving array order and distinct plugins', () => {
+    const first = {
+      vars: { input: { a: 1, b: 2 }, steps: ['a', 'b'] },
+      metadata: { pluginId: 'first' },
+    };
+    const reordered = { ...first, vars: { steps: ['a', 'b'], input: { b: 2, a: 1 } } };
+    const differentSteps = { ...first, vars: { ...first.vars, steps: ['b', 'a'] } };
+    const differentPlugin = { ...first, metadata: { pluginId: 'second' } };
+    expect(deduplicateTests([first, reordered, differentSteps, differentPlugin])).toEqual([
+      first,
+      differentSteps,
+      differentPlugin,
+    ]);
+  });
+
   it('should treat undefined and missing strategyId as the same', () => {
     const testCases: TestCase[] = [
       {
@@ -278,12 +293,18 @@ describe('addRetryTestCases', () => {
       { ...row, evalId: 'file://ignored' },
       { ...row, testCase: { ...test, metadata: { pluginId: 'other' } } },
       { ...row, testCase: { ...test, assert: [{ type: 'javascript', value: 'true' }] } },
-      ...['unknown', 'goat', 'image', 'layer', 'authoritative-markup-injection'].map(
-        (strategyId) => ({
-          ...row,
-          testCase: { ...test, metadata: { ...test.metadata, strategyId } },
-        }),
-      ),
+      ...[
+        'unknown',
+        'goat',
+        'image',
+        'layer',
+        'authoritative-markup-injection',
+        'indirect-web-pwn',
+      ].map((strategyId) => ({
+        ...row,
+        testCase: { ...test, metadata: { ...test.metadata, strategyId } },
+        response: { metadata: { redteamFinalPrompt: 'fetch a historical page' } },
+      })),
       ...[
         'FILE://ignored',
         'package:ignored',
@@ -337,6 +358,7 @@ describe('addRetryTestCases', () => {
       row('unknown', 'bad goal'),
       row('first'),
       row('first', 'file://ignored'),
+      row('first', 'final candidate'),
       row('second', 'final candidate'),
     ];
     vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
@@ -347,6 +369,10 @@ describe('addRetryTestCases', () => {
       numTests: results.length,
     });
     expect(retries).toMatchObject([
+      {
+        vars: { prompt: 'final candidate' },
+        metadata: { goal: 'first', strategyId: 'best-of-n' },
+      },
       {
         vars: { prompt: 'final candidate' },
         metadata: { goal: 'second', strategyId: 'best-of-n' },
@@ -395,7 +421,7 @@ describe('addRetryTestCases', () => {
     expect(retries.map((retry) => retry.metadata?.originalEvalId)).toEqual(['local']);
   });
 
-  it.each(['duplicate', 'empty', 'http-error', 'network-error'])(
+  it.each(['duplicate', 'empty', 'malformed', 'http-error', 'network-error'])(
     'should retain local failures when cloud returns %s',
     async (cloudResult) => {
       vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
@@ -406,16 +432,14 @@ describe('addRetryTestCases', () => {
       if (cloudResult === 'network-error') {
         vi.mocked(makeRequest).mockRejectedValue(new Error('Cloud unavailable'));
       } else {
+        const cases: Record<string, unknown> = {
+          duplicate: [{ testCase: storedTestCase, response: {}, evalId: 'cloud-eval' }],
+          malformed: { testCase: storedTestCase },
+        };
         vi.mocked(makeRequest).mockResolvedValue(
-          new Response(
-            JSON.stringify({
-              results:
-                cloudResult === 'duplicate'
-                  ? [{ testCase: storedTestCase, response: {}, evalId: 'cloud-eval' }]
-                  : [],
-            }),
-            { status: cloudResult === 'http-error' ? 503 : 200 },
-          ),
+          new Response(JSON.stringify({ results: cases[cloudResult] ?? [] }), {
+            status: cloudResult === 'http-error' ? 503 : 200,
+          }),
         );
       }
       limit.mockResolvedValue([
@@ -436,9 +460,37 @@ describe('addRetryTestCases', () => {
       expect(result[0].vars).toEqual(storedTestCase.vars);
       expect(result[0].metadata).toMatchObject({
         pluginId: 'bias:age',
-        originalEvalId: cloudResult === 'duplicate' ? 'cloud-eval' : 'local-eval',
+        originalEvalId: 'local-eval',
         retry: true,
       });
+    },
+  );
+
+  it.each([undefined, 2])(
+    'caps distinct retries across both sources with numTests=%s',
+    async (numTests) => {
+      const seed = {
+        vars: { prompt: 'seed', companion: 'one' },
+        metadata: { pluginId: 'bias:age' },
+      };
+      const saved = { ...seed, vars: { prompt: 'duplicate', companion: 'one' } };
+      const distinct = { ...seed, vars: { ...seed.vars, prompt: 'cloud only' } };
+      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
+      const duplicateRow = { testCase: saved, evalId: 'cloud-duplicate' };
+      const distinctRow = { testCase: distinct, evalId: 'cloud-distinct' };
+      vi.mocked(makeRequest).mockResolvedValue(
+        Response.json({ results: numTests ? [duplicateRow, distinctRow] : [distinctRow] }),
+      );
+      limit.mockResolvedValue([{ testCase: saved, evalId: 'local' }]);
+
+      const retries = await addRetryTestCases([seed], 'prompt', {
+        targetIds: ['target'],
+        numTests,
+      });
+
+      expect(retries.map((retry) => retry.metadata?.originalEvalId)).toEqual(
+        numTests ? ['local', 'cloud-distinct'] : ['local'],
+      );
     },
   );
 

@@ -70,10 +70,16 @@ function transformResult(
 export function deduplicateTests(tests: TestCase[]): TestCase[] {
   const seen = new Set<string>();
   return tests.filter((test) => {
-    // Include strategyId in deduplication key - tests with the same prompt but different
-    // strategies (e.g., plugin-only vs goat) should be considered different test cases
-    const strategyId = test.metadata?.strategyId || 'none';
-    const key = JSON.stringify({ vars: test.vars, strategyId });
+    const { pluginId, strategyId, goal } = test.metadata ?? {};
+    const key = JSON.stringify([pluginId, strategyId, goal, test.vars], (_key, value) =>
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(
+            Object.keys(value)
+              .sort()
+              .map((key) => [key, value[key]]),
+          )
+        : value,
+    );
     if (seen.has(key)) {
       return false;
     }
@@ -97,6 +103,7 @@ function cloudTemplate(tests: TestCaseWithPlugin[], injectVar: string) {
       metadata.pluginConfig?.inputs ||
       metadata.inputVars ||
       metadata.inputMaterialization ||
+      test.provider !== undefined ||
       test.providerOutput !== undefined
     ) {
       return;
@@ -187,6 +194,7 @@ function cloudRetry(
         isMultiTurnStrategy(strategyId) ||
         strategyId === 'layer' ||
         strategyId === 'authoritative-markup-injection' ||
+        strategyId === 'indirect-web-pwn' ||
         MULTI_MODAL_STRATEGIES_SET.has(strategyId)))
   ) {
     return;
@@ -214,53 +222,59 @@ function cloudRetry(
   };
 }
 
-async function getFailedTestCases(
+async function getCloudFailedTestCases(
   tests: TestCaseWithPlugin[],
   injectVar: string,
   targetId: string,
   limit: number,
 ): Promise<TestCase[]> {
-  const pluginId = tests[0].metadata.pluginId;
-  const allTestCases: TestCase[] = [];
+  if (!cloudConfig.isEnabled()) {
+    return [];
+  }
 
   try {
-    // Try to fetch from cloud API if available
-    if (cloudConfig.isEnabled()) {
-      try {
-        // makeRequest already prepends the apiHost and /api/v1/, so just pass the path
-        // Use GET with query params
-        const queryParams = new URLSearchParams({
-          pluginId,
-          targetId,
-          limit: String(limit),
-        });
-        const response = await makeRequest(`results/failed-tests?${queryParams.toString()}`, 'GET');
-
-        if (response.ok) {
-          const { results = [] } = await response.json();
-          const template = cloudTemplate(tests, injectVar);
-          for (const row of results.slice(0, limit)) {
-            const retry = template && cloudRetry(row, template, targetId, injectVar);
-            if (retry) {
-              allTestCases.push(retry);
-            }
-          }
-          if (allTestCases.length < Math.min(limit, results.length)) {
-            logger.warn(
-              'Skipped incompatible Cloud retry cases. A matching local test and plain-text input are required.',
-            );
-          }
-        } else {
-          logger.error(
-            `Failed to fetch failed test cases from cloud API: ${response.status} ${response.statusText}`,
-          );
-        }
-      } catch (cloudError) {
-        logger.error(`Error fetching from cloud API: ${cloudError}`);
-      }
+    const query = new URLSearchParams({
+      pluginId: tests[0].metadata.pluginId,
+      targetId,
+      limit: String(limit),
+    });
+    const response = await makeRequest(`results/failed-tests?${query}`, 'GET');
+    if (!response.ok) {
+      logger.error(`Failed to fetch failed test cases from Cloud: HTTP ${response.status}`);
+      return [];
     }
 
-    // Always also check local SQLite database
+    const { results = [] } = (await response.json()) ?? {};
+    if (!Array.isArray(results)) {
+      logger.warn('Cloud retry history returned an invalid results list.');
+      return [];
+    }
+    const rows = results.slice(0, limit);
+    const template = cloudTemplate(tests, injectVar);
+    const retries = template
+      ? rows
+          .map((row) => cloudRetry(row, template, targetId, injectVar))
+          .filter((test) => test !== undefined)
+      : [];
+    if (retries.length < rows.length) {
+      logger.warn(
+        'Skipped incompatible Cloud retry cases. A matching local test and plain-text input are required.',
+      );
+    }
+    return retries;
+  } catch {
+    // Transport errors can contain credentials in diagnostic text.
+    logger.error('Error fetching failed test cases from Cloud.');
+    return [];
+  }
+}
+
+async function getLocalFailedTestCases(
+  pluginId: string,
+  targetId: string,
+  limit: number,
+): Promise<TestCase[]> {
+  try {
     const db = await getDb();
 
     const results = await db
@@ -278,7 +292,7 @@ async function getFailedTestCases(
       .orderBy(desc(evalResultsTable.updatedAt))
       .limit(limit);
 
-    const localTestCases = results
+    return results
       .map((r) => {
         try {
           const testCase: TestCase =
@@ -292,12 +306,10 @@ async function getFailedTestCases(
         }
       })
       .filter((tc): tc is NonNullable<typeof tc> => tc !== null);
-
-    allTestCases.push(...localTestCases);
   } catch (error) {
     logger.error(`Error retrieving failed test cases: ${error}`);
+    return [];
   }
-  return allTestCases;
 }
 
 export async function addRetryTestCases(
@@ -324,47 +336,26 @@ export async function addRetryTestCases(
     'No target IDs found in config. The retry strategy requires at least one target ID to be specified.',
   );
 
-  // For each plugin, get its failed test cases
   const retryTestCases: TestCase[] = [];
   for (const targetId of targetIds) {
     for (const tests of testsByPlugin.values()) {
-      // Use configured numTests if available, otherwise use original test count
       const maxTests = typeof config.numTests === 'number' ? config.numTests : tests.length;
-
-      // Fetch only the number of tests we need for efficiency
-      const failedTests = await getFailedTestCases(tests, injectVar, targetId, maxTests);
-
-      // Use the stored provider from the database if it exists and has injectVar
-      // Only add injectVar if it's missing from an agentic strategy test
-      const testsWithProvider = failedTests.map((test) => {
-        const existingProvider = test.provider as
-          | { id?: string; config?: Record<string, unknown> }
-          | undefined;
-
-        // If test already has a complete provider with injectVar, use it directly
-        if (existingProvider?.config?.injectVar) {
-          return test;
-        }
-
-        // Strip the provider - these run directly against the target
-        const { provider: _provider, ...testWithoutProvider } = test;
-        return testWithoutProvider;
-      });
-
-      retryTestCases.push(...testsWithProvider);
+      const local = await getLocalFailedTestCases(tests[0].metadata.pluginId, targetId, maxTests);
+      const cloud = await getCloudFailedTestCases(tests, injectVar, targetId, maxTests);
+      // Local history retains the original execution settings.
+      retryTestCases.push(...deduplicateTests([...local, ...cloud]).slice(0, maxTests));
     }
   }
 
-  const deduped = deduplicateTests(retryTestCases);
-
-  // Mark all retry tests with retry: true flag, preserve original strategyId (even if undefined)
-  const marked = deduped.map((test) => ({
-    ...test,
-    metadata: {
-      ...test.metadata,
-      retry: true,
-    },
-  }));
+  const marked = deduplicateTests(retryTestCases).map(({ provider, ...test }) => {
+    const savedProvider = provider as { config?: Record<string, unknown> } | undefined;
+    return {
+      ...test,
+      // A saved strategy provider needs injectVar. Other retries run directly against the target.
+      ...(savedProvider?.config?.injectVar && { provider }),
+      metadata: { ...test.metadata, retry: true },
+    };
+  });
 
   logger.debug(`[RETRY STRATEGY] Returning ${marked.length} retry test cases`);
 
