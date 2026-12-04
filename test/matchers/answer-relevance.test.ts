@@ -9,6 +9,7 @@ import {
   DefaultGradingProvider,
 } from '../../src/providers/openai/defaults';
 import {
+  getProviderCallExecutionContext,
   withProviderCallExecutionContext,
   withProviderCallTracingContext,
 } from '../../src/scheduler/providerCallExecutionContext';
@@ -43,6 +44,10 @@ describe('matchesAnswerRelevance', () => {
     { tracing: true, cancellation: false },
     { tracing: true, cancellation: true },
   ])('forwards embedding call context: %j', async ({ tracing, cancellation }) => {
+    vi.mocked(DefaultEmbeddingProvider.callEmbeddingApi).mockImplementation(async () => {
+      expect(getProviderCallExecutionContext()?.gradingProvider).toBe(DefaultEmbeddingProvider);
+      return createEmbeddingResult(1, 0);
+    });
     const abortSignal = cancellation ? new AbortController().signal : undefined;
     const tracedContext = tracing
       ? {
