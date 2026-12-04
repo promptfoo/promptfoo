@@ -40,10 +40,15 @@ export function evaluate<
       evaluateForCli(testSuite, evalRecord as unknown as Eval, options),
     ) as Promise<TEvaluation>;
   }
+  const { selectPrompt, ...engineOptions } = options;
+  const defaultRuntime =
+    options.eventSource === 'library' && typeof selectPrompt === 'function'
+      ? { ...nodeEvaluatorRuntime, selectPrompt }
+      : nodeEvaluatorRuntime;
   return evaluateWithRuntime(
     testSuite,
     evalRecord,
-    options,
-    runtime ?? (nodeEvaluatorRuntime as unknown as EvaluatorRuntime<TEvaluation, TResult>),
+    engineOptions,
+    runtime ?? (defaultRuntime as unknown as EvaluatorRuntime<TEvaluation, TResult>),
   );
 }

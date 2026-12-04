@@ -108,6 +108,7 @@ describe('CLI progress policy', () => {
     const info = vi.spyOn(logger, 'info');
     const debug = vi.spyOn(logger, 'debug');
     const originalWebUi = cliState.webUI;
+    const reporter = new CIProgressReporter(1);
     cliState.webUI = true;
     try {
       await evaluate(
@@ -118,8 +119,13 @@ describe('CLI progress policy', () => {
         },
         new Eval({}),
         { eventSource: 'web' },
+        {
+          ...nodeEvaluatorRuntime,
+          createProgressReporters: () => ({ ciProgressReporter: reporter }),
+        },
       );
       expect(info).toHaveBeenCalledWith('[1/1] Completed');
+      expect(reporter.update).toHaveBeenCalledWith(1);
       expect(JSON.stringify([info.mock.calls, debug.mock.calls])).not.toMatch(
         /private-input|private-output/,
       );
@@ -156,5 +162,34 @@ describe('CLI progress policy', () => {
     expect(vi.mocked(CIProgressReporter).mock.results[0].value.error).toHaveBeenCalledWith(
       'Evaluation failed',
     );
+  });
+
+  it('preserves the evaluation failure and stops the bar when interceptor removal throws', async () => {
+    const failure = new Error('finalization failed');
+    const evalRecord = new Eval({});
+    vi.spyOn(evalRecord, 'setDurationMs').mockImplementation(() => {
+      throw failure;
+    });
+    const progressBarManager = new ProgressBarManager(false);
+    vi.spyOn(progressBarManager, 'initialize').mockResolvedValue(undefined);
+    vi.spyOn(progressBarManager, 'removeLogInterceptor').mockImplementation(() => {
+      throw new Error('interceptor cleanup failed');
+    });
+    const stop = vi.spyOn(progressBarManager, 'stop');
+    const complete = vi.spyOn(progressBarManager, 'complete');
+
+    await expect(
+      evaluate(
+        suite(),
+        evalRecord,
+        {},
+        {
+          ...nodeEvaluatorRuntime,
+          createProgressReporters: () => ({ progressBarManager }),
+        },
+      ),
+    ).rejects.toBe(failure);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(complete).not.toHaveBeenCalled();
   });
 });

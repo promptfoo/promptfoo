@@ -103,7 +103,7 @@ export interface EvaluatorRuntime<
 > {
   resolveRuntimeTestSuite?(testSuite: TestSuite): TestSuite;
   /** Approves generated variants. Required when generateSuggestions is enabled. */
-  selectPrompt?(prompt: string): Promise<boolean>;
+  selectPrompt?(prompt: string): boolean | Promise<boolean>;
   createProgressReporters?(
     total: number,
   ):

@@ -324,10 +324,12 @@ export const EvaluateOptionsSchema = z.object({
 });
 export type EvaluateOptions = z.infer<typeof EvaluateOptionsSchema> & {
   abortSignal?: AbortSignal;
+  /** Programmatic approval for generated prompts. Required with generateSuggestions in the Node API. */
+  selectPrompt?: (prompt: string) => boolean | Promise<boolean>;
 };
 
 /** Runtime options stored with an evaluation for reproducible resume and retry behavior. */
-export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
+export type EvalRuntimeOptions = Partial<Omit<EvaluateOptions, 'selectPrompt'>> & {
   /** @internal Normalized value of --filter-providers or --filter-targets. */
   providerFilter?: string;
 };

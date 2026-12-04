@@ -98,7 +98,6 @@ import { TransformInputType, transform } from '../util/transform';
 import { compileDerivedMetricFormula } from './derivedMetricFormula';
 import { PromptSuggestionsRejectedError } from './errors';
 import {
-  cleanupProgressAfterError,
   cleanupProgressReporters,
   logWebUiEvalStepStart,
   updateComparisonReporterProgress,
@@ -130,6 +129,7 @@ import type {
 } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 import type { CallApiContextParams } from '../types/providers';
+import type { ProgressOutcome } from './progress';
 import type {
   EvaluatorCiProgressReporter as CIProgressReporter,
   EvaluationRecord,
@@ -565,9 +565,9 @@ async function maybeAddGeneratedPrompts(
   options: InternalEvaluateOptions,
   selectPrompt: EvaluatorRuntime['selectPrompt'],
   abortSignal?: AbortSignal,
-) {
+): Promise<TestSuite> {
   if (!options.generateSuggestions) {
-    return;
+    return testSuite;
   }
   if (!selectPrompt) {
     throw new PromptSuggestionsRejectedError(
@@ -602,24 +602,23 @@ async function maybeAddGeneratedPrompts(
     );
   }
 
-  let numAdded = 0;
+  const approvedPrompts: Prompt[] = [];
   for (const prompt of newPrompts) {
     abortSignal?.throwIfAborted();
     const selected = await selectPrompt(prompt);
     abortSignal?.throwIfAborted();
-    if (selected) {
-      testSuite.prompts.push({ raw: prompt, label: prompt });
-      numAdded++;
+    if (selected === true) {
+      approvedPrompts.push({ raw: prompt, label: prompt });
     } else {
       logger.info('Skipping this prompt.');
     }
   }
 
-  if (numAdded > 0) {
-    return;
+  if (approvedPrompts.length === 0) {
+    logger.info(chalk.red('No prompts selected. Aborting.'));
+    throw new PromptSuggestionsRejectedError();
   }
-  logger.info(chalk.red('No prompts selected. Aborting.'));
-  throw new PromptSuggestionsRejectedError();
+  return { ...testSuite, prompts: [...testSuite.prompts, ...approvedPrompts] };
 }
 
 /**
@@ -2683,7 +2682,6 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
   private async executeEvalSteps({
     checkAbort,
-    ciProgressReporter,
     combinedAbortSignal,
     concurrentRunEvalOptions,
     evalStepIndexMap,
@@ -2694,13 +2692,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     maxEvalTimeMs,
     processingContext,
     processedIndices,
-    progressBarManager,
     prompts,
     serialRunEvalOptions,
     shouldGroupGradingByProvider,
   }: {
     checkAbort: () => void;
-    ciProgressReporter: CIProgressReporter | null;
     combinedAbortSignal: AbortSignal;
     concurrentRunEvalOptions: RunEvalOptions[];
     evalStepIndexMap: Map<RunEvalOptions, number>;
@@ -2711,7 +2707,6 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     maxEvalTimeMs: number;
     processingContext: EvalProcessingContext;
     processedIndices: Set<number>;
-    progressBarManager: ProgressBarManager | null;
     prompts: CompletedPrompt[];
     serialRunEvalOptions: RunEvalOptions[];
     shouldGroupGradingByProvider: boolean;
@@ -2756,22 +2751,16 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         logger.warn(`Evaluation stopped after reaching max duration (${maxEvalTimeMs}ms)`);
       } else if (!processingContext.targetUnavailable) {
         return this.saveInterruptedEval({
-          ciProgressReporter,
           globalTimeout,
           processingContext,
-          progressBarManager,
           prompts,
         });
       }
     }
 
-    return this.saveTargetUnavailableEvalIfNeeded({
-      ciProgressReporter,
-      globalTimeout,
-      processingContext,
-      progressBarManager,
-      prompts,
-    });
+    if (processingContext.targetUnavailable) {
+      return this.saveInterruptedEval({ globalTimeout, processingContext, prompts });
+    }
   }
 
   private async runGroupedEvalSteps({
@@ -2982,52 +2971,20 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   }
 
   private async saveInterruptedEval({
-    ciProgressReporter,
     globalTimeout,
     processingContext,
-    progressBarManager,
     prompts,
   }: {
-    ciProgressReporter: CIProgressReporter | null;
     globalTimeout?: NodeJS.Timeout;
     processingContext: EvalProcessingContext;
-    progressBarManager: ProgressBarManager | null;
-    prompts: CompletedPrompt[];
-  }) {
-    logger.info('Evaluation interrupted, saving progress...');
-    if (globalTimeout) {
-      clearTimeout(globalTimeout);
-    }
-    progressBarManager?.removeLogInterceptor();
-    progressBarManager?.stop();
-    ciProgressReporter?.finish();
-    this.store.setVars(Array.from(processingContext.vars));
-    await this.store.appendPrompts(prompts);
-    return this.store.evaluation;
-  }
-
-  private async saveTargetUnavailableEvalIfNeeded({
-    ciProgressReporter,
-    globalTimeout,
-    processingContext,
-    progressBarManager,
-    prompts,
-  }: {
-    ciProgressReporter: CIProgressReporter | null;
-    globalTimeout?: NodeJS.Timeout;
-    processingContext: EvalProcessingContext;
-    progressBarManager: ProgressBarManager | null;
     prompts: CompletedPrompt[];
   }) {
     if (!processingContext.targetUnavailable) {
-      return undefined;
+      logger.info('Evaluation interrupted, saving progress...');
     }
     if (globalTimeout) {
       clearTimeout(globalTimeout);
     }
-    progressBarManager?.removeLogInterceptor();
-    progressBarManager?.stop();
-    ciProgressReporter?.error(`Target unavailable (HTTP ${processingContext.targetErrorStatus})`);
     this.store.setVars(Array.from(processingContext.vars));
     await this.store.appendPrompts(prompts);
     return this.store.evaluation;
@@ -3619,14 +3576,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
   private async finalizeEvaluation({
     assertionTypes,
-    ciProgressReporter,
     concurrency,
     evalTimedOut,
     globalTimeout,
     maxEvalTimeMs,
     options,
     processedIndices,
-    progressBarManager,
     prompts,
     runEvalOptions,
     startTime,
@@ -3637,14 +3592,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     vars,
   }: {
     assertionTypes: Set<string>;
-    ciProgressReporter: CIProgressReporter | null;
     concurrency: number;
     evalTimedOut: boolean;
     globalTimeout?: NodeJS.Timeout;
     maxEvalTimeMs: number;
     options: InternalEvaluateOptions;
     processedIndices: Set<number>;
-    progressBarManager: ProgressBarManager | null;
     prompts: CompletedPrompt[];
     runEvalOptions: RunEvalOptions[];
     startTime: number;
@@ -3687,7 +3640,6 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     if (this.store.persisted) {
       await this.store.save();
     }
-    cleanupProgressReporters(progressBarManager, ciProgressReporter);
   }
 
   private async addMaxDurationTimeoutResults({
@@ -3823,12 +3775,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
       if (isWebUI) {
         logger.info(`[${completed}/${total}] Completed`);
-      } else if (progressBarManager) {
+      }
+      if (progressBarManager) {
         const phase = evalStep.test.options?.runSerially ? 'serial' : 'concurrent';
         progressBarManager.updateProgress(index, evalStep, phase, metrics);
       } else if (ciProgressReporter) {
         ciProgressReporter.update(completed);
-      } else {
+      } else if (!isWebUI) {
         logger.debug(`Eval #${index + 1} complete (${completed} of ${total})`);
       }
     };
@@ -3889,7 +3842,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     testSuite = await runBeforeAllExtensions(testSuite);
     const derivedMetrics = prepareDerivedMetrics(testSuite.derivedMetrics);
     if (!restorePromptColumns) {
-      await maybeAddGeneratedPrompts(
+      testSuite = await maybeAddGeneratedPrompts(
         testSuite,
         options,
         this.runtime.selectPrompt?.bind(this.runtime),
@@ -4011,6 +3964,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       runEvalOptions.length,
       isWebUI,
     );
+    let outcome: ProgressOutcome = { error: 'Evaluation failed' };
     try {
       ciProgressReporter?.start();
       await progressBarManager?.initialize(runEvalOptions, concurrency, 0);
@@ -4018,7 +3972,6 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
       const interruptedEval = await this.executeEvalSteps({
         checkAbort,
-        ciProgressReporter,
         combinedAbortSignal,
         concurrentRunEvalOptions,
         evalStepIndexMap,
@@ -4029,12 +3982,14 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         maxEvalTimeMs,
         processingContext,
         processedIndices,
-        progressBarManager,
         prompts,
         serialRunEvalOptions,
         shouldGroupGradingByProvider,
       });
       if (interruptedEval) {
+        outcome = processingContext.targetUnavailable
+          ? { error: `Target unavailable (HTTP ${processingContext.targetErrorStatus})` }
+          : 'interrupted';
         return interruptedEval;
       }
 
@@ -4052,25 +4007,23 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
           runEvalOptions,
         }))
       ) {
-        return this.saveInterruptedEval({
-          ciProgressReporter,
+        const savedEval = await this.saveInterruptedEval({
           globalTimeout,
           processingContext,
-          progressBarManager,
           prompts,
         });
+        outcome = 'interrupted';
+        return savedEval;
       }
 
       await this.finalizeEvaluation({
         assertionTypes,
-        ciProgressReporter,
         concurrency,
         evalTimedOut: isTimedOut(),
         globalTimeout,
         maxEvalTimeMs,
         options,
         processedIndices,
-        progressBarManager,
         prompts,
         runEvalOptions,
         startTime,
@@ -4080,10 +4033,10 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         varNames,
         vars,
       });
+      outcome = 'complete';
       return this.store.evaluation;
-    } catch (error) {
-      cleanupProgressAfterError(progressBarManager, ciProgressReporter);
-      throw error;
+    } finally {
+      cleanupProgressReporters(progressBarManager, ciProgressReporter, outcome);
     }
   }
 
