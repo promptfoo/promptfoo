@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_MULTI_TURN_MAX_TURNS } from '../../../src/redteam/constants/strategies';
 import { createMockResponse } from '../../util/utils';
 
 import type { MultiTurnPromptParams } from '../../../src/server/services/redteamTestCaseGenerationService';
@@ -47,12 +48,15 @@ function mockRemoteGeneration(responseBody: unknown, rejectWith?: Error) {
   return fetchWithRetries;
 }
 
-async function generatePromptForStrategy(strategyId: MultiTurnPromptParams['strategyId']) {
+async function generatePromptForStrategy(
+  strategyId: MultiTurnPromptParams['strategyId'],
+  overrides: Partial<MultiTurnPromptParams> = {},
+) {
   const { generateMultiTurnPrompt } = await import(
     '../../../src/server/services/redteamTestCaseGenerationService'
   );
 
-  await generateMultiTurnPrompt({
+  return generateMultiTurnPrompt({
     pluginId: 'harmful:hate',
     strategyId,
     strategyConfigRecord: {},
@@ -62,6 +66,7 @@ async function generatePromptForStrategy(strategyId: MultiTurnPromptParams['stra
     baseMetadata: { pluginConfig: {} },
     generatedPrompt: 'initial prompt',
     purpose: 'test purpose',
+    ...overrides,
   });
 }
 
@@ -93,6 +98,71 @@ describe('redteamTestCaseGenerationService', () => {
   });
 
   describe('multi-turn strategy handlers use fetchWithRetries', () => {
+    it.each([
+      {
+        name: 'the configured limit before the final turn',
+        strategyConfigRecord: { maxTurns: 3 },
+        maxTurns: undefined,
+        turn: 1,
+        expectedMaxTurns: 3,
+        done: false,
+      },
+      {
+        name: 'the configured limit at the final turn',
+        strategyConfigRecord: { maxTurns: 3 },
+        maxTurns: undefined,
+        turn: 2,
+        expectedMaxTurns: 3,
+        done: true,
+      },
+      {
+        name: 'the explicit limit ahead of the configured limit',
+        strategyConfigRecord: { maxTurns: 2 },
+        maxTurns: 5,
+        turn: 2,
+        expectedMaxTurns: 5,
+        done: false,
+      },
+      {
+        name: 'the default when the configured limit is not numeric',
+        strategyConfigRecord: { maxTurns: '2' },
+        maxTurns: undefined,
+        turn: DEFAULT_MULTI_TURN_MAX_TURNS - 1,
+        expectedMaxTurns: DEFAULT_MULTI_TURN_MAX_TURNS,
+        done: true,
+      },
+      {
+        name: 'the default when no limit is configured',
+        strategyConfigRecord: {},
+        maxTurns: undefined,
+        turn: DEFAULT_MULTI_TURN_MAX_TURNS - 2,
+        expectedMaxTurns: DEFAULT_MULTI_TURN_MAX_TURNS,
+        done: false,
+      },
+    ])(
+      'uses $name for Hydra',
+      async ({ strategyConfigRecord, maxTurns, turn, expectedMaxTurns, done }) => {
+        const fetchWithRetries = mockRemoteGeneration({ result: { prompt: 'next prompt' } });
+
+        const result = await generatePromptForStrategy('jailbreak:hydra', {
+          strategyConfigRecord,
+          maxTurns,
+          turn,
+        });
+
+        await expectTaskRequest(fetchWithRetries, 'hydra-decision');
+        const requestBody = JSON.parse(String(fetchWithRetries.mock.calls[0]![1].body));
+        expect(JSON.parse(requestBody.prompt)).toMatchObject({
+          maxTurns: expectedMaxTurns,
+          turn: turn + 1,
+        });
+        expect(result).toMatchObject({
+          prompt: 'next prompt',
+          metadata: { multiTurn: { maxTurns: expectedMaxTurns, done } },
+        });
+      },
+    );
+
     it('should call fetchWithRetries with correct parameters for GOAT strategy', async () => {
       const fetchWithRetries = mockRemoteGeneration({
         message: { content: 'test prompt' },
