@@ -105,7 +105,7 @@ describe('embedding graders receive evaluation cancellation', () => {
   );
 
   it.each([true, false])(
-    'passes cache context only to opted-in embedding providers: %s',
+    'passes cache and grading context only to opted-in embedding providers: %s',
     async (optedIn) => {
       const context = { prompt: { raw: 'input', label: 'fixture' }, vars: {}, bustCache: true };
       provider.supportsEmbeddingCancellation = optedIn;
@@ -114,8 +114,11 @@ describe('embedding graders receive evaluation cancellation', () => {
         callEmbeddingProvider(provider, 'input', context),
       );
       expect(embed.mock.calls).toEqual(
-        optedIn ? [['input', context, { abortSignal: signal }]] : [['input']],
+        optedIn
+          ? [['input', { ...context, isGrading: true }, { abortSignal: signal }]]
+          : [['input']],
       );
+      expect(context).not.toHaveProperty('isGrading');
       expect(embed.mock.contexts).toEqual([provider]);
     },
   );
