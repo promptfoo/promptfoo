@@ -9,7 +9,7 @@ The WebSocket provider allows you to connect to a WebSocket endpoint for inferen
 
 ## Configuration
 
-To use the WebSocket provider, set the provider `id` to `websocket` and provide the necessary configuration in the `config` section.
+Use a `ws://` or `wss://` URL as the provider `id`, or set `id` to `websocket`, `ws`, or `wss` and supply `config.url`.
 
 ```yaml
 providers:
@@ -26,18 +26,22 @@ providers:
 
 ### Configuration Options
 
-- `url` (required): The WebSocket URL to connect to. Supports Nunjucks templating with test variables.
+- `url` (required for named IDs): The WebSocket URL to connect to. Overrides a URL supplied as the ID. Supports Nunjucks templating with test variables.
 - `messageTemplate` (required): A template for the message to be sent over the WebSocket connection. You can use placeholders like `{{prompt}}` which will be replaced with the actual prompt.
 - `transformResponse` (optional): A JavaScript snippet or function to extract the desired output from the WebSocket response given the `data` parameter. If not provided, the entire response will be used as the output. If the response is valid JSON, the object will be returned.
 - `streamResponse` (optional): A JavaScript function to extract the desired output from streamed WebSocket messages when the server sends multiple messages per prompt. It receives `(accumulator, data, context?)` and must return `[nextAccumulator, complete]`. When `streamResponse` is provided, it is used instead of `transformResponse`.
 - `timeoutMs` (optional): The connection and inactivity timeout in milliseconds for streaming responses, or the total request timeout for a single response. Default is 300000 (5 minutes).
+- `maxRetries` (optional): A nonnegative integer, digit string, or environment template such as `{{ env.RETRIES }}`. Both `0` and `'0'` disable retries.
+- `linkedTargetId` (optional): Link results to a [Cloud target](/docs/red-team/troubleshooting/linking-targets/) with `promptfoo://provider/<id>`.
 - `protocols` (optional): A WebSocket subprotocol string or list of strings to request during the connection handshake. Use this instead of setting `Sec-WebSocket-Protocol` in `headers` when the server negotiates a selected subprotocol.
 - `headers` (optional): A map of HTTP headers to include in the WebSocket connection request. Useful for authentication or other custom headers.
+
+For programmatic validation, import `WebSocketProviderOptionsInputSchema` (Zod) or `WebSocketProviderOptionsInputJsonSchema` (JSON Schema) from `promptfoo/contracts`. Both check the full provider entry without connecting, rendering templates, or running transforms. For just the `config` object, use `WebSocketProviderConfigInputSchema` or `WebSocketProviderConfigInputJsonSchema`.
 
 ## Using Variables
 
 You can use test variables in the connection `url` and `messageTemplate`. Both templates
-are rendered for every API call:
+are rendered for every API call. If the scheme itself is templated, use a named ID such as `websocket` and put the template in `config.url`:
 
 ```yaml
 providers:

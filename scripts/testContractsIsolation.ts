@@ -142,6 +142,8 @@ assert.equal(contracts.AnthropicProviderOptionsInputSchema.safeParse({ id: 'anth
 assert.equal(contracts.VertexResponsesProviderOptionsInputSchema.safeParse({ id: 'vertex:responses:test', config: { projectId: 'project', region: 'global' } }).success, true);
 assert.equal(contracts.VertexResponsesProviderOptionsInputSchema.safeParse({ id: 'vertex:responses:test', config: { apiKey: 'not-oauth' } }).success, false);
 assert.equal(contracts.VertexResponsesProviderOptionsInputJsonSchema.$schema, 'http://json-schema.org/draft-07/schema#');
+assert.equal(contracts.WebSocketProviderOptionsInputSchema.safeParse({ id: 'ws', config: { messageTemplate: '{{prompt}}' } }).success, false);
+assert.equal(contracts.WebSocketProviderConfigInputJsonSchema.$schema, 'http://json-schema.org/draft-07/schema#');
 assert.deepEqual(contracts.McpClientConfigInputSchema.parse({server: {command: 'fixture'}}), {server: {command: 'fixture'}});
 assert.equal(contracts.LiteLLMProviderOptionsInputSchema.safeParse({ id: 'litellm:chat:proxy/model:v2', config: { temperature: 0 } }).success, true);
 assert.equal(contracts.LiteLLMProviderOptionsInputSchema.safeParse({ id: 'litellm:embedding:test', config: { temperature: 0 } }).success, false);
@@ -176,6 +178,10 @@ const invalidLitellm: contracts.LiteLLMProviderOptionsInput = { id: 'litellm:cha
 const vertexResponses: contracts.VertexResponsesProviderOptionsInput = { id: 'vertex:responses:test', config: { projectId: 'project', max_output_tokens: 32 } };
 // @ts-expect-error Google Cloud Responses does not take an API key.
 const invalidVertexResponses: contracts.VertexResponsesProviderOptionsInput = { id: 'vertex:responses:test', config: { apiKey: 'not-oauth' } };
+const socket: contracts.WebSocketProviderOptionsInput = { id: 'wss://example.test', config: { messageTemplate: '{{prompt}}' } };
+// @ts-expect-error Portable configs accept strings, not runtime callbacks.
+const invalidSocket: contracts.WebSocketProviderConfigInput = { ...socket.config, streamResponse: () => [] };
+void [socket, invalidSocket];
 contracts.PromptSchema.parse(prompt);
 contracts.GetUserResponseSchema.parse(user);
 // @ts-expect-error Public declarations must retain the required string prompt body.
