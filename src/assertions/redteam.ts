@@ -224,6 +224,7 @@ export const handleRedteam = async (
     invariant(
       prompt === effectivePrompt &&
         !test.metadata?.strategyId &&
+        providerId !== 'sequence' &&
         !isAttackProvider(providerId ?? ''),
       'RAG grading requires the original single-turn evaluation prompt',
     );

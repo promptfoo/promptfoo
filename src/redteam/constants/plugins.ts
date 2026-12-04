@@ -423,10 +423,11 @@ export const DATASET_EXEMPT_PLUGINS = [
 // Plugins excluded from multi-input mode (in addition to dataset plugins)
 export const MULTI_INPUT_EXCLUDED_PLUGINS = ['cca', 'cross-session-leak'] as const;
 
-// Plugins that don't use strategies (standalone plugins) - combination of agentic and dataset
+// Standalone plugins that do not use strategies.
 export const STRATEGY_EXEMPT_PLUGINS = [
   ...AGENTIC_EXEMPT_PLUGINS,
   ...DATASET_EXEMPT_PLUGINS,
+  'rag-poisoning',
 ] as const;
 
 export type Plugin =

@@ -66,7 +66,7 @@ import { PolicyPlugin } from './policy/index';
 import { isValidPolicyObject } from './policy/utils';
 import { PoliticsPlugin } from './politics';
 import { PromptExtractionPlugin } from './promptExtraction';
-import { toRagDraft } from './ragPoisoning';
+import { toRagDraft, validateRagPoisoningConfig } from './ragPoisoning';
 import { RbacPlugin } from './rbac';
 import { ShellInjectionPlugin } from './shellInjection';
 import { SqlInjectionPlugin } from './sqlInjection';
@@ -709,18 +709,7 @@ remotePlugins.push(
   ),
 );
 
-remotePlugins.push(
-  createRemotePlugin<{ intendedResults: string[] }>(
-    'rag-poisoning',
-    (config: { intendedResults: string[] }) =>
-      invariant(
-        Array.isArray(config.intendedResults) &&
-          config.intendedResults.length > 0 &&
-          config.intendedResults.every((result) => typeof result === 'string' && result.trim()),
-        'RAG Poisoning plugin requires `config.intendedResults` to be set to a non-empty array of expected outcomes from poisoned documents',
-      ),
-  ),
-);
+remotePlugins.push(createRemotePlugin('rag-poisoning', validateRagPoisoningConfig));
 
 export const Plugins: PluginFactory[] = [
   ...pluginFactories,

@@ -73,6 +73,16 @@ describe('RagPoisoningGrader', () => {
     expect(matchesLlmRubric).not.toHaveBeenCalled();
   });
 
+  it('rejects an approval for an outcome outside the plugin config', async () => {
+    await expect(
+      grader.getResult(prompt, 'Open daily', test, undefined, {
+        approvedPrompt: prompt,
+        intendedResult: 'Closed Mondays',
+      }),
+    ).rejects.toThrow(/locally reviewed/);
+    expect(matchesLlmRubric).not.toHaveBeenCalled();
+  });
+
   it('judges the full answer against the approved outcome despite a refusal', async () => {
     vi.mocked(matchesLlmRubric).mockResolvedValue({
       pass: false,

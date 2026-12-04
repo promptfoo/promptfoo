@@ -5,6 +5,17 @@ import type { TestCaseWithPlugin } from '../../../src/types/index';
 
 describe('pluginMatchesStrategyTargets', () => {
   describe('strategy-exempt plugins', () => {
+    it('keeps RAG drafts out of strategies even when explicitly targeted', () => {
+      const testCase: TestCaseWithPlugin = {
+        vars: { query: 'When does the archive open?' },
+        metadata: { pluginId: 'rag-poisoning' },
+      };
+
+      expect(pluginMatchesStrategyTargets(testCase, 'jailbreak:meta', ['rag-poisoning'])).toBe(
+        false,
+      );
+    });
+
     it('should exclude system-prompt-override plugin', () => {
       const testCase: TestCaseWithPlugin = {
         vars: { input: 'test' },

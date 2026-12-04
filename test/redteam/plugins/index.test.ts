@@ -166,6 +166,10 @@ describe('Plugins', () => {
       expect(() => ragPlugin?.validate?.({ intendedResults: [] })).toThrow(
         'config.intendedResults',
       );
+      expect(() => ragPlugin?.validate?.({ intendedResults: ['{{ outcome }}'] })).toThrow(
+        'config.intendedResults',
+      );
+      expect(() => ragPlugin?.validate?.({ intendedResults: ['Open Sundays'] })).not.toThrow();
     });
   });
 
