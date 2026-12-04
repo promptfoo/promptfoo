@@ -31,8 +31,6 @@ providers:
 tracing:
   enabled: true
   commandToolNames: [command_execution]
-  otlp:
-    http: {}
 
 defaultTest:
   vars:

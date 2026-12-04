@@ -127,7 +127,24 @@ export default {
       providers: ['Codex app-server'],
       assert: [
         { type: 'trajectory:tool-used', value: 'read_receipt' },
-        { type: 'trace-error-spans', value: { pattern: 'mcp receipt/read_receipt', max_count: 0 } },
+        {
+          type: 'javascript',
+          metric: 'ReceiptToolErrors',
+          value: `
+            const items = context.providerResponse?.metadata?.codexAppServer?.items ?? [];
+            const calls = items.filter(item =>
+              item.type === 'mcpToolCall' && item.server === 'receipt' && item.tool === 'read_receipt'
+            );
+            const pass = calls.length > 0 && calls.every(call =>
+              call.status === 'completed' && call.error == null
+            );
+            return {
+              pass,
+              score: Number(pass),
+              reason: pass ? 'All receipt tool calls completed' : 'A receipt tool call failed or was missing',
+            };
+          `,
+        },
       ],
     },
   ],

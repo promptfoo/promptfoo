@@ -16,11 +16,11 @@ The same model can answer a question through three different agent runtimes. Cho
 
 The [receipt config](https://github.com/promptfoo/promptfoo/blob/main/examples/openai-agents-api/promptfooconfig.compare.mjs) asks each agent for the receipt ID and net amount in cents. The hosted sandbox receives a copy of the receipt, the SDK agent reads it through a function tool, and Codex gets the same reader as a local MCP tool in a read-only configuration. Each row must return `{"receipt_id":"PF-7Q2K","net_cents":3316}`. The action checks use the evidence available to each runtime.
 
-| Runtime           | Action to grade                                                                          | What a passing check establishes                                                                             |
-| ----------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Hosted Agents API | `trajectory:tool-used` and `trajectory:tool-args-match` for `command_execution`          | A hosted command was recorded with `cwd: /workspace`. The tool summary separately records completion status. |
-| TypeScript SDK    | `trajectory:tool-args-match` for `read_receipt`                                          | The agent called the application tool with the expected filename.                                            |
-| Codex app-server  | `trajectory:tool-used` for `read_receipt` and `trace-error-spans` scoped to the MCP call | The protocol reported a call to the receipt tool and its span reported no error.                             |
+| Runtime           | Action to grade                                                                 | What a passing check establishes                                                                             |
+| ----------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Hosted Agents API | `trajectory:tool-used` and `trajectory:tool-args-match` for `command_execution` | A hosted command was recorded with `cwd: /workspace`. The tool summary separately records completion status. |
+| TypeScript SDK    | `trajectory:tool-args-match` for `read_receipt`                                 | The agent called the application tool with the expected filename.                                            |
+| Codex app-server  | `trajectory:tool-used` for `read_receipt` and `ReceiptToolErrors`               | The trace recorded the tool, and every receipt call in the app-server's turn items completed successfully.   |
 
 Follow the [example setup instructions](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-agents-api/comparison#readme) for OpenAI project access, the TypeScript SDK, and the Codex CLI. From a Promptfoo source checkout, run the eval and inspect its rows:
 

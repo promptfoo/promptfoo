@@ -101,8 +101,6 @@ Open a result's **View output and test details** button. **Evaluation** shows th
 ```yaml
 tracing:
   enabled: true
-  otlp:
-    http: {}
   commandToolNames: [command_execution]
 
 providers:
