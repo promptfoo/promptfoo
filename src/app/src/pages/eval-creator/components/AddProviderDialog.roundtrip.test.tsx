@@ -108,6 +108,47 @@ describe('eval provider configuration round trips', () => {
     vi.clearAllMocks();
   });
 
+  it('validates a new Custom Target and includes its saved configuration in the eval job', async () => {
+    const user = userEvent.setup();
+    const provider = { id: 'echo', label: 'echo', config: { prefix: 'custom QA' } };
+    act(() => useStore.getState().setConfig({ providers: [], prompts: ['Hello'], tests: [{}] }));
+    mockCallApiRoutes([{ method: 'POST', path: '/eval/job', response: { id: 'custom-job' } }]);
+    renderWithProviders(<EvalProviderSetup />);
+
+    await user.click(screen.getByRole('button', { name: 'Add Provider' }));
+    await user.click(screen.getByRole('button', { name: /Custom Target/ }));
+    expect(screen.getByRole('heading', { name: 'Configure Provider' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: /Target ID/ })).toHaveValue('');
+    const save = screen.getByRole('button', { name: 'Add Provider' });
+    await user.click(save);
+    expect(save).toBeDisabled();
+    expect(useStore.getState().config.providers).toEqual([]);
+
+    await user.click(screen.getByRole('button', { name: 'Back' }));
+    await user.click(screen.getByRole('button', { name: /Custom Target/ }));
+    const saveAfterBack = screen.getByRole('button', { name: 'Add Provider' });
+    expect(saveAfterBack).toBeEnabled();
+    await user.type(screen.getByRole('textbox', { name: /Target ID/ }), provider.id);
+    const json = screen.getByRole('textbox', { name: 'Provider configuration JSON' });
+    await replaceText(user, json, '{"invalid":}');
+    expect(saveAfterBack).toBeDisabled();
+    expect(useStore.getState().config.providers).toEqual([]);
+    await replaceText(user, json, JSON.stringify(provider.config));
+    await user.click(saveAfterBack);
+    expect(useStore.getState().config.providers).toEqual([provider]);
+
+    await user.click(screen.getByRole('button', { name: 'Edit echo' }));
+    expect(screen.getByRole('textbox', { name: /Target ID/ })).toHaveValue(provider.id);
+    expect(screen.getByRole('textbox', { name: 'Provider configuration JSON' })).toHaveValue(
+      JSON.stringify(provider.config, null, 2),
+    );
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: 'Run Eval' }));
+    const jobs = getCallApiMock().mock.calls.filter(([path]) => path === '/eval/job');
+    expect(jobs).toHaveLength(1);
+    expect(JSON.parse(jobs[0][1]!.body as string).providers).toEqual([provider]);
+  });
+
   it.each([
     { routeCase: 'raw ID', id: 'AGENT123', valid: false },
     { routeCase: 'raw ID with configured ID', id: 'AGENT123', agentId: 'CONFIG789', valid: false },
