@@ -32,9 +32,9 @@ it('keeps special-page footers and event badges visible inside the generated ima
     const image = sharp(path.join(outDir, 'img', 'og', `${page}-og.png`));
     expect(await image.metadata()).toMatchObject({ width: 1200, height: 630 });
 
-    // The light footer text and pink badges both have a bright red channel.
+    // The footer text and badges should be visible just above the 60px bottom padding.
     const red = await image
-      .extract({ left: 40, top: 500, width: 1000, height: 110 })
+      .extract({ left: 60, top: 510, width: 1080, height: 60 })
       .extractChannel('red')
       .raw()
       .toBuffer();
