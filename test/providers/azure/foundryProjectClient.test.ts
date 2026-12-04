@@ -117,6 +117,21 @@ describe('Foundry project agent discovery', () => {
     expect(sendRequest).toHaveBeenCalledTimes(1);
   });
 
+  it.each([{ cursors: ['first', 'first'] }, { cursors: ['first', 'second', 'first'] }])(
+    'rejects repeated cursors $cursors without requesting the same page again',
+    async ({ cursors }) => {
+      for (const cursor of cursors) {
+        reply(200, { data: [], has_more: true, last_id: cursor });
+      }
+      const client = new FoundryProjectClient('https://fixture.example/api/projects/project', {
+        getToken: async () => ({ token: 'fixture', expiresOnTimestamp: Date.now() + 3600000 }),
+      });
+
+      await expect(client.listAgents().next()).rejects.toThrow('repeated a pagination cursor');
+      expect(sendRequest).toHaveBeenCalledTimes(cursors.length);
+    },
+  );
+
   it.each([
     [401, 'Unauthorized', 'Invalid access token'],
     [503, 'ServiceUnavailable', 'Project temporarily unavailable'],

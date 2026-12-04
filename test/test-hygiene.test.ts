@@ -532,6 +532,7 @@ function hasEarlyExit(node: Node): boolean {
 function callbackResetsAllMocks(callback: Node): boolean {
   if (
     (callback.type !== 'ArrowFunctionExpression' && callback.type !== 'FunctionExpression') ||
+    (callback.type === 'FunctionExpression' && callback.generator) ||
     !callback.body
   ) {
     return false;
@@ -637,10 +638,6 @@ function hasBeforeEachMockReset(program: Node): boolean {
 }
 
 function findModuleScopePersistentMockWithoutReset(file: HygieneFile): Node | undefined {
-  if (hasBeforeEachMockReset(file.sourceFile)) {
-    return undefined;
-  }
-
   const statements = file.sourceFile.body.map((statement) =>
     (statement.type === 'ExportNamedDeclaration' ||
       statement.type === 'ExportDefaultDeclaration') &&
@@ -652,7 +649,7 @@ function findModuleScopePersistentMockWithoutReset(file: HygieneFile): Node | un
   for (const statement of statements) {
     const found = findModuleScopePersistentSetter(statement, factories);
     if (found) {
-      return found;
+      return hasBeforeEachMockReset(file.sourceFile) ? undefined : found;
     }
   }
   return undefined;
@@ -1004,7 +1001,7 @@ function scanFilePolicies(file: HygieneFile): FilePolicyResults {
     file,
     findModuleScopePersistentMockWithoutReset(file),
     'module-scope-persistent-mock-reset',
-    'module-scope persistent mock setters (mockReturnValue/mockResolvedValue/etc) must be paired with mockReset() or vi.resetAllMocks() in beforeEach to survive random test order',
+    'module-scope persistent mock setters (mockReturnValue/mockResolvedValue/etc) require vi.resetAllMocks() in a beforeEach that covers every test scope',
   );
   return results;
 }
@@ -1636,6 +1633,7 @@ describe('root test hygiene', () => {
     'afterEach(() => vi.resetAllMocks());',
     'beforeAll(() => vi.resetAllMocks());',
     'beforeEach(() => { const deferred = () => vi.resetAllMocks(); });',
+    'beforeEach(function* () { vi.resetAllMocks(); });',
     'beforeEach(() => { if (enabled) { vi.resetAllMocks(); } });',
     'beforeEach(() => enabled && vi.resetAllMocks());',
     'beforeEach(() => { return; vi.resetAllMocks(); });',
