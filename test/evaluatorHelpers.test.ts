@@ -1,4 +1,3 @@
-import nodeModule from 'node:module';
 import * as fs from 'fs';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -59,11 +58,10 @@ vi.mock('glob/raw', () => ({
   globSync: vi.fn(),
 }));
 
+const mockRequireResolve = vi.hoisted(() => vi.fn());
+
 vi.mock('node:module', () => {
-  const mockRequire: NodeJS.Require = {
-    resolve: vi.fn() as unknown as NodeJS.RequireResolve,
-  } as unknown as NodeJS.Require;
-  const createRequire = vi.fn().mockReturnValue(mockRequire);
+  const createRequire = vi.fn(() => ({ resolve: mockRequireResolve }));
   return {
     createRequire,
     default: { createRequire },
@@ -151,6 +149,7 @@ describe('evaluatorHelpers', () => {
    */
   beforeEach(() => {
     vi.clearAllMocks();
+    mockRequireResolve.mockReset();
     vi.mocked(getPackageVersion).mockReset().mockReturnValue('2.4.5');
     vi.mocked(runPython).mockReset();
     dynamicModuleMocks.clear();
@@ -184,7 +183,7 @@ describe('evaluatorHelpers', () => {
       "Cannot find module 'pdf-parse'",
       "Cannot find package 'pdf-parse' imported from /project/dist/evaluatorHelpers.js",
     ])('should explain how to install pdf-parse for %s', async (message) => {
-      vi.mocked(nodeModule.createRequire('').resolve).mockImplementationOnce(() => {
+      mockRequireResolve.mockImplementationOnce(() => {
         throw new Error(message);
       });
       await expect(extractTextFromPDF('test.pdf')).rejects.toThrow(
@@ -399,9 +398,6 @@ describe('evaluatorHelpers', () => {
       };
       const evaluateOptions = {};
 
-      const require = nodeModule.createRequire('');
-      vi.mocked(require.resolve).mockReturnValueOnce('/node_modules/@promptfoo/fake/index.js');
-
       // Register dynamic module mock for the package
       mockDynamicModule('/node_modules/@promptfoo/fake/index.js', {
         testFunction: (varName: any, _prompt: any, _vars: any) => ({
@@ -417,8 +413,6 @@ describe('evaluatorHelpers', () => {
       const prompt = toPrompt('before{{ var1 }}after');
       const vars = { var1: 'package:@promptfoo/fake:emptyVariable' };
 
-      const require = nodeModule.createRequire('');
-      vi.mocked(require.resolve).mockReturnValueOnce('/node_modules/@promptfoo/fake/index.js');
       mockDynamicModule('/node_modules/@promptfoo/fake/index.js', {
         emptyVariable: () => ({ output: '' }),
       });
