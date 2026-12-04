@@ -587,22 +587,24 @@ describe('PythonProvider', () => {
   describe('worker pool integration', () => {
     it('should reuse the in-flight initialization promise and skip reinitialization once ready', async () => {
       const provider = new PythonProvider('script.py');
-      let resolveInitialize: (() => void) | undefined;
-      mockPoolInstance.initialize.mockImplementationOnce(
-        () =>
-          new Promise<void>((resolve) => {
-            resolveInitialize = resolve;
-          }),
-      );
+      const started = createDeferred<void>();
+      const ready = createDeferred<void>();
+      mockPoolInstance.initialize.mockImplementationOnce(() => {
+        started.resolve();
+        return ready.promise;
+      });
 
       const firstInitialize = provider.initialize();
       const secondInitialize = provider.initialize();
 
-      await Promise.resolve();
-      expect(mockPythonWorkerPool).toHaveBeenCalledTimes(1);
-      expect(mockPoolInstance.initialize).toHaveBeenCalledTimes(1);
+      try {
+        await started.promise;
+        expect(mockPythonWorkerPool).toHaveBeenCalledTimes(1);
+        expect(mockPoolInstance.initialize).toHaveBeenCalledTimes(1);
+      } finally {
+        ready.resolve();
+      }
 
-      resolveInitialize?.();
       await expect(Promise.all([firstInitialize, secondInitialize])).resolves.toEqual([
         undefined,
         undefined,
@@ -943,6 +945,70 @@ describe('PythonProvider', () => {
   });
 
   describe('early registration', () => {
+    it('does not start reading config when registration triggers shutdown', async () => {
+      const provider = new PythonProvider('script.py');
+      const read = vi.spyOn(fileReference, 'processConfigFileReferences');
+      const registerResource = providerRegistry.register.bind(providerRegistry);
+      let cleanup: Promise<void> | undefined;
+      const register = vi.spyOn(providerRegistry, 'register').mockImplementationOnce((resource) => {
+        registerResource(resource);
+        cleanup = providerRegistry.shutdownAll();
+      });
+
+      try {
+        await expect(provider.initialize()).rejects.toThrow('interrupted by cleanup');
+        await cleanup;
+        expect(read).not.toHaveBeenCalled();
+        expect(mockPoolInstance.initialize).not.toHaveBeenCalled();
+        expect(providerRegistry.has(provider)).toBe(false);
+      } finally {
+        await cleanup;
+        await provider.shutdown();
+        register.mockRestore();
+        read.mockRestore();
+      }
+    });
+
+    it('cancels an owned config read before a pool exists and joins its cleanup', async () => {
+      const close = createDeferred<void>();
+      const entered = createDeferred<AbortSignal | undefined>();
+      const read = vi
+        .spyOn(fileReference, 'processConfigFileReferences')
+        .mockImplementationOnce(async (_config, _basePath, signal) => {
+          entered.resolve(signal);
+          await close.promise;
+          signal?.throwIfAborted();
+          return {};
+        });
+      const provider = new PythonProvider('script.py');
+      const initialization = provider.initialize();
+      const rejected = expect(initialization).rejects.toThrow('interrupted by cleanup');
+      let cleanup: Promise<void> | undefined;
+      try {
+        const signal = await entered.promise;
+        expect(providerRegistry.has(provider)).toBe(true);
+        cleanup = providerRegistry.shutdownAll();
+        expect(signal?.aborted).toBe(true);
+        let finished = false;
+        void cleanup.then(() => {
+          finished = true;
+        });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(finished).toBe(false);
+        close.resolve();
+        await Promise.all([rejected, cleanup]);
+        expect(mockPoolInstance.initialize).not.toHaveBeenCalled();
+        expect(providerRegistry.has(provider)).toBe(false);
+        await provider.initialize();
+        expect(mockPoolInstance.initialize).toHaveBeenCalledOnce();
+      } finally {
+        close.resolve();
+        await cleanup;
+        await provider.shutdown();
+        read.mockRestore();
+      }
+    });
+
     it('registers an initializing worker pool and does not restore it after forced shutdown', async () => {
       let poolStarted!: () => void;
       const started = new Promise<void>((resolve) => {
