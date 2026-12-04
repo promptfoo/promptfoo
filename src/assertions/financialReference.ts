@@ -56,7 +56,7 @@ export function isNumericReference(value: unknown): boolean {
     value !== null &&
     typeof value === 'object' &&
     'type' in value &&
-    Object.hasOwn(value, 'type') &&
+    Object.prototype.hasOwnProperty.call(value, 'type') &&
     value.type === 'numeric'
   );
 }
@@ -101,7 +101,9 @@ export function gradeFinancialReference(
     return grade(false, 'Expected a JSON object');
   }
   for (const [field, amount] of expected) {
-    const value = Object.hasOwn(data, field) ? (data as Record<string, unknown>)[field] : undefined;
+    const value = Object.prototype.hasOwnProperty.call(data, field)
+      ? (data as Record<string, unknown>)[field]
+      : undefined;
     if (typeof value !== 'bigint') {
       return grade(false, 'Missing or invalid numeric field: ' + field);
     }
