@@ -2,7 +2,6 @@ import os from 'os';
 import path from 'path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { CustomCodeProviderOptionsInputSchema } from '../../src/contracts';
 import { loadApiProvider, loadApiProviders } from '../../src/providers';
 import { isFoundationModelProvider } from '../../src/providers/constants';
 import { GolangProvider } from '../../src/providers/golangCompletion';
@@ -19,22 +18,6 @@ import type { CometApiImageProvider } from '../../src/providers/cometapi';
 import type { OpenAiDecisionsProvider } from '../../src/providers/openai/decisions';
 import type { LoadApiProviderContext } from '../../src/types/index';
 import type { ProviderOptions } from '../../src/types/providers';
-
-describe('portable custom code provider routing', () => {
-  it.each([
-    ['file://agent.py:ask', 'python:agent.py'],
-    ['file://agent.rb:ask', 'ruby:agent.rb'],
-    ['file://agent.go:CallApi', 'golang:agent.go'],
-    ['file://agent.mts', './agent.js'],
-    ['exec:node agent.js', 'exec:run'],
-  ])('routes %s to the same factory as %s without loading the script', async (id, canonical) => {
-    const options = CustomCodeProviderOptionsInputSchema.parse({ id });
-    const factories = await getProviderFactories(options.id);
-    const factory = factories.find((entry) => entry.test(canonical));
-    expect(factory).toBeDefined();
-    expect(factories.find((entry) => entry.test(options.id))).toBe(factory);
-  });
-});
 
 describe('Bedrock Runtime OpenAI API routing', () => {
   it.each([

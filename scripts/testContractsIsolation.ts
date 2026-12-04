@@ -163,6 +163,9 @@ assert.equal('TRACE_CREDENTIAL_PATH_SEGMENT' in contracts, false);
   );
   const typeChecks = `
 const script: contracts.CustomCodeProviderOptionsInput = { id: 'file://agent.ts', config: { nested: [true, null] } };
+const python: contracts.CustomCodeProviderOptionsInput = { id: 'python:agent.py:Agent.go', config: { workers: 'file://workers.json', timeout: '{{ env.WAIT }}' } };
+// @ts-expect-error Python options cannot fall through to an unrelated script family.
+const invalidPython: contracts.CustomCodeProviderOptionsInput = { id: 'file://agent.py', config: { workers: false } };
 const prompt: contracts.Prompt = { raw: 'hello', label: 'greeting' };
 const blob: contracts.BlobRef = { hash: 'abc', mimeType: 'image/png', provider: 'filesystem', sizeBytes: 3, uri: 'promptfoo://blob/abc' };
 const response: contracts.ProviderResponse = { images: [{ blobRef: blob }], output: prompt.raw };

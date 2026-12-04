@@ -7,8 +7,11 @@ import {
   ExecProviderOptionsInputSchema,
   GolangProviderOptionsInputJsonSchema,
   GolangProviderOptionsInputSchema,
+  JavaScriptConfigInputSchema,
   JavaScriptProviderOptionsInputJsonSchema,
   JavaScriptProviderOptionsInputSchema,
+  PythonConfigInputJsonSchema,
+  PythonConfigInputSchema,
   PythonProviderOptionsInputJsonSchema,
   PythonProviderOptionsInputSchema,
   RubyProviderOptionsInputJsonSchema,
@@ -26,7 +29,15 @@ const families = [
   [
     PythonProviderOptionsInputSchema,
     PythonProviderOptionsInputJsonSchema,
-    ['python:agent.py', 'file://{{ env.DIR }}/agent.py:ask'],
+    [
+      'python:agent.py',
+      'file://{{ env.DIR }}/agent.py:ask',
+      'file://agent.py:{{ env.FN }}',
+      'file://agent.py:Agent.{{ env.FN }}',
+      'file://agent.py:Agent.rb',
+      'python:agent.py:Agent.go',
+      'python:agent.py:Agent.json',
+    ],
   ],
   [
     GolangProviderOptionsInputSchema,
@@ -36,7 +47,14 @@ const families = [
   [
     RubyProviderOptionsInputSchema,
     RubyProviderOptionsInputJsonSchema,
-    ['ruby:agent.rb', 'file://C:/my scripts/agent.rb:ask'],
+    [
+      'ruby:agent.rb',
+      'file://C:/my scripts/agent.rb:ask',
+      "ruby:agent.rb:{{ env['FN'] }}",
+      'ruby:agent.rb:Agent.py',
+      'ruby:agent.rb:Agent.go',
+      'ruby:agent.rb:Agent.yaml',
+    ],
   ],
   [
     ExecProviderOptionsInputSchema,
@@ -61,6 +79,14 @@ describe('portable custom code provider options', () => {
   });
 
   it.each([
+    {
+      id: 'python:agent.py:Agent.go',
+      config: { workers: 'file://workers.json', timeout: '{{ env.WAIT }}' },
+    },
+    {
+      id: 'file://agent.py:{{ env.FN }}',
+      config: { workers: "{{ env['N'] | default(2) }}", timeout: 'file://timeout.yaml' },
+    },
     {
       id: 'file://missing.py:ask',
       config: { workers: 3, timeout: 30000, pythonExecutable: '{{ env.PYTHON }}' },
@@ -93,6 +119,16 @@ describe('portable custom code provider options', () => {
     { id: 'golang:agent.go:call_embedding_api' },
     { id: 'app.py' },
     { id: 'file://app.py:' },
+    { id: 'file://app.py:Agent.go' },
+    { id: 'file://app.py:Agent.json' },
+    { id: 'file://app.py:Agent.yaml' },
+    { id: 'file://app.py:Agent.yml' },
+    { id: 'file://app.rb:Agent.go' },
+    { id: 'file://app.rb:Agent.py' },
+    { id: 'file://app.rb:Agent.json' },
+    { id: 'file://app.rb:two words' },
+    { id: 'file://app.py:{{ vars.function }}' },
+    { id: 'file://app.go:{{ env.FN }}' },
     { id: 'file://app.js:ask' },
     { id: 'file://provider.yaml' },
     { id: 'https://example.com/app.js' },
@@ -101,6 +137,9 @@ describe('portable custom code provider options', () => {
     { id: 'python:agent.py', config: { workers: 0 } },
     { id: 'file://agent.py', config: { workers: 1.5 } },
     { id: 'file://agent.py:ask', config: { timeout: 'slow' } },
+    { id: 'file://agent.py:ask', config: { timeout: 'file://' } },
+    { id: 'file://agent.py:ask', config: { workers: '{{ vars.workers }}' } },
+    { id: 'file://agent.py:ask', config: { workers: false } },
     { id: 'file://agent.py', config: { pythonExecutable: false } },
     { id: 'golang:agent.go', config: { goExecutable: ' ' } },
     { id: 'ruby:agent.rb', config: { rubyExecutable: [] } },
@@ -110,6 +149,44 @@ describe('portable custom code provider options', () => {
   ])('rejects %j in both Zod and JSON Schema', (input) => {
     expect(CustomCodeProviderOptionsInputSchema.safeParse(input).success).toBe(false);
     expect(validate(input)).toBe(false);
+  });
+
+  it.each([
+    ['promptfoo://provider/12345678-1234-1234-1234-123456789abc', true],
+    ['{{ env.TARGET }}', true],
+    ['promptfoo://provider/{{ env.TARGET_ID }}', true],
+    ['promptfoo://provider/', false],
+    ['12345678-1234-1234-1234-123456789abc', false],
+    [123, false],
+  ])('checks the reserved linkedTargetId %j in every family', (linkedTargetId, expected) => {
+    const config = { linkedTargetId };
+    expect(PythonConfigInputSchema.safeParse(config).success).toBe(expected);
+    expect(ajv.compile(PythonConfigInputJsonSchema)(config)).toBe(expected);
+    for (const [schema, json, [id]] of families) {
+      const input = { id, config };
+      expect(schema.safeParse(input).success).toBe(expected);
+      expect(ajv.compile(json)(input)).toBe(expected);
+      expect(CustomCodeProviderOptionsInputSchema.safeParse(input).success).toBe(expected);
+      expect(validate(input)).toBe(expected);
+    }
+  });
+
+  it('preserves and validates own __proto__ keys without changing prototypes or neighboring keys', () => {
+    const config = JSON.parse(
+      '{"__proto__":{"probe":true},"$__proto__":1,"$ref":"#/settings","payload":[{"__proto__":{"nested":2}}]}',
+    );
+    const input = { id: './agent.js', config };
+    expect(validate(input)).toBe(true);
+    const parsed = CustomCodeProviderOptionsInputSchema.parse(input).config!;
+    expect(parsed).toStrictEqual(config);
+    expect(JavaScriptConfigInputSchema.parse(config)).toStrictEqual(config);
+    expect(Object.hasOwn(parsed, '__proto__')).toBe(true);
+    expect(Object.getPrototypeOf(parsed)).toBe(Object.prototype);
+    expect(Object.getPrototypeOf((parsed.payload as object[])[0])).toBe(Object.prototype);
+    expect(Object.hasOwn(Object.prototype, 'probe')).toBe(false);
+    expect(Object.hasOwn(Object.prototype, 'nested')).toBe(false);
+    config.payload[0].__proto__.nested = () => {};
+    expect(CustomCodeProviderOptionsInputSchema.safeParse(input).success).toBe(false);
   });
 
   it('rejects non-JSON script options', () => {
