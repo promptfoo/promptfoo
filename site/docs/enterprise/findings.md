@@ -81,25 +81,23 @@ There are several ways to share findings outside of the Promptfoo application:
 - **Export Eval Results**: Export eval results as CSV or JSON from the "Evals" section.
 - **Download Vulnerability Reports**: Download point-in-time vulnerability reports for each scan in the "Reports" section. These reports are exported as a PDF.
 - **Use the Promptfoo API**: Use the [Promptfoo API](https://www.promptfoo.dev/docs/api-reference/) to export findings, reports, and eval results.
-- **Share via URL**: Generate shareable URLs for your evaluation results using the `promptfoo share` command. [Learn more about sharing options](/docs/usage/sharing.md).
+- **Share via URL**: [Share an existing eval](#share-an-existing-eval) or [upload a local eval](/docs/usage/sharing.md).
 
 ### Share an existing eval
 
-Copy the eval URL from your browser. To upload a local eval and get its URL, run `promptfoo share`. Recipients of a private eval URL must sign in and have permission to view it. The URL grants no additional access.
+Copy the eval URL from your browser, or run `promptfoo share` to upload a local eval and get its URL. A private eval URL only works for signed-in users who already have access.
 
 ### Invitation links
 
-In release 125, **Eval actions → Create Share Link** is available only in hosted Promptfoo Cloud organizations without red team access. You need permission to update the eval. Check the **Share Evaluation** dialog to see whether you're copying an eval URL or an organization invitation.
+In release 125, **Eval actions → Create Share Link** is available only in hosted Promptfoo Cloud organizations without red team access. You need permission to update the eval. Only organization administrators using personal credentials can create or revoke invitations. Other callers with update permission, including service accounts and users of team-scoped API tokens, get an ordinary eval URL.
 
 :::warning
 
-Accepting an invitation makes the recipient an organization member and an **Administrator** of the default team. They can view and modify other private evals on that team. You can't change their team role in these organizations.
+Anyone who joins through the invitation becomes an organization member with the **Administrator** role on the default team. This gives them access to view and modify other private evals on that team. These organizations disable team role changes.
 
 :::
 
-Only organization administrators using personal accounts can create or revoke invitations. Service accounts and team-scoped API tokens receive an ordinary eval URL.
-
-The dialog shows when the invitation expires. **Revoke share links** disables all existing invitations for that eval. To remove access for someone who already joined, remove their membership separately.
+The **Share Evaluation** dialog identifies invitations and shows when they expire. **Revoke share links** disables outstanding invitations for that eval. To remove access for someone who already joined, remove them under **Organization Settings → Users**. If your identity provider manages user access, remove their access there as well.
 
 ### Public visibility
 
@@ -107,7 +105,7 @@ The dialog shows when the invitation expires. **Revoke share links** disables al
 
 The deployment must enable public evals and your role must have **Manage Evaluations** permissions (create, read, update, and delete). On-prem administrators can enable this control with `ENABLE_MAKE_PUBLIC=true`.
 
-**Make Private** restores access checks for requests that reach the server. Shared caches can still serve previously public results until they expire. In release 125, the results table can remain cached for five minutes.
+**Make Private** restores access checks for requests that reach the server. In release 125, changing visibility leaves existing shared cache entries in place. Public responses can stay cached for up to 5 minutes for the results table, 15 minutes for metadata values, and 30 minutes for metadata keys.
 
 ![Eval actions showing Make Public for a sample Customer Support eval](/img/enterprise-docs/sharing-access.png)
 

@@ -32,7 +32,7 @@ Cloud uploads are private by default. If you don't have an account, visit https:
 
 ## Web Interface Sharing
 
-In the local web interface, use **Eval actions → Share** to upload an eval. For hosted Cloud and Enterprise, see [Enterprise link access and public visibility](/docs/enterprise/findings#share-an-existing-eval).
+These steps apply to the local web interface. For hosted Cloud and Enterprise, see [Enterprise link access and public visibility](/docs/enterprise/findings.md#share-an-existing-eval).
 
 ![Share button location in web interface](/img/docs/usage/sharing-webui.png)
 
@@ -41,19 +41,12 @@ In the local web interface, use **Eval actions → Share** to upload an eval. Fo
 1. Open your eval results in the web interface
 2. Click **"Eval actions"** in the top toolbar
 3. Select **"Share"** from the dropdown menu
-4. Follow the prompts to generate your shareable URL
-
-:::tip
-
-The local web interface shows sharing setup instructions if a destination isn't configured.
-
-:::
+4. Follow the prompts to upload the eval and get its URL. If no destination is configured, the dialog shows setup instructions.
 
 ### Sharing Behavior by Setup Type
 
 - **Cloud and Enterprise** uploads return an eval URL. Recipients need permission to view private evals.
 - **Self-hosted** deployments use your configured sharing endpoints.
-- **Unconfigured** deployments display setup instructions.
 
 ## Sharing Specific Evals
 
