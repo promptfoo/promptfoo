@@ -1138,6 +1138,8 @@ If no spans arrive for a traced row, the assertion fails. A partial trace can pr
 
 For an [OpenAI Agents API](/docs/providers/openai-agents-api#inspect-traces) target that requested hosted spans, use the **Traces** tab to inspect the import. Raw span counts, durations, and error budgets report unavailable evidence.
 
+A stored trace containing only hosted grader spans cannot establish that the target performed no actions.
+
 Example:
 
 ```yaml
