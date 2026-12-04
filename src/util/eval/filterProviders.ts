@@ -1,7 +1,11 @@
+import {
+  isApiProvider,
+  type ProviderOptions,
+  type ProviderOptionsMap,
+} from '../../types/providers';
 import { normalizeProviderRef } from '../../util/providerRef';
 
 import type { ApiProvider, CommandLineOptions, TestSuiteConfig } from '../../types/index';
-import type { ProviderOptions, ProviderOptionsMap } from '../../types/providers';
 
 /**
  * Converts an untrusted persisted provider filter into the CLI option shape used by config
@@ -43,9 +47,17 @@ export function getProviderFilterRegexError(filter: string): string | undefined 
  * Handles all provider config formats: string, function, ProviderOptions, ProviderOptionsMap.
  */
 export function getProviderIdAndLabel(
-  provider: string | ProviderOptions | ProviderOptionsMap | ((...args: unknown[]) => unknown),
+  provider:
+    | string
+    | ProviderOptions
+    | ProviderOptionsMap
+    | ApiProvider
+    | ((...args: unknown[]) => unknown),
   index: number,
 ): { id: string; label?: string } {
+  if (isApiProvider(provider)) {
+    return { id: provider.id(), label: provider.label };
+  }
   return normalizeProviderRef(provider, { index });
 }
 
@@ -87,6 +99,31 @@ export function filterProviderConfigs(
   return providers.filter((provider, index) => {
     const { id, label } = getProviderIdAndLabel(provider, index);
     return filterRegex.test(id) || (label && filterRegex.test(label));
+  });
+}
+
+/**
+ * Returns the provider configs that filterProviderConfigs removed, for validating test provider
+ * references. Tests may still reference these providers; they just don't run on them.
+ */
+export function getExcludedProviders(
+  providers: TestSuiteConfig['providers'],
+  filteredProviders: TestSuiteConfig['providers'],
+): Pick<ApiProvider, 'id' | 'label'>[] {
+  if (
+    providers === filteredProviders ||
+    !Array.isArray(providers) ||
+    !Array.isArray(filteredProviders)
+  ) {
+    return [];
+  }
+  const selected = new Set(filteredProviders);
+  return providers.flatMap((provider, index) => {
+    if (selected.has(provider)) {
+      return [];
+    }
+    const { id, label } = getProviderIdAndLabel(provider, index);
+    return [{ id: () => id, label }];
   });
 }
 

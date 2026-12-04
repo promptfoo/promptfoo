@@ -2141,6 +2141,99 @@ describe('resolveConfigs', () => {
       });
     });
   });
+
+  describe('test provider references with --filter-providers', () => {
+    const resolveWithTestProviders = (
+      providers: UnifiedConfig['providers'],
+      testProviders: string[],
+      cmdObj: Parameters<typeof resolveConfigs>[0] = {},
+    ) => {
+      const tests: TestCase[] = [{ vars: { topic: 'hello' }, providers: testProviders }];
+      // Other tests leave persistent return values on these shared mocks.
+      vi.mocked(readPrompts).mockResolvedValueOnce([
+        { raw: 'Say {{topic}}', label: 'Say {{topic}}' },
+      ]);
+      vi.mocked(readTests).mockResolvedValueOnce(tests);
+      return resolveConfigs(cmdObj, { prompts: ['Say {{topic}}'], providers, tests });
+    };
+
+    it.each([
+      { filterProviders: 'openrouter' },
+      { filterTargets: 'openrouter' },
+      { providers: ['openrouter:free'] },
+    ])('accepts references excluded by provider selection: %j', async (selection) => {
+      vi.mocked(loadApiProviders).mockResolvedValueOnce([
+        createMockProvider({ id: 'echo', label: 'openrouter:free' }),
+      ]);
+
+      const { testSuite } = await resolveWithTestProviders(
+        [
+          { id: 'echo', label: 'gemini' },
+          { id: 'echo', label: 'openrouter:free' },
+        ],
+        ['gemini', 'openrouter:*'],
+        selection,
+      );
+
+      expect(loadApiProviders).toHaveBeenCalledWith(
+        [{ id: 'echo', label: 'openrouter:free' }],
+        expect.any(Object),
+      );
+      expect(testSuite.providers.map((provider) => provider.label)).toEqual(['openrouter:free']);
+    });
+
+    it('rejects unknown references without printing excluded provider credentials', async () => {
+      vi.mocked(loadApiProviders).mockResolvedValueOnce([
+        createMockProvider({ id: 'echo', label: 'openrouter:free' }),
+      ]);
+
+      await expect(
+        resolveWithTestProviders(
+          [
+            { id: 'n8n:{{ env.N8N_BASE_URL }}/webhook/private-token' },
+            { id: 'echo', label: 'openrouter:free' },
+          ],
+          ['gemni'],
+          { filterProviders: 'openrouter' },
+        ),
+      ).rejects.toThrow(
+        /^tests\[0\]\.providers\[0\] does not match any configured provider ID or label\.$/,
+      );
+    });
+
+    it('filters and accepts ApiProvider instances by their id', async () => {
+      const alpha = createMockProvider({ id: 'custom:alpha' });
+      const beta = createMockProvider({ id: 'custom:beta' });
+      vi.mocked(loadApiProviders).mockResolvedValueOnce([alpha]);
+
+      const { testSuite } = await resolveWithTestProviders(
+        [alpha, beta] as unknown as UnifiedConfig['providers'],
+        ['custom:beta', 'custom:alpha'],
+        { filterProviders: 'custom:alpha' },
+      );
+
+      expect(loadApiProviders).toHaveBeenCalledWith([alpha], expect.any(Object));
+      expect(testSuite.providers.map((provider) => provider.id())).toEqual(['custom:alpha']);
+    });
+
+    it.each([
+      { filter: 'no filter', cmdObj: {} },
+      { filter: 'a filter that keeps the provider', cmdObj: { filterProviders: 'custom' } },
+    ])(
+      'rejects a configured id that differs from the loaded provider id with $filter',
+      async ({ cmdObj }) => {
+        // e.g. a file:// provider whose id() returns something else. The evaluator only matches loaded
+        // providers, so accepting this reference would silently skip the test.
+        vi.mocked(loadApiProviders).mockResolvedValueOnce([
+          createMockProvider({ id: 'my-custom' }),
+        ]);
+
+        await expect(
+          resolveWithTestProviders(['file://custom.js'], ['file://custom.js'], cmdObj),
+        ).rejects.toThrow('tests[0].providers[0] does not match');
+      },
+    );
+  });
 });
 
 describe('ConfigResolutionError', () => {

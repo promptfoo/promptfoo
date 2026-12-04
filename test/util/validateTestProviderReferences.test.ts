@@ -47,16 +47,18 @@ describe('validateTestProviderReferences', () => {
     expect(() => validateTestProviderReferences(tests, providers)).toThrow(
       ProviderReferenceValidationError,
     );
-    expect(() => validateTestProviderReferences(tests, providers)).toThrow(
-      /does not exist.*Available providers/,
-    );
   });
 
-  it('throws for invalid provider reference with description', () => {
-    const tests: TestCase[] = [
-      { description: 'My test case', vars: { foo: 'bar' }, providers: ['nonexistent'] },
-    ];
-    expect(() => validateTestProviderReferences(tests, providers)).toThrow(/My test case/);
+  it('reports only the config path when references and descriptions contain secrets', () => {
+    const secret = 'private-token';
+    const configured = [createProvider(`n8n:{{ env.BASE_URL }}/webhook/${secret}`, secret)];
+    const test = { description: secret, providers: [secret, `exec:unknown --key=${secret}`] };
+    const scenario = { description: secret, config: [], tests: [test] };
+    expect(() => validateTestProviderReferences([], configured, undefined, [scenario])).toThrow(
+      new ProviderReferenceValidationError(
+        'scenarios[0].tests[0].providers[1] does not match any configured provider ID or label.',
+      ),
+    );
   });
 
   it('validates defaultTest providers', () => {
@@ -69,7 +71,7 @@ describe('validateTestProviderReferences', () => {
     const tests: TestCase[] = [];
     const defaultTest = { providers: ['nonexistent'] };
     expect(() => validateTestProviderReferences(tests, providers, defaultTest)).toThrow(
-      /defaultTest references provider/,
+      'defaultTest.providers[0]',
     );
   });
 
@@ -91,7 +93,7 @@ describe('validateTestProviderReferences', () => {
       { vars: { foo: 'bar' }, providers: ['smart-model'] },
       { vars: { baz: 'qux' }, providers: ['nonexistent'] },
     ];
-    expect(() => validateTestProviderReferences(tests, providers)).toThrow(/Test #2/);
+    expect(() => validateTestProviderReferences(tests, providers)).toThrow('tests[1].providers[0]');
   });
 
   describe('scenario validation', () => {
@@ -117,7 +119,7 @@ describe('validateTestProviderReferences', () => {
         },
       ];
       expect(() => validateTestProviderReferences(tests, providers, undefined, scenarios)).toThrow(
-        /Scenario #1 test #1 references provider "nonexistent"/,
+        'scenarios[0].tests[0].providers[0]',
       );
     });
 
@@ -130,21 +132,7 @@ describe('validateTestProviderReferences', () => {
         },
       ];
       expect(() => validateTestProviderReferences(tests, providers, undefined, scenarios)).toThrow(
-        /Scenario #1 config\[0\] references provider "nonexistent"/,
-      );
-    });
-
-    it('includes scenario description in error', () => {
-      const tests: TestCase[] = [];
-      const scenarios: Scenario[] = [
-        {
-          description: 'My scenario',
-          config: [{}],
-          tests: [{ vars: { foo: 'bar' }, providers: ['nonexistent'] }],
-        },
-      ];
-      expect(() => validateTestProviderReferences(tests, providers, undefined, scenarios)).toThrow(
-        /Scenario #1 \("My scenario"\)/,
+        'scenarios[0].config[0].providers[0]',
       );
     });
 
@@ -161,7 +149,7 @@ describe('validateTestProviderReferences', () => {
         },
       ];
       expect(() => validateTestProviderReferences(tests, providers, undefined, scenarios)).toThrow(
-        /Scenario #2/,
+        'scenarios[1].tests[0].providers[0]',
       );
     });
   });
