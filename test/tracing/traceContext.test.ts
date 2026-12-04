@@ -19,11 +19,14 @@ vi.mock('../../src/tracing/store', async (importOriginal) => ({
   getTraceStore: mocks.getTraceStore,
 }));
 
-import { TraceProviderError } from '../../src/tracing/providers/types';
+import { withProviderCallTracingContext } from '../../src/scheduler/providerCallExecutionContext';
+import { readLimitedResponse } from '../../src/tracing/providers/fetch';
+import { IncompleteTraceError, TraceProviderError } from '../../src/tracing/providers/types';
 import { sanitizeTraceAttributes } from '../../src/tracing/sanitizeAttributes';
 import { isRelevantSpan, matchesSpanFilter } from '../../src/tracing/spanFilter';
 import { extractTraceIdFromTraceparent, fetchTraceContext } from '../../src/tracing/traceContext';
 
+import type { ProviderCallTracingContext } from '../../src/scheduler/providerCallExecutionContext';
 import type { SpanData, TraceSpanQueryOptions } from '../../src/tracing/store';
 
 const providerConfig = { id: 'tempo' as const, endpoint: 'http://tempo:3200' };
@@ -413,6 +416,20 @@ describe('fetchTraceContext', () => {
     expect(fetchTrace).toHaveBeenCalledOnce();
   });
 
+  it.each(['1', '2'])(
+    'discards oversized snapshots without retrying (content-length: %s)',
+    async (length) => {
+      const response = new Response('{}', { headers: { 'content-length': length } });
+      const fetchTrace = vi.fn(() => readLimitedResponse(response, 'Tempo', 1));
+      mocks.createTraceProvider.mockReturnValue({ fetchTrace, id: 'tempo' });
+      await expect(
+        fetchTraceContext('trace-1', { providerConfig, queryDelay: 0 }),
+      ).resolves.toBeNull();
+      expect(fetchTrace).toHaveBeenCalledOnce();
+      expect(mocks.addSpans).not.toHaveBeenCalled();
+    },
+  );
+
   it('returns null when spans cannot be persisted', async () => {
     mockExternalTrace([{ spanId: 'target', name: 'target.call', startTime: 1 }]);
     mocks.addSpans.mockResolvedValueOnce({ stored: false });
@@ -434,6 +451,31 @@ describe('fetchTraceContext', () => {
 
     expect(fetchTrace).toHaveBeenCalledOnce();
     expect(mocks.addSpans).toHaveBeenCalledOnce();
+  });
+
+  it('marks each execution when a shared external snapshot is rejected', async () => {
+    const fetchTrace = vi.fn().mockRejectedValue(new IncompleteTraceError('Dropped telemetry'));
+    mocks.createTraceProvider.mockReturnValue({ fetchTrace, id: 'tempo' });
+    const contexts: ProviderCallTracingContext[] = Array.from({ length: 2 }, () => ({
+      getActiveTraceparent: () => undefined,
+      withGraderSpan: vi.fn(),
+      withProviderSpan: vi.fn(),
+    }));
+    const results = await Promise.all(
+      contexts.map((context) =>
+        withProviderCallTracingContext(context, () =>
+          fetchTraceContext('trace-1', { providerConfig, queryDelay: 0 }),
+        ),
+      ),
+    );
+
+    expect(fetchTrace).toHaveBeenCalledOnce();
+    expect(results).toEqual([null, null]);
+    expect(contexts.map(({ externalTraceRejected }) => externalTraceRejected)).toEqual([
+      true,
+      true,
+    ]);
+    expect(mocks.addSpans).not.toHaveBeenCalled();
   });
 
   it('continues to read local traces through the existing store path', async () => {
