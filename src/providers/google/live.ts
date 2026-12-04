@@ -446,7 +446,7 @@ export const tryGetThenPost = async <T = unknown>(url: string, data?: unknown): 
 };
 
 export class GoogleLiveProvider implements ApiProvider {
-  config: GoogleProviderConfig & { apiKeyEnvar?: string };
+  config: GoogleProviderConfig;
   modelName: string;
   readonly env?: ProviderOptions['env'];
   protected readonly isVertex: boolean = false;
@@ -493,11 +493,15 @@ export class GoogleLiveProvider implements ApiProvider {
     // Cloud ADC often lacks Gemini API scopes. Do not let an incidental gcloud
     // login override an API key; explicit OAuth credentials still take priority
     // over environment API keys. Vertex overrides this method and uses only OAuth.
-    const apiKey = config.apiKey ?? (config.credentials ? undefined : this.getApiKey());
+    const apiKey = config.apiKey?.trim()
+      ? config.apiKey
+      : config.apiKey === undefined && !config.credentials
+        ? this.getApiKey()
+        : undefined;
     if (
-      (config.apiKey !== undefined ||
-        (!config.credentials && this.config.apiKeyEnvar !== undefined)) &&
-      !apiKey?.trim()
+      !apiKey &&
+      !config.credentials &&
+      (config.apiKey !== undefined || this.config.apiKeyEnvar !== undefined)
     ) {
       throw new Error('The selected Google Live API key is empty or missing.');
     }

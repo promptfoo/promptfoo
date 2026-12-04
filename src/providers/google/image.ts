@@ -18,7 +18,7 @@ import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../
 import type { GoogleProviderConfig } from './types';
 
 interface GoogleImageOptions {
-  config?: GoogleProviderConfig & { apiKeyEnvar?: string };
+  config?: GoogleProviderConfig;
   id?: string;
   env?: EnvOverrides;
 }
@@ -74,7 +74,7 @@ const IMAGEN_COSTS: Record<string, number> = {
 
 export class GoogleImageProvider implements ApiProvider {
   modelName: string;
-  config: GoogleProviderConfig & { apiKeyEnvar?: string };
+  config: GoogleProviderConfig;
   env?: EnvOverrides;
   maxRetries: number = 3;
   baseRetryDelay: number = 1000; // 1 second
@@ -128,26 +128,14 @@ export class GoogleImageProvider implements ApiProvider {
       };
     }
 
-    const apiKey = this.getApiKey();
-
     // Explicit AI Studio mode must not be overridden by ambient Vertex project configuration.
-    const isVertexMode = determineGoogleVertexMode(this.config, this.env);
-
-    if (
-      isVertexMode &&
-      !apiKey &&
-      (this.config.apiKey !== undefined || this.config.apiKeyEnvar !== undefined)
-    ) {
-      return { error: 'The selected Google image API key is empty or missing.' };
-    }
-    if (isVertexMode) {
-      // Use Vertex AI if project ID is available
+    if (determineGoogleVertexMode(this.config, this.env)) {
       return this.callVertexApi(prompt);
     }
 
-    // Otherwise, try Google AI Studio with API key
+    const apiKey = this.getApiKey();
     if (apiKey || this.config.apiKeyRequired === false) {
-      return this.callGeminiApi(prompt);
+      return this.callGeminiApi(prompt, apiKey);
     }
 
     // If neither is available, provide helpful error
@@ -234,15 +222,10 @@ export class GoogleImageProvider implements ApiProvider {
     }
   }
 
-  private async callGeminiApi(prompt: string): Promise<ProviderResponse> {
-    const apiKey = this.getApiKey();
-    if (!apiKey && this.config.apiKeyRequired !== false) {
-      return {
-        error:
-          'API key not found. Set GOOGLE_API_KEY, GOOGLE_GENERATIVE_AI_API_KEY, or GEMINI_API_KEY environment variable.',
-      };
-    }
-
+  private async callGeminiApi(
+    prompt: string,
+    apiKey: string | undefined,
+  ): Promise<ProviderResponse> {
     const modelPath = this.getModelPath();
     // Strip trailing slashes so `apiHost: proxy.example/` does not produce `//v1beta`.
     const apiHost = (this.config.apiHost || 'generativelanguage.googleapis.com').replace(

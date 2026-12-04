@@ -941,24 +941,29 @@ describe('GoogleLiveProvider', () => {
       },
     );
 
-    it('uses explicit OAuth credentials instead of an environment API key', async () => {
-      const restoreEnv = mockProcessEnv({ GOOGLE_API_KEY: 'env-gemini-key' });
-      const credentials = '{"type":"service_account"}';
-      try {
-        vi.mocked(getGoogleAccessToken).mockResolvedValue('gemini-oauth-token');
-        provider = new GoogleLiveProvider('gemini-3.8-live', { config: { credentials } });
-        connect(() =>
-          emit({ serverContent: { outputTranscription: { text: 'Hello' }, turnComplete: true } }),
-        );
-        expect((await provider.callApi('Hello')).error).toBeUndefined();
-        expect(getGoogleAccessToken).toHaveBeenCalledWith(credentials);
-        expect(WebSocket).toHaveBeenCalledWith(
-          expect.stringContaining('?access_token=gemini-oauth-token'),
-        );
-      } finally {
-        restoreEnv();
-      }
-    });
+    it.each([{}, { apiKey: '' }, { apiKeyEnvar: 'GOOGLE_API_KEY' }])(
+      'uses explicit OAuth credentials with API key settings %j',
+      async (keyConfig) => {
+        const restoreEnv = mockProcessEnv({ GOOGLE_API_KEY: 'env-gemini-key' });
+        const credentials = '{"type":"service_account"}';
+        try {
+          vi.mocked(getGoogleAccessToken).mockResolvedValue('gemini-oauth-token');
+          provider = new GoogleLiveProvider('gemini-3.8-live', {
+            config: { credentials, ...keyConfig },
+          });
+          connect(() =>
+            emit({ serverContent: { outputTranscription: { text: 'Hello' }, turnComplete: true } }),
+          );
+          expect((await provider.callApi('Hello')).error).toBeUndefined();
+          expect(getGoogleAccessToken).toHaveBeenCalledWith(credentials);
+          expect(WebSocket).toHaveBeenCalledWith(
+            expect.stringContaining('?access_token=gemini-oauth-token'),
+          );
+        } finally {
+          restoreEnv();
+        }
+      },
+    );
 
     it('does not fall back to another identity when explicit OAuth credentials fail', async () => {
       const restoreEnv = mockProcessEnv({ GOOGLE_API_KEY: 'env-gemini-key' });

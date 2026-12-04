@@ -38,7 +38,7 @@ import type {
 import type { GoogleProviderConfig } from './types';
 
 interface GeminiImageOptions {
-  config?: GoogleProviderConfig & { apiKeyEnvar?: string };
+  config?: GoogleProviderConfig;
   id?: string;
   env?: EnvOverrides;
 }
@@ -133,7 +133,7 @@ const MODEL_IMAGE_SIZES: Record<string, string[]> = {
  */
 export class GeminiImageProvider implements ApiProvider {
   modelName: string;
-  config: GoogleProviderConfig & { apiKeyEnvar?: string };
+  config: GoogleProviderConfig;
   env?: EnvOverrides;
   private providerId: string;
 
