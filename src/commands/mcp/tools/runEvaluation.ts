@@ -2,6 +2,7 @@ import dedent from 'dedent';
 import { z } from 'zod';
 import logger from '../../../logger';
 import { doEval } from '../../../node/doEval';
+import { providerRegistry } from '../../../providers/providerRegistry';
 import { loadDefaultConfig } from '../../../util/config/default';
 import { resolveConfigs } from '../../../util/config/load';
 import { filterPrompts } from '../../../util/eval/filterPrompts';
@@ -11,7 +12,7 @@ import { createToolResponse } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Command } from 'commander';
 
-import type { CommandLineOptions } from '../../../types/index';
+import type { CommandLineOptions, UnifiedConfig } from '../../../types/index';
 import type { InternalEvaluateOptions } from '../../../types/internal';
 
 /**
@@ -140,7 +141,7 @@ export function registerRunEvaluationTool(server: McpServer) {
         } = args;
 
         // Load default config
-        let defaultConfig;
+        let defaultConfig: Partial<UnifiedConfig>;
         let defaultConfigPath;
         try {
           const result = await loadDefaultConfig();
@@ -181,7 +182,7 @@ export function registerRunEvaluationTool(server: McpServer) {
 
         // Manual filtering path: handle test case, prompt, and provider filtering locally
         // to avoid process.exit(1) and maintain MCP backwards compatibility
-        if (testCaseIndices !== undefined || promptFilter || providerFilter) {
+        async function runFilteredEvaluation() {
           const configPaths = configPath ? [configPath] : ['promptfooconfig.yaml'];
           const { config, testSuite } = await resolveConfigs(
             {
@@ -397,6 +398,10 @@ export function registerRunEvaluationTool(server: McpServer) {
           };
 
           return createToolResponse('run_evaluation', true, evalData);
+        }
+
+        if (testCaseIndices !== undefined || promptFilter || providerFilter) {
+          return await providerRegistry.withEvaluation(runFilteredEvaluation);
         } else {
           // For simple cases without any filtering, use doEval directly
           const cmdObj: Partial<CommandLineOptions & Command> = {

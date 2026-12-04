@@ -21,6 +21,7 @@ import {
 import { renderEnvOnlyInObject } from '../util/render';
 import { sanitizeObject } from '../util/sanitizer';
 import { cleanupProvider, trackProvider } from './lifecycle';
+import { providerRegistry } from './providerRegistry';
 import { getProviderFactories, mergeProviderEnv } from './registry';
 
 import type { EnvOverrides } from '../types/env';
@@ -430,6 +431,9 @@ async function loadProviderBatch(
   const created = new Set<ApiProvider>();
   let failed = false;
   const cleanup = async (provider: ApiProvider) => {
+    if (providerRegistry.hasCleanupOwner(provider)) {
+      return;
+    }
     try {
       await cleanupProvider(provider);
     } catch (error) {

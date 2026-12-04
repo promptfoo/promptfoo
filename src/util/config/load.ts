@@ -1191,11 +1191,9 @@ async function resolveLoadedConfig(
     }
   }
 
-  const parsedProviders = await loadApiProviders(filteredProviderConfigs, {
-    env: runtimeEnv,
-    basePath,
-  });
-  providerRegistry.trackTargets(parsedProviders, filteredProviderConfigs);
+  const parsedProviders = await providerRegistry.loadTargets(filteredProviderConfigs, () =>
+    loadApiProviders(filteredProviderConfigs, { env: runtimeEnv, basePath }),
+  );
   const testConfigs = await readTestSources(
     testSources?.length
       ? testSources

@@ -544,6 +544,42 @@ describe('provider cleanup ownership', () => {
     expect(borrowed.cleanup).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    'keeps a shared instance open when a separate batch fails to load (borrowed=%s)',
+    async (borrowed) => {
+      const provider = makeProvider();
+      vi.spyOn(esm, 'importModule').mockResolvedValue(function FixtureProvider(
+        options: ProviderOptions,
+      ) {
+        if (options.config?.fail) {
+          throw new Error('provider load failed');
+        }
+        return provider;
+      });
+
+      const finishEvaluation = createDeferred<void>();
+      const targetsLoaded = createDeferred<void>();
+      const evaluation = providerRegistry.withEvaluation(async () => {
+        await providerRegistry.loadTargets([borrowed ? provider : providerPath], async () => [
+          provider,
+        ]);
+        targetsLoaded.resolve();
+        await finishEvaluation.promise;
+      });
+      try {
+        await targetsLoaded.promise;
+        await expect(
+          loadApiProviders([providerPath, providerOptions({ fail: true })]),
+        ).rejects.toThrow('provider load failed');
+        expect(provider.cleanup).not.toHaveBeenCalled();
+      } finally {
+        finishEvaluation.resolve();
+        await evaluation;
+      }
+      expect(provider.cleanup).toHaveBeenCalledTimes(borrowed ? 0 : 1);
+    },
+  );
+
   it.each([false, true])('cleans late batch loads without waiting (scoped=%s)', async (scoped) => {
     const loaded = createDeferred<void>();
     const cleaned = createDeferred<void>();

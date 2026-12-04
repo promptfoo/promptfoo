@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -76,6 +76,46 @@ describe('runEvaluation tool', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('cleans configured providers when filtered evaluation setup fails', async () => {
+    const { resolveConfigs } = await import('../../../../src/util/config/load');
+    const actual = await vi.importActual<typeof import('../../../../src/util/config/load')>(
+      '../../../../src/util/config/load',
+    );
+    vi.mocked(resolveConfigs).mockImplementationOnce(actual.resolveConfigs);
+    const { handler } = await getRunEvaluationTool();
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'mcp-provider-cleanup-'));
+    const originalState = {
+      basePath: cliState.basePath,
+      config: cliState.config,
+      selectedProviderConfigs: cliState.selectedProviderConfigs,
+    };
+    const marker = path.join(tempDir, 'cleanup.txt');
+    try {
+      const providerPath = path.join(tempDir, 'provider.mjs');
+      const configPath = path.join(tempDir, 'config.json');
+      await writeFile(
+        providerPath,
+        `import { appendFileSync } from 'node:fs';
+        export default class {
+          id() { return 'cleanup-fixture'; }
+          async callApi() { throw new Error('Evaluation should not start'); }
+          cleanup() { appendFileSync(${JSON.stringify(marker)}, 'closed\\n'); }
+        }`,
+      );
+      await writeFile(
+        configPath,
+        JSON.stringify({ providers: [providerPath], prompts: ['hello'], tests: [{ vars: {} }] }),
+      );
+
+      const result = await handler({ configPath, testCaseIndices: 1 });
+      expect(JSON.parse(result.content[0].text).error).toContain('is out of range');
+      await expect(readFile(marker, 'utf8')).resolves.toBe('closed\n');
+    } finally {
+      Object.assign(cliState, originalState);
+      await rm(tempDir, { recursive: true, force: true });
+    }
   });
 
   it.each([false, true])(

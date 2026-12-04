@@ -1,6 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import logger from '../logger';
+import { isApiProvider } from '../types/providers';
+
+import type { ApiProvider, ProvidersConfig } from '../types/providers';
 
 interface CleanupProvider {
   shutdown(): Promise<void>;
@@ -15,7 +18,6 @@ interface IdleCleanupProvider {
 
 interface EvaluationScope {
   active: boolean;
-  borrowed?: WeakSet<object>;
   closed: Promise<void>;
   close: () => void;
   providers: Set<ProviderState>;
@@ -27,6 +29,7 @@ interface ProviderState {
   users: Set<EvaluationScope>;
   resources: Set<ResourceState>;
   activeCalls: number;
+  callerOwned: boolean;
   cleanupRequested: boolean;
   cleanup?: Promise<void>;
   processCleanup?: Promise<void>;
@@ -168,29 +171,51 @@ export class ProviderRegistry {
     }
   }
 
-  /** Enroll freshly constructed targets before reading tests or other fallible setup. */
-  trackTargets(providers: IdleCleanupProvider[], configured: unknown): void {
+  /** Reserve supplied instances before loading and enroll new targets before further setup. */
+  async loadTargets(
+    configured: ProvidersConfig,
+    load: () => Promise<ApiProvider[]>,
+  ): Promise<ApiProvider[]> {
     const scope = this.evaluation.getStore();
     if (!scope) {
-      return;
+      return load();
     }
-    scope.borrowed ??= new WeakSet();
-    const supplied = new Set<unknown>(Array.isArray(configured) ? configured : [configured]);
-    for (const provider of providers) {
-      if (supplied.has(provider)) {
-        scope.borrowed.add(provider);
-      } else {
-        this.ownProvider(provider);
+    for (const provider of Array.isArray(configured) ? configured : [configured]) {
+      if (isApiProvider(provider)) {
+        // A factory can return this same instance in another run. Supplying it explicitly
+        // takes precedence over pending evaluation cleanup for the provider identity.
+        const state = this.getProvider(provider);
+        state.callerOwned = true;
+        state.cleanupRequested = false;
+        this.ownedProviders.delete(state);
+        if (scope.active) {
+          void this.claimProvider(scope, state);
+        }
       }
     }
+    const providers = await load();
+    for (const provider of providers) {
+      this.ownProvider(provider);
+    }
+    return providers;
+  }
+
+  hasCleanupOwner(provider: IdleCleanupProvider): boolean {
+    const state = this.providers.get(provider);
+    return Boolean(
+      state?.callerOwned || state?.cleanupRequested || state?.cleanup || state?.processCleanup,
+    );
   }
 
   ownProvider(provider: IdleCleanupProvider) {
     const scope = this.evaluation.getStore();
-    if (!scope || scope.borrowed?.has(provider)) {
+    if (!scope) {
       return;
     }
     const state = this.getProvider(provider);
+    if (state.callerOwned) {
+      return;
+    }
     state.cleanupRequested = true;
     this.ownedProviders.add(state);
     if (this.processShuttingDown) {
@@ -467,6 +492,7 @@ export class ProviderRegistry {
         users: new Set(),
         resources: new Set(),
         activeCalls: 0,
+        callerOwned: false,
         cleanupRequested: false,
       };
       this.providers.set(provider, state);

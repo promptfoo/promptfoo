@@ -7,6 +7,7 @@ import { evaluate } from '../evaluator';
 import logger from '../logger';
 import Eval from '../models/eval';
 import { notifyEvaluationChanged } from '../models/evalMutation';
+import { providerRegistry } from '../providers/providerRegistry';
 import { createShareableUrl, isSharingEnabled } from '../share';
 import { ResultFailureReason } from '../types/index';
 import { ConfigResolutionError, resolveConfigs } from '../util/config/load';
@@ -315,16 +316,17 @@ export async function retryCommand(evalId: string, cmdObj: RetryCommandOptions) 
 
   logger.info(`Found ${errorResultIds.length} ERROR results to retry`);
 
-  // Load configuration - from provided config file or from original evaluation
-  const resolvedConfig = await resolveRetryConfigs(originalEval, cmdObj);
-  return cliState.withConfig(
-    resolvedConfig.config,
-    () =>
-      cliState.withEnv(resolvedConfig.testSuite.env, () =>
-        retryWithConfig(originalEval, errorResultIds, cmdObj, resolvedConfig),
-      ),
-    resolvedConfig.selectedProviderConfigs,
-  );
+  return providerRegistry.withEvaluation(async () => {
+    const resolvedConfig = await resolveRetryConfigs(originalEval, cmdObj);
+    return cliState.withConfig(
+      resolvedConfig.config,
+      () =>
+        cliState.withEnv(resolvedConfig.testSuite.env, () =>
+          retryWithConfig(originalEval, errorResultIds, cmdObj, resolvedConfig),
+        ),
+      resolvedConfig.selectedProviderConfigs,
+    );
+  });
 }
 
 async function retryWithConfig(

@@ -337,10 +337,9 @@ async function evaluateWithEnv(testSuite: EvaluateTestSuite, options: InternalEv
     await runDbMigrations();
   }
 
-  const loadedProviders = await loadApiProviders(testSuiteConfig.providers, {
-    env: testSuiteConfig.env,
-  });
-  providerRegistry.trackTargets(loadedProviders, testSuiteConfig.providers);
+  const loadedProviders = await providerRegistry.loadTargets(testSuiteConfig.providers, () =>
+    loadApiProviders(testSuiteConfig.providers, { env: testSuiteConfig.env }),
+  );
   options.abortSignal?.throwIfAborted();
   const providerMap = buildConfiguredProviderMap(loadedProviders);
   const constructedTestSuite = await createRuntimeTestSuite(testSuiteConfig, loadedProviders);
