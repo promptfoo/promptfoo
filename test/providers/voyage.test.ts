@@ -34,6 +34,9 @@ describe('VoyageEmbeddingProvider', () => {
     {
       name: 'explicit provider config',
       config: {
+        input_type: 'query',
+        truncation: false,
+        output_dimension: 256,
         apiKey: 'config-key',
         apiBaseUrl: 'https://config.example/v1',
         headers: { 'X-Request-Namespace': 'voyage-fixture' },
@@ -93,7 +96,13 @@ describe('VoyageEmbeddingProvider', () => {
             Authorization: `Bearer ${expectedKey}`,
             ...config.headers,
           },
-          body: JSON.stringify({ input: ['loaded fixture'], model: 'voyage-4-large' }),
+          body: JSON.stringify({
+            input: ['loaded fixture'],
+            model: 'voyage-4-large',
+            input_type: config.input_type,
+            truncation: config.truncation,
+            output_dimension: config.output_dimension,
+          }),
         }),
         expect.any(Number),
       );
