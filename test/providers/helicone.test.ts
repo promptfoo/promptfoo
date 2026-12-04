@@ -1,8 +1,30 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HeliconeGatewayProvider } from '../../src/providers/helicone';
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe('HeliconeGatewayProvider', () => {
   describe('constructor and configuration', () => {
+    it('uses a configured credential variable before the default gateway key', () => {
+      vi.stubEnv('PROMPTFOO_HELICONE_TEST_KEY', 'named-fixture');
+      vi.stubEnv('HELICONE_API_KEY', 'default-fixture');
+      const provider = new HeliconeGatewayProvider('model', {
+        config: { apiKeyEnvar: 'PROMPTFOO_HELICONE_TEST_KEY' },
+      });
+      expect(provider.getApiKey()).toBe('named-fixture');
+    });
+
+    it('does not fall back when an explicitly named credential is missing', () => {
+      vi.stubEnv('PROMPTFOO_HELICONE_TEST_KEY', undefined);
+      vi.stubEnv('HELICONE_API_KEY', 'default-fixture');
+      const provider = new HeliconeGatewayProvider('model', {
+        config: { apiKeyEnvar: 'PROMPTFOO_HELICONE_TEST_KEY' },
+      });
+      expect(provider.getApiKey()).toBeUndefined();
+    });
+
     it('should create a provider with default configuration', () => {
       const provider = new HeliconeGatewayProvider('openai/gpt-4o');
 
