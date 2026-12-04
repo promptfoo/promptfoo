@@ -115,6 +115,8 @@ const OpenAiFunctionTool = z.strictObject({
     name: z.string(),
     description: z.string().optional(),
     parameters: JsonObject.optional(),
+    // Accepted for shared OpenAI tool lists; Gemini function declarations have no strict flag.
+    strict: z.boolean().nullable().optional(),
   }),
 });
 
