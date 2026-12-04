@@ -134,7 +134,7 @@ describe('RedteamConfigSchema', () => {
     expect(ids?.filter((id) => id === 'jailbreak:meta')).toHaveLength(1);
     expect(ids).not.toContain('jailbreak:tree');
     expect(ids).not.toContain('jailbreak');
-    expect(result.plugins.length).toBeGreaterThan(0);
+    expect(result.plugins?.length).toBeGreaterThan(0);
   });
 
   it('does not implicitly select obsolete or duplicate strategies in framework mappings', () => {
