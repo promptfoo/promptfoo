@@ -52,16 +52,30 @@ export const WebSocketProviderConfigInputSchema = z.strictObject({
     ),
 });
 
+// Name the shared shape so declaration emit doesn't inline the full environment
+// schema for every ID variant and JSON Schema export.
+type Options<Id extends z.ZodType, Config extends z.ZodType> = z.ZodObject<
+  typeof ProviderOptionsInputFieldsSchema.shape & { id: Id; config: Config },
+  z.core.$strict
+>;
+const namedId = z.enum(['websocket', 'ws', 'wss']);
+const namedConfig = WebSocketProviderConfigInputSchema.extend({ url });
+
 // Express the destination requirement structurally so JSON Schema consumers
 // reject the same incomplete named targets as Zod.
-export const WebSocketProviderOptionsInputSchema = z.union([
+export const WebSocketProviderOptionsInputSchema: z.ZodUnion<
+  readonly [
+    Options<typeof urlId, typeof WebSocketProviderConfigInputSchema>,
+    Options<typeof namedId, typeof namedConfig>,
+  ]
+> = z.union([
   ProviderOptionsInputFieldsSchema.extend({
     id: urlId,
     config: WebSocketProviderConfigInputSchema,
   }),
   ProviderOptionsInputFieldsSchema.extend({
-    id: z.enum(['websocket', 'ws', 'wss']),
-    config: WebSocketProviderConfigInputSchema.extend({ url }),
+    id: namedId,
+    config: namedConfig,
   }),
 ]);
 
@@ -73,7 +87,6 @@ export const WebSocketProviderConfigInputJsonSchema = z.toJSONSchema(
   WebSocketProviderConfigInputSchema,
   jsonSchemaOptions,
 );
-export const WebSocketProviderOptionsInputJsonSchema = z.toJSONSchema(
-  WebSocketProviderOptionsInputSchema,
-  jsonSchemaOptions,
-);
+export const WebSocketProviderOptionsInputJsonSchema: z.core.ZodStandardJSONSchemaPayload<
+  typeof WebSocketProviderOptionsInputSchema
+> = z.toJSONSchema(WebSocketProviderOptionsInputSchema, jsonSchemaOptions);
