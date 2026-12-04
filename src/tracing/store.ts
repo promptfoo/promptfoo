@@ -175,69 +175,32 @@ export class TraceStore {
     const ownershipConflict = new Error('Trace ID already exists');
     try {
       return await db.transaction(async (tx) => {
-        const existingSpanIdsByTrace = new Map<string, Set<string>>();
-
         for (const trace of traces) {
-          const existing = await tx
+          await tx
+            .insert(tracesTable)
+            .values(buildTraceRecord(trace.traceId, evaluationId, trace.testCaseId, trace.metadata))
+            .onConflictDoNothing({ target: tracesTable.traceId })
+            .run();
+          const stored = await tx
             .select({ evaluationId: tracesTable.evaluationId })
             .from(tracesTable)
             .where(eq(tracesTable.traceId, trace.traceId))
-            .limit(1);
-
-          if (existing.length > 0) {
-            if (existing[0].evaluationId !== evaluationId) {
-              throw ownershipConflict;
-            }
-
-            const spans = await tx
-              .select({ spanId: spansTable.spanId })
-              .from(spansTable)
-              .where(eq(spansTable.traceId, trace.traceId));
-            existingSpanIdsByTrace.set(trace.traceId, new Set(spans.map((span) => span.spanId)));
+            .get();
+          if (stored?.evaluationId !== evaluationId) {
+            throw ownershipConflict;
           }
-        }
 
-        for (const trace of traces) {
-          const existingSpanIds = existingSpanIdsByTrace.get(trace.traceId);
-          if (!existingSpanIds) {
+          // The unique index preserves existing spans across retries and segmented imports.
+          for (let offset = 0; offset < trace.spans.length; offset += SPAN_INSERT_BATCH_SIZE) {
             await tx
-              .insert(tracesTable)
+              .insert(spansTable)
               .values(
-                buildTraceRecord(trace.traceId, evaluationId, trace.testCaseId, trace.metadata),
+                trace.spans
+                  .slice(offset, offset + SPAN_INSERT_BATCH_SIZE)
+                  .map((span) => buildSpanRecord(trace.traceId, span)),
               )
-              .onConflictDoNothing({ target: tracesTable.traceId })
+              .onConflictDoNothing({ target: [spansTable.traceId, spansTable.spanId] })
               .run();
-            const stored = await tx
-              .select({ evaluationId: tracesTable.evaluationId })
-              .from(tracesTable)
-              .where(eq(tracesTable.traceId, trace.traceId))
-              .get();
-            if (stored?.evaluationId !== evaluationId) {
-              throw ownershipConflict;
-            }
-          }
-
-          const seenSpanIds = new Set(existingSpanIds);
-          const spansToAdd = trace.spans.filter((span) => {
-            if (seenSpanIds.has(span.spanId)) {
-              return false;
-            }
-            seenSpanIds.add(span.spanId);
-            return true;
-          });
-
-          if (spansToAdd.length > 0) {
-            for (let offset = 0; offset < spansToAdd.length; offset += SPAN_INSERT_BATCH_SIZE) {
-              await tx
-                .insert(spansTable)
-                .values(
-                  spansToAdd
-                    .slice(offset, offset + SPAN_INSERT_BATCH_SIZE)
-                    .map((span) => buildSpanRecord(trace.traceId, span)),
-                )
-                .onConflictDoNothing()
-                .run();
-            }
           }
         }
 

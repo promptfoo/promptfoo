@@ -354,6 +354,7 @@ export function resolveImageSource(
  */
 export function resolveVideoSource(
   video?: {
+    data?: string;
     url?: string;
     blobRef?: BlobLike;
     storageRef?: { key?: string };
@@ -366,9 +367,16 @@ export function resolveVideoSource(
     return null;
   }
 
-  // Try blob reference first, then storage reference, then URL
+  const format = video.format || 'mp4';
+  const inlineSrc =
+    typeof video.data === 'string' && video.data
+      ? video.data.startsWith('data:video/')
+        ? video.data
+        : `data:video/${format};base64,${video.data}`
+      : undefined;
   const src =
     resolveBlobRef(video.blobRef, evaluationId) ||
+    inlineSrc ||
     (video.storageRef?.key
       ? withApiBase(`/api/media/${normalizePath(video.storageRef.key)}`)
       : undefined) ||
@@ -378,7 +386,6 @@ export function resolveVideoSource(
     return null;
   }
 
-  const format = video.format || 'mp4';
   return {
     src,
     type: `video/${format}`,

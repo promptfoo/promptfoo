@@ -89,11 +89,12 @@ describe('self-hosted sharing end to end', () => {
             timeout: 20_000,
           },
         );
-        const { shareUrl, sourceId, traceId, media, data } = JSON.parse(
+        const { shareUrl, sourceId, traceId, media, data, video, videoData } = JSON.parse(
           await readFile(outputFile, 'utf8'),
         );
         const mediaBytes = Buffer.from(data, 'base64');
         blobHashes.add(media.hash);
+        blobHashes.add(video.hash);
         expect(shareUrl).not.toBeNull();
         const remoteEvalId = new URL(shareUrl as string).pathname.split('/').filter(Boolean).at(-1);
         expect(remoteEvalId).toBeTruthy();
@@ -107,8 +108,17 @@ describe('self-hosted sharing end to end', () => {
         const output = remoteResult.response?.output as string;
         if (inlineBlobs) {
           expect(output).toContain(`data:image/png;base64,${mediaBytes.toString('base64')}`);
+          expect(remoteResult.response?.video).toEqual({
+            url: `data:video/mp4;base64,${videoData}`,
+            format: 'mp4',
+          });
         } else {
           expect(output).toContain(media.uri);
+          expect(remoteResult.response?.video).toMatchObject({ blobRef: { hash: video.hash } });
+          await expect(getBlobByHash(video.hash)).resolves.toMatchObject({
+            data: Buffer.from(videoData, 'base64'),
+            metadata: { mimeType: 'video/mp4' },
+          });
         }
 
         const [remoteTrace] = await remoteEval!.getTraces();

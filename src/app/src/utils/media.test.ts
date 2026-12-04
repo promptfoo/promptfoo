@@ -565,6 +565,13 @@ describe('resolveVideoSource', () => {
     });
   });
 
+  it('plays video bytes from an inlined share when the provider supplied only a blob reference', () => {
+    expect(resolveVideoSource({ data: 'AAEC', format: 'webm' })).toMatchObject({
+      src: 'data:video/webm;base64,AAEC',
+      type: 'video/webm',
+    });
+  });
+
   describe('format handling (with blobRef)', () => {
     it('should return an object with the correct type when the video object specifies a format', () => {
       const videoObject = {

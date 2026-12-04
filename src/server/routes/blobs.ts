@@ -7,7 +7,6 @@ import {
   getBlobStorageProvider,
   getBlobUrl,
   isBlobAllowedForShare,
-  isSafeInlineBlobMimeType,
   type StoredBlob,
   sanitizeBlobMimeType,
   storeBlob,
@@ -490,6 +489,8 @@ blobsRouter.get('/library/evals', async (req: Request, res: Response): Promise<v
 });
 
 blobsRouter.get('/:hash', async (req: Request, res: Response): Promise<void> => {
+  // Every lookup must recheck evaluation provenance, including redirects to signed URLs.
+  res.setHeader('Cache-Control', 'private, no-store');
   if (!isBlobStorageEnabled()) {
     res.status(404).json({ error: 'Blob storage disabled' });
     return;
@@ -571,13 +572,12 @@ blobsRouter.get('/:hash', async (req: Request, res: Response): Promise<void> => 
   // Validate MIME type before setting header to prevent injection attacks
   const mimeType = assetMimeType;
   res.setHeader('Content-Type', mimeType);
-  if (!isSafeInlineBlobMimeType(mimeType)) {
+  if (mimeType === BLOB_MIME_TYPE_FALLBACK) {
     res.setHeader('Content-Disposition', 'attachment');
   }
   // Defense in depth: never let the browser MIME-sniff stored bytes into active content.
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Length', (blob.metadata.sizeBytes ?? asset.sizeBytes).toString());
-  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
   res.setHeader('Accept-Ranges', 'none');
   res.send(dataResult.data);
 });

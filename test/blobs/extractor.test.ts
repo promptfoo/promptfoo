@@ -647,7 +647,7 @@ describe('Local blob extraction', () => {
   ])('should preserve an SVG preview with %s in a quoted attribute', async (_name, attribute) => {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" data-label=${attribute}><circle r="4"/></svg>`;
 
-    const result = await extractAndStoreBinaryData({ output: svg });
+    const result = await extractAndStoreBinaryData({ output: svg }, { evalId: 'fixture' });
 
     expect(result?.output).toBe(svg);
     expect(result?.metadata?.blobUris).toEqual(['promptfoo://blob/abc123def456']);
@@ -664,7 +664,7 @@ describe('Local blob extraction', () => {
     async (svg) => {
       const response: ProviderResponse = { output: svg };
 
-      const result = await extractAndStoreBinaryData(response);
+      const result = await extractAndStoreBinaryData(response, { evalId: 'fixture' });
 
       expect(result).toBe(response);
       expect(result?.metadata?.blobUris).toBeUndefined();

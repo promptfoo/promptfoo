@@ -366,7 +366,7 @@ describe('eval routes', () => {
       testEvalIds.add(recipient.id);
       await owner.appendTraces([trace('ownership-conflict-owner')]);
       const db = await getDb();
-      // Reproduce a late conflict after the preflight checks have already passed.
+      // Change ownership during insertion so the trace import must check the stored owner.
       await db.run(sql`CREATE TRIGGER trace_import_ownership_conflict AFTER INSERT ON traces
         WHEN NEW.trace_id = 'ownership-conflict-new'
         BEGIN

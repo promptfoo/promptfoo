@@ -45,6 +45,14 @@ try {
     promptIdx: 0,
     testIdx: 0,
   });
+  const videoBytes = Buffer.from('video share fixture');
+  const video = await storeBlob(videoBytes, 'video/mp4', {
+    evalId: source.id,
+    kind: 'video',
+    location: 'response.video',
+    promptIdx: 0,
+    testIdx: 0,
+  });
   const traceId = randomUUID().replaceAll('-', '');
   await source.addResult({
     description: 'share-e2e',
@@ -55,7 +63,7 @@ try {
     provider: { id: 'test-provider', label: 'test-provider' },
     prompt: { raw: 'hello', label: 'hello' },
     vars: { input: 'hello' },
-    response: { output: media.ref.uri },
+    response: { output: media.ref.uri, video: { blobRef: video.ref, format: 'mp4' } },
     error: null,
     failureReason: ResultFailureReason.NONE,
     success: true,
@@ -103,6 +111,8 @@ try {
       traceId,
       media: media.ref,
       data: mediaBytes.toString('base64'),
+      video: video.ref,
+      videoData: videoBytes.toString('base64'),
     }),
   );
 } finally {

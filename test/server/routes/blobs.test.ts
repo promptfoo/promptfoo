@@ -495,6 +495,7 @@ describe('Blobs Routes', () => {
 
       expect(response.status).toBe(302);
       expect(response.header.location).toBe(presignedUrl);
+      expect(response.header['cache-control']).toBe('private, no-store');
       expect(mockedGetBlobUrl).toHaveBeenCalledWith(validHash);
       expect(mockedGetBlobByHash).toHaveBeenCalledWith(validHash);
     });
@@ -533,7 +534,7 @@ describe('Blobs Routes', () => {
       expect(response.status).toBe(200);
       expect(response.header['content-type']).toBe('image/png');
       expect(response.header['x-content-type-options']).toBe('nosniff');
-      expect(response.header['cache-control']).toBe('public, max-age=31536000, immutable');
+      expect(response.header['cache-control']).toBe('private, no-store');
       expect(response.header['accept-ranges']).toBe('none');
       // Content-Length may be absent if response is gzipped (Express uses transfer-encoding: chunked)
       expect(
@@ -556,7 +557,7 @@ describe('Blobs Routes', () => {
 
       expect(response.status).toBe(200);
       expect(response.header['content-type']).toBe('application/octet-stream');
-      expect(response.header['cache-control']).toBe('public, max-age=31536000, immutable');
+      expect(response.header['cache-control']).toBe('private, no-store');
       expect(response.header['accept-ranges']).toBe('none');
     });
 
@@ -624,7 +625,7 @@ describe('Blobs Routes', () => {
 
       expect(response.status).toBe(200);
       expect(response.header['content-type']).toBe('image/png');
-      expect(response.header['cache-control']).toBe('public, max-age=31536000, immutable');
+      expect(response.header['cache-control']).toBe('private, no-store');
       expect(response.header['accept-ranges']).toBe('none');
       expect(mockedGetBlobUrl).not.toHaveBeenCalled();
       // Content-Length may be absent if response is gzipped

@@ -52,6 +52,21 @@ describe('evalTableUtils', () => {
     expect(mockTable.body[0].outputs[0].sourceEvalId).toBe('unrelated-eval');
   });
 
+  it('keeps later comparison outputs aligned when earlier results are missing', () => {
+    const [row] = mockTable.body;
+    const partialMain = { ...mockTable, body: [{ ...row, outputs: row.outputs.slice(0, 1) }] };
+    const merged = mergeComparisonTables('main-eval', partialMain, [
+      { evalId: 'missing-eval', table: { ...mockTable, body: [] } },
+      { evalId: 'comparison-eval', table: mockTable },
+    ]);
+
+    const { outputs } = merged.body[0];
+    expect(outputs).toHaveLength(merged.head.prompts.length);
+    expect(outputs.slice(1, 4).every((output) => output == null)).toBe(true);
+    expect(outputs[4]).toMatchObject({ sourceEvalId: 'comparison-eval', sourcePromptIndex: 0 });
+    expect(outputs[5]).toMatchObject({ sourceEvalId: 'comparison-eval', sourcePromptIndex: 1 });
+  });
+
   it.each(['comparison-test', undefined])(
     'preserves source test-case IDs in comparison outputs: %s',
     (testCaseId) => {
