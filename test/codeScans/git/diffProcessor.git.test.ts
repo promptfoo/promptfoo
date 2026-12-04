@@ -42,6 +42,8 @@ describe('processDiff with real git blobs', () => {
     await git(['init', '--bare', '--template=']);
     await git(['config', 'diff.renames', 'true']);
     await git(['config', 'core.quotePath', 'true']);
+    await mkdir(path.join(repoPath, 'info'), { recursive: true });
+    await writeFile(path.join(repoPath, 'info', 'attributes'), 'hidden.ts -diff\n');
     const originalText = Array.from({ length: 100 }, (_, i) => `const value${i} = ${i};\n`).join(
       '',
     );
@@ -51,6 +53,10 @@ describe('processDiff with real git blobs', () => {
     const fixtures = [
       ['known.ts', text],
       ['name with spaces;literal.ts', text],
+      [':(attr:missing).ts', text],
+      ['[ab].ts', 'literal brackets'],
+      ['a.ts', 'distinct neighboring file'],
+      ['hidden.ts', 'content suppressed by Git attributes'],
       ...unusualPaths.map((filename) => [filename, text] as const),
       [renamedPath, originalText.replace('const value0 = 0;', 'const value0 = 100;')],
       ['large-patch.ts', 'line\n'.repeat(45_000)],
@@ -106,6 +112,26 @@ describe('processDiff with real git blobs', () => {
       linesAdded: 1,
       linesRemoved: 1,
     });
+  });
+
+  it('reads a filename resembling pathspec magic literally', () => {
+    expect(files.find((file) => file.path === ':(attr:missing).ts')?.patch).toContain(
+      'scan this text',
+    );
+  });
+
+  it('does not pull neighboring files into a patch through a glob', () => {
+    const patch = files.find((file) => file.path === '[ab].ts')?.patch;
+    expect(patch).toContain('literal brackets');
+    expect(patch).not.toContain('distinct neighboring file');
+  });
+
+  it('counts source files without a textual patch as skipped when Git marks them binary', () => {
+    expect(files.find((file) => file.path === 'hidden.ts')).toMatchObject({
+      isText: false,
+      skipReason: 'binary',
+    });
+    expect(files.find((file) => file.path === 'hidden.ts')?.patch).toBeUndefined();
   });
 
   it('skips a patch above its limit even when its blob fits', () => {

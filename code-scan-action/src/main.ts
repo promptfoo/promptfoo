@@ -279,10 +279,7 @@ function buildCommentBody(comment: Comment): string {
 
 function toReviewComment(comment: Comment) {
   // GitHub's createReview API requires start_line < line for multi-line comments and
-  // rejects the entire review (422) otherwise. Comments routed here are clamped upstream
-  // by partitionReviewCommentsByDiff, but guard explicitly so this never depends on a
-  // caller having run that clamp. The ternary also narrows startLine to `number`,
-  // dropping the null/undefined the API type rejects.
+  // rejects the entire review (422) otherwise. A same-line range uses a single anchor.
   const startLine =
     comment.startLine && comment.line && comment.startLine < comment.line
       ? comment.startLine
@@ -677,6 +674,7 @@ async function postGeneralComments(
 async function postFallbackComments(
   githubToken: string,
   context: PullRequestContext,
+  baseSha: string,
   comments: Comment[],
   review: string | undefined,
   minimumSeverity: string | undefined,
@@ -690,23 +688,12 @@ async function postFallbackComments(
     reviewBody,
   } = prepareComments(comments, review, minimumSeverity);
 
-  let lineComments: Comment[];
-  let invalidLineComments: Comment[];
-  try {
-    ({ lineComments, invalidLineComments } = await partitionReviewCommentsByDiff(
-      githubToken,
-      context,
-      preparedLineComments,
-    ));
-  } catch (error) {
-    if (error instanceof Error && error.name === 'StalePullRequestHeadError') {
-      throw error;
-    }
-    // Preserve findings as general comments when their locations cannot be validated.
-    core.warning(`Failed to validate comment locations against the PR diff: ${formatError(error)}`);
-    lineComments = [];
-    invalidLineComments = preparedLineComments;
-  }
+  const { lineComments, invalidLineComments } = await partitionReviewCommentsByDiff(
+    githubToken,
+    context,
+    preparedLineComments,
+    baseSha,
+  );
 
   const generalCommentsToPost = [...generalComments, ...invalidLineComments];
 
@@ -724,8 +711,8 @@ async function postFallbackComments(
 
   if (generalCommentsToPost.length > 0 || (reviewFailed && reviewBody)) {
     // Issue comments are not commit-bound. Recheck after the review attempt before
-    // falling back, and fail if the current head cannot be verified.
-    await assertCurrentPRHead(octokit.rest, context);
+    // falling back, and fail if either scanned revision cannot be verified.
+    await assertCurrentPRHead(octokit.rest, context, baseSha);
   }
 
   try {
@@ -762,18 +749,17 @@ async function postFallbackComments(
   );
 }
 
-function emitConfiguredSarifOutput(scanResponse: ScanResponse, inputs: ActionInputs): void {
-  if (inputs.sarifOutputPath) {
-    emitSarifOutput(scanResponse, inputs.sarifOutputPath);
-  }
-}
-
 async function handleScanResponse(
   scanResponse: ScanResponse,
   inputs: ActionInputs,
+  api: ReturnType<typeof github.getOctokit>['rest'],
   context: PullRequestContext,
+  baseSha: string,
 ): Promise<void> {
   const { comments, commentsPosted, review, skipReason, skippedFiles } = scanResponse;
+  if (scanResponse.success !== true) {
+    throw new Error(scanResponse.error || 'The scanner did not report success.');
+  }
   const hasPrFindings = hasPrPostableFindings(comments);
 
   // Skipped scans can still have findings to post, but cannot produce a complete SARIF run.
@@ -797,18 +783,17 @@ async function handleScanResponse(
   core.info(`📊 Found ${comments.length} comments${review ? ' and review summary' : ''}`);
 
   // Uploading a partial SARIF run could close prior alerts absent from this incomplete scan.
-  if (!skipReason && skippedFiles === 0) {
-    emitConfiguredSarifOutput(scanResponse, inputs);
-  } else if ((skippedFiles ?? 0) > 0) {
-    core.warning(
-      `SARIF not written because ${skippedFiles} changed file${skippedFiles === 1 ? ' was' : 's were'} skipped.`,
-    );
+  const complete = !skipReason && skippedFiles === 0;
+  if (skippedFiles && skippedFiles > 0) {
+    core.warning(`Scan skipped ${skippedFiles} changed file${skippedFiles === 1 ? '' : 's'}.`);
   }
 
-  if ((hasPrFindings || review) && commentsPosted === false) {
+  const needsFallback = Boolean(hasPrFindings || review) && commentsPosted === false;
+  if (needsFallback) {
     await postFallbackComments(
       inputs.githubToken,
       context,
+      baseSha,
       comments,
       review,
       inputs.configPath ? undefined : inputs.minimumSeverity,
@@ -818,15 +803,22 @@ async function handleScanResponse(
   } else if (comments.length > 0) {
     // commentsPosted is undefined - old server version
     core.info('✅ Comments returned (server version does not indicate if posted)');
-  } else {
+  } else if (complete) {
     core.info('✨ No vulnerabilities found!');
   }
 
-  if (inputs.sarifOutputPath && (skipReason || skippedFiles !== 0)) {
+  if (!inputs.sarifOutputPath) {
+    return;
+  }
+  if (!complete) {
     throw new Error(
-      'SARIF was requested but withheld because scan completeness was not confirmed. Use a scanner that reports skippedFiles: 0 for a complete scan.',
+      'SARIF was requested but withheld because the scan was incomplete or the scanner did not confirm completeness.',
     );
   }
+  if (needsFallback) {
+    await assertCurrentPRHead(api, context, baseSha);
+  }
+  emitSarifOutput(scanResponse, inputs.sarifOutputPath);
 }
 
 async function run(): Promise<void> {
@@ -835,6 +827,27 @@ async function run(): Promise<void> {
   } catch (error) {
     core.setFailed(formatError(error));
   }
+}
+
+function isForkPullRequest(): boolean {
+  const pullRequest = github.context.payload.pull_request as PullRequestForkPayload | undefined;
+  if (!pullRequest) {
+    return false;
+  }
+
+  const headRepoFullName = pullRequest.head?.repo?.full_name;
+  const baseRepoFullName =
+    pullRequest.base?.repo?.full_name ||
+    (github.context.payload.repository as { full_name?: string } | undefined)?.full_name ||
+    `${github.context.repo.owner}/${github.context.repo.repo}`;
+
+  if (!headRepoFullName || !baseRepoFullName) {
+    core.warning(
+      'Unable to determine PR source repository from GitHub event payload; treating it as a fork PR',
+    );
+    return true;
+  }
+  return headRepoFullName !== baseRepoFullName;
 }
 
 async function runCodeScan(): Promise<void> {
@@ -891,28 +904,12 @@ async function runCodeScan(): Promise<void> {
     inputs.promptfooVersion = override;
   }
 
-  if (!inputs.enableForkPrs) {
-    const pullRequest = github.context.payload.pull_request as PullRequestForkPayload | undefined;
-    if (pullRequest) {
-      const headRepoFullName = pullRequest?.head?.repo?.full_name;
-      const baseRepoFullName =
-        pullRequest?.base?.repo?.full_name ||
-        (github.context.payload.repository as { full_name?: string } | undefined)?.full_name ||
-        `${github.context.repo.owner}/${github.context.repo.repo}`;
-
-      if (!headRepoFullName || !baseRepoFullName) {
-        core.warning(
-          'Unable to determine PR source repository from GitHub event payload; treating it as a fork PR',
-        );
-      }
-      if (!headRepoFullName || !baseRepoFullName || headRepoFullName !== baseRepoFullName) {
-        core.info('🔀 Fork PR detected and enable-fork-prs is false; skipping Promptfoo Code Scan');
-        core.info(
-          'A maintainer can trigger a scan by commenting @promptfoo-scanner, or enable fork PR scans with enable-fork-prs: true',
-        );
-        return;
-      }
-    }
+  if (!inputs.enableForkPrs && isForkPullRequest()) {
+    core.info('🔀 Fork PR detected and enable-fork-prs is false; skipping Promptfoo Code Scan');
+    core.info(
+      'A maintainer can trigger a scan by commenting @promptfoo-scanner, or enable fork PR scans with enable-fork-prs: true',
+    );
+    return;
   }
 
   const guidance = loadGuidance(inputs);
@@ -929,6 +926,11 @@ async function runCodeScan(): Promise<void> {
 
   core.info('🔎 Checking if this is a setup PR...');
   const files = await getPRFiles(inputs.githubToken, context);
+  const api = github.getOctokit(inputs.githubToken).rest;
+  const baseSha = await assertCurrentPRHead(api, context);
+  if (!/^[a-f0-9]{40}$/i.test(baseSha)) {
+    throw new Error('GitHub returned an invalid base commit for the pull request');
+  }
 
   const setupWorkflowPath = '.github/workflows/promptfoo-code-scan.yml';
   if (
@@ -950,11 +952,6 @@ async function runCodeScan(): Promise<void> {
   }
 
   try {
-    const api = github.getOctokit(inputs.githubToken).rest;
-    const baseSha = await assertCurrentPRHead(api, context);
-    if (!/^[a-f0-9]{40}$/i.test(baseSha)) {
-      throw new Error('GitHub returned an invalid base commit for the pull request');
-    }
     core.info(`Comparing with ${baseSha}. Checkout must include the base commit (fetch-depth: 0).`);
 
     const apiHost = inputs.apiHost;
@@ -968,7 +965,7 @@ async function runCodeScan(): Promise<void> {
       '--base',
       baseSha,
       '--compare',
-      'HEAD',
+      context.sha,
       '--json',
       '--github-pr',
       `${context.owner}/${context.repo}#${context.number}`,
@@ -1044,10 +1041,8 @@ async function runCodeScan(): Promise<void> {
       : runPromptfooScan());
 
     await assertWorkspaceHead(context, workspace);
-    if ((await assertCurrentPRHead(api, context)) !== baseSha) {
-      throw new Error('Pull request base changed during the scan. Run the scan again.');
-    }
-    await handleScanResponse(scanResponse, inputs, context);
+    await assertCurrentPRHead(api, context, baseSha);
+    await handleScanResponse(scanResponse, inputs, api, context, baseSha);
     const comments = scanResponse.comments;
     if (process.env.ACT === 'true' && comments.length !== 0) {
       core.info('🧪 Running in act - showing comment preview:');
@@ -1066,5 +1061,4 @@ async function runCodeScan(): Promise<void> {
   }
 }
 
-// biome-ignore lint/nursery/noFloatingPromises: FIXME
-run();
+void run();

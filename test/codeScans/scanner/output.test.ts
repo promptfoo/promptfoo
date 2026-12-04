@@ -5,6 +5,16 @@ import { CodeScanOutputFormat } from '../../../src/types/codeScan';
 describe('displayScanResults', () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it('does not emit SARIF for an unsuccessful scan', () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    expect(() =>
+      displayScanResults({ success: false, comments: [], skippedFiles: 0 }, 0, {
+        format: CodeScanOutputFormat.SARIF,
+      }),
+    ).toThrow('Refusing to emit SARIF for an unsuccessful scan');
+    expect(log).not.toHaveBeenCalled();
+  });
+
   it('does not emit SARIF for partial scans', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     expect(() =>

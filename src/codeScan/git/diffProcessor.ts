@@ -26,6 +26,7 @@ import { parseRawDiff } from './rawDiffParser';
 interface NumstatEntry {
   linesAdded: number;
   linesRemoved: number;
+  binary: boolean;
 }
 
 const PATCH_CONCURRENCY = 8;
@@ -63,6 +64,7 @@ function parseNumstat(numstatOutput: string): Map<string, NumstatEntry> {
     map.set(filePath, {
       linesAdded: added === '-' ? 0 : Number.parseInt(added, 10),
       linesRemoved: removed === '-' ? 0 : Number.parseInt(removed, 10),
+      binary: added === '-' || removed === '-',
     });
   }
 
@@ -121,6 +123,7 @@ async function discoverChangedFiles(
       shaB: file.shaB,
       linesAdded: stats?.linesAdded,
       linesRemoved: stats?.linesRemoved,
+      ...(stats?.binary && { isText: false }),
     };
   });
   // Numstat also counts in-scope paths excluded before blob inspection.
@@ -257,6 +260,11 @@ async function determineTextStatusForFile(
     return file;
   }
 
+  // Git attributes can suppress textual patches even for known source extensions.
+  if (file.isText === false) {
+    return { ...file, skipReason: 'binary' };
+  }
+
   // Step 1: Check against known text/binary extension lists
   const extensionType = getExtensionType(file.path);
 
@@ -303,9 +311,7 @@ async function generatePatchForFile(
   try {
     // Git's literal file pathspec also matches descendants when a file turns into a
     // directory. The trailing-slash exclusion keeps just this checked file.
-    const paths = fullScan
-      ? [`:(top,literal)${filePath}`, `:(top,literal,exclude)${filePath}/`]
-      : [filePath];
+    const paths = [`:(top,literal)${filePath}`, `:(top,literal,exclude)${filePath}/`];
     let patch = await runGit(
       repoPath,
       [

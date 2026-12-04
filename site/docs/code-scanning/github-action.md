@@ -48,6 +48,7 @@ Most CLI options from [`promptfoo code-scans run`](/docs/code-scanning/cli) can 
 | `min-severity`      | Minimum severity to report (`low`, `medium`, `high`, `critical`)                                                                         | `medium`                    |
 | `minimum-severity`  | Alias for `min-severity`. Takes effect only when `min-severity` is unset; if both are set, `min-severity` wins and a warning is emitted. | None                        |
 | `config-path`       | Path to the scan configuration file                                                                                                      | None                        |
+| `diffs-only`        | Set to `true` to scan only PR diffs or `false` to allow repository tracing. Ignored when `config-path` is set.                           | `false`                     |
 | `guidance`          | Custom guidance to tailor the scan (see [CLI docs][1])                                                                                   | None                        |
 | `guidance-file`     | Path to file containing custom guidance (see [CLI docs][1])                                                                              | None                        |
 | `enable-fork-prs`   | Enable scanning PRs from forked repositories                                                                                             | `false`                     |
@@ -92,7 +93,7 @@ If you made changes to your PR and want to run another scan, you can trigger a n
 
 ### Manual Scans with `workflow_dispatch`
 
-For a manual scan, pass `pr_number` and check out that PR's head SHA. The Action scans the current workspace (`--compare HEAD`); the default dispatch checkout uses the ref selected when starting the workflow.
+For a manual scan, pass `pr_number` and check out that PR's head SHA. The Action scans the verified PR head commit. The default dispatch checkout uses the ref selected when starting the workflow.
 
 Resolve the head SHA through the GitHub API, check out that commit, and verify the PR still points to it before scanning:
 
@@ -225,7 +226,7 @@ The action sets `sarif-path` only for a complete scan, so keep the upload step c
 
 ### Configuration File
 
-To use `.promptfoo-code-scan.yaml`, set the action's `config-path` input to that file. By default, full scans also share eligible committed text files from the compared revision. Set `diffsOnly: true` in the file to limit hosted access to the diff. See the [CLI documentation](/docs/code-scanning/cli#configuration-file) for all available options.
+To use `.promptfoo-code-scan.yaml`, set the action's `config-path` input to a copy from a trusted revision. By default, full scans also share eligible committed text files from the compared revision. Set `diffsOnly: true` in the file to limit hosted access to the diff. See the [CLI documentation](/docs/code-scanning/cli#configuration-file) for all available options.
 
 ```yaml
 # Minimum severity level to report

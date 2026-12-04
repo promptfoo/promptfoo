@@ -228,8 +228,9 @@ describe('scanner config policy boundary', () => {
     await executeScan(repoPath, {
       apiHost: 'https://api.promptfoo.app',
       base: 'main',
-      compare: 'HEAD',
+      compare: 'compare123',
       config: configPath,
+      githubPr: 'test-owner/test-repo#123',
       json: true,
     });
 
@@ -242,7 +243,7 @@ describe('scanner config policy boundary', () => {
       expect.any(Object),
       expect.objectContaining({ minimumSeverity: 'critical', diffsOnly: true }),
       'test-session-id',
-      undefined,
+      { owner: 'test-owner', repo: 'test-repo', number: 123, sha: 'compare123' },
       'Review authentication boundaries.',
     );
   });

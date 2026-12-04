@@ -533,7 +533,7 @@ describe('code-scan-action main', () => {
   });
 
   describe('CLI args construction', () => {
-    it('uses the live base SHA without handing credentials to a Git fetch', async () => {
+    it('pins both PR revisions without handing credentials to a Git fetch', async () => {
       mockProcessEnv({
         GITHUB_BASE_REF: 'feature/stale',
         PATH: path.resolve('/runner-temp/untrusted'),
@@ -542,6 +542,7 @@ describe('code-scan-action main', () => {
       });
       const { args, options } = await importActionAndGetPromptfooCall();
       expectCliArg(args, '--base', 'b'.repeat(40));
+      expectCliArg(args, '--compare', 'abc123');
       expect(mocks.exec.exec.mock.calls.some(([, argv]) => argv?.[0] === 'fetch')).toBe(false);
       expect(options?.env?.PATH).not.toContain('untrusted');
       expect(options?.env?.LD_PRELOAD).toBeUndefined();
@@ -1532,6 +1533,22 @@ describe('code-scan-action main', () => {
       },
     );
 
+    it('rejects an unsuccessful scanner response even when it reports zero skipped files', async () => {
+      mockPromptfooScanResponse({
+        success: false,
+        error: 'Scanner failed to analyze the diff',
+        comments: [],
+        skippedFiles: 0,
+      });
+
+      await triggerSarifAction('report.sarif');
+      await vi.waitFor(() =>
+        expect(mocks.core.setFailed).toHaveBeenCalledWith('Scanner failed to analyze the diff'),
+      );
+      expect(mocks.fs.writeFileSync).not.toHaveBeenCalled();
+      expect(mocks.core.setOutput).not.toHaveBeenCalled();
+    });
+
     it('does not write SARIF when the scanner skipped changed files', async () => {
       mockPromptfooScanResponse({
         success: true,
@@ -1542,9 +1559,7 @@ describe('code-scan-action main', () => {
       await triggerSarifAction('reports/promptfoo-code-scan.sarif');
 
       await vi.waitFor(() => {
-        expect(mocks.core.warning).toHaveBeenCalledWith(
-          'SARIF not written because 1 changed file was skipped.',
-        );
+        expect(mocks.core.warning).toHaveBeenCalledWith('Scan skipped 1 changed file.');
       });
       expect(mocks.fs.writeFileSync).not.toHaveBeenCalled();
       expect(mocks.core.setFailed).toHaveBeenCalledWith(
@@ -1828,12 +1843,9 @@ describe('code-scan-action main', () => {
     it.each(['base', 'head'])(
       'withholds SARIF if the live PR %s changes before publication',
       async (ref) => {
-        const check = mocks.actionGithub.assertCurrentPRHead.mockResolvedValueOnce('b'.repeat(40));
-        if (ref === 'head') {
-          check.mockRejectedValueOnce(new Error('Pull request head changed'));
-        } else {
-          check.mockResolvedValueOnce('c'.repeat(40));
-        }
+        mocks.actionGithub.assertCurrentPRHead
+          .mockResolvedValueOnce('b'.repeat(40))
+          .mockRejectedValueOnce(new Error(`Pull request ${ref} changed`));
         mockPromptfooScanResponse({
           success: true,
           comments: [],
@@ -1999,7 +2011,7 @@ describe('code-scan-action main', () => {
       expect(mocks.core.setFailed).not.toHaveBeenCalled();
     });
 
-    it.each(['head changed', 'head lookup failed'])(
+    it.each(['head changed', 'base changed', 'lookup failed'])(
       'stops fallback comments after a rejected review when %s',
       async (message) => {
         const { createComment, createReview } = mockFallbackPosting();
@@ -2021,6 +2033,7 @@ describe('code-scan-action main', () => {
         );
         expect(createReview).toHaveBeenCalledWith(expect.objectContaining({ commit_id: 'abc123' }));
         expect(createComment).not.toHaveBeenCalled();
+        expect(mocks.core.setOutput).not.toHaveBeenCalled();
       },
     );
 
@@ -2100,12 +2113,10 @@ describe('code-scan-action main', () => {
       expect(mocks.core.setFailed).not.toHaveBeenCalled();
     });
 
-    it('degrades all line findings to general comments when diff validation fails', async () => {
+    it('fails without posting when PR revisions cannot be verified during diff validation', async () => {
       const { createComment, createReview } = mockFallbackPosting();
-      // Fetching/validating the diff throws; every prepared line comment must still be
-      // surfaced as a general comment rather than dropped.
       mocks.actionGithub.partitionReviewCommentsByDiff.mockRejectedValue(
-        new Error('GitHub API: 500 fetching diff'),
+        new Error('GitHub API: 500 fetching PR revisions'),
       );
       mockPromptfooScanResponse({
         success: true,
@@ -2122,17 +2133,11 @@ describe('code-scan-action main', () => {
 
       await triggerSarifAction('reports/promptfoo-code-scan.sarif');
 
-      await vi.waitFor(() => {
-        expect(createComment).toHaveBeenCalled();
-      });
-
-      expect(createReview).not.toHaveBeenCalled();
-      expect(createComment).toHaveBeenCalledWith(
-        expect.objectContaining({
-          body: expect.stringContaining('**src/handler.ts:12**'),
-        }),
+      await vi.waitFor(() =>
+        expect(mocks.core.setFailed).toHaveBeenCalledWith('GitHub API: 500 fetching PR revisions'),
       );
-      expect(mocks.core.setFailed).not.toHaveBeenCalled();
+      expect(createReview).not.toHaveBeenCalled();
+      expect(createComment).not.toHaveBeenCalled();
     });
   });
 

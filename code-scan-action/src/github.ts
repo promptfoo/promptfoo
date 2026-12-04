@@ -9,7 +9,6 @@ import * as github from '@actions/github';
 import {
   extractValidLineRanges,
   type FileLineRanges,
-  isLineInDiff,
 } from '../../src/codeScan/util/diffLineRanges';
 import {
   type Comment,
@@ -17,13 +16,6 @@ import {
   FileChangeStatus,
   type PullRequestContext,
 } from '../../src/types/codeScan';
-
-export class StalePullRequestHeadError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'StalePullRequestHeadError';
-  }
-}
 
 /**
  * Get GitHub context from the current workflow.
@@ -131,6 +123,7 @@ async function getPRDiffRanges(
 export async function assertCurrentPRHead(
   octokit: Pick<ReturnType<typeof github.getOctokit>['rest'], 'pulls'>,
   context: PullRequestContext,
+  expectedBaseSha?: string,
 ): Promise<string> {
   const { data: pr } = await octokit.pulls.get({
     owner: context.owner,
@@ -138,9 +131,10 @@ export async function assertCurrentPRHead(
     pull_number: context.number,
   });
   if (pr.head.sha !== context.sha) {
-    throw new StalePullRequestHeadError(
-      'Pull request head changed after scan: ' + context.sha + ' -> ' + pr.head.sha,
-    );
+    throw new Error('Pull request head changed after scan: ' + context.sha + ' -> ' + pr.head.sha);
+  }
+  if (expectedBaseSha !== undefined && pr.base.sha !== expectedBaseSha) {
+    throw new Error('Pull request base changed during the scan. Run the scan again.');
   }
   return pr.base.sha;
 }
@@ -148,26 +142,16 @@ export async function assertCurrentPRHead(
 // Keep exact finding locations. Out-of-diff findings become general comments instead
 // of being moved onto unrelated code in a nearby hunk.
 function isInlineCommentInDiff(comment: Comment, validRanges: FileLineRanges): boolean {
-  if (!comment.file || comment.line == null) {
+  const { file, line, startLine } = comment;
+  if (!file || line == null) {
     return false;
   }
 
-  if (!isLineInDiff(comment.file, comment.line, validRanges)) {
-    return false;
-  }
-
-  // Multi-line comment: GitHub requires start_line to be in the diff too. When startLine
-  // is absent or not strictly less than line, toReviewComment posts it single-line, so the
-  // end line is the only anchor that must be present.
-  if (comment.startLine != null && comment.startLine < comment.line) {
-    return (
-      validRanges
-        .get(comment.file)
-        ?.some((range) => comment.startLine! >= range.start && comment.line! <= range.end) ?? false
-    );
-  }
-
-  return true;
+  // Both anchors must fall within one hunk. A same-line range uses a single anchor.
+  const firstLine = Math.min(startLine ?? line, line);
+  return (
+    validRanges.get(file)?.some((range) => firstLine >= range.start && line <= range.end) ?? false
+  );
 }
 
 /**
@@ -175,18 +159,20 @@ function isInlineCommentInDiff(comment: Comment, validRanges: FileLineRanges): b
  * Comments that cannot be placed inline are returned separately for general posting with
  * their original locations preserved.
  */
-async function partitionReviewCommentsWithOctokit(
-  octokit: ReturnType<typeof github.getOctokit>,
+export async function partitionReviewCommentsByDiff(
+  token: string,
   context: PullRequestContext,
   comments: Comment[],
+  baseSha: string,
 ): Promise<{
   lineComments: Comment[];
   generalComments: Comment[];
   invalidLineComments: Comment[];
 }> {
-  await assertCurrentPRHead(octokit.rest, context);
-  const validRanges = await getPRDiffRanges(octokit, context);
-  await assertCurrentPRHead(octokit.rest, context);
+  const octokit = github.getOctokit(token);
+  const validRanges: FileLineRanges =
+    comments.length > 0 ? await getPRDiffRanges(octokit, context) : new Map();
+  await assertCurrentPRHead(octokit.rest, context, baseSha);
   const lineComments: Comment[] = [];
   const generalComments: Comment[] = [];
   const invalidLineComments: Comment[] = [];
@@ -209,12 +195,4 @@ async function partitionReviewCommentsWithOctokit(
   }
 
   return { lineComments, generalComments, invalidLineComments };
-}
-
-export async function partitionReviewCommentsByDiff(
-  token: string,
-  context: PullRequestContext,
-  comments: Comment[],
-) {
-  return partitionReviewCommentsWithOctokit(github.getOctokit(token), context, comments);
 }

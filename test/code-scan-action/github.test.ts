@@ -8,8 +8,9 @@ import {
   getGitHubContext,
   getPRFiles,
   partitionReviewCommentsByDiff,
-  StalePullRequestHeadError,
 } from '../../code-scan-action/src/github';
+
+import type { Comment } from '../../src/types/codeScan';
 
 const mocks = vi.hoisted(() => {
   // Mock diff that includes src/auth.ts with lines 40-100 in scope
@@ -84,9 +85,6 @@ vi.mock('../../code-scan-action/node_modules/@actions/github/lib/github.js', () 
 const mockDiff = mocks.mockDiff;
 
 describe('GitHub API Client', () => {
-  it('labels stale-head errors for fail-closed handling', () => {
-    expect(new StalePullRequestHeadError('stale').name).toBe('StalePullRequestHeadError');
-  });
   beforeEach(() => {
     vi.resetAllMocks();
     mocks.github.context.eventName = 'pull_request';
@@ -194,6 +192,7 @@ describe('GitHub API Client', () => {
   });
 
   describe('partitionReviewCommentsByDiff', () => {
+    const baseSha = 'b'.repeat(40);
     const mockContext = {
       owner: 'test-owner',
       repo: 'test-repo',
@@ -201,9 +200,12 @@ describe('GitHub API Client', () => {
       sha: 'abc123',
     };
 
+    const partition = (comments: Comment[]) =>
+      partitionReviewCommentsByDiff('fake-token', mockContext, comments, baseSha);
+
     it('keeps a comment inline only when its exact line is in the diff', async () => {
       // The mock diff covers src/auth.ts lines 40-60. Line 50 is inside that range.
-      const result = await partitionReviewCommentsByDiff('fake-token', mockContext, [
+      const result = await partition([
         {
           file: 'src/auth.ts',
           line: 50,
@@ -226,7 +228,7 @@ describe('GitHub API Client', () => {
       // src/auth.ts is in the diff but line 500 is far outside the 40-60 hunk. The previous
       // behavior clamped this to line 61 (nearest visible line), silently re-pointing the
       // finding at unrelated code. It must now be preserved at line 500 as a general comment.
-      const result = await partitionReviewCommentsByDiff('fake-token', mockContext, [
+      const result = await partition([
         {
           file: 'src/auth.ts',
           line: 500,
@@ -245,7 +247,7 @@ describe('GitHub API Client', () => {
     });
 
     it('routes a comment on a file absent from the diff to a general comment', async () => {
-      const result = await partitionReviewCommentsByDiff('fake-token', mockContext, [
+      const result = await partition([
         {
           file: 'src/outside-diff.ts',
           line: 12,
@@ -263,7 +265,7 @@ describe('GitHub API Client', () => {
     });
 
     it('keeps a multi-line comment inline only when both endpoints are in the diff', async () => {
-      const result = await partitionReviewCommentsByDiff('fake-token', mockContext, [
+      const result = await partition([
         {
           file: 'src/auth.ts',
           startLine: 45,
@@ -306,7 +308,7 @@ describe('GitHub API Client', () => {
     });
 
     it('routes comments with no line number to general comments', async () => {
-      const result = await partitionReviewCommentsByDiff('fake-token', mockContext, [
+      const result = await partition([
         {
           file: 'src/auth.ts',
           line: null,
@@ -327,11 +329,21 @@ describe('GitHub API Client', () => {
       mocks.pulls.get.mockResolvedValue({ data: { head: { sha: 'new-head' } } });
 
       await expect(
-        partitionReviewCommentsByDiff('fake-token', mockContext, [
-          { file: 'src/auth.ts', line: 50, finding: 'stale finding' },
-        ]),
+        partition([{ file: 'src/auth.ts', line: 50, finding: 'stale finding' }]),
       ).rejects.toThrow('Pull request head changed after scan');
     });
+    it('rejects a diff from a retargeted pull request even when the head is unchanged', async () => {
+      mocks.pulls.get.mockImplementation(async (options) => ({
+        data: options?.mediaType
+          ? mockDiff
+          : { head: { sha: mockContext.sha }, base: { sha: 'c'.repeat(40) } },
+      }));
+
+      await expect(
+        partition([{ file: 'src/auth.ts', line: 50, finding: 'Finding' }]),
+      ).rejects.toThrow('Pull request base changed');
+    });
+
     it('falls back to general comments when fetching the diff fails', async () => {
       mocks.pulls.get.mockImplementation(async (options) => {
         if (options?.mediaType) {
@@ -341,7 +353,7 @@ describe('GitHub API Client', () => {
       });
       const comment = { file: 'src/auth.ts', line: 43, finding: 'Finding' };
 
-      const result = await partitionReviewCommentsByDiff('fake-token', mockContext, [comment]);
+      const result = await partition([comment]);
 
       expect(result.lineComments).toEqual([]);
       expect(result.invalidLineComments).toEqual([comment]);
@@ -371,7 +383,7 @@ diff --git "a/src/caf\303\251.ts" "b/src/caf\303\251.ts"
           : { head: { sha: 'abc123' }, base: { sha: 'b'.repeat(40) } },
       }));
 
-      const result = await partitionReviewCommentsByDiff('fake-token', mockContext, [
+      const result = await partition([
         { file: 'src/tab\tfile.ts', line: 2, finding: 'Tab filename' },
         { file: 'src/café.ts', line: 1, finding: 'UTF-8 filename' },
       ]);

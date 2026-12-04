@@ -18,7 +18,6 @@ import {
   type ScanResponse,
 } from '../../types/codeScan';
 import { loadConfigOrDefault, mergeConfigWithOptions, resolveGuidance } from '../config/loader';
-import { runGit } from '../git/command';
 import { countUncommittedFiles, getDefaultBaseBranch, validateOnBranch } from '../git/diff';
 import { processDiff } from '../git/diffProcessor';
 import { extractMetadata } from '../git/metadata';
@@ -322,15 +321,11 @@ export async function executeScan(repoPath: string, options: ScanOptions): Promi
     // Reuse parsedPR from earlier (already validated for auth)
     let pullRequest: PullRequestContext | undefined = undefined;
     if (parsedPR) {
-      // Get current commit SHA
-      const currentCommit =
-        snapshot?.commit ?? (await runGit(absoluteRepoPath, ['rev-parse', '--verify', 'HEAD']));
-
       pullRequest = {
         owner: parsedPR.owner,
         repo: parsedPR.repo,
         number: parsedPR.number,
-        sha: currentCommit.trim(),
+        sha: metadata.compareSha,
       };
 
       logger.debug(
