@@ -511,7 +511,7 @@ async function readTestWithEnv(
     const testFilePath = path.resolve(sourceBasePath, test);
     effectiveBasePath = path.dirname(testFilePath);
     const rawContent = loadYaml(await fsPromises.readFile(testFilePath, 'utf-8'));
-    const rawTestCase = maybeLoadConfigFromExternalFile(rawContent) as TestCaseWithVarsFile;
+    const rawTestCase = maybeLoadConfigFromExternalFile(rawContent, 'test') as TestCaseWithVarsFile;
     testCase = await loadTestWithVars(rawTestCase, effectiveBasePath);
   } else {
     testCase = await loadTestWithVars(test, sourceBasePath);
@@ -666,9 +666,14 @@ async function loadTestsFromGlobWithEnv(
     testFiles.push(loadTestsGlob);
   }
 
-  const _deref = async (testCases: TestCase[], file: string) => {
+  const loadTestRows = async (raw: unknown, file: string) => {
     logger.debug(`Dereferencing test file: ${file}`);
-    return (await $RefParser.dereference(testCases)) as TestCase[];
+    // Resolve assertion references before expanding file values so the loader can
+    // identify fallback sources. Keep recursive schema references as pointers.
+    const testCases = await $RefParser.dereference(raw as TestCase[], {
+      dereference: { circular: 'ignore' },
+    });
+    return maybeLoadConfigFromExternalFile(testCases, 'test') as TestCase[];
   };
 
   const ret: TestCase[] = [];
@@ -695,21 +700,18 @@ async function loadTestsFromGlobWithEnv(
       testCases = await readStandaloneTestsFile(testFile, basePath);
     } else if (testFile.endsWith('.yaml') || testFile.endsWith('.yml')) {
       const rawContent = loadYaml(await fsPromises.readFile(testFile, 'utf-8'));
-      testCases = maybeLoadConfigFromExternalFile(rawContent) as TestCase[];
-      testCases = await _deref(testCases, testFile);
+      testCases = await loadTestRows(rawContent, testFile);
     } else if (testFile.endsWith('.jsonl')) {
       const fileContent = await fsPromises.readFile(testFile, 'utf-8');
       const rawCases = parseJsonlLines(fileContent, testFile);
-      testCases = maybeLoadConfigFromExternalFile(rawCases) as TestCase[];
-      testCases = await _deref(testCases, testFile);
+      testCases = await loadTestRows(rawCases, testFile);
     } else if (testFile.endsWith('.json')) {
       const fileContent = await fsPromises.readFile(testFile, 'utf8');
       const rawContent = parseJsonOrThrow(
         fileContent,
         `Failed to parse JSON test file ${testFile}`,
       );
-      testCases = maybeLoadConfigFromExternalFile(rawContent) as TestCase[];
-      testCases = await _deref(testCases, testFile);
+      testCases = await loadTestRows(rawContent, testFile);
     } else {
       throw new Error(`Unsupported file type for test file: ${testFile}`);
     }
