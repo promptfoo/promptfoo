@@ -7,9 +7,7 @@ description: Install Promptfoo Enterprise On-Prem with the supplied Docker Compo
 
 # Install and operate Promptfoo Enterprise On-Prem
 
-Use the Enterprise images and deployment files supplied by your Promptfoo contact. The [open-source self-hosted server](/docs/usage/self-hosting/) is a different product and does not provide Enterprise authentication or team management.
-
-These instructions cover the **Enterprise release 125** deployment bundle: `install.sh`, `.env.example`, the Compose files, and `promptfoo-enterprise-helm`. Obtain the matching application and authentication image digests with that bundle; do not combine it with another release's chart or mutable `latest`/`stable` images. The chart's `version: 0.1.0` and `appVersion: 1.16.0` do not identify the Enterprise release. For another release, use its supplied instructions.
+For **Enterprise release 125**, obtain the Compose bundle and matching Promptfoo and FusionAuth image digests from your Promptfoo contact. For Kubernetes, request the matching `promptfoo-enterprise-helm` chart separately. For other releases, use their supplied instructions. For the open-source edition, see [self-hosting](/docs/usage/self-hosting/).
 
 The supplied Compose stack runs Promptfoo, FusionAuth, and PostgreSQL 16, with separate `promptfoo` and `fusionauth` databases. An external PostgreSQL service is also supported through the packaged external-database configuration. Use the database requirements and configuration delivered with your release.
 
@@ -29,31 +27,26 @@ A fresh installation lets the first person who reaches setup create the administ
 
 ## Install with Docker Compose
 
-1. Authenticate Docker to the supplied registry. In the extracted bundle directory, copy `.env.example` to `.env`, restrict access with `chmod 600 .env`, and set `PROMPTFOO_IMAGE` and `PROMPTFOO_AUTH_IMAGE` to the supplied image digests. Save the supplied verification public key as `keys/onprem-license-public.pem`.
-2. For custom hostnames, set the [application URLs](#application-urls) first. Preview the supplied installer from the bundle directory, then start the stack:
+1. Authenticate Docker to the supplied registry. In the extracted bundle directory, copy `.env.example` to `.env`, restrict access with `chmod 600 .env`, and set `PROMPTFOO_IMAGE` and `PROMPTFOO_AUTH_IMAGE` to the supplied digest-pinned image references. Check that `keys/onprem-license-public.pem` contains the supplied verification public key.
+2. For custom hostnames, set the [application URLs](#application-urls) first. Prepare the configuration and list the resolved images from the bundle directory.
 
    ```bash
    DRY_RUN=true bash ./install.sh
-   bash ./install.sh
+   docker compose -f docker-compose.yml --env-file .env config --images
    ```
 
-   The dry run writes `.env` and generates missing passwords and session secrets without starting containers. Confirm that it prints **Deployment key verification: enabled**. The second command starts the bundled PostgreSQL stack with `docker compose`. For an external database, use the bundle's README and `docker-compose.external-db.yml` instead.
+   The dry run updates `.env` and generates missing passwords and session secrets without starting containers. Proceed only if it prints **Deployment key verification: enabled** and the two Enterprise image references match the supplied digests.
 
-3. Open `/setup` at the printed application URL and enter the deployment key. Create the administrator with your own email and a strong password, then complete setup and optionally configure your identity provider. Fresh installations have no default administrator credentials. If you skip IdP setup, use the administrator account you created to sign in to Promptfoo and administer FusionAuth.
-4. From the bundle directory, check the services, health endpoint, and installed release:
+3. Start the stack with `bash ./install.sh`. For an external database, use the bundle's README and `docker-compose.external-db.yml` for the start and status commands.
+4. Confirm that Promptfoo and FusionAuth are running with the expected image references.
 
    ```bash
    docker compose ps
-   curl -fsS http://localhost:3000/health
-   curl -fsSi http://localhost:3000/version
-   docker inspect --format '{{.Config.Image}}' "$(docker compose ps -q promptfoo)"
+   docker inspect --format '{{.Name}} {{.Config.Image}}' \
+     "$(docker compose ps -q promptfoo)" "$(docker compose ps -q fusionauth)"
    ```
 
-   Use your Promptfoo server URL if it differs from the local default. Require HTTP 200 and a JSON object from `/version`. If you get HTML, check that the URL points to the server.
-
-   The image reference from `docker inspect` must include the application digest supplied for release 125. Check that `releaseVersion` is `"125"` in the JSON. If it is `"dev"`, release metadata is absent and `version` falls back to `buildVersion`. Only the matching digest confirms the release in that case. Stop if the digest is missing or differs, or if `releaseVersion` has any other value.
-
-   In release 125, `/health` returns HTTP 200 with `{"status":"OK"}` when the HTTP handler is available. Verify FusionAuth, login, inference, and target connectivity separately. Complete an actual login and run a small server scan.
+5. [Verify the installed release](#verify-the-installed-release), then open `/setup` at the printed application URL and enter the deployment key. Create the administrator with your own email and a strong password. If you skip identity-provider setup, use the administrator account you created to sign in to Promptfoo and administer FusionAuth. Confirm administrator sign-in before opening access and [verify a server scan](#verify-a-server-scan).
 
 ## Application URLs
 
@@ -98,7 +91,7 @@ Example configuration in release 125 using synthetic customer-support data:
 
 ## Kubernetes and secrets
 
-Use the `promptfoo-enterprise-helm` chart from the release 125 bundle. It deploys the application and authentication services; provide PostgreSQL, a namespace named `promptfoo`, registry pull Secrets, and routing/TLS for both browser-facing hostnames.
+Use the release 125 `promptfoo-enterprise-helm` chart. Provide PostgreSQL, a namespace named `promptfoo`, and registry pull Secrets. Configure routing and TLS for both browser-facing hostnames. The chart exposes NodePort `30300` for Promptfoo and `30911` for FusionAuth.
 
 This chart does not consume `licenseKeySecret`, `openaiApiKeySecret`, `envFileSecret`, or `configFileSecret` values. Its `envFile` value sets a path only; it does not mount a Secret. The following reference overlay uses Kubernetes Secrets after rendering the chart. It is an example to adapt to your cluster, not an additional file supplied in the bundle.
 
@@ -160,20 +153,43 @@ patches:
                       name: promptfoo-auth-env
 ```
 
-Render and inspect the final resources, then apply them:
+Render the chart with the Secret overlay.
 
 ```bash
 helm lint ./promptfoo-enterprise-helm --values ./deployment-values.yaml
 helm template promptfoo ./promptfoo-enterprise-helm --namespace promptfoo \
   --values ./deployment-values.yaml > ./overlay/rendered.yaml
 kubectl kustomize ./overlay > ./deployment.yaml
-# Inspect deployment.yaml: verify both Secret references and the absence of placeholders.
+```
+
+Before applying `deployment.yaml`, confirm it contains both Secret references and both supplied image digests. Remove any remaining `replaced-by-secret` placeholders by correcting the overlay and rendering again.
+
+```bash
 kubectl apply --namespace promptfoo -f ./deployment.yaml
 kubectl rollout status --namespace promptfoo deployment/promptfoo-auth
 kubectl rollout status --namespace promptfoo deployment/promptfoo-server
+kubectl get pods --namespace promptfoo -l 'app in (promptfoo-server,promptfoo-auth)' \
+  -o 'custom-columns=POD:.metadata.name,STATUS:.status.phase,IMAGE:.spec.containers[*].image'
 ```
 
-This procedure manages rendered resources with `kubectl`, not a Helm release. Retain the values and overlay for upgrades. Keep credentials out of values, generated manifests, and `--set` arguments. Restart the affected Deployment after changing a Secret because environment variables are read at startup. Complete `/setup`, login, and the server scan checks described above.
+Check the image references on the running pods and [verify the installed release](#verify-the-installed-release). Then complete `/setup`, confirm administrator sign-in, and [verify a server scan](#verify-a-server-scan).
+
+Manage the rendered resources with `kubectl`. Retain the values and overlay for upgrades. Keep credentials out of values, generated manifests, and `--set` arguments. Restart the affected Deployment after changing a Secret because environment variables are read at startup.
+
+## Verify the installed release
+
+Compare the Promptfoo and FusionAuth image references shown by Compose or Kubernetes to the supplied digests. Stop if either digest is missing or differs.
+
+Query the Promptfoo server. Replace the default local Compose URL below with your server URL.
+
+```bash
+curl -fsS http://localhost:3000/health
+curl -fsSi http://localhost:3000/version
+```
+
+Require HTTP 200 and a JSON object from `/version`. Check that `releaseVersion` matches the intended release (`"125"` for this guide). If it is `"dev"`, verify the release using the matching image digests. Stop on any other value.
+
+`/health` returns HTTP 200 with `{"status":"OK"}` when the HTTP handler is available. Verify sign-in and [run a server scan](#verify-a-server-scan) to check FusionAuth, inference, and target connectivity.
 
 ## Team secret encryption
 
@@ -194,7 +210,7 @@ Recreate the Promptfoo container with both files:
 docker compose -f docker-compose.yml -f docker-compose.override.yml --env-file .env up -d promptfoo
 ```
 
-For an external database, substitute `docker-compose.external-db.yml` for the first file. Keep including the override when you recreate the service; `install.sh` explicitly selects the base file and does not include it. Adding the value to `.env` without the service environment entry is insufficient.
+For an external database, substitute `docker-compose.external-db.yml` for the first file. Keep including the override when you recreate the service; `install.sh` explicitly selects the base file and does not include it. If you use a deployment-level `OPENAI_API_KEY`, pass it through the same service environment mapping.
 
 For the Kubernetes reference overlay above, include `TEAM_SECRET_ENCRYPTION_KEY` in `promptfoo-server-env`, then restart the Promptfoo Deployment. Preserve the other required entries in that Secret.
 
@@ -212,7 +228,7 @@ Global provider configuration is documented under **Server Settings**; see **Get
 - Back up both databases and preserve the configuration and secrets needed to restore them. The bundled Compose database uses the `postgres_data` named volume; application logs use `promptfoo_logs`. Include any separately configured storage in your recovery plan.
 - Test upgrades and an isolated restore with your database administrator before changing production. Restoring only the Promptfoo database does not restore FusionAuth users and identity configuration. An image rollback alone does not reverse database migrations.
 - For existing installations, follow the release's **Upgrading Existing Installations** section in the bundled README before replacing either image. Release 125 retires legacy default FusionAuth credentials; verify an administrator login with a password you control and follow the documented bootstrap API-key cleanup before upgrading.
-- After a change, check the running image digest and the JSON `releaseVersion` from `/version` against the intended release. Verify `/health`, browser sign-in, and a small server scan.
+- After a change, repeat the [release verification](#verify-the-installed-release) for the intended release, then verify browser sign-in and a small server scan.
 
 ## Troubleshooting
 
