@@ -9,7 +9,6 @@ import {
 } from '../../../../src/share';
 import { resolveCloudTeam } from '../../../../src/util/cloud';
 import { loadDefaultConfig } from '../../../../src/util/config/default';
-
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 vi.mock('../../../../src/models/eval', () => ({ default: { latest: vi.fn() } }));
