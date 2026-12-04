@@ -2219,7 +2219,7 @@ describe('AnthropicMessagesProvider', () => {
       },
     );
 
-    it.each(['{"query":', 'not json', '   '])(
+    it.each(['{"query":', '   ', '', 'null', '["solar"]', 42, null])(
       'continues after malformed MCP input %j without losing usage or executing the tool',
       async (input) => {
         provider = createProvider('claude-sonnet-4-6', createMcpOptions());
@@ -2272,11 +2272,12 @@ describe('AnthropicMessagesProvider', () => {
     );
 
     it.each([false, true])(
-      'normalizes valid JSON MCP input in metadata when the tool fails: %s',
+      'uses parsed MCP input for execution, continuation and metadata (tool error: %s)',
       async (isError) => {
         provider = createProvider('claude-sonnet-4-6', createMcpOptions());
         mcpMocks.callTool.mockResolvedValueOnce({ content: 'Tool result', isError });
-        vi.spyOn(provider.anthropic.messages, 'create')
+        const createSpy = vi
+          .spyOn(provider.anthropic.messages, 'create')
           .mockResolvedValueOnce({
             content: [{ ...createSearchToolUse('unused'), input: '{"query":"solar"}' }],
             stop_reason: 'tool_use',
@@ -2293,6 +2294,10 @@ describe('AnthropicMessagesProvider', () => {
         expect(result.error).toBeUndefined();
         expect(result.output).toBe('Final answer');
         expect(mcpMocks.callTool).toHaveBeenCalledWith('search_companies', { query: 'solar' });
+        expect(createSpy.mock.calls[1][0].messages.at(-2)).toMatchObject({
+          role: 'assistant',
+          content: [{ type: 'tool_use', input: { query: 'solar' } }],
+        });
         expect(result.metadata?.toolCalls).toMatchObject([
           { input: { query: 'solar' }, is_error: isError },
         ]);

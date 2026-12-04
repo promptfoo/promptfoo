@@ -262,6 +262,21 @@ describe('redteamInit', () => {
     expect(config.prompts).toEqual(['User query: {{question}}\n']);
   });
 
+  it('accepts an external prompt reference when retrying the editor', async () => {
+    vi.mocked(editor)
+      .mockResolvedValueOnce('No variable')
+      .mockResolvedValueOnce('file:///tmp/prompt.json\n');
+    vi.mocked(confirm).mockResolvedValue(false);
+
+    await redteamInit(undefined);
+
+    expect(editor).toHaveBeenCalledTimes(2);
+    const config = yaml.load(vi.mocked(fs.writeFile).mock.calls[0][1] as string) as {
+      prompts: string[];
+    };
+    expect(config.prompts).toEqual(['file:///tmp/prompt.json']);
+  });
+
   it('propagates editor cancellation after repeated invalid prompts without writing a config', async () => {
     const cancellation = new Error('User cancelled the editor');
     vi.mocked(editor)

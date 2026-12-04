@@ -164,10 +164,20 @@ describe('Model Audit Routes', () => {
   });
 
   describe('POST /api/model-audit/scan', () => {
-    it.each(['close', 'error', 'persistence'] as const)(
+    it.each(['preflight', 'close', 'error', 'persistence'] as const)(
       'should ignore %s completion after the client disconnects',
       async (terminalEvent) => {
-        mockedCheckModelAuditInstalled.mockResolvedValue({ installed: true, version: '0.2.30' });
+        const preflightStarted = createDeferred<void>();
+        const preflight = createDeferred<{ installed: boolean; version: string }>();
+        const installation = { installed: true, version: '0.2.30' };
+        if (terminalEvent === 'preflight') {
+          mockedCheckModelAuditInstalled.mockImplementation(() => {
+            preflightStarted.resolve();
+            return preflight.promise;
+          });
+        } else {
+          mockedCheckModelAuditInstalled.mockResolvedValue(installation);
+        }
         const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'model-audit-disconnect-'));
         const testFilePath = path.join(testDir, 'model.pkl');
         fs.writeFileSync(testFilePath, 'test data');
@@ -225,7 +235,7 @@ describe('Model Audit Routes', () => {
 
         try {
           request.end(JSON.stringify({ paths: [testFilePath] }));
-          await spawned.promise;
+          await (terminalEvent === 'preflight' ? preflightStarted.promise : spawned.promise);
           let pendingClose: Promise<void> | undefined;
           if (terminalEvent === 'persistence') {
             // Flush the mocked stdout data before starting persistence.
@@ -237,7 +247,11 @@ describe('Model Audit Routes', () => {
           // still cancel the scan even though IncomingMessage.close already fired.
           request.destroy();
           await disconnected.promise;
-          if (terminalEvent === 'close') {
+          if (terminalEvent === 'preflight') {
+            preflight.resolve(installation);
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(mockedSpawn).not.toHaveBeenCalled();
+          } else if (terminalEvent === 'close') {
             await closeChild(0);
           } else if (terminalEvent === 'error') {
             errorChild(new Error('modelaudit exited after disconnect'));
@@ -249,7 +263,9 @@ describe('Model Audit Routes', () => {
           expect(createSpy).toHaveBeenCalledTimes(terminalEvent === 'persistence' ? 1 : 0);
           expect(responseParseSpy).not.toHaveBeenCalled();
           expect(errorParseSpy).not.toHaveBeenCalled();
-          expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+          if (terminalEvent !== 'preflight') {
+            expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+          }
         } finally {
           request.destroy();
           await new Promise<void>((resolve) => server.close(() => resolve()));

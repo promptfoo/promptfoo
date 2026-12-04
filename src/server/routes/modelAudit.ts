@@ -225,6 +225,9 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
       try {
         await fs.access(absolutePath);
       } catch (error) {
+        if (res.destroyed) {
+          return;
+        }
         const code = (error as NodeJS.ErrnoException).code;
         const message =
           code === 'ENOENT'
@@ -234,6 +237,9 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
         return;
       }
 
+      if (res.destroyed) {
+        return;
+      }
       resolvedPaths.push(absolutePath);
     }
 
@@ -279,10 +285,6 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
       persist,
     });
 
-    if (res.destroyed) {
-      return;
-    }
-
     // Run the scan
     const modelAudit = spawn('modelaudit', args, { env: getModelAuditDelegationEnv() });
     let stdout = '';
@@ -290,7 +292,6 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
     const stdoutDecoder = new StringDecoder('utf8');
     const stderrDecoder = new StringDecoder('utf8');
     let responded = false; // Prevent double-response
-    let aborted = false;
 
     // Helper to safely send response (prevents double-response if both error and close fire).
     //
@@ -301,7 +302,7 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
     // parse fails, fall back to a hand-built error envelope so the client
     // still receives a valid response.
     const safeRespond = (statusCode: number, body: object) => {
-      if (responded || aborted) {
+      if (responded || res.destroyed) {
         return;
       }
       responded = true;
@@ -343,7 +344,6 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
     // clients that disconnect while they are waiting for the scan result.
     res.once('close', () => {
       if (!responded && !res.writableEnded) {
-        aborted = true;
         cleanup();
       }
     });
@@ -356,7 +356,7 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
     });
 
     modelAudit.on('error', (error) => {
-      if (aborted) {
+      if (res.destroyed) {
         return;
       }
       logger.error(`Failed to start modelaudit: ${error.message}`);
@@ -386,7 +386,7 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
 
     modelAudit.on('close', async (code, signal) => {
       // If client already disconnected, don't process results
-      if (responded || aborted) {
+      if (responded || res.destroyed) {
         return;
       }
       stdout += stdoutDecoder.end();
@@ -612,7 +612,9 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
       }
     });
   } catch (error) {
-    sendError(res, 500, 'Failed to start model scan', error);
+    if (!res.destroyed) {
+      sendError(res, 500, 'Failed to start model scan', error);
+    }
   }
 });
 

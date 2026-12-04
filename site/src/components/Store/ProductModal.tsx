@@ -195,7 +195,7 @@ function SingleProductModal() {
           candidate.attributes[attributeName] &&
           getAttributeName(candidate.attributes[attributeName]) === newValue,
       );
-    if (variant) {
+    if (variant && variant.id !== selectedVariantId) {
       setSelectedVariantId(variant.id);
       setCurrentImageIndex(0);
     }
