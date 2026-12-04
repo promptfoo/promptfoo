@@ -8,6 +8,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { isolatedEnv, runIsolated } from './isolated.mjs';
+import {
+  createMigrationJournal,
+  recordMigrationFailure,
+  recordMigrationPhase,
+  recordMigrationProvenance,
+  replayMigrationJournal,
+} from './migrationDiagnostics.mjs';
 
 // Copy this fixture into an isolated installed consumer before running it. Every runtime
 // dependency and migration must resolve from that consumer's promptfoo installation.
@@ -16,10 +23,15 @@ const packageEntry = consumerRequire.resolve('promptfoo');
 const packageRequire = createRequire(packageEntry);
 const installedPackageDir = path.resolve(path.dirname(packageEntry), '..', '..');
 async function runPersistedEvaluation() {
+  const journal = process.argv[5];
+  recordMigrationPhase(journal, 'evaluate-import-start');
   const { evaluate } = await import('promptfoo');
+  recordMigrationPhase(journal, 'evaluate-imported');
+  recordMigrationProvenance(journal, path.dirname(fileURLToPath(import.meta.url)), packageEntry);
   const outputPath = process.argv[3];
   const summaryPath = process.argv[4];
   assert(outputPath && summaryPath, 'Expected evaluation output and summary paths');
+  recordMigrationPhase(journal, 'evaluate-start');
   const record = await evaluate(
     {
       description: 'Installed artifact migration acceptance',
@@ -42,13 +54,16 @@ async function runPersistedEvaluation() {
     },
     { cache: false, maxConcurrency: 1 },
   );
+  recordMigrationPhase(journal, 'evaluate-complete');
+  recordMigrationProvenance(journal, path.dirname(fileURLToPath(import.meta.url)), packageEntry);
   fs.writeFileSync(
     summaryPath,
     JSON.stringify({ id: record.id, summary: await record.toEvaluateSummary() }),
   );
+  recordMigrationPhase(journal, 'summary-written');
 }
 
-async function checkMigrations(tempDir) {
+async function checkMigrations(tempDir, journalPath) {
   const configDir = path.join(tempDir, 'config');
   const oldMigrationsDir = path.join(tempDir, 'old-migrations');
   const outputPath = path.join(tempDir, 'evaluation.json');
@@ -56,6 +71,7 @@ async function checkMigrations(tempDir) {
   let client;
 
   try {
+    recordMigrationPhase(journalPath, 'seed-start');
     fs.mkdirSync(path.join(oldMigrationsDir, 'meta'), { recursive: true });
     const migrationsDir = path.join(installedPackageDir, 'dist', 'drizzle');
     const journal = JSON.parse(
@@ -76,9 +92,16 @@ async function checkMigrations(tempDir) {
     const { createClient } = packageRequire('@libsql/client');
     const { drizzle } = packageRequire('drizzle-orm/libsql');
     const { migrate } = packageRequire('drizzle-orm/libsql/migrator');
+    recordMigrationPhase(journalPath, 'seed-imported');
+    recordMigrationProvenance(
+      journalPath,
+      path.dirname(fileURLToPath(import.meta.url)),
+      packageEntry,
+    );
     const dbUrl = pathToFileURL(path.join(configDir, 'promptfoo.db')).href;
     client = createClient({ url: dbUrl });
     await migrate(drizzle(client), { migrationsFolder: oldMigrationsDir });
+    recordMigrationPhase(journalPath, 'seed-migrated');
     const historicalValue = 'café / 日本語 / 🚀\n"quoted" \\ unchanged';
     const historicalOutput = `Legacy ${historicalValue}`;
     const historicalPrompt = {
@@ -156,23 +179,33 @@ async function checkMigrations(tempDir) {
     assert.equal(Number(before.rows[0].count), 1, 'Fixture must start on the original schema');
     client.close();
     client = undefined;
+    recordMigrationPhase(journalPath, 'seed-closed');
 
     // Each evaluation process releases its native handles before the checking process
     // inspects the database. The outer supervisor owns cleanup after all of them exit.
-    const runNode = (args) =>
-      execFileSync(process.execPath, args, {
-        cwd: path.dirname(fileURLToPath(import.meta.url)),
-        env: isolatedEnv(tempDir),
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 60_000,
-      });
+    const runNode = (args) => {
+      const startedAt = new Date().toISOString();
+      try {
+        return execFileSync(process.execPath, args, {
+          cwd: path.dirname(fileURLToPath(import.meta.url)),
+          env: isolatedEnv(tempDir),
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 60_000,
+        });
+      } catch (error) {
+        recordMigrationFailure(journalPath, error, startedAt);
+        throw error;
+      }
+    };
     const runEvaluation = () =>
-      runNode([fileURLToPath(import.meta.url), '--evaluate', outputPath, summaryPath]);
+      runNode([fileURLToPath(import.meta.url), '--evaluate', outputPath, summaryPath, journalPath]);
     runEvaluation();
+    recordMigrationPhase(journalPath, 'first-evaluation-complete');
     const firstId = JSON.parse(fs.readFileSync(summaryPath, 'utf8')).id;
     // A fresh process reopening the upgraded database must not rerun migrations.
     runEvaluation();
+    recordMigrationPhase(journalPath, 'second-evaluation-complete');
     const { id, summary } = JSON.parse(fs.readFileSync(summaryPath, 'utf8'));
     assert.notEqual(id, firstId, 'The second evaluation must create its own persisted row');
     const exported = JSON.parse(fs.readFileSync(outputPath, 'utf8'));
@@ -207,6 +240,7 @@ async function checkMigrations(tempDir) {
       '--output',
       historicalExportPath,
     ]);
+    recordMigrationPhase(journalPath, 'historical-export-complete');
     const historicalExport = JSON.parse(fs.readFileSync(historicalExportPath, 'utf8'));
     assert.equal(historicalExport.evalId, historical.id);
     assert.deepEqual(
@@ -261,6 +295,7 @@ async function checkMigrations(tempDir) {
       })),
       'The installed API must apply each packaged migration exactly once',
     );
+    recordMigrationPhase(journalPath, 'readback-complete');
     console.log(
       `Verified installed migrations: 1 -> ${applied.rows.length}, stable after reopening; nonempty historical result/table retained exactly and read by CLI; pass=1 failure=1 scores=1/0 errors=0`,
     );
@@ -272,8 +307,12 @@ async function checkMigrations(tempDir) {
 if (process.argv[2] === '--evaluate') {
   await runPersistedEvaluation();
 } else if (process.argv[2] === '--child') {
-  assert.equal(process.argv.length, 4, 'Expected the owned migration directory');
-  await checkMigrations(process.argv[3]);
+  assert.equal(
+    process.argv.length,
+    5,
+    'Expected the owned migration directory and diagnostic journal',
+  );
+  await checkMigrations(process.argv[3], process.argv[4]);
 } else {
   const { values } = parseArgs({
     options: { 'timeout-ms': { type: 'string', default: '45000' } },
@@ -284,6 +323,15 @@ if (process.argv[2] === '--evaluate') {
     'Migration timeout must be an integer from 1 to 45000ms',
   );
   // Native connections must exit before their database directory can be removed.
-  await runIsolated(import.meta.url, { label: 'migration', timeoutMs });
+  const journal = createMigrationJournal(path.dirname(fileURLToPath(import.meta.url)));
+  try {
+    await runIsolated(import.meta.url, { label: 'migration', timeoutMs, args: [journal] });
+    recordMigrationPhase(journal, 'supervisor-complete');
+  } finally {
+    // Replay before the installed-consumer harness removes its directory, including on failure.
+    // The installed-artifact harness caps this process at 60s. Leave 5s for
+    // launch overhead, returning the original failure, and forwarding output.
+    replayMigrationJournal(journal, { remainingMs: 55_000 - process.uptime() * 1000 });
+  }
   console.log('Verified installed migration cleanup after child exit');
 }
