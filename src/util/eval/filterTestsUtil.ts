@@ -1,7 +1,10 @@
+import path from 'node:path';
+
 import { getDbIfExists } from '../../database';
 import logger from '../../logger';
 import Eval from '../../models/eval';
 import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
+import { pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
@@ -54,24 +57,29 @@ export async function filterTestsByResults(
 
   logger.debug(`[filterTestsByResults] Loading results from: ${pathOrId}`);
 
-  let results: { results: EvaluateResult[] };
+  let previous: { results: EvaluateResult[] };
   try {
     const isJson = pathOrId.toLowerCase().endsWith('.json');
-    // Imported IDs may include directories. Preserve their precedence for mixed-case suffixes.
-    const checkStoredId =
-      !isJson || (!pathOrId.endsWith('.json') && (await getDbIfExists()) !== null);
-    const eval_ = checkStoredId ? await Eval.findById(pathOrId) : undefined;
+    const preferFile =
+      pathOrId.endsWith('.json') ||
+      (isJson &&
+        (path.isAbsolute(pathOrId) || /^\.{1,2}\//.test(pathOrId.replaceAll(path.sep, '/'))) &&
+        (await pathExists(pathOrId)));
+    // Ambiguous names can be imported IDs, even when they contain path separators.
+    const eval_ =
+      !preferFile && (!isJson || (await getDbIfExists()))
+        ? await Eval.findById(pathOrId)
+        : undefined;
 
     if (eval_) {
       const summary = await eval_.toEvaluateSummary();
-      if ('results' in summary) {
-        results = { results: summary.results };
-      } else {
+      if (!('results' in summary)) {
         logger.debug('[filterTestsByResults] No results in evaluation summary');
         return [];
       }
+      previous = summary;
     } else if (isJson) {
-      results = (await readOutput(pathOrId)).results;
+      previous = (await readOutput(pathOrId)).results;
     } else {
       logger.warn(`[filterTestsByResults] Evaluation not found: ${pathOrId}`);
       return [];
@@ -81,9 +89,10 @@ export async function filterTestsByResults(
     return [];
   }
 
-  const filteredResults = results.results.filter(filterFn);
+  const { results } = previous;
+  const filteredResults = results.filter(filterFn);
   logger.debug(
-    `[filterTestsByResults] Found ${filteredResults.length} matching results out of ${results.results.length} total`,
+    `[filterTestsByResults] Found ${filteredResults.length} matching results out of ${results.length} total`,
   );
 
   if (filteredResults.length === 0) {
