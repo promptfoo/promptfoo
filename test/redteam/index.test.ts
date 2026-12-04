@@ -1465,6 +1465,37 @@ describe('synthesize', () => {
       });
     });
 
+    it('does not start another strategy after an active strategy is cancelled', async () => {
+      const controller = new AbortController();
+      const first = vi.fn(async () => {
+        controller.abort();
+        return [];
+      });
+      const second = vi.fn().mockResolvedValue([]);
+      const strategies = [
+        { id: 'first-strategy', action: first },
+        { id: 'second-strategy', action: second },
+      ];
+      vi.spyOn(Strategies, 'find').mockImplementation((predicate) => strategies.find(predicate));
+      const plugin = vi.fn().mockResolvedValue([{ vars: { query: 'example' } }]);
+      vi.spyOn(Plugins, 'find').mockReturnValue({ action: plugin, key: 'mockPlugin' });
+
+      await expect(
+        synthesize({
+          abortSignal: controller.signal,
+          language: 'en',
+          numTests: 1,
+          plugins: [{ id: 'test-plugin', numTests: 1 }],
+          prompts: ['Test prompt'],
+          strategies: strategies.map(({ id }) => ({ id })),
+          targetIds: ['test-provider'],
+        }),
+      ).rejects.toThrow('Operation cancelled');
+
+      expect(first).toHaveBeenCalledOnce();
+      expect(second).not.toHaveBeenCalled();
+    });
+
     it('should handle strategies that return undefined test cases', async () => {
       const mockPluginAction = vi.fn().mockResolvedValue([
         { vars: { query: 'test1' }, metadata: { pluginId: 'test-plugin' } },

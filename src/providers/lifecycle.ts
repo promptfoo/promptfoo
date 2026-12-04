@@ -49,7 +49,9 @@ export function createProviderCleanupScope() {
     cleanup(): Promise<void> {
       scope.closed = true;
       return (cleanup ??= providerScope.run(scope, async () => {
-        const results = await Promise.allSettled([...scope.owned].map(cleanupProvider));
+        const owned = [...scope.owned];
+        scope.owned.clear();
+        const results = await Promise.allSettled(owned.map(cleanupProvider));
         const failure = results.find((result) => result.status === 'rejected');
         if (failure?.status === 'rejected') {
           throw failure.reason;
@@ -85,14 +87,13 @@ export function trackProvider<T extends ApiProvider>(provider: T): T {
   if (!scope) {
     return provider;
   }
-  scope.owned.add(provider);
-  if (scope.closed) {
-    // A sibling load may finish after a failed Promise.all has returned.
-    void providerScope
-      .run(scope, () => cleanupProvider(provider))
-      .catch((error) => {
-        logger.warn('Provider cleanup failed after evaluation error', { error });
-      });
+  if (!scope.closed) {
+    scope.owned.add(provider);
+    return provider;
   }
+  // A sibling load may finish after a failed Promise.all has returned.
+  void cleanupProvider(provider).catch((error) => {
+    logger.warn('Provider cleanup failed after evaluation error', { error });
+  });
   return provider;
 }

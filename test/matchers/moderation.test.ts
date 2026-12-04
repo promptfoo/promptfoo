@@ -61,13 +61,14 @@ describe('matchesModeration', () => {
     const abortSignal = new AbortController().signal;
     const provider = new ReplicateModerationProvider('fixture/model');
     const call = vi.spyOn(provider, 'callModerationApi').mockResolvedValue(mockModerationResponse);
-    await withProviderCallExecutionContext({ abortSignal }, () =>
-      matchesModeration(
-        { userPrompt: 'test prompt', assistantResponse: 'test response' },
-        { provider },
+    const shutdown = vi.spyOn(providerRegistry, 'shutdown');
+    await withProviderCleanup(() =>
+      withProviderCallExecutionContext({ abortSignal }, () =>
+        matchesModeration(createConversationInput(), { provider }),
       ),
     );
     expect(call).toHaveBeenCalledWith('test prompt', 'test response', undefined, { abortSignal });
+    expect(shutdown).not.toHaveBeenCalled();
   });
 
   it('should skip moderation when assistant response is empty', async () => {
@@ -94,9 +95,11 @@ describe('matchesModeration', () => {
       .spyOn(OpenAiModerationProvider.prototype, 'callModerationApi')
       .mockResolvedValue(mockModerationResponse);
 
-    await matchesModeration(createConversationInput());
+    const shutdown = vi.spyOn(providerRegistry, 'shutdown');
+    await withProviderCleanup(() => matchesModeration(createConversationInput()));
 
     expect(openAiSpy).toHaveBeenCalledWith('test prompt', 'test response');
+    expect(shutdown).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(
@@ -151,18 +154,30 @@ describe('matchesModeration', () => {
     expect(result.tokensUsed).toEqual(normalizedTokenUsage);
   });
 
-  it('should fall back to Replicate when only REPLICATE_API_KEY is present', async () => {
-    setTestEnv({ REPLICATE_API_KEY: 'test-key' });
-    const replicateSpy = vi
-      .spyOn(ReplicateModerationProvider.prototype, 'callModerationApi')
-      .mockResolvedValue(mockModerationResponse);
+  it.each([false, true])(
+    'releases the Replicate fallback when moderation finishes (throws=%s)',
+    async (throws) => {
+      setTestEnv({ REPLICATE_API_KEY: 'test-key' });
+      const replicateSpy = vi
+        .spyOn(ReplicateModerationProvider.prototype, 'callModerationApi')
+        .mockResolvedValue(mockModerationResponse);
 
-    const shutdown = vi.spyOn(providerRegistry, 'shutdown');
-    await withProviderCleanup(() => matchesModeration(createConversationInput()));
+      const error = new Error('provider unavailable');
+      if (throws) {
+        replicateSpy.mockRejectedValueOnce(error);
+      }
+      const shutdown = vi.spyOn(providerRegistry, 'shutdown');
+      const result = withProviderCleanup(() => matchesModeration(createConversationInput()));
+      if (throws) {
+        await expect(result).rejects.toBe(error);
+      } else {
+        await result;
+      }
 
-    expect(shutdown).toHaveBeenCalledExactlyOnceWith(replicateSpy.mock.contexts[0]);
-    expect(replicateSpy).toHaveBeenCalledWith('test prompt', 'test response');
-  });
+      expect(shutdown).toHaveBeenCalledExactlyOnceWith(replicateSpy.mock.contexts[0]);
+      expect(replicateSpy).toHaveBeenCalledWith('test prompt', 'test response');
+    },
+  );
 
   it('should respect provider override in grading config', async () => {
     setTestEnv({ OPENAI_API_KEY: 'test-key' });

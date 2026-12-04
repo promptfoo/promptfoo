@@ -606,6 +606,7 @@ async function applyStrategies(
   maxCharsPerMessage?: number,
   redteamGenerationContext?: RedteamGenerationContext,
   wrapGenerationProvider?: (provider: ApiProvider) => ApiProvider,
+  abortSignal?: AbortSignal,
 ): Promise<{
   testCases: TestCaseWithPlugin[];
   strategyResults: Record<string, { requested: number; generated: number }>;
@@ -614,6 +615,7 @@ async function applyStrategies(
   const strategyResults: Record<string, { requested: number; generated: number }> = {};
 
   for (const strategy of strategies) {
+    abortSignal?.throwIfAborted();
     logger.debug(`Generating ${strategy.id} tests`);
 
     let strategyAction;
@@ -676,6 +678,7 @@ async function applyStrategies(
       }
     }
 
+    abortSignal?.throwIfAborted();
     const strategyTestCases: (TestCase | undefined)[] = await strategyAction(
       testCasesToProcess,
       injectVar,
@@ -694,6 +697,7 @@ async function applyStrategies(
         wrapGenerationProvider,
       },
     );
+    abortSignal?.throwIfAborted();
 
     // Filter out null/undefined
     let resultTestCases = strategyTestCases.filter(
@@ -1115,10 +1119,12 @@ async function synthesizeInternal(
 
   await validateStrategies(strategies);
   await validateSharpDependency(strategies, plugins);
+  checkAbort();
 
   const providerSelection = await redteamProviderManager.getProviderSelection({
     provider,
   });
+  checkAbort();
   const generationTokenUsage: TokenUsage = {
     cached: 0,
     completion: 0,
@@ -1706,6 +1712,7 @@ async function synthesizeInternal(
       maxCharsPerMessage,
       redteamGenerationContext,
       wrapGenerationProvider,
+      abortSignal,
     );
     pluginTestCases.push(...retryTestCases);
     Object.assign(strategyResults, retryResults);
@@ -1729,6 +1736,7 @@ async function synthesizeInternal(
       maxCharsPerMessage,
       redteamGenerationContext,
       wrapGenerationProvider,
+      abortSignal,
     );
 
   Object.assign(strategyResults, otherStrategyResults);
