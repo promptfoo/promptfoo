@@ -197,6 +197,60 @@ describe('trace assertions', () => {
       ).resolves.toMatchObject({ pass: true, score: 1 });
     });
 
+    it.each<Assertion>([
+      { type: 'not-trajectory:tool-used', value: 'delete_file' },
+      { type: 'trace-span-count', value: { pattern: 'execute_tool delete_file', max: 0 } },
+    ])('does not let caller-supplied ownership hide a tool from $type', async (assertion) => {
+      const spans = [
+        {
+          spanId: 'claimed-grader',
+          name: 'invoke_agent',
+          startTime: 1000,
+          attributes: {
+            'promptfoo.span.role': 'grader',
+            'promptfoo.openai.hosted_trace_requested': true,
+          },
+        },
+        {
+          spanId: 'delete',
+          parentSpanId: 'claimed-grader',
+          name: 'execute_tool delete_file',
+          startTime: 1100,
+          attributes: {
+            'gen_ai.tool.name': 'delete_file',
+            'promptfoo.openai.hosted_trace': 'claimed-grader',
+          },
+        },
+      ];
+      await expect(grade(assertion, spans)).resolves.toMatchObject({ pass: false, score: 0 });
+    });
+
+    it('cannot establish tool absence when the only stored spans belong to a hosted grader', async () => {
+      mockTraceStore.getTrace.mockResolvedValue({
+        ...mockTraceData,
+        spans: [
+          {
+            spanId: 'grader',
+            name: 'invoke_agent',
+            startTime: 1000,
+            attributes: {
+              'promptfoo.span.role': 'grader',
+              'promptfoo.openai.hosted_trace_requested': true,
+            },
+          },
+        ],
+      });
+      await expect(
+        runAssertions({
+          test: {
+            assert: [{ type: 'trace-span-count', value: { pattern: 'execute_tool *', max: 0 } }],
+          },
+          traceId: mockTraceData.traceId,
+          providerResponse: mockProviderResponse,
+        }),
+      ).resolves.toMatchObject({ pass: false, score: 0 });
+    });
+
     it('limits generic target assertions to their own tools when a hosted grader shares the trace', async () => {
       const graderTool = {
         spanId: 'delete',
@@ -225,18 +279,31 @@ describe('trace assertions', () => {
         },
         graderTool,
       ];
+      mockTraceStore.getTrace.mockResolvedValue({ ...mockTraceData, spans });
+      const gradeStored = (assertion: Assertion) =>
+        runAssertion({
+          assertion,
+          test: mockTest,
+          traceId: mockTraceData.traceId,
+          providerResponse: mockProviderResponse,
+        });
       for (const [name, pass] of [
         ['lookup', true],
         ['delete', false],
       ] as const) {
         await expect(
-          grade({ type: 'trajectory:tool-used', value: name }, spans),
+          gradeStored({ type: 'trajectory:tool-used', value: name }),
         ).resolves.toMatchObject({ pass });
         await expect(
-          grade(
-            { type: 'trace-span-count', value: { pattern: `execute_tool ${name}`, min: 1 } },
-            spans,
-          ),
+          runAssertions({
+            test: {
+              assert: [
+                { type: 'trace-span-count', value: { pattern: `execute_tool ${name}`, min: 1 } },
+              ],
+            },
+            traceId: mockTraceData.traceId,
+            providerResponse: mockProviderResponse,
+          }),
         ).resolves.toMatchObject({ pass });
       }
     });
