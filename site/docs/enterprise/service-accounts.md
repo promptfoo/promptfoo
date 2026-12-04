@@ -51,36 +51,45 @@ Assign the service account only to the teams the pipeline needs. For the local e
 
 ## Using a Service Account in CI
 
-Run this example on a trusted ephemeral runner with process-argument capture disabled. The login command passes the key as an argument. Configure the CI platform to destroy the runner after every job, including forced cancellation.
+Run this Bash example on an ephemeral runner that your CI platform destroys after every job, including forced cancellation. Disable process-argument capture because the login command passes the key as an argument.
 
 Use reviewed configurations, providers, scripts, and dependencies from a trusted revision. Do not expose this credentialed job to untrusted pull request code. Evals and CLI configuration can execute code with access to the environment and saved login. See the [security policy](https://github.com/promptfoo/promptfoo/blob/main/SECURITY.md) for isolation guidance.
 
-Install your chosen Promptfoo CLI version in the runner and store the service account key as the CI secret `PROMPTFOO_API_KEY`. Keep shell tracing disabled so the login command does not print the key.
+Install the Promptfoo CLI and inject the service account key as the CI secret `PROMPTFOO_API_KEY`. Provide the target's credentials separately, as required by `promptfooconfig.yaml`.
 
-For an on-prem deployment, use its API origin for `--host` and the assigned team's name, slug, or ID for `--team`.
+Replace `customer-support` with the assigned team's name, slug, or ID. For on-prem deployments, replace the `--host` value with your deployment's API origin.
 
 ```bash
 set +x
 set -euo pipefail
+: "${PROMPTFOO_API_KEY:?Set the service account key in your CI secrets}"
 
 PROMPTFOO_CONFIG_DIR="$(mktemp -d)"
 export PROMPTFOO_CONFIG_DIR
 trap 'rm -rf "$PROMPTFOO_CONFIG_DIR"' EXIT
 
 promptfoo auth login \
-  --host https://promptfoo-api.example.com \
+  --host https://api.promptfoo.app \
   --api-key "$PROMPTFOO_API_KEY" \
   --team customer-support
+unset PROMPTFOO_API_KEY
 promptfoo auth whoami
+
 eval_status=0
 promptfoo eval -c promptfooconfig.yaml --no-share || eval_status=$?
-promptfoo share
-exit "$eval_status"
+share_status=0
+promptfoo share || share_status=$?
+if (( eval_status != 0 )); then
+  exit "$eval_status"
+fi
+exit "$share_status"
 ```
 
-This runs the eval on the CI runner and uploads its results to the selected team. The upload is attempted even when tests fail, and the job fails if either the eval or upload fails. Provide the target's credentials separately, as required by `promptfooconfig.yaml`.
+`promptfoo share` attempts to upload the saved eval even when tests fail. The job returns the eval's exit code if it failed, or the upload's exit code otherwise.
 
-Login saves the credential in the CLI configuration directory. The temporary directory's `EXIT` trap cleans up on normal exit. Forced termination can skip the trap. Do not cache or upload the directory as an artifact. See [CLI authentication](./authentication.md#authenticating-into-the-cli) and [CI/CD integration](/docs/integrations/ci-cd/) for the surrounding setup.
+By default, sharing uses the CLI team selected with `--team`. When a config includes both `metadata.configId` and `metadata.teamId`, as server-issued unified configs do, sharing uses the embedded team. `promptfoo auth whoami` shows the CLI team. Check the config's team before sharing, and assign the account to a single team when the pipeline requires that boundary.
+
+The temporary configuration directory holds the saved credential and the local eval database. The `EXIT` trap removes it when Bash exits normally. Do not cache or upload this directory as an artifact. See [CLI authentication](./authentication.md#authenticating-into-the-cli) and [CI/CD integration](/docs/integrations/ci-cd/) for the surrounding setup.
 
 ## Replacing a Service Account Key
 

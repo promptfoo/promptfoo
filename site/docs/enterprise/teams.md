@@ -20,11 +20,7 @@ You can add users to a team by editing the team and clicking the "Add team membe
 
 ![Add Team Members](/img/enterprise-docs/add-team-members.png)
 
-Create [service accounts](./service-accounts.md) in Organization Settings, then assign them to the teams and roles their CI/CD pipelines or automation need.
-
-:::note
-Only organization administrators can create service accounts and assign them to teams.
-:::
+Organization administrators create [service accounts](./service-accounts.md) in Organization Settings and assign them to teams with the roles their automation needs.
 
 ## CLI Team Context
 
