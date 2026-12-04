@@ -12,7 +12,6 @@ import {
 } from '../../factories/literalFixtures';
 import { mockProcessEnv } from '../../util/utils';
 import { createMockFetchResponse } from '../mockProviderResponses';
-import { registerAzureConfigTests } from './configTests';
 import { createAzureReasoningChecks, createAzureResponseChecks } from './sharedChecks';
 
 const createSampledAzureOptions = () => ({
@@ -138,7 +137,129 @@ describe('AzureChatCompletionProvider', () => {
       setAuthHeaders(provider);
     });
 
-    registerAzureConfigTests(() => provider, true);
+    it.each([
+      ['absent', {}],
+      ['explicitly undefined', { config: undefined }],
+      ['empty', { config: {} }],
+    ] as const)('uses provider config when prompt config is %s', async (_label, options) => {
+      const context = {
+        prompt: { label: 'test prompt', raw: 'test prompt', ...options },
+        vars: {},
+      };
+      const { body } = await provider.getOpenAiBody('test prompt', context);
+      expect(body).toMatchObject({
+        functions: [{ name: 'provider_func', parameters: {} }],
+        max_tokens: 100,
+        temperature: 0.5,
+      });
+    });
+
+    it('should merge prompt config with provider config', async () => {
+      const context = {
+        prompt: {
+          config: {
+            functions: [{ name: 'prompt_func', parameters: {} }],
+            temperature: 0.7,
+          },
+          label: 'test prompt',
+          raw: 'test prompt',
+        },
+        vars: {},
+      };
+      const { body } = await provider.getOpenAiBody('test prompt', context);
+      expect(body).toMatchObject({
+        functions: [{ name: 'prompt_func', parameters: {} }],
+        max_tokens: 100,
+        temperature: 0.7,
+      });
+    });
+
+    it('should handle complex nested config merging', async () => {
+      const context = {
+        prompt: {
+          config: {
+            response_format: { type: 'json_object' },
+            tool_choice: { function: { name: 'test' }, type: 'function' },
+          },
+          label: 'test prompt',
+          raw: 'test prompt',
+        },
+        vars: {},
+      };
+      const { body } = await provider.getOpenAiBody('test prompt', context);
+      expect(body).toMatchObject({
+        functions: [{ name: 'provider_func', parameters: {} }],
+        max_tokens: 100,
+        response_format: { type: 'json_object' },
+        temperature: 0.5,
+        tool_choice: { function: { name: 'test' }, type: 'function' },
+      });
+    });
+
+    it('should handle json_schema response format', async () => {
+      const context = {
+        prompt: {
+          config: {
+            response_format: {
+              type: 'json_schema',
+              json_schema: {
+                name: 'test_schema',
+                strict: true,
+                schema: createRequiredTestSchema(),
+              },
+            },
+          },
+          label: 'test prompt',
+          raw: 'test prompt',
+        },
+        vars: {},
+      };
+      const { body } = await provider.getOpenAiBody('test prompt', context);
+      expect(body.response_format).toMatchObject({
+        type: 'json_schema',
+        json_schema: {
+          name: 'test_schema',
+          strict: true,
+          schema: {
+            type: 'object',
+            properties: {
+              test: { type: 'string' },
+            },
+            required: ['test'],
+            additionalProperties: false,
+          },
+        },
+      });
+    });
+
+    it('should render variables in response format', async () => {
+      const context = {
+        prompt: {
+          config: {
+            response_format: {
+              type: 'json_schema',
+              json_schema: {
+                name: '{{schemaName}}',
+                strict: true,
+                schema: {
+                  type: 'object',
+                  properties: {
+                    test: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+          label: 'test prompt',
+          raw: 'test prompt',
+        },
+        vars: {
+          schemaName: 'dynamic_schema',
+        },
+      };
+      const { body } = await provider.getOpenAiBody('test prompt', context);
+      expect(body.response_format.json_schema.name).toBe('dynamic_schema');
+    });
 
     it('should omit default parameters when omitDefaults is true', async () => {
       provider = new AzureChatCompletionProvider('test-deployment', {
