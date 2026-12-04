@@ -34,6 +34,8 @@ export interface ProviderCallExecutionContext {
     state?: { handled: boolean };
   };
   providerCallQueue?: ProviderCallQueue;
+  /** Provider invoked by the current grading boundary. */
+  gradingProvider?: ApiProvider;
   rateLimitRegistry?: RateLimitRegistryRef;
   /** Provider whose evaluator-owned slot is active for this call. */
   rateLimitProvider?: ApiProvider;
@@ -103,15 +105,18 @@ export async function paceProviderCall(
 ): Promise<void> {
   const context = getProviderCallExecutionContext();
   const original = callContext?.originalProvider;
+  const isGrading = context?.gradingProvider
+    ? context.gradingProvider === provider
+    : callContext?.isGrading;
   // The evaluator paces calls to its target. Self-grading has no outer pacing step.
   const delay =
-    !callContext?.isGrading && original === provider && context?.rateLimitProvider
+    !isGrading && original === provider && context?.rateLimitProvider
       ? provider.delay
       : (getProviderDelay(original) ?? provider.delay);
   if (delay && delay > 0) {
     await sleepWithAbort(delay, signal);
     const invocation = context?.providerDelay;
-    if (!callContext?.isGrading && invocation?.state && invocation.provider === original) {
+    if (!isGrading && invocation?.state && invocation.provider === original) {
       invocation.state.handled = true;
     }
   }

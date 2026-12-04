@@ -799,7 +799,7 @@ describe('SageMaker invocation-local pacing', () => {
       };
       const context: CallApiContextParams = {
         originalProvider: target,
-        isGrading: selfGrading,
+        isGrading: kind === 'self-completion',
         prompt: { raw: 'hello', label: 'hello' },
         vars: {},
       };
@@ -818,6 +818,7 @@ describe('SageMaker invocation-local pacing', () => {
       context.originalProvider = original;
       const response = withProviderCallExecutionContext(
         {
+          gradingProvider: kind === 'self-embedding' ? provider : undefined,
           rateLimitProvider: selfGrading ? provider : undefined,
           providerDelay: { provider: original, delay, state: delayState },
         },
