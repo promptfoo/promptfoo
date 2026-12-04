@@ -4,6 +4,12 @@ import { calculateGleuScore, handleGleuScore } from '../../src/assertions/gleu';
 import type { AssertionParams } from '../../src/types/index';
 
 describe('GLEU score calculation', () => {
+  it('finds the best reference beyond the JavaScript argument limit', () => {
+    const references = Array<string>(200_000).fill('dog');
+    references[references.length - 1] = 'cat';
+    expect(calculateGleuScore('cat', references)).toBe(1);
+  });
+
   it('identical sentences should have GLEU score of 1', () => {
     const references = ['The cat sat on the mat'];
     const candidate = 'The cat sat on the mat';
