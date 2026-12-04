@@ -33,16 +33,18 @@ import {
 } from '@promptfoo/redteam/constants';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { load } from 'js-yaml';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { useRecentlyUsedPlugins, useRedTeamConfig } from '../hooks/useRedTeamConfig';
+import { generateOrderedYaml } from '../utils/yamlHelpers';
 import Plugins from './Plugins';
 import PluginsTab from './PluginsTab';
 import { DOMAIN_SPECIFIC_PLUGINS } from './verticalSuites';
 import type { ApiHealthResult } from '@app/hooks/useApiHealth';
 import type { DefinedUseQueryResult } from '@tanstack/react-query';
 
-import type { LocalPluginConfig } from '../types';
+import type { Config, LocalPluginConfig } from '../types';
 
 // ===================================================================
 // Mocks
@@ -1341,24 +1343,20 @@ describe('PluginsTab', () => {
           await user.click(card);
           expect(useRedTeamConfig.getState().config.plugins).toContain(id);
 
-          const policies = [
+          const policies: Config['plugins'] = [
             { id: 'policy', config: { policy: 'Use plain English' }, numTests: 2, severity: 'low' },
-            {
-              id: 'policy',
-              config: { policy: 'State your sources' },
-              numTests: 3,
-              severity: 'high',
-            },
+            { id: 'policy', config: { policy: 'State your sources' } },
           ];
-          const intents = ['Say hello', 'Read a poem'].map((intent) => ({
-            id: 'intent',
-            config: { intent: [intent] },
-          }));
-          act(() => useRedTeamConfig.getState().updatePlugins([...policies, ...intents]));
+          const intents: Config['plugins'] = [
+            { id: 'intent', config: { intent: ['Say hello'] }, numTests: 3, severity: 'high' },
+            { id: 'intent', config: { intent: ['Read a poem'] } },
+          ];
+          act(() => useRedTeamConfig.getState().updateConfig('plugins', [...policies, ...intents]));
 
           await user.click(card);
           await user.click(card);
-          const plugins = useRedTeamConfig.getState().config.plugins;
+          const { config } = useRedTeamConfig.getState();
+          const { plugins } = config;
           expect(plugins.filter((p) => typeof p === 'object' && p.id === 'policy')).toEqual(
             policies,
           );
@@ -1366,6 +1364,14 @@ describe('PluginsTab', () => {
             intents,
           );
           expect(plugins).not.toContain(id);
+          expect(JSON.parse(localStorage.getItem('redTeamConfig') ?? 'null')).toHaveProperty(
+            'state.config.plugins',
+            plugins,
+          );
+          expect(load(generateOrderedYaml(config))).toHaveProperty(
+            'redteam.plugins',
+            plugins.map((plugin) => (typeof plugin === 'string' ? { id: plugin } : plugin)),
+          );
         });
 
         test('Replaces existing plugins with preset plugins', async () => {
