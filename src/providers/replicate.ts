@@ -1,12 +1,6 @@
 import { createHmac } from 'crypto';
 
-import {
-  fetchWithCache,
-  getCache,
-  getCacheClearGeneration,
-  getScopedCacheKey,
-  isCacheEnabled,
-} from '../cache';
+import { fetchWithCache, getCacheWriteContext, getScopedCacheKey, isCacheEnabled } from '../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../envars';
 import logger from '../logger';
 import { getRequestTimeoutMs } from '../providers/shared';
@@ -70,6 +64,7 @@ interface ReplicatePrediction {
 }
 
 const REPLICATE_CACHE_KEY_HMAC_KEY = 'promptfoo:replicate:cache-key:v1';
+type PredictionCache = ReturnType<typeof getCacheWriteContext> & { key: string };
 const pendingPredictions = new Map<
   string,
   {
@@ -154,7 +149,7 @@ async function createPrediction(
   modelName: string,
   apiKey: string,
   data: unknown,
-  cacheKey: string | undefined,
+  cache: PredictionCache | undefined,
   signal?: AbortSignal,
 ) {
   const url = modelName.includes(':')
@@ -169,7 +164,9 @@ async function createPrediction(
     },
     body: JSON.stringify(data),
   };
-  const key = cacheKey && `${getCacheClearGeneration()}:${getScopedCacheKey(cacheKey)}`;
+  const key = cache?.isCurrent()
+    ? `${cache.generation}:${getScopedCacheKey(cache.key)}`
+    : undefined;
   throwIfAborted(signal);
   let pending = key ? pendingPredictions.get(key) : undefined;
   const shared = pending !== undefined;
@@ -354,20 +351,20 @@ export class ReplicateProvider implements ApiProvider {
       },
     };
 
-    let cache;
-    let cacheKey;
-    if (isCacheEnabled()) {
-      cache = await getCache();
-      cacheKey = `replicate:${this.modelName}:${getReplicateAuthCacheNamespace(this.apiKey)}:${hashReplicateCacheValue(
-        data,
-      )}`;
+    const cache = isCacheEnabled()
+      ? {
+          ...getCacheWriteContext(),
+          key: `replicate:${this.modelName}:${getReplicateAuthCacheNamespace(this.apiKey)}:${hashReplicateCacheValue(data)}`,
+        }
+      : undefined;
 
+    if (cache) {
       // Try to get the cached response
-      const cachedResponse = await cache.get(cacheKey);
+      const cachedResponse = await cache.get<string>(cache.key, options?.abortSignal);
 
       if (cachedResponse) {
         logger.debug('Returning cached Replicate response', { modelName: this.modelName });
-        const parsedResponse = JSON.parse(cachedResponse as string);
+        const parsedResponse = JSON.parse(cachedResponse);
         return {
           ...parsedResponse,
           tokenUsage: {
@@ -389,7 +386,7 @@ export class ReplicateProvider implements ApiProvider {
         this.modelName,
         this.apiKey,
         data,
-        cacheKey,
+        cache,
         options?.abortSignal,
       );
       retainPrediction?.(release);
@@ -442,9 +439,9 @@ export class ReplicateProvider implements ApiProvider {
         output: response,
         ...responseMetadata,
       };
-      if (cache && cacheKey) {
+      if (cache) {
         try {
-          await cache.set(cacheKey, JSON.stringify(ret));
+          await cache.set(cache.key, JSON.stringify(ret));
         } catch (err) {
           logger.error(`Failed to cache response: ${String(err)}`);
         }
@@ -636,21 +633,22 @@ export class ReplicateImageProvider extends ReplicateProvider {
       );
     }
 
-    const cache = getCache();
-    const cacheKey = `replicate:image:${this.modelName}:${getReplicateAuthCacheNamespace(this.apiKey)}:${hashReplicateCacheValue(
-      {
-        config: this.config,
-        prompt,
-      },
-    )}`;
+    const cache = isCacheEnabled()
+      ? {
+          ...getCacheWriteContext(),
+          key: `replicate:image:${this.modelName}:${getReplicateAuthCacheNamespace(this.apiKey)}:${hashReplicateCacheValue(
+            { config: this.config, prompt },
+          )}`,
+        }
+      : undefined;
 
     let response: any | undefined;
     let cached = false;
-    if (isCacheEnabled()) {
-      const cachedResponse = await cache.get(cacheKey);
+    if (cache) {
+      const cachedResponse = await cache.get<string>(cache.key, options?.abortSignal);
       if (cachedResponse) {
         logger.debug('Retrieved cached Replicate image response', { modelName: this.modelName });
-        response = JSON.parse(cachedResponse as string);
+        response = JSON.parse(cachedResponse);
         cached = true;
       }
     }
@@ -681,7 +679,7 @@ export class ReplicateImageProvider extends ReplicateProvider {
         this.modelName,
         this.apiKey,
         data,
-        isCacheEnabled() ? cacheKey : undefined,
+        cache,
         options?.abortSignal,
       );
       retainPrediction?.(release);
@@ -737,9 +735,9 @@ export class ReplicateImageProvider extends ReplicateProvider {
       };
     }
 
-    if (!cached && isCacheEnabled()) {
+    if (!cached && cache) {
       try {
-        await cache.set(cacheKey, JSON.stringify(response));
+        await cache.set(cache.key, JSON.stringify(response));
       } catch (err) {
         logger.error(`Failed to cache response: ${String(err)}`);
       }
