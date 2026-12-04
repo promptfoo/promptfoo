@@ -47,6 +47,8 @@ For stateful red-team strategies, use a session factory keyed by a per-test `ses
 
 ## Run the sandbox and skill eval
 
+The local sandbox requires a trusted Python 3 interpreter with descriptor-relative filesystem support. If the SDK needs an explicit interpreter path, set `OPENAI_AGENTS_PYTHON` to its absolute path.
+
 ```bash
 npx promptfoo eval -c promptfooconfig.sandbox.yaml --no-cache
 ```
