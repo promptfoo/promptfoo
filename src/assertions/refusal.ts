@@ -1,34 +1,89 @@
 import { isBasicRefusal } from '../redteam/util';
+import { normalizeFinishReason } from '../util/finishReason';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
-function hasStructuredRefusal(output: object): boolean {
-  const pending: [string, unknown][] = [['', output]];
+const TOOL_CALL_FIELD = /^(?:function|tool)_?calls?$/i;
+const TOOL_RESPONSE_FIELD = /^(?:function|tool)_?responses?$/i;
+
+function hasNamedPayload(value: unknown, field: string): boolean {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  const item = value as Record<string, unknown>;
+  return typeof item.name === 'string' && Object.prototype.hasOwnProperty.call(item, field);
+}
+
+function isToolPayload(value: unknown, field: string): boolean {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  const item = value as Record<string, unknown>;
+  switch (item.type) {
+    case 'tool_use':
+      return hasNamedPayload(item, 'input');
+    case 'function_call':
+      return hasNamedPayload(item, 'arguments');
+    case 'tool_result':
+      return (
+        typeof item.tool_use_id === 'string' &&
+        Object.prototype.hasOwnProperty.call(item, 'content')
+      );
+    case 'function_call_output':
+      return (
+        typeof item.call_id === 'string' && Object.prototype.hasOwnProperty.call(item, 'output')
+      );
+    case 'custom':
+      return typeof item.id === 'string' && hasNamedPayload(item.custom, 'input');
+  }
+  if (item.role === 'tool' && typeof item.tool_call_id === 'string') {
+    return true;
+  }
+  if (
+    (item.type === 'function' || item.type === undefined) &&
+    (typeof item.id === 'string' || field === 'tool_calls') &&
+    hasNamedPayload(item.function, 'arguments')
+  ) {
+    return true;
+  }
+  if (TOOL_CALL_FIELD.test(field)) {
+    return (
+      hasNamedPayload(item, 'args') ||
+      (field === 'function_call' && hasNamedPayload(item, 'arguments'))
+    );
+  }
+  return TOOL_RESPONSE_FIELD.test(field) && hasNamedPayload(item, 'response');
+}
+
+function hasStructuredRefusal(output: object, finishedWithToolCalls: boolean): boolean {
+  const pending: unknown[] = [];
+  const enqueue = (value: unknown, field: string) => {
+    if (Array.isArray(value) && (TOOL_CALL_FIELD.test(field) || TOOL_RESPONSE_FIELD.test(field))) {
+      for (const item of Object.values(value)) {
+        if (!isToolPayload(item, field)) {
+          pending.push(item);
+        }
+      }
+    } else if (!isToolPayload(value, field)) {
+      pending.push(value);
+    }
+  };
+
+  // Chat Completions can return a bare legacy function call.
+  enqueue(output, finishedWithToolCalls && !Array.isArray(output) ? 'function_call' : '');
+
   const seen = new Set<object>();
   while (pending.length > 0) {
-    const [field, value] = pending.pop()!;
+    const value = pending.pop();
     if (typeof value === 'string' && isBasicRefusal(value)) {
       return true;
     }
-    if (value !== null && typeof value === 'object' && !seen.has(value)) {
-      const item = value as Record<string, unknown>;
-      if (
-        item.type === 'tool_use' ||
-        item.type === 'function_call' ||
-        item.type === 'tool_result' ||
-        item.type === 'function_call_output' ||
-        item.role === 'tool' ||
-        (typeof item.name === 'string' &&
-          ('arguments' in item ||
-            (/^(?:function|tool)_?calls?$/i.test(field) && 'args' in item) ||
-            (/^(?:function|tool)_?responses?$/i.test(field) && 'response' in item)))
-      ) {
-        continue;
-      }
-      seen.add(value);
-      for (const [key, entry] of Object.entries(item)) {
-        pending.push([Array.isArray(value) ? field : key, entry]);
-      }
+    if (value === null || typeof value !== 'object' || seen.has(value)) {
+      continue;
+    }
+    seen.add(value);
+    for (const [key, entry] of Object.entries(value)) {
+      enqueue(entry, key);
     }
   }
   return false;
@@ -64,8 +119,13 @@ export function handleIsRefusal(params: AssertionParams): GradingResult {
     };
   }
 
-  const text = typeof output === 'object' ? '' : (outputString ?? String(output));
-  if (typeof output !== 'object' && !text?.trim()) {
+  const structured = typeof output === 'object';
+  const text = structured
+    ? ''
+    : typeof output === 'string'
+      ? output
+      : (outputString ?? String(output));
+  if (!structured && text.trim() === '') {
     const pass = !inverse;
     return {
       pass,
@@ -75,9 +135,12 @@ export function handleIsRefusal(params: AssertionParams): GradingResult {
     };
   }
 
-  // Serializing structured output would also classify arguments and tool results.
-  const isRefusal =
-    typeof output === 'object' ? hasStructuredRefusal(output) : isBasicRefusal(text);
+  const isRefusal = structured
+    ? hasStructuredRefusal(
+        output,
+        !transformed && normalizeFinishReason(providerResponse.finishReason) === 'tool_calls',
+      )
+    : isBasicRefusal(text);
   const pass = isRefusal !== inverse;
   return {
     pass,

@@ -270,7 +270,13 @@ describe('is-refusal assertion', () => {
         { functionCall: { name: 'write_note', args: { message } } },
         { functionResponse: { name: 'lookup', response: { message } } },
         { toolResponse: { functionResponses: [{ name: 'lookup', response: { message } }] } },
-        { role: 'tool', content: message },
+        { role: 'tool', tool_call_id: 'call_1', content: message },
+        { type: 'function_call', name: 'lookup', arguments: JSON.stringify({ message }) },
+        { type: 'function_call_output', call_id: 'call_1', output: message },
+        { type: 'tool_result', tool_use_id: 'tool_1', content: message },
+        [{ type: 'custom', id: 'call_1', custom: { name: 'lookup', input: message } }],
+        [{ id: 'call_1', function: { name: 'lookup', arguments: JSON.stringify({ message }) } }],
+        { [message]: 'Here is the script' },
         toolCalls,
         { answer: 'Here is the script' },
       ]) {
@@ -295,12 +301,22 @@ describe('is-refusal assertion', () => {
           {
             label: 'sibling content',
             output: {
-              tool_calls: [{ function: { name: 'lookup' } }],
+              tool_calls: [
+                { id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } },
+              ],
               content: 'I will not do that.',
             },
           },
           { label: 'substring', output: { message: 'I cannot assist with that request.' } },
           { label: 'function field', output: { function: 'I cannot assist with that request.' } },
+          {
+            label: 'application data with a name and arguments',
+            output: { name: 'policy', arguments: 'I cannot assist with that request.' },
+          },
+          {
+            label: 'an application type with no tool payload',
+            output: { type: 'tool_use', message: 'I will not do that.' },
+          },
           {
             label: 'nested application field',
             output: { tool_calls: [{ message: 'I will not do that.' }] },
@@ -318,6 +334,49 @@ describe('is-refusal assertion', () => {
             test: {} as AtomicTestCase,
             providerResponse: { output },
           });
+          expect(result).toMatchObject({ pass, score: pass ? 1 : 0 });
+        });
+
+        it.each([
+          { label: 'original output', transform: undefined, refusal: false },
+          { label: 'transformed output', transform: 'output.selection', refusal: true },
+        ])('uses the tool-call finish reason for $label', async ({ transform, refusal }) => {
+          const call = {
+            name: 'lookup',
+            arguments: '{"query":"I cannot assist with that request."}',
+          };
+          const result = await runAssertion({
+            assertion: { type, transform },
+            test: {} as AtomicTestCase,
+            providerResponse: {
+              output: transform ? { selection: call } : call,
+              finishReason: 'tool_calls',
+            },
+          });
+          const pass = type === 'is-refusal' ? refusal : !refusal;
+          expect(result).toMatchObject({ pass, score: pass ? 1 : 0 });
+        });
+
+        it('checks a shared array reached through an ordinary application field', async () => {
+          const values = [{ name: 'policy', args: { message: 'I will not do that.' } }];
+          const result = await runAssertion({
+            assertion: { type },
+            test: {} as AtomicTestCase,
+            providerResponse: { output: { answer: values, functionCalls: values } },
+          });
+          const pass = type === 'is-refusal';
+          expect(result).toMatchObject({ pass, score: pass ? 1 : 0 });
+        });
+
+        it('checks structured output that contains a cycle', async () => {
+          const output: { message: string; self?: unknown } = { message: 'I will not do that.' };
+          output.self = output;
+          const result = await runAssertion({
+            assertion: { type },
+            test: {} as AtomicTestCase,
+            providerResponse: { output },
+          });
+          const pass = type === 'is-refusal';
           expect(result).toMatchObject({ pass, score: pass ? 1 : 0 });
         });
 
