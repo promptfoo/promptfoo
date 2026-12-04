@@ -295,6 +295,9 @@ describe.runIf(process.platform !== 'win32')('legacy backfill publication guards
     expect(jobs.test.outputs.source_sha).toBe('${{ steps.source.outputs.sha }}');
     expect(publish.env.SOURCE_REF).toBe('${{ needs.test.outputs.source_sha }}');
     expect(
+      jobs['merge-docker-digests'].steps.find((item: { id: string }) => item.id === 'meta').if,
+    ).toBe("env.LEGACY_BACKFILL != 'true'");
+    expect(
       publish.steps.find((item: { name: string }) => item.name === 'Checkout repository').with.ref,
     ).toBe('${{ env.SOURCE_REF }}');
     const step = (name: string) =>
@@ -315,39 +318,44 @@ describe.runIf(process.platform !== 'win32')('legacy backfill publication guards
   });
 
   it.each([
-    { fullChecks: 'false', expected: 0 },
-    { fullChecks: 'true', expected: 1 },
-  ])(
-    'requires current update markers for historical publication ($fullChecks)',
-    ({ fullChecks, expected }) => {
-      const step = workflow.jobs.test.steps.find(
-        (candidate: { name: string }) => candidate.name === 'Verify Python and promptfoo',
-      );
-      // A release-era CLI works, but this fixture image lacks the current Docker marker.
-      const bash = `docker() {
+    { name: 'release-era checks', fullChecks: 'false', aliasVersion: '0.120.0', ok: true },
+    { name: 'wrong alias version', fullChecks: 'false', aliasVersion: '0.119.0', ok: false },
+    { name: 'missing update markers', fullChecks: 'true', aliasVersion: '0.120.0', ok: false },
+  ])('validates $name', ({ fullChecks, aliasVersion, ok }) => {
+    const step = workflow.jobs.test.steps.find(
+      (candidate: { name: string }) => candidate.name === 'Verify Python and promptfoo',
+    );
+    const bash = `docker() {
       case "$*" in
         "exec promptfoo-container python --version") echo "Python 3" ;;
-        "exec promptfoo-container promptfoo --version"|"exec promptfoo-container pf --version") echo "0.120.0" ;;
+        "exec promptfoo-container promptfoo --version") printf 'Startup notice\\n0.120.0\\n' ;;
+        "exec promptfoo-container pf --version") echo "$FIXTURE_ALIAS_VERSION" ;;
         *) return 1 ;;
       esac
     }
     ${step.run}`;
-      const result = spawnSync('bash', ['-e', '-c', bash], {
-        encoding: 'utf8',
-        env: {
-          LEGACY_BACKFILL: 'true',
-          RUN_CURRENT_IMAGE_CHECKS: fullChecks,
-          RELEASE_TAG: '0.120.0',
-        },
-      });
-      expect(result.error).toBeUndefined();
-      expect(result.status, result.stdout + result.stderr).toBe(expected);
-    },
-  );
+    const result = spawnSync('bash', ['-e', '-c', bash], {
+      encoding: 'utf8',
+      env: {
+        LEGACY_BACKFILL: 'true',
+        RUN_CURRENT_IMAGE_CHECKS: fullChecks,
+        RELEASE_TAG: '0.120.0',
+        FIXTURE_ALIAS_VERSION: aliasVersion,
+      },
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status === 0, result.stdout + result.stderr).toBe(ok);
+  });
 
-  it.each(['404', '200', '401', '500'])(
-    'rechecks registry status %s before creating a manifest',
-    (status) => {
+  it.each([
+    { status: '404', tokenExit: 0, publish: true },
+    { status: '200', tokenExit: 0, publish: false },
+    { status: '401', tokenExit: 0, publish: false },
+    { status: '500', tokenExit: 0, publish: false },
+    { status: '404', tokenExit: 18, publish: false },
+  ])(
+    'checks registry status $status and token exit $tokenExit',
+    ({ status, tokenExit, publish }) => {
       const dir = fs.mkdtempSync(path.join(tmpRoot, 'manifest-'));
       const marker = path.join(dir, 'published');
       fs.writeFileSync(path.join(dir, '1'.repeat(64)), '');
@@ -358,29 +366,26 @@ describe.runIf(process.platform !== 'win32')('legacy backfill publication guards
       expect(steps[create - 1]).toMatchObject({
         name: 'Ensure the legacy tag is not already published',
         if: "env.LEGACY_BACKFILL == 'true' && inputs.publish_legacy_image",
+        shell: 'bash',
       });
-      const script = [steps[create - 1].run, steps[create].run]
-        .join('\n')
-        .replaceAll('${{ env.REGISTRY }}', 'fixture.invalid')
-        .replaceAll('${{ env.IMAGE_NAME }}', 'fixture/repo');
+      const script = [steps[create - 1].run, steps[create].run].join('\n');
       const result = spawnSync(
         'bash',
         [
-          '-e',
+          '-eo',
+          'pipefail',
           '-c',
           `
         curl() {
           case "$*" in
-            *'/token?'*) printf '%s' '{"token":"fixture"}' ;;
+            *'/token?'*) printf '%s' '{"token":"fixture"}'; return "$FIXTURE_TOKEN_EXIT" ;;
             *) printf '%s' "$FIXTURE_STATUS" ;;
           esac
         }
         jq() {
-          if [[ "$1" == '-r' ]]; then
-            printf '%s' fixture
-          else
-            printf '%s' '-t fixture.invalid/fixture/repo:0.120.0'
-          fi
+          [[ "$1" == '-r' ]] || return 1
+          cat >/dev/null
+          printf '%s' fixture
         }
         docker() { printf '%s\n' "$@" > "$FIXTURE_MARKER"; }
         ${script}
@@ -396,15 +401,16 @@ describe.runIf(process.platform !== 'win32')('legacy backfill publication guards
             IMAGE_NAME: 'fixture/repo',
             RELEASE_TAG: '0.120.0',
             FIXTURE_STATUS: status,
+            FIXTURE_TOKEN_EXIT: String(tokenExit),
             FIXTURE_MARKER: marker,
-            DOCKER_METADATA_OUTPUT_JSON: '{}',
+            DOCKER_METADATA_OUTPUT_JSON: '{"tags":["fixture.invalid/fixture/repo:latest"]}',
           },
         },
       );
       expect(result.error).toBeUndefined();
-      expect(result.status === 0, result.stdout + result.stderr).toBe(status === '404');
-      expect(fs.existsSync(marker)).toBe(status === '404');
-      if (status === '404') {
+      expect(result.status === 0, result.stdout + result.stderr).toBe(publish);
+      expect(fs.existsSync(marker)).toBe(publish);
+      if (publish) {
         expect(fs.readFileSync(marker, 'utf8').trim().split('\n')).toEqual([
           'buildx',
           'imagetools',
@@ -416,4 +422,51 @@ describe.runIf(process.platform !== 'win32')('legacy backfill publication guards
       }
     },
   );
+
+  it('retains the normal publication tags', () => {
+    const step = workflow.jobs['merge-docker-digests'].steps.find(
+      (candidate: { name: string }) => candidate.name === 'Create manifest list and push',
+    );
+    const dir = fs.mkdtempSync(path.join(tmpRoot, 'manifest-'));
+    const digest = '1'.repeat(64);
+    fs.writeFileSync(path.join(dir, digest), '');
+    const result = spawnSync(
+      'bash',
+      [
+        '-eo',
+        'pipefail',
+        '-c',
+        `
+          jq() {
+            [[ "$*" == '-er .tags[]' ]] || return 1
+            printf '%s\\n' fixture.invalid/fixture/repo:main fixture.invalid/fixture/repo:latest
+          }
+          docker() { printf '%s\\n' "$@"; }
+          ${step.run}
+        `,
+      ],
+      {
+        cwd: dir,
+        encoding: 'utf8',
+        env: {
+          LEGACY_BACKFILL: 'false',
+          REGISTRY: 'fixture.invalid',
+          IMAGE_NAME: 'fixture/repo',
+          DOCKER_METADATA_OUTPUT_JSON: '{}',
+        },
+      },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split('\n')).toEqual([
+      'buildx',
+      'imagetools',
+      'create',
+      '-t',
+      'fixture.invalid/fixture/repo:main',
+      '-t',
+      'fixture.invalid/fixture/repo:latest',
+      `fixture.invalid/fixture/repo@sha256:${digest}`,
+    ]);
+  });
 });
