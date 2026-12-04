@@ -9,11 +9,19 @@ const installHint = () => optionalPackageInstallHint(`npm install promptfoo "ai@
 
 // Resolve the optional peer from the deployed bundle at runtime. A literal
 // import would make bundlers such as esbuild resolve it during the build.
-export async function loadAiSdk(packageName = 'ai'): Promise<typeof import('ai')> {
+async function importAiMetadata(packageName: string): Promise<{ version: string }> {
   const { default: metadata }: { default: { version: string } } = await import(
     /* webpackIgnore: true */ /* @vite-ignore */ packageName + '/package.json',
     { with: { type: 'json' } }
-  ).catch((error: unknown) => {
+  );
+  return metadata;
+}
+
+export async function loadAiSdk(
+  packageName = 'ai',
+  readMetadata = importAiMetadata,
+): Promise<typeof import('ai')> {
+  const metadata = await readMetadata(packageName).catch((error: unknown) => {
     if (isMissingPackageImportError(error, packageName)) {
       throw new Error(
         `The Vercel AI Gateway provider requires the optional ai package. ${installHint()}`,
