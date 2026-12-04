@@ -398,6 +398,37 @@ describe('package manifests', () => {
     expect(renovateConfig.npmrc).toMatch(/^min-release-age=10$/m);
   });
 
+  it('applies Python example safeguards even when Renovate selects Poetry for pyproject.toml', () => {
+    const { packageRules } = readPackageJson<{
+      packageRules: Array<{ matchPackageNames?: string[]; matchCurrentValue?: string }>;
+    }>('renovate.json');
+    expect(packageRules).toContainEqual(
+      expect.objectContaining({
+        matchManagers: expect.arrayContaining(['pip_requirements', 'pep621', 'poetry']),
+        matchFileNames: ['examples/**/requirements*.txt', 'examples/**/pyproject.toml'],
+        schedule: ['before 6am on the first day of the month'],
+        minimumReleaseAge: '10 days',
+      }),
+    );
+
+    const ceiling = packageRules.find((rule) =>
+      rule.matchPackageNames?.includes('opentelemetry-api'),
+    );
+    expect(ceiling).toMatchObject({
+      matchDatasources: ['pypi'],
+      matchFileNames: [
+        'examples/redteam-api-top-10/pyproject.toml',
+        'examples/integration-browser/headless/requirements.txt',
+      ],
+      allowedVersions: '<1.46',
+    });
+    expect(ceiling).not.toHaveProperty('matchManagers');
+    expect(ceiling?.matchCurrentValue).toMatch(/^\/.*\/$/);
+    const currentRange = new RegExp(ceiling!.matchCurrentValue!.slice(1, -1));
+    expect('>=1.45.3,<1.46').toMatch(currentRange);
+    expect('>=1.45.3,<2').not.toMatch(currentRange);
+  });
+
   it('keeps Renovate from automatically changing the code-scan runtime', () => {
     const workflowPath = '.github/workflows/promptfoo-code-scan.yml';
     const renovateConfig = readPackageJson<{
