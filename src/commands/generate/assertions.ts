@@ -11,7 +11,7 @@ import { type TestSuite, type UnifiedConfig } from '../../types/index';
 import { resolveConfigs } from '../../util/config/load';
 import { printBorder, setupEnv } from '../../util/index';
 import { promptfooCommand } from '../../util/promptfooCommand';
-import { loadYaml } from '../../util/yamlLoad';
+import { updateConfig } from './updateConfig';
 import type { Command } from 'commander';
 
 interface DatasetGenerateOptions {
@@ -72,7 +72,6 @@ export async function doGenerateAssertions(options: DatasetGenerateOptions): Pro
   };
   const yamlString = yaml.dump(configAddition);
   if (options.output) {
-    // Should the output be written as a YAML or CSV?
     if (options.output.endsWith('.yaml')) {
       await fs.writeFile(options.output, yamlString);
     } else {
@@ -83,30 +82,23 @@ export async function doGenerateAssertions(options: DatasetGenerateOptions): Pro
     printBorder();
   } else {
     printBorder();
-    logger.info('New test Cases');
+    logger.info('New assertions');
     printBorder();
     logger.info(yamlString);
   }
 
   printBorder();
   if (options.write && configPath) {
-    const existingConfig = loadYaml(
-      await fs.readFile(configPath, 'utf8'),
-    ) as Partial<UnifiedConfig>;
-    // Handle the union type for tests (string | TestGeneratorConfig | Array<...>)
-    const existingDefaultTest =
-      typeof existingConfig.defaultTest === 'object' ? existingConfig.defaultTest : {};
-    existingConfig.defaultTest = {
-      ...existingDefaultTest,
-      assert: [...(existingDefaultTest?.assert || []), ...configAddition.assert],
-    };
-    await fs.writeFile(configPath, yaml.dump(existingConfig));
-    logger.info(`Wrote ${results.length} new test cases to ${configPath}`);
+    await updateConfig(configPath, (config) => {
+      const defaults = typeof config.defaultTest === 'object' ? config.defaultTest : undefined;
+      config.defaultTest = { ...defaults, assert: [...(defaults?.assert ?? []), ...results] };
+    });
+    logger.info(`Wrote ${results.length} new assertions to ${configPath}`);
     const runCommand = promptfooCommand('eval');
     logger.info(chalk.green(`Run ${chalk.bold(runCommand)} to run the generated assertions`));
   } else {
     logger.info(
-      `Copy the above test cases or run ${chalk.greenBright(
+      `Copy the above assertions or run ${chalk.greenBright(
         'promptfoo generate assertions --write',
       )} to write directly to the config`,
     );

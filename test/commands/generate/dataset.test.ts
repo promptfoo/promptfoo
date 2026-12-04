@@ -150,9 +150,11 @@ describe('dataset generation', () => {
       ).rejects.toThrow('Unsupported output file type: output.txt');
     });
 
-    it('should write to config file when write option is true', async () => {
-      const configPath = 'config.yaml';
-
+    it.each(['config.yaml', 'config.json'])('appends to %s', async (configPath) => {
+      vi.mocked(loadYaml).mockReturnValue({ tests: 'file://existing-tests.yaml' });
+      const expected = {
+        tests: ['file://existing-tests.yaml', ...mockResults.map((vars) => ({ vars }))],
+      };
       await doGenerateDataset({
         cache: true,
         config: configPath,
@@ -163,7 +165,14 @@ describe('dataset generation', () => {
         defaultConfigPath: configPath,
       });
 
-      expect(fs.writeFileSync).toHaveBeenCalledWith(configPath, expect.any(String));
+      const [path, content] = vi.mocked(fs.writeFileSync).mock.calls[0];
+      expect(path).toBe(configPath);
+      if (configPath.endsWith('.json')) {
+        expect(JSON.parse(String(content))).toEqual(expected);
+      } else {
+        expect(yaml.dump).toHaveBeenLastCalledWith(expected);
+        expect(content).toBe('yaml content');
+      }
     });
 
     it('should throw error when no config file found', async () => {
