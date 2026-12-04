@@ -9,6 +9,7 @@ import cliState from '../../src/cliState';
 import { evaluate } from '../../src/evaluator';
 import Eval from '../../src/models/eval';
 import { generateIdFromPrompt } from '../../src/models/prompt';
+import { loadApiProvider } from '../../src/providers';
 import { WebSocketProvider } from '../../src/providers/websocket';
 import { type ApiProvider, type Prompt, type TestSuite } from '../../src/types/index';
 import { createPromptMetrics } from '../factories/eval';
@@ -627,14 +628,21 @@ describeEvaluator('evaluator prompt and provider routing', () => {
   });
 
   it.each([
-    'ws://example.test/echo.js',
-    'wss://example.test/chat?module=echo.ts',
-    'ws{{ "s" if secure else "" }}://example.test/echo.js',
-    '{{ endpoint }}/echo.mjs',
-  ])('keeps file-only tests off the WebSocket endpoint %s', async (url) => {
-    const socket = new WebSocketProvider('websocket', {
-      config: { url, messageTemplate: '{{ prompt }}' },
+    { url: 'ws://example.test/echo.js' },
+    { url: 'wss://example.test/chat?module=echo.ts' },
+    { url: 'ws{{ "s" if secure else "" }}://example.test/echo.js' },
+    { url: '{{ endpoint }}/echo.mjs' },
+    { url: '{{ env.ENDPOINT }}', endpoint: 'http://127.0.0.1:8080/echo.js' },
+    { url: '{{ env.ENDPOINT }}', endpoint: 'https://example.test/echo.js' },
+  ])('keeps file-only tests off the WebSocket endpoint %j', async ({ url, endpoint }) => {
+    const socket = await loadApiProvider('websocket', {
+      env: { ENDPOINT: endpoint },
+      options: { config: { url, messageTemplate: '{{ prompt }}' } },
     });
+    const socketId = endpoint ?? url;
+    expect(socket).toBeInstanceOf(WebSocketProvider);
+    expect(socket.id()).toBe(socketId);
+
     const send = vi.spyOn(socket, 'callApi').mockResolvedValue({ output: 'ok' });
     const file = createMockProvider({ id: './echo.js' });
     const testSuite: TestSuite = {
@@ -642,7 +650,7 @@ describeEvaluator('evaluator prompt and provider routing', () => {
       prompts: [toPrompt('{{ input }}')],
       tests: [
         { providers: ['file:*'], vars: { input: 'file only' } },
-        { providers: [url], vars: { input: 'socket only' } },
+        { providers: [socketId], vars: { input: 'socket only' } },
       ],
     };
     const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });

@@ -225,6 +225,16 @@ describe('canonicalizeProviderId', () => {
     );
   });
 
+  it('keeps Windows drive paths as files even though they parse as URLs', () => {
+    const id = String.raw`C:\providers\echo.js`;
+    expect(canonicalizeProviderId(id)).toBe(`file://${path.resolve(id)}`);
+  });
+
+  it('preserves URLs with an unresolved host and a script suffix', () => {
+    const id = 'wss://{{ host }}/echo.js';
+    expect(canonicalizeProviderId(id)).toBe(id);
+  });
+
   it('does not wrap bare .js/.ts/.mjs without path separators', () => {
     expect(canonicalizeProviderId('provider.js')).toBe('provider.js');
   });
