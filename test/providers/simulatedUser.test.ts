@@ -1,5 +1,6 @@
 import dedent from 'dedent';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PromptfooSimulatedUserProvider } from '../../src/providers/promptfoo';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
 import * as timeUtils from '../../src/util/time';
 import {
@@ -1153,6 +1154,56 @@ describe('SimulatedUser', () => {
       expect(result.output).toBeDefined();
       // Should continue with conversation even if template fails
       expect(result.output).toContain('Response');
+    });
+  });
+
+  describe('custom Nunjucks filters', () => {
+    const filters = { shout: (value: string) => value.toUpperCase() };
+
+    it('should apply custom filters when rendering the assistant prompt', async () => {
+      const result = await simulatedUser.callApi('System for BOB', {
+        originalProvider,
+        vars: { name: 'bob' },
+        prompt: { raw: 'System for {{ name | shout }}', label: 'test' },
+        filters,
+      });
+
+      expect(result.error).toBeUndefined();
+      const promptArg = vi.mocked(originalProvider.callApi).mock.calls[0][0] as string;
+      expect(JSON.parse(promptArg)[0]).toEqual({ role: 'system', content: 'System for BOB' });
+    });
+
+    it('should apply custom filters when rendering instructions', async () => {
+      const userWithFilteredInstructions = new SimulatedUser({
+        config: { instructions: 'You are {{ name | shout }}', maxTurns: 1 },
+      });
+
+      await userWithFilteredInstructions.callApi('test prompt', {
+        originalProvider,
+        vars: { name: 'bob' },
+        prompt: { raw: 'test', label: 'test' },
+        filters,
+      });
+
+      expect(PromptfooSimulatedUserProvider).toHaveBeenCalledWith(
+        expect.objectContaining({ instructions: 'You are BOB' }),
+        expect.anything(),
+      );
+    });
+
+    it('should apply custom filters when rendering initialMessages', async () => {
+      const result = await simulatedUser.callApi('test prompt', {
+        originalProvider,
+        vars: {
+          instructions: 'test instructions',
+          name: 'bob',
+          initialMessages: [{ role: 'user', content: 'Hi, I am {{ name | shout }}' }],
+        },
+        prompt: { raw: 'test', label: 'test' },
+        filters,
+      });
+
+      expect(result.output).toContain('User: Hi, I am BOB');
     });
   });
 
