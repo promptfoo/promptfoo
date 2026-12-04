@@ -235,7 +235,7 @@ function protectsKey(keys: string[], policy: ImportPolicy): boolean {
 // This guard is shared with the JSON preflight. A credential field must contain one
 // of these role words after normalization, even if punctuation splits the field name.
 function mayNameCredential(text: string): boolean {
-  return /auth|bearer|cert|cookie|cred|dsn|honeycomb|jwt|key|pass|pfx|pwd|secret|session|sig|token/.test(
+  return /auth|bearer|cert|connectionstring|cookie|cred|dsn|honeycomb|jwt|key|pass|pfx|pwd|secret|session|sig|token/.test(
     text.toLowerCase().replace(/[^a-z0-9]/g, ''),
   );
 }
@@ -706,32 +706,23 @@ function hasProtectedComponent(value: string, policy: ImportPolicy): boolean {
   });
 }
 
-function canRetainText(
-  text: string,
+function safeIdentifier(
+  value: unknown,
+  kind: 'model' | 'tool',
   policy: ImportPolicy,
-  isSensitive = hasSensitiveOpenAiCacheString,
-): boolean {
-  return !policy.echoesProtectedValue(text) && policy.redact(text) === text && !isSensitive(text);
-}
-
-function safeIdentifier(value: unknown, policy: ImportPolicy): value is string {
-  return (
-    typeof value === 'string' &&
-    /^[\w.:-]{1,256}$/.test(value) &&
-    !hasOpaqueIdentifierComponent(value) &&
-    !hasProtectedComponent(value, policy) &&
-    canRetainText(value, policy)
-  );
-}
-
-function safeModelIdentifier(value: unknown, policy: ImportPolicy): value is string {
+): value is string {
+  const pattern = kind === 'model' ? /^(?:[\w.:-]+\/)*[\w.:-]+$/ : /^[\w.:-]+$/;
+  const isSensitive =
+    kind === 'model' ? hasRecognizableOpenAiCredential : hasSensitiveOpenAiCacheString;
   return (
     typeof value === 'string' &&
     value.length <= 256 &&
-    /^(?:[\w.:-]+\/)*[\w.:-]+$/.test(value) &&
+    pattern.test(value) &&
     !hasOpaqueIdentifierComponent(value) &&
     !hasProtectedComponent(value, policy) &&
-    canRetainText(value, policy, hasRecognizableOpenAiCredential)
+    !policy.echoesProtectedValue(value) &&
+    policy.redact(value) === value &&
+    !isSensitive(value)
   );
 }
 
@@ -790,7 +781,7 @@ function normalizeNonToolSpan(
     (!spanDropped && resource.attributes.get('gen_ai.request.model'));
   if (model) {
     const modelName = wireString(model);
-    if (!safeModelIdentifier(modelName, policy)) {
+    if (!safeIdentifier(modelName, 'model', policy)) {
       invalid();
     }
     attributes['gen_ai.request.model'] = modelName;
@@ -898,7 +889,7 @@ function normalizeSpan(
   }
   if (operation === 'execute_tool') {
     const tool = wireString(attrs.get('gen_ai.tool.name'));
-    if (!safeIdentifier(tool, policy)) {
+    if (!safeIdentifier(tool, 'tool', policy)) {
       invalid();
     }
     Object.assign(attributes, getNormalizedToolAttributes(tool));
@@ -1109,13 +1100,14 @@ function* readSpans(otlp: unknown, echoes: ReturnType<typeof protectedEchoMatche
 /** Import a published turn beneath its local provider span. Persist only grading metadata. */
 export function normalizeHostedTrace(
   otlp: unknown,
-  parentSpanId: string,
+  localParentSpanId: string,
   redact: Redact = (text) => text,
   traceRedactAttributes: string[] = [],
 ): { spans: SpanData[]; complete: boolean } {
-  if (!/^(?!0+$)[a-f\d]{16}$/i.test(parentSpanId)) {
+  if (!/^(?!0+$)[a-f\d]{16}$/i.test(localParentSpanId)) {
     invalid();
   }
+  const parentSpanId = localParentSpanId.toLowerCase();
   const policy: ImportPolicy = {
     parentSpanId,
     argumentBytesLeft: MAX_TRACE_ARGUMENT_BYTES,

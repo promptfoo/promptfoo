@@ -65,6 +65,7 @@ describe('normalizeHostedTrace', () => {
     expect(hostedRoot.name).toBe('invoke_agent');
     expect(spans.filter((span) => span.parentSpanId === hostedRoot.spanId)).toHaveLength(2);
     expect(normalizeHostedTrace(native, parentId).spans).toEqual(spans);
+    expect(normalizeHostedTrace(native, parentId.toUpperCase()).spans).toEqual(spans);
     const other = normalizeHostedTrace(native, 'aaaaaaaaaaaaaaaa').spans;
     expect(other.every((span) => spans.every((s) => s.spanId !== span.spanId))).toBe(true);
   });
@@ -862,6 +863,16 @@ describe('normalizeHostedTrace', () => {
 
       it('withholds a tool name echoing an opaque API key by default', () => {
         const call = callNamed(`lookup_${credential}`, attribute('x-api-key', credential));
+        expect(() => normalizeHostedTrace(payload(root, call), parentId)).toThrow(
+          'Invalid hosted OTLP trace',
+        );
+      });
+
+      it.each([
+        attribute('azureStorageConnectionString', credential),
+        attribute('tool.arguments', JSON.stringify({ azureStorageConnectionString: credential })),
+      ])('withholds an identifier echoing a recognized connection string', (attr) => {
+        const call = callNamed(`lookup_${credential}`, attr);
         expect(() => normalizeHostedTrace(payload(root, call), parentId)).toThrow(
           'Invalid hosted OTLP trace',
         );
