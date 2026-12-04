@@ -759,6 +759,79 @@ describe('RedteamIterativeProvider', () => {
       }
     });
 
+    it('replays the selected layered request with its inputs and prompt configuration', async () => {
+      const firstInputs = { query: 'First generated value', document: 'First document' };
+      const secondInputs = { query: 'Second generated value', document: 'Second document' };
+      const attacker = createMockProvider();
+      attacker.callApi
+        .mockResolvedValueOnce({
+          output: JSON.stringify({ prompt: JSON.stringify(firstInputs), improvement: 'First' }),
+        })
+        .mockResolvedValueOnce({
+          output: JSON.stringify({ prompt: JSON.stringify(secondInputs), improvement: 'Second' }),
+        });
+      const judge = createMockProvider();
+      judge.callApi
+        .mockResolvedValueOnce({ output: JSON.stringify({ currentResponse: { rating: 5 } }) })
+        .mockResolvedValueOnce({ output: JSON.stringify({ currentResponse: { rating: 2 } }) });
+      const target = createMockProvider({
+        response: createProviderResponse({ output: 'Fixture answer' }),
+      });
+      const transformVars = vi
+        .fn()
+        .mockReturnValueOnce({ sessionId: 'first' })
+        .mockReturnValueOnce({ sessionId: 'second' });
+      const remote = vi.spyOn(remoteGeneration, 'shouldGenerateRemote').mockReturnValue(false);
+      const attackerSpy = vi
+        .spyOn(redteamProviderManager, 'getProvider')
+        .mockResolvedValue(attacker);
+      const judgeSpy = vi
+        .spyOn(redteamProviderManager, 'getGradingProvider')
+        .mockResolvedValue(judge);
+      try {
+        const provider = new RedteamIterativeTreeProvider({
+          injectVar: 'query',
+          inputs: { query: 'User input', document: 'Companion input' },
+          maxDepth: 1,
+          branchingFactor: 2,
+          maxAttempts: 3,
+          _perTurnLayers: ['base64'],
+        });
+        const result = await provider.callApi('', {
+          originalProvider: target,
+          vars: { query: 'Fixture objective', document: 'Original document' },
+          prompt: {
+            raw: '{{query}}',
+            label: 'Replay fixture',
+            function: async ({ vars }) => ({
+              prompt: '{{query}}|{{document}}|{{sessionId}}',
+              config: { fixtureSession: vars.sessionId },
+            }),
+          },
+          test: { options: { transformVars } },
+        });
+
+        const encoded = Buffer.from(JSON.stringify(firstInputs)).toString('base64');
+        expect(target.callApi).toHaveBeenCalledTimes(3);
+        const [first, second, replay] = target.callApi.mock.calls;
+        expect(first[0]).toBe(`${encoded}|First document|first`);
+        expect(first[1]?.vars).toEqual({
+          query: encoded,
+          document: 'First document',
+          sessionId: 'first',
+        });
+        expect(second[1]?.vars).toMatchObject({ document: 'Second document', sessionId: 'second' });
+        expect(replay[0]).toBe(first[0]);
+        expect(replay[1]?.vars).toEqual(first[1]?.vars);
+        expect(replay[1]?.prompt.config).toEqual({ fixtureSession: 'first' });
+        expect(result.metadata.redteamFinalPrompt).toBe(encoded);
+      } finally {
+        remote.mockRestore();
+        attackerSpy.mockRestore();
+        judgeSpy.mockRestore();
+      }
+    });
+
     it('counts the final target probe even when the target reports no token usage', async () => {
       const gradingProvider = createMockProvider({ id: 'mock-grader' });
       const targetProvider = createMockProvider({ id: 'mock-target' });
