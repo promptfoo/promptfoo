@@ -1817,7 +1817,7 @@ describe('ResultsTable rating actions', () => {
     renderWithProviders(<ResultsTable {...createDefaultProps()} />);
   }
 
-  async function savedRating() {
+  async function savedRating(commentOnly = false) {
     await waitFor(() => {
       expect(callApi).toHaveBeenCalledWith(
         '/eval/123/results/test-output-1/rating',
@@ -1829,13 +1829,26 @@ describe('ResultsTable rating actions', () => {
     const request = callApi.mock.calls.find(
       ([url]) => url === '/eval/123/results/test-output-1/rating',
     )![1];
-    const payload = JSON.parse(request!.body as string) as GradingResult;
-    expect(payload).toEqual(updatedOutput.gradingResult);
+    const { commentOnly: savedCommentOnly, ...payload } = JSON.parse(request!.body as string);
+    expect(savedCommentOnly).toBe(commentOnly ? true : undefined);
+    expect(payload).toEqual(
+      commentOnly
+        ? {
+            pass: updatedOutput.pass,
+            score: updatedOutput.score,
+            comment: updatedOutput.gradingResult?.comment,
+          }
+        : updatedOutput.gradingResult,
+    );
     return { payload, output: updatedOutput };
   }
 
   it.each([
     ['missing grade', undefined],
+    [
+      'a comparison error with an earlier passing grade',
+      { pass: true, score: 1, reason: 'Earlier passing grade' },
+    ],
     ['missing pass and score', { reason: 'Existing reason' }],
     [
       'empty assertions',
@@ -1851,10 +1864,8 @@ describe('ResultsTable rating actions', () => {
     await act(async () => {
       await cell.onRating(undefined, undefined, '!highlight New comment');
     });
-    const { payload, output } = await savedRating();
-    expect(payload).toMatchObject({
-      pass: false,
-      score: 0.2,
+    const { output } = await savedRating(true);
+    expect(output.gradingResult).toMatchObject({
       reason: gradingResult?.reason ?? 'Manual result',
       comment: '!highlight New comment',
     });
@@ -1864,9 +1875,9 @@ describe('ResultsTable rating actions', () => {
       'componentResults' in gradingResult &&
       gradingResult.componentResults.length
     ) {
-      expect(payload.componentResults).toEqual([automated]);
+      expect(output.gradingResult?.componentResults).toEqual([automated]);
     } else {
-      expect(payload).not.toHaveProperty('componentResults');
+      expect(output.gradingResult?.componentResults ?? []).toEqual([]);
     }
   });
 
