@@ -1,120 +1,111 @@
+import { LRUCache } from 'lru-cache';
 import { getShareAuthorizedBlob } from '../blobs';
 import {
   BLOB_SCAN_MAX_DEPTH,
   BLOB_SCAN_MAX_STRING_LENGTH,
   BLOB_URI_REGEX,
-  collectBlobHashes,
   extractBlobHashesFromValue,
   normalizeBlobHash,
 } from '../blobs/blobRefs';
 import { BLOB_SCHEME } from '../blobs/constants';
 import logger from '../logger';
 
-const MAX_DEPTH = BLOB_SCAN_MAX_DEPTH;
-const MAX_STRING_LENGTH_TO_SCAN = BLOB_SCAN_MAX_STRING_LENGTH;
-
 type BlobPayload = {
   base64: string;
-  dataUrl: string;
   mimeType: string;
 };
 
-export type BlobInlineCache = Map<string, BlobPayload | null>;
+type BlobLookup = { hash: string; localEvalId: string };
 
-function shouldScanString(value: string): boolean {
-  if (value.startsWith(BLOB_SCHEME)) {
-    return true;
+async function loadBlobPayload({ hash, localEvalId }: BlobLookup): Promise<BlobPayload | false> {
+  try {
+    const blob = await getShareAuthorizedBlob(hash, localEvalId);
+    if (!blob) {
+      return false;
+    }
+    return {
+      base64: blob.data.toString('base64'),
+      mimeType: blob.metadata.mimeType || 'application/octet-stream',
+    };
+  } catch (error) {
+    logger.warn('[Share] Failed to inline blob reference', { error, hash });
+    return false;
   }
-  return value.length <= MAX_STRING_LENGTH_TO_SCAN;
 }
 
-function extractHashFromBlobRef(value: unknown): string | null {
-  return extractBlobHashesFromValue(value, MAX_STRING_LENGTH_TO_SCAN)[0] ?? null;
-}
-
-async function ensureBlobPayloads(
-  hashes: Set<string>,
-  cache: BlobInlineCache,
-  localEvalId: string,
-): Promise<void> {
-  const missing = Array.from(hashes).filter((hash) => !cache.has(hash));
-  if (missing.length === 0) {
-    return;
-  }
-
-  await Promise.all(
-    missing.map(async (hash) => {
-      try {
-        // Result text may contain copied blob URIs; only refs with trusted provenance
-        // for this eval authorize reading local bytes (same gate as the upload path).
-        const blob = await getShareAuthorizedBlob(hash, localEvalId);
-        if (!blob) {
-          cache.set(hash, null);
-          return;
-        }
-
-        const base64 = blob.data.toString('base64');
-        const mimeType = blob.metadata.mimeType || 'application/octet-stream';
-        cache.set(hash, {
-          base64,
-          mimeType,
-          dataUrl: `data:${mimeType};base64,${base64}`,
-        });
-      } catch (error) {
-        logger.warn('[Share] Failed to inline blob reference', { error, hash });
-        cache.set(hash, null);
-      }
-    }),
-  );
-}
-
-function replaceBlobUris(value: string, cache: BlobInlineCache): string {
-  if (!shouldScanString(value) || !value.includes(BLOB_SCHEME)) {
-    return value;
-  }
-
-  return value.replace(BLOB_URI_REGEX, (match, hash) => {
-    const payload = cache.get(normalizeBlobHash(hash));
-    return payload ? payload.dataUrl : match;
+export function createBlobInlineCache() {
+  // One cache per share, including in-flight reads. Bound retained payloads
+  // across rows and keep authorization decisions scoped to the source eval.
+  return new LRUCache<string, BlobPayload | false, BlobLookup>({
+    maxSize: 100 * 1024 * 1024,
+    sizeCalculation: (payload) =>
+      payload ? payload.base64.length + payload.mimeType.length + 128 : 128,
+    fetchMethod: (_key, _stale, { context }) => loadBlobPayload(context),
+    ignoreFetchAbort: true,
   });
 }
 
-async function inlineValue(
-  value: unknown,
-  cache: BlobInlineCache,
-  visited: WeakSet<object>,
-  depth: number,
-): Promise<unknown> {
-  if (depth > MAX_DEPTH) {
-    return value;
+export async function inlineBlobRefsForShare<T>(
+  value: T,
+  cache: ReturnType<typeof createBlobInlineCache>,
+  localEvalId: string,
+  countInlineBytes?: (bytes: number) => void,
+): Promise<T> {
+  const visited = new WeakSet<object>();
+  const lookup = (hash: string) =>
+    cache.fetch(JSON.stringify([localEvalId, hash]), { context: { hash, localEvalId } });
+
+  async function inlineString(current: string): Promise<string> {
+    if (
+      !current.includes(BLOB_SCHEME) ||
+      (current.length > BLOB_SCAN_MAX_STRING_LENGTH && !current.startsWith(BLOB_SCHEME))
+    ) {
+      return current;
+    }
+    const parts: string[] = [];
+    let offset = 0;
+    for (const match of current.matchAll(BLOB_URI_REGEX)) {
+      const payload = await lookup(normalizeBlobHash(match[1]));
+      if (payload) {
+        const prefix = `data:${payload.mimeType};base64,`;
+        countInlineBytes?.(Buffer.byteLength(prefix) + payload.base64.length);
+        parts.push(current.slice(offset, match.index), prefix, payload.base64);
+        offset = match.index + match[0].length;
+      }
+    }
+    return parts.length ? parts.join('') + current.slice(offset) : current;
   }
 
-  if (typeof value === 'string') {
-    return replaceBlobUris(value, cache);
-  }
+  async function inlineValue(current: unknown, depth: number): Promise<unknown> {
+    if (depth > BLOB_SCAN_MAX_DEPTH) {
+      return current;
+    }
 
-  if (Array.isArray(value)) {
-    return Promise.all(value.map((child) => inlineValue(child, cache, visited, depth + 1)));
-  }
+    if (typeof current === 'string') {
+      return inlineString(current);
+    }
 
-  if (!value || typeof value !== 'object') {
-    return value;
-  }
+    if (Array.isArray(current)) {
+      const items = [];
+      for (const child of current) {
+        items.push(await inlineValue(child, depth + 1));
+      }
+      return items;
+    }
 
-  if (visited.has(value)) {
-    return value;
-  }
-  visited.add(value);
+    if (!current || typeof current !== 'object' || visited.has(current)) {
+      return current;
+    }
+    visited.add(current);
 
-  const next: Record<string, unknown> = { ...(value as Record<string, unknown>) };
-
-  if ('blobRef' in next) {
-    const blobHash = extractHashFromBlobRef(next.blobRef);
-    if (blobHash) {
-      const payload = cache.get(blobHash);
+    const next: Record<string, unknown> = { ...current };
+    const hash = extractBlobHashesFromValue(next.blobRef, BLOB_SCAN_MAX_STRING_LENGTH)[0];
+    if (hash && depth < BLOB_SCAN_MAX_DEPTH) {
+      const payload = await lookup(hash);
       if (payload) {
         delete next.blobRef;
         if (next.data == null) {
+          countInlineBytes?.(payload.base64.length);
           next.data = payload.base64;
         }
         if (!next.format && payload.mimeType.includes('/')) {
@@ -122,28 +113,12 @@ async function inlineValue(
         }
       }
     }
+
+    for (const [key, child] of Object.entries(next)) {
+      next[key] = await inlineValue(child, depth + 1);
+    }
+    return next;
   }
 
-  for (const [key, child] of Object.entries(next)) {
-    next[key] = await inlineValue(child, cache, visited, depth + 1);
-  }
-
-  return next;
-}
-
-export function createBlobInlineCache(): BlobInlineCache {
-  return new Map();
-}
-
-export async function inlineBlobRefsForShare<T>(
-  value: T,
-  cache: BlobInlineCache,
-  localEvalId: string,
-): Promise<T> {
-  const hashes = collectBlobHashes(value, {
-    maxDepth: MAX_DEPTH,
-    maxStringLength: MAX_STRING_LENGTH_TO_SCAN,
-  });
-  await ensureBlobPayloads(hashes, cache, localEvalId);
-  return (await inlineValue(value, cache, new WeakSet(), 0)) as T;
+  return (await inlineValue(value, 0)) as T;
 }
