@@ -353,13 +353,13 @@ key, so short patterns over-match: `token` also matches `gen_ai.usage.input_toke
 Patterns are matched against each attribute key **at every nesting level individually**: a
 nested key like `authorization` inside a `headers` object is matched by the pattern
 `authorization`, but a full dotted path such as `request.headers.authorization` will **not**
-match the nested leaf key — use the key's own name.
+match the nested leaf key — use the key's own name. The policy skips array indices.
 Redaction covers span **attributes** (recursively, including nested objects and arrays),
-and a span `name` or `statusMessage` **only when it exactly echoes the value of a redacted
-attribute**. A secret that appears solely in a span name, status/error message, or log
-body — without also being a redacted attribute value — is not detected. Redaction also does
-**not** scan arbitrary free text or trace `metadata` (such as test `vars`), so avoid placing
-secrets in test variables when traces are retained.
+and a span `name` or `statusMessage` when it exactly matches a redacted string, including
+a string inside a redacted object or array. A secret that appears solely in a span name,
+status/error message, or log body — without also being a redacted attribute value — is not
+detected. Redaction also does **not** scan arbitrary free text or trace `metadata` (such as test
+`vars`), so avoid placing secrets in test variables when traces are retained.
 
 :::warning Scope of `redactAttributes`
 
@@ -392,6 +392,14 @@ Traces created only when spans arrive at the receiver (no evaluation row) use th
 registered evaluation policy from `evaluation.id`, then fall back to the active receiver's
 startup defaults, which remain fixed until the receiver stops. Similarly, `acceptFormats`
 configures the active HTTP receiver endpoint and is not changed by an overlapping evaluation.
+
+Target-only trace queries ignore application-supplied grader roles on spans received over OTLP HTTP
+or through an external trace provider. Promptfoo authenticates evaluator wrappers created in the
+current process, including those exported by a host application.
+Configure the SDK and collector to preserve the wrapper's name, IDs, role, and full 64-character
+`promptfoo.span.origin` attribute. Promptfoo removes the origin attribute before local storage.
+Older exports may contain roles supplied by the application. Use a trusted sender or collect a
+fresh trace when relying on those roles to exclude grader activity.
 
 The OTLP receiver `host` defaults to loopback (`127.0.0.1`). If your exporter runs in a
 different container or host and must reach the receiver over the network, set

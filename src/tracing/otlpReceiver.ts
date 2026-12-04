@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 
 import express from 'express';
 import logger from '../logger';
+import { setReceivedSpanOwnership } from './otlpOwnership';
 import {
   bytesToHex,
   type DecodedAttribute,
@@ -214,6 +215,24 @@ function normalizeAcceptFormats(acceptFormats?: OTLPFormat[]): OTLPFormat[] {
   return normalized.length > 0 ? normalized : [...DEFAULT_ACCEPT_FORMATS];
 }
 
+function getProtectedStrings(value: object, cache: WeakMap<object, Set<string>>): Set<string> {
+  const cached = cache.get(value);
+  if (cached) {
+    return cached;
+  }
+  const strings = new Set<string>();
+  const visit = (item: unknown): void => {
+    if (typeof item === 'string') {
+      strings.add(item);
+    } else if (item && typeof item === 'object') {
+      Object.values(item).forEach(visit);
+    }
+  };
+  visit(value);
+  cache.set(value, strings);
+  return strings;
+}
+
 function normalizeRedactAttributePatterns(redactAttributes?: string[]): string[] {
   return [
     ...new Set(
@@ -315,74 +334,63 @@ export class OTLPReceiver {
     }
   }
 
-  private shouldRedactAttribute(key: string, redactAttributePatterns: string[]): boolean {
-    if (redactAttributePatterns.length === 0) {
-      return false;
-    }
-    const lowered = key.toLowerCase();
-    return redactAttributePatterns.some((pattern) => lowered.includes(pattern));
-  }
-
-  private redactAttributeValue(value: unknown, redactAttributePatterns: string[]): unknown {
-    if (Array.isArray(value)) {
-      return value.map((item) => this.redactAttributeValue(item, redactAttributePatterns));
-    }
-    if (!value || typeof value !== 'object') {
-      return value;
-    }
-
-    return Object.fromEntries(
-      Object.entries(value).map(([key, nestedValue]) => [
-        key,
-        this.shouldRedactAttribute(key, redactAttributePatterns)
-          ? '[REDACTED]'
-          : this.redactAttributeValue(nestedValue, redactAttributePatterns),
-      ]),
-    );
-  }
-
   redactAttributes(
     attributes: Record<string, unknown> | undefined,
     redactAttributePatterns = this.redactAttributePatterns,
+    onRedact?: (value: unknown) => void,
   ): Record<string, unknown> {
     if (!attributes || redactAttributePatterns.length === 0) {
       return attributes ?? {};
     }
-    const redacted: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(attributes)) {
-      redacted[key] = this.shouldRedactAttribute(key, redactAttributePatterns)
-        ? '[REDACTED]'
-        : this.redactAttributeValue(value, redactAttributePatterns);
-    }
-    return redacted;
+    const redactValue = (value: unknown): unknown => {
+      if (Array.isArray(value)) {
+        return value.map(redactValue);
+      }
+      return value && typeof value === 'object' ? redactObject(value) : value;
+    };
+    const redactObject = (value: object): Record<string, unknown> =>
+      Object.fromEntries(
+        Object.entries(value).map(([key, item]) => {
+          const lowered = key.toLowerCase();
+          if (redactAttributePatterns.some((pattern) => lowered.includes(pattern))) {
+            onRedact?.(item);
+            return [key, '[REDACTED]'];
+          }
+          return [key, redactValue(item)];
+        }),
+      );
+    return redactObject(attributes);
   }
 
-  private redactSpan(span: SpanData, redactAttributePatterns: string[]): SpanData {
+  private prepareReceivedSpan(
+    traceId: string,
+    span: SpanData,
+    redactAttributePatterns: string[],
+    protectedStrings: WeakMap<object, Set<string>>,
+  ): SpanData {
     if (redactAttributePatterns.length === 0) {
+      setReceivedSpanOwnership({ traceId, span });
       return span;
     }
-    const attributes = span.attributes ?? {};
-    // Collect the values of attributes whose KEY will be redacted. A span `name` or
-    // `statusMessage` that echoes one of those values (e.g. an exporter copies a redacted
-    // attribute such as `otel.log.body` or `event.name` into the span name, or echoes a
-    // credential into an error message) must be scrubbed too — otherwise the secret leaks
-    // through a span field the operator believes `redactAttributes` covers.
-    const redactedSourceValues = new Set<string>();
-    for (const [key, value] of Object.entries(attributes)) {
-      if (typeof value === 'string' && this.shouldRedactAttribute(key, redactAttributePatterns)) {
-        redactedSourceValues.add(value);
-      }
-    }
-    // `redactedSourceValues` only holds strings, so an undefined statusMessage passes through.
-    const scrubEcho = <T extends string | undefined>(value: T): T =>
-      typeof value === 'string' && redactedSourceValues.has(value) ? ('[REDACTED]' as T) : value;
 
-    return {
-      ...span,
-      name: scrubEcho(span.name),
-      statusMessage: scrubEcho(span.statusMessage),
-      attributes: this.redactAttributes(attributes, redactAttributePatterns),
-    };
+    let { name, statusMessage } = span;
+    const attributes = this.redactAttributes(span.attributes, redactAttributePatterns, (value) => {
+      // Resource arrays and maps are shared across spans in a request.
+      const strings =
+        value && typeof value === 'object'
+          ? getProtectedStrings(value, protectedStrings)
+          : undefined;
+      const matches = (text: string) =>
+        (typeof value === 'string' && value === text) || strings?.has(text);
+      if (matches(name)) {
+        name = '[REDACTED]';
+      }
+      if (statusMessage !== undefined && matches(statusMessage)) {
+        statusMessage = '[REDACTED]';
+      }
+    });
+    setReceivedSpanOwnership({ traceId, span }, attributes);
+    return { ...span, name, statusMessage, attributes };
   }
 
   private setupMiddleware(): void {
@@ -618,13 +626,13 @@ export class OTLPReceiver {
   }
 
   private async storeSpans(traces: GroupedTraces): Promise<void> {
+    const protectedStrings = new WeakMap<object, Set<string>>();
     for (const [traceId, { spans, info }] of traces) {
       logger.debug(`[OtlpReceiver] Storing ${spans.length} spans for trace ${traceId}`);
       const redactAttributePatterns = await this.getRedactAttributePatterns(traceId, info);
-      const sanitized =
-        redactAttributePatterns.length > 0
-          ? spans.map((span) => this.redactSpan(span, redactAttributePatterns))
-          : spans;
+      const sanitized = spans.map((span) =>
+        this.prepareReceivedSpan(traceId, span, redactAttributePatterns, protectedStrings),
+      );
       await this.traceStore.addSpans(traceId, sanitized, {
         skipTraceCheck: false,
         warnIfMissingTrace: false,
