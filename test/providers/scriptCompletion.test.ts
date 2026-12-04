@@ -167,6 +167,7 @@ describe('ScriptCompletionProvider', () => {
   beforeEach(() => {
     provider = new ScriptCompletionProvider('node script.js');
     vi.clearAllMocks();
+    execFileAsync.mockReset();
     vi.mocked(cacheModule.getCache).mockReset();
     vi.mocked(cacheModule.isCacheEnabled).mockReset();
     existsSyncMock = vi.mocked(fs.existsSync);
@@ -291,7 +292,7 @@ describe('ScriptCompletionProvider', () => {
       get: vi.fn().mockResolvedValue(JSON.stringify(cachedResult)),
       set: vi.fn(),
     };
-    vi.spyOn(cacheModule, 'getCache').mockResolvedValue(mockCache as never);
+    vi.mocked(cacheModule.getCache).mockReturnValue(mockCache as never);
     vi.spyOn(cacheModule, 'isCacheEnabled').mockReturnValue(true);
 
     // Mock fs.existsSync to return true for at least one file

@@ -9,7 +9,6 @@ import {
   getProviderFromCloud,
   isCloudProvider,
   validateLinkedTargetId,
-  withCloudScriptPolicy,
 } from '../util/cloud';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
@@ -21,6 +20,7 @@ import {
 } from '../util/providerRef';
 import { renderEnvOnlyInObject } from '../util/render';
 import { sanitizeObject } from '../util/sanitizer';
+import { requireLocalScriptProvider, withCloudScriptPolicy } from '../util/scriptExecution';
 import { getProviderFactories, mergeProviderEnv } from './registry';
 
 import type { EnvOverrides } from '../types/env';
@@ -172,12 +172,6 @@ async function createApiProvider(
     const cloudDatabaseId = getCloudDatabaseId(renderedProviderPath);
 
     const cloudProvider = await getProviderFromCloud(cloudDatabaseId, options);
-    if (isCloudProvider(cloudProvider.id)) {
-      throw new Error(
-        `This cloud provider ${cloudDatabaseId} points to another cloud provider: ${cloudProvider.id}. This is not allowed. A cloud provider should point to a specific provider, not another cloud provider.`,
-      );
-    }
-
     const cloudTemplateEnv = mergeProviderEnv(
       { id: cloudProvider.id, preserveAliases: true },
       templateEnv,
@@ -187,9 +181,10 @@ async function createApiProvider(
     const resolvedCloudPath = cliState.withEnv(cloudTemplateEnv, () =>
       renderEnvOnlyInObject(cloudProvider.id, cloudTemplateEnv),
     );
-
-    if (resolvedCloudPath.startsWith('exec:')) {
-      throw new Error('Cloud targets cannot select exec providers');
+    if (isCloudProvider(resolvedCloudPath)) {
+      throw new Error(
+        `This cloud provider ${cloudDatabaseId} points to another cloud provider: ${resolvedCloudPath}. This is not allowed. A cloud provider should point to a specific provider, not another cloud provider.`,
+      );
     }
 
     // Merge local config overrides with cloud provider config
@@ -299,6 +294,9 @@ async function createApiProvider(
 
   for (const factory of await getProviderFactories(renderedProviderPath)) {
     if (factory.test(renderedProviderPath)) {
+      if (factory.usesLocalScript) {
+        requireLocalScriptProvider();
+      }
       const ret = await cliState.withEnv(mergedEnv, () =>
         factory.create(renderedProviderPath, providerOptions, { ...context, env: mergedEnv }),
       );

@@ -75,22 +75,18 @@ export async function processExecutableFile(
   // For display purposes, try to read the file if it exists and is a text file
   let rawContent = displayPath;
   const script = preparePrompt(filePath, prompt.config);
-  const firstPart = script.command;
 
-  if (firstPart) {
-    try {
-      const stats = await fsStat(firstPart);
-      if (stats.isFile() && stats.size < 1024 * 100) {
-        // Only read files < 100KB
-        const content = await readFile(firstPart, 'utf-8');
-        // Check if it's likely a text file
-        if (!/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(content.substring(0, 1000))) {
-          rawContent = content;
-        }
+  try {
+    const stats = await fsStat(script.command);
+    if (stats.isFile() && stats.size < 1024 * 100) {
+      const content = await readFile(script.command, 'utf8');
+      // Check if it's likely a text file.
+      if (!/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(content.substring(0, 1000))) {
+        rawContent = content;
       }
-    } catch (_e) {
-      // Ignore errors, use the path as raw content
     }
+  } catch {
+    // Ignore errors, use the path as raw content.
   }
 
   const label = prompt.label ?? displayPath;

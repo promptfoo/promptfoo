@@ -203,7 +203,7 @@ describe('loadApiProvider', () => {
 
   it('should load Provider from cloud', async () => {
     vi.mocked(getProviderFromCloud).mockResolvedValue({
-      id: 'file://path/to/custom_provider.py:call_api',
+      id: 'openai:chat:gpt-4.1',
       config: {
         apiKey: 'test-key',
         temperature: 0.7,
@@ -212,21 +212,21 @@ describe('loadApiProvider', () => {
     const provider = await loadApiProvider(`${CLOUD_PROVIDER_PREFIX}123`);
 
     expect(provider).toBeDefined();
-    expect(PythonProvider).toHaveBeenCalledWith(
-      expect.stringMatching(/custom_provider\.py/),
+    expect(OpenAiChatCompletionProvider).toHaveBeenCalledWith(
+      'gpt-4.1',
       expect.objectContaining({
         config: expect.objectContaining({
           apiKey: 'test-key',
           temperature: 0.7,
         }),
-        id: 'file://path/to/custom_provider.py:call_api',
+        id: 'openai:chat:gpt-4.1',
       }),
     );
   });
 
   it('should merge local config overrides with cloud provider config', async () => {
     vi.mocked(getProviderFromCloud).mockResolvedValue({
-      id: 'file://providers/custom_llm.py:generate',
+      id: 'openai:chat:gpt-4.1',
       config: {
         apiKey: 'cloud-api-key',
         temperature: 0.7,
@@ -244,8 +244,8 @@ describe('loadApiProvider', () => {
     });
 
     expect(provider).toBeDefined();
-    expect(PythonProvider).toHaveBeenCalledWith(
-      expect.stringMatching(/custom_llm\.py/),
+    expect(OpenAiChatCompletionProvider).toHaveBeenCalledWith(
+      'gpt-4.1',
       expect.objectContaining({
         config: expect.objectContaining({
           apiKey: 'cloud-api-key', // Preserved from cloud
@@ -253,14 +253,14 @@ describe('loadApiProvider', () => {
           maxTokens: 1000, // Preserved from cloud
           topP: 0.95, // Added locally
         }),
-        id: 'file://providers/custom_llm.py:generate',
+        id: 'openai:chat:gpt-4.1',
       }),
     );
   });
 
   it('should override cloud provider label with local label', async () => {
     vi.mocked(getProviderFromCloud).mockResolvedValue({
-      id: 'file://models/sentiment.py:analyze',
+      id: 'openai:chat:gpt-4.1',
       label: 'Cloud Label',
       config: {
         apiKey: 'test-key',
@@ -279,7 +279,7 @@ describe('loadApiProvider', () => {
 
   it('should override cloud provider transform with local transform', async () => {
     vi.mocked(getProviderFromCloud).mockResolvedValue({
-      id: 'file://adapters/wrapper.py:call_model',
+      id: 'openai:chat:gpt-4.1',
       transform: 'response.cloudTransform',
       config: {
         apiKey: 'test-key',
@@ -298,7 +298,7 @@ describe('loadApiProvider', () => {
 
   it('should override cloud provider delay with local delay', async () => {
     vi.mocked(getProviderFromCloud).mockResolvedValue({
-      id: 'file://rate_limited/api.py:fetch',
+      id: 'openai:chat:gpt-4.1',
       delay: 1000,
       config: {
         apiKey: 'test-key',
@@ -374,7 +374,7 @@ describe('loadApiProvider', () => {
 
   it('should merge cloud provider env with local env overrides', async () => {
     vi.mocked(getProviderFromCloud).mockResolvedValue({
-      id: 'file://integrations/external_api.py:query',
+      id: 'openai:chat:gpt-4.1',
       config: {
         apiKey: 'test-key',
       },
@@ -394,8 +394,8 @@ describe('loadApiProvider', () => {
     });
 
     expect(provider).toBeDefined();
-    expect(PythonProvider).toHaveBeenCalledWith(
-      expect.stringMatching(/external_api\.py/),
+    expect(OpenAiChatCompletionProvider).toHaveBeenCalledWith(
+      'gpt-4.1',
       expect.objectContaining({
         config: expect.any(Object),
         env: {
@@ -403,14 +403,14 @@ describe('loadApiProvider', () => {
           OPENAI_API_KEY: 'local-openai-key', // Overridden
           GOOGLE_API_KEY: 'local-google-key', // Added
         },
-        id: 'file://integrations/external_api.py:query',
+        id: 'openai:chat:gpt-4.1',
       }),
     );
   });
 
   it('should merge context env, cloud provider env, and local env overrides', async () => {
     vi.mocked(getProviderFromCloud).mockResolvedValue({
-      id: 'file://integrations/external_api.py:query',
+      id: 'openai:chat:gpt-4.1',
       config: {
         apiKey: 'test-key',
       },
@@ -434,8 +434,8 @@ describe('loadApiProvider', () => {
     });
 
     expect(provider).toBeDefined();
-    expect(PythonProvider).toHaveBeenCalledWith(
-      expect.stringMatching(/external_api\.py/),
+    expect(OpenAiChatCompletionProvider).toHaveBeenCalledWith(
+      'gpt-4.1',
       expect.objectContaining({
         config: expect.any(Object),
         env: {
@@ -444,14 +444,14 @@ describe('loadApiProvider', () => {
           OPENAI_API_KEY: 'local-openai-key', // Local wins (overrides cloud and context)
           GOOGLE_API_KEY: 'local-google-key', // From local
         },
-        id: 'file://integrations/external_api.py:query',
+        id: 'openai:chat:gpt-4.1',
       }),
     );
   });
 
   it('should preserve cloud provider config when no local overrides provided', async () => {
     vi.mocked(getProviderFromCloud).mockResolvedValue({
-      id: 'file://enterprise/secure_llm.py:invoke',
+      id: 'openai:chat:gpt-4.1',
       label: 'Cloud Label',
       transform: 'response.transform',
       delay: 500,
@@ -464,14 +464,14 @@ describe('loadApiProvider', () => {
     const provider = await loadApiProvider(`${CLOUD_PROVIDER_PREFIX}123`);
 
     expect(provider).toBeDefined();
-    expect(PythonProvider).toHaveBeenCalledWith(
-      expect.stringMatching(/secure_llm\.py/),
+    expect(OpenAiChatCompletionProvider).toHaveBeenCalledWith(
+      'gpt-4.1',
       expect.objectContaining({
         config: expect.objectContaining({
           apiKey: 'cloud-key',
           temperature: 0.8,
         }),
-        id: 'file://enterprise/secure_llm.py:invoke',
+        id: 'openai:chat:gpt-4.1',
       }),
     );
     expect(provider.transform).toBe('response.transform');
@@ -480,7 +480,7 @@ describe('loadApiProvider', () => {
 
   it('should handle cloud provider with empty local config override', async () => {
     vi.mocked(getProviderFromCloud).mockResolvedValue({
-      id: 'file://backend/inference.py:predict',
+      id: 'openai:chat:gpt-4.1',
       config: {
         apiKey: 'cloud-key',
         temperature: 0.7,
@@ -494,14 +494,14 @@ describe('loadApiProvider', () => {
     });
 
     expect(provider).toBeDefined();
-    expect(PythonProvider).toHaveBeenCalledWith(
-      expect.stringMatching(/inference\.py/),
+    expect(OpenAiChatCompletionProvider).toHaveBeenCalledWith(
+      'gpt-4.1',
       expect.objectContaining({
         config: expect.objectContaining({
           apiKey: 'cloud-key',
           temperature: 0.7,
         }),
-        id: 'file://backend/inference.py:predict',
+        id: 'openai:chat:gpt-4.1',
       }),
     );
   });

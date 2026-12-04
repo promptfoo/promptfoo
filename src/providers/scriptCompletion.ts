@@ -24,7 +24,6 @@ function stripText(text: string | Buffer) {
 }
 
 export function parseScriptParts(scriptPath: string): string[] {
-  requireLocalCommand(scriptPath);
   const scriptPartsRegex = /[^\s"']+|"([^"]*)"|'([^']*)'/g;
   let match;
   const scriptParts = [];
@@ -124,7 +123,7 @@ export class ScriptCompletionProvider implements ApiProvider {
 
     const cacheKey = `exec:${this.#script.scriptPath}:${fileHashes.join(':')}:${prompt}:${JSON.stringify(this.options)}`;
 
-    const cache = fileHashes.length && isCacheEnabled() ? await getCache() : undefined;
+    const cache = fileHashes.length && isCacheEnabled() ? getCache() : undefined;
     const cachedResult = await cache?.get(cacheKey);
     if (cachedResult) {
       return { ...JSON.parse(cachedResult as string), cached: true };

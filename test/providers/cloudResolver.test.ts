@@ -24,21 +24,29 @@ afterEach(() => {
 });
 
 describe('prepared cloud provider loading', () => {
-  it.each(['exec:fixture', '{{env.TARGET_ID}}'])(
-    'rejects cloud executable selection through %s',
-    async (id) => {
-      await expect(
-        withCloudProviderResolver(
-          () => ({ id, env: { TARGET_ID: 'exec:fixture' } }),
-          () => loadApiProviders([cloudPath]),
-        ),
-      ).rejects.toThrow('Cloud targets cannot select exec providers');
-    },
-  );
+  it.each([
+    'exec:fixture',
+    'python:fixture.py',
+    'golang:fixture.go',
+    'ruby:fixture.rb',
+    'file://fixture.py:call_api',
+    'file://fixture.go',
+    'file://fixture.rb',
+    'file://fixture.js',
+    './fixture.ts',
+    '{{env.TARGET_ID}}',
+  ])('rejects cloud script selection through %s', async (id) => {
+    await expect(
+      withCloudProviderResolver(
+        () => ({ id, env: { TARGET_ID: 'python:fixture.py' } }),
+        () => loadApiProviders([cloudPath]),
+      ),
+    ).rejects.toThrow('Local script providers are disabled for cloud configurations');
+  });
 
   it('keeps nested loads restricted after a cloud target is returned', async () => {
     vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementationOnce(async () => {
-      await loadApiProviders(['exec:fixture']);
+      await loadApiProviders(['file://fixture.py']);
       return { output: 'unexpected' };
     });
     const [target] = await withCloudProviderResolver(
@@ -49,6 +57,14 @@ describe('prepared cloud provider loading', () => {
     await expect(target.callApi('Fixture')).resolves.toMatchObject({ output: 'Fixture' });
     const [local] = await loadApiProviders(['exec:fixture']);
     expect(local.id()).toBe('exec:fixture');
+  });
+
+  it('rejects a cloud target that renders to another cloud target before recursing', async () => {
+    const resolver = vi.fn(() => ({ id: '{{ env.TARGET_ID }}', env: { TARGET_ID: cloudPath } }));
+    await expect(
+      withCloudProviderResolver(resolver, () => loadApiProviders([cloudPath])),
+    ).rejects.toThrow('points to another cloud provider');
+    expect(resolver).toHaveBeenCalledOnce();
   });
 
   it.each([

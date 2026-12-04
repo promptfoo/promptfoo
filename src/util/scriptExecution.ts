@@ -12,6 +12,12 @@ export function withCloudScriptPolicy<T>(run: () => T): T {
   return scriptsDisabled.run('for cloud configurations', run);
 }
 
+export function requireLocalScriptProvider(): void {
+  if (scriptsDisabled.getStore() === 'for cloud configurations') {
+    throw new Error('Local script providers are disabled for cloud configurations');
+  }
+}
+
 export const blockExecutableScripts: RequestHandler = (_req, _res, next) =>
   withoutExecutableScripts(next);
 
