@@ -1712,6 +1712,8 @@ describe('OpenCodeSDKProvider', () => {
 
       it('should swallow delete errors for non-persistent sessions', async () => {
         const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+        const sessionId = 'opaque-upstream-session-id';
+        mockSessionCreate.mockResolvedValueOnce(createMockSessionResponse(sessionId));
         mockSessionDelete.mockRejectedValue(new Error('delete failed'));
 
         const provider = new OpenCodeSDKProvider(createAnthropicEnvOptions());
@@ -1719,10 +1721,11 @@ describe('OpenCodeSDKProvider', () => {
         const result = await provider.callApi('Test prompt');
 
         expect(result.output).toBe('Test response');
-        expect(debugSpy).toHaveBeenCalledWith(
-          expect.stringContaining('Failed to delete non-persistent session test-session-123'),
-          { error: 'delete failed' },
-        );
+        expect(result.sessionId).toBe(sessionId);
+        expect(debugSpy).toHaveBeenCalledWith('Failed to delete non-persistent OpenCode session', {
+          error: 'delete failed',
+        });
+        expect(JSON.stringify(debugSpy.mock.calls)).not.toContain(sessionId);
 
         debugSpy.mockRestore();
       });
@@ -1885,6 +1888,8 @@ describe('OpenCodeSDKProvider', () => {
       it.each([
         'https://user:password@opencode.example.test',
         'https://opencode.example.test?access_token=secret',
+        'https://opencode.example.test/v1#synthetic-fragment-token',
+        'https://[invalid#synthetic-fragment-token',
       ])('should bypass caching for credential-bearing baseUrl %s', async (baseUrl) => {
         mockSessionPrompt
           .mockResolvedValueOnce(createMockPromptResponse([{ type: 'text', text: 'First' }]))
@@ -1911,6 +1916,21 @@ describe('OpenCodeSDKProvider', () => {
         // Both calls should hit the API since caching is disabled with MCP
         await provider.callApi('Test prompt');
         await provider.callApi('Test prompt');
+        expect(mockSessionPrompt).toHaveBeenCalledTimes(2);
+      });
+
+      it('bypasses opted-in MCP caching for a credential-bearing remote URL fragment', async () => {
+        const provider = new OpenCodeSDKProvider({
+          config: {
+            cache_mcp: true,
+            mcp: {
+              remote: { type: 'remote', url: 'https://example.test/mcp#synthetic-fragment-token' },
+            },
+          },
+        });
+
+        await provider.callApi('Same prompt');
+        expect((await provider.callApi('Same prompt')).cached).toBeUndefined();
         expect(mockSessionPrompt).toHaveBeenCalledTimes(2);
       });
 
@@ -3014,6 +3034,25 @@ describe('OpenCodeSDKProvider', () => {
       prompt.resolve(createMockPromptResponse([{ type: 'text', text: 'late' }]));
     });
 
+    it('keeps the next persisted v1 turn queued while the cancelled prompt is still pending', async () => {
+      const { importModule } = await import('../../src/esm');
+      vi.mocked(importModule).mockImplementation(importV1Sdk);
+      const controller = new AbortController();
+      const prompt = createDeferred<unknown>();
+      mockSessionPrompt.mockReturnValueOnce(prompt.promise);
+      const provider = new OpenCodeSDKProvider(createPersistentSessionOptions());
+      const first = provider.callApi('First', undefined, { abortSignal: controller.signal });
+      await vi.waitFor(() => expect(mockSessionPrompt).toHaveBeenCalledOnce());
+      const second = provider.callApi('Second');
+      controller.abort();
+      await expect(first).resolves.toEqual({ error: 'OpenCode SDK call aborted' });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(mockSessionAbort).not.toHaveBeenCalled();
+      expect(mockSessionPrompt).toHaveBeenCalledOnce();
+      prompt.resolve(createMockPromptResponse([{ type: 'text', text: 'late' }]));
+      await expect(second).resolves.toMatchObject({ output: 'Test response' });
+    });
+
     it('does not call session.abort when no signal is provided', async () => {
       const provider = new OpenCodeSDKProvider(createAnthropicEnvOptions());
       await provider.callApi('Test prompt');
@@ -3158,6 +3197,24 @@ describe('OpenCodeSDKProvider', () => {
 
         expect(result).toMatchObject({ output: 'Fine' });
         expect(result.error).toBeUndefined();
+      });
+
+      it('does not cache a success envelope with no assistant message or parts', async () => {
+        vi.spyOn(logger, 'error').mockImplementation(() => {});
+        mockSessionPrompt.mockResolvedValueOnce({
+          data: { status: 'ok' },
+          response: new Response(null, { status: 200 }),
+        });
+        const provider = new OpenCodeSDKProvider({
+          config: { baseUrl: 'https://opencode-empty-envelope.example.test' },
+        });
+
+        const malformed = await provider.callApi('missing assistant message');
+        const recovered = await provider.callApi('missing assistant message');
+
+        expect(malformed.error).toContain('no assistant message or prompt parts');
+        expect(recovered).toMatchObject({ output: 'Test response' });
+        expect(mockSessionPrompt).toHaveBeenCalledTimes(2);
       });
 
       it('keeps billed usage and the session for assistant failures but no private output', async () => {
@@ -3380,10 +3437,9 @@ describe('OpenCodeSDKProvider', () => {
       prompt.resolve(createMockPromptResponse([{ type: 'text', text: 'late' }]));
 
       expect(await pending).toEqual({ error: 'OpenCode SDK call aborted' });
-      expect(debugSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to abort session test-session-123'),
-        { error: 'abort failed for [REDACTED]' },
-      );
+      expect(debugSpy).toHaveBeenCalledWith('[OpenCode SDK] Failed to abort session', {
+        error: 'abort failed for [REDACTED]',
+      });
     });
 
     describe('rate limits', () => {
@@ -3443,6 +3499,15 @@ describe('OpenCodeSDKProvider', () => {
           kind: 'quota',
         },
         {
+          label: 'a billing code in a nested gateway error message',
+          data: {
+            statusCode: 429,
+            responseBody: JSON.stringify({ error: { message: 'billing_not_active' } }),
+            responseHeaders: { 'retry-after': '2' },
+          },
+          kind: 'quota',
+        },
+        {
           label: 'a quota code in the message behind a generic wrapper code',
           data: { statusCode: 429, code: 'ERR_API' },
           message: 'insufficient_quota',
@@ -3497,6 +3562,18 @@ describe('OpenCodeSDKProvider', () => {
         {
           label: 'an untagged JSON billing body',
           body: { error: { code: 'credit_balance_exhausted' } },
+          status: 429,
+          kind: 'quota',
+        },
+        {
+          label: 'a gateway billing code in a string error field',
+          body: { error: 'credit_balance_exhausted' },
+          status: 429,
+          kind: 'quota',
+        },
+        {
+          label: 'a gateway billing code in a nested error message',
+          body: { error: { message: 'billing_not_active' } },
           status: 429,
           kind: 'quota',
         },
@@ -4034,11 +4111,34 @@ describe('OpenCodeSDKProvider', () => {
         expect(result.error).not.toContain('synthetic-first-prompt-token');
       });
 
-      it('redacts credentials echoed as history anchors in debug logs', async () => {
+      it('keeps later diagnostics when MCP client initialization failed', async () => {
+        vi.spyOn(logger, 'error').mockImplementation(() => {});
+        mockCreateOpencode.mockRejectedValueOnce(new Error('could not start the server'));
+        const provider = new OpenCodeSDKProvider();
+        const mcp: OpenCodeSDKConfig['mcp'] = {
+          gateway: { type: 'remote', url: 'https://example.test/mcp' },
+        };
+        await expect(
+          provider.callApi('start', {
+            vars: {},
+            prompt: { raw: 'start', label: 'start', config: { mcp } },
+          }),
+        ).resolves.toMatchObject({
+          error: expect.stringContaining('Upstream diagnostic withheld'),
+        });
+        mockSessionPrompt.mockResolvedValueOnce({ error: apiError('upstream timed out') });
+
+        const result = await provider.callApi('retry without MCP');
+
+        expect(mockCreateOpencode).toHaveBeenCalledTimes(2);
+        expect(result.error).toContain('upstream timed out');
+      });
+
+      it('omits server-controlled history anchors and output from debug logs', async () => {
         const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {});
         const secret = 'synthetic-anchor-secret-1';
         mockSessionPrompt.mockResolvedValueOnce(
-          createMockPromptResponseWithAnchors('ok', { id: 'msg-123', parentID: secret }),
+          createMockPromptResponseWithAnchors(secret, { id: 'msg-123', parentID: secret }),
         );
         mockSessionMessages.mockResolvedValueOnce([]);
 
@@ -4046,10 +4146,8 @@ describe('OpenCodeSDKProvider', () => {
           config: { apiKey: secret, tools: { skill: true } },
         }).callApi('anchors');
 
-        expect(result.output).toBe('ok');
-        expect(debugSpy).toHaveBeenCalledWith(
-          expect.stringContaining('Parent message [REDACTED] not found'),
-        );
+        expect(result.output).toBe(secret);
+        expect(debugSpy).toHaveBeenCalledWith(expect.stringContaining('Parent message not found'));
         expect(JSON.stringify(debugSpy.mock.calls)).not.toContain(secret);
       });
 

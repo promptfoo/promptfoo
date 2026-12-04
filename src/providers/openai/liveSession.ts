@@ -115,9 +115,7 @@ export function isLiveCredentialHeader(name: string, value?: string): boolean {
 function collectCredentials(headers: Record<string, string>): string[] {
   return Object.entries(headers)
     .filter(([name, value]) => typeof value === 'string' && isLiveCredentialHeader(name, value))
-    .flatMap(([, value]) => getHeaderCredentialForms(value))
-    .filter((value) => value.length > 0)
-    .sort((left, right) => right.length - left.length);
+    .flatMap(([, value]) => getHeaderCredentialForms(value));
 }
 
 function safeLabel(value: unknown): string | undefined {

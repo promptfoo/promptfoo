@@ -89,7 +89,8 @@ function matchCredential(text: string, credential: string, anywhere: boolean, re
         : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
     )
     .join('');
-  for (const match of text.matchAll(new RegExp(pattern, 'g'))) {
+  const matcher = new RegExp(pattern, 'g');
+  for (let match = matcher.exec(text); match; match = matcher.exec(text)) {
     const start = match.index;
     const end = start + match[0].length;
     const before = text.charAt(start - 1);
@@ -101,6 +102,9 @@ function matchCredential(text: string, credential: string, anywhere: boolean, re
       (after === '.' && !TOKEN_CHARACTER.test(text.charAt(end + 1)));
     if (anywhere || (startsToken && endsToken)) {
       redact(start, end);
+    } else {
+      // An embedded occurrence can overlap a later occurrence at a token boundary.
+      matcher.lastIndex = start + 1;
     }
   }
 }

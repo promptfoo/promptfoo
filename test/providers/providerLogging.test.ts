@@ -30,6 +30,7 @@ describe('credential redaction', () => {
       'abcdef x-abc abc.def',
     ],
     ['single-character whole tokens', 'a and a2', 'a', `${REDACTED} and a2`],
+    ['a whole token overlapping an embedded occurrence', 'xa=a=a', 'a=a', `xa=${REDACTED}`],
     [
       'lowercase and nested percent encodings without changing literal case',
       'aB%2fdefgh aB%252Fdefgh aB%25252fdefgh ab%2fdefgh',
