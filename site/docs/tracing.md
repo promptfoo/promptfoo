@@ -255,7 +255,7 @@ tests:
         provider: openai:gpt-6-luna
 ```
 
-Promptfoo loads a trace for grading when it reaches the first assertion that may need it. Other assertions on the same result reuse that trace. A skipped fallback does not trigger a trace read.
+Promptfoo loads a trace for grading when it reaches the first assertion that may need it. Other assertions on the same result reuse that trace. External tracing still collects the target trace for display. If the initial external lookup finds no trace and only a fallback needs it, Promptfoo retries when that fallback runs.
 
 The trace passed to assertions excludes grader spans and their descendants. This also applies to raw span counts, durations, error checks and scripts that read `context.trace`. The timeline and exported trace can include those spans. For example, if both the target and the grader call a model, a span-count assertion counts only the target’s call.
 

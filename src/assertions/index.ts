@@ -164,13 +164,9 @@ export function assertionUsesTrace(assertion: AssertionOrSet): boolean {
   return TRACE_AWARE_ASSERTION_TYPES.has(getAssertionBaseType(assertion));
 }
 
-function assertionMayNeedTraceContext(assertion: AssertionOrSet): boolean {
+function assertionMayNeedTraceContext(assertion: Assertion): boolean {
   if (assertionUsesTrace(assertion)) {
     return true;
-  }
-
-  if (assertion.type === 'assert-set') {
-    return assertion.assert.some(assertionMayNeedTraceContext);
   }
 
   if (assertion.type.startsWith('promptfoo:redteam:coding-agent:')) {
@@ -182,8 +178,22 @@ function assertionMayNeedTraceContext(assertion: AssertionOrSet): boolean {
     : false;
 }
 
-export function hasTraceAwareAssertions(assertions?: AssertionOrSet[]): boolean {
-  return Boolean(assertions?.some(assertionMayNeedTraceContext));
+export function hasTraceAwareAssertions(
+  assertions?: AssertionOrSet[],
+  includeFallbacks = true,
+): boolean {
+  return (
+    assertions?.some((assertion, index) => {
+      if (assertion.type === 'assert-set') {
+        return hasTraceAwareAssertions(assertion.assert, includeFallbacks);
+      }
+      const previous = assertions[index - 1];
+      return (
+        (includeFallbacks || previous?.type === 'assert-set' || previous?.fallback !== 'next') &&
+        assertionMayNeedTraceContext(assertion)
+      );
+    }) ?? false
+  );
 }
 
 async function loadTraceData(traceId: string): Promise<TraceData | null> {
@@ -764,6 +774,7 @@ export async function runAssertions({
   test,
   vars,
   traceId,
+  prepareTrace,
 }: {
   assertScoringFunction?: ScoringFunction;
   latencyMs?: number;
@@ -773,6 +784,7 @@ export async function runAssertions({
   test: AtomicTestCase;
   vars?: Record<string, VarValue>;
   traceId?: string;
+  prepareTrace?: () => Promise<void>;
 }): Promise<GradingResult> {
   if (!test.assert || test.assert.length < 1) {
     return AssertionsResult.noAssertsResult();
@@ -858,10 +870,13 @@ export async function runAssertions({
       }
       let traceData: TraceData | null | undefined;
       if (traceId && assertionMayNeedTraceContext(assertion)) {
-        traceDataPromise ??= loadTraceData(traceId).catch((error) => {
-          logger.debug(`Failed to fetch trace data for assertions: ${error}`);
-          return null;
-        });
+        traceDataPromise ??= (async () => {
+          await prepareTrace?.();
+          return loadTraceData(traceId).catch((error) => {
+            logger.debug(`Failed to fetch trace data for assertions: ${error}`);
+            return null;
+          });
+        })();
         traceData = await traceDataPromise;
       }
       const result = await runAssertion({

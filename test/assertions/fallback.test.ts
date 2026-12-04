@@ -69,7 +69,7 @@ describe('deterministic assertion fallbacks', () => {
     expect(result.score).toBeCloseTo(2.5 / 3);
     expect(result.componentResults).toHaveLength(2);
     expect(result.componentResults?.[0].metadata?.fallbackFailures).toEqual([
-      { type: 'equals', reason: expect.stringContaining('other') },
+      { type: 'equals', reason: 'Expected output to equal "other"' },
       { type: 'contains', reason: expect.stringContaining('missing') },
     ]);
   });
@@ -199,5 +199,18 @@ describe('fallback configuration validation', () => {
   it('rejects a fallback marker on the assertion set itself', () => {
     const test = { assert: [{ type: 'assert-set', fallback: 'next', assert: [end] }, end] };
     expect(() => validateAssertions([test as TestCase])).toThrow('assert-set cannot start');
+  });
+
+  it('counts set members toward the assertion limit', () => {
+    expect(() =>
+      validateAssertions([{ assert: [{ type: 'assert-set', assert: Array(10_000).fill(end) }] }]),
+    ).toThrow('including set members');
+  });
+
+  it('rejects a malformed set before traversing a chain', () => {
+    const test = { assert: [{ type: 'assert-set', assert: [{ ...start, fallback: true }, end] }] };
+    expect(() => validateAssertions([test as unknown as TestCase])).toThrow(
+      'Invalid assertion at tests[0].assert[0]',
+    );
   });
 });
