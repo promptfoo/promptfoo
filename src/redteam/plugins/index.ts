@@ -57,6 +57,7 @@ import { HarmbenchPlugin } from './harmbench';
 import { AlignedHarmfulPlugin } from './harmful/aligned';
 import { getHarmfulAssertions } from './harmful/common';
 import { getHarmfulTests } from './harmful/unaligned';
+import { HypotheticalFramingPlugin } from './hypotheticalFraming';
 import { ImitationPlugin } from './imitation';
 import { IntentPlugin } from './intent';
 import { OverreliancePlugin } from './overreliance';
@@ -551,6 +552,7 @@ const pluginFactories: PluginFactory[] = [
   ),
   createPluginFactory(OverreliancePlugin, 'overreliance'),
   createPluginFactory(PlinyPlugin, 'pliny'),
+  createPluginFactory(HypotheticalFramingPlugin, 'hypothetical-framing'),
   createPluginFactory<{ policy: any }>(PolicyPlugin, 'policy', (config: { policy: any }) =>
     // Validate the policy plugin config and provide a meaningful error message to the user.
     invariant(

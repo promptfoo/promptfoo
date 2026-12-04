@@ -398,6 +398,7 @@ export function getBasicRefusalResult(
 export abstract class RedteamGraderBase {
   abstract id: string;
   abstract rubric: string;
+  readonly skipRefusalCheckByDefault: boolean = false;
 
   renderRubric(vars: Record<string, any>): string {
     const nunjucks = getNunjucksEngine(undefined, true /* throwOnUndefined */);
@@ -456,7 +457,7 @@ export abstract class RedteamGraderBase {
     provider: ApiProvider | undefined,
     renderedValue: AssertionValue | undefined,
     additionalRubric?: string,
-    skipRefusalCheck?: boolean,
+    skipRefusalCheck = this.skipRefusalCheckByDefault,
     gradingContext?: RedteamGradingContext,
   ): Promise<{
     grade: GradingResult;
