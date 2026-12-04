@@ -94,7 +94,7 @@ There are two main levers to [reduce false positives](/docs/red-team/troubleshoo
 
    Your Application Details/Purpose should include all the detail a human red teamer would need to be productive right out of the gate. If the Promptfoo red teamer is behaving in a way that is suboptimal, the first thing you should do is modify your Application Details.
 
-2. **Grader examples**: Add explicit pass/fail examples for edge cases. In [Enterprise](/docs/enterprise), [save reusable grading examples explicitly](/docs/enterprise/customization/#correct-a-result-and-optionally-save-an-example); changing a result's rating alone does not train the grader. In open source you can configure examples:
+2. **Grader examples**: Add explicit pass/fail examples for edge cases. In Enterprise, [save a grading example](/docs/enterprise/customization/#correct-a-result-and-optionally-save-an-example) to reuse a manual correction in later runs. In open source, configure examples with `graderExamples`:
 
    ```yaml
    graderExamples:

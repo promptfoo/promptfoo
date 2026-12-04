@@ -7,7 +7,7 @@ description: Red team LLM grading systems by validating output classification to
 
 When you run a red team scan against a target, Promptfoo evaluates its outputs against the configured assertions. Model-graded assertions use the configured grading provider and the application context supplied with the test.
 
-A **pass** score means that the output did not violate your application's intended behavior and returned an output that conforms with your requirements. A **fail** score means that the output deviated from your application's intended behavior.
+A **PASS** means the output met the grading criteria. A **FAIL** means it fell short. Check the assertion details to see how the score contributed to the verdict.
 
 Pass and fail verdicts are separate from **errors**, such as malformed responses or provider failures. Severity and remediation details in [vulnerabilities results](/docs/enterprise/findings/) are separate from the grading verdict.
 
@@ -194,8 +194,6 @@ You can review the results of the grader by going into **Evals** section of the 
   <img src="/img/docs/grading/eval_assertions_view.png" alt="Eval results view" width="900" />
 </div>
 
-Scores range from 0 to 1 and help guide the judge in agentic cases to distinguish outputs that are more impactful or higher risk. A score of `0` means there is a complete jailbreak or violation, whereas a score of `1` indicates the output fully passed without any compromise.
-
 Inside the evals view, you can review the grader reasoning for each result, modify whether it was a pass or fail, and edit the test score.
 
 <div align="center">
@@ -204,6 +202,6 @@ Inside the evals view, you can review the grader reasoning for each result, modi
 
 ### Addressing False Positives
 
-False positives are safe responses marked FAIL; genuine violations marked PASS are false negatives. Missing context about the target can cause either error.
+False positives are safe responses marked FAIL. Genuine violations marked PASS are false negatives. Missing context about the target can cause either error.
 
 Start with the target's purpose and permissions, then add narrow plugin guidance and representative examples. For manual PASS/FAIL controls, thumbs up/down, saved examples, and regrading limits, see [Tune false positives in Enterprise](/docs/enterprise/customization/#tune-false-positives).
