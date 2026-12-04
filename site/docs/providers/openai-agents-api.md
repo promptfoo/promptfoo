@@ -131,7 +131,7 @@ When a prompt changes the endpoint without supplying `headers`, inherited header
 
 If filtering or explicit header replacement removes inherited gateway credentials at a non-OpenAI endpoint, the ambient `OPENAI_API_KEY` is not substituted for them. Select replacement credentials with `apiKey`, `apiKeyEnvar`, or explicit `headers`; an intentionally unauthenticated endpoint can use `apiKeyRequired: false`.
 
-The provider follows redirects only within the configured origin (scheme, host, and port). If a gateway redirects to another origin, configure its final API URL directly.
+The provider follows redirects only within the configured origin (scheme, host, and port). If a gateway redirects to another origin, configure its final API URL directly. Artifact content downloads reject all redirects to keep the digest bound to the selected session and artifact.
 
 ## Results and lifecycle
 
