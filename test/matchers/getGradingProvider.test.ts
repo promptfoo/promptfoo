@@ -305,6 +305,38 @@ describe('getGradingProvider', () => {
       });
       expect(result).toBe(azureProvider);
     });
+
+    it.each(['embedding', 'classification', 'moderation'] as const)(
+      'selects the %s grader even when text is a simulated user',
+      async (type) => {
+        const config = { id: 'test-grader', config: { model: 'fixture' } };
+        const provider = createMockProvider({ id: config.id });
+        const fallback = createMockProvider({ id: 'default' });
+        (cliState as any).config = {
+          defaultTest: {
+            options: { provider: { text: createSimulatedUserProvider(), [type]: config } },
+          },
+        };
+        vi.mocked(loadApiProvider).mockResolvedValue(provider);
+
+        expect(await getGradingProvider('text', undefined, fallback)).toBe(fallback);
+        expect(await getGradingProvider(type, undefined, fallback)).toBe(provider);
+        expect(loadApiProvider).toHaveBeenCalledWith(config.id, {
+          options: config,
+          basePath: undefined,
+        });
+      },
+    );
+
+    it.each(['text', 'embedding'] as const)('falls back when the map omits %s', async (type) => {
+      const fallback = createMockProvider({ id: 'default' });
+      const other = type === 'text' ? 'embedding' : 'text';
+      (cliState as any).config = {
+        defaultTest: { options: { provider: { [other]: 'other-provider' } } },
+      };
+      expect(await getGradingProvider(type, undefined, fallback)).toBe(fallback);
+      expect(loadApiProvider).not.toHaveBeenCalled();
+    });
   });
 
   describe('explicit provider takes precedence over defaultTest', () => {
