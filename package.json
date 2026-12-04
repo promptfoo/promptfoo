@@ -150,7 +150,7 @@
     },
     "launch-editor": "2.14.2",
     "engine.io": {
-      ".": "6.6.12",
+      ".": "6.6.13",
       "ws": "$ws"
     },
     "engine.io-client": {
@@ -158,7 +158,7 @@
       "ws": "$ws"
     },
     "socket.io-adapter": {
-      ".": "2.5.8",
+      ".": "2.5.9",
       "ws": "$ws"
     },
     "socket.io-parser": ">=4.2.7 <5",
