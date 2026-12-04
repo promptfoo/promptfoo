@@ -155,8 +155,7 @@ class SimpleTracedProvider {
           async () => {
             const span = trace.getSpan(context.active());
             span.addEvent('analyzing_user_intent');
-            const analysisDelay = 250 + Math.random() * 100;
-            await new Promise((resolve) => setTimeout(resolve, analysisDelay));
+            await new Promise((resolve) => setTimeout(resolve, 60));
 
             userIntent = {
               type: prompt.toLowerCase().includes('compare')
@@ -203,7 +202,7 @@ class SimpleTracedProvider {
                 },
                 async () => {
                   const docSpan = trace.getSpan(context.active());
-                  const retrievalDelay = 150 + i * 40;
+                  const retrievalDelay = 50 + i * 20;
                   await new Promise((resolve) => setTimeout(resolve, retrievalDelay));
 
                   const doc = {
@@ -246,8 +245,7 @@ class SimpleTracedProvider {
           },
           async () => {
             const span = trace.getSpan(context.active());
-            const augmentationDelay = 180 + Math.random() * 70;
-            await new Promise((resolve) => setTimeout(resolve, augmentationDelay));
+            await new Promise((resolve) => setTimeout(resolve, 60));
 
             span.addEvent('reranking_documents', {
               original_count: documents.length,
@@ -280,9 +278,9 @@ class SimpleTracedProvider {
 
             // Simulate multiple reasoning steps
             const reasoningSteps = [
-              { step: 'identify_key_concepts', duration: 320, tokens: 180 },
-              { step: 'analyze_relationships', duration: 450, tokens: 220 },
-              { step: 'synthesize_answer', duration: 580, tokens: 350 },
+              { step: 'identify_key_concepts', duration: 70, tokens: 180 },
+              { step: 'analyze_relationships', duration: 90, tokens: 220 },
+              { step: 'synthesize_answer', duration: 110, tokens: 350 },
             ];
 
             for (const step of reasoningSteps) {
@@ -327,7 +325,7 @@ class SimpleTracedProvider {
           },
           async () => {
             const span = trace.getSpan(context.active());
-            await new Promise((resolve) => setTimeout(resolve, 750));
+            await new Promise((resolve) => setTimeout(resolve, 160));
 
             response = {
               text:
