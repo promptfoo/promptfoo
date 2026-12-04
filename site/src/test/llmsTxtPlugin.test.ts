@@ -3,20 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { loadSiteConfig } from '@docusaurus/core/lib/server/config';
-import { afterEach, expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import type { LoadContext } from '@docusaurus/types';
-
-const directories: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(
-    directories.splice(0).map((directory) => fs.rm(directory, { recursive: true })),
-  );
-});
 
 it('excludes root and nested agent guidance from llms-full.txt while retaining Markdown docs', async () => {
   const siteDir = await fs.mkdtemp(path.join(os.tmpdir(), 'llms-txt-'));
-  directories.push(siteDir);
+  onTestFinished(() => fs.rm(siteDir, { recursive: true, force: true }));
   const publicDocs = {
     'guide.md': '# Public Markdown guide',
     'overview.mdx': '# Public MDX overview',

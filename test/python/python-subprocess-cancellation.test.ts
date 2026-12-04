@@ -167,13 +167,12 @@ describe('runPython real invocation cancellation', () => {
         expect(child.shell.childProcess.exitCode).toBeNull();
         expect(child.shell.childProcess.signalCode).toBeNull();
       }
-      const cleanupOrder: string[] = [];
-      owned.shell.childProcess.once('close', () => cleanupOrder.push('close'));
+      const closedBeforeRemoval = vi.fn();
       const removeDirectory = secureTempFiles.removeSecureTempDirectory;
       vi.spyOn(secureTempFiles, 'removeSecureTempDirectory').mockImplementation(
         async (directory) => {
           if (directory === ownFiles) {
-            cleanupOrder.push('remove');
+            closedBeforeRemoval(owned.lifecycle.closedAtMs !== undefined);
           }
           await removeDirectory(directory);
         },
@@ -189,10 +188,10 @@ describe('runPython real invocation cancellation', () => {
       expect(result, 'Aborted Python invocation must settle after actual child closure').toBe(
         reason,
       );
-      await owned.closed;
+      expect(owned.lifecycle.closedAtMs).toBeDefined();
       expect(owned.shell.childProcess.stdout?.destroyed).toBe(true);
       expect(owned.shell.childProcess.stderr?.destroyed).toBe(true);
-      expect(cleanupOrder).toEqual(['close', 'remove']);
+      expect(closedBeforeRemoval.mock.calls).toEqual([[true]]);
       expect(fs.existsSync(ownFiles)).toBe(false);
       expect(other.lifecycle.closedAtMs).toBeUndefined();
       expect(other.shell.childProcess.exitCode).toBeNull();

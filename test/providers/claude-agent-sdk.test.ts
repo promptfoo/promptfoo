@@ -3,8 +3,13 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import fs from 'fs';
 
-import { trace as otelTrace, SpanStatusCode } from '@opentelemetry/api';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { trace as otelTrace, SpanKind, SpanStatusCode } from '@opentelemetry/api';
+import {
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+  TracerProvider,
+} from '@opentelemetry/sdk-trace';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { clearCache, disableCache, enableCache, getCache, isCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
 import { getDirectory, importModule, resolvePackageEntryPoint } from '../../src/esm';
@@ -76,17 +81,6 @@ const createReadToolResultMessage = () => ({
 const createTracedClaudeOptions = () => ({
   env: { ANTHROPIC_API_KEY: 'test-api-key' },
   config: { deep_tracing: true },
-});
-
-const createMinimalModelUsage = () => ({
-  inputTokens: 1,
-  outputTokens: 1,
-  cacheReadInputTokens: 0,
-  cacheCreationInputTokens: 0,
-  webSearchRequests: 0,
-  costUSD: 0,
-  contextWindow: 200000,
-  maxOutputTokens: 8192,
 });
 
 const createResumedSessionOptions = () => ({
@@ -6060,31 +6054,29 @@ describe('ClaudeCodeSDKProvider', () => {
       it('should invalidate cached responses when the working directory fingerprint changes', async () => {
         mockQuery.mockReturnValue(createMockResponse('Response v1'));
 
-        const readdirSyncSpy = vi.spyOn(fs, 'readdirSync');
-        readdirSyncSpy.mockReturnValue([
-          { name: 'file1.txt', isFile: () => true, isDirectory: () => false },
-          { name: 'file2.txt', isFile: () => true, isDirectory: () => false },
-        ] as any);
+        const workingDir = path.resolve('/custom/dir');
+        const fileName = 'file.txt';
+        const filePath = path.join(workingDir, fileName);
+        fsMocks.readdirSync.mockReturnValue([
+          { name: fileName, isFile: () => true, isDirectory: () => false },
+        ]);
 
         const originalStatSync = statSyncSpy.getMockImplementation();
-        let file1Mtime = 1234567890;
-        statSyncSpy.mockImplementation(function (path: any) {
-          if (path === '/custom/dir') {
+        let fileMtime = 1;
+        statSyncSpy.mockImplementation((target) => {
+          if (target === workingDir) {
             return {
               isDirectory: () => true,
-              mtimeMs: 1234567890,
+              mtimeMs: 1,
             } as fs.Stats;
           }
-          if (path.includes('file1.txt') || path.includes('file2.txt')) {
-            return {
-              isFile: () => true,
-              mtimeMs: path.includes('file1.txt') ? file1Mtime : 1234567890,
-            } as fs.Stats;
+          if (target === filePath) {
+            return { isFile: () => true, mtimeMs: fileMtime } as fs.Stats;
           }
-          return originalStatSync?.(path) ?? ({} as fs.Stats);
+          return originalStatSync?.(target);
         });
 
-        const provider = new ClaudeCodeSDKProvider(createWorkingDirectoryOptions('/custom/dir'));
+        const provider = new ClaudeCodeSDKProvider(createWorkingDirectoryOptions(workingDir));
 
         const first = await provider.callApi('Test prompt');
         expect(first.output).toBe('Response v1');
@@ -6093,7 +6085,7 @@ describe('ClaudeCodeSDKProvider', () => {
         expect(unchanged.cached).toBe(true);
         expect(mockQuery).toHaveBeenCalledTimes(1);
 
-        file1Mtime = 9999999999;
+        fileMtime = 2;
         mockQuery.mockReturnValue(createMockResponse('Response v2'));
 
         // Keep both the existing cache entry and the provider's credential cache scope.
@@ -6107,7 +6099,7 @@ describe('ClaudeCodeSDKProvider', () => {
         expect(changedAgain.cached).toBe(true);
 
         // Restoring the old fingerprint finds the original entry, proving it was retained.
-        file1Mtime = 1234567890;
+        fileMtime = 1;
         const restored = await provider.callApi('Test prompt');
         expect(restored.output).toBe('Response v1');
         expect(restored.cached).toBe(true);
@@ -7730,40 +7722,6 @@ describe('ClaudeCodeSDKProvider', () => {
         expect(erroredSpans).toHaveLength(0);
       });
 
-      it('propagates response.model from modelUsage and finish_reasons from terminal_reason', async () => {
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'session-finish',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'ok',
-              usage: createMockUsage(1, 1),
-              total_cost_usd: 0,
-              duration_ms: 1,
-              duration_api_ms: 1,
-              is_error: false,
-              num_turns: 2,
-              permission_denials: [],
-              modelUsage: {
-                'claude-haiku-4-5-20251001': createMinimalModelUsage(),
-              },
-              terminal_reason: 'max_turns' as TerminalReason,
-            },
-          ]),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('prompt');
-
-        // Attributes land on the wrapping provider span; exercised end-to-end in
-        // the docker/e2e runs. Here we assert the mapping path via the
-        // surfaced metadata the extractor depends on.
-        expect(result.metadata?.modelUsage).toHaveProperty('claude-haiku-4-5-20251001');
-        expect(result.metadata?.terminalReason).toBe('max_turns');
-      });
-
       it('marks the active provider span as ERROR when the SDK stops via hook_stopped', async () => {
         const setStatus = vi.fn();
         vi.spyOn(otelTrace, 'getActiveSpan').mockReturnValue({
@@ -7980,16 +7938,13 @@ describe('ClaudeCodeSDKProvider', () => {
         expect(toolSpan!.attrs['tool.input']).toBe('<unserializable>');
       });
 
-      it('picks gen_ai.response.model by largest usage, not iteration order', async () => {
-        const setAttribute = vi.fn();
-        vi.spyOn(otelTrace, 'getTracer').mockReturnValue({
-          startActiveSpan: (
-            _name: string,
-            _options: unknown,
-            _parentContext: unknown,
-            callback: (span: unknown) => unknown,
-          ) => callback({ setAttribute, setStatus: vi.fn(), end: vi.fn() }),
-        } as any);
+      it('records the highest-usage response model and the terminal reason on the agent span', async () => {
+        const exporter = new InMemorySpanExporter();
+        const tracerProvider = new TracerProvider({
+          spanProcessors: [new SimpleSpanProcessor({ exporter })],
+        });
+        onTestFinished(() => tracerProvider.shutdown());
+        vi.spyOn(otelTrace, 'getTracer').mockReturnValue(tracerProvider.getTracer('test'));
 
         mockQuery.mockReturnValue(
           createMockQuery([
@@ -8007,19 +7962,10 @@ describe('ClaudeCodeSDKProvider', () => {
               num_turns: 2,
               permission_denials: [],
               modelUsage: {
-                // Low-usage first key would win if we used iteration order.
-                'claude-haiku-4-5': createMinimalModelUsage(),
-                'claude-sonnet-4-5': {
-                  inputTokens: 500,
-                  outputTokens: 600,
-                  cacheReadInputTokens: 0,
-                  cacheCreationInputTokens: 0,
-                  webSearchRequests: 0,
-                  costUSD: 0,
-                  contextWindow: 200000,
-                  maxOutputTokens: 8192,
-                },
+                'claude-haiku-4-5': createMockModelUsage(1, 2),
+                'claude-sonnet-4-5': createMockModelUsage(500, 600),
               },
+              terminal_reason: 'max_turns' as TerminalReason,
             },
           ]),
         );
@@ -8027,7 +7973,14 @@ describe('ClaudeCodeSDKProvider', () => {
         const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
         const result = await provider.callApi('prompt');
         expect(result.metadata?.modelUsage).toHaveProperty('claude-sonnet-4-5');
-        expect(setAttribute).toHaveBeenCalledWith('gen_ai.response.model', 'claude-sonnet-4-5');
+        expect(result.metadata?.terminalReason).toBe('max_turns');
+
+        const agentSpan = exporter.getFinishedSpans().find((span) => span.kind === SpanKind.CLIENT);
+        expect(agentSpan?.attributes).toMatchObject({
+          'gen_ai.operation.name': 'invoke_agent',
+          'gen_ai.response.model': 'claude-sonnet-4-5',
+          'gen_ai.response.finish_reasons': ['max_turns'],
+        });
       });
 
       describe('gen_ai.turn marker spans', () => {
