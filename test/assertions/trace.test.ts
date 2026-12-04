@@ -185,6 +185,7 @@ describe('trace assertions', () => {
       hostedTrace?: object,
       calls = [tool('lookup', { order_id: '123' })],
       provider?: ApiProvider,
+      traceMetadata = mockTraceData.metadata,
     ) =>
       runAssertion({
         assertion,
@@ -194,6 +195,7 @@ describe('trace assertions', () => {
         traceId: mockTraceData.traceId,
         traceData: {
           ...mockTraceData,
+          metadata: traceMetadata,
           spans: [
             { spanId: 'wrapper', name: 'invoke_agent', startTime: 1000, endTime: 1100 },
             {
@@ -206,6 +208,37 @@ describe('trace assertions', () => {
           ],
         },
       });
+
+    it('uses hosted coverage when unrelated OTLP collection is partial', async () => {
+      const noDelete: Assertion = {
+        type: 'not-trace-span-count',
+        value: { pattern: 'execute_tool delete_record', min: 1 },
+      };
+      const calls = [tool('lookup')];
+      const metadata = {
+        promptfooTraceEvidence: 'partial',
+        promptfooTraceSpanIds: ['wrapper', 'lookup'],
+      };
+      await expect(grade(noDelete, imported, calls, undefined, metadata)).resolves.toMatchObject({
+        pass: true,
+      });
+      await expect(grade(noErrors, imported, calls, undefined, metadata)).resolves.toMatchObject({
+        pass: true,
+      });
+      await expect(
+        grade(noDelete, { ...imported, status: 'partial' }, calls, undefined, metadata),
+      ).resolves.toMatchObject({ pass: false, reason: expect.stringContaining('partial') });
+      await expect(grade(noDelete, imported, [], undefined, metadata)).resolves.toMatchObject({
+        pass: false,
+        reason: expect.stringContaining('incomplete'),
+      });
+      await expect(
+        grade(noDelete, imported, calls, undefined, {
+          ...metadata,
+          promptfooTraceEvidence: 'unavailable',
+        }),
+      ).resolves.toMatchObject({ pass: false, reason: expect.stringContaining('unavailable') });
+    });
 
     it.each([noErrors, noDelete])(
       'cannot infer absence for $type after a failed import',
@@ -277,6 +310,37 @@ describe('trace assertions', () => {
           [call],
         ),
       ).resolves.toMatchObject({ pass: true });
+    });
+
+    it.each<Partial<TraceSpan>>([
+      { statusMessage: '[REDACTED]' },
+      { attributes: { error: '[REDACTED]' } },
+      { attributes: { 'error.type': '<redacted>' } },
+      { attributes: { 'http.response.status_code': '[REDACTED]', 'http.status_code': 503 } },
+    ])('requires visible error evidence on a local ancestor (%j)', async (wrapper) => {
+      const check = (type: Assertion['type'], statusCode: number, maxCount = 0) =>
+        runAssertion({
+          assertion: { type, value: { pattern: 'invoke_agent', max_count: maxCount } },
+          test: mockTest,
+          providerResponse: { output: 'ok', metadata: { hostedTrace: imported } },
+          traceId: mockTraceData.traceId,
+          traceData: {
+            ...mockTraceData,
+            spans: [
+              { spanId: 'wrapper', name: 'invoke_agent', startTime: 1000, statusCode, ...wrapper },
+              tool('lookup'),
+            ],
+          },
+        });
+
+      for (const type of ['trace-error-spans', 'not-trace-error-spans'] as const) {
+        await expect(check(type, 0)).resolves.toMatchObject({
+          pass: false,
+          reason: expect.stringContaining('redacted'),
+        });
+      }
+      await expect(check('trace-error-spans', 0, 1)).resolves.toMatchObject({ pass: true });
+      await expect(check('not-trace-error-spans', 2)).resolves.toMatchObject({ pass: true });
     });
 
     it.each<{ assertion: Assertion; pass: boolean }>([

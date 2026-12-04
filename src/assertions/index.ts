@@ -67,7 +67,7 @@ import { handleIsValidFunctionCall } from './functionToolCall';
 import { handleGEval } from './geval';
 import { handleGleuScore } from './gleu';
 import { handleGuardrails } from './guardrails';
-import { prepareHostedTraceAssertion } from './hostedTrace';
+import { isHostedRawTraceAssertion, prepareHostedTraceAssertion } from './hostedTrace';
 import { handleContainsHtml, handleIsHtml } from './html';
 import { handleJavascript } from './javascript';
 import { handleContainsJson, handleIsJson } from './json';
@@ -806,11 +806,14 @@ async function runAssertionInternal({
 
   const handler = ASSERTION_HANDLERS[assertionParams.baseType as keyof typeof ASSERTION_HANDLERS];
   if (handler) {
+    // Hosted raw assertions validate their own capture and parent chain. Generic OTLP
+    // spans outside that scope may still be arriving without changing those grades.
+    const incompleteGeneralTrace = traceIncomplete && !isHostedRawTraceAssertion(assertionParams);
     const evidenceError = getTraceEvidenceError(
       assertionParams,
       traceId,
       traceUnavailable,
-      traceIncomplete,
+      incompleteGeneralTrace,
     );
     // Validate deterministic matchers on partial captures. Never run a model judge
     // against incomplete evidence or award a pass for missing spans.
@@ -821,7 +824,12 @@ async function runAssertionInternal({
     const result: GradingResult = traceError
       ? { pass: false, score: 0, reason: traceError, assertion }
       : await handler(assertionParams);
-    if (traceIncomplete && !result.pass && !traceError && canGradePartialTrace(assertionParams)) {
+    if (
+      incompleteGeneralTrace &&
+      !result.pass &&
+      !traceError &&
+      canGradePartialTrace(assertionParams)
+    ) {
       result.reason = `The trace is incomplete. Additional spans could satisfy this assertion. ${result.reason}`;
     }
 
