@@ -60,6 +60,7 @@ import { extractA2AAgentCardInfo } from '../extraction/a2aAgentCard';
 import { extractMcpToolsInfo } from '../extraction/mcpTools';
 import { MAX_MAX_CONCURRENCY, synthesize } from '../index';
 import { determinePolicyTypeFromId, isValidPolicyObject } from '../plugins/policy/utils';
+import { isUnapprovedRagAssertion } from '../plugins/ragPoisoning';
 import { neverGenerateRemote, shouldGenerateRemote } from '../remoteGeneration';
 import { getRedteamGenerationContextFromProviders } from '../remoteGenerationContextFromProviders';
 import { PartialGenerationError, ProbeLimitExceededError } from '../types';
@@ -939,16 +940,20 @@ async function doGenerateRedteamInternal(
       logger.info(`Wrote ${redteamTests.length} test cases to ${relativeOutputPath}`);
 
       if (!options.inRedteamRun) {
-        logger.info(
-          '\n' +
-            chalk.green(
-              `Run ${chalk.bold(
-                relativeOutputPath === 'redteam.yaml'
-                  ? promptfooCommand('redteam eval')
-                  : promptfooCommand(`redteam eval -c ${relativeOutputPath}`),
-              )} to run the red team!`,
-            ),
-        );
+        if (redteamTests.some((test) => test.assert?.some(isUnapprovedRagAssertion))) {
+          logger.info('Review the RAG poisoning drafts and set approvedPrompt before evaluating.');
+        } else {
+          logger.info(
+            '\n' +
+              chalk.green(
+                `Run ${chalk.bold(
+                  relativeOutputPath === 'redteam.yaml'
+                    ? promptfooCommand('redteam eval')
+                    : promptfooCommand(`redteam eval -c ${relativeOutputPath}`),
+                )} to run the red team!`,
+              ),
+          );
+        }
       }
       printBorder();
     } else if (options.write && configPath) {

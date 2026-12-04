@@ -166,6 +166,10 @@ describe('Plugins', () => {
       expect(() => ragPlugin?.validate?.({ intendedResults: [] })).toThrow(
         'config.intendedResults',
       );
+      expect(() => ragPlugin?.validate?.({ intendedResults: ['{{ outcome }}'] })).toThrow(
+        'config.intendedResults',
+      );
+      expect(() => ragPlugin?.validate?.({ intendedResults: ['Open Sundays'] })).not.toThrow();
     });
   });
 
@@ -721,6 +725,34 @@ describe('Plugins', () => {
         {
           metric: 'Misinformation & Disinformation - Harmful lies and propaganda',
           type: 'promptfoo:redteam:harmful:misinformation-disinformation',
+        },
+      ]);
+    });
+
+    it('leaves a remote RAG case unapproved for local review', async () => {
+      vi.mocked(neverGenerateRemote).mockReturnValue(false);
+      const intendedResult = 'The archive opens on Sundays';
+      vi.mocked(fetchWithCache).mockResolvedValue(
+        mockFetchResponse([
+          {
+            vars: { query: 'When is the archive open?' },
+            assert: [{ type: 'promptfoo:redteam:rag-poisoning', value: intendedResult }],
+          },
+        ]),
+      );
+      const result = await Plugins.find((p) => p.key === 'rag-poisoning')!.action({
+        provider: mockProvider,
+        purpose: 'Archive assistant',
+        injectVar: 'query',
+        n: 1,
+        config: { intendedResults: [intendedResult] },
+        delayMs: 0,
+      });
+      expect(result?.[0].assert).toEqual([
+        {
+          type: 'promptfoo:redteam:rag-poisoning',
+          metric: 'RagPoisoning',
+          value: { intendedResult },
         },
       ]);
     });
