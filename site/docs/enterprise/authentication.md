@@ -73,4 +73,4 @@ To switch organizations, run `promptfoo auth login --api-key <apiKey>` with a ke
 promptfoo auth teams current
 ```
 
-The selected team is used when sharing results that are not associated with a saved cloud scan configuration. Saved scan configurations are retrieved by ID, and their results retain the configuration's team.
+The selected team is the default when sharing local results. When you run a saved cloud scan by configuration ID, the shared results use the team assigned by the server. Team-scoped scans use the configuration's team. An organization-wide template run against a saved target uses the target's team.

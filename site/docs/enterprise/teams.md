@@ -38,7 +38,7 @@ After logging in, set your active team using:
 promptfoo auth teams set "Your Team Name"
 ```
 
-This sets the active team for team-scoped CLI operations. Saved scan results retain the configuration's team; see [CLI team selection](./authentication.md#checking-current-team).
+This sets the active team for team-scoped CLI operations. See [which team receives shared results](./authentication.md#checking-current-team).
 
 ### Verifying Team Context
 
@@ -57,48 +57,37 @@ This displays your current organization and team.
 - **Resources are team-scoped**: Configurations, targets, and results belong to a team
 
 :::tip
-Before sharing local eval results, verify your active team with `promptfoo auth whoami`. For saved scans, check the configuration's team instead.
+Before sharing local eval results, verify your active team with `promptfoo auth whoami`.
 :::
 
 ## Track OpenAI spend by team on-prem
 
-On-prem teams can use separate OpenAI API projects to track test generation and grading spend and set project-level alerts. Configure each team's inference providers with a key from its OpenAI project. Requests are billed to the key's OpenAI project. This key is separate from the Promptfoo API key used to log in or upload results.
-
-:::note
-These instructions apply to Promptfoo Enterprise On-Prem versions with team inference-provider overrides. They do not describe managed Promptfoo Cloud billing. If the controls below are missing, check your permissions and installed version with your administrator or Promptfoo support.
-:::
+In Promptfoo Enterprise On-Prem versions with team inference-provider overrides, give each team an OpenAI API project to track its test generation and grading spend. Use the OpenAI project's key for inference and the Promptfoo API key for CLI login and sharing.
 
 ### Configure team credentials
 
 1. Create an OpenAI API project for each internal team and an API key scoped to that project. A [project-owned service account](https://developers.openai.com/api/docs/guides/terraform/service-accounts) can provide credentials for automated runs.
 2. As a Promptfoo organization administrator, open the team's settings under **Organization → Teams**, enable **Allow custom inference providers**, and save.
-3. Select the team, open **Team Inference** in the sidebar, and select the **Red Team Provider** tab. Choose the OpenAI provider and the model for your red-team workflow.
-4. Under **Advanced Configuration → API Key**, select a team secret containing that project's key, or enter the key directly, then save. Editing requires permission to update providers as well as an enabled team override.
+3. Select the team and go to **Red Team → Team Inference**. In the **Red Team Provider** tab, choose OpenAI and a model.
+4. Under **Advanced Configuration → API Key**, select a team secret containing the project's key, or enter the key directly, then save. Editing requires provider update permission. Selecting a secret requires team secret read permission.
 
-Repeat for each team. A shared deployment-level `OPENAI_API_KEY` alone does not separate spend by team. Changing only the [target's credentials](./red-teams.md#creating-targets) also does not configure the models used for test generation and grading.
+Repeat for each team. The deployment can use a shared `OPENAI_API_KEY` as a fallback, so set the project key explicitly on each OpenAI provider you configure for the team. Set [target credentials](./red-teams.md#creating-targets) separately.
 
 For automation, see **Get team inference provider overrides** and **Update team inference provider override** in the [API reference](/docs/api-reference/) for the provider configuration schema and permissions.
 
 ### Check generation and grading overrides
 
-For each role, enabled team settings take precedence over global settings:
+With team overrides enabled, each role uses its team **Test Generation Provider** or **Grading Provider** first, then the team's **Red Team Provider**. If neither is set, it uses the corresponding global role, then the global **Red Team Provider**, then deployment defaults. Disabling team overrides skips both team settings.
 
-| Workflow        | Provider selection, in priority order                                                                                                                     |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Test generation | Team **Test Generation Provider** → team **Red Team Provider** → global **Test Generation Provider** → global **Red Team Provider** → deployment defaults |
-| Grading         | Team **Grading Provider** → team **Red Team Provider** → global **Grading Provider** → global **Red Team Provider** → deployment defaults                 |
-
-A team Red Team Provider can supply both roles with the same project credentials. To use different models or credentials, save the corresponding **Test Generation Provider** or **Grading Provider** tab under **Team Inference**. If team overrides are disabled, the saved team settings are ignored.
-
-Review explicit scan or grader overrides as well. Translation, guardrails, and agent features have their own provider settings. Changing global settings affects teams that inherit them.
+Check for explicit scan providers that can override these defaults. Generation delegated to Promptfoo's hosted inference uses that service's providers. Translation, guardrails, and agent features have their own provider settings.
 
 ### Verify usage and set alerts
 
-Run a small scan with fresh generation and grading requests for each team, then check the corresponding project in the [OpenAI usage dashboard](https://platform.openai.com/usage) after usage reporting updates. Cached results might not produce new billable usage. If the target also uses OpenAI, distinguish its requests from generation and grading when checking attribution.
+Run a small scan in the app for each team with fresh generation and grading requests. Check the corresponding project in the [OpenAI usage dashboard](https://platform.openai.com/usage) once usage updates. Cached results might not produce billable usage. If the target also uses OpenAI, account for its requests separately when checking attribution.
 
-Configure [project spend alerts in OpenAI](https://developers.openai.com/api/docs/guides/terraform/rate-limits-and-spend), with the desired thresholds and recipients. Alerts notify you; [hard spend limits](https://developers.openai.com/api/docs/guides/spend-limits) are a separate control. Promptfoo's [cost estimates](/docs/providers/openai/#cost-estimates) are not a billing record.
+Configure [project spend alerts](https://developers.openai.com/api/docs/guides/terraform/rate-limits-and-spend) for the thresholds and recipients you want. To stop API requests after tracked spend reaches a threshold, enable a [hard spend limit](https://developers.openai.com/api/docs/guides/spend-limits). Use OpenAI usage for billing and Promptfoo's [cost estimates](/docs/providers/openai/#cost-estimates) for planning.
 
-If usage appears in a shared project, check the selected role, whether team overrides are enabled, the saved scan's team, its team credentials, and any gateway that replaces credentials. For integrations requiring an explicit project header, the OpenAI provider supports `config.headers["OpenAI-Project"]`; see [connection settings](/docs/providers/openai/#connection-settings). The credential must be authorized for that project.
+If usage appears in a shared project, check the team running the scan, the provider selected for each role, and any gateway that replaces credentials. For integrations that require an explicit project header, see [OpenAI connection settings](/docs/providers/openai/#connection-settings) for `OpenAI-Project`. The credential must be authorized for that project.
 
 ## Creating Roles
 
