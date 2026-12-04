@@ -335,8 +335,11 @@ function extractToolNames(output: unknown): Set<string> {
           continue;
         }
 
-        // Simple format: { name: "..." }
-        if (typeof block.name === 'string') {
+        // Simple names have no type; typed Responses calls identify themselves explicitly.
+        if (
+          (block.type === undefined || block.type === 'function_call') &&
+          typeof block.name === 'string'
+        ) {
           names.add(block.name);
         }
       }
