@@ -41,7 +41,7 @@ Authentication for all remote services is now handled exclusively via environmen
 
 #### HuggingFace
 
-- `HF_TOKEN`: Your HuggingFace Hub token for accessing private models.
+- `HF_TOKEN`: Your HuggingFace Hub token for accessing private models. Promptfoo also uses this token when fetching revision metadata for saved model scans.
 
 ```bash
 # Authenticate for private models
