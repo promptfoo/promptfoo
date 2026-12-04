@@ -7,7 +7,7 @@ import cliState from '../src/cliState';
 import { DEFAULT_MAX_CONCURRENCY, VERSION } from '../src/constants';
 import { getEnvBool, getEnvInt, getEnvString } from '../src/envars';
 import { cloudConfig } from '../src/globalConfig/cloud';
-import logger from '../src/logger';
+import logger, { logRequestResponse } from '../src/logger';
 import { getRequestTimeoutMs } from '../src/providers/shared';
 import { HttpRateLimitError } from '../src/util/fetch/errors';
 import {
@@ -99,6 +99,7 @@ vi.mock('undici', () => {
 
 vi.mock('../src/envars', () => {
   return {
+    getEnvOverrides: () => undefined,
     getEnvString: vi.fn().mockImplementation((key: string, defaultValue: string = '') => {
       if (key === 'HTTPS_PROXY' && process.env.HTTPS_PROXY) {
         return process.env.HTTPS_PROXY;
@@ -918,7 +919,7 @@ describe('fetchWithProxy', () => {
 
     await fetchWithProxy(`${protocol}://example.com`);
 
-    const tlsOptions = { rejectUnauthorized: !getEnvBool('PROMPTFOO_INSECURE_SSL', true) };
+    const tlsOptions = { rejectUnauthorized: !getEnvBool('PROMPTFOO_INSECURE_SSL') };
     expect(ProxyAgent).toHaveBeenCalledWith({
       uri: proxyUrl,
       proxyTls: tlsOptions,
@@ -2668,7 +2669,8 @@ describe('fetchWithProxy transient error retries', () => {
   });
 
   it('should retry on 503 Service Unavailable', async () => {
-    const transientResponse = createMockResponse({
+    const cancel = vi.fn();
+    const transientResponse = new Response(new ReadableStream({ cancel }), {
       status: 503,
       statusText: 'Service Unavailable',
     });
@@ -2685,7 +2687,11 @@ describe('fetchWithProxy transient error retries', () => {
     expect(mockFetch).toHaveBeenCalledTimes(2);
     expect(result).toBe(successResponse);
     expect(sleep).toHaveBeenCalledTimes(1);
-    expect(sleep).toHaveBeenCalledWith(1000); // First retry: 2^0 * 1000 = 1000ms
+    expect(sleep).toHaveBeenCalledWith(1000);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(logRequestResponse).toHaveBeenCalledWith(
+      expect.objectContaining({ response: transientResponse, includeResponseBody: false }),
+    );
   });
 
   it('should not retry on 502 without matching status text', async () => {
