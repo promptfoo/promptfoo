@@ -28,9 +28,7 @@ vi.mock('../../src/models/eval', () => ({
   },
 }));
 
-vi.mock('../../src/table', () => ({
-  wrapTable: vi.fn(),
-}));
+vi.mock('../../src/table', { spy: true });
 
 vi.mock('../../src/util/createHash', () => ({
   sha256: vi.fn(),
@@ -47,6 +45,7 @@ vi.mock('../../src/util/index', () => ({
 }));
 
 describe('list command', () => {
+  const generatedEvalId = 'eval-Ab12Cd-2026-07-30T11:35:27';
   let program: Command;
   const evalModel = Eval as unknown as {
     getMany: Mock;
@@ -97,7 +96,6 @@ describe('list command', () => {
     process.exitCode = 0;
     program = new Command();
     listCommand(program);
-    vi.mocked(wrapTable).mockReturnValue('mocked table');
     vi.mocked(sha256).mockImplementation((input: string | Buffer) => `hash-${input}`);
     vi.mocked(getPrompts).mockResolvedValue([]);
     vi.mocked(getTestCases).mockResolvedValue([]);
@@ -136,9 +134,6 @@ describe('list command', () => {
     });
 
     it('renders table output', async () => {
-      const newId = 'eval-Ab12Cd-2026-07-30T11:35:27';
-      const table = await vi.importActual<typeof import('../../src/table')>('../../src/table');
-      vi.mocked(wrapTable).mockImplementationOnce(table.wrapTable);
       const olderEval = createEval({
         id: 'eval-old',
         createdAt: 1,
@@ -147,7 +142,7 @@ describe('list command', () => {
         prompts: [{ raw: 'Older prompt' }],
       });
       const newerEval = createEval({
-        id: newId,
+        id: generatedEvalId,
         createdAt: 2,
         description: 'Newer evaluation',
         providers: ['openai:gpt-4'],
@@ -156,7 +151,7 @@ describe('list command', () => {
       evalModel.getMany.mockResolvedValue([newerEval, olderEval]);
       evalQueries.getVarsFromEvals.mockResolvedValue({
         'eval-old': ['topic'],
-        [newId]: ['name', 'city'],
+        [generatedEvalId]: ['name', 'city'],
       });
 
       const evalsCmd = getListSubcommand('evals');
@@ -175,12 +170,12 @@ describe('list command', () => {
         vars: 'topic',
       });
       expect(tableRows[1]).toMatchObject({
-        'eval id': newId,
+        'eval id': generatedEvalId,
         prompts: 'hash-N',
         vars: 'name, city',
       });
 
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining(newId));
+      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining(generatedEvalId));
       expect(printBorder).toHaveBeenCalledTimes(1);
       expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('promptfoo show eval <id>'));
       expect(logger.info).toHaveBeenCalledWith(
@@ -227,7 +222,7 @@ describe('list command', () => {
           prompt: { raw: 'x'.repeat(110), label: 'x'.repeat(110) },
           count: 3,
           recentEvalDate: new Date('2025-01-03T00:00:00.000Z'),
-          recentEvalId: 'eval-123',
+          recentEvalId: generatedEvalId,
           evals: [],
         },
       ];
@@ -242,9 +237,10 @@ describe('list command', () => {
       expect(tableRows[0]).toMatchObject({
         'prompt id': 'abcdef',
         evals: 3,
-        'recent eval': 'eval-123',
+        'recent eval': generatedEvalId,
       });
       expect(tableRows[0].raw).toMatch(/\.\.\.$/);
+      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining(generatedEvalId));
       expect(printBorder).toHaveBeenCalledTimes(1);
       expect(logger.info).toHaveBeenCalledWith(
         expect.stringContaining('promptfoo show prompt <id>'),
@@ -290,11 +286,11 @@ describe('list command', () => {
           testCases: [],
           count: 3,
           recentEvalDate: new Date('2025-01-10T00:00:00.000Z'),
-          recentEvalId: 'eval-10',
+          recentEvalId: generatedEvalId,
           prompts: [
             {
               id: 'low-001',
-              evalId: 'eval-10',
+              evalId: generatedEvalId,
               prompt: {
                 raw: 'Low',
                 label: 'Low',
@@ -316,7 +312,7 @@ describe('list command', () => {
             },
             {
               id: 'high-001',
-              evalId: 'eval-10',
+              evalId: generatedEvalId,
               prompt: {
                 raw: 'High',
                 label: 'High',
@@ -353,8 +349,9 @@ describe('list command', () => {
         'best prompt': bestPromptId.slice(0, 6),
         evals: 3,
         prompts: 2,
-        'recent eval': 'eval-10',
+        'recent eval': generatedEvalId,
       });
+      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining(generatedEvalId));
     });
   });
 

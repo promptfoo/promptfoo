@@ -13,7 +13,7 @@ afterEach(() => vi.resetAllMocks());
 describe('getEvaluationDetails eval ID validation', () => {
   it.each([
     [
-      'should accept new format eval IDs with random sequence',
+      'should accept generated eval IDs with three- and six-character random sequences',
       [
         'eval-8h1-2025-11-15T14:17:18',
         'eval-8h1XyZ-2025-11-15T14:17:18',

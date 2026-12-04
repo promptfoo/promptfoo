@@ -8,7 +8,6 @@ import { runDbMigrations } from '../../src/migrate';
 import Eval, {
   buildSafeJsonPath,
   combineFilterConditions,
-  createEvalId,
   EvalQueries,
   escapeJsonPathKey,
   getEvalSummaries,
@@ -81,11 +80,7 @@ describe('evaluator', () => {
   describe('evaluation IDs', () => {
     const createdAt = new Date('2026-07-30T11:35:27.918Z');
 
-    it('generates a six-character random sequence without changing the timestamp format', () => {
-      expect(createEvalId(createdAt)).toMatch(/^eval-[A-Za-z0-9]{6}-2026-07-30T11:35:27$/);
-    });
-
-    it('persists evaluations with the longer generated ID format', async () => {
+    it('persists generated IDs with six random characters and a timestamp to the second', async () => {
       const evaluation = await Eval.create({}, [], { createdAt });
 
       expect(evaluation.id).toMatch(/^eval-[A-Za-z0-9]{6}-2026-07-30T11:35:27$/);
