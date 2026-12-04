@@ -293,9 +293,11 @@ defaultTest:
 
 - This fallback applies to the output-based assertions listed above. `agent-rubric` and
   `search-rubric` use capability-specific provider selection and are not affected.
-  **Red-team runs (`promptfoo redteam run`):** `RedteamProviderManager` selects `defaultTest.provider`
-  _before_ `defaultTest.options.provider`, so setting `defaultTest.options.provider` alone does not
-  override the judge. In this configuration, each role has its own provider.
+
+**Red-team runs (`promptfoo redteam run`)** use `defaultTest.provider` before
+`defaultTest.options.provider` for grading. Move the target to `providers` and remove
+`defaultTest.provider` to use a separate judge. For local generation, run this example with
+`PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true`.
 
 ```yaml
 providers:
@@ -305,9 +307,14 @@ defaultTest:
     provider: openai:gpt-6-astra # judge
 redteam:
   provider: openai:gpt-6-sol # local attack generator
+  plugins: [contracts]
+  strategies: [basic]
 ```
 
-For local generation, omitting `redteam.provider` here makes the generator fall back to the judge. When you're signed in to Promptfoo Cloud, supported plugins can use remote generation, which does not use the model set here. To require local generation, set `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true`. Plugins that require remote generation will be unavailable.
+If you omit `redteam.provider` here, local generation falls back to the judge. With remote
+generation enabled, supported plugins can use the remote service, which selects its own model.
+When disabling remote generation, choose plugins and strategies that run locally. Strategies such
+as `jailbreak:meta` and `jailbreak:composite` require remote generation.
 
 :::
 
