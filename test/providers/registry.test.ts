@@ -24,7 +24,7 @@ describe('portable custom code provider routing', () => {
   it.each([
     ['file://agent.py:ask', 'python:agent.py'],
     ['file://agent.rb:ask', 'ruby:agent.rb'],
-    ['file://agent.go:Ask', 'golang:agent.go'],
+    ['file://agent.go:CallApi', 'golang:agent.go'],
     ['file://agent.mts', './agent.js'],
     ['exec:node agent.js', 'exec:run'],
   ])('routes %s to the same factory as %s without loading the script', async (id, canonical) => {

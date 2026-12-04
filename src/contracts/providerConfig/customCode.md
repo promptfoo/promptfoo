@@ -5,13 +5,16 @@ a serializable provider object, or use `CustomCodeProviderOptionsInputJsonSchema
 for Draft-07 consumers. Each family also exports its own config and provider
 options schemas, JSON Schema documents, and input types.
 
-| Export prefix | Example IDs                              | Promptfoo settings                                            |
-| ------------- | ---------------------------------------- | ------------------------------------------------------------- |
-| JavaScript    | `./agent.ts`, `file://agent.mjs`         | JavaScript and TypeScript modules, including CommonJS and ESM |
-| Python        | `python:agent.py`, `file://agent.py:ask` | `pythonExecutable`, `workers`, `timeout` (ms)                 |
-| Golang        | `golang:agent.go`, `file://agent.go:Ask` | `goExecutable`                                                |
-| Ruby          | `ruby:agent.rb`, `file://agent.rb:ask`   | `rubyExecutable`                                              |
-| Exec          | `exec: bash ./ask.sh`                    | Command and arguments go in the ID                            |
+| Export prefix | Example IDs                                  | Promptfoo settings                                            |
+| ------------- | -------------------------------------------- | ------------------------------------------------------------- |
+| JavaScript    | `./agent.ts`, `file://agent.mjs`             | JavaScript and TypeScript modules, including CommonJS and ESM |
+| Python        | `python:agent.py`, `file://agent.py:ask`     | `pythonExecutable`, `workers`, `timeout` (ms)                 |
+| Golang        | `golang:agent.go`, `file://agent.go:CallApi` | `goExecutable`                                                |
+| Ruby          | `ruby:agent.rb`, `file://agent.rb:ask`       | `rubyExecutable`                                              |
+| Exec          | `exec: bash ./ask.sh`                        | Command and arguments go in the ID                            |
+
+Python and Ruby can select a custom function. Go always calls the exported
+`CallApi` function: omit the suffix or use `:CallApi` or `:call_api`.
 
 For example, `PythonProviderOptionsInputSchema` checks both the ID and the
 options below. Use `PythonConfigInputSchema` for the contents of `config` alone.

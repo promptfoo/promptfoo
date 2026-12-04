@@ -23,12 +23,13 @@ const moduleId = z
   .regex(/^(?:file:\/\/)?(?:[A-Za-z]:[\\/])?[^:\r\n]+\.[cmCM]?[jtJT][sS]$/);
 
 function scriptId(prefix: string, extension: string) {
-  // Only the script factories support a :function suffix, not JS constructors.
+  // Unlike Python and Ruby, src/golang/wrapper.go dispatches only to CallApi.
+  const entryPoint = prefix === 'golang' ? '(?:CallApi|call_api)' : String.raw`[^:\s/\\]+`;
   return z
     .string()
     .regex(
       new RegExp(
-        `^(?:file://|${prefix}:)(?:[A-Za-z]:[\\\\/])?[^:\\r\\n]+\\.${extension}(?::[^:\\s/\\\\]+)?$`,
+        String.raw`^(?:file://|${prefix}:)(?:[A-Za-z]:[\\/])?[^:\r\n]+\.${extension}(?::${entryPoint})?$`,
       ),
     );
 }

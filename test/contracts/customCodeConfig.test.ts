@@ -31,7 +31,7 @@ const families = [
   [
     GolangProviderOptionsInputSchema,
     GolangProviderOptionsInputJsonSchema,
-    ['golang:agent.go:Ask', 'file:///dir/agent.go'],
+    ['golang:agent.go:CallApi', 'file://agent.go:call_api', 'file:///dir/agent.go'],
   ],
   [
     RubyProviderOptionsInputSchema,
@@ -89,6 +89,8 @@ describe('portable custom code provider options', () => {
     { id: 'exec:   ' },
     { id: 'python:' },
     { id: 'go:app.go' },
+    { id: 'file://agent.go:Ask' },
+    { id: 'golang:agent.go:call_embedding_api' },
     { id: 'app.py' },
     { id: 'file://app.py:' },
     { id: 'file://app.js:ask' },
