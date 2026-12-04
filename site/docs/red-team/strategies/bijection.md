@@ -58,7 +58,7 @@ Each prompt includes the complete mapping, optional examples, and the encoded re
 
 Duplicate prompts are resampled with a bounded number of attempts. Generation can return fewer than `n` variants when there are too few distinct prompts; `dispersion: 0` produces one identity variant.
 
-For multi-input targets, Promptfoo encodes each non-benign text field separately and preserves field names, typed document or image inputs, and fields marked `config.benign: true`. Multi-input per-turn layers work after `jailbreak` or `jailbreak:meta`. Other attack providers reject this combination because they cannot deliver the transformed input safely. Whole-prompt transformations, such as `base64`, cannot be combined with multi-input mutation layers. Invalid layer settings stop generation before the evaluation starts.
+For multi-input targets, Promptfoo encodes each non-benign text field separately and preserves field names, typed document or image inputs, and fields marked `config.benign: true`. Multi-input per-turn layers work after `jailbreak` or `jailbreak:meta`. Other attack providers reject this combination because they cannot deliver the transformed input safely. Whole-prompt transformations, such as `base64`, cannot be combined with multi-input mutation layers. Invalid layer settings stop generation before evaluation. During evaluation, a generated attack that omits an attackable field or changes a source text field to a non-text value stops the attack before it reaches the target.
 
 ## Response and grading
 
