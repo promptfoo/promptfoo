@@ -1102,6 +1102,37 @@ describe('OTLPTracingExporter', () => {
     },
   );
 
+  it.each(formats)('masks cmdkey passwords in command text and argv in %s', async (format) => {
+    const cmd = [
+      'C:\\Windows\\System32\\CMDKEY.EXE',
+      '/generic:host',
+      '/user:alice',
+      '/PASS:opaque',
+    ];
+    const command = 'cmdkey /generic:host /user:alice /pass:"opaque value"';
+    const { attributes } = await exportCustomData(format, {
+      cmd,
+      text: command,
+      nested: { command: 'cmdkey.exe /generic:host', args: cmd.slice(2) },
+      wrapped: 'cmd.exe /c cmdkey /pass:opaque',
+      quoted: 'cmd.exe /c "cmdkey /pass:opaque"',
+      empty: 'cmdkey /pass: /generic:host',
+      publicPath: 'cat /pass:public-report',
+    });
+
+    expect(attributes.cmd).toEqual(wireStrings(...cmd.slice(0, 3), '/PASS:<redacted>'));
+    expect(attributes.command).toBe([...cmd.slice(0, 3), '/PASS:<redacted>'].join(' '));
+    expect(attributes.text).toBe('cmdkey /generic:host /user:alice /pass:<redacted>');
+    expect(JSON.parse(attributes.nested as string).args).toEqual([
+      '/user:alice',
+      '/PASS:<redacted>',
+    ]);
+    expect(attributes.wrapped).toBe('cmd.exe /c cmdkey /pass:<redacted>');
+    expect(attributes.quoted).toBe('cmd.exe /c <redacted>');
+    expect(attributes.empty).toBe('cmdkey /pass: /generic:host');
+    expect(attributes.publicPath).toBe('cat /pass:public-report');
+  });
+
   it.each(formats)('checks environment maps and multiline dumps in %s', async (format) => {
     const env = { DBPWD: 'opaque', VENDOR_CERTKEY: 'opaque', KEY: 'opaque', MAX_TOKENS: '128' };
     const { attributes } = await exportCustomData(format, {
@@ -1407,6 +1438,33 @@ describe('OTLPTracingExporter', () => {
       expect(payload.resourceSpans[0].scopeSpans[0].spans[0].name).toBe('lookup');
     },
   );
+
+  it.each(formats)('keeps healthy spans when a span cannot be normalized in %s', async (format) => {
+    const payload = await exportSpans(format, [
+      {
+        spanData: {
+          type: 'function',
+          name: 'unreadable',
+          get input() {
+            throw new Error('opaque accessor message');
+          },
+        },
+      },
+      { spanData: { type: 'custom', name: 'healthy' } },
+    ]);
+
+    const spans = payload.resourceSpans[0].scopeSpans[0].spans;
+    expect(spans.map((span: { name: string }) => span.name)).toEqual(['healthy']);
+  });
+
+  it.each(formats)('does not coerce invalid command operands in %s', async (format) => {
+    const { attributes } = await exportCustomData(format, {
+      cmd: ['echo', { toString: 'data' }],
+    });
+
+    expect(attributes.command).toBe('echo <redacted>');
+    expect(attributes.cmd).toEqual(wireStrings('echo', '{"toString":"data"}'));
+  });
 
   it.each(formats)(
     'preserves command and exit-code aliases when primary attributes are undefined in %s',
@@ -2105,6 +2163,37 @@ describe('OTLPTracingExporter', () => {
       expect(JSON.stringify(payload)).not.toContain('deep-private-canary');
       expect(JSON.stringify(payload)).toContain('<redacted>');
       expect(JSON.stringify(payload).length).toBeLessThan(10_000);
+    },
+  );
+
+  it.each(formats)('shares the depth limit with embedded JSON in %s', async (format) => {
+    let nested: unknown = 'opaque-too-deep';
+    for (let depth = 0; depth < 20; depth++) {
+      nested = [nested];
+    }
+    nested = JSON.stringify(nested);
+    for (let depth = 0; depth < 20; depth++) {
+      nested = [nested];
+    }
+
+    const { attributes } = await exportCustomData(format, { nested, public: '{"region":"west"}' });
+    expect(JSON.stringify(attributes.nested)).toContain('<redacted>');
+    expect(attributes.public).toBe('{"region":"west"}');
+  });
+
+  it.each(formats)(
+    'applies the byte limit before parsing or trimming text in %s',
+    async (format) => {
+      const limit = 64 * 1024;
+      const atLimit = 'é'.repeat(limit / 2);
+      const { attributes } = await exportCustomData(format, {
+        atLimit,
+        multibyte: atLimit + 'x',
+        paddedJson: ' '.repeat(limit) + '"public"',
+      });
+
+      expect(attributes.atLimit).toBe(atLimit);
+      expect(attributes).toMatchObject(redacted('multibyte', 'paddedJson'));
     },
   );
 

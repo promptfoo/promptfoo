@@ -64,6 +64,9 @@ export class OTLPTracingExporter implements TracingExporter {
       [...spansByEndpoint.values()].map(async ({ endpoint: otlpEndpoint, format, spans }) => {
         try {
           const otlpPayload = this.transformToOTLP(spans);
+          if (otlpPayload.resourceSpans.length === 0) {
+            return;
+          }
           const url = `${otlpEndpoint}/v1/traces`;
           const body =
             format === 'protobuf'
@@ -89,17 +92,22 @@ export class OTLPTracingExporter implements TracingExporter {
     );
   }
 
-  private transformToOTLP(spans: Span<any>[]): any {
-    const spansByService = new Map<string, Span<any>[]>();
+  private transformToOTLP(spans: Span<any>[]) {
+    const spansByService = new Map<string, ReturnType<OTLPTracingExporter['spanToOTLP']>[]>();
     const defaultServiceName = getTracingServiceName();
 
     for (const span of spans) {
-      const serviceName = sanitizeSerializedAttribute(
-        getStringTraceMetadata(span, 'promptfoo.service_name') ?? defaultServiceName,
-      );
-      const serviceSpans = spansByService.get(serviceName) ?? [];
-      serviceSpans.push(span);
-      spansByService.set(serviceName, serviceSpans);
+      try {
+        const serviceName = sanitizeSerializedAttribute(
+          getStringTraceMetadata(span, 'promptfoo.service_name') ?? defaultServiceName,
+        );
+        const normalized = this.spanToOTLP(span);
+        const serviceSpans = spansByService.get(serviceName) ?? [];
+        serviceSpans.push(normalized);
+        spansByService.set(serviceName, serviceSpans);
+      } catch {
+        logger.error('[AgentsTracing] Skipping an unreadable span');
+      }
     }
 
     return {
@@ -112,14 +120,14 @@ export class OTLPTracingExporter implements TracingExporter {
             scope: {
               name: 'openai-agents-js',
             },
-            spans: serviceSpans.map((span) => this.spanToOTLP(span)),
+            spans: serviceSpans,
           },
         ],
       })),
     };
   }
 
-  private spanToOTLP(span: Span<any>): any {
+  private spanToOTLP(span: Span<any>) {
     const startTime = span.startedAt ? new Date(span.startedAt).getTime() : Date.now();
     const endTime = span.endedAt ? new Date(span.endedAt).getTime() : undefined;
     const traceId = span.traceId || this.generateTraceId();
@@ -406,7 +414,8 @@ export class OTLPTracingExporter implements TracingExporter {
     }
 
     if (typeof value === 'object') {
-      return { stringValue: sanitizeSerializedAttribute(safeJsonStringify(value)) };
+      // The attribute sanitizer has already copied and inspected the structure.
+      return { stringValue: JSON.stringify(value) };
     }
 
     return { stringValue: sanitizeCredentialText(String(value)) };
@@ -480,14 +489,18 @@ function groupSpansByEndpoint(spans: Span<any>[]): Map<string, SpanExportDestina
   const grouped = new Map<string, SpanExportDestination>();
 
   for (const span of spans) {
-    const endpoint =
-      getStringTraceMetadata(span, 'promptfoo.otlp_endpoint') ?? DEFAULT_OTLP_ENDPOINT;
-    const format =
-      getStringTraceMetadata(span, 'promptfoo.otlp_format') === 'protobuf' ? 'protobuf' : 'json';
-    const destinationKey = `${format}:${endpoint}`;
-    const destination = grouped.get(destinationKey) ?? { endpoint, format, spans: [] };
-    destination.spans.push(span);
-    grouped.set(destinationKey, destination);
+    try {
+      const endpoint =
+        getStringTraceMetadata(span, 'promptfoo.otlp_endpoint') ?? DEFAULT_OTLP_ENDPOINT;
+      const format =
+        getStringTraceMetadata(span, 'promptfoo.otlp_format') === 'protobuf' ? 'protobuf' : 'json';
+      const destinationKey = `${format}:${endpoint}`;
+      const destination = grouped.get(destinationKey) ?? { endpoint, format, spans: [] };
+      destination.spans.push(span);
+      grouped.set(destinationKey, destination);
+    } catch {
+      logger.error('[AgentsTracing] Skipping a span with unreadable routing metadata');
+    }
   }
 
   return grouped;
@@ -551,24 +564,31 @@ function commandToString(value: unknown): string | undefined {
 
   if (Array.isArray(value)) {
     const command = value
-      .map((part) => String(part).trim())
+      .map((part) => (part && typeof part === 'object' ? '<redacted>' : String(part).trim()))
       .filter(Boolean)
       .join(' ');
     return command || undefined;
   }
 
-  return String(value).trim() || undefined;
+  return typeof value === 'object' ? '<redacted>' : String(value).trim() || undefined;
 }
 
 type Container = ReturnType<typeof credentialContainer>;
-type AttributeContext = Container | 'curl' | 'operands' | 'omit';
+type CommandMode = 'curl' | 'cmdkey' | 'operands';
+type AttributeContext = Container | CommandMode | 'omit';
 
 function sanitizeSerializedAttribute(
   value: unknown,
   context?: AttributeContext,
   parent = '',
+  depth = 0,
 ): string {
-  if (typeof value !== 'string') {
+  if (
+    typeof value !== 'string' ||
+    depth > MAX_STRUCTURED_ATTRIBUTE_DEPTH ||
+    value.length > MAX_STRUCTURED_ATTRIBUTE_BYTES ||
+    Buffer.byteLength(value, 'utf8') > MAX_STRUCTURED_ATTRIBUTE_BYTES
+  ) {
     return '<redacted>';
   }
   const trimmed = value.trim();
@@ -577,21 +597,15 @@ function sanitizeSerializedAttribute(
     (trimmed.startsWith('[') && trimmed.endsWith(']')) ||
     (trimmed.startsWith('"') && trimmed.endsWith('"'))
   ) {
-    if (
-      trimmed.length > MAX_STRUCTURED_ATTRIBUTE_BYTES ||
-      Buffer.byteLength(trimmed, 'utf8') > MAX_STRUCTURED_ATTRIBUTE_BYTES
-    ) {
-      return '<redacted>';
-    }
     try {
       const parsed = parseStructuredJson(trimmed);
       if (typeof parsed === 'string') {
-        const clean = sanitizeSerializedAttribute(parsed, context, parent);
+        const clean = sanitizeSerializedAttribute(parsed, context, parent, depth + 1);
         return clean === parsed ? value : JSON.stringify(clean);
       }
       if (isRecord(parsed) || Array.isArray(parsed)) {
         // Parsing can discard earlier duplicate fields that still contain secrets in the source.
-        return JSON.stringify(sanitizeStructuredAttribute(parsed, context, parent));
+        return JSON.stringify(sanitizeStructuredAttribute(parsed, context, parent, depth + 1));
       }
     } catch (error) {
       if (error instanceof RangeError) {
@@ -749,7 +763,7 @@ function sanitizeCredentialText(
   value = redactCredentialLiterals(value);
   const command = value.replace(/\\\r?\n/g, '');
   const curl = context === 'curl' || containsCurl(command);
-  if (curl || command.includes('-')) {
+  if (curl || context === 'cmdkey' || /-|\/pass:/i.test(command)) {
     const redact = argumentRedactor(context, command);
     const masked = command.replace(
       COMMAND_WORDS,
@@ -923,12 +937,20 @@ function containsCurl(text: string, plain = unquoteShellWord(text)) {
 // These programs take search patterns or paths as operands. Treat unknown
 // programs conservatively since they may launch curl (e.g. timeout or sudo).
 const FILE_COMMAND = /(?:^|[/\\])(?:rg|ag|[ef]?grep|findstr|ls)(?:\.exe)?$/i;
+const CMDKEY_EXECUTABLE = /(?:^|[/\\])cmdkey(?:\.exe)?$/i;
 const COMMAND_PREFIX =
   /^(?:\w+=[\s\S]*|-i|--ignore-environment|--|(?:.*[/\\])?(?:env|command|exec|git))$/;
+
+function isCmdkeyExecutable(word: string) {
+  return CMDKEY_EXECUTABLE.test(word.replace(/['"]/g, ''));
+}
 
 function classifyExecutable(word: string, arg = unquoteShellWord(word)) {
   if (COMMAND_PREFIX.test(arg)) {
     return 'start';
+  }
+  if (isCmdkeyExecutable(word)) {
+    return 'cmdkey';
   }
   return FILE_COMMAND.test(arg) || FILE_COMMAND.test(word) ? 'operands' : 'unknown';
 }
@@ -942,13 +964,19 @@ function isCredentialProperty(assignment: string) {
 
 function credentialOption(
   arg: string,
-  curl: boolean,
+  mode: CommandMode | 'start' | 'unknown' | 'expanded' | undefined,
   property: boolean,
 ): { flag: string; header?: boolean } | undefined {
   if (property && isCredentialProperty(arg)) {
     return { flag: '' };
   }
-  if (curl) {
+  if (mode === 'cmdkey') {
+    const flag = /^\/pass:(?=[\s\S])/i.exec(arg)?.[0];
+    if (flag) {
+      return { flag };
+    }
+  }
+  if (mode === 'curl') {
     // curl permits short options without operands before the credential flag.
     const flag =
       /^(?:-[#0-46:aBfgGiIjJklLMnNOpqRsSvVZ]*[uUEbH]|--(?:(?:proxy-)?(?:user|pass|cert|tlspassword|header)|oauth2-bearer|cookie)(?:=|$))/.exec(
@@ -1007,8 +1035,7 @@ function isPrivateCurlHeader(header: string, tail?: string) {
 
 function argumentRedactor(context?: AttributeContext, command?: string) {
   const native = command === undefined;
-  let mode: 'start' | 'unknown' | 'operands' | 'curl' | 'expanded' =
-    context === 'operands' || context === 'curl' ? context : 'start';
+  let mode: CommandMode | 'start' | 'unknown' | 'expanded' = commandMode(context) ?? 'start';
   let next: 'credential' | 'header' | undefined;
   let property = false;
   const redact = { argument, ambiguous: false };
@@ -1037,11 +1064,11 @@ function argumentRedactor(context?: AttributeContext, command?: string) {
     // Withhold ambiguous commands instead of treating a filename as the operand.
     if (command && mode === 'curl') {
       const before = /^([^<>]+)(?!<redacted>$)[<>]/.exec(arg)?.[1];
-      if (before && credentialOption(before, true, property)?.flag === before) {
+      if (before && credentialOption(before, mode, property)?.flag === before) {
         redact.ambiguous = true;
       }
     }
-    const option = credentialOption(arg, mode === 'curl', property);
+    const option = credentialOption(arg, mode, property);
     property = PROPERTY_OPTIONS.has(arg);
     // The preceding flag may have been literal data. Protect this option's
     // operand even when the option itself must be masked as a header.
@@ -1071,7 +1098,7 @@ function argumentRedactor(context?: AttributeContext, command?: string) {
     // In native argv, even a standalone shell operator can be a literal
     // operand. Never let it clear an active credential context.
     if (command === undefined) {
-      return !next && mode !== 'expanded' && mode !== 'curl';
+      return !next && mode !== 'expanded' && mode !== 'curl' && mode !== 'cmdkey';
     }
     // Only the operator in 2>&1, <&1, >|file or &>file belongs to a redirect.
     // Later separators must restore the next program's option semantics.
@@ -1102,18 +1129,21 @@ function argumentRedactor(context?: AttributeContext, command?: string) {
       return;
     }
     const arg = unquoteShellWord(word);
+    if (/\s\/pass:\S/i.test(arg) && /\bcmdkey(?:\.exe)?\s/i.test(arg)) {
+      return '<redacted>'; // A quoted command can hide both the executable and the option.
+    }
     if (mode === 'start') {
       mode = classifyExecutable(word, arg);
+    } else if (mode === 'unknown' && isCmdkeyExecutable(word)) {
+      mode = 'cmdkey';
     }
-    if (containsCurl(word, arg)) {
-      // A quoted shell program can hide both the option and its operand in one word.
-      if (/\s/.test(arg) && arg.includes('-')) {
-        // A private header containing "curl" can still have an ambiguous tail.
-        return redactOption(word, arg, operand === 'header', end) ?? '<redacted>';
-      }
-      if (mode !== 'operands') {
-        mode = 'curl';
-      }
+    const mentionsCurl = containsCurl(word, arg);
+    if (mentionsCurl && /\s/.test(arg) && arg.includes('-')) {
+      // A quoted shell program can hide an option and its operand in one word.
+      return redactOption(word, arg, operand === 'header', end) ?? '<redacted>';
+    }
+    if (mentionsCurl && mode !== 'operands' && mode !== 'cmdkey') {
+      mode = 'curl';
     }
     if (mode === 'curl' && SHELL_EXPANSION.test(arg)) {
       mode = 'expanded';
@@ -1636,24 +1666,28 @@ function sanitizeAttributeByKey(
 }
 
 function attributeContext(key: string, source?: Record<string, unknown>): AttributeContext {
-  const container = credentialContainer(key);
-  if (container) {
-    return container;
-  }
+  return credentialContainer(key) ?? commandArgumentContext(key, source);
+}
+
+function commandArgumentContext(
+  key: string,
+  source?: Record<string, unknown>,
+): CommandMode | 'omit' | undefined {
   const args = /^(.*\.)?(?:argv|args|arguments|command_args)$/i.exec(key);
   if (!args || !source) {
     return;
   }
   // Commands and argument lists can be separate siblings, including process.*
   // attributes. curl takes precedence when different aliases conflict.
-  let context: AttributeContext;
+  let context: CommandMode | undefined;
   const fields = ['command', 'cmd', 'program', 'executable', 'executable.path', 'executable.name'];
   for (const field of fields) {
     const value = source[(args[1] ?? '') + field];
     if (value == null) {
       continue;
     }
-    const words = Array.isArray(value) ? value : [value];
+    const isArgv = Array.isArray(value);
+    const words = isArgv ? value : [value];
     let budget = MAX_STRUCTURED_ATTRIBUTE_BYTES;
     if (words.length > MAX_STRUCTURED_ATTRIBUTE_NODES) {
       return 'omit';
@@ -1665,20 +1699,38 @@ function attributeContext(key: string, source?: Record<string, unknown>): Attrib
       }
       budget -= word.length;
       tail = word;
-      if (containsCurl(word)) {
-        context = 'curl';
-      } else if (context !== 'curl' && classifyExecutable(word) === 'operands') {
-        context = 'operands';
+      const mode = siblingCommandMode(word, isArgv);
+      if (mode === 'curl') {
+        context = mode;
+      } else if (context !== 'curl' && mode) {
+        context = mode;
         break;
       }
     }
     // The operand for a trailing credential option may start the sibling list.
     const last = unquoteShellWord(tail).trimEnd().split(/\s+/).pop();
-    if (last && credentialOption(last, context === 'curl', false)?.flag === last) {
+    if (last && credentialOption(last, context, false)?.flag === last) {
       return 'omit';
     }
   }
   return context;
+}
+
+function siblingCommandMode(word: string, isArgv: boolean): CommandMode | undefined {
+  if (containsCurl(word)) {
+    return 'curl';
+  }
+  const executable = isArgv ? word : (word.matchAll(COMMAND_WORDS).next().value?.[0] ?? word);
+  const mode = classifyExecutable(executable);
+  if (mode === 'cmdkey' || mode === 'operands') {
+    return mode;
+  }
+}
+
+function commandMode(context: AttributeContext): CommandMode | undefined {
+  if (context === 'curl' || context === 'cmdkey' || context === 'operands') {
+    return context;
+  }
 }
 
 function isCredentialParameter(source: StructuredValue, key: string, context?: Container) {
@@ -1766,6 +1818,7 @@ function sanitizeStructuredAttribute(
   value: StructuredValue,
   context?: AttributeContext,
   parent = '',
+  depth = 0,
 ) {
   const budget = { remaining: MAX_STRUCTURED_ATTRIBUTE_NODES };
   let characters = MAX_STRUCTURED_ATTRIBUTE_BYTES;
@@ -1788,7 +1841,7 @@ function sanitizeStructuredAttribute(
       return '<redacted>';
     }
     if (typeof value === 'string') {
-      return sanitizeSerializedAttribute(value, context, parent);
+      return sanitizeSerializedAttribute(value, context, parent, depth);
     }
     if (value instanceof Date) {
       return new Date(Date.prototype.getTime.call(value));
@@ -1822,7 +1875,8 @@ function sanitizeStructuredAttribute(
     const array = Array.isArray(source);
     charge(array ? source.length : 0);
     const target = array ? new Array<unknown>(source.length) : {};
-    const inherited = context === 'operands' || context === 'curl' ? undefined : context;
+    const inherited =
+      context === 'env' || context === 'headers' || context === 'params' ? context : undefined;
     const redactArgument = array ? argumentRedactor(context).argument : undefined;
     const prefix = parent && !array ? parent + '.' : '';
     for (const [key, value] of structuredAttributeEntries(source)) {
@@ -1845,7 +1899,7 @@ function sanitizeStructuredAttribute(
   }
 
   try {
-    const root = copy(value, context, 0, parent);
+    const root = copy(value, context, depth, parent);
     return Buffer.byteLength(JSON.stringify(root), 'utf8') <= MAX_STRUCTURED_ATTRIBUTE_BYTES
       ? root
       : '<redacted>';
@@ -1883,14 +1937,6 @@ function* structuredAttributeEntries(
         yield [key, '<redacted>'];
       }
     }
-  }
-}
-
-function safeJsonStringify(value: unknown): string {
-  try {
-    return JSON.stringify(value) ?? String(value);
-  } catch {
-    return String(value);
   }
 }
 
