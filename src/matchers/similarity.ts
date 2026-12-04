@@ -6,6 +6,7 @@ import {
   callEmbeddingProvider,
   callGradingProvider,
   getAndCheckProvider,
+  getGradingProviderCallOptions,
   getRemoteGradingContext,
   shouldUseRemoteGrading,
 } from './providers';
@@ -116,10 +117,14 @@ async function calculateProviderSimilarity(
   callContext?: CallApiContextParams,
 ): Promise<number | Omit<GradingResult, 'assertion'>> {
   if (metric === 'cosine' && 'callSimilarityApi' in finalProvider) {
+    const options = getGradingProviderCallOptions();
     const similarityResp = await callGradingProvider(
       finalProvider,
       'similarity',
-      () => finalProvider.callSimilarityApi(expected, output),
+      () =>
+        options
+          ? finalProvider.callSimilarityApi(expected, output, options)
+          : finalProvider.callSimilarityApi(expected, output),
       { callContext },
     );
     accumulateTokenUsage(tokensUsed, similarityResp.tokenUsage);
