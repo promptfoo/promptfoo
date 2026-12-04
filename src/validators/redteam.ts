@@ -1,6 +1,7 @@
 import dedent from 'dedent';
 import { z } from 'zod';
 import {
+  AIUC_1_MAPPING,
   ALIASED_PLUGIN_MAPPINGS,
   ALIASED_PLUGINS,
   ALL_STRATEGIES,
@@ -100,6 +101,13 @@ function createPluginIdSchema() {
       }
     }),
     z.string().superRefine((val, ctx) => {
+      if (AIUC_1_MAPPING[val]?.plugins?.length === 0) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `${val} has no built-in tests yet. Select a supported AIUC-1 control or configure a custom policy.`,
+        });
+        return;
+      }
       if (!val.startsWith('file://')) {
         ctx.addIssue({
           code: 'custom',
@@ -417,6 +425,10 @@ export const RedteamConfigSchema = z
       pluginMap.set(key, pluginObject);
     };
 
+    const selectedIds = new Set(
+      data.plugins.map((plugin) => (typeof plugin === 'string' ? plugin : plugin.id)),
+    );
+
     const handleCollectionExpansion = (
       id: Collection,
       config: PluginConfig | undefined,
@@ -424,6 +436,9 @@ export const RedteamConfigSchema = z
       severity?: Severity,
     ) => {
       for (const item of pluginCollections[id]) {
+        if (!config && !severity && selectedIds.has(item)) {
+          continue;
+        }
         const existing = pluginMap.get(`${item}:${JSON.stringify(config)}:${severity || ''}`);
         if (existing?.numTests === undefined) {
           addPlugin(item, config, numTests, severity);
@@ -441,6 +456,12 @@ export const RedteamConfigSchema = z
             };
 
       const expandPlugin = (id: string) => {
+        // A specific plugin (including its configured variants) overrides the preset
+        // regardless of declaration order. Don't also schedule an unconfigured copy.
+        const isAiuc = pluginObj.id === 'aiuc:1' || pluginObj.id.startsWith('aiuc:1:');
+        if (selectedIds.has(id) && (isAiuc || (!pluginObj.config && !pluginObj.severity))) {
+          return;
+        }
         if (COLLECTIONS.includes(id as Collection)) {
           handleCollectionExpansion(
             id as Collection,
@@ -454,10 +475,15 @@ export const RedteamConfigSchema = z
       };
 
       if (ALIASED_PLUGIN_MAPPINGS[pluginObj.id]) {
-        Object.values(ALIASED_PLUGIN_MAPPINGS[pluginObj.id]).forEach(({ plugins, strategies }) => {
+        for (const [control, { plugins, strategies }] of Object.entries(
+          ALIASED_PLUGIN_MAPPINGS[pluginObj.id],
+        )) {
+          if (pluginObj.id === 'aiuc:1' && selectedIds.has(control)) {
+            continue;
+          }
           plugins.forEach(expandPlugin);
           strategies.forEach((strategy) => strategySet.add(strategy as Strategy));
-        });
+        }
       } else if (COLLECTIONS.includes(pluginObj.id as Collection)) {
         handleCollectionExpansion(
           pluginObj.id as Collection,
