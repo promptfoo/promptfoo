@@ -18,7 +18,7 @@ import {
 import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { accumulateNamedMetric } from '../util/namedMetrics';
 import { writeMultipleOutputs } from '../util/output';
-import { getOutputFileFormat } from '../util/outputFormats';
+import { getJsonlOutputPaths } from '../util/outputFormats';
 import { shouldShareResults } from '../util/sharing';
 import { accumulateGradingTokenUsage, accumulateResponseTokenUsage } from '../util/tokenUsageUtils';
 
@@ -31,12 +31,6 @@ export interface RetryCommandOptions {
   maxConcurrency?: number;
   delay?: number;
   share?: boolean;
-}
-
-function getJsonlOutputPaths(outputPath: string | string[] | undefined): string[] {
-  return (Array.isArray(outputPath) ? outputPath : [outputPath]).filter(
-    (path): path is string => typeof path === 'string' && getOutputFileFormat(path) === 'jsonl',
-  );
 }
 
 function assertRetryProviderFilterMatched(
@@ -137,23 +131,33 @@ export async function getErrorResultIds(evalId: string): Promise<string[]> {
   return errorResults.map((r) => r.id);
 }
 
-/**
- * Deletes ERROR results after successful retry.
- * Uses batch delete for better performance.
- */
-export async function deleteErrorResults(resultIds: string[]): Promise<void> {
+/** Delete prior errors, keeping rows whose replacements failed to persist. */
+export async function deleteErrorResults(resultIds: string[], retried?: Eval): Promise<void> {
   if (resultIds.length === 0) {
     return;
   }
 
   const db = await getDb();
+  if (retried?.resultPersistenceFailed) {
+    const { id, testIdx, promptIdx } = evalResultsTable;
+    const previous = await db
+      .select({ id, testIdx, promptIdx })
+      .from(evalResultsTable)
+      .where(inArray(id, resultIds))
+      .all();
+    resultIds = previous
+      .filter((row) => !retried.hasResultPersistenceFailure(row))
+      .map((row) => row.id);
+    if (!resultIds.length) {
+      return;
+    }
+  }
   const affectedEvals = await db
     .selectDistinct({ evalId: evalResultsTable.evalId })
     .from(evalResultsTable)
     .where(inArray(evalResultsTable.id, resultIds))
     .all();
 
-  // Use batch delete with inArray for better performance
   await db.delete(evalResultsTable).where(inArray(evalResultsTable.id, resultIds)).run();
 
   for (const { evalId } of affectedEvals) {
