@@ -802,13 +802,15 @@ defaultTest:
           apiHost: 'embedding-models.openai.azure.com'
 ```
 
-To use one [service principal](#service-principal) for both graders, set `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, and `AZURE_TENANT_ID` in the environment and omit Azure API keys. The `answer-relevance` assertion calls both deployments, so the service principal needs inference access to each resource.
+If both resources belong to the same tenant, set `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, and `AZURE_TENANT_ID` once to share a [service principal](#service-principal). Give it the `Cognitive Services OpenAI User` role on both resources, since `answer-relevance` uses both deployments. Remove any Azure API keys available to the graders, since keys take precedence.
 
-If Azure reports a token tenant mismatch, check which resource hosts each grader deployment, even if your target provider succeeded. Use that resource's subscription ID in the command below and compare the result with `azureTenantId` (or `AZURE_TENANT_ID`).
+If Azure reports a token tenant mismatch, run this command for each grader resource's subscription, even if your target provider succeeded. Compare the subscription's home tenant with the grader's `azureTenantId`, or with `AZURE_TENANT_ID` if the grader doesn't set it.
 
 ```sh
-az account show --subscription '<resource-subscription-id>' --query tenantId --output tsv
+az account show --subscription '<resource-subscription-id>' --query homeTenantId --output tsv
 ```
+
+If `homeTenantId` is empty, check the subscription's directory in the Azure portal. For cross-tenant access, the CLI's `tenantId` can refer to the tenant used to access the subscription.
 
 ### Similarity
 
