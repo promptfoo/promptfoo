@@ -244,14 +244,14 @@ describe('CloudConfig', () => {
         id: '1',
         name: 'Test User',
         email: 'test@example.com',
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: '2026-04-01T00:00:00.000Z',
+        updatedAt: '2026-04-01T00:00:00.000Z',
       },
       organization: {
         id: '1',
         name: 'Test Org',
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: '2026-04-01T00:00:00.000Z',
+        updatedAt: '2026-04-01T00:00:00.000Z',
       },
       app: {
         url: 'https://test.app',
@@ -259,16 +259,8 @@ describe('CloudConfig', () => {
       hasActiveLicense: true,
     };
 
-    function mockTokenResponse(response: typeof mockResponse) {
-      vi.mocked(fetchWithProxy).mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(response),
-        text: () => Promise.resolve(JSON.stringify(response)),
-      } as Response);
-    }
-
     it('should validate token and update config on success', async () => {
-      mockTokenResponse(mockResponse);
+      vi.mocked(fetchWithProxy).mockResolvedValueOnce(Response.json(mockResponse));
 
       const result = await cloudConfigInstance.validateAndSetApiToken(
         'test-token',
@@ -291,16 +283,18 @@ describe('CloudConfig', () => {
       { offsetMs: 0, sharing: false },
       { offsetMs: 1, sharing: false },
     ])(
-      'sets public-cloud sharing to $sharing at cutoff + $offsetMs ms',
+      'sets public-cloud sharing to $sharing at a cutoff offset of $offsetMs ms',
       async ({ offsetMs, sharing }) => {
-        mockTokenResponse({
-          ...mockResponse,
-          hasActiveLicense: false,
-          user: {
-            ...mockResponse.user,
-            createdAt: new Date(SHARING_CUTOFF_DATE.getTime() + offsetMs),
-          },
-        });
+        vi.mocked(fetchWithProxy).mockResolvedValueOnce(
+          Response.json({
+            ...mockResponse,
+            hasActiveLicense: false,
+            user: {
+              ...mockResponse.user,
+              createdAt: new Date(SHARING_CUTOFF_DATE.getTime() + offsetMs).toISOString(),
+            },
+          }),
+        );
 
         const result = await cloudConfigInstance.validateAndSetApiToken(
           'test-token',
@@ -328,13 +322,7 @@ describe('CloudConfig', () => {
       cloudConfigInstance = new CloudConfig();
 
       const { hasActiveLicense: _, ...noLicenseResponse } = mockResponse;
-      const mockFetchResponse = {
-        ok: true,
-        json: () => Promise.resolve(noLicenseResponse),
-        text: () => Promise.resolve(JSON.stringify(noLicenseResponse)),
-      } as Response;
-
-      vi.mocked(fetchWithProxy).mockResolvedValue(mockFetchResponse);
+      vi.mocked(fetchWithProxy).mockResolvedValueOnce(Response.json(noLicenseResponse));
       const setSharingSpy = vi.spyOn(cloudConfigInstance, 'setSharing');
 
       const result = await cloudConfigInstance.validateAndSetApiToken('test-token', CLOUD_API_HOST);
@@ -366,12 +354,7 @@ describe('CloudConfig', () => {
       const restoreEnv = mockProcessEnv({ PROMPTFOO_CLOUD_AUTH_HEADER: 'X-Env-Header' });
       const cloudConfigInstanceWithEnv = new CloudConfig();
 
-      const mockFetchResponse = {
-        ok: true,
-        json: () => Promise.resolve(mockResponse),
-        text: () => Promise.resolve(JSON.stringify(mockResponse)),
-      } as Response;
-      vi.mocked(fetchWithProxy).mockResolvedValue(mockFetchResponse);
+      vi.mocked(fetchWithProxy).mockResolvedValueOnce(Response.json(mockResponse));
 
       await cloudConfigInstanceWithEnv.validateAndSetApiToken('test-token', 'https://test.api');
 
@@ -542,23 +525,6 @@ describe('CloudConfig', () => {
         );
       },
     );
-
-    it('should disable sharing for public cloud host with hasActiveLicense: false after cutoff', async () => {
-      const body = {
-        ...onPremResponse,
-        hasActiveLicense: false,
-        user: { ...onPremResponse.user, createdAt: new Date('2026-04-01T00:00:00Z') },
-      };
-      vi.mocked(fetchWithProxy).mockResolvedValue(makeFetch(body));
-
-      const result = await cloudConfigInstance.validateAndSetApiToken('token', CLOUD_API_HOST);
-
-      expect(result.hasActiveLicense).toBe(false);
-      const lastCall = vi.mocked(writeGlobalConfigPartial).mock.calls.at(-1)?.[0];
-      expect(lastCall).toEqual(
-        expect.objectContaining({ cloud: expect.objectContaining({ sharing: false }) }),
-      );
-    });
 
     it.each([
       CLOUD_API_HOST.toUpperCase(),
