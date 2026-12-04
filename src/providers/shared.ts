@@ -1,5 +1,5 @@
 import { getEnvBool, getEnvInt } from '../envars';
-import { getCallerAbortError } from '../util/fetch/requestSignal';
+import { getCallerAbortError, isCallerAbortError } from '../util/fetch/requestSignal';
 import { loadYaml } from '../util/yamlLoad';
 
 import type {
@@ -52,6 +52,12 @@ export function withResponseCacheMetadata<T extends ProviderResponse | ProviderE
 export function throwIfAborted(signal?: AbortSignal | null): void {
   if (signal?.aborted) {
     throw getCallerAbortError(signal);
+  }
+}
+
+export function rethrowCallerAbort(error: unknown, signal?: AbortSignal | null): void {
+  if (isCallerAbortError(error, signal)) {
+    throwIfAborted(signal);
   }
 }
 
