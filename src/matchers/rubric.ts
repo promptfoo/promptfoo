@@ -923,7 +923,7 @@ export async function runJsonGradingPrompt({
     vars,
     {
       ...providerCallContext,
-      gradingMedia: { hasImages: imageCount > 0, hasAudio: Boolean(audio?.data || audio?.blobRef) },
+      hasGradingMedia: Boolean(imageCount || audio?.data || audio?.blobRef),
     },
     providerPromptConfig,
   );

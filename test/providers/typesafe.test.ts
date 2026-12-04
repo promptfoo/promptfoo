@@ -130,6 +130,7 @@ describe('TypeSafeProvider', () => {
   describe('llm-rubric grading', () => {
     const imageUrl =
       'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jfN0AAAAASUVORK5CYII=';
+    const customTextPrompt = JSON.stringify([{ role: 'user', content: [{ text: 'Describe' }] }]);
 
     it.each<NonNullable<ProviderResponse['audio']>>([
       { data: 'YXVkaW8=', format: 'wav' },
@@ -189,7 +190,7 @@ describe('TypeSafeProvider', () => {
         undefined,
         {
           ...rubricContext('Previous rubric', 'Previous output'),
-          gradingMedia: { hasImages: true, hasAudio: true },
+          hasGradingMedia: true,
         },
       );
 
@@ -197,15 +198,18 @@ describe('TypeSafeProvider', () => {
       expect(lastRequest().body.state).toBe('Thanks!');
     });
 
-    it.each([imageUrl, 'A caption accompanying the image'])(
-      'rejects attached image evidence before requesting a verdict for %s',
-      async (output) => {
+    it.each([
+      { output: imageUrl },
+      { output: 'A caption accompanying the image', rubricPrompt: customTextPrompt },
+    ])(
+      'rejects attached image evidence before requesting a verdict %#',
+      async ({ output, rubricPrompt }) => {
         mockAnswer({ type: 'noul', noul: 0.99 });
 
         const result = await matchesLlmRubric(
           'The image contains a red circle',
           output,
-          { provider: createProvider() },
+          { provider: createProvider(), rubricPrompt },
           {},
           undefined,
           { providerResponse: { output, images: [{ data: imageUrl, mimeType: 'image/png' }] } },
@@ -245,9 +249,12 @@ describe('TypeSafeProvider', () => {
     it.each([
       { inlineData: { mimeType: 'image/png', data: 'aW1hZ2U=' } },
       { fileData: { fileUri: 'gs://fixture/image.png' } },
+      { inline_data: { mime_type: 'audio/wav', data: 'YXVkaW8=' } },
+      { file_data: { mime_type: 'image/png', file_uri: 'gs://fixture/image.png' } },
     ])(
       'rejects Google parts in custom rubric prompts before sending a request',
       async (attachment) => {
+        mockAnswer({ type: 'noul', noul: 0.99 });
         const result = await matchesLlmRubric('Matches the attachment', 'A circle', {
           provider: createProvider(),
           rubricPrompt: JSON.stringify([
@@ -260,42 +267,60 @@ describe('TypeSafeProvider', () => {
       },
     );
 
-    describe.each([
-      { content: ['Custom text-only prompt'] },
-      { content: [{ text: 'Custom text-only prompt' }] },
-    ])('custom text-only rubric prompt %#', ({ content }) => {
-      it('continues grading the output directly', async () => {
-        mockAnswer({ type: 'noul', noul: 0.9 });
-
-        const result = await matchesLlmRubric('Is polite', 'Thanks!', {
-          provider: createProvider(),
-          rubricPrompt: JSON.stringify([{ role: 'user', content }]),
-        });
-
-        expect(result).toMatchObject({ pass: true, score: 0.9 });
-        expect(lastRequest().body.state).toBe('Thanks!');
+    it('rejects YAML chat attachments before sending a request', async () => {
+      mockAnswer({ type: 'noul', noul: 0.99 });
+      const result = await matchesLlmRubric('Matches the attachment', 'A circle', {
+        provider: createProvider(),
+        rubricPrompt: `- role: user
+  content:
+    - type: image_url
+      image_url:
+        url: ${imageUrl}`,
       });
 
-      it('still rejects attached image evidence', async () => {
-        mockAnswer({ type: 'noul', noul: 0.99 });
+      expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+      expect(result.reason).toContain('supports text output only');
+      expect(mockedFetchWithCache).not.toHaveBeenCalled();
+    });
 
-        const result = await matchesLlmRubric(
-          'The image contains a red circle',
-          imageUrl,
-          { provider: createProvider(), rubricPrompt: JSON.stringify([{ role: 'user', content }]) },
-          {},
-          undefined,
-          { providerResponse: { images: [{ data: imageUrl, mimeType: 'image/png' }] } },
-        );
-
-        expect(result).toMatchObject({
-          pass: false,
-          score: 0,
-          metadata: { graderError: true },
-        });
-        expect(result.reason).toContain('supports text output only');
-        expect(mockedFetchWithCache).not.toHaveBeenCalled();
+    it.each([
+      {
+        prompt: [
+          { role: 'user', content: { type: 'audio', mime_type: 'audio/wav', data: 'YXVkaW8=' } },
+        ],
+      },
+      {
+        prompt: {
+          contents: [{ parts: [{ inlineData: { mimeType: 'image/png', data: 'aW1hZ2U=' } }] }],
+        },
+      },
+    ])('rejects native Google media prompt %#', async ({ prompt }) => {
+      mockAnswer({ type: 'noul', noul: 0.99 });
+      const result = await matchesLlmRubric('Matches the attachment', 'A circle', {
+        provider: createProvider(),
+        rubricPrompt: JSON.stringify(prompt),
       });
+
+      expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+      expect(result.reason).toContain('supports text output only');
+      expect(mockedFetchWithCache).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      JSON.stringify([{ role: 'user', content: ['Describe'] }]),
+      customTextPrompt,
+      '- role: user\n  parts:\n    - text: "Describe inline_data without an attachment"',
+      '- role: [unclosed YAML flow sequence',
+    ])('grades the output directly for text and unparseable prompts %#', async (rubricPrompt) => {
+      mockAnswer({ type: 'noul', noul: 0.9 });
+
+      const result = await matchesLlmRubric('Is polite', 'Thanks!', {
+        provider: createProvider(),
+        rubricPrompt,
+      });
+
+      expect(result).toMatchObject({ pass: true, score: 0.9 });
+      expect(lastRequest().body.state).toBe('Thanks!');
     });
 
     it.each(['text', 'input_text', 'output_text'])(

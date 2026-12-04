@@ -24,7 +24,7 @@ import {
   makeNoulOrScoreQuestion,
   resolveDecisionThreshold,
 } from './decisionGrading';
-import { getRequestTimeoutMs } from './shared';
+import { getRequestTimeoutMs, parseChatPrompt } from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -91,35 +91,39 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function hasMediaParts(parts: unknown): boolean {
+function isMediaPart(part: unknown): boolean {
   return (
-    Array.isArray(parts) &&
-    parts.some(
-      (part) =>
-        isPlainObject(part) &&
-        ((typeof part.type === 'string' &&
-          ['image_url', 'input_image', 'image', 'input_audio'].includes(part.type)) ||
-          isPlainObject(part.inlineData) ||
-          isPlainObject(part.fileData)),
-    )
+    isPlainObject(part) &&
+    ((typeof part.type === 'string' &&
+      ['image_url', 'input_image', 'image', 'input_audio', 'audio', 'video'].includes(part.type)) ||
+      isPlainObject(part.inlineData) ||
+      isPlainObject(part.inline_data) ||
+      isPlainObject(part.fileData) ||
+      isPlainObject(part.file_data))
   );
 }
 
+function hasMediaParts(parts: unknown): boolean {
+  return Array.isArray(parts) ? parts.some(isMediaPart) : isMediaPart(parts);
+}
+
 function hasMediaGradingContent(prompt: string): boolean {
+  let parsed: unknown;
   try {
-    const messages: unknown = JSON.parse(prompt);
-    return (
-      Array.isArray(messages) &&
-      messages.some(
-        (message) =>
-          isPlainObject(message) &&
-          (hasMediaParts(message.content) || hasMediaParts(message.parts)),
-      )
-    );
+    parsed = parseChatPrompt<unknown>(prompt, undefined);
   } catch {
-    // Plain-text grading prompts have no structured attachments.
+    // Jev grades the rubric and output directly, even if the prompt is unparseable.
     return false;
   }
+  const messages = isPlainObject(parsed) ? parsed.contents : parsed;
+  return (
+    Array.isArray(messages) &&
+    messages.some(
+      (message) =>
+        isPlainObject(message) &&
+        (isMediaPart(message) || hasMediaParts(message.content) || hasMediaParts(message.parts)),
+    )
+  );
 }
 
 function isFiniteNumber(value: unknown): value is number {
@@ -239,11 +243,7 @@ export class TypeSafeProvider implements ApiProvider {
     // instead of the rendered grading prompt, which is written for a text-generation model.
     if (label === 'llm-rubric' && context?.vars?.rubric !== undefined) {
       // Text-only formatting can omit audio; vars.output can be only a transcript or placeholder.
-      if (
-        context.gradingMedia?.hasImages ||
-        context.gradingMedia?.hasAudio ||
-        hasMediaGradingContent(prompt)
-      ) {
+      if (context.hasGradingMedia || hasMediaGradingContent(prompt)) {
         return {
           error:
             'TypeSafe `llm-rubric` supports text output only; media attachments are not supported.',
