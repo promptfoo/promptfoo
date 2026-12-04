@@ -77,6 +77,18 @@ describe('monkeyPatchFetch', () => {
     });
   });
 
+  it('passes the streaming response body opt-out to the logger', async () => {
+    const response = new Response('data: private', { status: 200 });
+    mockOriginalFetch.mockResolvedValue(response);
+
+    await monkeyPatchFetch('https://example.com/api', { omitResponseBodyFromLogs: true });
+
+    expect(logRequestResponse).toHaveBeenCalledWith(
+      expect.objectContaining({ response, omitResponseBody: true }),
+    );
+    expect(mockOriginalFetch.mock.calls[0][1]).not.toHaveProperty('omitResponseBodyFromLogs');
+  });
+
   it('should not log requests to excluded endpoints', async () => {
     const mockResponse = createMockResponse({ ok: true, status: 200 });
     mockOriginalFetch.mockResolvedValue(mockResponse);
