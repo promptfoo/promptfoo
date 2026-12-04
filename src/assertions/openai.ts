@@ -15,6 +15,25 @@ function isWrappedToolCall(item: unknown): item is Record<string, unknown> {
   );
 }
 
+function retainWrappedToolCall(item: unknown) {
+  if (!isWrappedToolCall(item)) {
+    return item;
+  }
+  const call = item.function;
+  // The validator also accepts legacy function_call envelopes. Retain only the
+  // selected wrapper fields so an embedded alias cannot replace their values.
+  return {
+    type: item.type,
+    function:
+      call !== null && typeof call === 'object'
+        ? {
+            name: 'name' in call ? call.name : undefined,
+            arguments: 'arguments' in call ? call.arguments : undefined,
+          }
+        : call,
+  };
+}
+
 function collectRawToolCalls(responseItems: unknown[], declarationsOnly: boolean) {
   return responseItems
     .flatMap((item) => {
@@ -96,7 +115,7 @@ export const handleIsValidOpenAiToolsCall = async ({
   const additionalToolCalls = [
     ...collectRawToolCalls(responseItems, declarationsOnly),
     ...metadataDeclarations,
-  ];
+  ].map(retainWrappedToolCall);
   const retainedToolCalls: unknown[] | undefined = Array.isArray(
     providerResponse.metadata?.functionToolCalls,
   )
@@ -227,12 +246,9 @@ export const handleIsValidOpenAiToolsCall = async ({
     const functions = tools
       .filter((tool) => tool.type === 'function')
       .map((tool) => ('function' in tool ? tool.function : tool));
-    for (const toolOutput of toolsOutput) {
-      // The shared validator also handles legacy envelopes. Pass the payload
-      // selected by the modern wrapper so an embedded alias cannot override it.
-      const { name, arguments: args } = toolOutput.function;
-      validateFunctionCall({ name, arguments: args }, functions, test.vars);
-    }
+    toolsOutput.forEach((toolOutput) => {
+      validateFunctionCall(toolOutput.function, functions, test.vars);
+    });
     return verdict(true, 'Assertion passed');
   } catch (err) {
     return toolCallErrorVerdict(assertion, inverse, err, 'OpenAI tools call');
