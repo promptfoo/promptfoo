@@ -2,11 +2,16 @@ import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { doValidate, validateCommand } from '../../src/commands/validate';
 import logger from '../../src/logger';
+import { shouldGenerateRemote } from '../../src/redteam/remoteGeneration';
 import { ConfigResolutionError, resolveConfigs } from '../../src/util/config/load';
 
 import type { UnifiedConfig } from '../../src/types/index';
 
 vi.mock('../../src/logger');
+vi.mock('../../src/redteam/remoteGeneration', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/redteam/remoteGeneration')>()),
+  shouldGenerateRemote: vi.fn(() => false),
+}));
 vi.mock('../../src/util/config/load', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/util/config/load')>()),
   resolveConfigs: vi.fn(),
@@ -164,6 +169,36 @@ describe('Validate Command Exit Codes', () => {
       );
       expect(process.exitCode).toBe(1);
     });
+
+    it.each(['systemPrompt', 'testGenerationInstructions'])(
+      'rejects remote generation with oversized %s',
+      async (field) => {
+        vi.mocked(shouldGenerateRemote).mockReturnValueOnce(true);
+        const oversized = 'a'.repeat(30_000);
+        const systemPrompt = field === 'systemPrompt' ? oversized : 'short';
+        vi.mocked(resolveConfigs).mockResolvedValue({
+          config: {
+            prompts: ['test prompt'],
+            providers: ['test-provider'],
+            redteam: {
+              testGenerationInstructions:
+                field === 'testGenerationInstructions' ? oversized : undefined,
+              plugins: [{ id: 'prompt-extraction', config: { systemPrompt } }],
+            },
+          } as UnifiedConfig,
+          testSuite: {
+            prompts: [{ raw: 'test prompt', label: 'test' }],
+            providers: [{ id: () => 'test-provider', callApi: async () => ({}) }],
+          },
+          basePath: '/test',
+        });
+
+        await doValidate({ config: ['redteam-config.yaml'] }, defaultConfig, defaultConfigPath);
+        expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('prompt-extraction'));
+        expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('30000'));
+        expect(process.exitCode).toBe(1);
+      },
+    );
   });
 
   describe('Command registration', () => {

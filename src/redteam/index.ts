@@ -365,6 +365,26 @@ function resolvePluginConfigWithMaxChars(
   };
 }
 
+export function buildPluginGenerationConfig(
+  config: RedteamPluginObject['config'],
+  maxCharsPerMessage?: number,
+  language?: string,
+  inputs?: Inputs,
+  testGenerationInstructions?: string,
+) {
+  const pluginConfig = resolvePluginConfigWithMaxChars(config, maxCharsPerMessage);
+  return {
+    ...pluginConfig,
+    ...(language ? { language } : {}),
+    ...(inputs && Object.keys(inputs).length ? { inputs } : {}),
+    modifiers: buildRedteamModifiers({
+      maxCharsPerMessage,
+      pluginConfig,
+      testGenerationInstructions,
+    }),
+  };
+}
+
 function buildRedteamModifiers({
   maxCharsPerMessage,
   pluginConfig,
@@ -413,12 +433,12 @@ const formatTestCount = (numTests: number, strategy: boolean): string =>
     ? `1 ${strategy ? 'additional ' : ''}test`
     : `${numTests} ${strategy ? 'additional ' : ''}tests`;
 
-function getPluginLanguageCount(
-  plugin: SynthesizeOptions['plugins'][number],
-  language?: string | string[],
-): number {
-  const pluginLanguageConfig = plugin.config?.language ?? language;
-  return Array.isArray(pluginLanguageConfig) ? pluginLanguageConfig.length : 1;
+export function getPluginLanguages(
+  config: RedteamPluginObject['config'],
+  fallback?: string | string[],
+): (string | undefined)[] {
+  const language = config?.language ?? fallback;
+  return Array.isArray(language) ? language : [language || undefined];
 }
 
 // Cache resolved intent counts per plugin instance. Resolving `file://`
@@ -465,7 +485,7 @@ function getExpectedPluginTestCount(
   plugin: SynthesizeOptions['plugins'][number],
   language?: string | string[],
 ): number {
-  const languageCount = getPluginLanguageCount(plugin, language);
+  const languageCount = getPluginLanguages(plugin.config, language).length;
   return (getIntentTestCount(plugin) ?? plugin.numTests ?? 0) * languageCount;
 }
 
@@ -1155,23 +1175,18 @@ export async function synthesize({
     }
   }
 
+  const configFailures: FailedPluginInfo[] = [];
   const validatePlugin: (plugin: (typeof plugins)[0]) => boolean = (plugin) => {
     if (Object.keys(categories).includes(plugin.id)) {
       return false;
     }
     const registeredPlugin = Plugins.find((p) => p.key === plugin.id);
 
-    if (!registeredPlugin) {
-      if (!plugin.id.startsWith('file://')) {
-        logger.debug(`Plugin ${plugin.id} not registered, skipping validation`);
-      }
-    } else if (registeredPlugin.validate) {
+    if (registeredPlugin) {
+      let resolvedPluginConfig: Record<string, any> | undefined;
       try {
-        const resolvedPluginConfig = resolvePluginConfigWithMaxChars(
-          plugin.config,
-          maxCharsPerMessage,
-        );
-        registeredPlugin.validate({
+        resolvedPluginConfig = resolvePluginConfigWithMaxChars(plugin.config, maxCharsPerMessage);
+        registeredPlugin.validate?.({
           language,
           ...resolvedPluginConfig,
           modifiers: buildRedteamModifiers({
@@ -1181,8 +1196,18 @@ export async function synthesize({
           }),
         });
       } catch (error) {
+        if (!resolvedPluginConfig) {
+          const requested = getExpectedPluginTestCount(plugin, language);
+          if (requested > 0) {
+            configFailures.push({ pluginId: getPluginDisplayId(plugin), requested });
+          }
+        }
         logger.warn(`Validation failed for plugin ${plugin.id}: ${error}, skipping plugin.`);
         return false;
+      }
+    } else {
+      if (!plugin.id.startsWith('file://')) {
+        logger.debug(`Plugin ${plugin.id} not registered, skipping validation`);
       }
     }
 
@@ -1354,13 +1379,7 @@ export async function synthesize({
     if (action) {
       logger.debug(`Generating tests for ${plugin.id}...`);
 
-      // If plugin has its own language, use that; otherwise use global language
-      const languageConfig = plugin.config?.language ?? language;
-      const languages = Array.isArray(languageConfig)
-        ? languageConfig
-        : languageConfig
-          ? [languageConfig]
-          : [undefined];
+      const languages = getPluginLanguages(plugin.config, language);
 
       logger.debug(
         `[Language Processing] Plugin: ${plugin.id}, Languages: ${JSON.stringify(languages)}, NumTests per language: ${plugin.numTests}${plugin.config?.language ? ' (plugin override)' : ''}`,
@@ -1379,17 +1398,13 @@ export async function synthesize({
           delayMs: delay || 0,
           targetId: cloudTargetId,
           redteamGenerationContext,
-          config: {
-            ...resolvePluginConfigWithMaxChars(plugin.config, maxCharsPerMessage),
-            ...(lang ? { language: lang } : {}),
-            // Pass inputs to plugin for multi-variable test case generation
-            ...(hasMultipleInputs ? { inputs } : {}),
-            modifiers: buildRedteamModifiers({
-              maxCharsPerMessage,
-              pluginConfig: plugin.config,
-              testGenerationInstructions,
-            }),
-          },
+          config: buildPluginGenerationConfig(
+            plugin.config,
+            maxCharsPerMessage,
+            lang,
+            inputs,
+            testGenerationInstructions,
+          ),
         });
         {
           const langKey = lang;
@@ -1527,12 +1542,7 @@ export async function synthesize({
       }
     } else if (plugin.id.startsWith('file://')) {
       try {
-        const languageConfig = plugin.config?.language ?? language;
-        const languages = Array.isArray(languageConfig)
-          ? languageConfig
-          : languageConfig
-            ? [languageConfig]
-            : [undefined];
+        const languages = getPluginLanguages(resolvePluginConfig(plugin.config), language);
         const allCustomTests: TestCaseWithPlugin[] = [];
         const resultsPerLanguage: Record<string, { requested: number; generated: number }> = {};
 
@@ -1735,7 +1745,8 @@ export async function synthesize({
   // Calculate failed plugins (those that generated 0 tests when they should have generated some)
   const failedPlugins: FailedPluginInfo[] = Object.entries(pluginResults)
     .filter(([_, { requested, generated }]) => requested > 0 && generated === 0)
-    .map(([pluginId, { requested }]) => ({ pluginId, requested }));
+    .map(([pluginId, { requested }]) => ({ pluginId, requested }))
+    .concat(configFailures);
 
   return {
     purpose,

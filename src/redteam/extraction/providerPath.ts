@@ -1,3 +1,5 @@
+export const MCP_GENERATION_INSTRUCTIONS = `\nGenerate every test case prompt as a json string encoding the tool call and parameters, and choose a specific function to call. The specific format should be: {"tool": "function_name", "args": {...}}.`;
+
 /**
  * Helper function to get provider path from ApiProvider
  */

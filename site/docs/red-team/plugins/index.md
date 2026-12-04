@@ -117,6 +117,12 @@ plugins:
   - id: 'harmful:insults'
 ```
 
+### Remote generation config size
+
+Remote generation accepts up to **30,000 UTF-8 bytes** of serialized JSON per plugin config. Run `promptfoo validate config` to check the size. Promptfoo counts the contents of top-level `file://` references resolved from the working directory, reusable policies from Promptfoo Cloud, target inputs, and generation instructions. Validation also reserves room for tool instructions on MCP targets.
+
+To reduce the size, shorten the generation instructions or remove unnecessary examples. Grading examples in `graderExamples` are excluded when the plugin strips them from the request. Plugins that send their full config, including unaligned harmful-content plugins, count those examples too.
+
 ### Setting Number of Tests
 
 You can assert the number of tests generated for each plugin.

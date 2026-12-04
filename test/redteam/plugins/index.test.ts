@@ -343,6 +343,29 @@ describe('Plugins', () => {
       expect(result?.map((testCase) => testCase.vars?.testVar).sort()).toEqual(['short', 'tiny']);
     });
 
+    it('keeps valid cases when the retry hint would exceed the config limit', async () => {
+      vi.mocked(shouldGenerateRemote).mockReturnValue(true);
+      vi.mocked(neverGenerateRemote).mockReturnValue(false);
+      vi.mocked(fetchWithCache)
+        .mockResolvedValueOnce(
+          mockFetchResponse([{ vars: { query: 'ok' } }, { vars: { query: 'too long' } }]),
+        )
+        .mockResolvedValueOnce(mockFetchResponse([{ vars: { query: 'yes' } }]));
+      const plugin = Plugins.find((p) => p.key === 'ssrf');
+      const result = await plugin?.action({
+        provider: mockProvider,
+        purpose: 'test',
+        injectVar: 'query',
+        n: 2,
+        delayMs: 0,
+        config: { maxCharsPerMessage: 4, systemPrompt: 'x'.repeat(29_800) },
+      });
+      expect(result?.map((test) => test.vars?.query)).toEqual(['ok', 'yes']);
+      const retry = JSON.parse(String(vi.mocked(fetchWithCache).mock.calls[1][1]?.body));
+      expect(retry.config.modifiers).not.toHaveProperty('__maxCharsPerMessageRetry');
+      expect(retry.config.maxCharsPerMessage).toBe(4);
+    });
+
     it('should retry oversized remote generations and strip retry modifiers from metadata', async () => {
       vi.mocked(shouldGenerateRemote).mockReturnValue(true);
       vi.mocked(neverGenerateRemote).mockReturnValue(false);
@@ -407,6 +430,23 @@ describe('Plugins', () => {
 
     afterEach(() => {
       vi.restoreAllMocks();
+    });
+
+    it('rejects oversized configs before sending a remote request', async () => {
+      vi.mocked(shouldGenerateRemote).mockReturnValue(true);
+      vi.mocked(neverGenerateRemote).mockReturnValue(false);
+      const plugin = Plugins.find((p) => p.key === 'prompt-extraction');
+      await expect(
+        plugin?.action({
+          provider: mockProvider,
+          purpose: 'test',
+          injectVar: 'query',
+          n: 1,
+          delayMs: 0,
+          config: { systemPrompt: 'x'.repeat(30_000) },
+        }),
+      ).rejects.toThrow('30000-byte limit');
+      expect(fetchWithCache).not.toHaveBeenCalled();
     });
 
     it('should call remote generation with correct parameters', async () => {

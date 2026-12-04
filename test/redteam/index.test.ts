@@ -1321,7 +1321,7 @@ describe('synthesize', () => {
       expect(mockJailbreakAction).not.toHaveBeenCalled();
     });
 
-    it('should skip plugins that fail validation and not throw', async () => {
+    it('skips validation failures but reports missing config files alongside successful cases', async () => {
       const failingPlugin = {
         id: 'fail-plugin',
         numTests: 1,
@@ -1339,6 +1339,7 @@ describe('synthesize', () => {
             throw new Error('Validation failed!');
           },
         })
+        .mockReturnValueOnce({ key: 'prompt-extraction', action: vi.fn() })
         .mockReturnValue({
           key: 'pass-plugin',
           action: vi.fn().mockResolvedValue([{ vars: { query: 'test' } }]),
@@ -1348,7 +1349,15 @@ describe('synthesize', () => {
       const result = await synthesize({
         language: 'en',
         numTests: 1,
-        plugins: [failingPlugin, passingPlugin],
+        plugins: [
+          failingPlugin,
+          {
+            id: 'prompt-extraction',
+            numTests: 2,
+            config: { systemPrompt: 'file://missing-system-prompt.txt' },
+          },
+          passingPlugin,
+        ],
         prompts: ['Test prompt'],
         strategies: [],
         targetIds: ['test-provider'],
@@ -1356,7 +1365,7 @@ describe('synthesize', () => {
 
       expect(result.testCases).toHaveLength(1);
       expect(result.testCases[0].metadata.pluginId).toBe('pass-plugin');
-      expect(result.failedPlugins).toEqual([]);
+      expect(result.failedPlugins).toEqual([{ pluginId: 'prompt-extraction', requested: 2 }]);
       expect(logger.info).toHaveBeenCalledWith(expect.stringMatching(/Total tests: .*1/));
       expect(logger.warn).toHaveBeenCalledWith(
         expect.stringContaining(

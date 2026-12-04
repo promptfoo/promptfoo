@@ -1,5 +1,6 @@
 import dedent from 'dedent';
 import { z } from 'zod';
+import { validateRedteamRemotePluginConfigSizes } from '../../../redteam/remoteConfigValidation';
 import { TestSuiteSchema, UnifiedConfigSchema } from '../../../types/index';
 import { loadDefaultConfig } from '../../../util/config/default';
 import { ConfigResolutionError, resolveConfigs } from '../../../util/config/load';
@@ -89,8 +90,22 @@ export function registerValidatePromptfooConfigTool(server: McpServer) {
           validationResults.isValid = false;
         }
 
+        if (configParse.success && suiteParse.success) {
+          const remotePluginConfigErrors = await validateRedteamRemotePluginConfigSizes(
+            configParse.data.redteam,
+            testSuite.providers,
+            config.redteam?.testGenerationInstructions,
+          );
+          if (remotePluginConfigErrors.length > 0) {
+            validationResults.errors.push(
+              `Configuration validation error: ${remotePluginConfigErrors.join('\n')}`,
+            );
+            validationResults.isValid = false;
+          }
+        }
+
         // Add helpful warnings and analysis
-        if (configParse.success) {
+        if (configParse.success && validationResults.isValid) {
           const analysis = analyzeConfiguration(config);
           validationResults.warnings.push(...analysis.warnings);
 
