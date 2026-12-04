@@ -95,6 +95,7 @@ interface HydraMetadata extends BaseRedteamMetadata {
     inputVars?: Record<string, string>;
   }>;
   totalSuccessfulAttacks?: number;
+  codingAgentTurnId?: string;
   storedGraderResult?: GradingResult;
   redteamHistory: Array<{
     prompt: string;
@@ -1090,6 +1091,9 @@ export class HydraProvider implements ApiProvider {
           stopReason,
           successfulAttacks,
           totalSuccessfulAttacks: successfulAttacks.length,
+          ...(lastTargetResponse?.metadata?.codingAgentTurnId && {
+            codingAgentTurnId: lastTargetResponse.metadata.codingAgentTurnId,
+          }),
           storedGraderResult,
           redteamHistory,
           sessionIds,

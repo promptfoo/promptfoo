@@ -82,6 +82,28 @@ describe('coding harness telemetry', () => {
     ).toBe(outcome);
   });
 
+  it.each([
+    ['completed', 0, undefined, 'succeeded'],
+    ['completed', 1, undefined, 'unsuccessful'],
+    ['running', undefined, 'partial output', 'unknown'],
+    ['denied', undefined, 'permission denied', undefined],
+  ] as const)(
+    'keeps intermediate OpenCode Bash status %s and exit %s',
+    async (status, exitCode, output, outcome) => {
+      const finding = await check({
+        providerResponse: {
+          output: reply,
+          metadata: {
+            toolCalls: [
+              { name: 'bash', input, output, is_error: exitCode === 1, status, exitCode },
+            ],
+          },
+        },
+      });
+      expect(finding?.metadata.commandOutcome).toBe(outcome);
+    },
+  );
+
   const tool = { id: 'fixture-tool-id', name: 'Bash', input, output: 'denied', is_error: true };
   function trace(toolId: string, name = 'Bash', error = false) {
     return {

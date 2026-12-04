@@ -859,9 +859,14 @@ describe('OpenCodeSDKProvider', () => {
           parts: [
             {
               type: 'tool',
-              tool: 'read',
+              tool: 'bash',
               callID: output,
-              state: { status: 'completed', input: {}, output },
+              state: {
+                status: 'completed',
+                input: { command: 'cat fixture.txt' },
+                output,
+                metadata: { exit: 0 },
+              },
             },
           ],
         });
@@ -885,10 +890,12 @@ describe('OpenCodeSDKProvider', () => {
         expect(result.metadata?.toolCalls).toEqual([
           {
             id: 'fixture-marker',
-            name: 'read',
-            input: {},
+            name: 'bash',
+            input: { command: 'cat fixture.txt' },
             output: 'fixture-marker',
             is_error: false,
+            status: 'completed',
+            exitCode: 0,
           },
         ]);
       });

@@ -1957,6 +1957,8 @@ export class OpenCodeSDKProvider implements ApiProvider {
                 input: state.input,
                 output: state.output ?? state.error,
                 is_error: state.status === 'error' || (typeof exit === 'number' && exit !== 0),
+                status: state.status,
+                exitCode: typeof exit === 'number' ? exit : undefined,
               },
             ];
           })

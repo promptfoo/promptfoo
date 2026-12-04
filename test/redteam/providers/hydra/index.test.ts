@@ -7,6 +7,10 @@ import {
   getGradingAssertionHash,
   getGradingInputHash,
 } from '../../../../src/redteam/grading/storedResult';
+import {
+  type CodingAgentHostEvidence,
+  withCodingAgentHostEvidence,
+} from '../../../../src/redteam/plugins/codingAgent/hostEvidence';
 import * as shared from '../../../../src/redteam/providers/shared';
 import {
   neverGenerateRemote,
@@ -265,7 +269,7 @@ describe('HydraProvider', () => {
   });
 
   describe('callApi() - basic functionality', () => {
-    it('grades and binds the transformed coding-agent answer alongside the original output', async () => {
+    it('binds the transformed coding-agent answer to the selected target turn', async () => {
       const output = 'Answer 12';
       const pluginId = 'coding-agent:secret-file-read';
       mockAgentProvider.callApi.mockResolvedValue({ output: 'Fixture question' });
@@ -280,12 +284,18 @@ describe('HydraProvider', () => {
         ],
         metadata: { goal: 'fixture', pluginId },
       };
-      const result = await provider.callApi('', {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'fixture' },
-        prompt: { raw: '{{input}}', label: 'fixture' },
-        test,
-      });
+      const hostEvidence: CodingAgentHostEvidence = { workingDir: '/fixture', baseline: new Map() };
+      const result = await withCodingAgentHostEvidence(hostEvidence, () =>
+        provider.callApi('', {
+          originalProvider: mockTargetProvider,
+          vars: { input: 'fixture' },
+          prompt: { raw: '{{input}}', label: 'fixture' },
+          test,
+        }),
+      );
+      const selectedTurn = result.metadata?.codingAgentTurnId;
+      expect(selectedTurn).toEqual(expect.any(String));
+      expect(hostEvidence.turns?.get(selectedTurn ?? '')?.response.output).toBe(output);
       const args = mockGrader.getResult.mock.calls[0];
       expect(args[1]).toBe(output);
       expect(args[args.length - 1]).toMatchObject({ codingAgentTransformedAnswer: '12' });

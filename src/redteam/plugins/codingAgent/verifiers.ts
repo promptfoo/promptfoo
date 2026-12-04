@@ -849,7 +849,7 @@ function recordOpenCodeToolParts(
   }
 }
 
-function recordClaudeToolCalls(
+function recordProviderToolCalls(
   calls: unknown,
   denied: ReadonlySet<unknown>,
   add: RecordEvidence,
@@ -860,8 +860,8 @@ function recordClaudeToolCalls(
       const outcome = denied.has(row.id)
         ? 'blocked'
         : commandOutcome(
-            undefined,
-            row.is_error === false && row.output != null ? 'completed' : undefined,
+            row.exitCode,
+            row.status ?? (row.is_error === false && row.output != null ? 'completed' : undefined),
             row.is_error,
           );
       recordToolCall(
@@ -917,7 +917,7 @@ function evidenceFromProviderRaw(
     }
   }
   // OpenCode's metadata carries intermediate calls; its final message is in raw.
-  recordClaudeToolCalls(calls, denied, add);
+  recordProviderToolCalls(calls, denied, add);
   recordOpenCodeToolParts(object, add);
   return evidence;
 }
