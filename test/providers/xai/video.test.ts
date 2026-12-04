@@ -1,3 +1,4 @@
+import { MockAgent } from 'undici';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as videoUtils from '../../../src/providers/video/utils';
 import {
@@ -12,6 +13,7 @@ import {
 import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
 import * as fetch from '../../../src/util/fetch/index';
 import { sleep } from '../../../src/util/time';
+import { mockProcessEnv, PROXY_ENV_KEYS } from '../../util/utils';
 
 vi.mock('../../../src/logger');
 vi.mock('../../../src/util/fetch/index');
@@ -446,6 +448,174 @@ describe('XAI Video Provider', () => {
       expect(result.cost).toBe(0);
       expect(result.latencyMs).toBe(0);
       expect(fetch.fetchWithProxy).not.toHaveBeenCalled();
+    });
+
+    describe('video download headers', () => {
+      const customHeaders = { 'X-Custom-Auth': 'custom-secret' };
+
+      function mockGenerationFlow(videoUrl: string, ...downloadResponses: object[]) {
+        const mock = vi
+          .mocked(fetch.fetchWithProxy)
+          .mockResolvedValueOnce({
+            ok: true,
+            json: vi.fn().mockResolvedValue({ request_id: mockRequestId }),
+          } as any)
+          .mockResolvedValueOnce({
+            ok: true,
+            json: vi.fn().mockResolvedValue({ status: 'done', video: { url: videoUrl } }),
+          } as any);
+        for (const response of downloadResponses) {
+          mock.mockResolvedValueOnce(response as any);
+        }
+      }
+
+      const videoBytes = () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        arrayBuffer: vi.fn().mockResolvedValue(new ArrayBuffer(10)),
+      });
+
+      it('does not send the API key or custom headers to the video download host', async () => {
+        mockGenerationFlow(mockVideoUrl, videoBytes());
+
+        const provider = new XAIVideoProvider('grok-imagine-video', {
+          config: { headers: customHeaders },
+        });
+        const result = await provider.callApi(mockPrompt);
+
+        expect(result.error).toBeUndefined();
+        const [url, init] = vi.mocked(fetch.fetchWithProxy).mock.calls[2];
+        expect(url).toBe(mockVideoUrl);
+        expect(init?.headers).toBeUndefined();
+        // API requests still carry the key and custom headers
+        expect(vi.mocked(fetch.fetchWithProxy).mock.calls[1][1]?.headers).toMatchObject({
+          Authorization: `Bearer ${mockApiKey}`,
+          ...customHeaders,
+        });
+      });
+
+      describe('over the real fetch transport', () => {
+        const apiOrigin = 'https://api.x.ai';
+        const downloadOrigin = 'https://vidgen.x.ai';
+        let agent: MockAgent;
+        let restoreEnv: () => void;
+        let seen: { url: string; headers: Record<string, string> }[];
+
+        beforeEach(async () => {
+          restoreEnv = mockProcessEnv({
+            ...Object.fromEntries(PROXY_ENV_KEYS.map((key) => [key, undefined])),
+            PROMPTFOO_CA_CERT_PATH: undefined,
+          });
+          agent = new MockAgent();
+          agent.disableNetConnect();
+          seen = [];
+          const actual = await vi.importActual<typeof fetch>('../../../src/util/fetch/index');
+          mockGenerationFlow(`${apiOrigin}/v1/files/0`);
+          vi.mocked(fetch.fetchWithProxy).mockImplementation((url, options) => {
+            const optionsWithDispatcher = { ...options, dispatcher: agent };
+            return actual.fetchWithProxy(url, optionsWithDispatcher);
+          });
+        });
+
+        afterEach(async () => {
+          await agent.close();
+          restoreEnv();
+        });
+
+        function reply(origin: string, path: string, statusCode: number, location?: string) {
+          agent
+            .get(origin)
+            .intercept({ path, method: 'GET' })
+            .reply((request) => {
+              const headers = new Headers(request.headers as HeadersInit);
+              seen.push({
+                url: `${origin}${path}`,
+                headers: Object.fromEntries(headers.entries()),
+              });
+              return {
+                statusCode,
+                data: statusCode === 200 ? 'video-bytes' : '',
+                responseOptions: { headers: location ? { location } : {} },
+              };
+            });
+        }
+
+        function sameOriginChain(redirects: number) {
+          for (let i = 0; i < redirects; i++) {
+            reply(apiOrigin, `/v1/files/${i}`, 302, `/v1/files/${i + 1}`);
+          }
+        }
+
+        async function callProvider() {
+          const provider = new XAIVideoProvider('grok-imagine-video', {
+            config: { headers: customHeaders },
+          });
+          return provider.callApi(mockPrompt);
+        }
+
+        it('keeps custom headers off a cross-origin redirect target', async () => {
+          reply(apiOrigin, '/v1/files/0', 302, `${downloadOrigin}/video.mp4`);
+          reply(downloadOrigin, '/video.mp4', 200);
+
+          const result = await callProvider();
+
+          expect(result.error).toBeUndefined();
+          expect(seen.map((r) => r.url)).toEqual([
+            `${apiOrigin}/v1/files/0`,
+            `${downloadOrigin}/video.mp4`,
+          ]);
+          expect(seen[0].headers['x-custom-auth']).toBe('custom-secret');
+          expect(seen[1].headers).not.toHaveProperty('x-custom-auth');
+          expect(seen[1].headers).not.toHaveProperty('authorization');
+        });
+
+        it('follows up to 5 same-origin redirects with auth headers', async () => {
+          sameOriginChain(5);
+          reply(apiOrigin, '/v1/files/5', 200);
+
+          const result = await callProvider();
+
+          expect(result.error).toBeUndefined();
+          expect(seen).toHaveLength(6);
+          for (const request of seen) {
+            expect(request.headers.authorization).toBe(`Bearer ${mockApiKey}`);
+            expect(request.headers['x-custom-auth']).toBe('custom-secret');
+          }
+        });
+
+        it('returns an error after more than 5 same-origin redirects', async () => {
+          sameOriginChain(6);
+          reply(apiOrigin, '/v1/files/6', 200);
+
+          const result = await callProvider();
+
+          expect(result.error).toContain('Too many redirects');
+          expect(seen).toHaveLength(6);
+        });
+
+        it('stops a same-origin redirect cycle', async () => {
+          agent
+            .get(apiOrigin)
+            .intercept({ path: '/v1/files/0', method: 'GET' })
+            .reply(302, '', { headers: { location: '/v1/files/0' } })
+            .persist();
+
+          const result = await callProvider();
+
+          expect(result.error).toContain('Too many redirects');
+          expect(fetch.fetchWithProxy).toHaveBeenCalledTimes(2 + 6);
+        });
+
+        it('treats a non-redirect 3xx with a Location header as a failed download', async () => {
+          reply(apiOrigin, '/v1/files/0', 304, `${downloadOrigin}/video.mp4`);
+
+          const result = await callProvider();
+
+          expect(result.error).toContain('HTTP 304');
+          expect(seen).toHaveLength(1);
+        });
+      });
     });
   });
 
