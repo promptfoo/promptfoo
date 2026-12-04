@@ -425,6 +425,46 @@ describe('matchesContextFaithfulness', () => {
     expect(graderPrompt).not.toContain(rawContext);
   });
 
+  const header = 'Final verdict for each statement in order:';
+  it.each([
+    `${header} No, yesterday the user said yes. Yes.`,
+    `${header} 1. Yes.\n2. No.`,
+    `${header} Yes\nNo`,
+    `${header} 1) No\n2) Yes`,
+    `**${header}**\nYes. No.`,
+  ])('scores each final verdict once: %s', async (verdicts) => {
+    vi.spyOn(DefaultGradingProvider, 'callApi')
+      .mockReset()
+      .mockResolvedValueOnce(createOutputResponse('Statement 1\nStatement 2'))
+      .mockResolvedValueOnce(createOutputResponse(verdicts));
+
+    await expect(
+      matchesContextFaithfulness('Query', 'Output', 'Context', 0.5),
+    ).resolves.toMatchObject({
+      pass: true,
+      score: 0.5,
+    });
+  });
+
+  it('should reject numbered final-answer output that contains no yes/no verdicts', async () => {
+    const callApiSpy = vi.spyOn(DefaultGradingProvider, 'callApi');
+    callApiSpy.mockReset();
+    callApiSpy
+      .mockResolvedValueOnce(createOutputResponse('Statement 1\nStatement 2'))
+      .mockResolvedValueOnce(
+        createOutputResponse('Final verdict for each statement in order: 1. 2.'),
+      );
+
+    await expect(
+      matchesContextFaithfulness('Query', 'Output', 'Context', DEFAULT_RAG_ASSERTION_THRESHOLD),
+    ).resolves.toMatchObject({
+      pass: false,
+      score: 0,
+      reason: 'Could not parse context-faithfulness verdicts',
+      metadata: { graderError: true },
+    });
+  });
+
   describe('Array Context Support', () => {
     it('should handle array of context chunks', async () => {
       const query = 'What is the capital of France?';
