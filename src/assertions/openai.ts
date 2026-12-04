@@ -15,58 +15,49 @@ export const handleIsValidOpenAiToolsCall = async ({
   const verdict = (valid: boolean, reason: string) =>
     toolCallVerdict(assertion, inverse, valid, reason, 'OpenAI tools call');
 
-  // Text may explain a failed call, but cannot prove that a tool ran.
-  let outputStr: string;
+  let toolsOutput: unknown = output;
+  let text: string | undefined;
   if (typeof output === 'string') {
-    outputStr = output;
-  } else if (
-    output &&
-    typeof output === 'object' &&
-    !Array.isArray(output) &&
-    !('tool_calls' in output) &&
-    'content' in output &&
-    typeof output.content === 'string'
-  ) {
-    outputStr = output.content;
-  } else {
-    outputStr = '';
+    text = output;
+  } else if (output && typeof output === 'object') {
+    if ('tool_calls' in output) {
+      toolsOutput = output.tool_calls;
+    } else if (
+      !Array.isArray(output) &&
+      'content' in output &&
+      typeof output.content === 'string'
+    ) {
+      text = output.content;
+    }
   }
 
-  // Match one header before examining the body. Even malformed subsequent
-  // MCP records delimit the error, so approval arguments never enter the reason.
-  const failure = /^[ \t]*MCP Tool Error\b/m.exec(outputStr);
-  if (failure) {
-    const rest = outputStr.slice(failure.index + failure[0].length);
-    const header = /^(?: \(([^()\r\n]+)\))?:/.exec(rest);
-    const body = header ? rest.slice(header[0].length) : '';
-    const next = body.search(/[\r\n][ \t]*MCP\b/);
-    const detail = (next < 0 ? body : body.slice(0, next)).trim() || 'unknown error';
-    return verdict(false, 'MCP tool call failed for ' + (header?.[1] ?? 'unknown') + ': ' + detail);
-  }
-  // Handle traditional OpenAI function/tool calls
-  if (output && typeof output === 'object' && 'tool_calls' in output) {
-    output = output.tool_calls as string | object;
-  }
-  const toolsOutput = output as {
-    type: 'function';
-    function: { arguments: string; name: string };
-  }[];
-  if (
-    !Array.isArray(toolsOutput) ||
-    toolsOutput.length === 0 ||
-    toolsOutput.some(
-      (toolCall) =>
-        typeof toolCall?.function?.name !== 'string' ||
-        typeof toolCall?.function?.arguments !== 'string',
-    )
-  ) {
+  // MCP display text is untrusted. Keep names and error bodies out of persisted grades.
+  if (text && /^[ \t]*MCP Tool Error\b/m.test(text)) {
     return verdict(
+      false,
+      'Output contains an MCP tool error record. Expected a structured function call.',
+    );
+  }
+  const invalidShape = () =>
+    verdict(
       false,
       'OpenAI did not return a valid-looking tools response. Expected a structured function call.',
     );
+  if (!Array.isArray(toolsOutput) || toolsOutput.length === 0) {
+    return invalidShape();
   }
 
-  let tools: unknown = (provider as OpenAiChatCompletionProvider).config?.tools;
+  const functionCalls: { name: string; arguments: string }[] = [];
+  for (const toolCall of toolsOutput) {
+    const fn = toolCall?.function;
+    if (typeof fn?.name !== 'string' || typeof fn.arguments !== 'string') {
+      return invalidShape();
+    }
+    // Validate the fields of this tool call. The shared validator also accepts legacy wrappers.
+    functionCalls.push({ name: fn.name, arguments: fn.arguments });
+  }
+
+  let tools: unknown = (provider as OpenAiChatCompletionProvider | undefined)?.config?.tools;
   try {
     if (tools) {
       const loadedTools = await maybeLoadToolsFromExternalFile(tools, test.vars);
@@ -106,15 +97,12 @@ export const handleIsValidOpenAiToolsCall = async ({
     };
   }
   try {
-    toolsOutput.forEach((toolOutput) => {
-      validateFunctionCall(
-        toolOutput.function,
-        tools
-          .filter((tool) => tool.type === 'function' && 'function' in tool)
-          .map((tool) => tool.function),
-        test.vars,
-      );
-    });
+    const functions = tools
+      .filter((tool) => tool.type === 'function' && 'function' in tool)
+      .map((tool) => tool.function);
+    for (const functionCall of functionCalls) {
+      validateFunctionCall(functionCall, functions, test.vars);
+    }
     return verdict(true, 'Assertion passed');
   } catch (err) {
     return toolCallErrorVerdict(assertion, inverse, err, 'OpenAI tools call');

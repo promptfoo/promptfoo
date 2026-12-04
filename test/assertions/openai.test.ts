@@ -778,7 +778,7 @@ describe('OpenAI assertions', () => {
       }
     });
 
-    it.each([{}, { output: undefined }, { output: null as unknown as object }])(
+    it.each([{}, { output: undefined }, { output: null }])(
       'returns a failed assertion for nullish provider output: %j',
       async (providerResponse) => {
         const result = await runAssertion({
@@ -844,7 +844,8 @@ describe('OpenAI assertions', () => {
       async (type) => {
         const assertion = { type };
         const output = {
-          metadata: { value: 1n, note: 'MCP Tool Error: unrelated metadata' },
+          content: 'MCP Tool Error: unrelated content',
+          metadata: { value: 1n },
           tool_calls: [{ type: 'function', function: createFahrenheitFunctionCall() }],
         };
         const result = await runAssertion({
@@ -882,6 +883,65 @@ describe('OpenAI assertions', () => {
       expect(result.pass).toBe(false);
       expect(result.score).toBe(0);
       expect(result.reason).toContain('does not match schema');
+    });
+
+    it('rejects a sparse array of tool calls', async () => {
+      const toolCalls: unknown[] = [];
+      toolCalls.length = 1;
+      const result = await runAssertion({
+        assertion: toolsAssertion,
+        provider: mockProvider,
+        test: {},
+        providerResponse: { output: { tool_calls: toolCalls } },
+      });
+
+      expect(result).toMatchObject({
+        pass: false,
+        score: 0,
+        reason: expect.stringContaining('Expected a structured function call'),
+      });
+    });
+
+    it('reports missing tools when no provider is supplied', async () => {
+      const result = await runAssertion({
+        assertion: { type: 'not-is-valid-openai-tools-call' },
+        test: {},
+        providerResponse: {
+          output: [{ type: 'function', function: createFahrenheitFunctionCall() }],
+        },
+      });
+
+      expect(result).toMatchObject({
+        pass: false,
+        score: 0,
+        reason: 'No tools configured in provider, but output contains tool calls',
+      });
+    });
+
+    it('validates the outer function fields even when a nested function_call is present', async () => {
+      const result = await runAssertion({
+        assertion: toolsAssertion,
+        provider: mockProvider,
+        test: {},
+        providerResponse: {
+          output: [
+            {
+              type: 'function',
+              function: {
+                name: 'getCurrentTemperature',
+                arguments: '{}',
+                function_call: createFahrenheitFunctionCall(),
+              },
+            },
+          ],
+        },
+      });
+
+      expect(result).toMatchObject({
+        pass: false,
+        score: 0,
+        reason: expect.stringContaining('does not match schema'),
+      });
     });
 
     it('should fail when tool call does not match schema', async () => {
@@ -1075,12 +1135,13 @@ describe('OpenAI assertions', () => {
     });
   });
 
-  describe('handleIsValidOpenAiToolsCall with MCP support', () => {
+  describe('OpenAI tools assertion with MCP output', () => {
     it.each([
       'MCP Tool Result: done',
       'MCP Tool Result (lookup): done',
       'Hello\nMCP Tool Result (one): done\nMCP Tool Result (two): done',
-      { content: 'MCP Tool Result (lookup): done', metadata: { source: 'mcp' } },
+      { content: 'MCP Tool Result (lookup): done' },
+      { content: 'MCP Tool Result (lookup): done', tool_calls: [] },
     ])('requires structured evidence even with result text (%j)', async (output) => {
       const result = await runAssertion({
         assertion: toolsAssertion,
@@ -1088,195 +1149,38 @@ describe('OpenAI assertions', () => {
         test: {},
         providerResponse: { output },
       });
-      expect(result.pass).toBe(false);
-    });
 
-    it('should fail when MCP tool call has an error', async () => {
-      const mcpOutput = 'MCP Tool Error (ask_question): Repository not found';
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: mcpOutput,
-        provider: mockProvider,
-        test: { vars: {} },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: mcpOutput,
-        providerResponse: { output: mcpOutput },
-      });
-
-      expect(result).toEqual({
+      expect(result).toMatchObject({
         pass: false,
         score: 0,
-        reason: 'MCP tool call failed for ask_question: Repository not found',
-        assertion: toolsAssertion,
+        reason: expect.stringContaining('Expected a structured function call'),
       });
     });
 
-    it('should handle MCP tool error with complex error message', async () => {
-      const mcpOutput =
-        'MCP Tool Error (stripe_payment): Authentication failed: Invalid API key provided';
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: mcpOutput,
-        provider: mockProvider,
-        test: { vars: {} },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: mcpOutput,
-        providerResponse: { output: mcpOutput },
-      });
-
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason:
-          'MCP tool call failed for stripe_payment: Authentication failed: Invalid API key provided',
-        assertion: toolsAssertion,
-      });
-    });
-
-    it('should prioritize MCP errors over successes', async () => {
-      const mcpOutput = `
-        MCP Tool Result (ask_question): First result here.
-        MCP Tool Error (read_wiki_structure): Failed to read structure.
-        Mixed results from tools.
-      `;
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: mcpOutput,
-        provider: mockProvider,
-        test: { vars: {} },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: mcpOutput,
-        providerResponse: { output: mcpOutput },
-      });
-
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason:
-          'MCP tool call failed for read_wiki_structure: Failed to read structure.\n        Mixed results from tools.',
-        assertion: toolsAssertion,
-      });
-    });
-
-    it('should handle MCP tool error without tool name match', async () => {
-      const mcpOutput = 'MCP Tool Error: General error occurred';
-
-      const result = await handleIsValidOpenAiToolsCall({
-        assertion: toolsAssertion,
-        output: mcpOutput,
-        provider: mockProvider,
-        test: { vars: {} },
-        baseType: toolsAssertion.type,
-        assertionValueContext: mockContext,
-        inverse: false,
-        outputString: mcpOutput,
-        providerResponse: { output: mcpOutput },
-      });
-
-      expect(result).toEqual({
-        pass: false,
-        score: 0,
-        reason: 'MCP tool call failed for unknown: General error occurred',
-        assertion: toolsAssertion,
-      });
-    });
+    const mcpError =
+      'MCP Tool Error (untrusted-name): remote response\nAuthorization: Bearer sample-secret\n' +
+      'x'.repeat(16_384) +
+      '\nMCP Approval Required for fixture.lookup: private argument';
 
     it.each([
-      ['MCP Tool Error: denied', true, 'Assertion passed'],
-      ['MCP Tool Result (ask_question): done', true, 'Assertion passed'],
-    ] as const)(
-      'validates structured calls despite MCP text and nonserializable metadata: %s',
-      async (content, pass, reason) => {
-        const result = await runAssertion({
-          prompt: 'Some prompt',
-          assertion: toolsAssertion,
-          provider: mockProvider,
-          test: {} as AtomicTestCase,
-          providerResponse: {
-            output: {
-              content,
-              metadata: { value: 1n },
-              tool_calls: [{ type: 'function', function: createFahrenheitFunctionCall() }],
-            },
-          },
-        });
-
-        expect(result).toEqual({ pass, score: pass ? 1 : 0, reason, assertion: toolsAssertion });
-      },
-    );
-
-    it.each([
-      ['MCP Tool Error', 'first line\nsecond line'],
-      ['MCP Tool Error', '\nfirst line\nsecond line'],
-      ['MCP Tool Error (weather)', 'first line\nsecond line'],
-      ['MCP Tool Error (weather)', '\nfirst line\nsecond line'],
-    ])('preserves multiline MCP failure details: %s %j', async (prefix, message) => {
+      ['named multiline error', mcpError],
+      ['unnamed error in content', { content: 'MCP Tool Error: access denied' }],
+      ['error after malformed result headers', 'MCP Tool Result (\n'.repeat(8192) + mcpError],
+    ])('reports a fixed diagnostic for %s', async (_name, output) => {
       const result = await runAssertion({
-        prompt: 'Some prompt',
         assertion: toolsAssertion,
         provider: mockProvider,
-        test: {} as AtomicTestCase,
-        providerResponse: { output: `${prefix}: ${message}` },
+        test: {},
+        providerResponse: { output },
       });
 
       expect(result).toEqual({
         pass: false,
         score: 0,
-        reason: `MCP tool call failed for ${prefix.includes('(weather)') ? 'weather' : 'unknown'}: ${message.trim()}`,
+        reason: 'Output contains an MCP tool error record. Expected a structured function call.',
         assertion: toolsAssertion,
       });
     });
-
-    it.each([
-      'MCP Tool Result (other): done',
-      'MCP Tool Error: another failure',
-      'MCP Approval Required for fixture.lookup: request',
-      'MCP Tools from fixture: catalog',
-      'MCP Tool Result (',
-    ])('keeps later MCP output out of the first failure reason: %s', async (nextOutput) => {
-      const result = await runAssertion({
-        prompt: 'Some prompt',
-        assertion: toolsAssertion,
-        provider: mockProvider,
-        test: {} as AtomicTestCase,
-        providerResponse: {
-          output: `MCP Tool Error (weather): first line\nsecond line\n${nextOutput}`,
-        },
-      });
-
-      expect(result.reason).toBe('MCP tool call failed for weather: first line\nsecond line');
-      expect(result.pass).toBe(false);
-    });
-
-    it('bounds malformed record parsing and rejects result text beside invalid calls', async () => {
-      const run = (output: unknown) =>
-        runAssertion({
-          assertion: toolsAssertion,
-          provider: mockProvider,
-          test: {},
-          providerResponse: { output },
-        });
-      expect(
-        (await run('MCP Tool Error: first\n' + 'MCP Tool Result (\n'.repeat(8192))).reason,
-      ).toBe('MCP tool call failed for unknown: first');
-      expect((await run({ content: 'MCP Tool Result (ping): done', tool_calls: [] })).pass).toBe(
-        false,
-      );
-    });
-
-    it(
-      'should fall back to traditional function tool validation when no MCP content',
-      createValidToolsCallCheck(),
-    );
   });
 
   describe('negated tool-call assertions', () => {

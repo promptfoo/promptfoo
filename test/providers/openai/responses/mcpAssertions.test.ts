@@ -123,7 +123,7 @@ describe('OpenAiResponsesProvider MCP assertions', () => {
 
       expect(assertionResult.pass).toBe(false);
       expect(assertionResult.reason).toContain(
-        'MCP tool call failed for ask_question: Repository not found',
+        'Output contains an MCP tool error record. Expected a structured function call.',
       );
     });
   });
