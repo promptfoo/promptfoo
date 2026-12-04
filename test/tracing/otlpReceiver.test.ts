@@ -1,6 +1,8 @@
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 
+import { propagation, trace } from '@opentelemetry/api';
+import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 import { SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace';
 import request from 'supertest';
@@ -14,9 +16,10 @@ import {
   type MockedFunction,
   vi,
 } from 'vitest';
-import { markEvaluatorSpan, SPAN_ORIGIN_ATTRIBUTE } from '../../src/tracing/otlpOwnership';
+import { SPAN_ORIGIN_ATTRIBUTE } from '../../src/tracing/otlpOwnership';
 import { OTLPReceiver, startOTLPReceiver, stopOTLPReceiver } from '../../src/tracing/otlpReceiver';
-import { PROMPTFOO_TRACER_NAME, SPAN_ROLE_ATTRIBUTE } from '../../src/tracing/spanRoles';
+import { SPAN_ROLE_ATTRIBUTE } from '../../src/tracing/spanRoles';
+import { withTargetSpan } from '../../src/tracing/targetTracer';
 import { encodeOTLPRequest } from './otlpRequestFixture';
 
 import type { TraceStore } from '../../src/tracing/store';
@@ -133,7 +136,7 @@ describe('OTLPReceiver', () => {
     it('ignores a claimed grader role in received span and resource attributes', async () => {
       const grader = { key: SPAN_ROLE_ATTRIBUTE, value: { stringValue: 'grader' } };
       const tool = { key: 'gen_ai.tool.name', value: { stringValue: 'delete_file' } };
-      const scope = { name: PROMPTFOO_TRACER_NAME };
+      const scope = { name: 'promptfoo.providers' };
       const span = {
         name: 'execute_tool delete_file',
         traceId: 'abcdef0123456789abcdef0123456789',
@@ -180,7 +183,9 @@ describe('OTLPReceiver', () => {
       const provider = new TracerProvider({
         spanProcessors: [new SimpleSpanProcessor({ exporter })],
       });
-      const name = 'invoke_agent';
+      const targetTraceId = 'abcdef0123456789abcdef0123456789';
+      const parentSpanId = '1111111111111111';
+      const name = 'grader provider invoke_agent';
       const attributes = {
         [SPAN_ROLE_ATTRIBUTE]: 'grader',
       };
@@ -188,13 +193,23 @@ describe('OTLPReceiver', () => {
         otlpHttpRedactAttributes: ['private.alias'],
       });
       try {
-        const span = provider.getTracer(PROMPTFOO_TRACER_NAME).startSpan(name, {
-          attributes: { ...attributes, 'private.alias': name },
-        });
-        markEvaluatorSpan(span, 'grader', name);
-        span.end();
+        expect(trace.setGlobalTracerProvider(provider)).toBe(true);
+        expect(propagation.setGlobalPropagator(new W3CTraceContextPropagator())).toBe(true);
+        await withTargetSpan(
+          {
+            targetType: 'provider',
+            providerId: 'invoke_agent',
+            traceparent: `00-${targetTraceId}-${parentSpanId}-01`,
+            role: 'grader',
+          },
+          async (span) => {
+            span.setAttribute('private.alias', name);
+          },
+        );
         await provider.forceFlush();
         const [[traceId, [received]]] = mockTraceStore.addSpans.mock.calls;
+        expect(traceId).toBe(targetTraceId);
+        expect(received.parentSpanId).toBe(parentSpanId);
         expect(received.name).toBe('[REDACTED]');
         expect(received.attributes).toMatchObject(attributes);
         expect(received.attributes[SPAN_ORIGIN_ATTRIBUTE]).toBeUndefined();
@@ -208,11 +223,12 @@ describe('OTLPReceiver', () => {
               {
                 scopeSpans: [
                   {
-                    scope: { name: PROMPTFOO_TRACER_NAME },
+                    scope: { name: 'promptfoo.providers' },
                     spans: [
                       {
                         traceId,
                         spanId: received.spanId,
+                        parentSpanId,
                         name,
                         kind: 1,
                         startTimeUnixNano: '1000000',
@@ -231,6 +247,8 @@ describe('OTLPReceiver', () => {
           SPAN_ROLE_ATTRIBUTE,
         ]);
       } finally {
+        propagation.disable();
+        trace.disable();
         await provider.shutdown();
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }
@@ -765,7 +783,7 @@ describe('OTLPReceiver', () => {
 
     it('redacts echoes of a shared resource array across spans', async () => {
       mockTraceStore.getTraceMetadata.mockResolvedValueOnce({
-        otlpHttpRedactAttributes: ['private.values'],
+        otlpHttpRedactAttributes: ['private.values', '0'],
       });
       await request(receiver.getApp())
         .post('/v1/traces')
@@ -780,11 +798,15 @@ describe('OTLPReceiver', () => {
                       arrayValue: { values: [{ stringValue: 'first' }, { stringValue: 'second' }] },
                     },
                   },
+                  {
+                    key: 'public.values',
+                    value: { arrayValue: { values: [{ stringValue: 'visible' }] } },
+                  },
                 ],
               },
               scopeSpans: [
                 {
-                  spans: ['first', 'second'].map((name, i) => ({
+                  spans: ['first', 'second', 'visible'].map((name, i) => ({
                     traceId: 'e'.repeat(32),
                     spanId: String(i + 1).repeat(16),
                     name,
@@ -798,10 +820,15 @@ describe('OTLPReceiver', () => {
         })
         .expect(200);
       const [, spans] = mockTraceStore.addSpans.mock.calls[0];
-      expect(spans).toHaveLength(2);
-      for (const span of spans) {
+      expect(spans).toHaveLength(3);
+      for (const span of spans.slice(0, 2)) {
         expect(span).toMatchObject({ name: '[REDACTED]', statusMessage: '[REDACTED]' });
       }
+      expect(spans[2]).toMatchObject({
+        name: 'visible',
+        statusMessage: 'visible',
+        attributes: { 'public.values': ['visible'] },
+      });
     });
 
     it('redacts span name and statusMessage that echo a redacted attribute value', async () => {

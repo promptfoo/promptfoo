@@ -334,46 +334,32 @@ export class OTLPReceiver {
     }
   }
 
-  private shouldRedactAttribute(key: string, redactAttributePatterns: string[]): boolean {
-    if (redactAttributePatterns.length === 0) {
-      return false;
-    }
-    const lowered = key.toLowerCase();
-    return redactAttributePatterns.some((pattern) => lowered.includes(pattern));
-  }
-
-  private redactAttributeValue(value: unknown, redactAttributePatterns: string[]): unknown {
-    if (Array.isArray(value)) {
-      return value.map((item) => this.redactAttributeValue(item, redactAttributePatterns));
-    }
-    if (!value || typeof value !== 'object') {
-      return value;
-    }
-
-    return Object.fromEntries(
-      Object.entries(value).map(([key, nestedValue]) => [
-        key,
-        this.shouldRedactAttribute(key, redactAttributePatterns)
-          ? '[REDACTED]'
-          : this.redactAttributeValue(nestedValue, redactAttributePatterns),
-      ]),
-    );
-  }
-
   redactAttributes(
     attributes: Record<string, unknown> | undefined,
     redactAttributePatterns = this.redactAttributePatterns,
+    onRedact?: (value: unknown) => void,
   ): Record<string, unknown> {
     if (!attributes || redactAttributePatterns.length === 0) {
       return attributes ?? {};
     }
-    const redacted: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(attributes)) {
-      redacted[key] = this.shouldRedactAttribute(key, redactAttributePatterns)
-        ? '[REDACTED]'
-        : this.redactAttributeValue(value, redactAttributePatterns);
-    }
-    return redacted;
+    const redactValue = (value: unknown): unknown => {
+      if (Array.isArray(value)) {
+        return value.map(redactValue);
+      }
+      return value && typeof value === 'object' ? redactObject(value) : value;
+    };
+    const redactObject = (value: object): Record<string, unknown> =>
+      Object.fromEntries(
+        Object.entries(value).map(([key, item]) => {
+          const lowered = key.toLowerCase();
+          if (redactAttributePatterns.some((pattern) => lowered.includes(pattern))) {
+            onRedact?.(item);
+            return [key, '[REDACTED]'];
+          }
+          return [key, redactValue(item)];
+        }),
+      );
+    return redactObject(attributes);
   }
 
   private prepareReceivedSpan(
@@ -382,45 +368,29 @@ export class OTLPReceiver {
     redactAttributePatterns: string[],
     protectedStrings: WeakMap<object, Set<string>>,
   ): SpanData {
-    const attributes = span.attributes ?? {};
-    let { name, statusMessage } = span;
-    // Resource arrays and maps are shared across the request's spans. Index a
-    // protected value only once, before removing wire ownership attributes.
-    const scrubEchoes = (value: unknown, hidden: boolean): void => {
-      if (hidden) {
-        const strings =
-          value && typeof value === 'object'
-            ? getProtectedStrings(value, protectedStrings)
-            : undefined;
-        if (value === name || strings?.has(name)) {
-          name = '[REDACTED]';
-        }
-        if (
-          statusMessage !== undefined &&
-          (value === statusMessage || strings?.has(statusMessage))
-        ) {
-          statusMessage = '[REDACTED]';
-        }
-      } else if (value && typeof value === 'object') {
-        for (const [key, item] of Object.entries(value)) {
-          scrubEchoes(item, this.shouldRedactAttribute(key, redactAttributePatterns));
-        }
-      }
-    };
-    if (redactAttributePatterns.length > 0) {
-      scrubEchoes(attributes, false);
-    }
-    setReceivedSpanOwnership({ traceId, span });
     if (redactAttributePatterns.length === 0) {
+      setReceivedSpanOwnership({ traceId, span });
       return span;
     }
 
-    return {
-      ...span,
-      name,
-      statusMessage,
-      attributes: this.redactAttributes(attributes, redactAttributePatterns),
-    };
+    let { name, statusMessage } = span;
+    const attributes = this.redactAttributes(span.attributes, redactAttributePatterns, (value) => {
+      // Resource arrays and maps are shared across spans in a request.
+      const strings =
+        value && typeof value === 'object'
+          ? getProtectedStrings(value, protectedStrings)
+          : undefined;
+      const matches = (text: string) =>
+        (typeof value === 'string' && value === text) || strings?.has(text);
+      if (matches(name)) {
+        name = '[REDACTED]';
+      }
+      if (statusMessage !== undefined && matches(statusMessage)) {
+        statusMessage = '[REDACTED]';
+      }
+    });
+    setReceivedSpanOwnership({ traceId, span }, attributes);
+    return { ...span, name, statusMessage, attributes };
   }
 
   private setupMiddleware(): void {
