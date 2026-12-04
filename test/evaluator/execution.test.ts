@@ -1819,7 +1819,11 @@ describeEvaluator('evaluator execution control', () => {
       response: { output: 'completed target', tokenUsage: { total: 10, numRequests: 2 } },
     });
     expect(rows[0].error).toContain('strategy completed');
-    expect(rows[0].response?.metadata?.completedTargetResponses).toHaveLength(2);
+    expect(rows[0].response?.metadata).toMatchObject({
+      interruptedStrategy: true,
+      completedTargetResponseCount: 2,
+    });
+    expect(JSON.stringify(rows[0])).not.toContain('first target prompt');
     cliState.resume = true;
     await evaluate(suite, record, { maxConcurrency: 1 });
     expect(target.callApi).toHaveBeenCalledTimes(2);

@@ -54,9 +54,14 @@ export async function callEmbeddingProvider(
   context?: CallApiContextParams,
 ) {
   const options = getGradingProviderCallOptions();
+  const gradingContext = context && { ...context, isGrading: true };
   const result =
     (context || options) && provider.supportsEmbeddingCancellation
-      ? await (provider as CancellableEmbeddingProvider).callEmbeddingApi(input, context, options)
+      ? await (provider as CancellableEmbeddingProvider).callEmbeddingApi(
+          input,
+          gradingContext,
+          options,
+        )
       : await provider.callEmbeddingApi!(input);
   // A provider that cannot observe cancellation may report it as an error response.
   if (result.error) {

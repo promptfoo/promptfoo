@@ -739,7 +739,7 @@ export class SageMakerCompletionProvider extends SageMakerGenericProvider implem
       }
     }
 
-    await paceProviderCall(this, context?.originalProvider, abortSignal);
+    await paceProviderCall(this, context, abortSignal);
 
     // Not in cache or cache disabled, make the actual API call
     const runtime = await this.getSageMakerRuntimeInstance(request.region);
@@ -945,7 +945,7 @@ export class SageMakerEmbeddingProvider
       }
     }
 
-    await paceProviderCall(this, context?.originalProvider, abortSignal);
+    await paceProviderCall(this, context, abortSignal);
 
     // Not in cache or cache disabled, make the actual API call
     const runtime = await this.getSageMakerRuntimeInstance();

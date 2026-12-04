@@ -373,10 +373,11 @@ describe('SimulatedUser', () => {
     );
 
     it.each([false, true])(
-      'forwards call options to every conversation turn (initial=%s)',
+      'keeps the target quota observer out of simulated user calls (initial=%s)',
       async (initial) => {
         const controller = new AbortController();
-        const options = { abortSignal: controller.signal, includeLogProbs: true };
+        const userOptions = { abortSignal: controller.signal, includeLogProbs: true };
+        const options = { ...userOptions, onResponseHeaders: vi.fn() };
         await simulatedUser.callApi(
           'hello',
           {
@@ -392,7 +393,7 @@ describe('SimulatedUser', () => {
         }
         expect(mockUserProviderCallApi).toHaveBeenCalledTimes(2);
         for (const call of mockUserProviderCallApi.mock.calls) {
-          expect(call[2]).toEqual(options);
+          expect(call[2]).toEqual(userOptions);
         }
       },
     );

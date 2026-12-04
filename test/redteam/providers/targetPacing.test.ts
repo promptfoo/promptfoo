@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../../src/cliState';
 import { callTargetProvider, getTargetResponse } from '../../../src/redteam/providers/shared';
+import { RateLimitRegistry } from '../../../src/scheduler';
 import {
   withProviderCallExecutionContext,
   withProviderCallTracingContext,
@@ -320,6 +321,37 @@ describe('delegated target pacing', () => {
     await vi.advanceTimersByTimeAsync(200);
     await Promise.all([running, next]);
     expect(callApi.mock.calls.map((call) => call[0])).toEqual(['one', 'three']);
+  });
+
+  it('cancels a scheduler queue entry when only the evaluation signal is aborted', async () => {
+    const first = createDeferred<ProviderResponse>();
+    const callApi = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue({ output: 'ok' });
+    const provider: ApiProvider = { id: () => 'fixture', callApi };
+    const controller = new AbortController();
+    const registry = new RateLimitRegistry({ maxConcurrency: 1, minConcurrency: 1 });
+    const running = withProviderCallExecutionContext({ rateLimitRegistry: registry }, () =>
+      callTargetProvider(provider, 'one'),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(callApi).toHaveBeenCalledTimes(1);
+      const queued = withProviderCallExecutionContext(
+        { rateLimitRegistry: registry, abortSignal: controller.signal },
+        () => callTargetProvider(provider, 'two'),
+      );
+      const observedError = vi.fn();
+      const handled = queued.catch(observedError);
+      controller.abort();
+      // Let the cancellation race settle with the first call still holding the slot.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(observedError).toHaveBeenCalledWith(controller.signal.reason);
+      expect(callApi).toHaveBeenCalledTimes(1);
+      await handled;
+    } finally {
+      first.resolve({ output: 'ok' });
+      await running;
+      registry.dispose();
+    }
   });
 
   it('recovers the queue after a provider failure', async () => {

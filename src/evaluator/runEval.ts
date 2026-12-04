@@ -714,7 +714,7 @@ async function callActiveProvider({
     vars,
   });
   let completedResponse: ProviderResponse | undefined;
-  const completedTargets: { prompt: string; response: ProviderResponse }[] = [];
+  const completedTargets: ProviderResponse[] = [];
   const callApi = (onResponseHeaders?: CallApiOptionsParams['onResponseHeaders']) => {
     // A previous response belongs only to backoff until the next attempt starts.
     completedResponse = undefined;
@@ -757,8 +757,8 @@ async function callActiveProvider({
           queueKey: provider,
           state: getProviderCallExecutionContext()?.providerDelay?.state,
         },
-        onTargetResponse: (prompt, response) => {
-          completedTargets.push({ prompt, response });
+        onTargetResponse: (response) => {
+          completedTargets.push(response);
         },
       },
       () =>
@@ -790,11 +790,11 @@ async function callActiveProvider({
       // A strategy may still be tracing/grading after a billable or stateful
       // target call completes. Persist its partial work as an error, so resume
       // cannot silently replay it. Explicit retry-errors remains available.
-      const last = completedTargets[completedTargets.length - 1].response;
+      const last = completedTargets[completedTargets.length - 1];
       const tokenUsage = createEmptyTokenUsage();
       let cost: number | undefined;
       let incurredCost: number | undefined;
-      for (const { response: target } of completedTargets) {
+      for (const target of completedTargets) {
         accumulateResponseTokenUsage(tokenUsage, target);
         if (target.cost !== undefined) {
           cost = (cost ?? 0) + target.cost;
@@ -808,15 +808,15 @@ async function callActiveProvider({
         ...last,
         error:
           last.error ??
-          'Evaluation paused before the strategy completed. Completed target responses were retained; use --retry-errors to run this case again.',
+          'Evaluation paused before the strategy completed. The last target response was retained; use --retry-errors to run this case again.',
         tokenUsage,
         cost,
         incurredCost,
-        cached: completedTargets.every(({ response: target }) => target.cached === true),
+        cached: completedTargets.every((target) => target.cached === true),
         metadata: {
           ...last.metadata,
           interruptedStrategy: true,
-          completedTargetResponses: completedTargets,
+          completedTargetResponseCount: completedTargets.length,
         },
       };
     } else {

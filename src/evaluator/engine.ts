@@ -2487,12 +2487,18 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     const interruptedPairs = await this.store.readCompletedIndexPairs({
       interruptedGradingOnly: true,
     });
-    const steps = new Map(runEvalOptions.map((step) => [getResultIndexKey(step), step]));
-    const testIndices = new Set(
-      runEvalOptions
-        .filter((step) => interruptedPairs.has(getResultIndexKey(step)))
-        .map((step) => step.testIdx),
-    );
+    if (interruptedPairs.size === 0) {
+      return;
+    }
+    const steps = new Map<string, InternalRunEvalOptions>();
+    const testIndices = new Set<number>();
+    for (const step of runEvalOptions) {
+      const key = getResultIndexKey(step);
+      if (interruptedPairs.has(key)) {
+        steps.set(key, step);
+        testIndices.add(step.testIdx);
+      }
+    }
     for (const testIdx of testIndices) {
       for (const result of await this.store.readResultsByTestIdx(testIdx)) {
         if (
@@ -2507,152 +2513,164 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         if (!step || result.response?.output == null) {
           continue;
         }
-        const row = this.store.toEvaluateResult(result, true);
-        let test = step.test;
-        const previousNamedScores = row.namedScores;
-        const metadataChanged =
-          result.gradingResult?.metadata?.[PROMPTFOO_METADATA_KEY]?.assertionGradingMetadataChanged;
-        const outputChanged =
-          result.gradingResult?.metadata?.[PROMPTFOO_METADATA_KEY]?.assertionGradingOutputChanged;
-        row.error = undefined;
-        row.failureReason = ResultFailureReason.NONE;
-        row.gradingResult = undefined;
-        const timeoutMs = this.options.timeoutMs ?? getEvalTimeoutMs();
-        const timeoutController = new AbortController();
-        const abortSignal = step.abortSignal
-          ? AbortSignal.any([step.abortSignal, timeoutController.signal])
-          : timeoutController.signal;
-        const timeout =
-          timeoutMs > 0 ? setTimeout(() => timeoutController.abort(), timeoutMs) : undefined;
-        try {
-          // A temporary workspace is removed after grading. A path found on disk
-          // later cannot prove that it still belongs to this result.
-          if (result.response.metadata?.workingDir) {
-            throw new Error(
-              'Cannot resume assertion grading: the original workspace is unavailable. Rerun the test.',
-            );
-          }
-          if (outputChanged) {
-            throw new Error(
-              'Cannot resume assertion grading: a transform changed the output. Rerun the test to grade the original inputs.',
-            );
-          }
-          if (metadataChanged) {
-            throw new Error(
-              'Cannot resume assertion grading: afterEach changed metadata. Rerun the test to grade the original inputs.',
-            );
-          }
-          const check = await runProviderCallWithAbort(
-            () =>
-              withCacheNamespace(
-                getRepeatCacheNamespace(step.repeatIndex, step.evaluateOptions),
-                () =>
-                  withProviderCallExecutionContext(
-                    {
-                      abortSignal,
-                      rateLimitRegistry: this.rateLimitRegistry,
-                      providerDelay: {
-                        provider: step.provider,
-                        delay: resolveInvocationDelay(
-                          step.provider,
-                          step.delayOmitted ? undefined : step.delay,
-                          step.evaluateOptions,
-                        ),
-                      },
-                    },
-                    async () => {
-                      const inputs = await this.store.resolveGradingInputs?.(
-                        result.response!,
-                        result.testCase,
-                        step.test,
-                        (provider) => getGradingProvider('text', provider, null),
-                        { testIdx: result.testIdx, promptIdx: result.promptIdx },
-                      );
-                      test = inputs?.test ?? result.testCase;
-                      const providerResponse = inputs?.providerResponse ?? result.response!;
-                      abortSignal.throwIfAborted();
-                      return runAssertions({
-                        prompt: result.prompt.raw,
-                        provider: step.provider,
-                        providerResponse: {
-                          ...providerResponse,
-                          providerTransformedOutput:
-                            providerResponse.providerTransformedOutput ?? providerResponse.output,
-                        },
-                        test,
-                        vars: test.vars ?? {},
-                        latencyMs: row.latencyMs,
-                        assertScoringFunction: test.assertScoringFunction as ScoringFunction,
-                        traceId: row.traceId,
-                      });
-                    },
-                  ),
-              ),
-            abortSignal,
-          );
-          applyGradingResult(row, check);
-        } catch (error) {
-          applyDeferredGradingError(
-            row,
-            error,
-            abortSignal,
-            timeoutController.signal.aborted && !step.abortSignal?.aborted ? timeoutMs : undefined,
-          );
-        } finally {
-          clearTimeout(timeout);
-        }
-        if (metadataChanged || outputChanged) {
-          row.namedScores = previousNamedScores;
-        } else {
-          await applyAfterEachHook(row, test, testSuite);
-        }
-        // Export flags must not erase private recovery markers when grading stops again.
-        const persisted = {
-          ...row,
-          ...redactSensitiveResultFieldsForDb(
-            sanitizeForDb({
-              metadata: row.metadata,
-              response: row.response,
-              gradingResult: row.gradingResult,
-            }),
-          ),
-        };
-        Object.assign(result, getGradingState(persisted), {
-          metadata: persisted.metadata,
-          response: result.response && {
-            ...result.response,
-            metadata: persisted.response?.metadata,
-          },
-          error: persisted.error ?? null,
-          gradingResult: persisted.gradingResult ?? null,
-        });
-        const metrics = prompts[result.promptIdx]?.metrics;
-        if (metrics) {
-          metrics.testErrorCount--;
-          // An interrupted grading marker has no assertion contributions. Any named
-          // scores came from afterEach and must be replaced, not counted twice.
-          for (const [name, value] of Object.entries(previousNamedScores)) {
-            metrics.namedScores[name] -= value;
-            metrics.namedScoresCount[name]--;
-            if (metrics.namedScoreWeights) {
-              metrics.namedScoreWeights[name]--;
-            }
-          }
-          this.updatePromptGradingMetrics({
-            derivedMetrics,
-            evalStep: step,
-            metrics,
-            promptEvalCount:
-              metrics.testPassCount + metrics.testFailCount + metrics.testErrorCount + 1,
-            row,
-          });
-        }
-        this.currentResultKeys.add(getResultIndexKey(row));
-        this.trackRowStats(row);
-        this.trackFinalJsonlResult(result);
-        await this.store.saveResult(result);
+        await this.resumeGradingRow(
+          result,
+          step,
+          prompts[result.promptIdx]?.metrics,
+          testSuite,
+          derivedMetrics,
+        );
       }
     }
+  }
+
+  private async resumeGradingRow(
+    result: TResult,
+    step: InternalRunEvalOptions,
+    metrics: CompletedPrompt['metrics'],
+    testSuite: TestSuite,
+    derivedMetrics: PreparedDerivedMetrics,
+  ): Promise<void> {
+    const row = this.store.toEvaluateResult(result, true);
+    let test = step.test;
+    const previousNamedScores = row.namedScores;
+    const metadataChanged =
+      result.gradingResult?.metadata?.[PROMPTFOO_METADATA_KEY]?.assertionGradingMetadataChanged;
+    const outputChanged =
+      result.gradingResult?.metadata?.[PROMPTFOO_METADATA_KEY]?.assertionGradingOutputChanged;
+    row.error = undefined;
+    row.failureReason = ResultFailureReason.NONE;
+    row.gradingResult = undefined;
+    const timeoutMs = this.options.timeoutMs ?? getEvalTimeoutMs();
+    const timeoutController = new AbortController();
+    const abortSignal = step.abortSignal
+      ? AbortSignal.any([step.abortSignal, timeoutController.signal])
+      : timeoutController.signal;
+    const timeout =
+      timeoutMs > 0 ? setTimeout(() => timeoutController.abort(), timeoutMs) : undefined;
+    try {
+      // A temporary workspace is removed after grading. A path found on disk
+      // later cannot prove that it still belongs to this result.
+      if (result.response?.metadata?.workingDir) {
+        throw new Error(
+          'Cannot resume assertion grading: the original workspace is unavailable. Rerun the test.',
+        );
+      }
+      if (outputChanged) {
+        throw new Error(
+          'Cannot resume assertion grading: a transform changed the output. Rerun the test to grade the original inputs.',
+        );
+      }
+      if (metadataChanged) {
+        throw new Error(
+          'Cannot resume assertion grading: afterEach changed metadata. Rerun the test to grade the original inputs.',
+        );
+      }
+      const check = await runProviderCallWithAbort(
+        () =>
+          withCacheNamespace(getRepeatCacheNamespace(step.repeatIndex, step.evaluateOptions), () =>
+            withProviderCallExecutionContext(
+              {
+                abortSignal,
+                rateLimitRegistry: this.rateLimitRegistry,
+                providerDelay: {
+                  provider: step.provider,
+                  delay: resolveInvocationDelay(
+                    step.provider,
+                    step.delayOmitted ? undefined : step.delay,
+                    step.evaluateOptions,
+                  ),
+                },
+              },
+              async () => {
+                const inputs = await this.store.resolveGradingInputs?.(
+                  result.response!,
+                  result.testCase,
+                  step.test,
+                  (provider) => getGradingProvider('text', provider, null),
+                  { testIdx: result.testIdx, promptIdx: result.promptIdx },
+                );
+                test = inputs?.test ?? result.testCase;
+                const providerResponse = inputs?.providerResponse ?? result.response!;
+                abortSignal.throwIfAborted();
+                return runAssertions({
+                  prompt: result.prompt.raw,
+                  provider: step.provider,
+                  providerResponse: {
+                    ...providerResponse,
+                    providerTransformedOutput:
+                      providerResponse.providerTransformedOutput ?? providerResponse.output,
+                  },
+                  test,
+                  vars: test.vars ?? {},
+                  latencyMs: row.latencyMs,
+                  assertScoringFunction: test.assertScoringFunction as ScoringFunction,
+                  traceId: row.traceId,
+                });
+              },
+            ),
+          ),
+        abortSignal,
+      );
+      applyGradingResult(row, check);
+    } catch (error) {
+      applyDeferredGradingError(
+        row,
+        error,
+        abortSignal,
+        timeoutController.signal.aborted && !step.abortSignal?.aborted ? timeoutMs : undefined,
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (metadataChanged || outputChanged) {
+      row.namedScores = previousNamedScores;
+    } else {
+      await applyAfterEachHook(row, test, testSuite);
+    }
+    // Export flags must not erase private recovery markers when grading stops again.
+    const persisted = {
+      ...row,
+      ...redactSensitiveResultFieldsForDb(
+        sanitizeForDb({
+          metadata: row.metadata,
+          response: row.response,
+          gradingResult: row.gradingResult,
+        }),
+      ),
+    };
+    Object.assign(result, getGradingState(persisted), {
+      metadata: persisted.metadata,
+      response: result.response && {
+        ...result.response,
+        metadata: persisted.response?.metadata,
+      },
+      error: persisted.error ?? null,
+      gradingResult: persisted.gradingResult ?? null,
+    });
+    if (metrics) {
+      metrics.testErrorCount--;
+      // An interrupted grading marker has no assertion contributions. Any named
+      // scores came from afterEach and must be replaced, not counted twice.
+      for (const [name, value] of Object.entries(previousNamedScores)) {
+        metrics.namedScores[name] -= value;
+        metrics.namedScoresCount[name]--;
+        if (metrics.namedScoreWeights) {
+          metrics.namedScoreWeights[name]--;
+        }
+      }
+      this.updatePromptGradingMetrics({
+        derivedMetrics,
+        evalStep: step,
+        metrics,
+        promptEvalCount: metrics.testPassCount + metrics.testFailCount + metrics.testErrorCount + 1,
+        row,
+      });
+    }
+    this.currentResultKeys.add(getResultIndexKey(row));
+    this.trackRowStats(row);
+    this.trackFinalJsonlResult(result);
+    await this.store.saveResult(result);
   }
 
   private async processEvalStep(

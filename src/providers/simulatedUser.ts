@@ -1,6 +1,9 @@
 import logger, { isDebugEnabled } from '../logger';
 import { getSessionId } from '../redteam/util';
-import { callProviderWithContext } from '../scheduler/providerCallExecutionContext';
+import {
+  callProviderWithContext,
+  getProviderCallAbortSignal,
+} from '../scheduler/providerCallExecutionContext';
 import { maybeLoadConfigFromExternalFile } from '../util/file';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
@@ -209,10 +212,13 @@ export class SimulatedUser implements ApiProvider {
       };
     });
 
+    // Keep the caller's quota observer on the target transport.
+    const { onResponseHeaders: _targetObserver, ...userOptions } = options ?? {};
+    const signal = getProviderCallAbortSignal(userOptions.abortSignal);
     const response = await userProvider.callApi(
       JSON.stringify(flippedMessages),
       undefined,
-      options,
+      signal ? { ...userOptions, abortSignal: signal } : options && userOptions,
     );
 
     // Propagate error from remote generation disable check

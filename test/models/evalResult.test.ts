@@ -1374,6 +1374,39 @@ describe('EvalResult', () => {
   });
 
   describe('toEvaluateResult', () => {
+    it('omits legacy interrupted strategy payloads from JSON and JSONL projections', async () => {
+      const metadata = {
+        interruptedStrategy: true,
+        completedTargetResponses: [
+          { prompt: 'private target prompt', response: { output: 'private target output' } },
+        ],
+      };
+      const input = createEvaluateResult({
+        response: { output: 'last output', metadata },
+        metadata,
+      });
+      const flags = getStripFlags({
+        PROMPTFOO_STRIP_PROMPT_TEXT: 'true',
+        PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'true',
+      });
+      const result = await EvalResult.createFromEvaluateResult('interrupted-strategy', input, {
+        persist: false,
+      });
+
+      for (const output of [
+        result.toEvaluateResult(flags),
+        sanitizeResultForJsonlArtifact(input, flags),
+      ]) {
+        expect(output.metadata).toEqual({ interruptedStrategy: true });
+        expect(output.response).toEqual({
+          output: '[output stripped]',
+          metadata: { interruptedStrategy: true },
+        });
+        expect(JSON.stringify(output)).not.toContain('private target');
+      }
+      expect(input.response?.metadata).toEqual(metadata);
+    });
+
     it.each(
       ['model', 'persisted', 'jsonl'].flatMap((boundary) =>
         [false, true].flatMap((strip) =>
