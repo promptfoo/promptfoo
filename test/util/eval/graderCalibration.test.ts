@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { AssertionsResult } from '../../../src/assertions/assertionsResult';
 import {
   calculateGraderCalibration,
   GraderCalibrationCalculator,
 } from '../../../src/util/eval/graderCalibration';
+
+import type { GradingResult } from '../../../src/types/index';
 
 interface TestComponent {
   assertion?: { type: string; value?: string };
@@ -171,6 +174,91 @@ describe('calculateGraderCalibration', () => {
     expect(summary!.brierScore).toBeCloseTo(0.18);
     expect(summary!.expectedCalibrationError).toBeCloseTo(0.3);
     expect(summary!.bins[7].count).toBe(1);
+  });
+
+  it('scores a classifier nested in an assert-set exactly once', async () => {
+    // AssertionsResult.testResult() flattens nested component results, so the
+    // parent's component list holds both the assert-set node (whose own
+    // componentResults are the original children) and a shallow copy of each
+    // child. Both occurrences carry the same assertion and metadata, so the
+    // calculator must score only one of them: one correct nested classifier
+    // plus one incorrect top-level classifier is 1 / 2 accurate, not 2 / 3.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+
+    const set = new AssertionsResult({
+      parentAssertionSet: {
+        index: 0,
+        assertionSet: {
+          type: 'assert-set',
+          assert: [{ type: 'classifier', value: 'cat' }],
+        },
+      },
+    });
+    set.addResult({
+      index: 0,
+      result: classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1),
+    });
+    const setResult = await set.testResult();
+
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: setResult });
+    parent.addResult({
+      index: 1,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const parentResult = await parent.testResult();
+
+    const summary = calculateGraderCalibration([{ gradingResult: parentResult }]);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(2);
+    expect(summary!.excludedAssertions).toBe(0);
+    expect(summary!.accuracy).toBeCloseTo(0.5);
+    // The nested classifier is correct and the top-level one is wrong:
+    // Brier = (0.08 + 0.72) / 2 = 0.4.
+    expect(summary!.brierScore).toBeCloseTo(0.4);
+  });
+
+  it('excludes an explicitly empty rendered label instead of scoring the template', () => {
+    const summary = calculateGraderCalibration([
+      {
+        gradingResult: {
+          componentResults: [
+            classifierComponent('cat', { cat: 0.8, dog: 0.2 }),
+            // The template rendered to nothing: there is no expected class,
+            // so this assertion is excluded rather than scored against the
+            // literal template text '{{label}}'.
+            {
+              assertion: { type: 'classifier', value: '{{label}}' },
+              metadata: {
+                classification: { cat: 0.7, dog: 0.3 },
+                renderedAssertionValue: '',
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(1);
+    expect(summary!.excludedAssertions).toBe(1);
+    // Labels are the union of expected and predicted labels; 'dog' is
+    // neither here, so it does not appear.
+    expect(summary!.labels).toEqual(['cat']);
+    expect(summary!.labels).not.toContain('{{label}}');
+    expect(summary!.accuracy).toBeCloseTo(1);
   });
 
   it('puts a confidence of exactly 1.0 in the final bin and charges an absent expected label in Brier', () => {

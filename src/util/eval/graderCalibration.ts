@@ -63,6 +63,59 @@ interface GraderCalibrationGradingResult {
     renderedAssertionValue?: string;
   };
   componentResults?: GraderCalibrationGradingResult[] | null;
+  pass?: boolean;
+  score?: number;
+  reason?: string;
+  tokensUsed?: unknown;
+  namedScores?: Record<string, number> | null;
+}
+
+// Deterministic serialization for content comparison: object keys are
+// sorted so the result does not depend on property order, which object
+// spreads and JSON round-trips do not guarantee. Cycles (which JSON
+// storage would reject anyway) serialize as a marker instead of recursing.
+function stableStringify(value: unknown, seen = new Set<object>()): string {
+  if (value === undefined) {
+    return 'undefined';
+  }
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'undefined';
+  }
+  if (seen.has(value)) {
+    return '"[Circular]"';
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return `[${value.map((item) => stableStringify(item, seen)).join(',')}]`;
+    }
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort();
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${stableStringify(record[key], seen)}`).join(',')}}`;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+// A canonical identity for one classifier occurrence in a grading result
+// tree. AssertionsResult.testResult() flattens nested component results, so
+// a classifier inside an assert-set appears twice in one tree: once as the
+// assert-set's own child and once as a shallow copy in the parent's
+// component list. The copy shares every field with the original, so a stable
+// serialization of the node's own fields (excluding its children)
+// identifies both occurrences as one. The identity is content-based, not
+// object identity: persisted results round-trip through JSON, which breaks
+// the shared references the in-memory tree has.
+function classifierOccurrenceKey(component: GraderCalibrationGradingResult): string {
+  return stableStringify({
+    assertion: component.assertion,
+    metadata: component.metadata,
+    pass: component.pass,
+    score: component.score,
+    reason: component.reason,
+    tokensUsed: component.tokensUsed,
+    namedScores: component.namedScores,
+  });
 }
 
 interface GraderCalibrationResult {
@@ -84,8 +137,11 @@ function getExpectedLabel(component: GraderCalibrationGradingResult): string | u
   // `undefined` expected, which matches any classification) has no expected
   // label.
   const rendered = component.metadata?.renderedAssertionValue;
-  if (typeof rendered === 'string' && rendered.length > 0) {
-    return rendered;
+  if (typeof rendered === 'string') {
+    // An explicitly empty rendered string means the template rendered to
+    // nothing: there is no expected class. Do not fall back to the template,
+    // whose literal text (e.g. '{{label}}') is not a class.
+    return rendered.length > 0 ? rendered : undefined;
   }
   const value = component.assertion?.value;
   if (typeof value === 'string' && value.length > 0) {
@@ -174,6 +230,12 @@ export class GraderCalibrationCalculator {
     // a visited set, as repeatStability does for its cached response check.
     const pending = [result.gradingResult];
     const visited = new Set<GraderCalibrationGradingResult>();
+    // One canonical occurrence per classifier per result: the flattened
+    // copy AssertionsResult.testResult() emits next to the assert-set node
+    // must not be scored (or counted as excluded) a second time. The
+    // dedup set is per result, not per calculator: the same assertion
+    // legitimately recurs across the eval's other results.
+    const seenClassifiers = new Set<string>();
     for (let index = 0; index < pending.length; index++) {
       const node = pending[index];
       if (!node || typeof node !== 'object' || visited.has(node)) {
@@ -182,15 +244,21 @@ export class GraderCalibrationCalculator {
       visited.add(node);
       const type = node.assertion?.type;
       if (type === 'classifier' || type === 'not-classifier') {
-        // Inverse assertions are excluded: their retained distribution is
-        // over the original expected class, so neither the predicted class
-        // nor the outcome has the meaning the aggregates assume.
-        const scoredAssertion = type === 'classifier' ? scoreComponent(node) : undefined;
-        if (scoredAssertion) {
-          this.scored.push(scoredAssertion);
-        } else {
-          this.excluded++;
+        const occurrenceKey = classifierOccurrenceKey(node);
+        if (!seenClassifiers.has(occurrenceKey)) {
+          seenClassifiers.add(occurrenceKey);
+          // Inverse assertions are excluded: their retained distribution is
+          // over the original expected class, so neither the predicted class
+          // nor the outcome has the meaning the aggregates assume.
+          const scoredAssertion = type === 'classifier' ? scoreComponent(node) : undefined;
+          if (scoredAssertion) {
+            this.scored.push(scoredAssertion);
+          } else {
+            this.excluded++;
+          }
         }
+        // Otherwise this is the duplicate occurrence of an assertion already
+        // visited in this result; skip it without scoring or excluding it again.
       }
       const components = node.componentResults;
       if (Array.isArray(components)) {

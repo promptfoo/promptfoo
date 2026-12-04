@@ -3752,6 +3752,35 @@ describe('runAssertion', () => {
       expect(result.metadata?.renderedAssertionValue).toBeUndefined();
     });
 
+    it('should store an explicitly empty rendered value instead of the template', async () => {
+      // A template that renders to nothing records '' (not undefined): the
+      // empty string is a rendered value, and downstream code must be able
+      // to tell it apart from "no rendered value recorded".
+      const classificationModule = await import('../../src/matchers/classification');
+      const matchesClassificationSpy = vi
+        .spyOn(classificationModule, 'matchesClassification')
+        .mockResolvedValue({
+          pass: true,
+          score: 0.9,
+          reason: 'classification passed',
+          metadata: { classification: { cat: 0.7, dog: 0.3 } },
+          tokensUsed: { total: 1, prompt: 0, completion: 0, numRequests: 1 },
+        });
+      try {
+        const result: GradingResult = await runAssertion({
+          prompt: 'Some prompt',
+          assertion: { type: 'classifier', value: '{{label}}' },
+          test: { vars: { label: '' } },
+          providerResponse: { output: 'some output' },
+          provider: new OpenAiChatCompletionProvider('gpt-4o-mini'),
+        });
+        expect(result.metadata?.renderedAssertionValue).toBe('');
+        expect(result.assertion?.value).toBe('{{label}}');
+      } finally {
+        matchesClassificationSpy.mockRestore();
+      }
+    });
+
     it('should store rendered value for complex template matching GitHub issue example', async () => {
       const assertion: Assertion = {
         type: 'contains',
