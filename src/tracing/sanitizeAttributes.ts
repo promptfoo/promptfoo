@@ -1,4 +1,5 @@
 export const MAX_HOSTED_ARGUMENT_BYTES = 64 * 1024;
+const HOSTED_ARGUMENT_KEYS = ['tool.arguments', 'gen_ai.tool.call.arguments'];
 
 export interface AttributeSanitizationOptions {
   redactAttributes?: string[];
@@ -68,6 +69,8 @@ export function sanitizeTraceAttributes(
     ),
   ];
 
+  const matchesCustomRedaction = (key: string) =>
+    customPatterns.some((pattern) => key.toLowerCase().includes(pattern));
   const sanitizeValue = (value: any): any => {
     if (typeof value === 'string') {
       return truncateValues && value.length > 400 ? `${value.slice(0, 400)}…` : value;
@@ -76,43 +79,39 @@ export function sanitizeTraceAttributes(
       return value.map(sanitizeValue);
     }
     if (value && typeof value === 'object') {
-      return sanitizeTraceAttributes(value as Record<string, any>, options);
+      return sanitizeRecord(value as Record<string, any>);
     }
     return value;
   };
 
-  // Only native importer spans carry this owner. Their two bounded JSON aliases
-  // must remain parseable when exported and replayed. Custom redactions still win.
-  const argumentKeys = ['tool.arguments', 'gen_ai.tool.call.arguments'];
+  function sanitizeRecord(record: Record<string, any>, preserveHosted = false) {
+    const redactHosted = preserveHosted && HOSTED_ARGUMENT_KEYS.some(matchesCustomRedaction);
+    const sanitized: Record<string, any> = {};
+    for (const [key, value] of Object.entries(record)) {
+      const isHostedArgument = preserveHosted && HOSTED_ARGUMENT_KEYS.includes(key);
+      if (matchesCustomRedaction(key) || (isHostedArgument && redactHosted)) {
+        sanitized[key] = '[REDACTED]';
+      } else if (sanitizeSensitiveAttributes && isSensitiveTraceAttribute(key)) {
+        sanitized[key] = '<redacted>';
+      } else {
+        sanitized[key] = isHostedArgument ? value : sanitizeValue(value);
+      }
+    }
+    return sanitized;
+  }
+
+  // The receiver strips the native owner from untrusted span attributes.
+  // Older received spans carry the receiver's span kind alongside any forged owner.
+  const owner = attributes['promptfoo.openai.hosted_trace'];
   const hostedArguments = attributes['gen_ai.tool.call.arguments'];
   const preserveHosted =
-    typeof attributes['promptfoo.openai.hosted_trace'] === 'string' &&
-    /^[0-9a-f]{16}$/.test(attributes['promptfoo.openai.hosted_trace']) &&
+    typeof owner === 'string' &&
+    /^(?!0+$)[0-9a-f]{16}$/i.test(owner) &&
+    !('otel.span.kind' in attributes) &&
     attributes['gen_ai.operation.name'] === 'execute_tool' &&
     typeof hostedArguments === 'string' &&
     hostedArguments.length <= MAX_HOSTED_ARGUMENT_BYTES &&
-    hostedArguments === attributes['tool.arguments'];
-
-  const sanitized: Record<string, any> = {};
-  for (const [key, value] of Object.entries(attributes)) {
-    if (customPatterns.some((pattern) => key.toLowerCase().includes(pattern))) {
-      sanitized[key] = '[REDACTED]';
-      continue;
-    }
-    if (sanitizeSensitiveAttributes && isSensitiveTraceAttribute(key)) {
-      sanitized[key] = '<redacted>';
-      continue;
-    }
-    if (preserveHosted && argumentKeys.includes(key)) {
-      sanitized[key] = customPatterns.some((pattern) =>
-        argumentKeys.some((alias) => alias.includes(pattern)),
-      )
-        ? '[REDACTED]'
-        : value;
-    } else {
-      sanitized[key] = sanitizeValue(value);
-    }
-  }
-
-  return sanitized;
+    hostedArguments === attributes['tool.arguments'] &&
+    new TextEncoder().encode(hostedArguments).byteLength <= MAX_HOSTED_ARGUMENT_BYTES;
+  return sanitizeRecord(attributes, preserveHosted);
 }

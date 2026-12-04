@@ -780,6 +780,18 @@ describe('normalizeHostedTrace', () => {
     expect(ordinary['tool.arguments']).not.toBe(raw);
   });
 
+  it('retains tool identity when policy hides the argument redaction marker', async () => {
+    const { spans, complete } = await importWithRedaction('promptfoo.tool.arguments_redacted', {
+      limit: 3,
+      note: 'unsupported',
+    });
+    expect(complete).toBe(true);
+    expect(spans[1].attributes).toMatchObject({ 'tool.name': 'lookup_order' });
+    expect(spans[1].attributes).not.toHaveProperty(['tool.arguments']);
+    expect(spans[1].attributes).not.toHaveProperty(['gen_ai.tool.call.arguments']);
+    expect(spans[1].attributes).not.toHaveProperty(['promptfoo.tool.arguments_redacted']);
+  });
+
   it('applies provider credential redaction to a supported path', () => {
     const path = '/workspace/private-file.csv';
     const raw = JSON.stringify({ path, cwd: '/workspace' });
@@ -798,6 +810,7 @@ describe('normalizeHostedTrace', () => {
     ["/bin/bash -lc 'cat /workspace/ledger.csv'"],
     ["/bin/bash -lc 'cat receipt.txt'"],
     ['wc -l /workspace/ledger.csv'],
+    ['cat -- ledger.csv'],
     ['head -n 4 ledger.csv'],
     [['/bin/bash', '-lc', 'tail -n 3 ledger.csv']],
     [['/usr/bin/ls', '-la', '/workspace']],
@@ -837,6 +850,7 @@ describe('normalizeHostedTrace', () => {
     ['empty command list', { commands: [] }],
     ['mixed command list', { commands: ['pwd', 'curl -u user:synthetic-fixture'] }],
     ['non-string command list', { commands: [['cat', 'file.csv']] }],
+    ['option-shaped filename after the option delimiter', { command: 'cat -- -bn' }],
   ] as const)('omits %s and keeps the independently valid working directory', (_label, fields) => {
     const raw = JSON.stringify({ ...fields, cwd: '/workspace' });
     const { spans } = normalizeHostedTrace(payload(root, toolWithArgs(raw)), parentId, true);

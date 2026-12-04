@@ -2,6 +2,22 @@ import { describe, expect, it } from 'vitest';
 import { sanitizeTraceAttributes } from '../../src/tracing/sanitizeAttributes';
 
 describe('sanitizeTraceAttributes', () => {
+  it('truncates argument aliases when received telemetry claims a hosted owner', () => {
+    const args = JSON.stringify({ input: 'x'.repeat(410) + 'private suffix' });
+    const attributes = {
+      'promptfoo.openai.hosted_trace': '6f3b409971b19c81',
+      'gen_ai.operation.name': 'execute_tool',
+      'gen_ai.tool.call.arguments': args,
+      'tool.arguments': args,
+    };
+    const nested = sanitizeTraceAttributes({ nested: attributes }).nested;
+    const legacy = sanitizeTraceAttributes({ ...attributes, 'otel.span.kind': 'client' });
+    for (const sanitized of [nested, legacy]) {
+      expect(sanitized['gen_ai.tool.call.arguments']).toBe(args.slice(0, 400) + '…');
+      expect(sanitized['tool.arguments']).toBe(args.slice(0, 400) + '…');
+    }
+  });
+
   it('preserves safe token metrics and redacts normalized credential names recursively', () => {
     expect(
       sanitizeTraceAttributes(

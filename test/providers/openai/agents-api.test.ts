@@ -1093,6 +1093,39 @@ describe('OpenAiAgentsApiProvider', () => {
     );
 
     it.each([
+      { command: 'head -n42 ledger.csv', complete: false },
+      { command: ['tail', '-c42', 'ledger.csv'], complete: false },
+      { command: 'head -42 ledger.csv', complete: false },
+      { command: 'head -n12 ledger.csv', complete: true },
+    ])(
+      'checks attached command counts against configured credentials ($command)',
+      async ({ command, complete }) => {
+        recordWrapper();
+        const addSpans = vi.spyOn(getTraceStore(), 'addSpans').mockResolvedValue({ stored: true });
+        const args = { command, cwd: '/workspace' };
+        mockApi((path) =>
+          path.endsWith('/traces') ? json(page([publishedWithTool(args)])) : undefined,
+        );
+
+        const result = await provider({
+          apiKey: '42',
+          hostedTrace: { includeToolArguments: true },
+        }).callApi('hi', row);
+
+        expect(result.metadata?.hostedTrace).toMatchObject({
+          status: 'imported',
+          toolArgumentsComplete: complete,
+        });
+        const tool = addSpans.mock.calls[0][1].find((span) => span.name === 'execute_tool lookup');
+        const expected = JSON.stringify(complete ? args : { cwd: '/workspace' });
+        expect(tool?.attributes).toMatchObject({
+          'tool.arguments': expected,
+          'gen_ai.tool.call.arguments': expected,
+        });
+      },
+    );
+
+    it.each([
       ['violet-bridge', 'unavailable'],
       ['public-ledger.csv', 'imported'],
     ])(

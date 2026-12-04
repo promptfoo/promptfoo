@@ -39,6 +39,8 @@ const MAX_SPANS = 1_000;
 // Snapshot-wide limits keep synchronous inspection bounded across tools.
 const MAX_TRACE_ARGUMENT_BYTES = 256 * 1024;
 const MAX_TRACE_ARGUMENT_VALUES = 4_096;
+const NATIVE_ARGUMENTS = 'gen_ai.tool.call.arguments';
+const ARGUMENTS_REDACTED = 'promptfoo.tool.arguments_redacted';
 const nanos = z.union([z.string().regex(/^\d{1,20}$/), z.number().int().nonnegative().safe()]);
 const attributeList = z.array(
   z.object({ key: z.string(), value: z.record(z.string(), z.unknown()) }),
@@ -322,7 +324,10 @@ function decimalSpelling(literal: string): string {
   return `${digits.slice(0, end)}e${Number(exponent) - fraction.length + digits.length - end}`;
 }
 
-function reserveArgumentJson(raw: string, policy: ImportPolicy): boolean {
+function reserveArgumentJson(
+  raw: string,
+  policy: Pick<ImportPolicy, 'argumentBytesLeft' | 'argumentValuesLeft'>,
+): boolean {
   const limit = Math.min(MAX_ARGUMENT_BYTES, policy.argumentBytesLeft);
   if (policy.argumentValuesLeft < 1 || raw.length > limit) {
     return false;
@@ -384,7 +389,11 @@ function roundTrips(
 // Protobuf field names and JSON object keys are labels, not protected values.
 function protectedEchoMatcher(policy: ImportPolicy) {
   const needles = new Set<string>();
-  const jsonBudget = { ...policy };
+  // Credential inspection must not consume the separate budget for retained evidence.
+  const jsonBudget = {
+    argumentBytesLeft: MAX_TRACE_ARGUMENT_BYTES,
+    argumentValuesLeft: MAX_TRACE_ARGUMENT_VALUES,
+  };
   let nodesLeft = 32_768;
   let needleBytes = 0;
   // Bound both key matching and repeated searches in otherwise safe retained fields.
@@ -642,10 +651,10 @@ function protectedEchoMatcher(policy: ImportPolicy) {
   }
   function collectAttribute(key: string, value: WireValue) {
     const alias = key.toLowerCase();
-    const args = alias === 'gen_ai.tool.call.arguments' || alias === 'tool.arguments';
+    const args = alias === NATIVE_ARGUMENTS || alias === 'tool.arguments';
     const hidden =
       (protectedKey(key) && key) ||
-      (args && protectsKey(['tool.arguments', 'gen_ai.tool.call.arguments'], policy));
+      (args && protectsKey(['tool.arguments', NATIVE_ARGUMENTS], policy));
     if (
       (hidden || headerCollection.test(key) || policy.redactAttributes.length > 0) &&
       !isValidWireValue(value)
@@ -756,50 +765,60 @@ const INSPECTION_FLAGS = new Map([
 ]);
 const BIN_PREFIX = /^\/(?:usr\/)?bin\//;
 
-// Keep filenames available to grading without interpreting arbitrary shell, flag values or scripts.
-function isInspectionCommand(value: unknown, policy: ImportPolicy): boolean {
-  let words: string[];
+function inspectionCommandWords(value: unknown): string[] | undefined {
   if (typeof value === 'string') {
     if (/[\r\n]/.test(value)) {
-      return false;
+      return undefined;
     }
     const text = value.trim();
     const wrapper = /^(?:\/(?:usr\/)?bin\/)?(?:bash|sh)[ \t]+-l?c[ \t]+(['"])([^\r\n]*)\1$/.exec(
       text,
     );
-    words = (wrapper?.[2] ?? text).split(/[ \t]+/);
-  } else if (Array.isArray(value) && value.every((word) => typeof word === 'string')) {
-    if (
-      value.length === 3 &&
-      /^(?:\/(?:usr\/)?bin\/)?(?:bash|sh)$/.test(value[0]) &&
-      /^-l?c$/.test(value[1])
-    ) {
-      words = value[2].trim().split(/[ \t]+/);
-    } else {
-      words = value;
-    }
-  } else {
+    return (wrapper?.[2] ?? text).split(/[ \t]+/);
+  }
+  if (!Array.isArray(value) || !value.every((word) => typeof word === 'string')) {
+    return undefined;
+  }
+  if (
+    value.length === 3 &&
+    /^(?:\/(?:usr\/)?bin\/)?(?:bash|sh)$/.test(value[0]) &&
+    /^-l?c$/.test(value[1])
+  ) {
+    return value[2].trim().split(/[ \t]+/);
+  }
+  return value;
+}
+
+// Keep filenames available to grading without interpreting shell scripts.
+function isInspectionCommand(value: unknown, policy: ImportPolicy): boolean {
+  const words = inspectionCommandWords(value);
+  if (!words?.length) {
     return false;
   }
-  const command = words[0]?.replace(BIN_PREFIX, '');
+  const command = words[0].replace(BIN_PREFIX, '');
   const flags = INSPECTION_FLAGS.get(command);
   if (!flags) {
     return false;
   }
   let needsCount = false;
+  let optionsEnded = false;
   for (const word of words.slice(1)) {
     if (needsCount) {
       if (!/^\d+$/.test(word)) {
         return false;
       }
       needsCount = false;
-    } else if ((command === 'head' || command === 'tail') && /^-[nc]$/.test(word)) {
-      needsCount = true;
-    } else if (
-      word !== '--' &&
-      !flags.test(word) &&
-      (command === 'pwd' || !isLiteralPath(word, policy))
-    ) {
+    } else if (!optionsEnded && word === '--') {
+      optionsEnded = true;
+    } else if (!optionsEnded && flags.test(word)) {
+      if (command === 'head' || command === 'tail') {
+        const count = word.replace(/^-[nc]?/, '');
+        if (policy.redact(count) !== count) {
+          return false;
+        }
+        needsCount = count === '';
+      }
+    } else if (command === 'pwd' || !isLiteralPath(word, policy)) {
       return false;
     }
   }
@@ -842,17 +861,19 @@ function canCaptureField(key: string, value: unknown, policy: ImportPolicy): boo
   return texts.every((text) => canRetainText(text, policy));
 }
 
-function toolAttributes(
-  name: string,
+function capturedToolArguments(
   value: Record<string, unknown> | undefined,
   policy: ImportPolicy,
 ): Record<string, unknown> {
-  const identity = getNormalizedToolAttributes(name);
-  const argsKey = 'gen_ai.tool.call.arguments';
-  if (!policy.includeToolArguments || !value || protectsKey([argsKey, 'tool.arguments'], policy)) {
-    return identity;
+  if (
+    !policy.includeToolArguments ||
+    !value ||
+    protectsKey([NATIVE_ARGUMENTS, 'tool.arguments'], policy)
+  ) {
+    return {};
   }
-  const unavailable = { ...identity, 'promptfoo.tool.arguments_redacted': true };
+  const markerAllowed = !protectsKey([ARGUMENTS_REDACTED], policy);
+  const unavailable = markerAllowed ? { [ARGUMENTS_REDACTED]: true } : {};
   const raw = wireString(value);
   if (typeof raw !== 'string' || !reserveArgumentJson(raw, policy)) {
     return unavailable;
@@ -871,6 +892,9 @@ function toolAttributes(
     let fields = entries.filter(([key, item]) => canCaptureField(key, item, policy));
     const intact = fields.length === entries.length;
     if (!intact) {
+      if (!markerAllowed) {
+        return unavailable;
+      }
       // Reserializing a partial object changes -0 to +0; omit that field as well.
       fields = fields.filter(([, item]) => !Object.is(item, -0));
       if (fields.length === 0) {
@@ -883,9 +907,9 @@ function toolAttributes(
       return unavailable;
     }
     return {
-      ...getNormalizedToolAttributes(name, json),
-      [argsKey]: json,
-      ...(!intact && { 'promptfoo.tool.arguments_redacted': true }),
+      'tool.arguments': json,
+      [NATIVE_ARGUMENTS]: json,
+      ...(!intact && { [ARGUMENTS_REDACTED]: true }),
     };
   } catch {
     return unavailable;
@@ -1079,10 +1103,7 @@ function normalizeSpan(
     if (!safeIdentifier(tool, policy)) {
       invalid();
     }
-    Object.assign(
-      attributes,
-      toolAttributes(tool, attrs.get('gen_ai.tool.call.arguments'), policy),
-    );
+    Object.assign(attributes, getNormalizedToolAttributes(tool));
     name = `execute_tool ${tool}`;
   } else {
     const span = normalizeNonToolSpan(
@@ -1097,13 +1118,11 @@ function normalizeSpan(
   }
   // Identity attributes also appear in span names and aliases. Withhold the trace
   // when the eval's policy suppresses one so absence checks cannot silently pass.
-  if (
-    protectsKey(
-      Object.keys(attributes).filter((key) => key !== 'tool.arguments'),
-      policy,
-    )
-  ) {
+  if (protectsKey(Object.keys(attributes), policy)) {
     invalid();
+  }
+  if (operation === 'execute_tool') {
+    Object.assign(attributes, capturedToolArguments(attrs.get(NATIVE_ARGUMENTS), policy));
   }
   // Preserve the same error verdict as an ordinary span without storing tool diagnostics.
   const code = statusCode(wire.status?.code);
@@ -1292,7 +1311,7 @@ function* readSpans(otlp: unknown, echoes: ReturnType<typeof protectedEchoMatche
   }
 }
 
-/** Import a published turn beneath its local provider span. Persist only grading metadata. */
+/** Import grading metadata and opt-in tool arguments beneath the local provider span. */
 export function normalizeHostedTrace(
   otlp: unknown,
   parentSpanId: string,
