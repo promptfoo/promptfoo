@@ -97,7 +97,14 @@ export default function EvalHeader({
   );
 
   const probesCount = React.useMemo(() => {
-    return head.prompts[0]?.metrics?.tokenUsage?.numRequests || totalResultsCount;
+    let total: number | undefined;
+    for (const prompt of head.prompts) {
+      const count = prompt.metrics?.tokenUsage?.numRequests;
+      if (count != null) {
+        total = (total ?? 0) + count;
+      }
+    }
+    return total ?? totalResultsCount;
   }, [head.prompts, totalResultsCount]);
 
   const handleEvalIdCopyClick = () => {

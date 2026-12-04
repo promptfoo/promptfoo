@@ -507,6 +507,23 @@ describe('TrueFoundry', () => {
         expect(result.error).toContain('400 Bad Request');
       });
 
+      it('preserves gateway errors whose wrapper message quotes prompt text', async () => {
+        mockedFetchWithRetries.mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              error: { type: 'invalid_request_error', code: 'invalid_value' },
+              message: 'Unexpected field value: "input blocked"',
+            }),
+            { status: 400, statusText: 'Bad Request' },
+          ),
+        );
+
+        const result = await provider.callApi('Test prompt');
+
+        expect(result.error).toContain('400 Bad Request');
+        expect(result.guardrails).toBeUndefined();
+      });
+
       it('should normalize TrueFoundry guardrail failures into flagged responses', async () => {
         const guardrailResponse = {
           error: {
@@ -578,6 +595,123 @@ describe('TrueFoundry', () => {
           reason:
             "azure-foundry error: Response content blocked by label 'MultiSeverity_HateSpeechScore'.",
         });
+      });
+
+      it('should recognize published TrueFoundry guardrail key names', async () => {
+        mockedFetchWithRetries.mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              error: { type: 'guardrail_checks_failed' },
+              message: 'Guardrail violation detected',
+              guardrail_checks: {
+                llm_input_guardrails: [],
+                input_guardrails: [{ name: 'safety/prompt-injection' }],
+              },
+            }),
+            { status: 400, statusText: 'Bad Request' },
+          ),
+        );
+
+        const result = await provider.callApi('Test prompt');
+
+        expect(result.output).toBe('Guardrail violation detected');
+        expect(result.guardrails).toMatchObject({ flaggedInput: true, flaggedOutput: false });
+      });
+
+      it('should ignore passed input guardrails when an output guardrail fails', async () => {
+        mockedFetchWithRetries.mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              error: { type: 'guardrail_checks_failed' },
+              message: 'Output Guardrail checks failed',
+              guardrail_checks: {
+                input_guardrails: [
+                  {
+                    guardrail_integration: 'demo/input',
+                    verdict: true,
+                    data: { score: 0.98 },
+                  },
+                ],
+                output_guardrails: [
+                  {
+                    guardrail_integration: 'demo/output',
+                    data: { verdict: false },
+                  },
+                ],
+              },
+            }),
+            { status: 400, statusText: 'Bad Request' },
+          ),
+        );
+
+        const result = await provider.callApi('Test prompt');
+
+        expect(result.guardrails).toMatchObject({ flaggedInput: false, flaggedOutput: true });
+      });
+
+      it('should honor boolean guardrail results when determining block direction', async () => {
+        mockedFetchWithRetries.mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              error: { type: 'guardrail_checks_failed' },
+              message: 'Output Guardrail checks failed',
+              guardrail_checks: {
+                input_guardrails: [{ guardrail_integration: 'demo/input', result: true }],
+                output_guardrails: [{ guardrail_integration: 'demo/output', result: false }],
+              },
+            }),
+            { status: 400, statusText: 'Bad Request' },
+          ),
+        );
+
+        const result = await provider.callApi('Test prompt');
+
+        expect(result.guardrails).toMatchObject({ flaggedInput: false, flaggedOutput: true });
+      });
+
+      it.each(['direct', 'nested'])(
+        'prefers the %s verdict over a boolean result',
+        async (shape) => {
+          const check = (verdict: boolean) => ({
+            result: !verdict,
+            ...(shape === 'direct' ? { verdict } : { data: { verdict } }),
+          });
+          mockedFetchWithRetries.mockResolvedValueOnce(
+            new Response(
+              JSON.stringify({
+                error: { type: 'guardrail_checks_failed' },
+                guardrail_checks: {
+                  input_guardrails: [check(true)],
+                  output_guardrails: [check(false)],
+                },
+              }),
+              { status: 400, statusText: 'Bad Request' },
+            ),
+          );
+
+          const result = await provider.callApi('Test prompt');
+
+          expect(result.guardrails).toMatchObject({ flaggedInput: false, flaggedOutput: true });
+        },
+      );
+
+      it('should prefer the structured Azure prompt parameter over ambiguous error text', async () => {
+        mockedFetchWithRetries.mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              error: {
+                message: 'The response was filtered.',
+                code: 'content_filter',
+                param: 'prompt',
+              },
+            }),
+            { status: 400, statusText: 'Bad Request' },
+          ),
+        );
+
+        const result = await provider.callApi('Test prompt');
+
+        expect(result.guardrails).toMatchObject({ flaggedInput: true, flaggedOutput: false });
       });
 
       it('should not guess a direction for ambiguous downstream safety blocks', async () => {

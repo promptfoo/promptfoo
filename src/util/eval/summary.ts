@@ -192,6 +192,9 @@ function getTokenUsageLines(
   const attackerTokens = getTokenUsageTotal(tokenUsage.attacker);
   const generationTokens = getTokenUsageTotal(tokenUsage.generation);
   const generationRequests = tokenUsage.generation?.numRequests ?? 0;
+  const probes = isRedteam ? tokenUsage.numRequests : undefined;
+  const probeLines =
+    probes == null ? [] : [`  ${chalk.gray('Probes:')} ${chalk.white(probes.toLocaleString())}`];
 
   if (
     primaryTokens === 0 &&
@@ -200,7 +203,7 @@ function getTokenUsageLines(
     generationTokens === 0 &&
     generationRequests === 0
   ) {
-    return [];
+    return probeLines;
   }
 
   const lines = [
@@ -212,13 +215,8 @@ function getTokenUsageLines(
         generationTokens
       ).toLocaleString(),
     )}`,
+    ...probeLines,
   ];
-
-  if (isRedteam && tokenUsage.numRequests) {
-    lines.push(
-      `  ${chalk.gray('Probes:')} ${chalk.white(tokenUsage.numRequests.toLocaleString())}`,
-    );
-  }
 
   if (primaryTokens > 0) {
     const evalParts = buildUsageDetails(tokenUsage, primaryTokens);
