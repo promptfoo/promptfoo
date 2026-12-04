@@ -233,6 +233,7 @@ Finding validation does not currently expose reliable token or cost totals, so t
 | `source`                                       | Native SDK or saved-report input; imported file path and SHA-256 identify the bytes read, not their authenticity.                         |
 | `operation`, `scanId`, `model`, `versions`     | Recorded scan/model identity and available SDK/plugin versions.                                                                           |
 | `target`, `scope`                              | Recorded source revision/snapshot and review scope.                                                                                       |
+| `review.excludedPaths`                         | Additional review exclusions from the SDK manifest, when recorded.                                                                        |
 | `status`, `coverage`, `findings`, `validation` | Execution status, coverage, current finding counts, or validation disposition. Missing findings remain unknown rather than becoming zero. |
 | `cost`, `usage`                                | Recorded cost baseline/range/pricing context and token usage; missing values remain `null`.                                               |
 | `elapsedMs`                                    | Duration from valid manifest start/end timestamps; never a substituted model-turn or file-read duration.                                  |

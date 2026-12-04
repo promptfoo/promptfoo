@@ -91,6 +91,7 @@ export const CodexSecurityResultSchema = z.object({
       limitations: z.array(Text),
     })
     .nullable(),
+  review: z.object({ excludedPaths: z.array(Text) }).optional(),
   warnings: z.array(Text),
   // Optional for older saved results. Observed never means a complete SDK warning stream.
   diagnostics: z

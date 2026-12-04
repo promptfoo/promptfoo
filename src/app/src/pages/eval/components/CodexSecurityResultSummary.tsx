@@ -117,6 +117,7 @@ export function CodexSecurityResultSummary({
     ['Coverage mode', result.coverage.mode],
     ['Included paths', recordedList(result.scope?.includePaths)],
     ['Excluded paths', recordedList(result.scope?.excludePaths)],
+    ['Review exclusions', recordedList(result.review?.excludedPaths)],
     ['Scope', result.scope?.summary],
     ['Scope limitations', recordedList(result.scope?.limitations)],
     ['Pricing source', result.cost?.pricing?.source],

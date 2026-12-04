@@ -90,6 +90,32 @@ describe('Codex Security replay evidence validation', () => {
     await expect(load(envelope)).rejects.toThrow('payload hash does not match');
   });
 
+  it('retains SDK review exclusions separately from scope in raw and older replay files', async () => {
+    const { coverage: _coverage, ...payload } = scanPayload();
+    const review = { excludedPaths: ['src/generated'] };
+    const scan = {
+      ...payload,
+      manifest: {
+        ...payload.manifest,
+        scan: { ...payload.manifest.scan, mode: 'scoped_path', review },
+      },
+      review,
+    };
+    const result = normalizeCodexSecurityResult(scan, { source: { kind: 'sdk' } });
+    expect(result.review).toEqual(review);
+    const { review: _review, ...oldResult } = result;
+    const replay = { ...createCodexSecurityReplayHeader(scan, oldResult), payload: scan };
+
+    for (const input of [scan, replay]) {
+      await expect(load(input)).resolves.toMatchObject({
+        summary: { review, scope: { excludePaths: [] }, coverage: { completeness: 'unknown' } },
+      });
+    }
+    await expect(
+      load({ ...replay, result: { ...oldResult, review: { excludedPaths: [] } } }),
+    ).rejects.toThrow('disagrees with its SDK review exclusions');
+  });
+
   it.each(['raw scan', 'replay envelope'] as const)(
     'rejects malformed scope lists instead of accepting narrower metadata in a %s',
     async (format) => {

@@ -199,7 +199,7 @@ function assertMatchingEvidence(expected: unknown, actual: unknown): void {
   }
 }
 
-function validateReplay(replay: CodexSecurityReplay): void {
+function validateReplay(replay: CodexSecurityReplay): CodexSecurityResult['review'] {
   const { payload, result } = replay;
   const artifacts = new Map(result.artifacts.map(({ kind, path }) => [kind, path]));
   if (artifacts.size !== result.artifacts.length) {
@@ -211,7 +211,8 @@ function validateReplay(replay: CodexSecurityReplay): void {
       !['failed', 'canceled', 'interrupted'].includes(result.status) ||
       !result.error ||
       result.findings !== null ||
-      result.validation !== null
+      result.validation !== null ||
+      result.review !== undefined
     ) {
       throw new Error('Codex Security replay without an SDK payload must record a failed outcome.');
     }
@@ -265,6 +266,11 @@ function validateReplay(replay: CodexSecurityReplay): void {
   if (result.status === 'completed' && result.error !== null) {
     throw new Error('Codex Security replay completed outcome cannot contain an error.');
   }
+  if (result.review !== undefined && !isDeepStrictEqual(result.review, intrinsic.review)) {
+    throw new Error('Codex Security replay metadata disagrees with its SDK review exclusions.');
+  }
+  // Earlier envelopes omitted review metadata. Recover it from the bound payload.
+  return intrinsic.review;
 }
 
 /** Read a bounded SDK result or replay envelope. Referenced artifacts are never opened. */
@@ -297,10 +303,11 @@ export async function readCodexSecurityReport(file: string, signal?: AbortSignal
         'Codex Security report_file contains an invalid or unsupported replay envelope.',
       );
     }
-    validateReplay(parsed.data);
+    const review = validateReplay(parsed.data);
     summary = {
       ...parsed.data.result,
       source: { ...source, mocked: parsed.data.result.source.mocked },
+      ...(review && { review }),
     };
     raw = parsed.data.payload;
   } else {

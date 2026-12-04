@@ -766,27 +766,28 @@ async function callActiveProvider({
   if (setupFailure) {
     return setupFailure;
   }
-  const progress = createProviderProgressReporter({
-    provider: sanitizeProviderIdForLog(activeProvider.label || activeProvider.id()),
-    testIdx: testIndex,
-    promptIdx,
-    repeatIndex,
-    callback: evaluateOptions?.providerProgressCallback,
-    silent: evaluateOptions?.silent,
-  });
-  const reportsProgress =
-    activeProvider.supportsProgress || evaluateOptions?.providerProgressCallback;
+  const progress =
+    activeProvider.supportsProgress || evaluateOptions?.providerProgressCallback
+      ? createProviderProgressReporter({
+          provider: sanitizeProviderIdForLog(activeProvider.label || activeProvider.id()),
+          testIdx: testIndex,
+          promptIdx,
+          repeatIndex,
+          callback: evaluateOptions?.providerProgressCallback,
+          silent: evaluateOptions?.silent,
+        })
+      : undefined;
   let completedResponse: ProviderResponse | undefined;
   const completedTargets: { prompt: string; response: ProviderResponse }[] = [];
   const callApi = (onResponseHeaders?: CallApiOptionsParams['onResponseHeaders']) => {
     // A previous response belongs only to backoff until the next attempt starts.
     completedResponse = undefined;
     const callApiOptions =
-      abortSignal || onResponseHeaders || reportsProgress
+      abortSignal || onResponseHeaders || progress
         ? {
             abortSignal,
             onResponseHeaders,
-            ...(reportsProgress ? { onProgress: progress.update } : {}),
+            ...(progress ? { onProgress: progress.update } : {}),
           }
         : undefined;
     const invoke = () =>
@@ -884,7 +885,7 @@ async function callActiveProvider({
     logger.debug(`Provider response cached property explicitly: ${response.cached}`);
     return response;
   } finally {
-    progress.close();
+    progress?.close();
   }
 }
 

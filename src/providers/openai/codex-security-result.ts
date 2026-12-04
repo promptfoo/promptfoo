@@ -218,6 +218,7 @@ export function normalizeCodexSecurityResult(
     return path === null ? [] : [{ kind, path }];
   });
   const recordedStatus = status(context.status ?? scan.status ?? turn.status);
+  const reviewExclusions = scopePaths(record(scan.review).excludedPaths);
 
   return {
     version: 1,
@@ -260,6 +261,7 @@ export function normalizeCodexSecurityResult(
     usage: usage(raw, context.observedCost),
     target: target(scan.target),
     scope: scope(scan.scope),
+    ...(reviewExclusions && { review: { excludedPaths: reviewExclusions } }),
     warnings: [
       ...new Set([...(strings(raw.warnings) ?? []), ...(strings(context.warnings) ?? [])]),
     ],

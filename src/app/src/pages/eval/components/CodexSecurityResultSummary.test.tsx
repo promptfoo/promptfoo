@@ -64,6 +64,22 @@ describe('CodexSecurityResultSummary', () => {
     expect(screen.getByText('Recorded tokens').nextElementSibling).toHaveTextContent(/^0$/);
   });
 
+  it('shows recorded review exclusions when file coverage is unknown', () => {
+    render(
+      <CodexSecurityResultSummary
+        result={createCodexSecurityResult({
+          source: { kind: 'saved-report', mocked: false },
+          review: { excludedPaths: ['src/generated'] },
+        })}
+      />,
+    );
+
+    expect(screen.getByText('Coverage').nextElementSibling).toHaveTextContent('unknown');
+    expect(screen.getByText('Review exclusions').nextElementSibling).toHaveTextContent(
+      'src/generated',
+    );
+  });
+
   it('shows validation disposition without scan fields', () => {
     render(
       <CodexSecurityResultSummary
