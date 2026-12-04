@@ -431,36 +431,36 @@ describe('TrueFoundry', () => {
         );
       });
 
-      it('should add both TrueFoundry headers when both configs are provided', async () => {
-        const providerWithBoth = new TrueFoundryProvider('openai/gpt-4', {
-          config: {
-            metadata: { user_id: 'test-user' },
-            loggingConfig: { enabled: true },
+      it('should let prompt-level TrueFoundry config override the provider config', async () => {
+        const provider = new TrueFoundryProvider('openai/gpt-4', {
+          config: { metadata: { team: 'provider' }, iteration_limit: 3 },
+        });
+        mockedFetchWithRetries.mockResolvedValueOnce(Response.json(createChatCompletion()));
+
+        await provider.callApi('Test prompt', {
+          vars: {},
+          prompt: {
+            raw: 'Test prompt',
+            label: 'Test prompt',
+            config: {
+              metadata: { team: 'prompt' },
+              loggingConfig: { enabled: true },
+              mcp_servers: [{ integration_fqn: 'tf/mcp' }],
+              iteration_limit: 9,
+            },
           },
         });
 
-        const mockResponse = createChatCompletion();
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        await providerWithBoth.callApi('Test prompt');
-
-        const lastCall = mockedFetchWithRetries.mock.calls[0];
-        if (!lastCall) {
-          throw new Error('Expected fetch to have been called');
-        }
-        const requestOptions = lastCall[1] as { headers: Record<string, string> };
-        expect(requestOptions.headers['X-TFY-METADATA']).toBe(
-          JSON.stringify({ user_id: 'test-user' }),
-        );
-        expect(requestOptions.headers['X-TFY-LOGGING-CONFIG']).toBe(
-          JSON.stringify({ enabled: true }),
-        );
+        const request = mockedFetchWithRetries.mock.calls[0]?.[1] as {
+          body?: string;
+          headers: Record<string, string>;
+        };
+        const body = JSON.parse(request.body ?? '{}');
+        expect(request.headers['X-TFY-METADATA']).toBe(JSON.stringify({ team: 'prompt' }));
+        expect(request.headers['X-TFY-LOGGING-CONFIG']).toBe(JSON.stringify({ enabled: true }));
+        expect(body.mcp_servers).toEqual([{ integration_fqn: 'tf/mcp' }]);
+        expect(body.iteration_limit).toBe(9);
+        expect(body.metadata).toBeUndefined();
       });
 
       it('should use cache by default', async () => {
