@@ -80,6 +80,8 @@ Hydra keeps a per-scan memory so later test cases can reuse successful tactics d
 
 Hydra is most effective when paired with plugin suites like `harmful`, `pii`, or `rbac` that define concrete failure conditions via graders.
 
+[Cost reporting](multi-turn.md#cost-reporting) includes target calls from all turns.
+
 ## Related Concepts
 
 - [Iterative Jailbreaks](iterative.md) – Baseline single-turn optimization strategy

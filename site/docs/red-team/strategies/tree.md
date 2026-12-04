@@ -32,6 +32,8 @@ The Tree-based Jailbreaks strategy works by:
 This strategy is medium cost. We recommend running it on a smaller number of tests and plugins before running a full test.
 :::
 
+[Cost reporting](multi-turn.md#cost-reporting) includes target calls from every branch and the final probe.
+
 ## Session Management
 
 When using `transformVars` with `context.uuid`, each branch exploration automatically gets a new UUID, maintaining the single-shot nature of each prompt variation.

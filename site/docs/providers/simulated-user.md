@@ -50,6 +50,10 @@ For each turn:
    - The maximum number of turns is reached
    - The simulated user emits `###STOP###`
 
+## Cost Reporting
+
+`cost` sums reported costs for the target and simulated user across turns. `incurredCost` excludes cache replays and is omitted when it equals `cost`. [Mischievous User](/docs/red-team/strategies/mischievous-user/) counts only target costs.
+
 ## Configuration Options
 
 | Option            | Type                | Description                                                                                                                                                               |

@@ -52,6 +52,8 @@ That final turn has no `redteamHistory[].score`. The `highestScore` metadata cov
 This strategy is medium cost since it makes multiple API calls per test. We recommend running it on a smaller number of tests and plugins before running a full test.
 :::
 
+[Cost reporting](multi-turn.md#cost-reporting) includes target calls from all turns.
+
 ## Session Management
 
 When using `transformVars` with `context.uuid`, each iteration automatically gets a new UUID. This prevents conversation history from affecting subsequent attempts.
