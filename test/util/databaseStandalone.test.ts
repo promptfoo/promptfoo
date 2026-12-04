@@ -114,9 +114,14 @@ describe('getStandaloneEvals', () => {
       description: second.description,
     });
 
-    expect((await getStandaloneEvals(first)).map((row) => row.evalId)).toEqual([firstEval.id]);
-    expect((await getStandaloneEvals(second)).map((row) => row.evalId)).toEqual([secondEval.id]);
-    expect((await getStandaloneEvals(first)).map((row) => row.evalId)).toEqual([firstEval.id]);
+    const firstRows = await getStandaloneEvals(first);
+    const secondRows = await getStandaloneEvals(second);
+    expect(firstRows).toMatchObject([{ evalId: firstEval.id }]);
+    expect(secondRows).toMatchObject([{ evalId: secondEval.id }]);
+
+    // A fresh query generates new row UUIDs, so compare the full cached results.
+    expect(await getStandaloneEvals(first)).toEqual(firstRows);
+    expect(await getStandaloneEvals(second)).toEqual(secondRows);
   });
 
   it('distinguishes an absent description from the literal string undefined', async () => {
