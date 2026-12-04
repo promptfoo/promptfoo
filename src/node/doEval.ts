@@ -107,6 +107,7 @@ function runtimeTagsForEval(
 async function resolveReplayConfigs(
   evalRecord: Eval,
   action: 'resuming' | 'retrying errors for',
+  loadConfigEnv: Parameters<typeof resolveConfigs>[3],
 ): Promise<Awaited<ReturnType<typeof resolveConfigs>>> {
   const providerFilterOptions = getPersistedProviderFilterOptions(
     evalRecord.runtimeOptions?.providerFilter,
@@ -133,7 +134,12 @@ async function resolveReplayConfigs(
     };
   }
 
-  const configs = await resolveConfigs(providerFilterOptions, replayConfig);
+  const configs = await resolveConfigs(
+    providerFilterOptions,
+    replayConfig,
+    undefined,
+    loadConfigEnv,
+  );
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label below in doEval. Replay both stages so the resumed
   // provider set matches the original even when an instantiated id or label diverges
@@ -319,11 +325,11 @@ async function doEvalWithEnv(
   defaultConfig: Partial<UnifiedConfig>,
   defaultConfigPath: string | undefined,
   evaluateOptions: InternalEvaluateOptions,
-  envFileOverrides: EnvOverrides | undefined,
+  envFileOverrides: EnvOverrides,
 ): Promise<Eval> {
   const isCliInvocation = isCliEventSource(evaluateOptions);
   const inputCommand = cmdObj;
-  const initialEnvFileOverrides = envFileOverrides && { ...envFileOverrides };
+  const initialEnvFileOverrides = { ...envFileOverrides };
 
   const configArgs = Array.isArray(cmdObj.config)
     ? cmdObj.config
@@ -365,7 +371,7 @@ async function doEvalWithEnv(
 
   const runEvaluationWithEnv = async (
     runEnv: EnvOverrides,
-    envFileOverrides: EnvOverrides | undefined,
+    envFileOverrides: EnvOverrides,
     cmdObj: Partial<CommandLineOptions & Command>,
     defaultConfig: Partial<UnifiedConfig>,
     evaluateOptions: InternalEvaluateOptions,
@@ -377,6 +383,15 @@ async function doEvalWithEnv(
     let _basePath: string | undefined;
     let commandLineOptions: Record<string, any> | undefined;
     let testSources: Awaited<ReturnType<typeof resolveConfigs>>['testSources'];
+    const loadConfigEnv = (envPath: NonNullable<CommandLineOptions['envPath']>) => {
+      if (cmdObj.envPath?.length) {
+        return;
+      }
+      setupEnv(envPath, { processEnv: envFileOverrides });
+      if (isCliInvocation) {
+        Object.assign(process.env, envFileOverrides);
+      }
+    };
     if (cmdObj.write) {
       await runDbMigrations();
     }
@@ -483,7 +498,7 @@ async function doEvalWithEnv(
         testSuite,
         basePath: _basePath,
         commandLineOptions,
-      } = await resolveReplayConfigs(resumeEval, 'resuming'));
+      } = await resolveReplayConfigs(resumeEval, 'resuming', loadConfigEnv));
     } else if (retryErrors) {
       // Check if --no-write is set with --retry-errors
       if (cmdObj.write === false) {
@@ -527,7 +542,7 @@ async function doEvalWithEnv(
         testSuite,
         basePath: _basePath,
         commandLineOptions,
-      } = await resolveReplayConfigs(resumeEval, 'retrying errors for'));
+      } = await resolveReplayConfigs(resumeEval, 'retrying errors for', loadConfigEnv));
     } else {
       ({
         config,
@@ -535,7 +550,7 @@ async function doEvalWithEnv(
         basePath: _basePath,
         commandLineOptions,
         testSources,
-      } = await resolveConfigs(cmdObj, defaultConfig));
+      } = await resolveConfigs(cmdObj, defaultConfig, undefined, loadConfigEnv));
     }
 
     // Clean up the providers this run loaded once no evaluation is using them.
@@ -571,15 +586,6 @@ async function doEvalWithEnv(
       if (retryErrorResultIds) {
         cliState.retryMode = true;
         cliState._retryErrorResultIds = retryErrorResultIds;
-      }
-    }
-
-    // Phase 2: Load environment from config files if not already set via CLI
-    if ((!cmdObj.envPath || cmdObj.envPath.length === 0) && commandLineOptions?.envPath) {
-      logger.debug(`Loading additional environment from config: ${commandLineOptions.envPath}`);
-      setupEnv(commandLineOptions.envPath, { processEnv: envFileOverrides });
-      if (isCliInvocation) {
-        Object.assign(process.env, envFileOverrides);
       }
     }
 
@@ -1304,10 +1310,7 @@ async function doEvalWithEnv(
   const runEvaluation = async (initialization?: boolean) => {
     // Each watch run keeps its inputs, resolved environment and providers through cleanup.
     const runEnv: EnvOverrides = {};
-    const runEnvFileOverrides =
-      initialization || !initialEnvFileOverrides
-        ? envFileOverrides
-        : { ...initialEnvFileOverrides };
+    const runEnvFileOverrides = initialization ? envFileOverrides : { ...initialEnvFileOverrides };
     const runCommand = { ...cmdObj };
     const runDefaults = { ...defaultConfig };
     const runOptions = { ...evaluateOptions };

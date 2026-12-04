@@ -2,6 +2,7 @@ import {
   getEnvOverridesProvider,
   getExplicitProviderEnv,
   getProviderEnvOverrides,
+  getTelemetryEnvOverrides,
 } from './envOverrides';
 import { loadEnvFiles } from './util/envFile';
 import { parseEnvBool } from './util/parseEnvBool';
@@ -522,9 +523,12 @@ export function getProviderEnvString(
 
 /** Reads one config layer without mixing in process.env; a missing or failed provider is unset. */
 export function getEnvOverrides(
-  layer: 'suite' | 'file' | 'provider' = 'suite',
+  layer: 'suite' | 'file' | 'provider' | 'telemetry' = 'suite',
 ): EnvOverrides | undefined {
   try {
+    if (layer === 'telemetry') {
+      return getTelemetryEnvOverrides();
+    }
     return layer === 'provider' ? getProviderEnvOverrides() : getEnvOverridesProvider()?.(layer);
   } catch {
     // All environment reads must still fall back normally when registration fails.
@@ -585,7 +589,7 @@ export function isTelemetryDisabled(): boolean {
     hostTelemetryDisabled ||
     parseEnvBool(process.env.PROMPTFOO_DISABLE_TELEMETRY) ||
     parseEnvBool(getEnvOverrides('file')?.PROMPTFOO_DISABLE_TELEMETRY) ||
-    parseEnvBool(getEnvOverrides()?.PROMPTFOO_DISABLE_TELEMETRY)
+    parseEnvBool(getEnvOverrides('telemetry')?.PROMPTFOO_DISABLE_TELEMETRY)
   );
 }
 

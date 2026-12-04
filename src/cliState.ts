@@ -78,7 +78,7 @@ interface CliState {
   /** File values act as process defaults beneath each nested suite environment. */
   withEnvFileOverrides<T>(env: EnvOverrides | undefined, fn: () => T): T;
   /** Replaces the outer env for this call and its async work; undefined masks config env. */
-  withEnv<T>(env: EnvOverrides | undefined, fn: () => T): T;
+  withEnv<T>(env: EnvOverrides | undefined, fn: () => T, options?: { providerLoad: true }): T;
   withRequestTracingConfig<T>(
     tracingConfig: NonNullable<TestSuite['tracing']>,
     fn: () => Promise<T>,
@@ -99,6 +99,8 @@ const envContext = new AsyncLocalStorage<{
   scope: object;
   env: EnvOverrides | undefined;
   envFileOverrides?: EnvOverrides;
+  // Keep the suite environment visible to telemetry during nested provider loads.
+  telemetryEnv?: { env: EnvOverrides | undefined };
 }>();
 const requestTracingConfigContext = new AsyncLocalStorage<{
   tracingConfig: NonNullable<TestSuite['tracing']>;
@@ -186,8 +188,10 @@ const state: CliState = {
   withEnvFileOverrides<T>(env: EnvOverrides | undefined, fn: () => T): T {
     return envContext.run({ scope: {}, env: undefined, envFileOverrides: env }, fn);
   },
-  withEnv<T>(env: EnvOverrides | undefined, fn: () => T): T {
-    return envContext.run({ scope: {}, env, envFileOverrides: state.envFileOverrides }, fn);
+  withEnv<T>(env: EnvOverrides | undefined, fn: () => T, options?: { providerLoad: true }): T {
+    const current = envContext.getStore();
+    const telemetryEnv = current?.telemetryEnv ?? (options?.providerLoad ? { env } : undefined);
+    return envContext.run({ ...current, scope: {}, env, telemetryEnv }, fn);
   },
   get requestTracingConfig() {
     return requestTracingConfigContext.getStore()?.tracingConfig;
@@ -208,6 +212,11 @@ const state: CliState = {
   },
 };
 
-setEnvOverridesProvider((layer) => (layer === 'file' ? state.envFileOverrides : state.env));
+setEnvOverridesProvider((layer) => (layer === 'file' ? state.envFileOverrides : state.env), {
+  telemetryEnv: () => {
+    const providerTelemetryEnv = envContext.getStore()?.telemetryEnv;
+    return providerTelemetryEnv ? providerTelemetryEnv.env : state.env;
+  },
+});
 
 export default state;

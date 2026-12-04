@@ -6,7 +6,6 @@ import {
   it,
   type Mock,
   type MockedFunction,
-  type MockInstance,
   vi,
 } from 'vitest';
 import * as envars from '../src/envars';
@@ -68,15 +67,6 @@ vi.mock('../src/envars', async () => {
     ...actual,
     isHostTesting: false,
     isTelemetryDisabled: () => process.env.PROMPTFOO_DISABLE_TELEMETRY === '1',
-    getEnvBool: vi.fn().mockImplementation((key) => {
-      if (key === 'IS_TESTING') {
-        return (
-          (process.env as NodeJS.ProcessEnv).IS_TESTING === 'true' ||
-          (process.env as NodeJS.ProcessEnv).IS_TESTING === '1'
-        );
-      }
-      return false;
-    }),
     getEnvString: vi.fn().mockImplementation((key) => {
       if (key === 'PROMPTFOO_POSTHOG_KEY') {
         return process.env.PROMPTFOO_POSTHOG_KEY || 'test-key';
@@ -138,7 +128,6 @@ function restoreTelemetryEnv(env: NodeJS.ProcessEnv) {
 describe('Telemetry', () => {
   let originalEnv: NodeJS.ProcessEnv;
   let fetchWithProxySpy: MockedFunction<typeof fetchWithProxy>;
-  let sendEventSpy: MockInstance;
 
   beforeEach(() => {
     loadPostHog.mockReset();
@@ -149,8 +138,6 @@ describe('Telemetry', () => {
     fetchWithProxySpy = fetchWithProxy as MockedFunction<typeof fetchWithProxy>;
     fetchWithProxySpy.mockClear();
     fetchWithProxySpy.mockResolvedValue({ ok: true } as any);
-
-    sendEventSpy = vi.spyOn(Telemetry.prototype, 'sendEvent' as any);
 
     vi.useFakeTimers();
   });
@@ -189,7 +176,7 @@ describe('Telemetry', () => {
     mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: '1' });
     const telemetry = new Telemetry();
     telemetry.record('eval_ran', { foo: 'bar' });
-    expect(sendEventSpy).not.toHaveBeenCalledWith('eval_ran', expect.anything());
+    expect(fetchWithProxySpy).not.toHaveBeenCalled();
     expect(loadPostHog).not.toHaveBeenCalled();
   });
 
@@ -200,6 +187,7 @@ describe('Telemetry', () => {
     telemetry.record('eval_ran', {});
     await telemetry.shutdown();
     expect(loadPostHog).not.toHaveBeenCalled();
+    expect(getUserId).not.toHaveBeenCalled();
   });
 
   it('does not load an unused SDK during shutdown when telemetry is enabled', async () => {
@@ -211,6 +199,7 @@ describe('Telemetry', () => {
   });
 
   it('should defer identity until explicit initialization when requested', () => {
+    mockProcessEnv({ IS_TESTING: undefined });
     const getUserIdMock = vi.mocked(getUserId);
     getUserIdMock.mockClear();
     const telemetry = new Telemetry(false);
@@ -240,7 +229,7 @@ describe('Telemetry', () => {
     const telemetry = new Telemetry();
     telemetry.record('eval_ran', { foo: 'bar' });
 
-    expect(sendEventSpy).toHaveBeenCalledWith('eval_ran', { foo: 'bar' });
+    expect(fetchWithProxySpy).toHaveBeenCalledOnce();
     expect(fetchWithProxySpy).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({
@@ -248,22 +237,10 @@ describe('Telemetry', () => {
       }),
     );
 
-    const fetchCalls = fetchWithProxySpy.mock.calls;
-    let foundVersion = false;
-
-    for (const call of fetchCalls) {
-      if (
-        call[1] &&
-        call[1].body &&
-        typeof call[1].body === 'string' &&
-        call[1].body.includes('packageVersion')
-      ) {
-        foundVersion = true;
-        break;
-      }
-    }
-
-    expect(foundVersion).toBe(true);
+    expect(JSON.parse(String(fetchWithProxySpy.mock.calls[0][1]?.body))).toMatchObject({
+      event: 'eval_ran',
+      meta: { foo: 'bar', packageVersion: '1.0.0' },
+    });
   });
 
   it('should include version and CI status in telemetry events', async () => {
@@ -455,15 +432,6 @@ describe('Telemetry', () => {
           ...actual,
           isHostTesting: false,
           isTelemetryDisabled: () => process.env.PROMPTFOO_DISABLE_TELEMETRY === '1',
-          getEnvBool: vi.fn().mockImplementation((key: string) => {
-            if (key === 'IS_TESTING') {
-              return (
-                (process.env as NodeJS.ProcessEnv).IS_TESTING === 'true' ||
-                (process.env as NodeJS.ProcessEnv).IS_TESTING === '1'
-              );
-            }
-            return false;
-          }),
           getEnvString: vi.fn().mockImplementation((key: string) => {
             if (key === 'PROMPTFOO_POSTHOG_KEY') {
               return process.env.PROMPTFOO_POSTHOG_KEY || 'test-key';
@@ -852,7 +820,6 @@ describe('Telemetry', () => {
       telemetry.record('eval_ran', {});
       telemetry.record('command_used', { name: 'eval' });
       expect(fetchWithProxySpy).not.toHaveBeenCalled();
-      expect(sendEventSpy).not.toHaveBeenCalled();
     });
   });
 

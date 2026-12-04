@@ -3,7 +3,6 @@ import { createRequire } from 'node:module';
 import { CONSENT_ENDPOINT, EVENTS_ENDPOINT, R_ENDPOINT, VERSION } from './constants';
 import { POSTHOG_KEY } from './constants/build';
 import {
-  getEnvBool,
   getEnvOverrides,
   getEnvString,
   isCI,
@@ -61,8 +60,12 @@ function shutdownClient(record: ClientRecord): Promise<void> {
 
 // An invocation or suite cannot turn off the host's test-mode restriction.
 function isTestMode(): boolean {
+  const fileValue = getEnvOverrides('file')?.IS_TESTING;
+  const suiteValue = getEnvOverrides('telemetry')?.IS_TESTING;
   return (
-    isHostTesting || parseEnvBool(getEnvOverrides('file')?.IS_TESTING) || getEnvBool('IS_TESTING')
+    isHostTesting ||
+    parseEnvBool(fileValue) ||
+    parseEnvBool(suiteValue ?? fileValue ?? process.env.IS_TESTING)
   );
 }
 
@@ -90,7 +93,7 @@ export class Telemetry {
   }
 
   initialize(): void {
-    if (this.id !== null || this.disabled) {
+    if (this.id !== null || !this.canRecord()) {
       return;
     }
     this.id = getUserId();
@@ -98,7 +101,7 @@ export class Telemetry {
   }
 
   private getPostHogClient(): PostHog | null {
-    if (clientRegistry.exiting || this.disabled || isTestMode()) {
+    if (!this.canRecord()) {
       return null;
     }
 
@@ -162,18 +165,15 @@ export class Telemetry {
     return isTelemetryDisabled();
   }
 
+  private canRecord(): boolean {
+    return !clientRegistry.exiting && !this.disabled && !isTestMode();
+  }
+
   record(eventName: TelemetryEventTypes, properties: EventProperties): void {
-    if (this.disabled) {
+    if (!this.canRecord()) {
       return;
     }
     this.initialize();
-    this.sendEvent(eventName, properties);
-  }
-
-  private sendEvent(eventName: TelemetryEventTypes, properties: EventProperties): void {
-    if (clientRegistry.exiting || isTestMode()) {
-      return;
-    }
 
     const ciFlag = isCI();
     const personProperties = this.getPersonProperties(ciFlag);

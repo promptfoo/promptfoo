@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getEnvOverrides, getEnvString } from '../../src/envars';
+import { getEnvOverrides, getEnvString, isTelemetryDisabled } from '../../src/envars';
 import { doEval } from '../../src/node/doEval';
 import telemetry from '../../src/telemetry';
 import { getEvalConfigFromCloud } from '../../src/util/cloud';
@@ -153,6 +153,50 @@ describe('doEval environment files', () => {
         const [row] = await evaluation.getResults();
         expect(row.success).toBe(true);
         expect(recordedFlags).toEqual(['true', 'true']);
+      } finally {
+        record.mockRestore();
+        restoreTelemetryEnv();
+      }
+    },
+  );
+
+  it.each([
+    { source: 'configuration-file', disabled: true, providerFlag: 'false' },
+    { source: 'suite', disabled: true, providerFlag: 'false' },
+    { source: 'provider', disabled: false, providerFlag: 'true' },
+  ])(
+    'uses the right telemetry scope during provider construction ($source)',
+    async ({ source, disabled, providerFlag }) => {
+      const restoreTelemetryEnv = mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: 'false' });
+      const envPath = path.join(tempDir, 'telemetry.env');
+      fs.writeFileSync(envPath, 'PROMPTFOO_DISABLE_TELEMETRY=true\n');
+      const providerEnv = { AWS_REGION: 'us-east-1', PROMPTFOO_DISABLE_TELEMETRY: providerFlag };
+      const eligibility: boolean[] = [];
+      const stopAfterConstructionEvent = new Error('stop after provider construction event');
+      const record = vi.spyOn(telemetry, 'record').mockImplementation((event, properties) => {
+        if (event === 'feature_used' && properties.feature === 'sagemaker') {
+          eligibility.push(isTelemetryDisabled());
+          throw stopAfterConstructionEvent;
+        }
+      });
+
+      try {
+        await expect(
+          doEval(
+            { write: false, share: false, table: false, progressBar: false },
+            {
+              prompts: ['fixture'],
+              providers: [{ id: 'sagemaker:jumpstart:fixture', env: providerEnv }],
+              tests: [{ vars: {} }],
+              ...(source === 'suite' && { env: { PROMPTFOO_DISABLE_TELEMETRY: 'true' } }),
+              ...(source === 'configuration-file' && { commandLineOptions: { envPath } }),
+            },
+            undefined,
+            { eventSource: 'mcp', cache: false },
+          ),
+        ).rejects.toThrow(stopAfterConstructionEvent.message);
+        expect(eligibility).toEqual([disabled]);
+        expect(process.env.PROMPTFOO_DISABLE_TELEMETRY).toBe('false');
       } finally {
         record.mockRestore();
         restoreTelemetryEnv();

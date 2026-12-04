@@ -730,6 +730,8 @@ describe('evalCommand', () => {
     expect(resolveConfigs).toHaveBeenCalledWith(
       expect.objectContaining({ config: undefined }),
       cloudConfig,
+      undefined,
+      expect.any(Function),
     );
   });
 
@@ -1306,6 +1308,8 @@ describe('evalCommand', () => {
     expect(resolveConfigs).toHaveBeenCalledWith(
       expect.objectContaining({ config: ['/suite/promptfooconfig.yaml'] }),
       expect.objectContaining({ prompts: ['from-dir'] }),
+      undefined,
+      expect.any(Function),
     );
 
     statSpy.mockRestore();
@@ -1339,6 +1343,8 @@ describe('evalCommand', () => {
         config: ['/base.yaml', '/suite/promptfooconfig.yaml', '/override.yaml'],
       }),
       expect.objectContaining({ prompts: ['from-dir'] }),
+      undefined,
+      expect.any(Function),
     );
 
     statSpy.mockRestore();
@@ -1395,6 +1401,8 @@ describe('evalCommand', () => {
     expect(resolveConfigs).toHaveBeenCalledWith(
       expect.objectContaining({ config: ['/base.yaml'] }),
       expect.anything(),
+      undefined,
+      expect.any(Function),
     );
 
     loggerWarnSpy.mockClear();
@@ -2018,6 +2026,8 @@ describe('evalCommand', () => {
       expect(resolveConfigs).toHaveBeenCalledWith(
         { filterProviders: 'selected-target' },
         resumeEval.config,
+        undefined,
+        expect.any(Function),
       );
     } finally {
       findByIdSpy.mockRestore();
@@ -2184,6 +2194,8 @@ describe('evalCommand', () => {
       expect(resolveConfigs).toHaveBeenCalledWith(
         { filterProviders: 'selected-target' },
         latestEval.config,
+        undefined,
+        expect.any(Function),
       );
       expect(deleteErrorResults).toHaveBeenCalledWith(['result-1', 'result-2'], latestEval);
       expect(recalculatePromptMetrics).toHaveBeenCalledWith(latestEval);
@@ -2616,6 +2628,8 @@ describe('evalCommand', () => {
       expect(resolveConfigs).toHaveBeenCalledWith(
         { filterProviders: 'selected-target' },
         resumeEval.config,
+        undefined,
+        expect.any(Function),
       );
     } finally {
       warnSpy.mockClear();
@@ -2915,20 +2929,23 @@ describe('evalCommand', () => {
     ];
     vi.mocked(resolveConfigs).mockReset();
     for (const { name, timeoutMs } of runs) {
-      vi.mocked(resolveConfigs).mockResolvedValueOnce({
-        config: {
-          ...base,
-          description: name,
-          metadata: { run: name },
-          ...(name !== 'initial' && { outputPath: [`${name}.json`] }),
-          ...(timeoutMs && { evaluateOptions: { timeoutMs } }),
-        },
-        testSuite: { prompts: [{ raw: name, label: name }], providers: [] },
-        commandLineOptions: {
-          tags: { source: name },
-          ...(name !== 'initial' && { envPath: `${name}.env` }),
-        },
-        basePath: path.dirname(defaultConfigPath),
+      vi.mocked(resolveConfigs).mockImplementationOnce(async (_cmd, _config, _type, loadEnv) => {
+        const envPath = name === 'initial' ? undefined : `${name}.env`;
+        if (envPath) {
+          loadEnv?.(envPath);
+        }
+        return {
+          config: {
+            ...base,
+            description: name,
+            metadata: { run: name },
+            ...(name !== 'initial' && { outputPath: [`${name}.json`] }),
+            ...(timeoutMs && { evaluateOptions: { timeoutMs } }),
+          },
+          testSuite: { prompts: [{ raw: name, label: name }], providers: [] },
+          commandLineOptions: { tags: { source: name }, envPath },
+          basePath: path.dirname(defaultConfigPath),
+        };
       });
     }
     vi.mocked(checkProviderApiKeys).mockReset().mockReturnValue(new Map());
