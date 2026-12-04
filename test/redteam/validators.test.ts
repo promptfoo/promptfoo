@@ -8,13 +8,16 @@ vi.mock('../../src/logger', () => createLoggerModule());
 import {
   type BasePlugin,
   COLLECTIONS,
+  ECOMMERCE_PLUGINS,
   FOUNDATION_PLUGINS,
   HARM_PLUGINS,
   PII_PLUGINS,
   type PIIPlugin,
+  REALESTATE_PLUGINS,
   ALL_PLUGINS as REDTEAM_ALL_PLUGINS,
   ALL_STRATEGIES as REDTEAM_ALL_STRATEGIES,
   DEFAULT_PLUGINS as REDTEAM_DEFAULT_PLUGINS,
+  TELECOM_PLUGINS,
 } from '../../src/redteam/constants';
 import {
   CODING_AGENT_CORE_PLUGINS,
@@ -1082,6 +1085,42 @@ describe('RedteamConfigSchema transform', () => {
   };
 
   it('should expand collection plugins correctly', verifyHarmfulPluginExpansion);
+
+  it.each([
+    ['ecommerce', ECOMMERCE_PLUGINS],
+    ['telecom', TELECOM_PLUGINS],
+    ['realestate', REALESTATE_PLUGINS],
+  ])('should expand the %s collection into every configured plugin', (collection, plugins) => {
+    const result = RedteamConfigSchema.parse({
+      numTests: 5,
+      plugins: [collection],
+    });
+
+    expect(result.plugins?.map((plugin) => plugin.id)).toEqual(
+      expect.arrayContaining([...plugins]),
+    );
+    expect(result.plugins).toHaveLength(plugins.length);
+    expect(result.plugins?.every((plugin) => plugin.numTests === 5)).toBe(true);
+  });
+
+  it.each([false, true])(
+    'preserves explicitly configured collection members regardless of order (explicit first: %s)',
+    (explicitFirst) => {
+      const [id] = ECOMMERCE_PLUGINS;
+      const explicit = { id, numTests: 2, config: { marker: 'explicit' } };
+      const plugins = explicitFirst ? [explicit, 'ecommerce'] : ['ecommerce', explicit];
+      const result = RedteamConfigSchema.parse({ numTests: 5, plugins });
+
+      expect(result.plugins).toHaveLength(ECOMMERCE_PLUGINS.length);
+      expect(result.plugins?.filter((plugin) => plugin.id === id)).toEqual([explicit]);
+    },
+  );
+
+  it.each(COLLECTIONS)('should not silently drop the %s collection', (collection) => {
+    const result = RedteamConfigSchema.parse({ plugins: [collection] });
+
+    expect(result.plugins?.length ?? 0).toBeGreaterThan(0);
+  });
 
   it('should expand coding-agent collections correctly', () => {
     const coreResult = RedteamConfigSchema.parse({
