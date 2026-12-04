@@ -357,9 +357,7 @@ class RedteamProviderManager {
     return {
       provider: await this.loadProviderCandidate(candidate, { jsonOnly, preferSmallModel }),
       source: candidate.source,
-      ...(candidate.source === 'cache' && candidate.cachedJsonOnlyProvider
-        ? { cachedJsonOnlyProvider: candidate.cachedJsonOnlyProvider }
-        : {}),
+      cachedJsonOnlyProvider: candidate.cachedJsonOnlyProvider,
       localProviderSpec: candidate.spec,
       persistableId: typeof candidate.spec === 'string' ? candidate.spec : undefined,
     };

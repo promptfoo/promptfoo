@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { trackGenerationTokenUsage } from '../../../src/redteam/generationTokenUsage';
 import {
   redteamProviderManager,
   setRedteamProviderLoader,
@@ -8,6 +9,8 @@ import {
   withPersistableGenerationProvider,
 } from '../../../src/redteam/strategies/types';
 import { RateLimitRegistry } from '../../../src/scheduler/rateLimitRegistry';
+import { createEmptyTokenUsage } from '../../../src/util/tokenUsageUtils';
+import { createMockProvider } from '../../factories/provider';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -36,49 +39,62 @@ describe('getStrategyGenerationProvider', () => {
     expect(getProvider).toHaveBeenCalledWith({ jsonOnly: true, preferSmallModel: true });
   });
 
-  it('keeps the selected cached JSON provider when another request replaces the cache', async () => {
-    const firstProvider = { id: () => 'first-provider', callApi: vi.fn() } as any;
-    const firstJsonProvider = { id: () => 'first-json-provider', callApi: vi.fn() } as any;
-    const secondProvider = { id: () => 'second-provider', callApi: vi.fn() } as any;
-    const secondJsonProvider = { id: () => 'second-json-provider', callApi: vi.fn() } as any;
-    const loader = vi
-      .fn()
-      .mockResolvedValueOnce([firstProvider])
-      .mockResolvedValueOnce([firstJsonProvider])
-      .mockResolvedValueOnce([secondProvider])
-      .mockResolvedValueOnce([secondJsonProvider]);
-    const restoreLoader = setRedteamProviderLoader(loader);
-
-    const first = new RateLimitRegistry({ maxConcurrency: 1 });
-    const second = new RateLimitRegistry({ maxConcurrency: 1 });
-    const earlier = vi.spyOn(first, 'execute');
-    const current = vi.spyOn(second, 'execute');
-    firstJsonProvider.callApi.mockResolvedValue({ output: 'Blue' });
-    try {
-      redteamProviderManager.setRateLimitRegistry(first);
-      await redteamProviderManager.setProvider('first-provider');
-      const selection = await redteamProviderManager.getProviderSelection();
-      redteamProviderManager.setRateLimitRegistry(second);
-      await redteamProviderManager.setProvider('second-provider');
-
-      const result = await getStrategyGenerationProvider({
-        runtimeContext: { generationProviderSelection: selection },
-        jsonOnly: true,
-        preferSmallModel: true,
+  it.each(['replaced', 'cleared'])(
+    'keeps and tracks the selected JSON provider when the cache is %s',
+    async (cacheChange) => {
+      const firstJsonProvider = createMockProvider({
+        id: 'first-json-provider',
+        response: { output: 'Blue' },
       });
+      const restoreLoader = setRedteamProviderLoader(
+        vi
+          .fn()
+          .mockResolvedValueOnce([createMockProvider({ id: 'first-provider' })])
+          .mockResolvedValueOnce([firstJsonProvider])
+          .mockResolvedValue([createMockProvider({ id: 'second-provider' })]),
+      );
+      const first = new RateLimitRegistry({ maxConcurrency: 1 });
+      const second = new RateLimitRegistry({ maxConcurrency: 1 });
+      const earlier = vi.spyOn(first, 'execute');
+      const current = vi.spyOn(second, 'execute');
+      const tokenUsage = createEmptyTokenUsage();
 
-      expect(result.id()).toBe('first-json-provider');
-      expect((await result.callApi('Color?')).output).toBe('Blue');
-      expect(current).toHaveBeenCalledOnce();
-      expect(earlier).not.toHaveBeenCalled();
-    } finally {
-      redteamProviderManager.setRateLimitRegistry(undefined);
-      first.dispose();
-      second.dispose();
-      redteamProviderManager.clearProvider();
-      restoreLoader();
-    }
-  });
+      try {
+        redteamProviderManager.setRateLimitRegistry(first);
+        await redteamProviderManager.setProvider('first-provider');
+        const selection = await redteamProviderManager.getProviderSelection();
+
+        redteamProviderManager.setRateLimitRegistry(second);
+        if (cacheChange === 'replaced') {
+          await redteamProviderManager.setProvider('second-provider');
+        } else {
+          redteamProviderManager.clearProvider();
+        }
+
+        const result = await getStrategyGenerationProvider({
+          runtimeContext: {
+            generationProviderSelection: selection,
+            wrapGenerationProvider: (provider) => trackGenerationTokenUsage(provider, tokenUsage),
+          },
+          jsonOnly: true,
+          preferSmallModel: true,
+        });
+
+        expect(result.id()).toBe('first-json-provider');
+        expect((await result.callApi('Color?')).output).toBe('Blue');
+        expect(firstJsonProvider.callApi).toHaveBeenCalledOnce();
+        expect(tokenUsage.numRequests).toBe(1);
+        expect(current).toHaveBeenCalledOnce();
+        expect(earlier).not.toHaveBeenCalled();
+      } finally {
+        redteamProviderManager.setRateLimitRegistry(undefined);
+        first.dispose();
+        second.dispose();
+        redteamProviderManager.clearProvider();
+        restoreLoader();
+      }
+    },
+  );
 
   it('prefers the dedicated multilingual cache for cached selections', async () => {
     const multilingualProvider = { id: () => 'cached-multilingual' } as any;
@@ -134,8 +150,10 @@ describe('withPersistableGenerationProvider', () => {
     expect(
       withPersistableGenerationProvider(config, {
         generationProviderSelection: {
-          provider: runtimeProvider as any,
-          source: 'explicit',
+          provider: runtimeProvider,
+          source: 'cache',
+          cachedJsonOnlyProvider: runtimeProvider,
+          localProviderSpec: { id: runtimeProvider.id(), config: { apiKey: 'resolved-secret' } },
         },
       }),
     ).toBe(config);
