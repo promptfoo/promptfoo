@@ -46,6 +46,7 @@ export {
   AzureSharedConfigInputSchema,
 } from './providerConfig/azure.js';
 export * from './providerConfig/bedrock.js';
+export * from './providerConfig/customCode.js';
 export * from './providerConfig/google.js';
 export {
   type HttpProviderConfigInput,

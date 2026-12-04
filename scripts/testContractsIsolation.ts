@@ -133,6 +133,9 @@ assert.equal(contracts.hasFunctionToolCallValidator({ validateFunctionToolCall: 
 assert.equal(contracts.UserSchemas.Login.Request, contracts.LoginRequestSchema);
 assert.equal(contracts.BedrockConverseProviderOptionsInputSchema.safeParse({ id: 'bedrock:converse:amazon.nova-pro-v1:0', config: { maxTokens: 10 } }).success, true);
 assert.equal(contracts.BedrockConverseProviderOptionsInputSchema.safeParse({ id: 'bedrock:converse:openai.gpt-5', config: {} }).success, false);
+assert.equal(contracts.CustomCodeProviderOptionsInputSchema.safeParse({ id: 'file://missing.py', config: { workers: 2 } }).success, true);
+assert.equal(contracts.CustomCodeProviderOptionsInputSchema.safeParse({ id: 'file://missing.py', config: { workers: 0 } }).success, false);
+assert.equal(contracts.CustomCodeProviderOptionsInputJsonSchema.$schema, 'http://json-schema.org/draft-07/schema#');
 assert.equal(contracts.GeminiProviderOptionsInputSchema.safeParse({ id: 'google:gemini-2.5-flash', config: { temperature: 0 } }).success, true);
 assert.equal(contracts.GeminiProviderOptionsInputSchema.safeParse({ id: 'google:gemini-2.5-flash', config: { projectId: 'vertex-only' } }).success, false);
 assert.equal(contracts.OpenAiProviderOptionsInputSchema.safeParse({ id: 'openai:responses:test', config: { max_output_tokens: 20 } }).success, true);
@@ -159,6 +162,7 @@ assert.equal('TRACE_CREDENTIAL_PATH_SEGMENT' in contracts, false);
     `const assert = require('node:assert/strict');\nconst contracts = require('${manifest.name}');\n${runtimeChecks}`,
   );
   const typeChecks = `
+const script: contracts.CustomCodeProviderOptionsInput = { id: 'file://agent.ts', config: { nested: [true, null] } };
 const prompt: contracts.Prompt = { raw: 'hello', label: 'greeting' };
 const blob: contracts.BlobRef = { hash: 'abc', mimeType: 'image/png', provider: 'filesystem', sizeBytes: 3, uri: 'promptfoo://blob/abc' };
 const response: contracts.ProviderResponse = { images: [{ blobRef: blob }], output: prompt.raw };
