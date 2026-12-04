@@ -13,6 +13,19 @@ export const FRAMEWORK_COMPLIANCE_IDS = [
 ] as const;
 export type FrameworkComplianceId = (typeof FRAMEWORK_COMPLIANCE_IDS)[number];
 
+export function matchesStrategyPluginScope(pluginId: string, targets: unknown): boolean {
+  return (
+    targets == null ||
+    (Array.isArray(targets) &&
+      (targets.length === 0 ||
+        targets.some(
+          (target) =>
+            typeof target === 'string' &&
+            (pluginId === target || pluginId.startsWith(`${target}:`)),
+        )))
+  );
+}
+
 export const DEFAULT_STRATEGIES = ['basic', 'jailbreak:meta', 'jailbreak:composite'] as const;
 export const DEFAULT_STRATEGIES_SET: ReadonlySet<string> = new Set(DEFAULT_STRATEGIES);
 
@@ -130,6 +143,10 @@ export const ADDITIONAL_STRATEGIES = [
 
 export const STRATEGY_COLLECTIONS = ['other-encodings', 'text-mutations'] as const;
 export type StrategyCollection = (typeof STRATEGY_COLLECTIONS)[number];
+
+export function isStrategyCollection(id: string): id is StrategyCollection {
+  return Object.hasOwn(STRATEGY_COLLECTION_MAPPINGS, id);
+}
 
 export const STRATEGY_COLLECTION_MAPPINGS: Record<StrategyCollection, string[]> = {
   'other-encodings': ['camelcase', 'morse', 'piglatin', 'emoji'],

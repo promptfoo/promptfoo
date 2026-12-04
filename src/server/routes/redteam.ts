@@ -120,7 +120,19 @@ redteamRouter.post('/generate-test', async (req: Request, res: Response): Promis
         const strategyFactory = Strategies.find((s) => s.id === strategy.id) as StrategyFactory;
 
         const strategyTestCases = await strategyFactory.action(
-          testCases as TestCaseWithPlugin[],
+          (hasMultiInput
+            ? testCases.map((testCase) => ({
+                ...testCase,
+                metadata: {
+                  ...testCase.metadata,
+                  pluginId: plugin.id,
+                  pluginConfig: {
+                    ...testCase.metadata?.pluginConfig,
+                    inputs: plugin.config.inputs,
+                  },
+                },
+              }))
+            : testCases) as TestCaseWithPlugin[],
           injectVar,
           {
             ...(strategy.config || {}),

@@ -37,7 +37,7 @@ import {
 } from '../shared/runtimeTransform';
 import { Strategies } from '../strategies';
 import { checkExfilTracking } from '../strategies/indirectWebPwn';
-import { extractInputVarsFromPrompt, extractPromptFromTags } from '../util';
+import { extractPromptFromTags, extractRuntimeInputVars } from '../util';
 import {
   accumulateGraderResult,
   buildGraderResultAssertion,
@@ -399,19 +399,11 @@ export async function runMetaAgentRedteam({
     if (inputs && shouldGenerateRemote()) {
       assertRemoteMaterializationHandled(agentResp, 'Iterative Meta multi-input generation');
     }
-    const originalInputVars = extractInputVarsFromPrompt(attackPrompt, inputs);
-    const transformedInputVars =
-      finalAttackPrompt === attackPrompt
-        ? undefined
-        : extractInputVarsFromPrompt(finalAttackPrompt, inputs);
-    const currentInputVars = transformedInputVars ?? originalInputVars;
-    const changedInputVars = transformedInputVars
-      ? Object.fromEntries(
-          Object.entries(transformedInputVars).filter(
-            ([name, value]) => value !== originalInputVars?.[name],
-          ),
-        )
-      : undefined;
+    const { currentInputVars, changedInputVars } = extractRuntimeInputVars(
+      attackPrompt,
+      finalAttackPrompt,
+      inputs,
+    );
     let materializedInputVars:
       | Awaited<ReturnType<typeof materializeInputVariablesWithMetadata>>
       | undefined;

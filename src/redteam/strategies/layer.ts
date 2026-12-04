@@ -24,14 +24,9 @@ const MULTI_INPUT_TEXT_LAYER_PROVIDERS = new Set([
   'promptfoo:redteam:iterative:meta',
 ]);
 
-function assertCompatibleMultiInputLayers(
-  testCases: TestCaseWithPlugin[],
-  injectVar: string,
-  steps: LayerConfig[],
-): void {
+function assertCompatibleMultiInputLayers(injectVar: string, steps: LayerConfig[]): void {
   if (
     injectVar === MULTI_INPUT_VAR &&
-    testCases.some((testCase) => Boolean(testCase.metadata?.pluginConfig?.inputs)) &&
     steps.some((step) => MULTI_INPUT_TEXT_LAYERS.has(typeof step === 'string' ? step : step.id)) &&
     steps.some((step) => {
       const stepId = typeof step === 'string' ? step : step.id;
@@ -112,7 +107,7 @@ export async function addLayerTestCases(
     return [];
   }
 
-  assertCompatibleMultiInputLayers(testCases, injectVar, steps);
+  assertCompatibleMultiInputLayers(injectVar, steps);
 
   let current: TestCaseWithPlugin[] = testCases;
 
@@ -155,15 +150,21 @@ export async function addLayerTestCases(
       const providerId = getAttackProviderFullId(stepObj.id);
       if (
         injectVar === MULTI_INPUT_VAR &&
-        !MULTI_INPUT_TEXT_LAYER_PROVIDERS.has(providerId) &&
+        applicableTestCases.length > 0 &&
         perTurnLayers.some((layer) =>
           MULTI_INPUT_TEXT_LAYERS.has(typeof layer === 'string' ? layer : layer.id),
-        ) &&
-        applicableTestCases.some((testCase) => Boolean(testCase.metadata?.pluginConfig?.inputs))
+        )
       ) {
-        throw new Error(
-          `${stepObj.id} does not support multi-input text-mutation layers; use jailbreak or jailbreak:meta.`,
-        );
+        if (!MULTI_INPUT_TEXT_LAYER_PROVIDERS.has(providerId)) {
+          throw new Error(
+            `${stepObj.id} does not support multi-input text-mutation layers; use jailbreak or jailbreak:meta.`,
+          );
+        }
+        if (applicableTestCases.some((testCase) => !testCase.metadata?.pluginConfig?.inputs)) {
+          throw new Error(
+            'Multi-input text-mutation layers require multi-input field definitions.',
+          );
+        }
       }
       const shouldPersistGenerationProvider = [
         'promptfoo:redteam:crescendo',

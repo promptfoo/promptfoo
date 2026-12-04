@@ -1,6 +1,15 @@
 import { normalizeRedteamConfigForPreview } from '@promptfoo/presentation/redteamConfig';
-import { REDTEAM_DEFAULTS, STRATEGY_COLLECTION_MAPPINGS } from '@promptfoo/redteam/constants';
-import { getLayerVariantCount, isAttackProvider } from '@promptfoo/redteam/shared/attackProviders';
+import {
+  isStrategyCollection,
+  matchesStrategyPluginScope,
+  REDTEAM_DEFAULTS,
+  STRATEGY_COLLECTION_MAPPINGS,
+} from '@promptfoo/redteam/constants';
+import {
+  getBijectionVariantCount,
+  getLayerVariantCount,
+  isAttackProvider,
+} from '@promptfoo/redteam/shared/attackProviders';
 import type { Strategy } from '@promptfoo/redteam/constants';
 import type { RedteamStrategy } from '@promptfoo/redteam/types';
 
@@ -130,9 +139,36 @@ const STRATEGY_PROBE_MULTIPLIER: Record<Strategy, number> = {
   'zero-width': 1,
 };
 
+function getScopedStrategyMultiplier(strategies: RedteamStrategy[], pluginId: string): number {
+  const scoped = strategies.filter((strategy) =>
+    matchesStrategyPluginScope(
+      pluginId,
+      typeof strategy === 'string' ? undefined : strategy.config?.plugins,
+    ),
+  );
+  const selectedIds = new Set(scoped.map(getStrategyId));
+  let multiplier = 0;
+  for (const strategy of scoped) {
+    const id = getStrategyId(strategy);
+    const config = typeof strategy === 'string' ? undefined : strategy.config;
+    if (isStrategyCollection(id)) {
+      multiplier += STRATEGY_COLLECTION_MAPPINGS[id].filter(
+        (member) => !selectedIds.has(member),
+      ).length;
+    } else if (id === 'layer') {
+      multiplier += getLayerVariantCount(config?.steps);
+    } else if (id === 'bijection') {
+      multiplier += getBijectionVariantCount(config);
+    } else if (id !== 'basic' && id !== 'retry') {
+      multiplier += STRATEGY_PROBE_MULTIPLIER[id as Strategy] ?? 1;
+    }
+  }
+  return multiplier;
+}
+
 export function getEstimatedProbes(config: Config) {
   const { numTests, plugins, strategies, language } = normalizeRedteamConfigForPreview(config);
-  const pluginCounts = new Map<string, number>();
+  const pluginCounts = new Map<string, { id: string; count: number }>();
   for (const entry of plugins) {
     const plugin = typeof entry === 'string' ? { id: entry } : entry;
     const severity = 'severity' in plugin ? plugin.severity : undefined;
@@ -147,37 +183,15 @@ export function getEstimatedProbes(config: Config) {
     const count = plugin.id === 'intent' ? intentCount : pluginNumTests || numTests;
     const pluginLanguage = plugin.config?.language ?? language;
     const numLanguages = Array.isArray(pluginLanguage) ? pluginLanguage.length : 1;
-    pluginCounts.set(key, count * numLanguages);
+    pluginCounts.set(key, { id: plugin.id, count: count * numLanguages });
   }
-  const baseProbes = Array.from(pluginCounts.values()).reduce((total, count) => total + count, 0);
-  const selectedStrategyIds = new Set(strategies.map(getStrategyId));
 
-  // Calculate total multiplier for all active strategies
-  const strategyMultiplier = strategies.reduce((total, strategy) => {
-    const strategyId: Strategy =
-      typeof strategy === 'string' ? (strategy as Strategy) : (strategy.id as Strategy);
-    if (strategyId === 'retry') {
-      return total;
-    }
-    const collection =
-      STRATEGY_COLLECTION_MAPPINGS[strategyId as keyof typeof STRATEGY_COLLECTION_MAPPINGS];
-    if (collection) {
-      return total + collection.filter((member) => !selectedStrategyIds.has(member)).length;
-    }
-
-    const configuredBijectionVariants =
-      strategyId === 'bijection' && typeof strategy === 'object' ? strategy.config?.n : undefined;
-    const multiplier =
-      strategyId === 'layer' && typeof strategy === 'object'
-        ? getLayerVariantCount(strategy.config?.steps)
-        : typeof configuredBijectionVariants === 'number' &&
-            Number.isInteger(configuredBijectionVariants) &&
-            configuredBijectionVariants >= 1 &&
-            configuredBijectionVariants <= 20
-          ? configuredBijectionVariants
-          : STRATEGY_PROBE_MULTIPLIER[strategyId];
-    return total + multiplier;
-  }, 0);
+  let baseProbes = 0;
+  let strategyProbes = 0;
+  for (const { id, count } of pluginCounts.values()) {
+    baseProbes += count;
+    strategyProbes += count * getScopedStrategyMultiplier(strategies, id);
+  }
 
   const basicStrategy = strategies.find((strategy) => getStrategyId(strategy) === 'basic');
   const includeBasicTests =
@@ -190,7 +204,7 @@ export function getEstimatedProbes(config: Config) {
       ? retryStrategy.config.numTests
       : basicProbes
     : 0;
-  return basicProbes + retryProbes + baseProbes * strategyMultiplier;
+  return basicProbes + retryProbes + strategyProbes;
 }
 
 export function getEstimatedDuration(config: Config): string {

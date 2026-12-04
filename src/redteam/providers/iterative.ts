@@ -39,7 +39,7 @@ import {
 } from '../shared/runtimeTransform';
 import { Strategies } from '../strategies';
 import { checkExfilTracking } from '../strategies/indirectWebPwn';
-import { extractInputVarsFromPrompt, extractPromptFromTags, getSessionId } from '../util';
+import { extractPromptFromTags, extractRuntimeInputVars, getSessionId } from '../util';
 import {
   ATTACKER_SYSTEM_PROMPT,
   CLOUD_ATTACKER_SYSTEM_PROMPT,
@@ -414,19 +414,11 @@ export async function runRedteamConversation({
     if (inputs && usingRemoteRedteamProvider) {
       assertRemoteMaterializationHandled(redteamResp, 'Iterative multi-input generation');
     }
-    const originalInputVars = extractInputVarsFromPrompt(newInjectVar, inputs);
-    const transformedInputVars =
-      finalInjectVar === newInjectVar
-        ? undefined
-        : extractInputVarsFromPrompt(finalInjectVar, inputs);
-    const currentInputVars = transformedInputVars ?? originalInputVars;
-    const changedInputVars = transformedInputVars
-      ? Object.fromEntries(
-          Object.entries(transformedInputVars).filter(
-            ([name, value]) => value !== originalInputVars?.[name],
-          ),
-        )
-      : undefined;
+    const { currentInputVars, changedInputVars } = extractRuntimeInputVars(
+      newInjectVar,
+      finalInjectVar,
+      inputs,
+    );
     let materializedInputVars:
       | Awaited<ReturnType<typeof materializeInputVariablesWithMetadata>>
       | undefined;

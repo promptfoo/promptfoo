@@ -1099,7 +1099,11 @@ describe('RedteamIterativeMetaProvider', () => {
 
     it.each(
       ['zero-width', 'bijection', 'homoglyph'].flatMap((strategy) =>
-        ['user_message: malformed JSON', '{}', '{"user_message": 123}'].map((attackPrompt) => ({
+        [
+          'user_message: malformed JSON',
+          '{}',
+          '{"user_message": 123, "follow_up": "valid text"}',
+        ].map((attackPrompt) => ({
           strategy,
           attackPrompt,
         })),
@@ -1107,8 +1111,15 @@ describe('RedteamIterativeMetaProvider', () => {
     )(
       'should fail closed for a $strategy mutation envelope: $attackPrompt',
       async ({ strategy, attackPrompt }) => {
-        const inputs = { user_message: 'Untrusted customer message' } satisfies Inputs;
-        const vars = { __prompt: '{"user_message":"baseline"}', user_message: 'baseline' };
+        const inputs = {
+          user_message: 'Untrusted customer message',
+          follow_up: 'Additional untrusted text',
+        } satisfies Inputs;
+        const vars = {
+          __prompt: '{"user_message":"baseline","follow_up":"baseline follow-up"}',
+          user_message: 'baseline',
+          follow_up: 'baseline follow-up',
+        };
         const prompt = { raw: '{{user_message}}', label: 'multi-input' };
         const test = {
           vars,
@@ -1136,7 +1147,7 @@ describe('RedteamIterativeMetaProvider', () => {
         });
 
         expect(result.error).toMatch(
-          /requires (a valid multi-input JSON object|all declared multi-input fields|a declared multi-input text field)$/,
+          /requires (a valid multi-input JSON object|all declared multi-input fields|source text fields to remain text)$/,
         );
         expect(result.metadata.redteamHistory).toHaveLength(0);
         expect(mockGetTargetResponse).not.toHaveBeenCalled();

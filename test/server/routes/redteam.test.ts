@@ -525,7 +525,6 @@ describe('Redteam Routes', () => {
             action: vi.fn(async ({ injectVar }: { injectVar: string }) => [
               {
                 vars: { [injectVar]: JSON.stringify(original), ...original },
-                metadata: { pluginId: 'harmful:hate', pluginConfig: { inputs } },
               },
             ]),
           };

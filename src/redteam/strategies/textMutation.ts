@@ -242,39 +242,46 @@ export function transformStrategyInput(
     throw new Error(`${strategy} strategy requires multi-input field definitions`);
   }
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(originalText);
-  } catch {
-    throw new Error(`${strategy} strategy requires a valid multi-input JSON object`);
-  }
-
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(`${strategy} strategy requires a valid multi-input JSON object`);
-  }
-
-  const envelope = parsed as Record<string, unknown>;
-  const fields = [];
+  const envelope = parseEnvelope(originalText, strategy);
+  // Runtime candidates may replace a source text field with a non-string.
+  // Compare with the source JSON because materialized vars stringify numeric companions.
+  const sourcePrompt = testCase.metadata?.sourceMultiInputPrompt;
+  const source =
+    typeof sourcePrompt === 'string' ? parseEnvelope(sourcePrompt, strategy) : envelope;
+  const fields: Array<[string, string]> = [];
   for (const [key, definition] of Object.entries(inputs)) {
     if (!isAttackableTextInput(definition)) {
       continue;
     }
-    if (!Object.prototype.hasOwnProperty.call(envelope, key)) {
+    if (!Object.hasOwn(envelope, key)) {
       throw new Error(`${strategy} strategy requires all declared multi-input fields`);
     }
-    // Materialization can stringify numeric companions. The original JSON
-    // value determines whether a declared field contains text.
-    if (typeof envelope[key] === 'string') {
-      fields.push(key);
+    const value = envelope[key];
+    if (typeof value === 'string') {
+      fields.push([key, value]);
+    } else if (typeof source[key] === 'string') {
+      throw new Error(`${strategy} strategy requires source text fields to remain text`);
     }
   }
   if (fields.length === 0) {
     throw new Error(`${strategy} strategy requires a declared multi-input text field`);
   }
-  for (const key of fields) {
-    envelope[key] = transform(envelope[key] as string);
+  for (const [key, value] of fields) {
+    envelope[key] = transform(value);
   }
   return JSON.stringify(envelope);
+}
+
+function parseEnvelope(prompt: string, strategy: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(prompt);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Use the same error for invalid JSON and an unexpected top-level value.
+  }
+  throw new Error(`${strategy} strategy requires a valid multi-input JSON object`);
 }
 
 export function addTextMutation(

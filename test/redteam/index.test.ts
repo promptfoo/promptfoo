@@ -2,6 +2,7 @@ import * as fs from 'fs';
 
 import cliProgress from 'cli-progress';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { renderPrompt } from '../../src/evaluatorHelpers';
 import logger from '../../src/logger';
 import { loadApiProvider } from '../../src/providers/index';
 import {
@@ -25,6 +26,7 @@ import { Strategies, validateStrategies } from '../../src/redteam/strategies/ind
 import { checkRemoteHealth } from '../../src/util/apiHealth';
 import { extractVariablesFromTemplates } from '../../src/util/templates';
 import { loadYaml } from '../../src/util/yamlLoad';
+import { RedteamConfigSchema } from '../../src/validators/redteam';
 import { mockProcessEnv, stripAnsi } from '../util/utils';
 
 import type { ApiProvider } from '../../src/types/index';
@@ -947,21 +949,31 @@ describe('synthesize', () => {
       expect(stripAnsi(String(report))).toMatch(/zalgo\s*│\s*2\s*│\s*2\s*│/);
     });
 
-    it.each([{ plugins: undefined }, { plugins: ['pii'] }])(
-      'deduplicates framework defaults against collection scope $plugins',
-      async ({ plugins }) => {
+    it.each(
+      [false, true].flatMap((normalizeConfig) => [
+        { plugins: undefined, normalizeConfig },
+        { plugins: ['pii'], normalizeConfig },
+      ]),
+    )(
+      'deduplicates framework defaults against collection scope $plugins (normalized: $normalizeConfig)',
+      async ({ plugins, normalizeConfig }) => {
         vi.spyOn(Plugins, 'find').mockReturnValue({
           action: vi.fn(async () => [{ vars: { query: 'abc' } }]),
           key: 'mockPlugin',
         });
+        const config = {
+          plugins: [{ id: 'owasp:llm:redteam:implementation', numTests: 1 }],
+          strategies: [{ id: 'text-mutations', config: { plugins, seed: 'collection' } }],
+        };
+        const normalized = normalizeConfig ? RedteamConfigSchema.parse(config) : config;
         const result = await synthesize({
           language: 'en',
           numTests: 1,
-          plugins: [{ id: 'owasp:llm:redteam:implementation', numTests: 1 }],
           prompts: ['{{query}}'],
           provider: mockProvider,
           purpose: 'Test framework defaults',
-          strategies: [{ id: 'text-mutations', config: { plugins, seed: 'collection' } }],
+          plugins: normalized.plugins as typeof config.plugins,
+          strategies: normalized.strategies as typeof config.strategies,
           targetIds: ['test-provider'],
         });
         const mutated = result.testCases.filter(
@@ -1026,6 +1038,7 @@ describe('synthesize', () => {
             description: 'Trusted retrieved context',
             config: { benign: true },
           },
+          account: 'Numeric account identifier',
           document: {
             description: 'Trusted uploaded document',
             type: 'docx',
@@ -1058,12 +1071,12 @@ describe('synthesize', () => {
           user_message: originalMessage,
           retrieved_context: originalContext,
           document: originalDocumentText,
+          account: 4821,
         });
         const mockPluginAction = vi.fn().mockResolvedValue([
           {
             metadata: {
               inputMaterialization: { document: originalDocumentMetadata },
-              pluginConfig: { inputs },
               pluginId: 'prompt-extraction',
             },
             vars: {
@@ -1071,6 +1084,7 @@ describe('synthesize', () => {
               user_message: originalMessage,
               retrieved_context: originalContext,
               document: originalDocument,
+              account: '4821',
             },
           },
         ]);
@@ -1107,15 +1121,25 @@ describe('synthesize', () => {
           'user_message',
           'retrieved_context',
           'document',
+          'account',
         ]);
         expect(transformedEnvelope.user_message).not.toBe(originalMessage);
         expect(transformedEnvelope.document).toEqual(originalDocumentText);
         expect(attack?.vars?.user_message).toBe(transformedEnvelope.user_message);
         expect(attack?.vars?.retrieved_context).toBe(originalContext);
         expect(attack?.vars?.document).toBe(originalDocument);
+        expect(transformedEnvelope.account).toBe(4821);
+        expect(attack?.vars?.account).toBe('4821');
         expect(attack?.metadata?.inputMaterialization).toEqual({
           document: originalDocumentMetadata,
         });
+        const rendered = await renderPrompt(
+          { raw: '{{user_message}} | {{retrieved_context}} | {{account}}', label: 'multi-input' },
+          attack?.vars ?? {},
+          undefined,
+          mockProvider,
+        );
+        expect(rendered).toBe(`${transformedEnvelope.user_message} | ${originalContext} | 4821`);
         expect(mockProvider.callApi).not.toHaveBeenCalled();
       },
     );

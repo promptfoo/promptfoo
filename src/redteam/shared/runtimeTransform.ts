@@ -125,6 +125,7 @@ export async function applyRuntimeTransforms(
       purpose: context?.purpose,
       goal: context?.goal,
       ...(context?.inputs && { pluginConfig: { inputs: context.inputs } }),
+      sourceMultiInputPrompt: context?.inputs ? context.vars?.[injectVar] : undefined,
     },
   };
 

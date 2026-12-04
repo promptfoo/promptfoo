@@ -305,6 +305,31 @@ describe('getEstimatedProbes', () => {
     expect(getEstimatedProbes(config)).toBe(8); // 2 basic + (2 * 3) bijection variants
   });
 
+  it('counts a zero-dispersion bijection as one variant', () => {
+    const config = {
+      ...baseConfig,
+      numTests: 2,
+      plugins: ['pii:direct'],
+      strategies: [{ id: 'bijection', config: { n: 3, dispersion: 0 } }],
+    } as Config;
+
+    expect(getEstimatedProbes(config)).toBe(4);
+  });
+
+  it('keeps collection coverage outside a scoped member override', () => {
+    const config = {
+      ...baseConfig,
+      numTests: 2,
+      plugins: ['pii:direct', 'harmful:privacy'],
+      strategies: [
+        { id: 'text-mutations', config: { plugins: ['harmful'] } },
+        { id: 'zalgo', config: { plugins: ['pii'], intensity: 8 } },
+      ],
+    } as Config;
+
+    expect(getEstimatedProbes(config)).toBe(18); // 4 controls, 12 harmful variants, 2 PII variants
+  });
+
   it('counts bijection fan-out before an attack provider in a layer', () => {
     const config = {
       ...baseConfig,
