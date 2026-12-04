@@ -192,6 +192,27 @@ describe('cart coupon routing', () => {
     expect(result.current.cart.couponCode).toBe('HELLO');
   });
 
+  it.each([
+    ['hello', 'HELLO'],
+    ['%20%20', ''],
+  ])(
+    'keeps URL coupon %s when StrictMode replays effects and storage writes fail',
+    (urlCoupon, expected) => {
+      localStorage.setItem(couponKey, 'OLD');
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('Storage full', 'QuotaExceededError');
+      });
+      originalReplace.call(window.history, {}, '', `/store?coupon=${urlCoupon}#details`);
+
+      const { result } = setup(true);
+
+      expect(result.current.cart.couponCode).toBe(expected);
+      expect(localStorage.getItem(couponKey)).toBe('OLD');
+      expect(window.location.search).toBe('');
+      expect(window.location.hash).toBe('#details');
+    },
+  );
+
   it('leaves an empty coupon query alone and falls back to stored coupon', () => {
     localStorage.setItem(couponKey, 'OLD');
     originalReplace.call(window.history, {}, '', '/store?coupon=#details');

@@ -57,12 +57,12 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const [selectedProduct, setSelectedProduct] = useState<FourthwallCatalogItem | null>(null);
   const [couponCode, setCouponCode] = useState<string | null>(null);
 
-  // Load stored coupons only on mount; URL coupons take precedence below.
+  // Stored coupons remain a fallback when StrictMode replays effects after URL cleanup.
   useEffect(() => {
     try {
       const stored = localStorage.getItem(COUPON_STORAGE_KEY);
       if (stored) {
-        setCouponCode(stored);
+        setCouponCode((current) => current ?? stored);
       }
     } catch {
       // Private browsing
