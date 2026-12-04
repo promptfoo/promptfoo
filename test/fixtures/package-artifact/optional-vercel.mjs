@@ -13,13 +13,14 @@ if (state === 'installed') {
     inputTokens: { total: 7, noCache: 7, cacheRead: 0, cacheWrite: 0 },
     outputTokens: { total: 3, text: 3, reasoning: 0 },
   };
-  const requests = [];
+  const authorizationHeaders = [];
   const server = createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) {
       body += chunk;
     }
-    requests.push({ url: request.url, headers: request.headers, body: JSON.parse(body) });
+    const payload = JSON.parse(body);
+    authorizationHeaders.push(request.headers.authorization);
     response.setHeader('Content-Type', 'application/json');
     if (request.headers['ai-language-model-id'] === 'fixture/error') {
       response.writeHead(400);
@@ -27,8 +28,7 @@ if (state === 'installed') {
     } else if (request.url === '/v1/ai/embedding-model') {
       response.end(JSON.stringify({ embeddings: [[0.25, 0.75]], usage: { tokens: 3 } }));
     } else {
-      const text =
-        JSON.parse(body).responseFormat?.type === 'json' ? '{"answer":"Hello"}' : 'Hello';
+      const text = payload.responseFormat?.type === 'json' ? '{"answer":"Hello"}' : 'Hello';
       const finishReason = { unified: 'stop', raw: 'stop' };
       if (request.headers['ai-language-model-streaming'] === 'true') {
         response.setHeader('Content-Type', 'text/event-stream');
@@ -92,8 +92,7 @@ if (state === 'installed') {
       embedding: [0.25, 0.75],
       tokenUsage: { total: 3 },
     });
-    assert.equal(requests.length, 5);
-    assert(requests.every((request) => request.headers.authorization === 'Bearer fixture-key'));
+    assert.deepEqual(authorizationHeaders, Array(5).fill('Bearer fixture-key'));
   } finally {
     await new Promise((resolve, reject) =>
       server.close((error) => (error ? reject(error) : resolve())),
@@ -103,10 +102,13 @@ if (state === 'installed') {
   if (state === 'missing') {
     assert.throws(() => require.resolve('ai'), { code: 'MODULE_NOT_FOUND' });
   }
-  const pattern =
-    state === 'incompatible'
-      ? /installed ai package [(]0[.]0[.]0[)] is incompatible/
-      : /requires the optional ai package/;
+  const errors = {
+    missing: /requires the optional ai package/,
+    incompatible: /installed ai package [(]0[.]0[.]0[)] is incompatible/,
+    'hidden-metadata': /installed ai package does not expose version metadata/,
+  };
+  const pattern = errors[state];
+  assert(pattern, `Unknown SDK state: ${state}`);
   for (const config of [{}, { streaming: true }, { responseSchema: { type: 'object' } }]) {
     const provider = await loadApiProvider('vercel:fixture/model', { options: { config } });
     const response = await provider.callApi('optional SDK fixture');

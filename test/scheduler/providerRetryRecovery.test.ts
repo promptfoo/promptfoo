@@ -1,6 +1,6 @@
 import fs from 'fs/promises';
 
-import { streamText } from 'ai';
+import * as ai from 'ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCache, withCacheEnabled } from '../../src/cache';
 import { AnthropicMessagesProvider } from '../../src/providers/anthropic/messages';
@@ -29,6 +29,11 @@ vi.mock('ai', async (importOriginal) => ({
   streamText: vi.fn(),
 }));
 
+// Keep the scheduler's fake timers independent of native SDK module loading.
+vi.mock('../../src/providers/vercelSdk', () => ({
+  loadAiSdk: async () => ai,
+}));
+
 const failed = { error: { message: 'Rate limit exceeded', code: 'rate_limit_exceeded' } };
 const chatSuccess = { choices: [{ finish_reason: 'stop', message: { content: 'recovered' } }] };
 const responseSuccess = {
@@ -45,7 +50,7 @@ describe('scheduler recovery outside provider transport retries', () => {
     vi.useFakeTimers();
     vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
     vi.spyOn(Math, 'random').mockReturnValue(0);
-    vi.mocked(streamText).mockReset();
+    vi.mocked(ai.streamText).mockReset();
     registry = new RateLimitRegistry({ maxConcurrency: 4 });
   });
   afterEach(() => {
@@ -233,7 +238,7 @@ describe('scheduler recovery outside provider transport retries', () => {
 
   it('recovers Vercel errors emitted by an established stream', async () => {
     let calls = 0;
-    vi.mocked(streamText).mockImplementation(() => {
+    vi.mocked(ai.streamText).mockImplementation(() => {
       const current = ++calls;
       return {
         fullStream: (async function* () {

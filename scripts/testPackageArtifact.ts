@@ -1119,7 +1119,14 @@ async function runOptionalSdkChecks(
   configDir: string,
   npmEnv: NodeJS.ProcessEnv,
   withOptionalDependencies: boolean,
-  sdk: { name: string; package: string; version: string; script: string; env: NodeJS.ProcessEnv },
+  sdk: {
+    name: string;
+    package: string;
+    version: string;
+    script: string;
+    env: NodeJS.ProcessEnv;
+    checkHiddenMetadata?: boolean;
+  },
 ): Promise<void> {
   const sdkDir = path.join(consumerDir, 'node_modules', sdk.package);
   assert(
@@ -1142,15 +1149,18 @@ async function runOptionalSdkChecks(
   await runChecks('missing');
   fs.mkdirSync(sdkDir, { recursive: true });
   try {
-    fs.writeFileSync(
-      path.join(sdkDir, 'package.json'),
-      JSON.stringify({ name: sdk.package, version: '0.0.0', main: './index.js' }),
-    );
+    const manifestPath = path.join(sdkDir, 'package.json');
+    const manifest = { name: sdk.package, version: '0.0.0', main: './index.js' };
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
     fs.writeFileSync(
       path.join(sdkDir, 'index.js'),
       `throw new Error("Unsupported ${sdk.name} SDK code must not execute");`,
     );
     await runChecks('incompatible');
+    if (sdk.checkHiddenMetadata) {
+      fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, exports: './index.js' }));
+      await runChecks('hidden-metadata');
+    }
   } finally {
     fs.rmSync(sdkDir, { recursive: true, force: true });
   }
@@ -1672,6 +1682,7 @@ async function main(): Promise<void> {
         package: 'ai',
         version: '^6.0.286',
         script: 'optional-vercel.mjs',
+        checkHiddenMetadata: true,
         env: {
           NO_PROXY: '127.0.0.1,localhost',
           no_proxy: '127.0.0.1,localhost',

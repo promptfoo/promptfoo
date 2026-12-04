@@ -1,19 +1,15 @@
 import { createHmac } from 'crypto';
 
 import { context as otelContext, propagation, ROOT_CONTEXT, trace } from '@opentelemetry/api';
-import semverSatisfies from 'semver/functions/satisfies.js';
 import { getCache, isCacheEnabled } from '../cache';
 import { getEnvOverrides, getEnvString, getProviderEnvString } from '../envars';
 import { getExplicitProviderEnv } from '../envOverrides';
 import logger from '../logger';
 import { sha256 } from '../util/createHash';
 import { normalizeFinishReason } from '../util/finishReason';
-import {
-  isMissingPackageImportError,
-  optionalPackageInstallHint,
-} from '../util/packageImportErrors';
 import { getRequestTimeoutMs, parseChatPrompt } from './shared';
 import { hasActiveTracingSpan } from './tracing';
+import { loadAiSdk } from './vercelSdk';
 import type { LanguageModelUsage, ProviderMetadata } from 'ai';
 
 import type { EnvOverrides } from '../types/env';
@@ -106,30 +102,6 @@ function resolveBaseUrl(config: VercelAiConfig, env?: EnvOverrides): string | un
     getProviderEnvString(env, 'VERCEL_AI_GATEWAY_BASE_URL') ??
     getEnvString('VERCEL_AI_GATEWAY_BASE_URL')
   );
-}
-
-const sdkVersion = '^6.0.286';
-const installHint = () => optionalPackageInstallHint(`npm install promptfoo "ai@${sdkVersion}"`);
-
-async function loadAiSdk() {
-  try {
-    const { default: metadata } = await import(/* webpackIgnore: true */ 'ai/package.json', {
-      with: { type: 'json' },
-    });
-    if (!semverSatisfies(metadata.version, sdkVersion)) {
-      throw new Error(
-        `The installed ai package (${metadata.version}) is incompatible with the Vercel provider. ${installHint()}`,
-      );
-    }
-    return await import(/* webpackIgnore: true */ 'ai');
-  } catch (error) {
-    if (isMissingPackageImportError(error, 'ai')) {
-      throw new Error(
-        `The Vercel AI Gateway provider requires the optional ai package. ${installHint()}`,
-      );
-    }
-    throw error;
-  }
 }
 
 function createGatewayInstance(
