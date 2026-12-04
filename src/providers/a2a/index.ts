@@ -11,8 +11,8 @@ import {
   type ApiProvider,
   type CallApiContextParams,
   type CallApiOptionsParams,
+  getInputType,
   type Inputs,
-  normalizeInputDefinition,
   type ProviderOptions,
   type ProviderResponse,
 } from '../../types/index';
@@ -358,21 +358,23 @@ function getPdfPromptText(
   }
   try {
     const parsed = JSON.parse(prompt);
-    // Only declared input fields can be reconstructed below. Other rendered
-    // variables may carry task instructions and must remain in the prompt.
-    if (
-      (typeof parsed === 'string' && values.includes(parsed)) ||
-      (parsed &&
-        typeof parsed === 'object' &&
-        !Array.isArray(parsed) &&
-        Object.entries(parsed).every(
-          ([key, value]) =>
-            ((key === mediaVarName || Object.prototype.hasOwnProperty.call(inputs ?? {}, key)) &&
-              entries.some(([name, representation]) => name === key && representation === value)) ||
-            (value === '' && contextVars[key] === undefined),
-        ))
-    ) {
+    if (typeof parsed === 'string' && values.includes(parsed)) {
       return undefined;
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const fields = Object.entries(parsed);
+      // Only discard an envelope whose fields can be reconstructed from the inputs.
+      if (
+        fields.length > 0 &&
+        fields.every(
+          ([key, value]) =>
+            (key === mediaVarName || Object.prototype.hasOwnProperty.call(inputs ?? {}, key)) &&
+            ((value === '' && contextVars[key] === undefined) ||
+              entries.some(([name, representation]) => name === key && representation === value)),
+        )
+      ) {
+        return undefined;
+      }
     }
   } catch {
     // A plain-text prompt can contain instructions around the attachment.
@@ -402,7 +404,7 @@ function getDefaultTextPart(
     const companions = Object.fromEntries(
       Object.entries(inputs).flatMap(([key, definition]) => {
         const value = getContextVar(contextVars, key);
-        return key !== mediaVarName && normalizeInputDefinition(definition).type === 'text' && value
+        return key !== mediaVarName && getInputType(definition) === 'text' && value
           ? [[key, value]]
           : [];
       }),
@@ -438,8 +440,7 @@ function getDefaultMedia(
   if (strategyId === 'pdf') {
     const inputs = context?.test?.metadata?.pluginConfig?.inputs as Inputs | undefined;
     const companion = Object.entries(inputs ?? {}).find(
-      ([key, definition]) =>
-        key !== varName && normalizeInputDefinition(definition).type !== 'text',
+      ([key, definition]) => key !== varName && getInputType(definition) !== 'text',
     );
     if (companion) {
       throw new Error(

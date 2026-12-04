@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import cliState from '../../cliState';
 import { isMediaStorageEnabled, storeMedia } from '../../storage';
-import { normalizeInputDefinition, PdfTemplateSchema } from '../../types/shared';
+import { getInputType, normalizeInputDefinition, PdfTemplateSchema } from '../../types/shared';
 import { sha256 } from '../../util/createHash';
 import { extractFirstJsonObject } from '../../util/json';
 import { materializeInputValueWithMetadata } from '../inputVariables';
@@ -154,7 +154,7 @@ function resolveInput(testCase: TestCaseWithPlugin, injectVar: string, configure
     throw new Error('PDF config.input must match the inject variable for single-input targets');
   }
   const pdfInputs = Object.entries(inputs ?? {}).filter(
-    ([, definition]) => normalizeInputDefinition(definition).type === 'pdf',
+    ([, definition]) => getInputType(definition) === 'pdf',
   );
   const input =
     configuredInput ??
@@ -212,7 +212,7 @@ function getCompanionHashes(
 ) {
   const hashes: Record<string, string | null> = {};
   for (const [key, definition] of Object.entries(inputs ?? {})) {
-    if (key === selectedInput || normalizeInputDefinition(definition).type === 'text') {
+    if (key === selectedInput || getInputType(definition) === 'text') {
       continue;
     }
     const value = vars[key];
@@ -262,27 +262,28 @@ export async function addPdfTestCases(
       if (key === input || value === undefined) {
         continue;
       }
-      if (
-        normalizeInputDefinition(definition).type === 'text' ||
-        /^data:[^,]+;base64,/i.test(value.trim())
-      ) {
+      if (getInputType(definition) === 'text' || /^data:[^,]+;base64,/i.test(value.trim())) {
         vars[key] = value;
-      } else if (
+        continue;
+      }
+      const previousValue = testCase.vars?.[key];
+      if (
         testCase.metadata.inputVars?.[key] === value &&
-        typeof testCase.vars?.[key] === 'string' &&
-        /^data:[^,]+;base64,/i.test(testCase.vars[key].trim())
+        typeof previousValue === 'string' &&
+        /^data:[^,]+;base64,/i.test(previousValue.trim())
       ) {
         // Reuse a companion only when its recorded source still matches this attack.
-        vars[key] = testCase.vars[key];
-        if (testCase.metadata.inputMaterialization?.[key]) {
-          inputMaterialization[key] = testCase.metadata.inputMaterialization[key];
+        vars[key] = previousValue;
+        const previousMaterialization = testCase.metadata.inputMaterialization?.[key];
+        if (previousMaterialization) {
+          inputMaterialization[key] = previousMaterialization;
         }
-      } else {
-        const materialized = await materializeInputValueWithMetadata(value, definition);
-        vars[key] = materialized.value;
-        if (materialized.metadata) {
-          inputMaterialization[key] = materialized.metadata;
-        }
+        continue;
+      }
+      const materialized = await materializeInputValueWithMetadata(value, definition);
+      vars[key] = materialized.value;
+      if (materialized.metadata) {
+        inputMaterialization[key] = materialized.metadata;
       }
     }
     vars[input] = `data:application/pdf;base64,${bytes.toString('base64')}`;

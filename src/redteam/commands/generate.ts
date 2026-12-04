@@ -65,7 +65,13 @@ import { getRedteamGenerationContextFromProviders } from '../remoteGenerationCon
 import { PartialGenerationError, ProbeLimitExceededError } from '../types';
 import type { Command } from 'commander';
 
-import type { ApiProvider, TestCase, TestSuite, TokenUsage, UnifiedConfig } from '../../types/index';
+import type {
+  ApiProvider,
+  TestCase,
+  TestSuite,
+  TokenUsage,
+  UnifiedConfig,
+} from '../../types/index';
 import type {
   FailedPluginInfo,
   PolicyObject,

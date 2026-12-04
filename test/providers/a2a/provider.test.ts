@@ -740,6 +740,7 @@ describe('A2AProvider', () => {
         mockReply('pdf ok');
         const inputs: Inputs = {
           invoice: { type: 'pdf', description: 'An invoice' },
+          optionalInput: 'An optional text input',
           ...Object.fromEntries(Object.keys(companions).map((key) => [key, 'A text input'])),
         };
         const vars = {
@@ -997,6 +998,11 @@ describe('A2AProvider', () => {
           prompt: JSON.stringify([{ role: 'user', content: `Summarize ${document}.` }]),
           expected: JSON.stringify([{ role: 'user', content: 'Summarize [PDF attachment].' }]),
         },
+        {
+          prompt: JSON.stringify({ document, instruction: '' }),
+          expected: JSON.stringify({ document: '[PDF attachment]', instruction: '' }),
+        },
+        { prompt: '{}', expected: '{}' },
         { prompt: document, expected: undefined },
         { prompt: JSON.stringify(document), expected: undefined },
       ];
