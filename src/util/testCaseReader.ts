@@ -199,6 +199,23 @@ function getAzureBlobTestFileExtension(varsPath: string): AzureBlobTestFileExten
   return undefined;
 }
 
+// Preserve literal YAML files and generators when the workbook is absent.
+// An existing workbook takes precedence over a sibling file named like a selector.
+function getLocalTestWorkbookPath(reference: string): string | undefined {
+  const workbook = getExcelWorkbookPath(reference);
+  if (!workbook || workbook === reference) {
+    return workbook;
+  }
+
+  const script = stripFunctionSuffix(reference);
+  const literal = isJavascriptFile(script)
+    ? script
+    : reference.endsWith('.yaml') || reference.endsWith('.yml')
+      ? reference
+      : undefined;
+  return literal && !fs.existsSync(workbook) && fs.existsSync(literal) ? undefined : workbook;
+}
+
 async function readLocalStandaloneTestsFile(
   varsPath: string,
   basePath: string,
@@ -207,17 +224,17 @@ async function readLocalStandaloneTestsFile(
   const { resolvedVarsPath, pathWithoutFunction, maybeFunctionName, fileExtension } =
     getStandaloneTestsFileMetadata(varsPath, basePath);
 
+  if (getLocalTestWorkbookPath(resolvedVarsPath)) {
+    telemetry.record('feature_used', {
+      feature: 'xlsx tests file - local',
+    });
+    return csvRowsToTestCases(await parseXlsxFile(resolvedVarsPath));
+  }
   if (isJavascriptFile(pathWithoutFunction)) {
     telemetry.record('feature_used', {
       feature: 'js tests file',
     });
     return readJavascriptTestCases(pathWithoutFunction, maybeFunctionName, finalConfig);
-  }
-  if (getExcelWorkbookPath(pathWithoutFunction)) {
-    telemetry.record('feature_used', {
-      feature: 'xlsx tests file - local',
-    });
-    return csvRowsToTestCases(await parseXlsxFile(resolvedVarsPath));
   }
   if (fileExtension === 'py') {
     telemetry.record('feature_used', {
@@ -690,7 +707,7 @@ async function loadTestsFromGlobWithEnv(
       testFile.startsWith('https://docs.google.com/spreadsheets/') ||
       isJavascriptFile(pathWithoutFunction) ||
       pathWithoutFunction.endsWith('.py') ||
-      getExcelWorkbookPath(testFile)
+      getLocalTestWorkbookPath(testFile)
     ) {
       testCases = await readStandaloneTestsFile(testFile, basePath);
     } else if (testFile.endsWith('.yaml') || testFile.endsWith('.yml')) {
@@ -757,13 +774,15 @@ export async function readTestConfigs(
 }
 
 function usesStandaloneWorkbookLoader(source: string, basePath: string): boolean {
-  const workbookPath = getExcelWorkbookPath(source);
+  if (isRemoteTestsReference(source)) {
+    return false;
+  }
+  const resolved = path.resolve(basePath, source);
+  const workbookPath = getLocalTestWorkbookPath(resolved);
   // A sheet name can contain glob characters. Expand only bare workbook globs.
   return (
     workbookPath !== undefined &&
-    (workbookPath !== source ||
-      !hasGlobMagic(workbookPath) ||
-      fs.existsSync(path.resolve(basePath, workbookPath)))
+    (workbookPath !== resolved || !hasGlobMagic(source) || fs.existsSync(resolved))
   );
 }
 
@@ -787,14 +806,14 @@ async function readTestsWithEnv(
 
   if (typeof tests === 'string') {
     const source = renderEnvOnlyInObject(tests);
-    if (source.startsWith('az://')) {
+    const withoutScheme = source.replace(/^file:\/\//, '');
+    if (source.startsWith('az://') || usesStandaloneWorkbookLoader(withoutScheme, basePath)) {
       return loadStandalone(source);
     }
     // Points to a tests file with multiple test cases
     if (source.endsWith('yaml') || source.endsWith('yml')) {
       return loadTestsFromGlobWithEnv(source, basePath, env, loadProviders);
     }
-    const withoutScheme = source.replace(/^file:\/\//, '');
     if (!hasGlobMagic(withoutScheme) || fs.existsSync(path.resolve(basePath, withoutScheme))) {
       // Preserve standalone parsing for literal files, including names with glob characters.
       return loadStandalone(source);
@@ -811,7 +830,7 @@ async function readTestsWithEnv(
     return loadStandalone(tests.path, tests.config);
   }
   if (!Array.isArray(tests)) {
-    if (tests !== undefined && tests !== null) {
+    if (tests != null) {
       logger.warn(dedent`
         Warning: Unsupported 'tests' format in promptfooconfig.yaml.
         Expected: string, string[], or TestCase[], but received: ${typeof tests}
@@ -922,7 +941,14 @@ function resolveTestsFileReference(reference: string, basePath: string): string[
   }
 
   const resolved = path.resolve(basePath, withoutScheme);
-  if (hasGlobMagic(withoutScheme)) {
+  const workbook = getExcelWorkbookPath(resolved);
+  // Sheet selectors are literal, including those that resemble a glob.
+  if (workbook && workbook !== resolved) {
+    const actualWorkbook = getLocalTestWorkbookPath(resolved);
+    if (actualWorkbook) {
+      return [actualWorkbook];
+    }
+  } else if (hasGlobMagic(withoutScheme) && !(workbook && fs.existsSync(resolved))) {
     const matches = globSync(
       path.resolve(
         escapeGlob(path.resolve(basePath), { windowsPathsNoEscape: true }),
@@ -931,7 +957,7 @@ function resolveTestsFileReference(reference: string, basePath: string): string[
       { windowsPathsNoEscape: true },
     );
     if (matches.length > 0) {
-      return matches.map((match) => getExcelWorkbookPath(match) ?? match);
+      return matches.map((match) => getLocalTestWorkbookPath(match) ?? match);
     }
     // No matches: fall through, since the reference may be a literal filename that
     // happens to contain a glob metacharacter.
@@ -939,10 +965,9 @@ function resolveTestsFileReference(reference: string, basePath: string): string[
 
   // A concrete path. Only strip a `:functionName` suffix for script references, so that
   // a vars file whose name legally contains a colon is still watched in full.
-  const withoutSheet = getExcelWorkbookPath(resolved) ?? resolved;
-  const withoutFunction = stripFunctionSuffix(withoutSheet);
+  const withoutFunction = stripFunctionSuffix(resolved);
   const isScript = isJavascriptFile(withoutFunction) || withoutFunction.endsWith('.py');
-  return [isScript ? withoutFunction : withoutSheet];
+  return [isScript ? withoutFunction : resolved];
 }
 
 /**
