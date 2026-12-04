@@ -4,7 +4,7 @@ import {
   toolSetMessage,
 } from '@promptfoo/contracts/validators/trajectoryToolSet';
 import { BaseAssertionTypesSchema } from '@promptfoo/types';
-import type { Assertion, AssertionType } from '@promptfoo/types';
+import type { Assertion, AssertionType, UnifiedConfig } from '@promptfoo/types';
 
 export { isToolSet, toolSetError, toolSetMessage };
 
@@ -401,9 +401,33 @@ export function hasInvalidToolSet(test: unknown): boolean {
     Array.isArray(test.assert) &&
     test.assert.some(
       (assertion) =>
-        assertion &&
-        (assertion.type === 'assert-set' ? hasInvalidToolSet(assertion) : toolSetError(assertion)),
+        isRecord(assertion) &&
+        typeof assertion.type === 'string' &&
+        (assertion.type === 'assert-set'
+          ? hasInvalidToolSet(assertion)
+          : toolSetError({ type: assertion.type, value: assertion.value })),
     )
+  );
+}
+
+function testsHaveInvalidToolSet(tests: unknown): boolean {
+  return Array.isArray(tests) && tests.some(hasInvalidToolSet);
+}
+
+export function configHasInvalidToolSet({
+  defaultTest,
+  tests,
+  scenarios,
+}: Partial<UnifiedConfig>): boolean {
+  return (
+    hasInvalidToolSet(defaultTest) ||
+    testsHaveInvalidToolSet(tests) ||
+    (Array.isArray(scenarios) &&
+      scenarios.some(
+        (scenario) =>
+          isRecord(scenario) &&
+          (testsHaveInvalidToolSet(scenario.config) || testsHaveInvalidToolSet(scenario.tests)),
+      ))
   );
 }
 

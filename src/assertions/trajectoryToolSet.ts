@@ -27,11 +27,13 @@ export const handleTrajectoryToolSet = (params: AssertionParams): GradingResult 
     throw new Error(error);
   }
   const expected = new Set(parsed.data.map((name) => name.trim()));
-  const actual = new Set(
-    spans
-      .map((span) => getToolNameFromAttributes(span.attributes ?? {}))
-      .filter((name): name is string => name !== undefined),
-  );
+  const actual = new Set<string>();
+  for (const { attributes } of spans) {
+    const name = getToolNameFromAttributes(attributes);
+    if (name !== undefined) {
+      actual.add(name);
+    }
+  }
   const missing = [...expected].filter((name) => !actual.has(name));
   const extra = [...actual].filter((name) => !expected.has(name));
   const matches = missing.length === 0 && extra.length === 0;

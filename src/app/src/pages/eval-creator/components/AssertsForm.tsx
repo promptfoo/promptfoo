@@ -139,6 +139,14 @@ function parseArrayValue(value: Assertion['value']): Assertion['value'] {
   return value;
 }
 
+function getValueText(assertion: Assertion): string {
+  const { type, value } = assertion;
+  if (typeof value === 'string' || typeof value === 'number') {
+    return String(value);
+  }
+  return isToolSet(type) || Array.isArray(value) ? (JSON.stringify(value, null, 2) ?? '') : '';
+}
+
 const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
   const [asserts, setAsserts] = useState<Assertion[]>(initialValues || []);
   const [arrayText, setArrayText] = useState<(string | undefined)[]>(
@@ -237,20 +245,7 @@ const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
                         ? '["search", "summarize"]'
                         : 'Enter expected value or criteria...'
                     }
-                    value={
-                      isToolSet(assert.type) ||
-                      Array.isArray(assert.value) ||
-                      arrayText[index] !== undefined
-                        ? (arrayText[index] ??
-                          (typeof assert.value === 'string'
-                            ? assert.value
-                            : (JSON.stringify(assert.value, null, 2) ?? '')))
-                        : typeof assert.value === 'string'
-                          ? assert.value
-                          : typeof assert.value === 'number'
-                            ? String(assert.value)
-                            : ''
-                    }
+                    value={arrayText[index] ?? getValueText(assert)}
                     onChange={(e) => {
                       const text = e.target.value;
                       const editsArray =
@@ -271,12 +266,14 @@ const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
                     }}
                     className="min-h-20 resize-y"
                   />
-                  {ARRAY_VALUE_ASSERTION_TYPES.has(assert.type) && (
-                    <p className="text-xs text-muted-foreground">
-                      Separate values with commas, e.g.{' '}
-                      <code className="rounded bg-muted px-1 py-0.5 font-mono">hello, world</code>
-                    </p>
-                  )}
+                  {arrayText[index] === undefined &&
+                    !Array.isArray(assert.value) &&
+                    ARRAY_VALUE_ASSERTION_TYPES.has(assert.type) && (
+                      <p className="text-xs text-muted-foreground">
+                        Separate values with commas, e.g.{' '}
+                        <code className="rounded bg-muted px-1 py-0.5 font-mono">hello, world</code>
+                      </p>
+                    )}
                   {(assert.type === 'regex' || assert.type === 'not-regex') && (
                     <p className="text-xs text-muted-foreground">
                       Enter a regular expression pattern, e.g.{' '}

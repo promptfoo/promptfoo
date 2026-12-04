@@ -70,6 +70,13 @@ describe('trajectory:tool-set', () => {
     expect(check(['look*'], spans).pass).toBe(false);
   });
 
+  it('quotes observed names in diagnostic text', () => {
+    const name = 'line one\n"line two"';
+    const result = check([], [span('tool call', { 'tool.name': name })]);
+    expect(result.reason).toContain(`Unexpected: ${JSON.stringify([name])}`);
+    expect(result.reason).not.toContain(name);
+  });
+
   it.each([
     'trajectory:tool-set:["{{ tool }}"]',
     'trajectory:tool-set:file://expected.json',

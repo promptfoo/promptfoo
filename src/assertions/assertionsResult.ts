@@ -306,7 +306,11 @@ export class AssertionsResult {
 
     this.failedReason = result.reason;
 
-    if (getEnvBool('PROMPTFOO_SHORT_CIRCUIT_TEST_FAILURES')) {
+    // A metric-only set still collects scores after a child fails.
+    if (
+      this._parentAssertionSet?.assertionSet.weight !== 0 &&
+      getEnvBool('PROMPTFOO_SHORT_CIRCUIT_TEST_FAILURES')
+    ) {
       throw new Error(result.reason);
     }
   }

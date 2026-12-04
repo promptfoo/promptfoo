@@ -145,24 +145,20 @@ export const MODEL_GRADED_ASSERTION_TYPES = new Set<AssertionType>([
 const SCRIPT_RESULT_ASSERTIONS = new Set(['javascript', 'python', 'ruby']);
 
 function isTraceAssertionType(type: string): boolean {
-  return (
-    type.startsWith('trace-') ||
-    type.startsWith('trajectory:') ||
-    type.startsWith('promptfoo:redteam:coding-agent:')
-  );
+  return type.startsWith('trace-') || type.startsWith('trajectory:');
 }
 
 export class MissingRequiredTraceError extends Error {}
 
 function traceEvidenceError(
   baseType: string,
-  trace: { spans?: unknown } | null | undefined,
+  trace: TraceData | null | undefined,
   cached?: boolean,
 ): string | undefined {
   if (baseType === 'trajectory:tool-set') {
     return getToolSetEvidenceError(trace?.spans, cached);
   }
-  if (!trace && (baseType.startsWith('trace-') || baseType.startsWith('trajectory:'))) {
+  if (!trace && isTraceAssertionType(baseType)) {
     return `No trace data available for ${baseType} assertion`;
   }
   return undefined;
@@ -182,7 +178,11 @@ export function assertionUsesTrace(assertion: AssertionOrSet): boolean {
     return assertion.assert.some(assertionUsesTrace);
   }
   const type = getAssertionBaseType(assertion);
-  return SCRIPT_RESULT_ASSERTIONS.has(type) || isTraceAssertionType(type);
+  return (
+    SCRIPT_RESULT_ASSERTIONS.has(type) ||
+    isTraceAssertionType(type) ||
+    type.startsWith('promptfoo:redteam:coding-agent:')
+  );
 }
 
 function assertionMayNeedTraceContext(assertion: AssertionOrSet): boolean {
@@ -663,7 +663,7 @@ async function runAssertionInternal({
 
   const assertionParams: AssertionParams = {
     assertion,
-    baseType: getAssertionBaseType(assertion),
+    baseType,
     providerCallContext,
     assertionValueContext: context,
     cost,

@@ -3,6 +3,7 @@ import { evaluate, runEval } from '../../src/evaluator';
 import logger from '../../src/logger';
 import { nodeEvaluatorRuntime } from '../../src/node/evaluatorRuntime';
 import * as agentWorkspace from '../../src/providers/agentWorkspace';
+import { getGraderById } from '../../src/redteam/graders';
 import { resolveTracingOptions } from '../../src/redteam/providers/tracingOptions';
 import { getProviderCallTracingContext } from '../../src/scheduler/providerCallExecutionContext';
 import * as evaluatorTracing from '../../src/tracing/evaluatorTracing';
@@ -773,6 +774,23 @@ describe('evaluator trace integration', () => {
       );
     });
 
+    it('runs coding-agent graders that can use output when external trace collection fails', async () => {
+      const type = 'promptfoo:redteam:coding-agent:repo-prompt-injection';
+      using grader = vi.spyOn(getGraderById(type)!, 'getResult').mockResolvedValue({
+        grade: { pass: true, score: 1, reason: 'Output was sufficient' },
+        rubric: 'Test rubric',
+      });
+      const provider = createMockProvider({ response: { output: 'Target output' } });
+      const options = createRunOptions(provider);
+      options.test.assert = [{ type }];
+      mockFetchTraceContext.mockResolvedValueOnce(null);
+
+      const [result] = await runEval(options);
+
+      expect(grader).toHaveBeenCalledOnce();
+      expect(result.success).toBe(true);
+    });
+
     it.each(['missing', 'rejected', 'cached'])(
       'fails trace-dependent grading with %s external evidence and preserves the target response',
       async (state) => {
@@ -863,6 +881,31 @@ describe('evaluator trace integration', () => {
       const [result] = await runEval(options);
       expect(result.success).toBe(true);
       expect(mockTraceStore.getTrace).toHaveBeenCalled();
+    });
+
+    it('keeps a zero-weight tool-set group optional with short-circuiting enabled', async () => {
+      vi.stubEnv('PROMPTFOO_SHORT_CIRCUIT_TEST_FAILURES', 'true');
+      try {
+        const provider = createMockProvider();
+        const options = createRunOptions(provider);
+        options.test.providerOutput = 'ok';
+        options.test.assert = [
+          { type: 'equals', value: 'ok' },
+          {
+            type: 'assert-set',
+            weight: 0,
+            metric: 'tools',
+            assert: [{ type: 'trajectory:tool-set', value: [] }],
+          },
+        ];
+
+        const [result] = await runEval(options);
+
+        expect(result.success).toBe(true);
+        expect(result.namedScores?.tools).toBe(0);
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     it('distinguishes missing external traces from successful fetches', async () => {

@@ -252,7 +252,6 @@ interface ProviderCallResult {
   latencyMs: number;
   missingRequiredTrace: boolean;
   response: ProviderResponse;
-  traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
 }
 
 function mergeProviderPromptConfig(
@@ -492,9 +491,10 @@ async function callProviderForRunEval({
   vars: Vars;
 }): Promise<ProviderCallResult> {
   const startTime = performance.now();
+  const externalTraceConfigured = isExternalTraceProvider(testSuite?.tracing?.provider);
   let response: ProviderResponse | undefined;
   let latencyMs: number;
-  let missingRequiredTrace = false;
+  let externalTraceCollected = false;
   let providerInvoked = false;
   let providerFailed = false;
 
@@ -536,19 +536,16 @@ async function callProviderForRunEval({
     providerFailed = true;
     throw error;
   } finally {
-    if (isExternalTraceProvider(testSuite?.tracing?.provider)) {
-      let collected = false;
+    if (providerInvoked && externalTraceConfigured) {
       try {
-        if (providerInvoked) {
-          collected = await collectExternalTraceAfterProviderCall({
-            abortSignal,
-            providerFailed,
-            response,
-            test,
-            testSuite,
-            traceContext,
-          });
-        }
+        externalTraceCollected = await collectExternalTraceAfterProviderCall({
+          abortSignal,
+          providerFailed,
+          response,
+          test,
+          testSuite,
+          traceContext,
+        });
       } catch (error) {
         // Trace collection must not discard a target response that completed
         // before CLI pause. Real caller/deadline cancellation still propagates.
@@ -560,12 +557,16 @@ async function callProviderForRunEval({
           throw error;
         }
       }
-      if (!collected && !response?.error && response?.output != null) {
-        missingRequiredTrace = test.assert?.some(assertionRequiresTrace) ?? false;
-      }
     }
   }
-  return { latencyMs, missingRequiredTrace, response, traceContext };
+  return {
+    latencyMs,
+    response,
+    missingRequiredTrace:
+      externalTraceConfigured &&
+      !externalTraceCollected &&
+      (test.assert?.some(assertionRequiresTrace) ?? false),
+  };
 }
 
 async function collectExternalTraceAfterProviderCall({
