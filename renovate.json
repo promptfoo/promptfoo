@@ -173,6 +173,17 @@
       "groupName": "OpenAI packages"
     },
     {
+      "description": "Keep standalone Agents examples compatible with the published Promptfoo CLI. Remove this limit once a published Promptfoo release supports Agents 0.22.",
+      "matchManagers": ["npm"],
+      "matchFileNames": [
+        "examples/openai-agents-basic/package.json",
+        "examples/openai-agents-advanced/package.json"
+      ],
+      "matchDepTypes": ["dependencies"],
+      "matchPackageNames": ["@openai/agents"],
+      "allowedVersions": "<0.22.0"
+    },
+    {
       "description": "Group fal.ai packages together across all dependency types",
       "matchPackagePatterns": ["^@fal-ai/"],
       "matchDepTypes": [
