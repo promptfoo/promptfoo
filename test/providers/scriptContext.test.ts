@@ -17,7 +17,7 @@ describe('sanitizeScriptContext', () => {
   });
 
   it('returns undefined when context is undefined', () => {
-    expect(sanitizeScriptContext('PythonProvider', undefined)).toBeUndefined();
+    expect(sanitizeScriptContext('PythonProvider', undefined).value).toBeUndefined();
     expect(logger.debug).not.toHaveBeenCalled();
   });
 
@@ -31,7 +31,7 @@ describe('sanitizeScriptContext', () => {
       originalProvider,
     } as unknown as CallApiContextParams;
 
-    const sanitized = sanitizeScriptContext('PythonProvider', context);
+    const { value: sanitized } = sanitizeScriptContext('PythonProvider', context);
 
     expect(sanitized).toEqual({ vars: { foo: 'bar' } });
     expect(sanitized).not.toHaveProperty('getCache');
@@ -59,7 +59,7 @@ describe('sanitizeScriptContext', () => {
       originalProvider: createMockProvider({ id: 'private' }),
     };
     context.test = { metadata: { context, nested: [context] } };
-    const copy = sanitizeScriptContext('GolangProvider', Object.freeze(context));
+    const { value: copy } = sanitizeScriptContext('GolangProvider', Object.freeze(context));
     expect(JSON.parse(JSON.stringify(copy))).toEqual({
       prompt: context.prompt,
       vars: {},
@@ -79,11 +79,45 @@ describe('sanitizeScriptContext', () => {
       }
     }
     const context = Object.freeze(new Context());
-    expect(JSON.stringify(sanitizeScriptContext('ScriptCompletionProvider', context, ''))).toBe(
-      '{"key":"","vars":{}}',
-    );
-    expect(JSON.stringify(sanitizeScriptContext('GolangProvider', context))).toBe(
+    expect(
+      JSON.stringify(sanitizeScriptContext('ScriptCompletionProvider', context, '').value),
+    ).toBe('{"key":"","vars":{}}');
+    expect(JSON.stringify(sanitizeScriptContext('GolangProvider', context).value)).toBe(
       '{"key":"2","vars":{}}',
+    );
+  });
+
+  it('matches native JSON for boxed primitives, array indexes, and raw JSON', () => {
+    const values = Object.assign([Object(7), Object('Ada'), Object(false)], {
+      *[Symbol.iterator]() {
+        yield 'different';
+      },
+    });
+    const context = {
+      prompt: { raw: '', label: '' },
+      vars: {
+        values,
+        date: new Date(0),
+        integer: Reflect.get(JSON, 'rawJSON')('9007199254740993'),
+      },
+    };
+
+    expect(JSON.stringify(sanitizeScriptContext('PythonProvider', context).value)).toBe(
+      JSON.stringify(context),
+    );
+  });
+
+  it('keeps a nested JSON hook that replaces a back-reference with a scalar', () => {
+    const item = {
+      toJSON(key: string) {
+        return key === 'self' ? 'back-reference' : this;
+      },
+    };
+    Object.assign(item, { self: item });
+    const context = { prompt: { raw: '', label: '' }, vars: { item } };
+
+    expect(JSON.stringify(sanitizeScriptContext('PythonProvider', context).value)).toBe(
+      JSON.stringify(context),
     );
   });
 
@@ -108,7 +142,7 @@ describe('sanitizeScriptContext', () => {
   it('does not log when no non-serializable keys are present', () => {
     const context = { vars: { foo: 'bar' } } as unknown as CallApiContextParams;
 
-    const sanitized = sanitizeScriptContext('PythonProvider', context);
+    const { value: sanitized } = sanitizeScriptContext('PythonProvider', context);
 
     expect(sanitized).toEqual({ vars: { foo: 'bar' } });
     expect(logger.debug).not.toHaveBeenCalled();
@@ -132,7 +166,7 @@ describe('sanitizeScriptContext', () => {
       getCache: vi.fn(),
     } as unknown as CallApiContextParams;
 
-    const sanitized = sanitizeScriptContext('PythonProvider', context);
+    const { value: sanitized } = sanitizeScriptContext('PythonProvider', context);
 
     expect(sanitized).toEqual({ vars: { foo: 'bar' } });
     expect(sanitized).not.toHaveProperty('getCache');

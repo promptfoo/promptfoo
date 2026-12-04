@@ -88,11 +88,11 @@ export class ScriptCompletionProvider implements ApiProvider {
     return new Promise<ProviderResponse>((resolve, reject) => {
       const command = scriptParts.shift();
       invariant(command, 'No command found in script path');
-      const sanitizedContext = sanitizeScriptContext('ScriptCompletionProvider', context, '');
+      const { value } = sanitizeScriptContext('ScriptCompletionProvider', context, '');
       const scriptArgs = scriptParts.concat([
         prompt,
         safeJsonStringify(this.options || {}) as string,
-        safeJsonStringify(sanitizedContext || {}) as string,
+        safeJsonStringify(value === undefined ? {} : value) as string,
       ]);
       const options = {
         ...(this.options?.config.basePath && { cwd: this.options.config.basePath }),

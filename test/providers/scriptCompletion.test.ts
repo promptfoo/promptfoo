@@ -250,6 +250,18 @@ describe('ScriptCompletionProvider', () => {
     expect(provider.id()).toBe('exec:node script.js');
   });
 
+  it('passes a false context projection through to the script', async () => {
+    vi.mocked(execFile).mockImplementation(function (_command, _args, _options, callback) {
+      (callback as (error: Error | null, stdout: string, stderr: string) => void)(null, 'ok', '');
+      return { stdin: { end: vi.fn() } } as any;
+    });
+    const context = { prompt: { raw: '', label: '' }, vars: {}, toJSON: () => false };
+
+    await provider.callApi('test prompt', context);
+
+    expect(vi.mocked(execFile).mock.calls[0][1]).toEqual(expect.arrayContaining(['false']));
+  });
+
   it('passes file defaults to the child without changing the host environment', async () => {
     const restore = mockProcessEnv({ PROMPTFOO_REVIEW_ENV_PROBE: 'host' });
     vi.mocked(execFile).mockImplementation(function (_cmd, _args, options, callback) {

@@ -138,18 +138,24 @@ export class RubyProvider implements ApiProvider {
     logger.debug(`Computing file hash for script ${absPath}`);
     const fileHash = sha256(await fs.readFile(absPath, 'utf-8'));
 
-    const sanitizedContext = sanitizeScriptContext('RubyProvider', context);
+    const {
+      value: scriptContext,
+      vars,
+      usesCustomSerialization,
+    } = sanitizeScriptContext('RubyProvider', context);
     // Create cache key including the function name to ensure different functions don't share caches
-    const cacheKey = `ruby:${this.scriptPath}:${this.functionName || 'default'}:${apiType}:${fileHash}:${prompt}:${safeJsonStringify(
-      this.options,
-    )}:${safeJsonStringify(sanitizedContext?.vars)}`;
+    const cacheKey = usesCustomSerialization
+      ? undefined
+      : `ruby:${this.scriptPath}:${this.functionName || 'default'}:${apiType}:${fileHash}:${prompt}:${safeJsonStringify(
+          this.options,
+        )}:${safeJsonStringify(vars)}`;
 
     const cache = await getCache();
     let cachedResult;
     const cacheEnabled = isCacheEnabled();
     logger.debug(`RubyProvider cache enabled: ${cacheEnabled}`);
 
-    if (cacheEnabled) {
+    if (cacheKey !== undefined && cacheEnabled) {
       cachedResult = await cache.get(cacheKey);
       logger.debug(`RubyProvider cache hit: ${Boolean(cachedResult)}`);
     }
@@ -175,7 +181,7 @@ export class RubyProvider implements ApiProvider {
         },
       };
 
-      const args = buildScriptArgs(apiType, prompt, optionsWithProcessedConfig, sanitizedContext);
+      const args = buildScriptArgs(apiType, prompt, optionsWithProcessedConfig, scriptContext);
 
       const functionName = this.functionName || apiType;
       const result = await runRuby(absPath, functionName, args, {
@@ -189,12 +195,8 @@ export class RubyProvider implements ApiProvider {
       // Store result in cache if enabled and no errors
       const hasError = hasScriptResultError(result);
 
-      if (isCacheEnabled() && !hasError) {
+      if (cacheKey !== undefined && isCacheEnabled() && !hasError) {
         await cache.set(cacheKey, JSON.stringify(result));
-      } else {
-        logger.debug(
-          `RubyProvider not caching result: ${isCacheEnabled() ? (hasError ? 'has error' : 'unknown reason') : 'cache disabled'}`,
-        );
       }
 
       // Set cached=false on fresh results

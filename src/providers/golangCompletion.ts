@@ -13,6 +13,7 @@ import { pathExists } from '../util/file';
 import { parsePathOrGlob } from '../util/index';
 import { safeJsonStringify } from '../util/json';
 import { sanitizeScriptContext } from './scriptContext';
+import { buildScriptArgs } from './scriptResult';
 
 import type {
   ApiProvider,
@@ -80,14 +81,20 @@ export class GolangProvider implements ApiProvider {
     logger.debug(`Found module root at ${moduleRoot}`);
     logger.debug(`Computing file hash for script ${absPath}`);
     const fileHash = sha256(await fs.readFile(absPath, 'utf-8'));
-    const sanitizedContext = sanitizeScriptContext('GolangProvider', context);
-    const cacheKey = `golang:${this.scriptPath}:${apiType}:${fileHash}:${prompt}:${JSON.stringify(
-      this.options,
-    )}:${JSON.stringify(sanitizedContext?.vars)}`;
+    const {
+      value: scriptContext,
+      vars,
+      usesCustomSerialization,
+    } = sanitizeScriptContext('GolangProvider', context);
+    const cacheKey = usesCustomSerialization
+      ? undefined
+      : `golang:${this.scriptPath}:${apiType}:${fileHash}:${prompt}:${JSON.stringify(
+          this.options,
+        )}:${JSON.stringify(vars)}`;
     const cache = await getCache();
     let cachedResult;
 
-    if (isCacheEnabled()) {
+    if (cacheKey !== undefined && isCacheEnabled()) {
       cachedResult = (await cache.get(cacheKey)) as string;
     }
 
@@ -96,8 +103,7 @@ export class GolangProvider implements ApiProvider {
       logger.debug(`Returning cached ${apiType} result for script ${absPath}`);
       return { ...JSON.parse(cachedResult), cached: true };
     } else {
-      const args =
-        apiType === 'call_api' ? [prompt, this.options, sanitizedContext] : [prompt, this.options];
+      const args = buildScriptArgs(apiType, prompt, this.options, scriptContext);
       const functionName = this.functionName || apiType;
 
       let tempDir: string | undefined;
@@ -197,7 +203,7 @@ export class GolangProvider implements ApiProvider {
         abortSignal?.throwIfAborted();
         const result = JSON.parse(stdout);
 
-        if (isCacheEnabled() && !('error' in result)) {
+        if (cacheKey !== undefined && isCacheEnabled() && !('error' in result)) {
           await cache.set(cacheKey, JSON.stringify(result));
         }
         return result;

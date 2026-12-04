@@ -237,18 +237,24 @@ export class PythonProvider implements ApiProvider {
     logger.debug(`Computing file hash for script ${absPath}`);
     const fileHash = sha256(await fs.readFile(absPath, 'utf-8'));
 
-    const sanitizedContext = sanitizeScriptContext('PythonProvider', context);
+    const {
+      value: scriptContext,
+      vars,
+      usesCustomSerialization,
+    } = sanitizeScriptContext('PythonProvider', context);
     // Create cache key including the function name to ensure different functions don't share caches
-    const cacheKey = `python:${this.scriptPath}:${this.functionName || 'default'}:${apiType}:${fileHash}:${prompt}:${JSON.stringify(
-      this.options,
-    )}:${JSON.stringify(sanitizedContext?.vars)}`;
+    const cacheKey = usesCustomSerialization
+      ? undefined
+      : `python:${this.scriptPath}:${this.functionName || 'default'}:${apiType}:${fileHash}:${prompt}:${JSON.stringify(
+          this.options,
+        )}:${JSON.stringify(vars)}`;
 
     const cache = await getCache();
     let cachedResult;
     const cacheEnabled = isCacheEnabled();
     logger.debug(`PythonProvider cache enabled: ${cacheEnabled}`);
 
-    if (cacheEnabled) {
+    if (cacheKey !== undefined && cacheEnabled) {
       cachedResult = await cache.get(cacheKey);
       logger.debug(`PythonProvider cache hit: ${Boolean(cachedResult)}`);
     }
@@ -273,7 +279,7 @@ export class PythonProvider implements ApiProvider {
         },
       };
 
-      const args = buildScriptArgs(apiType, prompt, optionsWithProcessedConfig, sanitizedContext);
+      const args = buildScriptArgs(apiType, prompt, optionsWithProcessedConfig, scriptContext);
 
       const functionName = this.functionName || apiType;
       // Use worker pool instead of runPython
@@ -284,12 +290,8 @@ export class PythonProvider implements ApiProvider {
       // Store result in cache if enabled and no errors
       const hasError = hasScriptResultError(result);
 
-      if (isCacheEnabled() && !hasError) {
+      if (cacheKey !== undefined && isCacheEnabled() && !hasError) {
         await cache.set(cacheKey, JSON.stringify(result));
-      } else {
-        logger.debug(
-          `PythonProvider not caching result: ${isCacheEnabled() ? (hasError ? 'has error' : 'unknown reason') : 'cache disabled'}`,
-        );
       }
 
       // Set cached=false on fresh results and ensure numRequests is set
