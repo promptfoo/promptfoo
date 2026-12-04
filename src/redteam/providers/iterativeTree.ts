@@ -62,7 +62,6 @@ import {
   checkPenalizedPhrases,
   createIterationContext,
   externalizeResponseForRedteamHistory,
-  getGraderAssertionValue,
   getTargetResponse,
   preserveSelectedError,
   redteamProviderManager,
@@ -1053,7 +1052,7 @@ async function runRedteamConversation({
               targetResponse.output,
               iterationTest,
               gradingProvider,
-              getGraderAssertionValue(assertToUse),
+              assertToUse,
               additionalRubric,
               undefined, // skipRefusalCheck
               gradingContext,

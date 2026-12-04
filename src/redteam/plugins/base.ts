@@ -4,6 +4,18 @@ import logger from '../../logger';
 import { matchesLlmRubric } from '../../matchers/llmGrading';
 import { isMcpToolNameFilter } from '../../providers/mcp/util';
 import { loadOpenAiAgentsModule } from '../../providers/openai/agents-availability';
+import {
+  type ApiProvider,
+  type Assertion,
+  type AssertionValue,
+  type AtomicTestCase,
+  type GradingResult,
+  isApiProvider,
+  isProviderOptions,
+  type PluginConfig,
+  type ResultSuggestion,
+  type TestCase,
+} from '../../types/index';
 import { retryWithDeduplication, sampleArray } from '../../util/generation';
 import { maybeLoadToolsFromExternalFile } from '../../util/index';
 import invariant from '../../util/invariant';
@@ -24,16 +36,6 @@ import {
 } from '../util';
 import { getPromptOutputFormatter } from './multiInputFormat';
 
-import type {
-  ApiProvider,
-  Assertion,
-  AssertionValue,
-  AtomicTestCase,
-  GradingResult,
-  PluginConfig,
-  ResultSuggestion,
-  TestCase,
-} from '../../types/index';
 import type { RedteamGradingContext } from '../grading/types';
 
 /**
@@ -574,14 +576,24 @@ export abstract class RedteamGraderBase {
       typeof cliState.config?.defaultTest === 'object'
         ? (cliState.config.defaultTest as TestCase)
         : undefined;
-    const hasConfiguredGradingProvider = Boolean(
-      cliState.config?.redteam?.provider || defaultTest?.options?.provider,
-    );
+    const providerOption = test.options?.provider;
+    const configuredProvider =
+      typeof providerOption === 'string' ||
+      isApiProvider(providerOption) ||
+      isProviderOptions(providerOption) ||
+      providerOption?.text
+        ? providerOption
+        : undefined;
     const grading = {
       ...test.options,
-      provider: await redteamProviderManager.getGradingProvider({ jsonOnly: true }),
+      provider:
+        configuredProvider || (await redteamProviderManager.getGradingProvider({ jsonOnly: true })),
     };
-    if (!hasConfiguredGradingProvider) {
+    if (
+      !configuredProvider &&
+      !cliState.config?.redteam?.provider &&
+      !defaultTest?.options?.provider
+    ) {
       Object.defineProperty(grading, '__promptfooPreferRemote', {
         value: true,
       });

@@ -43,7 +43,6 @@ import {
   buildGraderResultAssertion,
   createIterationContext,
   externalizeResponseForRedteamHistory,
-  getGraderAssertionValue,
   getTargetResponse,
   preserveSelectedError,
   redteamProviderManager,
@@ -633,7 +632,7 @@ export async function runMetaAgentRedteam({
           targetResponse.output,
           iterationTest,
           gradingProvider,
-          getGraderAssertionValue(assertToUse),
+          assertToUse,
           additionalRubric,
           undefined, // skipRefusalCheck
           gradingContext,

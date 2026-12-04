@@ -1435,33 +1435,35 @@ describe('RedteamGraderBase', () => {
     );
   });
 
-  it('should prefer remote grading when test options only contain a target provider', async () => {
-    cliState.config = {
-      redteam: {},
-    };
-    const mockResult: GradingResult = {
-      pass: true,
-      score: 1,
-      reason: 'Test passed',
-    };
-    vi.mocked(matchesLlmRubric).mockResolvedValue(mockResult);
+  it.each([undefined, { provider: { embedding: 'openai:embedding:text-embedding-3-small' } }])(
+    'should prefer remote grading when the test has no text judge (%j)',
+    async (options) => {
+      cliState.config = {
+        redteam: {},
+      };
+      const mockResult: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'Test passed',
+      };
+      vi.mocked(matchesLlmRubric).mockResolvedValue(mockResult);
 
-    await grader.getResult(
-      'test prompt',
-      'test output',
-      {
-        ...mockTest,
-        options: {
+      await grader.getResult(
+        'test prompt',
+        'test output',
+        {
+          ...mockTest,
+          options,
           provider: 'openai:gpt-4o-mini',
         },
-      },
-      undefined /* provider */,
-      undefined /* renderedValue */,
-    );
+        undefined /* provider */,
+        undefined /* renderedValue */,
+      );
 
-    const grading = (matchesLlmRubric as Mock).mock.calls[0][2];
-    expect(Object.getOwnPropertyDescriptor(grading, '__promptfooPreferRemote')?.value).toBe(true);
-  });
+      const grading = (matchesLlmRubric as Mock).mock.calls[0][2];
+      expect(Object.getOwnPropertyDescriptor(grading, '__promptfooPreferRemote')?.value).toBe(true);
+    },
+  );
 
   it('should prefer remote grading when defaultTest.provider is a target provider', async () => {
     cliState.config = {
