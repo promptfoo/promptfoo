@@ -1,4 +1,3 @@
-import { EvalHistoryProvider } from '@app/contexts/EvalHistoryContext';
 import { ToastProvider } from '@app/contexts/ToastContext';
 import { useRedTeamConfig } from '@app/pages/redteam/setup/hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '@app/pages/redteam/setup/hooks/useRedTeamTargetConfigValidation';
@@ -65,13 +64,11 @@ function EvalProviderSetup() {
   return (
     <MemoryRouter>
       <ToastProvider>
-        <EvalHistoryProvider>
-          <ProvidersListSection
-            providers={normalizeProviders(config.providers)}
-            onChange={(providers) => updateConfig({ providers })}
-          />
-          <RunTestSuiteButton />
-        </EvalHistoryProvider>
+        <ProvidersListSection
+          providers={normalizeProviders(config.providers)}
+          onChange={(providers) => updateConfig({ providers })}
+        />
+        <RunTestSuiteButton />
       </ToastProvider>
     </MemoryRouter>
   );
@@ -230,6 +227,8 @@ describe('eval provider configuration round trips', () => {
         expect(useStore.getState().config.providers).toEqual([initialProvider]);
         const saveButton = screen.getByRole('button', { name: 'Save Changes' });
         expect(saveButton).toBeDisabled();
+        // Return focus to the editor so the disabled button's blur cannot close its tooltip.
+        await user.click(editor);
         await user.hover(saveButton.parentElement!);
         expect(await screen.findByRole('tooltip')).toHaveTextContent('Agent Alias ID is required');
         expect(getCallApiMock().mock.calls.filter(([path]) => path === '/eval/job')).toHaveLength(
