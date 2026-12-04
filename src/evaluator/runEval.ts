@@ -39,6 +39,7 @@ import { isAbortError } from '../util/fetch/errors';
 import { isCallerAbortError } from '../util/fetch/requestSignal';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
+import { isSafeCost } from '../util/numeric';
 import { getProviderIdentifier, sanitizeProviderIdForLog } from '../util/provider';
 import { analyzeTemplateReference, extractVariablesFromTemplate } from '../util/templates';
 import { TokenUsageTracker } from '../util/tokenUsage';
@@ -451,37 +452,59 @@ function isCliPauseCancellation(
   );
 }
 
-// The deadline and pause handlers observe the same completed work. Take a
-// snapshot only if interrupted, instead of copying cumulative media every turn.
+// Keep completed responses by reference so recording each target call does
+// not copy cumulative media.
 export interface CompletedRunWork {
   response?: ProviderResponse;
+  previousAttempts?: ProviderResponse;
+  attemptTargetStart: number;
+  deadlineReached?: boolean;
   targets: { prompt: string; response: ProviderResponse }[];
 }
 
-function summarizeCompletedTargets(
-  completedTargets: CompletedRunWork['targets'],
-): ProviderResponse {
-  const last = completedTargets[completedTargets.length - 1].response;
+function summarizeResponses(responses: ProviderResponse[]): ProviderResponse {
+  const last = responses[responses.length - 1];
   const tokenUsage = createEmptyTokenUsage();
   let cost: number | undefined;
   let incurredCost: number | undefined;
-  for (const { response: target } of completedTargets) {
-    accumulateResponseTokenUsage(tokenUsage, target);
-    if (target.cost !== undefined) {
-      cost = (cost ?? 0) + target.cost;
+  for (const response of responses) {
+    accumulateResponseTokenUsage(tokenUsage, response);
+    if (isSafeCost(response.cost)) {
+      cost = (cost ?? 0) + response.cost;
     }
-    const targetIncurredCost = target.incurredCost ?? (target.cached ? 0 : target.cost);
-    if (targetIncurredCost !== undefined) {
-      incurredCost = (incurredCost ?? 0) + targetIncurredCost;
+    const actualCost = response.incurredCost ?? (response.cached ? 0 : response.cost);
+    if (isSafeCost(actualCost)) {
+      incurredCost = (incurredCost ?? 0) + actualCost;
     }
   }
   return {
     ...last,
     tokenUsage,
-    cost,
-    incurredCost,
-    cached: completedTargets.every(({ response }) => response.cached === true),
+    cost: isSafeCost(cost) ? cost : undefined,
+    incurredCost: isSafeCost(incurredCost) ? incurredCost : undefined,
+    cached: responses.every((response) => response.cached === true),
   };
+}
+
+function summarizeCompletedWork(work: CompletedRunWork): ProviderResponse | undefined {
+  const targets = work.targets.slice(work.attemptTargetStart);
+  const partial = targets.length
+    ? summarizeResponses(targets.map(({ response }) => response))
+    : undefined;
+  // A finished strategy can report its own totals. Use nested target usage
+  // only as a fallback so those same calls are never counted twice.
+  const current = work.response
+    ? {
+        ...work.response,
+        tokenUsage: work.response.tokenUsage ?? partial?.tokenUsage,
+        cost: work.response.cost ?? partial?.cost,
+        incurredCost: work.response.incurredCost ?? partial?.incurredCost,
+      }
+    : partial;
+  if (work.previousAttempts && current) {
+    return summarizeResponses([work.previousAttempts, current]);
+  }
+  return current ?? work.previousAttempts;
 }
 
 export function retainTimedOutWork(
@@ -489,27 +512,28 @@ export function retainTimedOutWork(
   work: CompletedRunWork,
   preservePayload: boolean,
 ) {
-  const partial = work.targets.length ? summarizeCompletedTargets(work.targets) : undefined;
-  const completed = work.response ? normalizeCachedTargetResponse(work.response) : partial;
+  const completed = summarizeCompletedWork(work);
   if (!completed) {
     return;
   }
+  const response = normalizeCachedTargetResponse(completed);
+  const completedTargetCount = work.targets.length;
   // Keep media and output in their normal, strippable fields. A deadline
   // doesn't authorize copying private prompts or arbitrary strategy metadata.
   row.response = {
     ...(preservePayload && {
-      output: completed.output,
-      audio: completed.audio,
-      images: completed.images,
-      video: completed.video,
+      output: response.output,
+      audio: response.audio,
+      images: response.images,
+      video: response.video,
     }),
-    cached: completed.cached,
-    tokenUsage: completed.tokenUsage ?? partial?.tokenUsage,
-    cost: completed.cost ?? partial?.cost,
-    incurredCost: completed.incurredCost ?? partial?.incurredCost,
-    ...(partial &&
+    cached: response.cached,
+    tokenUsage: response.tokenUsage,
+    cost: response.cost,
+    incurredCost: response.incurredCost,
+    ...(completedTargetCount > 0 &&
       !work.response && {
-        metadata: { interruptedStrategy: true, completedTargetCount: work.targets.length },
+        metadata: { interruptedStrategy: true, completedTargetCount },
       }),
   };
   row.cost = row.response.cost;
@@ -746,10 +770,15 @@ async function callActiveProvider({
     traceContext,
     vars,
   });
-  const work: CompletedRunWork = completedWork ?? { targets: [] };
+  const work: CompletedRunWork = completedWork ?? { attemptTargetStart: 0, targets: [] };
   const completedTargets = work.targets;
   const callApi = (onResponseHeaders?: CallApiOptionsParams['onResponseHeaders']) => {
-    // A previous response belongs only to backoff until the next attempt starts.
+    if (completedWork) {
+      // Preserve earlier attempts for hard deadlines. CLI pause still uses
+      // the active attempt and keeps its existing resume behavior.
+      work.previousAttempts = summarizeCompletedWork(work);
+      work.attemptTargetStart = completedTargets.length;
+    }
     work.response = undefined;
     const callApiOptions =
       abortSignal || onResponseHeaders ? { abortSignal, onResponseHeaders } : undefined;
@@ -770,7 +799,9 @@ async function callActiveProvider({
                 async (context) => activeProvider.callApi(renderedPrompt, context, callApiOptions),
               )
             : await activeProvider.callApi(renderedPrompt, callApiContext, callApiOptions);
-          work.response = result;
+          if (!work.deadlineReached) {
+            work.response = result;
+          }
           return result;
         },
         abortSignal,
@@ -781,7 +812,9 @@ async function callActiveProvider({
         rateLimitRegistry,
         rateLimitProvider: activeProvider,
         onTargetResponse: (prompt, response) => {
-          completedTargets.push({ prompt, response });
+          if (!work.deadlineReached) {
+            completedTargets.push({ prompt, response });
+          }
         },
       },
       () =>
@@ -809,7 +842,7 @@ async function callActiveProvider({
       // A strategy may still be tracing/grading after a billable or stateful
       // target call completes. Persist its partial work as an error, so resume
       // cannot silently replay it. Explicit retry-errors remains available.
-      const partial = summarizeCompletedTargets(completedTargets);
+      const partial = summarizeResponses(completedTargets.map(({ response }) => response));
       response = {
         ...partial,
         error:

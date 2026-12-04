@@ -2622,8 +2622,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     };
 
     let timeoutId: NodeJS.Timeout | undefined;
-    const completedWork: CompletedRunWork = { targets: [] };
-    let didTimeout = false;
+    const completedWork: CompletedRunWork = { attemptTargetStart: 0, targets: [] };
     const clearEvalStepTimeout = () => {
       if (timeoutId) {
         clearTimeout(timeoutId);
@@ -2641,20 +2640,20 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
             onRowsReady: clearEvalStepTimeout,
             completedWork,
             providerCallQueue,
-            shouldSkipStaleRows: () => didTimeout,
+            shouldSkipStaleRows: () => completedWork.deadlineReached === true,
           },
           context,
         ),
         new Promise<void>((_, reject) => {
           timeoutId = setTimeout(() => {
-            didTimeout = true;
+            completedWork.deadlineReached = true;
             abortController.abort();
             reject(new Error(`Evaluation timed out after ${timeoutMs}ms`));
           }, timeoutMs);
         }),
       ]);
     } catch (error) {
-      if (!didTimeout) {
+      if (!completedWork.deadlineReached) {
         throw error;
       }
       await this.addEvalStepTimeoutResult(
