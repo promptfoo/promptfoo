@@ -88,5 +88,9 @@ describe('normalizeFinishReason', () => {
     it('should lowercase unknown reasons after normalization', () => {
       expect(normalizeFinishReason('CUSTOM_REASON')).toBe('custom_reason');
     });
+
+    it.each(['constructor', '__proto__'])('preserves unmapped reason %s as a string', (reason) => {
+      expect(normalizeFinishReason(reason)).toBe(reason);
+    });
   });
 });

@@ -882,11 +882,11 @@ export class CohereChatCompletionProvider implements ApiProvider {
           : normalizedReason === 'tool_call'
             ? 'tool_calls'
             : normalizedReason;
-      let output = getV2Output(data);
+      const output = getV2Output(data);
       if (finishReason === 'error' || finishReason === 'timeout') {
         // Cohere can report failed generation in an HTTP 200 response with partial content.
         return {
-          error: `Cohere v2 Chat API generation failed with finish_reason ${data.finish_reason}.`,
+          error: `Cohere v2 Chat API generation failed with finish_reason ${finishReason.toUpperCase()}.`,
           cached,
           tokenUsage,
           finishReason,
@@ -896,12 +896,11 @@ export class CohereChatCompletionProvider implements ApiProvider {
       if (output === undefined) {
         return { error: 'Cohere v2 Chat API response did not contain text content.' };
       }
-      output = appendV2Documents(output, data, Boolean(params.showDocuments));
       const metadata = getV2ResponseMetadata(data);
 
       return {
         cached,
-        output,
+        output: appendV2Documents(output, data, Boolean(params.showDocuments)),
         tokenUsage,
         ...(finishReason ? { finishReason } : {}),
         ...(metadata ? { metadata } : {}),

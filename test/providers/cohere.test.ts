@@ -327,6 +327,7 @@ describe('CohereChatCompletionProvider', () => {
     ['STOP_SEQUENCE', 'stop'],
     ['MAX_TOKENS', 'length'],
     ['FUTURE_REASON', 'future_reason'],
+    ['CONSTRUCTOR', 'constructor'],
     [undefined, undefined],
   ])('preserves the v2 finish reason %s as %s', async (rawReason, finishReason) => {
     vi.mocked(fetchWithCache).mockResolvedValue({
@@ -361,7 +362,7 @@ describe('CohereChatCompletionProvider', () => {
         cached: false,
         status: 200,
         data: {
-          finish_reason: finishReason,
+          finish_reason: `  ${finishReason.toLowerCase()}  `,
           message: {
             role: 'assistant',
             content: output === undefined ? [] : [{ type: 'text', text: output }],
@@ -382,9 +383,7 @@ describe('CohereChatCompletionProvider', () => {
         tokenUsage: { prompt: 5, completion: 2, total: 7, cached: 3, numRequests: 1 },
       });
       expect(result.output).toBeUndefined();
-      if (output !== undefined) {
-        expect(result.raw).toEqual(output);
-      }
+      expect(result.raw).toBe(output);
     },
   );
 
