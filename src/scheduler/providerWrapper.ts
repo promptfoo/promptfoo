@@ -6,9 +6,11 @@
  */
 
 import { hasFunctionToolCallValidator } from '../contracts/providers';
+import { providerRegistry } from '../providers/providerRegistry';
 import { composeResponseHeadersObservers } from '../util/fetch/responseHeadersObserver';
 import { isSafeCost, isSafeTokenCount } from '../util/numeric';
 import { parseRetryAfter } from './headerParser';
+import { getProviderCallExecutionContext } from './providerCallExecutionContext';
 import {
   getProviderResponseHeaders,
   isProviderResponseRateLimited,
@@ -198,12 +200,21 @@ export function wrapProviderWithRateLimiting(
     operation: (...args: Args) => Promise<Result>,
     signalFor?: (...args: Args) => AbortSignal | undefined,
   ) => {
-    return (...args: Args): Promise<Result> =>
-      registry.execute<Result>(
+    return (...args: Args): Promise<Result> => {
+      // Legacy operations still need evaluation cancellation for queued requests and retries.
+      const abortSignal = signalFor?.(...args) ?? getProviderCallExecutionContext()?.abortSignal;
+      return registry.execute<Result>(
         provider,
-        () => operation.apply(provider, args),
-        createProviderRateLimitOptions<Result>(signalFor?.(...args)),
+        // Keep resources owned by the wrapper active until the actual attempt settles.
+        () =>
+          providerRegistry.withProvider(
+            wrappedProvider,
+            () => operation.apply(provider, args),
+            abortSignal,
+          ),
+        createProviderRateLimitOptions<Result>(abortSignal),
       );
+    };
   };
 
   const wrappedProvider: ApiProvider = {

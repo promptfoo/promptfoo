@@ -96,5 +96,6 @@ export const ProvidersSchema = z.union([
 export const ProviderSchema = z.union([
   z.string(),
   ApiProviderSchema,
-  ProviderOptionsSchema.extend({ callApi: z.never().optional() }),
+  // A failed live-provider parse cannot fall through to configured options.
+  ProviderOptionsSchema.extend({ id: z.string().optional() }),
 ]);

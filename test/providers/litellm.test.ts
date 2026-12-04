@@ -166,6 +166,10 @@ describe('LiteLLM Provider', () => {
     });
 
     describe('Provider Identity', () => {
+      it('preserves an explicitly empty custom id', () => {
+        expect(createLiteLLMProvider('litellm:gpt-4', { id: '' }).id()).toBe('');
+      });
+
       it('should return LiteLLM identity for chat provider', () => {
         const provider = createLiteLLMProvider('litellm:gpt-4', {});
         expect(provider.id()).toBe('litellm:gpt-4');

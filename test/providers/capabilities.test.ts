@@ -65,6 +65,20 @@ it('represents an embedding capability without a text operation', async () => {
   expect(await provider.callEmbeddingApi('hello')).toEqual({ embedding: [1, 2] });
 });
 
+it('does not inspect a text operation when selecting an embedding provider', async () => {
+  const provider: ApiProvider = {
+    id: () => 'embedding-only',
+    promptfooCapabilities: ['callEmbeddingApi'],
+    get callApi(): ApiProvider['callApi'] {
+      throw new Error('Text is unsupported');
+    },
+    callEmbeddingApi: async () => ({ embedding: [1] }),
+  };
+  await expect(getAndCheckProvider('embedding', provider, null, 'similarity')).resolves.toBe(
+    provider,
+  );
+});
+
 it.each([undefined, null, 'not callable', 1])(
   'rejects a non-callable operation: %s',
   (callEmbeddingApi) => {

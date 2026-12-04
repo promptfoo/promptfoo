@@ -3,6 +3,7 @@ import { InputsSchema } from '../../src/contracts/shared';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { OpenAiEmbeddingProvider } from '../../src/providers/openai/embedding';
 import { createTogetherAiProvider } from '../../src/providers/togetherai';
+import { TestCaseSchema, TestSuiteSchema } from '../../src/types';
 import { type ApiProvider, hasProviderCapability } from '../../src/types/providers';
 import {
   ApiProviderObjectSchema,
@@ -128,10 +129,11 @@ describe('ProviderSchema union', () => {
     expect(result.data).toHaveProperty('label', 'Custom Provider');
   });
 
-  it('should match ProviderOptionsSchema when no callApi function', () => {
+  it('treats a string id as configured options and strips extra fields', () => {
     const input = {
       id: 'test-provider',
       label: 'Test Provider',
+      callApi: vi.fn(),
       unknownField: 'should be filtered',
     };
 
@@ -142,6 +144,7 @@ describe('ProviderSchema union', () => {
     expect(result.data).toHaveProperty('label', 'Test Provider');
     // unknownField should be filtered by ProviderOptionsSchema
     expect(result.data).not.toHaveProperty('unknownField');
+    expect(result.data).not.toHaveProperty('callApi');
   });
 
   it('preserves explicit provider capabilities', () => {
@@ -199,8 +202,16 @@ describe('ProviderSchema union', () => {
     }
     const input = new StatefulProvider();
     const provider = ProviderSchema.parse(input);
+    expect(TestCaseSchema.parse({ provider: input }).provider).toBe(input);
+    const suite = TestSuiteSchema.parse({
+      prompts: [],
+      providers: [input],
+      tests: [{ provider: input }],
+    });
+    expect(suite.providers[0]).toBe(input);
+    expect(suite.tests?.[0].provider).toBe(input);
     expect(typeof provider).toBe('object');
-    if (typeof provider === 'string' || !provider.callApi || typeof provider.id !== 'function') {
+    if (typeof provider === 'string' || !('callApi' in provider)) {
       throw new Error('Expected a parsed API provider');
     }
 
@@ -226,6 +237,7 @@ describe('ProviderSchema union', () => {
       };
 
       expect(ProviderSchema.safeParse(provider).success).toBe(false);
+      expect(TestCaseSchema.safeParse({ provider }).success).toBe(false);
     },
   );
 
