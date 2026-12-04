@@ -407,6 +407,18 @@ describe('containsXml', () => {
     });
   });
 
+  it.each(['"one\'two"', '"one > two /> three"', '"one\ttwo"', '""'])(
+    'should find the element and attribute paths with quoted value %s',
+    (attribute) => {
+      const input = `Text <root><child label=${attribute}>Content</child></root> more`;
+
+      expect(containsXml(input, ['root.child', 'root.child.@_label'])).toEqual({
+        isValid: true,
+        reason: 'XML is valid and contains all required elements',
+      });
+    },
+  );
+
   it('should ignore pseudo-closing tags inside CDATA when extracting candidates', () => {
     const input = '<root><![CDATA[</root>]]><child>Content</child></root>';
 
