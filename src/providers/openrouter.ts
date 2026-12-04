@@ -257,7 +257,6 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       status < 200 ||
       status >= 300 ||
       data?.error ||
-      getOpenAiChatChoiceError(data) ||
       finishReason === 'error' ||
       (!choice?.message?.refusal && finishReason !== FINISH_REASON_MAP.content_filter)
     ) {
@@ -294,8 +293,9 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const { body, config } = prepared;
+    const abortSignal = callApiOptions?.abortSignal;
     const jsonSchemaFormat = isOpenAiJsonSchemaFormat(body.response_format);
-    throwIfAborted(callApiOptions?.abortSignal);
+    throwIfAborted(abortSignal);
 
     // Make the API call directly
     logger.debug(`Calling OpenRouter API: model=${this.modelName}`);
@@ -317,7 +317,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
     let cached = false;
     let deleteFromCache: (() => Promise<void>) | undefined;
     let responseHeaders: Record<string, string> | undefined;
-    let completedRefusal: ProviderResponse | undefined;
+    let completedResponse: FetchWithCacheResult<OpenRouterChatCompletionResponse> | undefined;
 
     try {
       const response = await fetchWithCache<OpenRouterChatCompletionResponse>(
@@ -331,19 +331,20 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
             ...config.headers,
           },
           body: JSON.stringify(body),
-          ...(callApiOptions?.abortSignal ? { signal: callApiOptions.abortSignal } : {}),
+          ...(abortSignal ? { signal: abortSignal } : {}),
         },
         getRequestTimeoutMs(),
         'json',
         context?.bustCache ?? context?.debug,
         undefined,
         (response) => {
-          if (response.status >= 200 && response.status < 300) {
-            if (response.headers && getOpenAiGatewayRateLimitKind(response.data) !== 'quota') {
-              callApiOptions?.onResponseHeaders?.(response.headers);
-            }
-            completedRefusal = this.getRefusalResponse(response, config, jsonSchemaFormat);
+          if (response.status < 200 || response.status >= 300) {
+            return;
           }
+          if (response.headers && getOpenAiGatewayRateLimitKind(response.data) !== 'quota') {
+            callApiOptions?.onResponseHeaders?.(response.headers);
+          }
+          completedResponse = response;
         },
         callApiOptions?.onResponseHeaders
           ? (backoff) => callApiOptions.onResponseHeaders?.(backoff.headers, backoff)
@@ -351,8 +352,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       );
       ({ data, cached, status, statusText, deleteFromCache, headers: responseHeaders } = response);
 
-      const refusal =
-        completedRefusal ?? this.getRefusalResponse(response, config, jsonSchemaFormat);
+      const refusal = this.getRefusalResponse(response, config, jsonSchemaFormat);
       if (refusal) {
         return refusal;
       }
@@ -400,18 +400,23 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       if (isOpenAiErrorOnlyResponse(data)) {
         return { error: formatOpenAiError(data) };
       }
-      throwIfAborted(callApiOptions?.abortSignal);
+      throwIfAborted(abortSignal);
     } catch (err) {
       if (
         !isResponseHeadersObserverError(callApiOptions?.onResponseHeaders, err) &&
-        isCallerAbortError(err, callApiOptions?.abortSignal)
+        isCallerAbortError(err, abortSignal, {
+          // The publication wait links cancellation to the signal's reason.
+          requireReasonMatch: completedResponse !== undefined,
+        })
       ) {
         // A completed refusal still belongs to this call while its cache write
         // settles independently. Ordinary output remains cancellable.
-        if (completedRefusal) {
-          return completedRefusal;
+        const refusal =
+          completedResponse && this.getRefusalResponse(completedResponse, config, jsonSchemaFormat);
+        if (refusal) {
+          return refusal;
         }
-        throwIfAborted(callApiOptions?.abortSignal);
+        throwIfAborted(abortSignal);
       }
       logger.error(`API call error: ${String(err)}`);
       const rateLimitResponse = getOpenAiRateLimitResponse(err, responseHeaders);
@@ -530,7 +535,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       output = message.reasoning;
     }
     // Handle structured output
-    if (isOpenAiJsonSchemaFormat(body.response_format)) {
+    if (jsonSchemaFormat) {
       // Prefer parsing the raw content to avoid the "Thinking:" prefix breaking JSON
       const jsonCandidate =
         typeof message?.content === 'string'

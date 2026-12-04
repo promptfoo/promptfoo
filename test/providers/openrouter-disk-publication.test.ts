@@ -7,7 +7,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createDeferred, mockProcessEnv } from '../util/utils';
 
 import type * as CacheModule from '../../src/cache';
-import type * as ProvidersModule from '../../src/providers';
 import type { ApiProvider, ProviderResponse } from '../../src/types';
 
 const headers = { 'content-type': 'application/json', 'x-request-id': 'publication-fixture' };
@@ -50,7 +49,7 @@ const refusals = [
 
 describe('OpenRouter completed refusals during disk publication', () => {
   let cacheModule: typeof CacheModule;
-  let loadApiProvider: typeof ProvidersModule.loadApiProvider;
+  let createOpenRouterProvider: typeof import('../../src/providers/openrouter').createOpenRouterProvider;
   let observers: typeof import('../../src/util/fetch/responseHeadersObserver');
   let restoreEnvironment: () => void;
   let provider: ApiProvider;
@@ -67,17 +66,17 @@ describe('OpenRouter completed refusals during disk publication', () => {
       PROMPTFOO_RETRY_5XX: 'false',
     });
     cacheModule = await import('../../src/cache');
-    ({ loadApiProvider } = await import('../../src/providers'));
+    ({ createOpenRouterProvider } = await import('../../src/providers/openrouter'));
     observers = await import('../../src/util/fetch/responseHeadersObserver');
     const marker = randomUUID();
     await cacheModule.getCache().set(marker, marker);
     expect(fs.readFileSync(path.join(directory, 'cache.json'), 'utf8')).toContain(marker);
   });
 
-  beforeEach(async () => {
+  beforeEach(() => {
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fixture request'));
-    provider = await loadApiProvider('openrouter:gpt-4o-mini', {
-      options: {
+    provider = createOpenRouterProvider('openrouter:gpt-4o-mini', {
+      config: {
         config: {
           apiBaseUrl: 'https://publication.fixture.test/v1',
           apiKey: 'fixture-key',
@@ -112,7 +111,7 @@ describe('OpenRouter completed refusals during disk publication', () => {
       response: undefined as unknown,
       release: () => release.resolve(),
     };
-    releases.push(() => release.resolve());
+    releases.push(observation.release);
     vi.spyOn(cache, 'set').mockImplementationOnce((key, value, ttl) => {
       observation.response = JSON.parse(value as string);
       // Hold only store publication, then perform the real disk write. This
@@ -189,12 +188,19 @@ describe('OpenRouter completed refusals during disk publication', () => {
     );
   });
 
-  it.each([false, true])('charges a coalesced refusal once (cancel=%s)', async (cancel) => {
+  it.each([
+    { cancel: false, byok: false },
+    { cancel: true, byok: false },
+    { cancel: true, byok: true },
+  ])('charges a coalesced refusal once (cancel=$cancel, BYOK=$byok)', async ({ cancel, byok }) => {
     const prompt = randomUUID();
     const controller = new AbortController();
     const abortSignal = controller.signal;
     vi.mocked(globalThis.fetch).mockResolvedValueOnce(
-      new Response(JSON.stringify({ choices: [refusals[0].choice], usage }), { headers }),
+      Response.json(
+        { choices: [refusals[0].choice], usage: { ...usage, is_byok: byok } },
+        { headers },
+      ),
     );
     const publication = holdPublication();
     const first = provider.callApi(prompt, undefined, { abortSignal });
@@ -211,7 +217,12 @@ describe('OpenRouter completed refusals during disk publication', () => {
       publication.release();
     }
     const [origin, joined] = await Promise.all([first, second]);
-    expect(origin).toMatchObject({ isRefusal: true, cost: 0.05, tokenUsage: { numRequests: 1 } });
+    expect(origin).toMatchObject({
+      isRefusal: true,
+      cached: false,
+      cost: byok ? undefined : usage.cost,
+      tokenUsage: { numRequests: 1 },
+    });
     expect(joined).toMatchObject({
       isRefusal: true,
       cached: true,
@@ -219,6 +230,32 @@ describe('OpenRouter completed refusals during disk publication', () => {
       tokenUsage: { cached: 5, numRequests: 0 },
     });
     expect(globalThis.fetch).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a cache publication error distinct from caller cancellation', async () => {
+    const controller = new AbortController();
+    const storageError = new DOMException('storage write failed', 'AbortError');
+    vi.spyOn(cacheModule, 'fetchWithCache').mockImplementationOnce(
+      async (_url, _options, _timeout, _format, _cache, _retries, onPrepared) => {
+        onPrepared?.({
+          cached: false,
+          data: { choices: [refusals[0].choice], usage },
+          status: 200,
+          statusText: 'OK',
+          headers,
+          latencyMs: 0,
+        });
+        // The write rejection can win the wait even if the caller has aborted
+        // by the time the provider handles that rejection.
+        queueMicrotask(() => controller.abort('caller cancelled'));
+        throw storageError;
+      },
+    );
+    const result = await provider.callApi(randomUUID(), undefined, {
+      abortSignal: controller.signal,
+    });
+    expect(result).toMatchObject({ error: expect.stringContaining('storage write failed') });
+    expect(result.isRefusal).toBeUndefined();
   });
 
   it('evicts a refusal in an object-shaped choices field', async () => {
