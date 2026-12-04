@@ -39,7 +39,6 @@ import { isAbortError } from '../util/fetch/errors';
 import { isCallerAbortError } from '../util/fetch/requestSignal';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
-import { isSafeCost } from '../util/numeric';
 import { getProviderIdentifier, sanitizeProviderIdForLog } from '../util/provider';
 import { analyzeTemplateReference, extractVariablesFromTemplate } from '../util/templates';
 import { TokenUsageTracker } from '../util/tokenUsage';
@@ -462,6 +461,12 @@ export interface CompletedRunWork {
   targets: { prompt: string; response: ProviderResponse }[];
 }
 
+function addReportedCost(total: number | undefined, cost: number | undefined): number | undefined {
+  return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0
+    ? (total ?? 0) + cost
+    : total;
+}
+
 function summarizeResponses(responses: ProviderResponse[]): ProviderResponse {
   const last = responses[responses.length - 1];
   const tokenUsage = createEmptyTokenUsage();
@@ -469,19 +474,17 @@ function summarizeResponses(responses: ProviderResponse[]): ProviderResponse {
   let incurredCost: number | undefined;
   for (const response of responses) {
     accumulateResponseTokenUsage(tokenUsage, response);
-    if (isSafeCost(response.cost)) {
-      cost = (cost ?? 0) + response.cost;
-    }
-    const actualCost = response.incurredCost ?? (response.cached ? 0 : response.cost);
-    if (isSafeCost(actualCost)) {
-      incurredCost = (incurredCost ?? 0) + actualCost;
-    }
+    cost = addReportedCost(cost, response.cost);
+    incurredCost = addReportedCost(
+      incurredCost,
+      response.incurredCost ?? (response.cached ? 0 : response.cost),
+    );
   }
   return {
     ...last,
     tokenUsage,
-    cost: isSafeCost(cost) ? cost : undefined,
-    incurredCost: isSafeCost(incurredCost) ? incurredCost : undefined,
+    cost: Number.isFinite(cost) ? cost : undefined,
+    incurredCost: Number.isFinite(incurredCost) ? incurredCost : undefined,
     cached: responses.every((response) => response.cached === true),
   };
 }
