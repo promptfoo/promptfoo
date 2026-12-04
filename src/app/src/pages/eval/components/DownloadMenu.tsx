@@ -280,7 +280,7 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
       return;
     }
 
-    const varName = config.redteam.injectVar ?? 'prompt';
+    const varName = config.redteam.injectVar || 'prompt';
     const varIndex = table.head.vars.indexOf(varName);
     const payloads = table.body
       .flatMap((row) => {

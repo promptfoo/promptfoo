@@ -482,17 +482,18 @@ describe('DownloadMenu', () => {
 
   it.each([
     { headers: [], values: [], expected: 'legacy%20seed' },
+    { headers: ['prompt'], values: ['selected seed'], injectVar: '', expected: 'selected%20seed' },
     { headers: ['prompt'], values: [''], expected: '' },
     { headers: ['prompt'], values: ['[prompt stripped]'], expected: '' },
   ])(
     'preserves legacy and empty projected Burp variables: $headers',
-    async ({ headers, values, expected }) => {
+    async ({ headers, values, injectVar, expected }) => {
       vi.mocked(useResultsViewStore).mockReturnValue({
         table: {
           head: { prompts: mockTable.head.prompts, vars: headers },
           body: [{ test: { vars: { prompt: 'legacy seed' } }, vars: values, outputs: [] }],
         },
-        config: { redteam: {} },
+        config: { redteam: { injectVar } },
         evalId: mockEvalId,
       });
       renderDownloadDialog();
