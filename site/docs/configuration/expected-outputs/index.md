@@ -495,7 +495,7 @@ In this example, the `containsMentalHealth` assertion template is defined at the
 
 ## Defining named metrics
 
-Use an assertion’s `metric` field to combine related assertion scores into named metrics. Comparison assertions such as `max-score` and `select-best` run after ordinary grading and do not add a named metric from this field; assign metric names to ordinary assertions instead.
+Use an assertion's `metric` field to combine related assertion scores into named metrics. Named-metric aggregation skips the comparison assertions `max-score` and `select-best`.
 
 For example, these asserts will aggregate results into two metrics, `Tone` and `Consistency`.
 
