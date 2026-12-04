@@ -8,10 +8,12 @@ keywords: [service accounts, api keys, programmatic access, ci/cd integration, a
 
 # Service Accounts
 
-Service accounts allow you to create API keys for programmatic access to [Promptfoo Enterprise](/docs/enterprise/). These are useful for CI/CD pipelines and automated testing.
+Service accounts provide API keys for automated access to [Promptfoo Enterprise](/docs/enterprise/).
 
 :::note
-Only global system admins can create and assign service accounts.
+
+Only organization administrators can create service accounts and assign them to teams.
+
 :::
 
 To create a service account:
@@ -29,12 +31,75 @@ To create a service account:
 :::warning
 Make sure to copy your API key when it's first created. For security reasons, you won't be able to view it again after closing the dialog.
 :::
-4. Determine if you want to assign the API key with global admin privileges. This will provision the API key with access to everything that can be done in the organization settings page, such as managing teams, roles, users, and webhooks.
-5. Assign the API key to a team by navigating to the "Teams" tab and selecting the team you want to assign the API key to in the "Service Accounts" section. Service account API keys will not have programmatic access to Promptfoo Enterprise unless assigned to a team and role.
-<div style={{ textAlign: 'center' }}>
-    <img src="/img/enterprise-docs/assign-service-account.png" alt="Assign Service Account to team" style={{ width: '80%' }} />
-</div>
-6. Select the predefined role for the service account for that team.
+4. Leave global admin privileges disabled for ordinary CI jobs. Global admin access is only needed for organization-wide administration, such as managing teams, roles, users, and webhooks.
+5. Under **Teams**, select the team and open **Service Accounts**. Add the account and select the role that controls its access to this team's resources.
+
+![The support-ci service account assigned to the Support CI role](/img/enterprise-docs/service-account-team-role.png)
+
+## Choosing a Credential
+
+Use a service account for a pipeline owned by a team. Use a personal API token when automation should act as an individual user.
+
+|                            | Service account key                        | Personal API token                                   |
+| -------------------------- | ------------------------------------------ | ---------------------------------------------------- |
+| Identity                   | Dedicated service account                  | The user who created the token                       |
+| Lifetime                   | Does not expire                            | Optional expiration, including a non-expiring option |
+| Access                     | Assigned teams and roles                   | The user's access, optionally restricted to one team |
+| Replacement and retirement | Replace the account and delete the old one | Replace and delete tokens under **API Tokens**       |
+
+Assign the service account only to the teams the pipeline needs. For the local eval upload below, choose a role with **Create Evaluations**. A pipeline that starts server-side scans also needs **Run Scans**. See [Managing Roles and Teams](./teams.md) for role configuration.
+
+## Using a Service Account in CI
+
+Run this Bash example on an ephemeral runner that your CI platform destroys after every job, including forced cancellation. Disable process-argument capture because the login command passes the key as an argument.
+
+Use reviewed configurations, providers, scripts, and dependencies from a trusted revision. Do not expose this credentialed job to untrusted pull request code. Evals and CLI configuration can execute code with access to the environment and saved login. See the [security policy](https://github.com/promptfoo/promptfoo/blob/main/SECURITY.md) for isolation guidance.
+
+Install the Promptfoo CLI and inject the service account key as the CI secret `PROMPTFOO_API_KEY`. Provide the target's credentials separately, as required by `promptfooconfig.yaml`.
+
+Replace `customer-support` with the assigned team's name, slug, or ID. For on-prem deployments, replace the `--host` value with your deployment's API origin.
+
+```bash
+set +x
+set -euo pipefail
+: "${PROMPTFOO_API_KEY:?Set the service account key in your CI secrets}"
+
+PROMPTFOO_CONFIG_DIR="$(mktemp -d)"
+export PROMPTFOO_CONFIG_DIR
+trap 'rm -rf "$PROMPTFOO_CONFIG_DIR"' EXIT
+
+promptfoo auth login \
+  --host https://api.promptfoo.app \
+  --api-key "$PROMPTFOO_API_KEY" \
+  --team customer-support
+unset PROMPTFOO_API_KEY
+promptfoo auth whoami
+
+eval_status=0
+promptfoo eval -c promptfooconfig.yaml --no-share || eval_status=$?
+share_status=0
+promptfoo share || share_status=$?
+if (( eval_status != 0 )); then
+  exit "$eval_status"
+fi
+exit "$share_status"
+```
+
+`promptfoo share` attempts to upload the saved eval even when tests fail. The job returns the eval's exit code if it failed, or the upload's exit code otherwise.
+
+By default, sharing uses the CLI team selected with `--team`. When a config includes both `metadata.configId` and `metadata.teamId`, as server-issued unified configs do, sharing uses the embedded team. `promptfoo auth whoami` shows the CLI team. Check the config's team before sharing, and assign the account to a single team when the pipeline requires that boundary.
+
+The temporary configuration directory holds the saved credential and the local eval database. The `EXIT` trap removes it when Bash exits normally. Do not cache or upload this directory as an artifact. See [CLI authentication](./authentication.md#authenticating-into-the-cli) and [CI/CD integration](/docs/integrations/ci-cd/) for the surrounding setup.
+
+## Replacing a Service Account Key
+
+Use these steps when the key needs to change.
+
+1. Create a replacement service account and assign the required team roles, leaving global admin disabled for CI.
+2. Update the CI secret. Log in with the replacement key, verify the organization and team with `promptfoo auth whoami`, and confirm a representative job can upload results to that team.
+3. After all consumers use the replacement, delete the old service account from Organization Settings. Removing one team assignment leaves access to other teams intact.
+
+For a personal token, create a replacement under **API Tokens**, verify it, then delete the old token there. Both credential types remain valid after you log out of the CLI.
 
 ## See Also
 
