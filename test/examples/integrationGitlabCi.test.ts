@@ -211,8 +211,7 @@ process.exitCode = Number(process.env.TEST_EXIT_CODE ?? 0);
       .readdirSync(tempDir)
       .find((name) => name.startsWith('.promptfoo-rejected-'));
     assert(quarantineDir);
-    expect(
-      fs.readFileSync(path.join(tempDir, quarantineDir, '.promptfoo-results', 'previous.json'), 'utf8'),
-    ).toBe('{}');
+    const preservedFile = path.join(tempDir, quarantineDir, '.promptfoo-results', 'previous.json');
+    expect(fs.readFileSync(preservedFile, 'utf8')).toBe('{}');
   });
 });
