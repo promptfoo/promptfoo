@@ -9,21 +9,21 @@ description: Configure S3-compatible, Google Cloud, or Azure storage for generat
 
 Organization administrators can configure external storage for generated images, audio, and video under **Organization → Media Storage** in Promptfoo Enterprise On-Prem. Promptfoo Cloud manages its own storage.
 
-External storage is off by default. Promptfoo’s default filesystem store writes media files to the `blobs` subdirectory of the Promptfoo config directory. The database holds metadata and references to those files. Back up the media directory and the database together, and verify that restored evaluations can play the media.
+With external storage off, Enterprise On-Prem stores new media inline as base64 in the application database. Verify that restored evals can display or play their media when testing database backups.
 
 ## Prepare storage
 
 Create the bucket or container before configuring Promptfoo. Provide credentials that can read object content and metadata, write objects, and delete objects in the selected storage location. Keep the bucket or container private.
 
-The Promptfoo server and scan workers must be able to reach the storage endpoint. Browsers viewing results may also need to reach it: Promptfoo can redirect media requests to signed storage URLs.
+Each Promptfoo server instance that serves blob routes needs access to the storage endpoint and credentials. Separate scan workers submit results through the Promptfoo server. Browsers need access to the storage endpoint when the server redirects media requests to signed URLs.
 
 For AWS S3, allow `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject`, plus any permissions required by your bucket's encryption configuration. [Metadata reads also use `s3:GetObject`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html). For other providers, consult the [Cloud Storage permissions reference](https://cloud.google.com/storage/docs/access-control/iam-permissions) or your Azure storage administrator for the credentials described below.
 
 ## Configure a provider
 
 1. Open **Organization → Media Storage** as an organization administrator.
-2. Enable **Enable external media storage**.
-3. Select a **Provider** and enter its settings:
+2. Turn on **Enable external media storage**.
+3. Select a **Provider** and enter its settings.
 
 | Provider                       | Required fields                                                                                                          | Optional fields                     |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------- |
@@ -36,28 +36,30 @@ For AWS S3, allow `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject`, plus an
 
 For AWS S3, leave **Custom Endpoint** empty. For S3-compatible services such as MinIO, enter the service endpoint. The UI enables path-style requests when a custom endpoint is set.
 
-For GCS, a key-file path such as `/etc/promptfoo/gcs-key.json` refers to a file on the Promptfoo server, not your laptop. Mount it at the same path wherever the server and workers access storage. Alternatively, enter the service account's `client_email` and `private_key` in **Client Email** and **Private Key**. This on-prem configuration requires explicit credentials or a key file.
+For GCS, mount the key file at the configured path, such as `/etc/promptfoo/gcs-key.json`, on every server instance that serves blob routes. Alternatively, enter the service account's `client_email` and `private_key` in **Client Email** and **Private Key**.
 
 For Azure, **Connection String** takes precedence over **Account Key** when both are saved. Use one credential method consistently when configuring and rotating access.
 
 ## Verify uploads and playback
 
-Saving stores the configuration; it does not test the connection. **Storage Status** reflects the saved settings, not a successful upload.
+**Storage Status** reflects the saved settings. To test the connection, verify both an upload and playback.
 
-1. After saving, confirm that **Storage Status** says **External storage is configured**.
-2. Run a small eval that generates a new image, audio clip, or video.
+1. After saving, confirm that **Storage Status** reports external storage as active.
+2. Run a small eval that generates media with new content. Promptfoo can reuse an existing object for identical content.
 3. Confirm that an object appears beneath the configured prefix in your bucket or container.
-4. Reopen the eval result and view or play the media to verify read access as well as upload access.
+4. Reopen the eval result in a browser and view or play the media.
 
 If verification fails, check the server logs and the settings below before running a larger eval.
 
 ## Change settings without losing access
 
-Enabling external storage affects new media. Existing files and inline database content remain in place.
+Enabling external storage affects new media. Existing inline media stays in the database, and existing objects stay in their original location.
 
-Promptfoo reads external references using the organization’s current settings. Disabling storage or changing the provider, bucket, container, or prefix can make older files unavailable. Promptfoo does not migrate objects automatically. Retain the original destination, settings, and backups until you verify access after migration.
+Promptfoo resolves external media using the organization's current settings. Disabling external storage makes existing external media unavailable until you re-enable it with settings that point to those objects.
 
-When rotating credentials, keep the destination and prefix unchanged and supply complete replacement credentials. Verify both a new upload and playback of older media before revoking the old credentials. For GCS credentials entered in the form, replace **Client Email** and **Private Key** together. Clearing a secret field is not a credential-removal mechanism.
+To migrate, pause media uploads, copy the existing objects, and preserve their keys relative to the configured prefix, including the organization and team paths. Switch settings and verify older media and a test upload before resuming normal uploads. If older media stops loading, restore the previous settings. Keep both sets of objects so you can recover media written before and after the change.
+
+When rotating credentials, keep the destination and prefix and supply complete replacement credentials. For GCS credentials entered in the form, replace **Client Email** and **Private Key** together. For a GCS key file, mount the replacement at a new path and update **Service Account JSON Path** so the server creates a new storage client. Blank secret fields can preserve saved credentials. Verify a new upload and playback of older media before revoking the old credentials.
 
 ## API configuration
 
@@ -65,12 +67,11 @@ Use `PATCH /api/v1/organizations/{id}` with `mediaStorageEnabled` and `mediaStor
 
 ## Troubleshooting
 
-| Symptom                                        | Check                                                                                                                               |
-| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Settings save, but uploads fail                | Bucket/container exists, credentials have object write access, and the server can reach the endpoint. Saving does not verify these. |
-| Media uploads but will not display             | Object read access, signed-URL credentials, and browser access to the storage endpoint.                                             |
-| GCS key file cannot be read                    | The path exists inside the relevant container or pod and is readable by the application user.                                       |
-| Older media disappears after a settings change | The previous destination and prefix, and whether external storage is still enabled. No automatic migration occurs.                  |
+| Symptom                            | Check                                                                                                       |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Settings save, but uploads fail    | Check that the bucket or container exists, credentials allow writes, and the server can reach the endpoint. |
+| Media uploads but will not display | Object read access, signed-URL credentials, and browser access to the storage endpoint.                     |
+| GCS key file cannot be read        | The path exists inside the relevant container or pod and is readable by the application user.               |
 
 ## See also
 
