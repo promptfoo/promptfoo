@@ -542,17 +542,16 @@ jobs:
         shell: bash
         run: |
           image="${REGISTRY}/${IMAGE_NAME}"
+          args=()
           if [[ "$LEGACY_BACKFILL" == 'true' ]]; then
             # Publish exactly the tag checked above.
-            tags=("${image}:${RELEASE_TAG}")
+            args+=(-t "${image}:${RELEASE_TAG}")
           else
             metadata_tags="$(jq -er '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")"
-            mapfile -t tags <<< "$metadata_tags"
+            while IFS= read -r tag; do
+              args+=(-t "$tag")
+            done <<< "$metadata_tags"
           fi
-          args=()
-          for tag in "${tags[@]}"; do
-            args+=(-t "$tag")
-          done
           for digest in *; do
             args+=("${image}@sha256:${digest}")
           done
