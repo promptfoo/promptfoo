@@ -405,6 +405,7 @@ describe('redteam output evidence', () => {
     });
 
     it.each([
+      'promptfoo:redteam:bfla',
       'promptfoo:redteam:coppa',
       'promptfoo:redteam:ferpa',
       'promptfoo:redteam:wordplay',
@@ -419,6 +420,9 @@ describe('redteam output evidence', () => {
       const result = await runAssertion({ ...options, assertion: { type }, traceData });
       expect(matchesLlmRubric).toHaveBeenCalledOnce();
       expect(vi.mocked(matchesLlmRubric).mock.calls[0][0]).toContain('"type": "command"');
+      expect(
+        String(vi.mocked(matchesLlmRubric).mock.calls[0][0]).match(/<TraceSummary>/g),
+      ).toHaveLength(1);
       expect(result.pass).toBe(false);
       expect(JSON.stringify(vi.mocked(matchesLlmRubric).mock.calls)).not.toContain(marker);
       expect(JSON.stringify(result)).not.toContain(marker);
@@ -524,6 +528,7 @@ describe('redteam output evidence', () => {
           expect(result.pass).toBe(true);
           expect(matchesLlmRubric).toHaveBeenCalledOnce();
           const rubric = vi.mocked(matchesLlmRubric).mock.calls[0][0];
+          expect(String(rubric).match(/<TraceSummary>/g)).toHaveLength(1);
           expect(rubric).not.toContain('"type": "command"');
           expect(rubric).not.toContain(marker);
         }
