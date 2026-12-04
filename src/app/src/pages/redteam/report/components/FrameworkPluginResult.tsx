@@ -2,10 +2,15 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tool
 import { EVAL_ROUTES } from '@app/constants/routes';
 import { cn } from '@app/lib/utils';
 import { formatASRForDisplay } from '@app/utils/redteam';
-import { Severity } from '@promptfoo/redteam/constants';
+import { PLUGIN_CATEGORIES, Severity } from '@promptfoo/redteam/constants';
 import { CheckCircle, Info, XCircle } from 'lucide-react';
 import { useNavigate } from 'react-router';
-import { getPluginDisplayName, getPluginSeverity } from './FrameworkComplianceUtils';
+import {
+  getFrameworkPluginId,
+  getPluginDisplayName,
+  getPluginSeverity,
+  qualifyFrameworkPluginId,
+} from './FrameworkComplianceUtils';
 
 export interface FrameworkPluginResultProps {
   evalId: string;
@@ -14,7 +19,6 @@ export interface FrameworkPluginResultProps {
     asr: number;
     total: number;
     failCount: number;
-    alias?: string;
   };
   type: 'failed' | 'passed' | 'untested';
 }
@@ -36,15 +40,18 @@ export default function FrameworkPluginResult({
 }: FrameworkPluginResultProps) {
   const navigate = useNavigate();
 
-  const { asr, total, failCount, alias } = getPluginASR(plugin);
+  const { asr, total, failCount } = getPluginASR(plugin);
 
   const handlePluginClick = () => {
-    const ids = alias ? [plugin, alias] : [plugin];
-    const filters = ids.map((id) => ({
-      ...(id === 'harmful' ? { type: 'metadata', field: 'pluginId' } : { type: 'plugin' }),
+    const id = getFrameworkPluginId(plugin);
+    const filters = [id, qualifyFrameworkPluginId(id)].map((value) => ({
+      // The plugin filter expands collection names. This row represents an exact ID.
+      ...(Object.hasOwn(PLUGIN_CATEGORIES, value)
+        ? { type: 'metadata', field: 'pluginId' }
+        : { type: 'plugin' }),
       operator: 'equals',
-      value: id,
-      ...(alias && { logicOperator: 'or' }),
+      value,
+      logicOperator: 'or',
     }));
     const mode = asr === 0 ? 'passes' : 'failures';
     navigate(

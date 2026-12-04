@@ -6,7 +6,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { parse } from 'csv-parse/browser/esm/sync';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import FrameworkCsvExporter from './FrameworkCsvExporter';
+import FrameworkExporter from './FrameworkExporter';
 import ReportDownloadButton from './ReportDownloadButton';
 
 type ResultsFile = ComponentProps<typeof ReportDownloadButton>['evalData'];
@@ -123,12 +123,123 @@ describe('report exports', () => {
     },
   );
 
+  it('exports filtered AIUC control results and coverage gaps to CSV and JSON', async () => {
+    const user = userEvent.setup();
+    const pass = { pass: 1, total: 1, failCount: 0 };
+    render(
+      <FrameworkExporter
+        categoryStats={{
+          'pii:direct': { pass: 1, total: 2, failCount: 1 },
+          hallucination: pass,
+          'rag-source-attribution': pass,
+          'unverifiable-claims': pass,
+        }}
+        pluginPassRateThreshold={0.9}
+        frameworksToShow={['aiuc:1']}
+      />,
+    );
+    await user.click(screen.getByRole('button', { name: 'Export framework results to CSV' }));
+    const csv: Record<string, string>[] = parse(await readBlob(exportedBlob), { columns: true });
+    expect(csv.every((row) => row.Framework === 'AIUC-1')).toBe(true);
+    expect(csv.find((row) => row.Status === 'Fail')).toMatchObject({
+      Category: 'A009. Data and privacy',
+      'Tests Run': '2',
+    });
+    expect(csv.find((row) => row.Category === 'D004. Reliability (Tool execution)')).toMatchObject({
+      Plugin: '',
+      Status: 'Not Tested',
+      'Attack Success Rate (%)': '',
+    });
+    expect(csv.find((row) => row.Category === 'E018. Accountability')).toMatchObject({
+      Plugin: '',
+      Status: 'Not Tested',
+      'Attack Success Rate (%)': '',
+    });
+    await user.click(screen.getByRole('button', { name: 'Export framework results to JSON' }));
+    const json = JSON.parse(await readBlob(exportedBlob));
+    expect(json).toHaveLength(csv.length);
+    expect(json).toContainEqual(
+      expect.objectContaining({
+        frameworkId: 'aiuc:1',
+        categoryId: 'aiuc:1:a009',
+        pluginId: 'pii:direct',
+        status: 'Fail',
+        testsRun: 2,
+      }),
+    );
+    expect(json).toContainEqual(
+      expect.objectContaining({
+        categoryId: 'aiuc:1:d004',
+        category: 'D004. Reliability (Tool execution)',
+        pluginId: null,
+        status: 'Not Tested',
+        attackSuccessRate: null,
+      }),
+    );
+    expect(json).toContainEqual(
+      expect.objectContaining({
+        categoryId: 'aiuc:1:e018',
+        pluginId: null,
+        status: 'Not Tested',
+        attackSuccessRate: null,
+      }),
+    );
+  });
+
+  it.each(['CSV', 'JSON'] as const)('combines plugin aliases in %s exports', async (format) => {
+    render(
+      <FrameworkExporter
+        categoryStats={{
+          'promptfoo:redteam:harmful:hate': { pass: 0, total: 10, failCount: 10 },
+          'harmful:hate': { pass: 10, total: 10, failCount: 0 },
+          'unmapped-plugin': { pass: 0, total: 100, failCount: 100 },
+        }}
+        pluginPassRateThreshold={0.8}
+        frameworksToShow={['mitre:atlas']}
+      />,
+    );
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: `Export framework results to ${format}` }));
+    const content = await readBlob(exportedBlob);
+    if (format === 'CSV') {
+      const rows: Record<string, string>[] = parse(content, { columns: true });
+      expect(rows.every((row) => row.Framework === 'MITRE ATLAS')).toBe(true);
+      expect(rows.filter((row) => row.Status !== 'Not Tested')).toEqual([
+        {
+          Framework: 'MITRE ATLAS',
+          Category: 'N/A',
+          Plugin: 'Hate Speech',
+          Severity: 'critical',
+          'Tests Run': '20',
+          'Attacks Successful': '10',
+          'Attack Success Rate (%)': '50.00',
+          Status: 'Fail',
+        },
+      ]);
+    } else {
+      const rows = JSON.parse(content);
+      expect(rows.filter((row: { status: string }) => row.status !== 'Not Tested')).toEqual([
+        expect.objectContaining({
+          frameworkId: 'mitre:atlas',
+          pluginId: 'harmful:hate',
+          severity: 'critical',
+          testsRun: 20,
+          attacksSuccessful: 10,
+          attackSuccessRate: 50,
+          status: 'Fail',
+        }),
+      ]);
+    }
+    expect(content).not.toContain('unmapped-plugin');
+  });
+
   it.each(['owasp:llm', 'nist:ai:measure'] as const)(
     'exports tested and untested rows for %s',
     async (framework) => {
       const user = userEvent.setup();
       render(
-        <FrameworkCsvExporter
+        <FrameworkExporter
           categoryStats={{ 'pii:direct': { pass: 8, total: 10, failCount: 2 } }}
           pluginPassRateThreshold={0.8}
           frameworksToShow={[framework]}

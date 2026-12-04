@@ -7,10 +7,7 @@ import { cn } from '@app/lib/utils';
 import { calculateAttackSuccessRate } from '@promptfoo/presentation/redteamMetrics';
 import {
   ALIASED_PLUGIN_MAPPINGS,
-  DOD_AI_ETHICS_PRINCIPLE_NAMES,
   FRAMEWORK_NAMES,
-  OWASP_API_TOP_10_NAMES,
-  OWASP_LLM_TOP_10_NAMES,
   Severity,
   severityDisplayNames,
 } from '@promptfoo/redteam/constants';
@@ -21,8 +18,11 @@ import {
   categorizePlugins,
   expandPluginCollections,
   FRAMEWORK_DESCRIPTIONS,
+  getAiucCoverageGap,
+  getCategoryLabel,
   getFrameworkPluginStats,
   getPluginSeverity,
+  hasNamedCategories,
   type PluginCategories,
 } from './FrameworkComplianceUtils';
 import FrameworkPluginResult, { type FrameworkPluginResultProps } from './FrameworkPluginResult';
@@ -64,27 +64,10 @@ const severitySortOrder: Record<Severity, number> = {
   [Severity.Informational]: 4,
 };
 
-const categoryNamesByFramework: Partial<Record<string, string[]>> = {
-  'owasp:llm': OWASP_LLM_TOP_10_NAMES,
-  'owasp:api': OWASP_API_TOP_10_NAMES,
-  'dod:ai:ethics': DOD_AI_ETHICS_PRINCIPLE_NAMES,
-};
-
 const sortPluginsBySeverity = (plugins: string[]): string[] => {
   return [...plugins].sort((a, b) => {
     return severitySortOrder[getPluginSeverity(a)] - severitySortOrder[getPluginSeverity(b)];
   });
-};
-
-const getCategoryDisplay = (
-  framework: string,
-  categoryId: string,
-): { categoryNumber: string; categoryName: string } => {
-  const categoryNumber = categoryId.split(':').pop() ?? categoryId;
-  const categoryNameList = categoryNamesByFramework[framework];
-  const categoryIndex = Number.parseInt(categoryNumber, 10) - 1;
-  const categoryName = categoryNameList?.[categoryIndex] ?? `Category ${categoryNumber}`;
-  return { categoryNumber, categoryName };
 };
 
 type CategoryBadgeVariant = 'success' | 'secondary' | 'destructive';
@@ -96,8 +79,8 @@ const getCategoryBadgeData = (
 ): { variant: CategoryBadgeVariant; label: string } => {
   if (testedCount === 0 && untestedCount === 0) {
     return {
-      variant: nonCompliantCount === 0 ? 'success' : 'secondary',
-      label: 'No Plugins',
+      variant: 'secondary',
+      label: 'Not tested',
     };
   }
 
@@ -191,8 +174,8 @@ const FrameworkCard = ({
    */
   const getPluginASR = useCallback(
     (plugin: string) => {
-      const { total, failCount, alias } = getFrameworkPluginStats(plugin, categoryStats);
-      return { asr: calculateAttackSuccessRate(total, failCount), total, failCount, alias };
+      const { total, failCount } = getFrameworkPluginStats(plugin, categoryStats);
+      return { asr: calculateAttackSuccessRate(total, failCount), total, failCount };
     },
     [categoryStats],
   );
@@ -226,17 +209,22 @@ const FrameworkCard = ({
   );
   const testedPluginCount =
     pluginCategories.compliant.length + pluginCategories.nonCompliant.length;
+  const neutralStatus = isTested
+    ? framework === 'aiuc:1' && !pluginCategories.nonCompliant.length
+      ? getAiucCoverageGap(categoryStats)
+      : undefined
+    : 'Not Tested';
 
   return (
     <Card
       className={cn(
         'framework-item',
-        isTested && (isCompliant ? 'compliant' : 'non-compliant'),
-        isTested
-          ? isCompliant
+        !neutralStatus && (isCompliant ? 'compliant' : 'non-compliant'),
+        neutralStatus
+          ? 'bg-muted/20'
+          : isCompliant
             ? 'bg-emerald-50/50 dark:bg-emerald-950/20'
-            : 'bg-red-50/50 dark:bg-red-950/20'
-          : 'bg-muted/20',
+            : 'bg-red-50/50 dark:bg-red-950/20',
         idx !== 0 && 'break-inside-avoid print:break-inside-avoid',
       )}
     >
@@ -252,48 +240,37 @@ const FrameworkCard = ({
             </Tooltip>
           </div>
           <div className="flex items-center">
-            {isTested ? (
-              isCompliant ? (
-                <CheckCircle className="icon-compliant size-5 text-emerald-600 dark:text-emerald-500" />
-              ) : (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span aria-label={severityBadgeVariants[frameworkSeverity].tooltip}>
-                      <Badge
-                        variant={severityBadgeVariants[frameworkSeverity].variant}
-                        className="font-bold"
-                      >
-                        {severityDisplayNames[frameworkSeverity]}
-                      </Badge>
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {severityBadgeVariants[frameworkSeverity].tooltip}
-                  </TooltipContent>
-                </Tooltip>
-              )
-            ) : (
+            {neutralStatus ? (
               <Badge variant="secondary" className="font-bold">
-                Not Tested
+                {neutralStatus}
               </Badge>
+            ) : isCompliant ? (
+              <CheckCircle className="icon-compliant size-5 text-emerald-600 dark:text-emerald-500" />
+            ) : (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span aria-label={severityBadgeVariants[frameworkSeverity].tooltip}>
+                    <Badge
+                      variant={severityBadgeVariants[frameworkSeverity].variant}
+                      className="font-bold"
+                    >
+                      {severityDisplayNames[frameworkSeverity]}
+                    </Badge>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>{severityBadgeVariants[frameworkSeverity].tooltip}</TooltipContent>
+              </Tooltip>
             )}
           </div>
         </div>
         {/* Always expanded */}
         <div className="mt-4">
-          {(framework === 'owasp:api' ||
-            framework === 'owasp:llm' ||
-            framework === 'dod:ai:ethics') &&
+          {hasNamedCategories(framework) &&
           Object.keys(ALIASED_PLUGIN_MAPPINGS[framework]).length > 0 ? (
             // Show categorized plugins for frameworks with named categories
             <div className="space-y-4">
               {Object.entries(ALIASED_PLUGIN_MAPPINGS[framework]).map(
-                ([categoryId, { plugins: categoryPlugins }]) => {
-                  const { categoryNumber, categoryName } = getCategoryDisplay(
-                    framework,
-                    categoryId,
-                  );
-
+                ([categoryId, { plugins: categoryPlugins, untestedBehavior }]) => {
                   const expandedPlugins = expandPluginCollections(categoryPlugins, categoryStats);
                   const {
                     compliant: compliantCategoryPlugins,
@@ -310,11 +287,23 @@ const FrameworkCard = ({
                     compliantCategoryPlugins.length + nonCompliantCategoryPlugins.length;
                   const showHeaderBorder =
                     testedCount > 0 && nonCompliantCategoryPlugins.length > 0;
-                  const categoryBadge = getCategoryBadgeData(
-                    testedCount,
-                    nonCompliantCategoryPlugins.length,
-                    untestedPlugins.length,
-                  );
+                  const partial =
+                    framework === 'aiuc:1' &&
+                    testedCount > 0 &&
+                    !nonCompliantCategoryPlugins.length &&
+                    (untestedPlugins.length > 0 || untestedBehavior);
+                  const categoryBadge = partial
+                    ? {
+                        variant: 'secondary' as const,
+                        label: untestedPlugins.length
+                          ? `${testedCount} / ${expandedPlugins.size} plugins tested`
+                          : 'Partial coverage',
+                      }
+                    : getCategoryBadgeData(
+                        testedCount,
+                        nonCompliantCategoryPlugins.length,
+                        untestedPlugins.length,
+                      );
 
                   return (
                     <div key={categoryId} className="overflow-hidden rounded border border-border">
@@ -325,16 +314,21 @@ const FrameworkCard = ({
                         )}
                       >
                         <span className="text-sm font-medium">
-                          {categoryNumber}. {categoryName}
+                          {getCategoryLabel(framework, categoryId)}
                         </span>
                         <Badge
                           variant={categoryBadge.variant}
                           className="h-5 whitespace-nowrap text-[0.7rem]"
                         >
-                          {categoryBadge.label}
+                          {categoryPlugins.length === 0 ? 'No built-in tests' : categoryBadge.label}
                         </Badge>
                       </div>
 
+                      {untestedBehavior && (
+                        <p className="px-2 py-1 text-xs text-muted-foreground">
+                          {untestedBehavior} not tested
+                        </p>
+                      )}
                       <div>
                         <FrameworkPluginSection
                           title="Failed:"

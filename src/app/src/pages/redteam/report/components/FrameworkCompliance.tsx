@@ -5,7 +5,6 @@ import { cn } from '@app/lib/utils';
 import { formatASRForDisplay } from '@app/utils/redteam';
 import { calculateAttackSuccessRate } from '@promptfoo/presentation/redteamMetrics';
 import {
-  ALIASED_PLUGIN_MAPPINGS,
   FRAMEWORK_COMPLIANCE_IDS,
   type FrameworkComplianceId,
   Severity,
@@ -13,13 +12,13 @@ import {
 import FrameworkCard from './FrameworkCard';
 import {
   categorizePlugins,
-  expandPluginCollections,
+  getAiucCoverageGap,
   getFrameworkPluginStats,
+  getFrameworkPlugins,
   getPluginSeverity,
-  type PluginCategories,
   type TestResultStats,
 } from './FrameworkComplianceUtils';
-import CSVExporter from './FrameworkCsvExporter';
+import FrameworkExporter from './FrameworkExporter';
 import { useReportStore } from './store';
 import type { UnifiedConfig } from '@promptfoo/types';
 
@@ -29,18 +28,7 @@ interface FrameworkComplianceProps {
   config?: Partial<UnifiedConfig>;
 }
 
-interface FrameworkSummary {
-  pluginCategories: PluginCategories;
-  isTested: boolean;
-  isCompliant: boolean;
-  severity: Severity;
-}
-
 function getFrameworkSeverity(nonCompliantPlugins: string[]): Severity {
-  if (nonCompliantPlugins.length === 0) {
-    return Severity.Low;
-  }
-
   let highestSeverity: Severity = Severity.Low;
   for (const plugin of nonCompliantPlugins) {
     const pluginSeverity = getPluginSeverity(plugin);
@@ -74,40 +62,32 @@ const FrameworkCompliance = ({ evalId, categoryStats, config }: FrameworkComplia
     );
   }, [config?.redteam?.frameworks]);
 
-  const frameworkSummaries = React.useMemo(() => {
-    const summaries = new Map<FrameworkComplianceId, FrameworkSummary>();
+  const frameworkSummaries = React.useMemo(
+    () =>
+      frameworksToShow.map((framework) => {
+        const pluginCategories = categorizePlugins(
+          getFrameworkPlugins(framework, categoryStats),
+          categoryStats,
+          pluginPassRateThreshold,
+        );
+        const { compliant, nonCompliant } = pluginCategories;
+        const isTested = compliant.length + nonCompliant.length > 0;
+        return {
+          framework,
+          pluginCategories,
+          isTested,
+          isCompliant:
+            isTested &&
+            nonCompliant.length === 0 &&
+            (framework !== 'aiuc:1' || !getAiucCoverageGap(categoryStats)),
+          severity: getFrameworkSeverity(nonCompliant),
+        };
+      }),
+    [categoryStats, frameworksToShow, pluginPassRateThreshold],
+  );
 
-    frameworksToShow.forEach((framework) => {
-      const mappings = ALIASED_PLUGIN_MAPPINGS[framework];
-      const allPlugins = new Set<string>();
-      if (mappings) {
-        Object.values(mappings).forEach(({ plugins }) => {
-          const expanded = expandPluginCollections(plugins, categoryStats);
-          expanded.forEach((plugin) => allPlugins.add(plugin));
-        });
-      }
-
-      const pluginCategories = categorizePlugins(
-        allPlugins,
-        categoryStats,
-        pluginPassRateThreshold,
-      );
-      const isTested = pluginCategories.compliant.length + pluginCategories.nonCompliant.length > 0;
-      summaries.set(framework, {
-        pluginCategories,
-        isTested,
-        isCompliant: isTested && pluginCategories.nonCompliant.length === 0,
-        severity: getFrameworkSeverity(pluginCategories.nonCompliant),
-      });
-    });
-
-    return summaries;
-  }, [categoryStats, frameworksToShow, pluginPassRateThreshold]);
-
-  const testedFrameworkCount = Array.from(frameworkSummaries.values()).filter(
-    ({ isTested }) => isTested,
-  ).length;
-  const compliantFrameworkCount = Array.from(frameworkSummaries.values()).filter(
+  const testedFrameworkCount = frameworkSummaries.filter(({ isTested }) => isTested).length;
+  const compliantFrameworkCount = frameworkSummaries.filter(
     ({ isCompliant }) => isCompliant,
   ).length;
 
@@ -160,7 +140,7 @@ const FrameworkCompliance = ({ evalId, categoryStats, config }: FrameworkComplia
         <h2 className="text-xl font-semibold">
           Framework Compliance ({compliantFrameworkCount}/{testedFrameworkCount} tested)
         </h2>
-        <CSVExporter
+        <FrameworkExporter
           categoryStats={categoryStats}
           pluginPassRateThreshold={pluginPassRateThreshold}
           frameworksToShow={frameworksToShow}
@@ -169,9 +149,15 @@ const FrameworkCompliance = ({ evalId, categoryStats, config }: FrameworkComplia
       <Card className="overflow-hidden rounded-xl transition-shadow duration-300">
         <CardContent className="pt-6">
           <p className="mb-2 text-sm text-muted-foreground">
-            {formatASRForDisplay(pluginComplianceStats.attackSuccessRate)}% Attack Success Rate (
-            {pluginComplianceStats.failedTests}/{pluginComplianceStats.totalTests} tests failed
-            across {pluginComplianceStats.total} plugins)
+            {pluginComplianceStats.totalTests === 0 ? (
+              'No test results for the mapped framework plugins.'
+            ) : (
+              <>
+                {formatASRForDisplay(pluginComplianceStats.attackSuccessRate)}% Attack Success Rate
+                ({pluginComplianceStats.failedTests}/{pluginComplianceStats.totalTests} tests failed
+                across {pluginComplianceStats.total} plugins)
+              </>
+            )}
           </p>
           {/* Progress bar */}
           <div className="mb-6 h-2 w-full overflow-hidden rounded-full bg-black/10 dark:bg-white/10">
@@ -184,12 +170,8 @@ const FrameworkCompliance = ({ evalId, categoryStats, config }: FrameworkComplia
             />
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
-            {frameworksToShow.map((framework, idx) => {
-              const summary = frameworkSummaries.get(framework);
-              if (!summary) {
-                return null;
-              }
-
+            {frameworkSummaries.map((summary, idx) => {
+              const { framework } = summary;
               return (
                 <FrameworkCard
                   key={framework}

@@ -42,14 +42,14 @@ describe('expandPluginCollections', () => {
     expect(result).toEqual(expectedPlugins);
   });
 
-  it('should preserve fully qualified harmful plugin IDs when expanding the harmful collection', () => {
+  it('normalizes qualified harmful IDs when expanding the collection', () => {
     const categoryStats: CategoryStats = {
       'promptfoo:redteam:harmful:hate': { pass: 1, total: 1, failCount: 0 },
     };
 
     const result = expandPluginCollections(['harmful'], categoryStats);
 
-    expect(result).toEqual(new Set(['promptfoo:redteam:harmful:hate']));
+    expect(result).toEqual(new Set(['harmful:hate']));
   });
 
   it('should preserve aggregate harmful results when expanding the harmful collection', () => {
@@ -71,10 +71,10 @@ describe('expandPluginCollections', () => {
 
     const result = expandPluginCollections(['harmful'], categoryStats);
 
-    expect(result).toEqual(new Set(['harmful:hate', 'promptfoo:redteam:harmful:self-harm']));
+    expect(result).toEqual(new Set(['harmful:hate', 'harmful:self-harm']));
   });
 
-  it('should prefer the short harmful key regardless of categoryStats iteration order', () => {
+  it('deduplicates harmful aliases when a qualified ID appears first', () => {
     const categoryStats: CategoryStats = {
       'promptfoo:redteam:harmful:hate': { pass: 0, total: 10, failCount: 10 },
       'harmful:hate': { pass: 10, total: 10, failCount: 0 },
@@ -85,23 +85,25 @@ describe('expandPluginCollections', () => {
     expect(result).toEqual(new Set(['harmful:hate']));
   });
 
-  it('prefers the short ID for ordinary plugins with conflicting aliases', () => {
+  it('deduplicates ordinary plugin aliases', () => {
     const categoryStats: CategoryStats = {
       'promptfoo:redteam:intent': { pass: 0, total: 10, failCount: 10 },
       intent: { pass: 10, total: 10, failCount: 0 },
     };
 
-    expect(expandPluginCollections(['intent'], categoryStats)).toEqual(new Set(['intent']));
+    expect(expandPluginCollections(['intent', 'promptfoo:redteam:intent'], categoryStats)).toEqual(
+      new Set(['intent']),
+    );
   });
 
-  it('should match a mapped short plugin ID to its fully qualified categoryStats key', () => {
+  it('uses the normalized ID when only qualified stats exist', () => {
     const categoryStats: CategoryStats = {
       'promptfoo:redteam:intent': { pass: 1, total: 1, failCount: 0 },
     };
 
     const result = expandPluginCollections(['intent'], categoryStats);
 
-    expect(result).toEqual(new Set(['promptfoo:redteam:intent']));
+    expect(result).toEqual(new Set(['intent']));
   });
 
   it("should effectively ignore the 'harmful' plugin when no keys in categoryStats start with 'harmful:'", () => {
