@@ -5,25 +5,22 @@ import {
   type NormalizedTokenUsage,
   type TokenUsage,
 } from '../types/shared';
-import { isHttpRateLimitError } from './fetch/errors';
+
+/** Validate an externally reported token usage payload. */
+export function parseReportedTokenUsage(value: unknown): TokenUsage | undefined {
+  const parsed = BaseTokenUsageSchema.safeParse(value);
+  return parsed.success && Object.keys(parsed.data).length > 0 ? parsed.data : undefined;
+}
 
 /**
  * Safely extract token usage carried by a thrown value.
  */
 export function getErrorTokenUsage(error: unknown): TokenUsage | undefined {
   try {
-    // The HTTP layer preserves a parsed 429 payload on the typed error.
-    if (isHttpRateLimitError(error) && !('tokenUsage' in error)) {
-      error = error.body;
-    }
     if (!error || typeof error !== 'object' || !('tokenUsage' in error)) {
       return undefined;
     }
-
-    const parsedTokenUsage = BaseTokenUsageSchema.safeParse(error.tokenUsage);
-    return parsedTokenUsage.success && Object.keys(parsedTokenUsage.data).length > 0
-      ? parsedTokenUsage.data
-      : undefined;
+    return parseReportedTokenUsage(error.tokenUsage);
   } catch {
     return undefined;
   }

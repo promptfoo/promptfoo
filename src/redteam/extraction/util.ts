@@ -6,8 +6,9 @@ import { getEnvBool } from '../../envars';
 import { getUserEmail } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
+import { isHttpRateLimitError } from '../../util/fetch/errors';
 import invariant from '../../util/invariant';
-import { getErrorTokenUsage } from '../../util/tokenUsageUtils';
+import { getErrorTokenUsage, parseReportedTokenUsage } from '../../util/tokenUsageUtils';
 import { recordGenerationTokenUsage } from '../generationTokenUsage';
 import { normalizeMcpToolCall, stringifyMcpToolCall } from '../mcpToolCall';
 import {
@@ -136,7 +137,7 @@ export async function materializeMcpToolCallRemote(
   try {
     const response = await fetchWithCache<{
       result?: unknown;
-      tokenUsage?: ProviderResponse['tokenUsage'];
+      tokenUsage?: unknown;
     }>(
       getRemoteGenerationUrl(),
       {
@@ -153,7 +154,7 @@ export async function materializeMcpToolCallRemote(
       // An automatic HTTP retry would discard any usage billed on the first attempt.
       0,
     );
-    tokenUsage = response.data?.tokenUsage;
+    tokenUsage = parseReportedTokenUsage(response.data?.tokenUsage);
 
     if (response.status !== 200) {
       throw new Error(`API call failed with status ${response.status}: ${response.statusText}`);
@@ -177,7 +178,10 @@ export async function materializeMcpToolCallRemote(
     const materializationError = new Error(`Remote MCP materialization failed: ${String(err)}`, {
       cause: err,
     });
-    const failedTokenUsage = tokenUsage ?? getErrorTokenUsage(err);
+    const failedTokenUsage =
+      tokenUsage ??
+      getErrorTokenUsage(err) ??
+      (isHttpRateLimitError(err) ? getErrorTokenUsage(err.body) : undefined);
     if (failedTokenUsage) {
       Object.assign(materializationError, { tokenUsage: failedTokenUsage });
     }

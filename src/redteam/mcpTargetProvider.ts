@@ -1,5 +1,6 @@
 import logger from '../logger';
 import { MCPProvider } from '../providers/mcp';
+import { isHttpRateLimitError } from '../util/fetch/errors';
 import {
   accumulateAttackerTokenUsage,
   accumulateResponseTokenUsage,
@@ -38,9 +39,7 @@ function mergeMaterializationTokenUsage(
   targetWasCalled: boolean,
 ): ProviderResponse {
   if (!materializationUsage?.tokenUsage) {
-    return targetWasCalled
-      ? response
-      : { ...response, tokenUsage: { ...response.tokenUsage, numRequests: 0 } };
+    return response;
   }
 
   const tokenUsage = createEmptyTokenUsage();
@@ -138,10 +137,7 @@ class RedteamMcpTargetProvider implements ApiProvider {
             value: prompt,
           },
           options,
-        ).catch((error: unknown) => {
-          materializationUsage = { tokenUsage: getErrorTokenUsage(error) };
-          throw error;
-        });
+        );
         signal?.throwIfAborted();
 
         if (remoteMaterializedPrompt) {
@@ -197,13 +193,28 @@ class RedteamMcpTargetProvider implements ApiProvider {
     } catch (error) {
       signal?.throwIfAborted();
       const errorResponse: ProviderResponse = {
-        // Retrying the entire target call would hide the materializer's bill.
-        ...(!targetWasCalled &&
-          materializationUsage?.tokenUsage && { metadata: { rateLimitRetryable: false } }),
         error: `Failed to materialize MCP target prompt: ${
           error instanceof Error ? error.message : String(error)
         }`,
       };
+      if (!targetWasCalled) {
+        errorResponse.tokenUsage = { numRequests: 0 };
+        materializationUsage ??= { tokenUsage: getErrorTokenUsage(error) };
+        if (materializationUsage.tokenUsage) {
+          // Retrying the entire target call would hide the materializer's bill.
+          errorResponse.metadata = { rateLimitRetryable: false };
+        } else if (error instanceof Error && isHttpRateLimitError(error.cause)) {
+          const { kind, retryAfterMs, resetAt } = error.cause;
+          const delayMs =
+            retryAfterMs ?? (resetAt === undefined ? undefined : Math.max(0, resetAt - Date.now()));
+          errorResponse.metadata = {
+            rateLimitKind: kind,
+            ...(delayMs !== undefined && {
+              headers: { 'retry-after-ms': String(Math.ceil(delayMs)) },
+            }),
+          };
+        }
+      }
       return mergeMaterializationTokenUsage(errorResponse, materializationUsage, targetWasCalled);
     }
   }

@@ -197,6 +197,32 @@ describe('materializeMcpToolCallRemote', () => {
       });
       expect(request).toHaveBeenCalledTimes(1);
     });
+
+    it.each([{}, { total: '16', numRequests: 1 }])(
+      'does not attach invalid usage %j to a failed response',
+      async (invalidUsage) => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+          Response.json({ tokenUsage: invalidUsage }, { status: 500 }),
+        );
+
+        const error = await materialize().catch((reason: unknown) => reason);
+        expect(error).toBeInstanceOf(Error);
+        expect(error).toHaveProperty('message', expect.stringContaining('status 500'));
+        expect(error).not.toHaveProperty('tokenUsage');
+      },
+    );
+
+    it('uses a valid tool call even when reported usage is malformed', async () => {
+      const result = { tool: 'search_companies', args: { query: 'clean energy' } };
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        Response.json({ result, tokenUsage: { total: '16' } }),
+      );
+
+      await expect(materialize()).resolves.toMatchObject({
+        prompt: JSON.stringify(result),
+        tokenUsage: undefined,
+      });
+    });
   });
 
   it('returns undefined when remote generation is explicitly disabled', async () => {
