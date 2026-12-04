@@ -69,9 +69,10 @@ Copilot reads the existing `.claude-plugin` manifests and discovers all five
 skills from `skills/`; no Copilot-specific copy is needed. See the
 [Copilot plugin reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference).
 
-In VS Code, enable `chat.plugins.enabled`, add `promptfoo/promptfoo` to
-`chat.plugins.marketplaces`, then install **promptfoo** from the Agent Plugins
-view. See [VS Code agent plugins](https://code.visualstudio.com/docs/agent-customization/agent-plugins).
+In VS Code, enable `chat.plugins.enabled` and add `promptfoo/promptfoo` to
+`chat.plugins.marketplaces`. Run **Chat: Open Customizations**, choose the Copilot
+harness, and browse the marketplace to install **promptfoo**. See
+[VS Code agent plugins](https://code.visualstudio.com/docs/agent-customization/agent-plugins).
 For repository-level skills, including Copilot cloud agent, use the manual
 install below.
 
@@ -183,8 +184,10 @@ The eligibility skill reports `candidate`, `no_candidate_found`, or
 `inconclusive` per application. It inspects source without running the app or
 making target calls. Missing credentials or a local system prompt do not rule
 out a candidate; ambiguous off-repo AI behavior remains an explicit unknown.
-These are workflow instructions, not a sandbox: configure read-only and network
-restrictions in your agent client when you need enforced isolation.
+The host controls isolation. For an untrusted checkout, use a session that
+limits reads to the assessment materials and blocks writes, application
+execution, and outbound tool requests. You can also supply source excerpts
+directly for assessment.
 
 For red-team work, ask for the task directly:
 
