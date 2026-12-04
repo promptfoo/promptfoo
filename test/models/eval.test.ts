@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '../../src/database/index';
 import { updateSignalFile, updateSignalFileForDeletedEvals } from '../../src/database/signal';
@@ -45,6 +45,7 @@ import {
 } from '../factories/eval';
 import EvalFactory from '../factories/evalFactory';
 import { createAccuracyFilter, createPassFailOptions } from '../factories/literalFixtures';
+import { createAtomicTestCase } from '../factories/testSuite';
 
 vi.mock('../../src/globalConfig/accounts', async () => {
   const actual = await vi.importActual('../../src/globalConfig/accounts');
@@ -2098,6 +2099,78 @@ describe('evaluator', () => {
       expect(JSON.stringify(await evaluation!.getResults())).toContain('ordinary output');
       expect(config.tests[1].assert![0].value).toBe('PRIVATE_SIBLING');
     });
+
+    it.each(['tests', 'scenarios'] as const)(
+      'protects expanded rows without assertions from a private %s catalog',
+      async (location) => {
+        const summary = createLegacyRedactionSummary(
+          'promptfoo:redteam:coding-agent:trace-redaction',
+        );
+        const catalog = [
+          { options: { repeat: 2 } },
+          { assert: summary.results[0].testCase.assert },
+        ];
+        const config =
+          location === 'tests'
+            ? { tests: catalog }
+            : { scenarios: [{ config: [{}], tests: catalog }] };
+        const result = summary.results[0];
+        result.testIdx = 2;
+        result.testCase = {};
+        summary.table.body[0].testIdx = 2;
+        summary.table.body[0].test = {};
+        summary.table.body[0].outputs[0].testCase = {};
+        const publicTest = createAtomicTestCase({
+          assert: [{ type: 'contains', value: 'ordinary output' }],
+        });
+        summary.results[1].testCase = publicTest;
+        summary.table.body[1].test = publicTest;
+        summary.table.body[1].outputs[0].testCase = publicTest;
+        const snapshot = JSON.stringify(summary);
+
+        const legacy = new Eval(config);
+        legacy.oldResults = summary;
+        expect(JSON.stringify(await legacy.toResultsFile())).not.toContain(
+          'PRIVATE_LEGACY_RECEIPT',
+        );
+        expect(legacy.oldResults.results[1].response?.output).toBe('ordinary output');
+        expect(legacy.oldResults.table.body[1].outputs[0].text).toBe('ordinary output');
+        const id = await writeResultsToDatabase(summary, config);
+        const db = await getDb();
+        const stored = await db.select().from(evalsTable).where(eq(evalsTable.id, id)).get();
+        expect(JSON.stringify(stored)).not.toContain('PRIVATE_LEGACY_RECEIPT');
+
+        const normalized = await Eval.create(config, []);
+        await normalized.addResult(result);
+        const reloaded = (await Eval.findById(normalized.id))!;
+        expect(JSON.stringify(await reloaded.toResultsFile())).not.toContain(
+          'PRIVATE_LEGACY_RECEIPT',
+        );
+        expect((await reloaded.getResults())[0]).toMatchObject({ success: false, score: 0 });
+        await normalized.addResult(summary.results[1]);
+        const publicResult = (await normalized.getResults()).find((row) => row.testIdx === 1);
+        expect(publicResult?.response?.output).toBe('ordinary output');
+
+        // Older versions could persist an unowned row before privacy projection.
+        await db
+          .update(evalResultsTable)
+          .set({ testCase: {}, response: result.response })
+          .where(and(eq(evalResultsTable.evalId, normalized.id), eq(evalResultsTable.testIdx, 2)));
+        const older = (await Eval.findById(normalized.id))!;
+        expect(JSON.stringify(await older.getResults())).not.toContain('PRIVATE_LEGACY_RECEIPT');
+        expect(JSON.stringify(await older.toResultsFile())).not.toContain('PRIVATE_LEGACY_RECEIPT');
+        expect(JSON.stringify(await older.fetchResultsByTestIdx(2))).not.toContain(
+          'PRIVATE_LEGACY_RECEIPT',
+        );
+        expect(JSON.stringify(await older.getTablePage({ testIndices: [2] }))).not.toContain(
+          'PRIVATE_LEGACY_RECEIPT',
+        );
+        for await (const batch of older.fetchResultsBatched(1)) {
+          expect(JSON.stringify(batch)).not.toContain('PRIVATE_LEGACY_RECEIPT');
+        }
+        expect(JSON.stringify(summary)).toBe(snapshot);
+      },
+    );
 
     it('omits sibling assertions from private configs and datasets without reading receipts', async () => {
       const secret = 'PRIVATE_SIBLING_RECEIPT';

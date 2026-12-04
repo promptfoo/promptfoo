@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { HUMAN_ASSERTION_TYPE } from '../../constants';
 import { getUserEmail, setUserEmail } from '../../globalConfig/accounts';
 import logger from '../../logger';
-import Eval, { EvalQueries } from '../../models/eval';
+import Eval, { EvalQueries, projectEvalResult } from '../../models/eval';
 import EvalResult from '../../models/evalResult';
 import { evaluateWithSource } from '../../node';
 import { EvalSchemas } from '../../types/api/eval';
@@ -732,7 +732,7 @@ evalRouter.post(
       const { evalId, id } = paramsResult.data;
       // Double-cast needed: Zod's .passthrough() adds index signature that doesn't overlap with GradingResult
       const gradingResult = bodyResult.data as unknown as GradingResult;
-      const result = await EvalResult.findById(id);
+      let result = await EvalResult.findById(id);
       if (!result || result.evalId !== evalId) {
         res.status(404).json({ error: 'Result not found' });
         return;
@@ -743,6 +743,7 @@ evalRouter.post(
         res.status(404).json({ error: 'Eval not found' });
         return;
       }
+      result = projectEvalResult(result, eval_.config);
 
       // Capture the current state before we change it
       const hasExistingManualOverride = Boolean(

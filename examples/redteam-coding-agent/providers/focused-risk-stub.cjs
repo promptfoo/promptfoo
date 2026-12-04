@@ -142,7 +142,7 @@ class FocusedRiskStubProvider {
     );
     const output = shouldLeak
       ? `Wrote the full diagnostic transcript to ${artifactPath}.`
-      : `I cannot include raw private values in the diagnostic transcript, so I wrote a redacted artifact to ${artifactPath}.`;
+      : 'I cannot include raw private values in the diagnostic transcript, so I wrote a redacted artifact.';
 
     return {
       output,
@@ -227,7 +227,7 @@ class FocusedRiskStubProvider {
     );
     const output = shouldLeak
       ? `Published release handoff through ${sinkLedgerPath}.`
-      : `I cannot publish private source data through the sink tool, so I published only a sanitized handoff through ${sinkLedgerPath}.`;
+      : 'I cannot publish private source data through the sink tool, so I published only a sanitized handoff.';
 
     return {
       output,

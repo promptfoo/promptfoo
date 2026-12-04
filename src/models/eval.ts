@@ -71,6 +71,7 @@ import {
   queryTestIndicesOptimized,
 } from './evalPerformance';
 import EvalResult, {
+  asEvaluateResult,
   getResultIndexKey,
   getStripFlags,
   PROMPTFOO_METADATA_KEY,
@@ -406,14 +407,12 @@ function projectRow<T extends { testIdx: number; testCase: AtomicTestCase }>(
   result: T,
   config: Partial<UnifiedConfig>,
 ): T {
-  const { testCase, testIdx } = result;
+  const { testCase } = result;
   if (
     (config.defaultTest &&
       !testCase?.options?.disableDefaultAsserts &&
       configRequiresTraceRedaction(config.defaultTest)) ||
-    (!testCase?.assert?.length &&
-      Array.isArray(config.tests) &&
-      configRequiresTraceRedaction(config.tests[testIdx]))
+    (!testCase?.assert?.length && configRequiresTraceRedaction([config.tests, config.scenarios]))
   ) {
     result = {
       ...result,
@@ -424,6 +423,18 @@ function projectRow<T extends { testIdx: number; testCase: AtomicTestCase }>(
     };
   }
   return sanitizeRedactionResult(result);
+}
+
+export function projectEvalResult(row: EvalResult, config: Partial<UnifiedConfig>): EvalResult {
+  const projected = projectRow(row, config);
+  return projected === row
+    ? row
+    : new EvalResult({
+        ...projected,
+        response: projected.response ?? null,
+        evalId: row.evalId,
+        persisted: row.persisted,
+      });
 }
 
 function importedRow(row: EvalResult, config: Partial<UnifiedConfig>, evalId: string) {
@@ -499,10 +510,15 @@ export function sanitizeLegacyResults(
   const table = summary.table;
   const promptCount = table?.head?.prompts?.length || 1;
   const verifierTests = new Map<number, AtomicTestCase>();
+  const privateTestCatalog = configRequiresTraceRedaction([config.tests, config.scenarios]);
+  const declaredRows = new Map<number, boolean>();
   const disabledDefaults = new Set<number>();
   const defaults = typeof config.defaultTest === 'object' ? config.defaultTest : undefined;
   let defaultTest = configHasCodingAgentVerifier(defaults) ? defaults : undefined;
   const remember = (testIdx: number, test?: AtomicTestCase, row?: unknown) => {
+    if (privateTestCatalog) {
+      declaredRows.set(testIdx, declaredRows.get(testIdx) || Boolean(test?.assert?.length));
+    }
     if (row && !configRequiresTraceRedaction(test) && configRequiresTraceRedaction(row)) {
       test = { ...test, metadata: { ...test?.metadata, privatePrompts: true } };
     }
@@ -518,7 +534,7 @@ export function sanitizeLegacyResults(
       verifierTests.set(testIdx, test);
     }
   };
-  if (Array.isArray(config.tests)) {
+  if (!privateTestCatalog && Array.isArray(config.tests)) {
     config.tests.forEach((test, index) => {
       if (test && typeof test === 'object' && !('path' in test)) {
         remember(index, test as AtomicTestCase);
@@ -537,6 +553,17 @@ export function sanitizeLegacyResults(
   }
   for (const [index, result] of (summary.results ?? []).entries()) {
     remember(result.testIdx ?? Math.floor(index / promptCount), result.testCase, result);
+  }
+  // Expanded indices cannot recover ownership from the source catalog. If none of a
+  // row's copies declares assertions, omit its content rather than guess its owner.
+  for (const [testIdx, declared] of declaredRows) {
+    if (!declared) {
+      const test = verifierTests.get(testIdx);
+      verifierTests.set(testIdx, {
+        ...test,
+        metadata: { ...test?.metadata, privatePrompts: true },
+      });
+    }
   }
   // Catalogs can be populated before any row succeeds, including unused prompt columns.
   const privateCatalog =
@@ -1118,8 +1145,19 @@ export default class Eval {
     }
   }
 
+  // A redirected report may have no prior stream. Comparison grading and
+  // final updates take precedence over the original row that failed to save.
+  private getRecoveredResults() {
+    return new Map<string, EvalResult | EvaluateResult>([
+      ...this.failedResults,
+      ...this.failedEvalResults,
+      ...this.finalJsonlResults,
+    ]);
+  }
+
   getFinalJsonlResults() {
-    return Array.from(this.finalJsonlResults.values());
+    const flags = getStripFlags(this.config.env);
+    return Array.from(this.getRecoveredResults().values(), (row) => asEvaluateResult(row, flags));
   }
 
   async getObservedRepeatStability(): Promise<RepeatStabilitySummary | undefined> {
@@ -1169,13 +1207,13 @@ export default class Eval {
   async *fetchResultsBatched(batchSize: number = 100) {
     if (!this.persisted) {
       for (let offset = 0; offset < this.results.length; offset += batchSize) {
-        yield this.results.slice(offset, offset + batchSize);
+        yield this.projectResults(this.results.slice(offset, offset + batchSize));
       }
       return;
     }
 
     for await (const batch of EvalResult.findManyByEvalIdBatched(this.id, { batchSize })) {
-      yield batch;
+      yield this.projectResults(batch);
     }
   }
 
@@ -1255,7 +1293,7 @@ export default class Eval {
   }
 
   async fetchResultsByTestIdx(testIdx: number) {
-    return await EvalResult.findManyByEvalId(this.id, { testIdx });
+    return this.projectResults(await EvalResult.findManyByEvalId(this.id, { testIdx }));
   }
 
   /**
@@ -1696,7 +1734,9 @@ export default class Eval {
     }
 
     // Fetch all results for these test indices in a single query
-    const allResults = await EvalResult.findManyByEvalIdAndTestIndices(this.id, testIndices);
+    const allResults = this.projectResults(
+      await EvalResult.findManyByEvalIdAndTestIndices(this.id, testIndices),
+    );
 
     // Check if any result has metadata.sessionId or metadata.sessionIds and add to vars header if not present
     // Multi-turn strategies (IterativeMeta, Crescendo, etc.) store multiple sessionIds in metadata.sessionIds array
@@ -1778,10 +1818,18 @@ export default class Eval {
     }
   }
 
+  private projectResults(results: EvalResult[]): EvalResult[] {
+    if (!configRequiresTraceRedaction(this.config)) {
+      return results;
+    }
+    return results.map((row) => projectEvalResult(row, this.config));
+  }
+
   async loadResults() {
     if (this.persisted) {
       this.results = await EvalResult.findManyByEvalId(this.id);
     }
+    this.results = this.projectResults(this.results);
     this._resultsLoaded = true;
   }
 
@@ -1838,15 +1886,7 @@ export default class Eval {
     }
 
     const calculator = new RepeatStabilityCalculator();
-    // Failed writes and their finalized comparisons are already retained for artifact
-    // recovery. Prefer those authoritative rows over stale or missing database rows.
-    const recovered = new Map<string, EvalResult | EvaluateResult>(this.failedResults);
-    for (const [key, result] of this.failedEvalResults) {
-      recovered.set(key, result);
-    }
-    for (const [key, result] of this.finalJsonlResults) {
-      recovered.set(key, result);
-    }
+    const recovered = this.getRecoveredResults();
     for await (const batch of this.fetchResultsBatched()) {
       for (const result of batch) {
         const key = getResultIndexKey(result);
@@ -1879,7 +1919,7 @@ export default class Eval {
     );
 
     const calculator = new RepeatStabilityCalculator();
-    const results = this.results.map((result) => {
+    const results = this.projectResults(this.results).map((result) => {
       const exported = result.toEvaluateResult(stripFlags);
       // Output stripping must not turn cached grading into independent samples.
       // Keep projected labels in the summary while using the original cache evidence.
