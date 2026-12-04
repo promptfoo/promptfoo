@@ -1,5 +1,6 @@
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import http from 'node:http';
+import { createConnection, type Socket } from 'node:net';
 
 import { Server as SocketIOServer } from 'socket.io';
 import { io as createSocketIoClient } from 'socket.io-client';
@@ -758,7 +759,7 @@ describe('server', () => {
     });
 
     it.each(['normal', 'before transport cleanup', 'after one transport closes'] as const)(
-      'closes real WebSocket transports on shutdown: %s',
+      'drains HTTP and closes WebSocket transports on shutdown: %s',
       async (failurePoint) => {
         http.createServer = originalCreateServer;
         const createServer = vi.spyOn(http, 'createServer');
@@ -775,7 +776,7 @@ describe('server', () => {
             vi.spyOn(this.engine, 'close').mockImplementationOnce(() => {
               if (failurePoint === 'after one transport closes') {
                 expect(firstConnection).toBeDefined();
-                firstConnection!.close(true);
+                firstConnection?.close(true);
               }
               throw closeError;
             });
@@ -790,6 +791,7 @@ describe('server', () => {
         const server = createServer.mock.results[0].value as http.Server;
         const serverClosed = new Promise<void>((resolve) => server.once('close', resolve));
         const clients: ReturnType<typeof createSocketIoClient>[] = [];
+        let lateUpgrade: Socket | undefined;
         let shutdownStarted = false;
         let resume!: () => void;
         const released = new Promise<void>((resolve) => {
@@ -818,12 +820,28 @@ describe('server', () => {
           const status = new Promise<number | undefined>((resolve) => {
             http
               .get(`http://127.0.0.1:${address.port}/api/results`, { agent: false }, (response) => {
+                response.on('end', () => resolve(response.statusCode));
+                response.on('error', () => resolve(undefined));
                 response.resume();
-                resolve(response.statusCode);
               })
               .on('error', () => resolve(undefined));
           });
           await vi.waitFor(() => expect(getEvalSummaries).toHaveBeenCalledOnce());
+          if (failurePoint === 'before transport cleanup') {
+            const accepted = once(server, 'connection');
+            lateUpgrade = createConnection({ host: '127.0.0.1', port: address.port });
+            lateUpgrade.on('error', () => {}); // A reset also closes the rejected socket.
+            await accepted;
+            // Hold the last CRLF so the HTTP parser emits 'upgrade' after the failure sweep.
+            lateUpgrade.write(
+              'GET /socket.io/?EIO=4&transport=websocket HTTP/1.1\r\n' +
+                'Host: localhost\r\n' +
+                'Connection: Upgrade\r\n' +
+                'Upgrade: websocket\r\n' +
+                'Sec-WebSocket-Version: 13\r\n' +
+                'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n',
+            );
+          }
           shutdownStarted = true;
           triggerSignal('SIGTERM');
           await vi.waitFor(() =>
@@ -832,6 +850,18 @@ describe('server', () => {
               'closed',
             ]),
           );
+          if (lateUpgrade) {
+            const socket = lateUpgrade;
+            const upgrade = vi.fn();
+            server.once('upgrade', upgrade);
+            const firstEvent = new Promise<string>((resolve) => {
+              socket.once('data', (data) => resolve(data.toString()));
+              socket.once('close', () => resolve('closed'));
+            });
+            socket.write('\r\n');
+            expect(await firstEvent).toBe('closed');
+            expect(upgrade).toHaveBeenCalledOnce();
+          }
           resume();
           expect(await status).toBe(200);
           await serverClosed;
@@ -848,6 +878,7 @@ describe('server', () => {
           }
         } finally {
           resume();
+          lateUpgrade?.destroy();
           clients.forEach((client) => client.disconnect());
           if (!shutdownStarted) {
             triggerSignal('SIGTERM');
