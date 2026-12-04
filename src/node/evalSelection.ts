@@ -1,0 +1,180 @@
+import {
+  buildConfiguredProviderMap,
+  resolveRuntimeGradingProviderReferences,
+} from '../util/gradingProvider';
+import invariant from '../util/invariant';
+import { getProviderPromptOverride, isPromptAllowed } from '../util/promptMatching';
+import { doesProviderRefMatch, isProviderAllowed } from '../util/provider';
+
+import type { EvalRuntimeOptions, TestCase, TestSuite, UnifiedConfig } from '../types/index';
+
+function selectEligibleProviders(testSuite: TestSuite): TestSuite['providers'] {
+  type Restrictions = Pick<TestCase, 'providers' | 'prompts'>;
+  const defaultTest = typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined;
+  const restrictions: Restrictions[] = testSuite.tests?.length
+    ? [...testSuite.tests]
+    : testSuite.scenarios
+      ? []
+      : [{}];
+  for (const scenario of testSuite.scenarios ?? []) {
+    for (const data of scenario.config) {
+      for (const test of scenario.tests ?? [{}]) {
+        const { providers, prompts } = { ...data, ...test };
+        restrictions.push({ providers, prompts });
+      }
+    }
+  }
+  return testSuite.providers.filter((provider) => {
+    const allowedPrompts =
+      getProviderPromptOverride(provider, testSuite.providerPromptMap) ?? provider.prompts;
+    const prompts = testSuite.prompts.filter((prompt) => isPromptAllowed(prompt, allowedPrompts));
+    return (
+      prompts.length > 0 &&
+      restrictions.some(
+        (test) =>
+          isProviderAllowed(provider, test.providers ?? defaultTest?.providers) &&
+          prompts.some((prompt) => isPromptAllowed(prompt, test.prompts ?? defaultTest?.prompts)),
+      )
+    );
+  });
+}
+
+function resolveGraders(
+  testSuite: TestSuite,
+  configuredProviders: TestSuite['providers'],
+  used?: Set<TestSuite['providers'][number]>,
+) {
+  const providerMap = buildConfiguredProviderMap(configuredProviders);
+  function withGraders<T extends Partial<TestCase>>(test: T): T {
+    const copy = { ...test };
+    resolveRuntimeGradingProviderReferences(copy, providerMap, used);
+    return copy;
+  }
+  return {
+    ...testSuite,
+    tests: testSuite.tests?.map(withGraders),
+    defaultTest:
+      testSuite.defaultTest && typeof testSuite.defaultTest === 'object'
+        ? withGraders(testSuite.defaultTest)
+        : testSuite.defaultTest,
+    scenarios: testSuite.scenarios?.map((scenario) => ({
+      ...scenario,
+      config: scenario.config.map(withGraders),
+      tests: scenario.tests?.map(withGraders),
+    })),
+  };
+}
+
+export function applyTestSelection(
+  testSuite: TestSuite,
+  config: Partial<UnifiedConfig>,
+  prepareTestSuite: (suite: TestSuite) => TestSuite,
+  providerConfigs: UnifiedConfig['providers'] = [],
+) {
+  const originalProviders = testSuite.providers;
+  const originalPrompts = testSuite.prompts;
+  const originalTests = testSuite.tests;
+  const testConfigs = config.tests;
+  const testsBySource =
+    Array.isArray(testConfigs) && originalTests
+      ? new Map(originalTests.map((test, index) => [test, testConfigs[index]]))
+      : undefined;
+  testSuite = prepareTestSuite(testSuite);
+  testSuite.providers = selectEligibleProviders(testSuite);
+  const configs = Array.isArray(providerConfigs) ? providerConfigs : [providerConfigs];
+  if (configs.length !== originalProviders.length) {
+    throw new Error('Could not preserve the selected provider configurations.');
+  }
+  // Replay validates each restriction, including defaults overridden by a test.
+  // Keep empty lists explicit so pruning never broadens a restriction.
+  type Source = Extract<UnifiedConfig['tests'], unknown[]>[number] | UnifiedConfig['defaultTest'];
+  function forReplay<T extends Source>(test: T): T {
+    if (!test || typeof test !== 'object' || !('providers' in test) || !test.providers) {
+      return test;
+    }
+    const providers = test.providers.filter((ref) =>
+      testSuite.providers.some((provider) => doesProviderRefMatch(ref, provider)),
+    );
+    return { ...test, providers };
+  }
+  const selectedTests = testsBySource
+    ? testSuite.tests?.map((test) => forReplay(testsBySource.get(test)!))
+    : testConfigs;
+  // Resolve grading with the complete lookup. Only generation targets become columns.
+  const generationProviders = new Set(testSuite.providers);
+  const used = new Set(generationProviders);
+  const resolvedSuite = resolveGraders(testSuite, originalProviders, used);
+  const savedProviders = originalProviders.filter((provider) => used.has(provider));
+  const generationProviderIndices =
+    savedProviders.length === generationProviders.size
+      ? undefined
+      : savedProviders.flatMap((provider, index) =>
+          generationProviders.has(provider) ? [index] : [],
+        );
+  let promptIndices: number[] | undefined;
+  if (testSuite.prompts !== originalPrompts) {
+    const originalIndices = new Map(originalPrompts.map((prompt, index) => [prompt, index]));
+    promptIndices = testSuite.prompts.map((prompt) => {
+      const index = originalIndices.get(prompt);
+      invariant(index !== undefined, 'Could not preserve the selected prompt configuration.');
+      return index;
+    });
+  }
+  config = {
+    ...config,
+    providers: configs.filter((_, index) => used.has(originalProviders[index])),
+    tests: selectedTests,
+    defaultTest: forReplay(config.defaultTest),
+    scenarios: config.scenarios?.map((scenario) =>
+      typeof scenario === 'string'
+        ? scenario
+        : {
+            ...scenario,
+            config: scenario.config.map(forReplay),
+            tests: scenario.tests?.map(forReplay),
+          },
+    ),
+    // Applying a saved range again could remove every selected row on retry.
+    evaluateOptions: config.evaluateOptions && {
+      ...config.evaluateOptions,
+      filterRange: undefined,
+    },
+    commandLineOptions: config.commandLineOptions && {
+      ...config.commandLineOptions,
+      filterRange: undefined,
+    },
+  };
+  const selection =
+    promptIndices || generationProviderIndices
+      ? { promptIndices, generationProviderIndices }
+      : undefined;
+  return { testSuite: resolvedSuite, config, selection };
+}
+
+export function restoreEvalSelection(
+  testSuite: TestSuite,
+  runtimeOptions: EvalRuntimeOptions | undefined,
+): TestSuite {
+  const selection = runtimeOptions?.selection;
+  if (!selection) {
+    return testSuite;
+  }
+  const { prompts, providers } = testSuite;
+  function select<T>(items: T[], indices: number[] | undefined): T[] {
+    return (
+      indices?.map((index) => {
+        const item = items[index];
+        invariant(
+          item !== undefined,
+          'Cannot replay evaluation because a selected prompt or provider is missing.',
+        );
+        return item;
+      }) ?? items
+    );
+  }
+  return {
+    ...(selection.generationProviderIndices ? resolveGraders(testSuite, providers) : testSuite),
+    prompts: select(prompts, selection.promptIndices),
+    providers: select(providers, selection.generationProviderIndices),
+  };
+}

@@ -40,7 +40,6 @@ import {
   type EnvOverrides,
   type EvalRuntimeOptions,
   MAX_SUGGESTIONS_COUNT,
-  type TestCase,
   type TestSuite,
   TestSuiteSchema,
   type UnifiedConfig,
@@ -63,22 +62,18 @@ import { filterTests } from '../util/eval/filterTests';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
 import { generateEvalSummary } from '../util/eval/summary';
 import {
-  buildConfiguredProviderMap,
-  resolveRuntimeGradingProviderReferences,
-} from '../util/gradingProvider';
-import {
   printBorder,
   setupEnv,
   warnOnDegradedJsonlRecovery,
   writeMultipleOutputs,
 } from '../util/index';
 import { promptfooCommand } from '../util/promptfooCommand';
-import { getProviderPromptOverride, isPromptAllowed } from '../util/promptMatching';
-import { checkProviderApiKeys, doesProviderRefMatch, isProviderAllowed } from '../util/provider';
+import { checkProviderApiKeys } from '../util/provider';
 import { shouldShareResults } from '../util/sharing';
 import { resolveTestsWatchPaths } from '../util/testCaseReader';
 import { TokenUsageTracker } from '../util/tokenUsage';
 import { isUuid } from '../util/uuid';
+import { applyTestSelection, restoreEvalSelection } from './evalSelection';
 import { deleteErrorResults, getErrorResultIds, recalculatePromptMetrics } from './retry';
 import { notCloudEnabledShareInstructions } from './shareInstructions';
 import type { FSWatcher } from 'chokidar';
@@ -101,112 +96,6 @@ export const EvalCommandSchema = CommandLineOptionsSchema.extend({
 }).partial();
 
 export type EvalCommandOptions = z.infer<typeof EvalCommandSchema>;
-
-function selectEligibleProviders(testSuite: TestSuite): TestSuite['providers'] {
-  const defaultProviders =
-    typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest.providers : undefined;
-  const restrictions = testSuite.tests?.length
-    ? testSuite.tests.map((test) => test.providers ?? defaultProviders)
-    : testSuite.scenarios
-      ? []
-      : [defaultProviders];
-  for (const scenario of testSuite.scenarios ?? []) {
-    for (const data of scenario.config) {
-      for (const test of scenario.tests ?? [{}]) {
-        restrictions.push(
-          { providers: defaultProviders, ...data, ...test }.providers ?? defaultProviders,
-        );
-      }
-    }
-  }
-  return testSuite.providers.filter((provider) => {
-    const prompts =
-      getProviderPromptOverride(provider, testSuite.providerPromptMap) ?? provider.prompts;
-    return (
-      restrictions.some((allowed) => isProviderAllowed(provider, allowed)) &&
-      testSuite.prompts.some((prompt) => isPromptAllowed(prompt, prompts))
-    );
-  });
-}
-
-function applyTestSelection(
-  testSuite: TestSuite,
-  config: Partial<UnifiedConfig>,
-  prepareTestSuite: (suite: TestSuite) => TestSuite,
-  providerConfigs: UnifiedConfig['providers'] = [],
-) {
-  const originalProviders = [...testSuite.providers];
-  const originalTests = testSuite.tests;
-  const testConfigs = config.tests;
-  const testsBySource =
-    Array.isArray(testConfigs) && originalTests
-      ? new Map(originalTests.map((test, index) => [test, testConfigs[index]]))
-      : undefined;
-  testSuite = prepareTestSuite(testSuite);
-  testSuite.providers = selectEligibleProviders(testSuite);
-  const configs = Array.isArray(providerConfigs) ? providerConfigs : [providerConfigs];
-  if (configs.length !== originalProviders.length) {
-    throw new Error('Could not preserve the selected provider configurations.');
-  }
-  // Replay validates each restriction, including defaults overridden by a test.
-  // Keep empty lists explicit so pruning never broadens a restriction.
-  type Source = Extract<UnifiedConfig['tests'], unknown[]>[number] | UnifiedConfig['defaultTest'];
-  function forReplay<T extends Source>(test: T): T {
-    if (!test || typeof test !== 'object' || !('providers' in test) || !test.providers) {
-      return test;
-    }
-    const providers = test.providers.filter((ref) =>
-      testSuite.providers.some((provider) => doesProviderRefMatch(ref, provider)),
-    );
-    return { ...test, providers };
-  }
-  const selectedTests = testsBySource
-    ? testSuite.tests?.map((test) => forReplay(testsBySource.get(test)!))
-    : testConfigs;
-  const selected = new Set(testSuite.providers);
-  // Resolve grading with the complete lookup. Only generation targets become columns.
-  // Keep the original configs for permission checks, sharing and persistence.
-  const providerMap = buildConfiguredProviderMap(originalProviders);
-  function withGraders<T extends Partial<TestCase>>(test: T): T {
-    const copy = { ...test };
-    resolveRuntimeGradingProviderReferences(copy, providerMap, selected);
-    return copy;
-  }
-  testSuite.tests = testSuite.tests?.map(withGraders);
-  if (testSuite.defaultTest && typeof testSuite.defaultTest === 'object') {
-    testSuite.defaultTest = withGraders(testSuite.defaultTest);
-  }
-  testSuite.scenarios = testSuite.scenarios?.map((scenario) => ({
-    ...scenario,
-    config: scenario.config.map(withGraders),
-    tests: scenario.tests?.map(withGraders),
-  }));
-  config = {
-    ...config,
-    providers: configs.filter((_, index) => selected.has(originalProviders[index])),
-    tests: selectedTests,
-    defaultTest: forReplay(config.defaultTest),
-    scenarios: config.scenarios?.map((scenario) =>
-      typeof scenario === 'string'
-        ? scenario
-        : {
-            ...scenario,
-            config: scenario.config.map(forReplay),
-            tests: scenario.tests?.map(forReplay),
-          },
-    ),
-    // Applying a saved range again could remove every selected row on retry.
-    evaluateOptions: config.evaluateOptions && {
-      ...config.evaluateOptions,
-      filterRange: undefined,
-    },
-    commandLineOptions: config.commandLineOptions && {
-      ...config.commandLineOptions,
-      filterRange: undefined,
-    },
-  };
-  return { testSuite, config };
-}
 
 function runtimeTagsForEval(
   cmdObj: Partial<CommandLineOptions & Command>,
@@ -255,6 +144,7 @@ async function resolveReplayConfigs(
   // provider set matches the original even when an instantiated id or label diverges
   // from its raw config reference.
   configs.testSuite.providers = filterProviders(configs.testSuite.providers, providerFilter);
+  configs.testSuite = restoreEvalSelection(configs.testSuite, evalRecord.runtimeOptions);
   return configs;
 }
 
@@ -688,8 +578,9 @@ async function doEvalWithEnv(
 
     // Application callers can select resolved inputs inside the evaluation's env scope.
     // Keep this callback separate from options loaded from user configuration.
+    let selection: EvalRuntimeOptions['selection'];
     if (prepareTestSuite) {
-      ({ testSuite, config } = applyTestSelection(
+      ({ testSuite, config, selection } = applyTestSelection(
         testSuite,
         config,
         prepareTestSuite,
@@ -1031,6 +922,7 @@ async function doEvalWithEnv(
     const runtimeOptions: EvalRuntimeOptions = {
       ...options,
       ...(providerFilter ? { providerFilter } : {}),
+      ...(selection ? { selection } : {}),
     };
 
     if (!resumeEval && config.metadata && 'generationAccounting' in config.metadata) {

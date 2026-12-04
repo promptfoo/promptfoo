@@ -9,12 +9,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { enableCache, isCacheEnabled } from '../../../../src/cache';
 import cliState from '../../../../src/cliState';
 import { registerRunEvaluationTool } from '../../../../src/commands/mcp/tools/runEvaluation';
+import { registerShareEvaluationTool } from '../../../../src/commands/mcp/tools/shareEvaluation';
 import * as envars from '../../../../src/envars';
 import * as accounts from '../../../../src/globalConfig/accounts';
 import logger from '../../../../src/logger';
 import { runDbMigrations } from '../../../../src/migrate';
 import Eval from '../../../../src/models/eval';
 import { doEval } from '../../../../src/node/doEval';
+import { retryCommand } from '../../../../src/node/retry';
 import { AwsBedrockConverseProvider } from '../../../../src/providers/bedrock/converse';
 import { EchoProvider } from '../../../../src/providers/echo';
 import { GeminiImageProvider } from '../../../../src/providers/google/gemini-image';
@@ -118,6 +120,22 @@ describe('MCP evaluation execution contract', () => {
     expect(response.data.results.stats).toMatchObject({ successes: 3, failures: 0, errors: 0 });
     expect(await Eval.findById(response.data.eval.id)).toBeUndefined();
     expect(createShareableUrl).not.toHaveBeenCalled();
+  });
+
+  it('shares a saved evaluation without allowing terminal input', async () => {
+    const evaluation = await run({ write: true });
+    expect(evaluation.success, evaluation.error).toBe(true);
+    const tool = vi.fn();
+    registerShareEvaluationTool({ tool } as unknown as McpServer);
+    const result = await tool.mock.calls[0][2]({
+      evalId: evaluation.data.eval.id,
+      overwrite: true,
+    });
+    expect(JSON.parse(result.content[0].text).success).toBe(true);
+    expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), {
+      showAuth: false,
+      interactive: false,
+    });
   });
 
   describe.each(['evaluateOptions', 'commandLineOptions'])('%s prompt suggestions', (source) => {
@@ -637,6 +655,29 @@ describe('MCP evaluation execution contract', () => {
     expect(permissions.mock.calls[0][0].providers).toEqual([target]);
   });
 
+  it('checks only targets with a prompt allowed by the same selected test', async () => {
+    const target = { id: 'echo', label: 'Target' };
+    const permissions = vi
+      .spyOn(cloud, 'checkCloudPermissions')
+      .mockImplementation(async (config) => {
+        if (JSON.stringify(config.providers).includes('Excluded')) {
+          throw new Error('Excluded target denied');
+        }
+      });
+    await writeConfig({
+      providers: [target, { id: 'echo', label: 'Excluded' }],
+      prompts: ['first', 'second'],
+      tests: [
+        { vars: {}, providers: ['Excluded'], prompts: ['first'] },
+        { vars: {}, providers: ['Target'], prompts: ['second'] },
+      ],
+    });
+    const response = await run({ promptFilter: '1' });
+    expect(response.success, response.error).toBe(true);
+    expect(response.data.results.totalEvals).toBe(1);
+    expect(permissions.mock.calls[0][0].providers).toEqual([target]);
+  });
+
   it.each(['assertion', 'options'])(
     'retains a configured %s grader without generating extra columns',
     async (location) => {
@@ -1130,6 +1171,54 @@ describe('MCP evaluation execution contract', () => {
     expect(call).toHaveBeenCalledTimes(2);
     expect((await retried.toEvaluateSummary()).stats).toMatchObject({ successes: 1, errors: 0 });
   });
+
+  it.each(['eval --retry-errors', 'retry'])(
+    'replays a selected callable prompt with its original generation target and grader via %s',
+    async (command) => {
+      let fail = true;
+      const call = vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async function (
+        this: EchoProvider,
+        prompt,
+      ) {
+        if (this.label === 'Grader') {
+          return { output: '{"pass":true,"score":1,"reason":"local"}' };
+        }
+        return fail ? { error: 'Fixture failure' } : { output: prompt };
+      });
+      const promptFile = path.join(directory, 'prompt.cjs');
+      await writeFile(promptFile, 'module.exports = () => "selected callable prompt";');
+      await writeConfig({
+        providers: [
+          { id: 'echo', label: 'Target' },
+          { id: 'echo', label: 'Grader' },
+        ],
+        prompts: ['excluded prompt', `file://${promptFile}`],
+        tests: [{ assert: [{ type: 'llm-rubric', provider: 'Grader', value: 'a greeting' }] }],
+      });
+      const response = await run({ promptFilter: '1', providerFilter: 'Target', write: true });
+      expect(response.success, response.error).toBe(true);
+      expect(response.data.results.stats.errors).toBe(1);
+      const saved = await Eval.findById(response.data.eval.id);
+      expect(saved?.prompts).toHaveLength(1);
+      fail = false;
+
+      let retried: Eval;
+      if (command === 'retry') {
+        retried = await retryCommand(response.data.eval.id, { share: false });
+      } else {
+        vi.spyOn(Eval, 'latest').mockResolvedValue(saved);
+        retried = await doEval({ retryErrors: true, share: false }, {}, undefined, {
+          eventSource: 'mcp',
+        });
+      }
+      expect(call.mock.contexts.map((provider) => provider.label)).toEqual([
+        'Target',
+        'Target',
+        'Grader',
+      ]);
+      expect((await retried.toEvaluateSummary()).stats).toMatchObject({ successes: 1, errors: 0 });
+    },
+  );
 
   it('reports missing redteam email without opening an interactive prompt', async () => {
     mockProcessEnv({ PROMPTFOO_DISABLE_REMOTE_GENERATION: 'false' });

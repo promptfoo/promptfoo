@@ -74,28 +74,16 @@ export function registerShareEvaluationTool(server: McpServer) {
       try {
         const { evalId, showAuth = false, overwrite = false } = args;
 
-        // Find the evaluation to share
-        let evalRecord: Eval | undefined = undefined;
-        if (evalId) {
-          evalRecord = await Eval.findById(evalId);
-          if (!evalRecord) {
-            return createToolResponse(
-              'share_evaluation',
-              false,
-              undefined,
-              `Could not find evaluation with ID: ${evalId}. Use list_evaluations to find valid IDs.`,
-            );
-          }
-        } else {
-          evalRecord = await Eval.latest();
-          if (!evalRecord) {
-            return createToolResponse(
-              'share_evaluation',
-              false,
-              undefined,
-              'No evaluations found. Run an evaluation first using run_evaluation or the CLI.',
-            );
-          }
+        const evalRecord = evalId ? await Eval.findById(evalId) : await Eval.latest();
+        if (!evalRecord) {
+          return createToolResponse(
+            'share_evaluation',
+            false,
+            undefined,
+            evalId
+              ? `Could not find evaluation with ID: ${evalId}. Use list_evaluations to find valid IDs.`
+              : 'No evaluations found. Run an evaluation first using run_evaluation or the CLI.',
+          );
         }
 
         // Apply sharing configuration from default config if available
@@ -103,7 +91,7 @@ export function registerShareEvaluationTool(server: McpServer) {
           const { defaultConfig } = await loadDefaultConfig();
           if (defaultConfig && defaultConfig.sharing) {
             evalRecord.config.sharing = defaultConfig.sharing;
-            logger.debug(`Applied sharing config: ${JSON.stringify(defaultConfig.sharing)}`);
+            logger.debug('Applied default sharing config');
           }
         } catch (err) {
           logger.debug(`Could not load sharing config: ${err}`);
@@ -169,7 +157,7 @@ export function registerShareEvaluationTool(server: McpServer) {
 
         // Create new shareable URL
         logger.debug(`Creating shareable URL for evaluation ${evalRecord.id}`);
-        const shareUrl = await createShareableUrl(evalRecord, { showAuth });
+        const shareUrl = await createShareableUrl(evalRecord, { showAuth, interactive: false });
 
         if (!shareUrl) {
           return createToolResponse(
