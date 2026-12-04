@@ -195,10 +195,10 @@ tests:
 
 ## Running Tests
 
-Run your tests:
+Run your tests using the local installation above:
 
-```
-npx promptfoo@latest eval
+```bash
+npx promptfoo eval
 ```
 
 This will generate a summary of outputs in your terminal.
@@ -207,8 +207,8 @@ This will generate a summary of outputs in your terminal.
 
 Use the web viewer:
 
-```
-npx promptfoo@latest view
+```bash
+npx promptfoo view
 ```
 
 This will open your test results and allow you to refine your prompts and compare model performance.

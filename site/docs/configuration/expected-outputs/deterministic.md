@@ -291,7 +291,7 @@ assert:
 
 Fenced SQL can use an optional `sql` language tag. MySQL backtick-quoted identifiers, such as ``SELECT `id` FROM `users`;``, are supported inside the fence.
 
-See [`is-sql`](#is-sql) for advanced usage, including specific database types and allowlists for tables and columns.
+See [`is-sql`](#is-sql) for parser installation, database types, and allowlists for tables and columns.
 
 ### Cost
 
