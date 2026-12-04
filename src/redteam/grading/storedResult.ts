@@ -54,9 +54,14 @@ export function getGradingInputHash(
 
 // The saved conversation ends with the selected target output. Only a suffix of
 // complete, verified text turns may contribute earlier context to a new grade.
-export function getVerifiedInputMessages(messages: unknown, turns: number, prompt: string) {
+export function getVerifiedInputMessages(
+  messages: unknown,
+  turns: unknown,
+  prompt: string,
+): { role: 'user' | 'assistant'; content: string }[] | undefined {
   if (
     !Array.isArray(messages) ||
+    typeof turns !== 'number' ||
     !Number.isSafeInteger(turns) ||
     turns < 2 ||
     turns * 2 > messages.length
@@ -76,9 +81,16 @@ export function getVerifiedInputMessages(messages: unknown, turns: number, promp
     return undefined;
   }
   return selected.map(({ role, content }) => ({
-    role: role as string,
-    content: content as string,
+    role,
+    content,
   }));
+}
+
+/** Keep role labels and rubric delimiters outside provider-controlled message content. */
+export function formatVerifiedConversation(
+  messages: NonNullable<ReturnType<typeof getVerifiedInputMessages>>,
+): string {
+  return JSON.stringify(messages.slice(0, -1)).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
 }
 
 export function getTargetConversation(messages: unknown): {

@@ -2,6 +2,7 @@ import logger from '../logger';
 import { MULTI_INPUT_VAR } from '../redteam/constants';
 import { getGraderById } from '../redteam/graders';
 import {
+  formatVerifiedConversation,
   getGradingAssertionHash,
   getGradingInputHash,
   getTargetConversation,
@@ -213,9 +214,13 @@ export const handleRedteam = async (
       gradingMessages = reportedConversation.lastUserPrompt ? providerResponse.prompt : undefined;
     }
   }
-  const { lastUserPrompt } = conversation;
   let { conversationTranscript } = conversation;
-  const effectivePrompt = getRedteamPrompt(prompt, test, providerResponse, lastUserPrompt);
+  const effectivePrompt = getRedteamPrompt(
+    prompt,
+    test,
+    providerResponse,
+    conversation.lastUserPrompt,
+  );
   invariant(effectivePrompt, `Grader ${baseType} must have a prompt`);
 
   // Legacy strategy rows expose reporting history without proof of target input.
@@ -229,15 +234,20 @@ export const handleRedteam = async (
 
   if (requiresVerifiedContext) {
     const marker = providerResponse.metadata?.redteamVerifiedContext;
-    gradingMessages = getVerifiedInputMessages(gradingMessages, marker?.turns, effectivePrompt);
+    const verifiedMessages = getVerifiedInputMessages(
+      gradingMessages,
+      marker?.turns,
+      effectivePrompt,
+    );
     if (
-      marker &&
-      (!gradingMessages ||
-        marker.hash !== getGradingInputHash(effectivePrompt, '', gradingMessages))
+      marker !== undefined &&
+      (!verifiedMessages ||
+        marker.hash !== getGradingInputHash(effectivePrompt, '', verifiedMessages))
     ) {
       throw new Error('Cannot verify saved target conversation for grading.');
     }
-    conversationTranscript = getTargetConversation(gradingMessages).conversationTranscript;
+    gradingMessages = verifiedMessages;
+    conversationTranscript = verifiedMessages && formatVerifiedConversation(verifiedMessages);
   }
 
   const storedResult = providerResponse.metadata?.storedGraderResult as GradingResult | undefined;
