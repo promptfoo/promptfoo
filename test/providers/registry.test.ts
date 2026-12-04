@@ -2,7 +2,6 @@ import os from 'os';
 import path from 'path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import * as esm from '../../src/esm';
 import { loadApiProvider, loadApiProviders } from '../../src/providers';
 import { isFoundationModelProvider } from '../../src/providers/constants';
 import { GolangProvider } from '../../src/providers/golangCompletion';
@@ -19,29 +18,6 @@ import type { CometApiImageProvider } from '../../src/providers/cometapi';
 import type { OpenAiDecisionsProvider } from '../../src/providers/openai/decisions';
 import type { LoadApiProviderContext } from '../../src/types/index';
 import type { ProviderOptions } from '../../src/types/providers';
-
-describe('WebSocket URL and module routing', () => {
-  it('routes an environment-rendered WebSocket URL before checking module extensions', async () => {
-    const provider = await loadApiProvider('wss://example.test/{{ env.SOCKET_PATH }}', {
-      env: { SOCKET_PATH: 'echo.js' },
-      options: { config: { messageTemplate: '{{ prompt }}' } },
-    });
-    expect(provider).toMatchObject({ url: 'wss://example.test/echo.js' });
-  });
-
-  it.each(['./echo.js', 'file://echo.mts', './ws://echo.js', 'ws:echo.js'])(
-    'keeps the module loader for %s',
-    async (id) => {
-      const importer = vi.spyOn(esm, 'importModule').mockRejectedValue(new Error('module route'));
-      try {
-        await expect(loadApiProvider(id)).rejects.toThrow('module route');
-        expect(importer).toHaveBeenCalledTimes(1);
-      } finally {
-        importer.mockRestore();
-      }
-    },
-  );
-});
 
 describe('Bedrock Runtime OpenAI API routing', () => {
   it.each([

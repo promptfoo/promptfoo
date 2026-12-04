@@ -1,11 +1,12 @@
 import Ajv from 'ajv';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   WebSocketProviderConfigInputJsonSchema,
   WebSocketProviderConfigInputSchema,
   WebSocketProviderOptionsInputJsonSchema,
   WebSocketProviderOptionsInputSchema,
 } from '../../src/contracts';
+import * as esm from '../../src/esm';
 import { loadApiProvider } from '../../src/providers';
 import { WebSocketProvider } from '../../src/providers/websocket';
 import { JAVASCRIPT_EXTENSIONS } from '../../src/validation/fileExtensions';
@@ -99,4 +100,27 @@ describe('portable WebSocket configuration', () => {
     expect(WebSocketProviderOptionsInputSchema.safeParse(input).success).toBe(false);
     expect(validateOptions(input)).toBe(false);
   });
+});
+
+describe('WebSocket URL and module routing', () => {
+  it('routes an environment-rendered WebSocket URL before checking module extensions', async () => {
+    const provider = await loadApiProvider('wss://example.test/{{ env.SOCKET_PATH }}', {
+      env: { SOCKET_PATH: 'echo.js' },
+      options: { config: { messageTemplate: '{{ prompt }}' } },
+    });
+    expect(provider).toMatchObject({ url: 'wss://example.test/echo.js' });
+  });
+
+  it.each(['./echo.js', 'file://echo.mts', './ws://echo.js', 'ws:echo.js'])(
+    'keeps the module loader for %s',
+    async (id) => {
+      const importer = vi.spyOn(esm, 'importModule').mockRejectedValue(new Error('module route'));
+      try {
+        await expect(loadApiProvider(id)).rejects.toThrow('module route');
+        expect(importer).toHaveBeenCalledTimes(1);
+      } finally {
+        importer.mockRestore();
+      }
+    },
+  );
 });
