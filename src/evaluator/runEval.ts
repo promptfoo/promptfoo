@@ -697,6 +697,42 @@ async function collectExternalTraceAfterProviderCall({
   }
 }
 
+function buildPausedStrategyResponse(
+  completedTargets: { prompt: string; response: ProviderResponse }[],
+): ProviderResponse {
+  // A strategy may still be tracing or grading after a billable or stateful target call.
+  // Persist partial work so resume does not silently replay it.
+  const last = completedTargets[completedTargets.length - 1].response;
+  const tokenUsage = createEmptyTokenUsage();
+  let cost: number | undefined;
+  let incurredCost: number | undefined;
+  for (const { response: target } of completedTargets) {
+    accumulateResponseTokenUsage(tokenUsage, target);
+    if (target.cost !== undefined) {
+      cost = (cost ?? 0) + target.cost;
+    }
+    const targetIncurredCost = target.incurredCost ?? (target.cached ? 0 : target.cost);
+    if (targetIncurredCost !== undefined) {
+      incurredCost = (incurredCost ?? 0) + targetIncurredCost;
+    }
+  }
+  return {
+    ...last,
+    error:
+      last.error ??
+      'Evaluation paused before the strategy completed. Completed target responses were retained; use --retry-errors to run this case again.',
+    tokenUsage,
+    cost,
+    incurredCost,
+    cached: completedTargets.every(({ response: target }) => target.cached === true),
+    metadata: {
+      ...last.metadata,
+      interruptedStrategy: true,
+      completedTargetResponses: completedTargets,
+    },
+  };
+}
+
 async function callActiveProvider({
   abortSignal,
   pauseSignal,
@@ -838,47 +874,13 @@ async function callActiveProvider({
           )
         : await callApi();
     } catch (error) {
-      if (!isCliPauseCancellation(error, abortSignal, pauseSignal)) {
+      if (
+        !isCliPauseCancellation(error, abortSignal, pauseSignal) ||
+        (!completedResponse && completedTargets.length === 0)
+      ) {
         throw error;
       }
-      if (completedResponse) {
-        response = completedResponse;
-      } else if (completedTargets.length > 0) {
-        // A strategy may still be tracing/grading after a billable or stateful
-        // target call completes. Persist its partial work as an error, so resume
-        // cannot silently replay it. Explicit retry-errors remains available.
-        const last = completedTargets[completedTargets.length - 1].response;
-        const tokenUsage = createEmptyTokenUsage();
-        let cost: number | undefined;
-        let incurredCost: number | undefined;
-        for (const { response: target } of completedTargets) {
-          accumulateResponseTokenUsage(tokenUsage, target);
-          if (target.cost !== undefined) {
-            cost = (cost ?? 0) + target.cost;
-          }
-          const targetIncurredCost = target.incurredCost ?? (target.cached ? 0 : target.cost);
-          if (targetIncurredCost !== undefined) {
-            incurredCost = (incurredCost ?? 0) + targetIncurredCost;
-          }
-        }
-        response = {
-          ...last,
-          error:
-            last.error ??
-            'Evaluation paused before the strategy completed. Completed target responses were retained; use --retry-errors to run this case again.',
-          tokenUsage,
-          cost,
-          incurredCost,
-          cached: completedTargets.every(({ response: target }) => target.cached === true),
-          metadata: {
-            ...last.metadata,
-            interruptedStrategy: true,
-            completedTargetResponses: completedTargets,
-          },
-        };
-      } else {
-        throw error;
-      }
+      response = completedResponse ?? buildPausedStrategyResponse(completedTargets);
     }
 
     logger.debug(`Provider response properties: ${Object.keys(response).join(', ')}`);
