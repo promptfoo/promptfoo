@@ -70,23 +70,24 @@ function stringifyTransformResult(result: unknown): string | undefined {
 }
 
 /** An incomplete selector must never switch a request to an ambient AWS identity. */
-function assertCredentialSelection({
+function selectCredentials({
   accessKeyId,
   secretAccessKey,
   sessionToken,
   profile,
 }: SageMakerConfig) {
   if (accessKeyId?.trim() && secretAccessKey?.trim()) {
-    return;
+    return { accessKeyId, secretAccessKey, sessionToken };
   }
-  if (profile?.trim() && !(accessKeyId && secretAccessKey)) {
-    return;
+  if (profile?.trim()) {
+    return { profile };
   }
   if ([accessKeyId, secretAccessKey, sessionToken, profile].some((value) => value !== undefined)) {
     throw new Error(
       'SageMaker requires both accessKeyId and secretAccessKey or a nonempty profile.',
     );
   }
+  return {};
 }
 
 const SUPPORTED_MODEL_TYPES = ['openai', 'llama', 'huggingface', 'jumpstart', 'custom'] as const;
@@ -418,42 +419,34 @@ function captureSharedFileState(
   runtimeProfileForStaticCredentials?: string,
   environment: CredentialScope['environment'] = {},
 ) {
-  let hasCredentialProcess = false;
   const read = (filename: string) => {
     try {
       const contents = readFileSync(filename);
-      const text = contents.toString('utf8');
-      hasCredentialProcess ||= /^\s*credential_process\s*=/im.test(text);
-      return { contents, text };
+      return { contents };
     } catch (error) {
-      return { error: (error as NodeJS.ErrnoException).code ?? 'unreadable', text: '' };
+      return { error: (error as NodeJS.ErrnoException).code ?? 'unreadable' };
     }
   };
   const credentials = read(files.filepath);
   const config = read(files.configFilepath);
   if (runtimeProfileForStaticCredentials !== undefined) {
-    return {
-      fingerprint: staticRuntimeFilesFingerprint(
-        credentials.text,
-        config.text,
-        runtimeProfileForStaticCredentials,
-        environment,
-      ),
-      hasCredentialProcess,
-    };
+    return staticRuntimeFilesFingerprint(
+      credentials.contents?.toString('utf8') ?? '',
+      config.contents?.toString('utf8') ?? '',
+      runtimeProfileForStaticCredentials,
+      environment,
+    );
   }
   const fingerprint = (file: ReturnType<typeof read>) =>
     file.contents ? crypto.hash('sha256', file.contents, 'hex') : file.error;
-  return {
-    fingerprint: [fingerprint(credentials), fingerprint(config)].join(':'),
-    hasCredentialProcess,
-  };
+  return [fingerprint(credentials), fingerprint(config)].join(':');
 }
 
 const PROFILE_CREDENTIAL_KEYS = new Set([
   'aws_access_key_id',
   'aws_secret_access_key',
   'aws_session_token',
+  'aws_credential_scope',
   'aws_account_id',
   'aws_credential_expiration',
   'credential_process',
@@ -587,13 +580,24 @@ interface RuntimeInitialization {
   credentials?: RuntimeCredentials;
 }
 
+interface RuntimeCacheValue {
+  value: string;
+  expires?: number;
+}
+
+function remainingCacheTtl(previous: RuntimeCacheValue): number | undefined {
+  if (previous.expires === undefined) {
+    return 0;
+  }
+  const ttl = previous.expires - Date.now();
+  return ttl > 0 ? ttl : undefined;
+}
+
 interface RuntimeCacheEntry {
   tail: Promise<unknown>;
-  active: number;
   generation: number;
-  initialized: boolean;
   untrusted: boolean;
-  value?: string;
+  previous?: RuntimeCacheValue;
 }
 
 const runtimeCacheEntries = new WeakMap<Cache, Map<string, RuntimeCacheEntry>>();
@@ -681,8 +685,7 @@ abstract class SageMakerGenericProvider {
     environment?: CredentialScope['environment'],
     files?: SharedFileInputs,
   ): Promise<AwsCredentialIdentity | RuntimeConfigAwsCredentialIdentityProvider | undefined> {
-    assertCredentialSelection(config);
-    const { accessKeyId, secretAccessKey, sessionToken, profile } = config;
+    const { accessKeyId, secretAccessKey, sessionToken, profile } = selectCredentials(config);
     if (accessKeyId && secretAccessKey) {
       logger.debug('Using explicit credentials from config');
       return {
@@ -746,7 +749,7 @@ abstract class SageMakerGenericProvider {
     capturedEnvironment: CredentialScope['environment'] = process.env,
     files: SharedFileInputs = captureSharedFiles(capturedEnvironment),
     capturedProcessEnvironment?: string,
-    capturedFilesFingerprint = captureSharedFileState(files).fingerprint,
+    capturedFilesFingerprint = captureSharedFileState(files),
   ): Promise<CredentialScope> {
     const { profile, accessKeyId, secretAccessKey, sessionToken } = credentialConfig;
     if (accessKeyId && secretAccessKey) {
@@ -1075,21 +1078,6 @@ abstract class SageMakerGenericProvider {
       ));
   }
 
-  #trimRuntimeCacheEntries(entries: Map<string, RuntimeCacheEntry>) {
-    if (entries.size <= 256) {
-      return;
-    }
-    for (const [key, entry] of entries) {
-      // A failed rollback must continue hiding the backend's potentially cancelled value.
-      if (entry.active === 0 && !entry.untrusted) {
-        entries.delete(key);
-        if (entries.size <= 256) {
-          break;
-        }
-      }
-    }
-  }
-
   private withRuntimeCacheEntry<T>(
     cache: Cache,
     key: string,
@@ -1112,9 +1100,7 @@ abstract class SageMakerGenericProvider {
     if (!state) {
       state = {
         tail: Promise.resolve(),
-        active: 0,
         generation: submitted.generation,
-        initialized: false,
         untrusted: false,
       };
       cacheEntries.set(scope.key, state);
@@ -1126,13 +1112,10 @@ abstract class SageMakerGenericProvider {
         return false;
       }
       entry.generation = generation;
-      entry.initialized = false;
       // A failed clear cannot make a cancelled publication safe to read.
-      entry.value = undefined;
+      entry.previous = undefined;
       return true;
     };
-    entry.active++;
-    this.#trimRuntimeCacheEntries(cacheEntries);
     // A later read or write must wait for any cancelled publication to be rolled back.
     const result = entry.tail.then(async () => {
       signal.throwIfAborted();
@@ -1143,15 +1126,18 @@ abstract class SageMakerGenericProvider {
         submitted.clearing || entry.generation !== submitted.generation,
       );
     });
-    entry.tail = result
+    const tail = result
       .then(
         () => undefined,
         () => undefined,
       )
       .then(() => {
-        entry.active--;
-        this.#trimRuntimeCacheEntries(cacheEntries);
+        // Retain failed rollbacks so later reads still hide the backend's cancelled value.
+        if (entry.tail === tail && !entry.untrusted) {
+          cacheEntries.delete(scope.key);
+        }
       });
+    entry.tail = tail;
     return result;
   }
 
@@ -1163,15 +1149,14 @@ abstract class SageMakerGenericProvider {
     return this.withRuntimeCacheEntry(cache, key, signal, async (state, refresh) => {
       if (state.untrusted) {
         // The backend may still contain a cancelled result if its rollback failed.
-        return state.value;
+        const previous = state.previous;
+        return previous && remainingCacheTtl(previous) !== undefined ? previous.value : undefined;
       }
       const value = (await cache.get<string>(key)) ?? undefined;
       signal.throwIfAborted();
       if (refresh()) {
         return undefined;
       }
-      state.initialized = true;
-      state.value = value;
       return value;
     });
   }
@@ -1186,14 +1171,15 @@ abstract class SageMakerGenericProvider {
       if (queuedClear) {
         return;
       }
-      if (!state.initialized && !state.untrusted) {
+      if (!state.untrusted) {
+        // Read the deadline first so expiry between the reads cannot become an unlimited TTL.
+        const expires = await cache.ttl(key);
         const previous = (await cache.get<string>(key)) ?? undefined;
         signal.throwIfAborted();
         if (refresh()) {
           return;
         }
-        state.value = previous;
-        state.initialized = true;
+        state.previous = previous === undefined ? undefined : { value: previous, expires };
       }
       signal.throwIfAborted();
       let writeFailed = false;
@@ -1208,12 +1194,13 @@ abstract class SageMakerGenericProvider {
       if (signal.aborted || cleared) {
         state.untrusted = true;
         try {
-          if (cleared || state.value === undefined) {
+          const previous = state.previous;
+          const ttl = previous && remainingCacheTtl(previous);
+          if (cleared || !previous || ttl === undefined) {
             await cache.del(key);
           } else {
-            await cache.set(key, state.value);
+            await cache.set(key, previous.value, ttl);
             if (refresh()) {
-              state.untrusted = true;
               await cache.del(key);
             }
           }
@@ -1232,8 +1219,7 @@ abstract class SageMakerGenericProvider {
       if (writeFailed) {
         throw writeError;
       }
-      state.initialized = true;
-      state.value = value;
+      state.previous = undefined;
       state.untrusted = false;
     });
   }
@@ -1246,15 +1232,7 @@ abstract class SageMakerGenericProvider {
 
   protected captureRuntimeInputs() {
     const borrowedRuntime = this.getBorrowedRuntime();
-    const credentialConfig = {
-      profile: this.config.profile,
-      accessKeyId: this.config.accessKeyId,
-      secretAccessKey: this.config.secretAccessKey,
-      sessionToken: this.config.sessionToken,
-    };
-    if (!borrowedRuntime) {
-      assertCredentialSelection(credentialConfig);
-    }
+    const credentialConfig = borrowedRuntime ? {} : selectCredentials(this.config);
     const environment = Object.fromEntries(
       [...CREDENTIAL_ENV_VARS, ...DEFAULTS_ENV_VARS, 'AWS_ENDPOINT_URL_SAGEMAKER_RUNTIME'].map(
         (name) => [name, process.env[name]],
@@ -1271,8 +1249,8 @@ abstract class SageMakerGenericProvider {
     const runtimeProfileForStaticCredentials = hasStaticCredentials
       ? environment.AWS_PROFILE || 'default'
       : undefined;
-    const sharedFiles = borrowedRuntime
-      ? undefined
+    const filesFingerprint = borrowedRuntime
+      ? ''
       : captureSharedFileState(files, runtimeProfileForStaticCredentials, environment);
     const processEnvironment =
       borrowedRuntime || hasStaticCredentials ? undefined : hashCredentialProcessEnvironment();
@@ -1282,9 +1260,8 @@ abstract class SageMakerGenericProvider {
       deploymentEndpoint: this.getEndpointName(),
       environment,
       files,
-      filesFingerprint: sharedFiles?.fingerprint ?? '',
+      filesFingerprint,
       runtimeProfileForStaticCredentials,
-      hasCredentialProcess: sharedFiles?.hasCredentialProcess ?? false,
       maxAttempts: this.getNumericEnv('AWS_SAGEMAKER_MAX_RETRIES', true, 3),
       processEnvironment,
     };
@@ -1299,7 +1276,7 @@ abstract class SageMakerGenericProvider {
         inputs.files,
         inputs.runtimeProfileForStaticCredentials,
         inputs.environment,
-      ).fingerprint !== inputs.filesFingerprint
+      ) !== inputs.filesFingerprint
     ) {
       throw new Error(
         'SageMaker shared AWS profile files changed during initialization; retry with stable inputs',
@@ -1544,14 +1521,7 @@ abstract class SageMakerGenericProvider {
             ? (retainedState ?? { scope, provider: credentialProvider, reusable: true })
             : undefined;
           initialization.credentials = credentialState;
-          if (
-            credentialProvider &&
-            credentialState &&
-            (!scope.profile ||
-              !retainedState ||
-              scope.processEnvironment !== undefined ||
-              scope.filesFingerprint !== undefined)
-          ) {
+          if (credentialProvider && credentialState) {
             credentials = async (options) => {
               const inputsMatch = async () => {
                 if (
@@ -1562,7 +1532,7 @@ abstract class SageMakerGenericProvider {
                     scope.processEnvironment !== hashCredentialProcessEnvironment()) ||
                   (scope.files &&
                     scope.filesFingerprint !== undefined &&
-                    captureSharedFileState(scope.files).fingerprint !== scope.filesFingerprint)
+                    captureSharedFileState(scope.files) !== scope.filesFingerprint)
                 ) {
                   return false;
                 }
@@ -2596,41 +2566,15 @@ export class SageMakerEmbeddingProvider
         };
       }
 
-      // Try various common embedding response formats first
-      const embedding =
-        responseJson.embedding ||
-        responseJson.embeddings ||
-        responseJson.data?.[0]?.embedding ||
-        (Array.isArray(responseJson) ? responseJson[0] : responseJson);
-
       // If response format specifies a path, extract it using JavaScript expression evaluation
+      let embedding;
       if (request.responseFormat?.path) {
         try {
-          const pathExpression = request.responseFormat.path;
-
-          // Extract data using the expression
-          const extracted = await this.extractFromPath(responseJson, pathExpression);
+          const extracted = await this.extractFromPath(responseJson, request.responseFormat.path);
           abortSignal.throwIfAborted();
 
-          // Validate that the extracted data is an array of numbers (embedding)
           if (Array.isArray(extracted) && extracted.every((val) => typeof val === 'number')) {
-            const result = {
-              embedding: extracted,
-              tokenUsage: {
-                prompt: Math.ceil(text.length / 4), // Approximate token count
-                cached: 0,
-                numRequests: 1,
-              },
-              metadata: {
-                transformed: isTransformed,
-                originalText: isTransformed ? text : undefined,
-              },
-            };
-
-            // Cache the result if caching is enabled
-            await this.cacheEmbeddingResult(result, getCacheKey, abortSignal, context);
-
-            return result;
+            embedding = extracted;
           } else {
             logger.warn(
               'Extracted data is not a valid embedding array, trying other extraction methods',
@@ -2645,6 +2589,12 @@ export class SageMakerEmbeddingProvider
         }
       }
 
+      embedding ??=
+        responseJson.embedding ||
+        responseJson.embeddings ||
+        responseJson.data?.[0]?.embedding ||
+        (Array.isArray(responseJson) ? responseJson[0] : responseJson);
+
       if (!embedding || !Array.isArray(embedding)) {
         return {
           error: 'Invalid embedding response format. Could not find embedding array.',
@@ -2654,7 +2604,7 @@ export class SageMakerEmbeddingProvider
       const result = {
         embedding,
         tokenUsage: {
-          prompt: Math.ceil(text.length / 4), // Approximate token count
+          prompt: Math.ceil(transformedText.length / 4), // Approximate token count
           cached: 0,
           numRequests: 1,
         },

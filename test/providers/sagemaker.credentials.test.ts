@@ -237,6 +237,15 @@ describe('SageMaker profile credentials across idle cleanup', () => {
     expect(requests[1].headers.authorization).toContain('Credential=PROFILE_ROLE/');
   });
 
+  it('uses the selected profile when the configured secret is whitespace', async () => {
+    fromIni.mockReturnValue(async () => credentials('PROFILE_ROLE'));
+    const { provider, requests } = createProvider();
+    provider.config.accessKeyId = 'INCOMPLETE_ID';
+    provider.config.secretAccessKey = ' ';
+    expect(await provider.callApi('row')).toMatchObject({ output: 'offline response' });
+    expect(requests[0].headers.authorization).toContain('Credential=PROFILE_ROLE/');
+  });
+
   it.each([
     {
       name: 'role source before credential_process',

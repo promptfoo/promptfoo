@@ -65,6 +65,39 @@ afterEach(() => {
 });
 
 describe('SageMaker cache coordination across clears', () => {
+  it.each([100, 1000])(
+    "preserves a previous value's %dms expiration during rollback",
+    async (ttl) => {
+      vi.useFakeTimers();
+      const cache = await scopedCache(`sagemaker-rollback-expiration-${ttl}`);
+      const probe = new CacheProbe();
+      await cache.set('entry', 'previous', ttl);
+      const expires = await cache.ttl('entry');
+      const paused = pausePublication(getCache(), `sagemaker-rollback-expiration-${ttl}:entry`);
+      const abort = new AbortController();
+      const reason = new Error('request stopped');
+      const write = probe.write(cache, 'entry', 'stale', abort.signal).catch((error) => error);
+
+      try {
+        await paused.entered;
+        vi.advanceTimersByTime(200);
+        abort.abort(reason);
+        paused.release();
+        expect(await write).toBe(reason);
+        if (ttl > 200) {
+          expect(await cache.get('entry')).toBe('previous');
+          expect(await cache.ttl('entry')).toBe(expires);
+        } else {
+          expect(await cache.get('entry')).toBeUndefined();
+        }
+      } finally {
+        paused.release();
+        await write;
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('keeps a cancelled publication quarantined when rollback and a later clear both fail', async () => {
     const namespace = 'sagemaker-failed-rollback-and-clear';
     const cache = await scopedCache(namespace);

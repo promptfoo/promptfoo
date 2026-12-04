@@ -233,7 +233,9 @@ it.each(['discard stale', 'preserve newer'] as const)(
     ) => {
       expect(options.hostname).toBe('127.0.0.1');
       expect(options.port).toBe(address.port);
-      return originalRequest(options, callback as never);
+      // The fixture releases the held response after starting another request.
+      // Keep the SDK's wall-clock deadline from ending that overlap on a busy runner.
+      return originalRequest({ ...options, timeout: 0, signal: undefined }, callback as never);
     }) as typeof http.request);
     vi.spyOn(https, 'request').mockImplementation(() => {
       throw new Error('Unexpected HTTPS');
@@ -270,7 +272,12 @@ it.each(['discard stale', 'preserve newer'] as const)(
     void first.catch(() => {});
     let newer: ReturnType<typeof provider.callApi> | undefined;
     try {
-      await metadataStarted.promise;
+      await Promise.race([
+        metadataStarted.promise,
+        first.then(() => {
+          throw new Error('SageMaker completed before the loopback metadata request was held');
+        }),
+      ]);
       vi.stubEnv('AWS_EXECUTION_ENV', 'offline-test');
       vi.stubEnv('AWS_REGION', 'us-west-2');
       if (mode === 'preserve newer') {

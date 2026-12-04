@@ -32,7 +32,12 @@ const { mockSend, mockCacheGet, mockCacheSet, mockCacheDel, mockIsCacheEnabled }
 );
 
 // Create a mock cache object that uses the hoisted mock functions
-const makeMockCache = () => ({ get: mockCacheGet, set: mockCacheSet, del: mockCacheDel });
+const makeMockCache = () => ({
+  get: mockCacheGet,
+  set: mockCacheSet,
+  del: mockCacheDel,
+  ttl: vi.fn(),
+});
 let mockCacheObject = makeMockCache();
 
 beforeEach(() => {
@@ -89,7 +94,7 @@ const resetCache = () => {
 };
 
 describe('SageMaker runtime cache bounds', () => {
-  it('evicts idle entries after more than 256 distinct publications drain together', async () => {
+  it('reloads rollback snapshots after concurrent publications drain', async () => {
     class CacheProbe extends SageMakerCompletionProvider {
       write(cache: Cache, key: string) {
         return this.writeRuntimeCache(cache, key, `response:${key}`, new AbortController().signal);
@@ -112,7 +117,7 @@ describe('SageMaker runtime cache bounds', () => {
       }
       await gate;
     });
-    const cache = { get, set, del: vi.fn() } as unknown as Cache;
+    const cache = { get, set, del: vi.fn(), ttl: vi.fn() } as unknown as Cache;
     const keys = Array.from({ length: 300 }, (_, index) => `key-${index}`);
     const pending = keys.map((key) => provider.write(cache, key));
     try {
@@ -123,10 +128,8 @@ describe('SageMaker runtime cache bounds', () => {
       await Promise.resolve();
 
       get.mockClear();
-      await provider.write(cache, 'key-299');
-      expect(get).not.toHaveBeenCalled();
       await Promise.all(keys.map((key) => provider.write(cache, key)));
-      expect(get.mock.calls.length).toBeGreaterThanOrEqual(44);
+      expect(get).toHaveBeenCalledTimes(keys.length);
     } finally {
       release();
       await Promise.allSettled(pending);
@@ -1298,7 +1301,7 @@ describe.each(['completion', 'embedding'] as const)(
           const second = await call(provider);
           expect(second).toMatchObject(expected);
           expect(second.cached).not.toBe(true);
-          const keys = mockCacheGet.mock.calls.slice(0, 2).map(([key]) => key as string);
+          const keys = mockCacheSet.mock.calls.map(([key]) => key as string);
           expect(keys[1]).not.toBe(keys[0]);
           for (const key of keys) {
             expect(key).not.toMatch(/CONFIGURED_[AB]|synthetic-(?:secret|token)-[ab]|runtime-[ab]/);
@@ -1357,12 +1360,17 @@ describe.each(['completion', 'embedding'] as const)(
       });
       const debug = vi.spyOn(logger, 'debug');
       try {
-        expect((await query('original-fixture')).metadata?.transformed).toBe(true);
+        const result = await query('original-fixture');
+        expect(result.metadata?.transformed).toBe(true);
+        if (kind === 'embedding') {
+          expect(result.tokenUsage?.prompt).toBe(2);
+        }
         const record = mockCacheSet.mock.calls[0][1];
         expect(record).not.toContain('original-fixture');
         mockCacheGet.mockResolvedValue(record);
         const replay = await query('shared');
         expect(replay).toMatchObject({ cached: true, metadata: { transformed: false } });
+        expect(replay.tokenUsage?.prompt).toBe(result.tokenUsage?.prompt);
         expect(JSON.stringify(replay)).not.toContain('original-fixture');
         expect(JSON.stringify(debug.mock.calls)).not.toContain('original-fixture');
         expect(mockSend).toHaveBeenCalledOnce();
