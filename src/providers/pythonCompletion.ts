@@ -62,6 +62,7 @@ export class PythonProvider implements ApiProvider {
   private scriptPath: string;
   private functionName: string | null;
   private isInitialized: boolean = false;
+  // Loaded config values can contain file URLs as application data.
   private resolvedConfig?: PythonProviderConfig;
   private initializationPromise: Promise<void> | null = null;
   private initializationController?: AbortController;
@@ -108,7 +109,6 @@ export class PythonProvider implements ApiProvider {
     const initialization = Promise.resolve()
       .then(async () => {
         signal.throwIfAborted();
-        // Values returned by a config file are application data and may themselves be file URLs.
         if (this.config !== this.resolvedConfig) {
           const config = await processConfigFileReferences(
             this.config,
