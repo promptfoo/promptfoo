@@ -8,6 +8,7 @@ import {
 } from '../../src/contracts';
 import { loadApiProvider } from '../../src/providers';
 import { WebSocketProvider } from '../../src/providers/websocket';
+import { JAVASCRIPT_EXTENSIONS } from '../../src/validation/fileExtensions';
 
 const ajv = new Ajv();
 const validateConfig = ajv.compile(WebSocketProviderConfigInputJsonSchema);
@@ -59,6 +60,15 @@ describe('portable WebSocket configuration', () => {
 
   it.each([
     { id: 'ws://example.test', config: { messageTemplate } },
+    ...JAVASCRIPT_EXTENSIONS.map((ext) => ({
+      id: `wss://example.test/echo.${ext}`,
+      config: { messageTemplate },
+    })),
+    { id: 'ws://example.test/chat?name=echo.MtS', config: { messageTemplate } },
+    { id: 'wss://example.test/echo.js?channel=test', config: { messageTemplate } },
+    { id: 'websocket', config: { messageTemplate, url: 'wss://example.test/echo.js' } },
+    { id: 'wss://example.test/echo.py', config: { messageTemplate } },
+    { id: 'ws://example.test/echo.go', config: { messageTemplate } },
     { id: url, config: { messageTemplate } },
     { id: 'ws://original.test', config: { messageTemplate, url } },
     ...['websocket', 'ws', 'wss'].map((id) => ({ id, config: { url, messageTemplate } })),
