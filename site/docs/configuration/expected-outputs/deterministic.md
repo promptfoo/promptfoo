@@ -612,9 +612,9 @@ Legacy - please use is-valid-function-call instead. This ensures that any JSON L
 
 ### is-valid-openai-tools-call
 
-Checks the model output against the provider's `tools` schema. Missing, null, or malformed output produces a failed grade. Circular references or bigint values in malformed output do not prevent grading. See [OpenAI tool calling](/docs/providers/openai/#tool-calling).
+Checks structured function calls against the provider's `tools` schema. Malformed output fails the assertion. The `runAssertion` API also returns a failed grade for missing or null output. A CLI eval reports `No output` for those responses before grading. See [OpenAI tool calling](/docs/providers/openai/#tool-calling).
 
-A text-only `MCP Tool Result` record now fails this assertion. A model can generate that text without calling a tool. Structured function calls take precedence over any accompanying text. A text-only `MCP Tool Error` record can supply a diagnostic reason. To confirm execution, check trusted provider or trace evidence.
+A text-only `MCP Tool Result` record fails this assertion because a model can generate that text without calling a tool. Structured function calls take precedence over accompanying text. For a text-only `MCP Tool Error` record, the grade reports a generic diagnostic. To confirm execution, check trusted provider or trace evidence.
 
 `not-is-valid-openai-tools-call` and `not-is-valid-function-call` invert the validation result. A configuration error, such as no tools configured, a tool schema that does not compile, or a provider that cannot validate function calls, still fails.
 
