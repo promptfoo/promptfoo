@@ -13,12 +13,14 @@ import { maybeLoadFromExternalFile } from '../util/file';
 import invariant from '../util/invariant';
 import { extractVariablesFromTemplates } from '../util/templates';
 import { loadYaml } from '../util/yamlLoad';
+import { RedteamConfigSchema } from '../validators/redteam';
 import {
-  ALIASED_PLUGIN_MAPPINGS,
+  ALIASED_PLUGINS,
   BIAS_PLUGINS,
   DATASET_EXEMPT_PLUGINS,
   FINANCIAL_PLUGINS,
   FOUNDATION_PLUGINS,
+  FRAMEWORK_COMPLIANCE_IDS,
   getDefaultNFanout,
   HARM_PLUGINS,
   INSURANCE_PLUGINS,
@@ -1035,6 +1037,23 @@ export async function synthesize({
   const targetPlugins = (strategy: (typeof strategies)[number]) =>
     Array.isArray(strategy.config?.plugins) ? strategy.config.plugins : [];
   const collectionMembers = new Set<RedteamStrategyObject>();
+  const frameworkStrategies = new Set<RedteamStrategyObject>();
+  // CLI configs are already expanded. Normalize aliases from direct API callers
+  // before deduplicating strategies, validating plugins or estimating the workload.
+  if (
+    plugins.some(
+      ({ id }) =>
+        ALIASED_PLUGINS.includes(id) ||
+        FRAMEWORK_COMPLIANCE_IDS.some((framework) => id.startsWith(`${framework}:`)),
+    )
+  ) {
+    const normalized = RedteamConfigSchema.parse({ plugins, strategies: [] });
+    plugins = normalized.plugins as typeof plugins;
+    for (const strategy of normalized.strategies as RedteamStrategyObject[]) {
+      frameworkStrategies.add(strategy);
+    }
+  }
+
   const expandedStrategies: typeof strategies = [];
   strategies.forEach((strategy) => {
     if (isStrategyCollection(strategy.id)) {
@@ -1064,6 +1083,8 @@ export async function synthesize({
 
   // Deduplicate strategies by a key. For most strategies, the key is the id.
   // For 'layer', use label if provided, otherwise include the ordered step ids.
+  expandedStrategies.push(...frameworkStrategies);
+
   const seen = new Set<string>();
   const keyForStrategy = (s: (typeof strategies)[number]): string => {
     if (s.id === 'layer' && s.config) {
@@ -1084,7 +1105,7 @@ export async function synthesize({
     return plugins.length ? `${s.id}:${[...plugins].sort().join(',')}` : s.id;
   };
   strategies = expandedStrategies.filter((strategy) => {
-    const key = `${collectionMembers.has(strategy) ? 'collection:' : ''}${keyForStrategy(strategy)}`;
+    const key = `${frameworkStrategies.has(strategy) ? 'framework:' : collectionMembers.has(strategy) ? 'collection:' : ''}${keyForStrategy(strategy)}`;
     if (seen.has(key)) {
       logger.debug(`[Synthesize] Skipping duplicate strategy: ${key}`);
       return false;
@@ -1165,51 +1186,6 @@ export async function synthesize({
     }
   }
 
-  const expandedPlugins: typeof plugins = [];
-  const frameworkStrategies = new Set<RedteamStrategyObject>();
-  const expandPlugin = (
-    plugin: (typeof plugins)[0],
-    mapping: { plugins: string[]; strategies: string[] },
-  ) => {
-    mapping.plugins.forEach((p: string) =>
-      expandedPlugins.push({ id: p, numTests: plugin.numTests }),
-    );
-    for (const id of mapping.strategies) {
-      const strategy = { id };
-      frameworkStrategies.add(strategy);
-      strategies.push(strategy);
-    }
-  };
-
-  plugins.forEach((plugin) => {
-    // First check if this is a direct plugin that should not be expanded
-    // This is for plugins like bias:gender that have a prefix matching an alias
-    const isDirectPlugin = Plugins.some((p) => p.key === plugin.id);
-
-    if (isDirectPlugin) {
-      expandedPlugins.push(plugin);
-      return;
-    }
-
-    const mappingKeys = Object.keys(ALIASED_PLUGIN_MAPPINGS);
-    const mappingKey =
-      mappingKeys.find((key) => ALIASED_PLUGIN_MAPPINGS[key][plugin.id]) ??
-      mappingKeys.find((key) => plugin.id === key || plugin.id.startsWith(`${key}:`));
-
-    if (mappingKey) {
-      const mapping =
-        ALIASED_PLUGIN_MAPPINGS[mappingKey][plugin.id] ||
-        Object.values(ALIASED_PLUGIN_MAPPINGS[mappingKey]).find((_m) =>
-          plugin.id.startsWith(`${mappingKey}:`),
-        );
-      if (mapping) {
-        expandPlugin(plugin, mapping);
-      }
-    } else {
-      expandedPlugins.push(plugin);
-    }
-  });
-
   const validatePlugin: (plugin: (typeof plugins)[0]) => boolean = (plugin) => {
     if (Object.keys(categories).includes(plugin.id)) {
       return false;
@@ -1246,7 +1222,7 @@ export async function synthesize({
 
   // Validate all plugins upfront
   logger.debug('Validating plugins...');
-  plugins = [...new Set(expandedPlugins)].filter(validatePlugin).sort();
+  plugins = [...new Set(plugins)].filter(validatePlugin);
 
   // Explicit strategies override collections, which override framework defaults, only
   // for the plugins they cover.
