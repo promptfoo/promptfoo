@@ -143,7 +143,7 @@
       "gcp-metadata": "^9.2.3"
     },
     "webpack-bundle-analyzer": {
-      "ws": "^7.5.14"
+      "ws": "^8.23.0"
     },
     "webpack-dev-server": {
       "express": "^4.22.3"
@@ -175,7 +175,7 @@
     "webpack": "5.113.0",
     "dompurify": "3.5.0",
     "monaco-editor": {
-      ".": "0.57.0",
+      ".": "0.58.0",
       "dompurify": "3.5.0"
     }
   },
