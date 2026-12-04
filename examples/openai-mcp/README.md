@@ -114,28 +114,34 @@ tools:
 
 The examples demonstrate assertion patterns for validating MCP tool interactions:
 
-### Enhanced OpenAI Tools Validation
+### Validate MCP Call Records
 
 ```yaml
 assert:
-  - type: is-valid-openai-tools-call # Validates both function and MCP tools
+  - type: javascript
+    value: file://assert-mcp-call.cjs
 ```
 
-### MCP-Specific Content Validation
+The JavaScript assertion checks the structured MCP call records in the Responses API payload.
+
+### MCP Display Text Checks
 
 ```yaml
 assert:
   - type: contains
-    value: 'MCP Tool Result' # Verify MCP tools were used
+    value: 'MCP Tool Result'
   - type: not-contains
-    value: 'MCP Tool Error' # Ensure no MCP errors occurred
+    value: 'MCP Tool Error'
 ```
+
+These text checks describe the rendered output. Use the structured call records to verify execution.
 
 ### Multi-layered Validation
 
 ```yaml
 assert:
-  - type: is-valid-openai-tools-call
+  - type: javascript
+    value: file://assert-mcp-call.cjs
     weight: 0.4
   - type: contains-any
     value: ['expected', 'content']
