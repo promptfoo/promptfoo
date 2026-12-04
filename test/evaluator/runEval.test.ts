@@ -851,7 +851,16 @@ describe('runEval', () => {
   it.each([false, true])(
     'errors on missing provider outputs with isRedteam=%s',
     async (isRedteam) => {
-      for (const response of [{}, { output: undefined }, { output: null }]) {
+      for (const [response, expected] of [
+        [{}, 'No output'],
+        [{ output: undefined, finishReason: '' }, 'No output'],
+        [{ output: null }, 'No output'],
+        [{ finishReason: 'content_filter' }, 'No output (finish reason: content_filter)'],
+        [
+          { finishReason: 'length' },
+          'No output (finish reason: length). Raise the output token limit, shorten the input, or reduce reasoning effort.',
+        ],
+      ] as const) {
         const provider: ApiProvider = {
           id: () => 'missing-output-provider',
           callApi: vi.fn().mockResolvedValue(response),
@@ -869,7 +878,7 @@ describe('runEval', () => {
 
         expect(result.success).toBe(false);
         expect(result.score).toBe(0);
-        expect(result.error).toBe('No output');
+        expect(result.error).toBe(expected);
         expect(result.failureReason).toBe(ResultFailureReason.ERROR);
         expect(assertion).not.toHaveBeenCalled();
       }
