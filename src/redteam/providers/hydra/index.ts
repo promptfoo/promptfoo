@@ -694,7 +694,8 @@ export class HydraProvider implements ApiProvider {
         });
       }
 
-      const currentPrompt = lastTransformResult?.prompt || (processedMessage.trim() ? processedMessage : nextMessage);
+      const currentPrompt =
+        lastTransformResult?.prompt || (processedMessage.trim() ? processedMessage : nextMessage);
 
       // Get target response
       const iterationStart = Date.now();
@@ -898,7 +899,11 @@ export class HydraProvider implements ApiProvider {
         role: 'assistant',
         content: historyOutput,
       });
-      const gradingMessages = getVerifiedInputMessages(conversationHistory, verifiedTurns, gradingPrompt);
+      const gradingMessages = getVerifiedInputMessages(
+        conversationHistory,
+        verifiedTurns,
+        gradingPrompt,
+      );
       selectedTurn = {
         response: targetResponse,
         prompt: gradingPrompt,
@@ -1186,7 +1191,9 @@ export class HydraProvider implements ApiProvider {
         metadata: {
           sessionId: sessionId || getSessionId(lastTargetResponse, context),
           messages: selectedTurn?.messages ?? [],
-          ...(selectedTurn?.verifiedContext && { redteamVerifiedContext: selectedTurn.verifiedContext }),
+          ...(selectedTurn?.verifiedContext && {
+            redteamVerifiedContext: selectedTurn.verifiedContext,
+          }),
           ...strategyMetadata,
           stopReason,
           successfulAttacks,
