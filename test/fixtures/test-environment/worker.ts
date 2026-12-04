@@ -88,6 +88,7 @@ it.each([false, true])('isolates child processes unless a fixture is selected (%
 });
 
 it.runIf(process.env.TEST_CI_REJECTION === '1')('unhandled CI fixture', async () => {
+  expect(process.env.CI).toBe('true');
   void Promise.reject(new Error('fixture rejected without a handler'));
   await new Promise<void>((resolve) => setImmediate(resolve));
 });

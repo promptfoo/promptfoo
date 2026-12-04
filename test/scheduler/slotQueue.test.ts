@@ -47,7 +47,7 @@ describe('SlotQueue', () => {
 
       // Default timeout is 5 minutes (300000ms), we'll verify this indirectly
       // by checking that a request doesn't timeout before 5 minutes
-      const _promise = queue.acquire('test-1').catch(() => {}); // Handle rejection on dispose
+      trackAcquire(queue.acquire('test-1'));
       vi.advanceTimersByTime(4 * 60 * 1000); // 4 minutes
       expect(queue.getQueueDepth()).toBe(1); // Still waiting
     });

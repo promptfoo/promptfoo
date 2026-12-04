@@ -10,6 +10,8 @@ const vitest = [
   'run',
   '--config',
   'test/fixtures/test-environment/vitest.config.ts',
+  '--reporter=default',
+  '--no-color',
 ];
 
 it('fails CI when Vitest reports an unhandled error after passing assertions', () => {
@@ -26,6 +28,7 @@ it('fails CI when Vitest reports an unhandled error after passing assertions', (
   const output = result.stdout + result.stderr;
   expect(result.error, output).toBeUndefined();
   expect(result.status, output).toBe(1);
+  expect(result.stdout, output).toMatch(/\bTests\s+1 passed\b/);
   expect(output).toContain('fixture rejected without a handler');
 });
 
