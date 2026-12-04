@@ -2607,19 +2607,21 @@ it.each([
 );
 
 it.each([
-  { value: 64.5, error: '' },
-  { value: '{{ limit }}', error: '' },
-  { value: 0, error: 'Max tokens must be greater than 0' },
+  { value: 64.5, valid: false },
+  { value: '{{ limit }}', valid: true },
+  { value: 0, valid: false },
 ])(
   'keeps Foundation validation on the native owner after switching with $value',
-  async ({ value, error }) => {
+  async ({ value, valid }) => {
     renderEditor(
       { id: 'google:gemini-3.8-flash', config: { maxOutputTokens: value } },
       true,
       'eval',
     );
     await page.getByLabelText('Model ID', { exact: false }).fill('vertex:gemini-3.8-flash');
-    expect(page.getByTestId('validation-error').element().textContent).toBe(error);
+    expect(page.getByTestId('validation-error').element().textContent).toBe(
+      valid ? '' : 'Max tokens must be greater than 0 and a whole number',
+    );
     expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual({
       maxOutputTokens: value,
     });

@@ -487,8 +487,9 @@ function ProviderConfigEditor({
         const normalLimit = field === undefined ? undefined : config[field];
         const limit = normalLimit === undefined ? config.max_tokens : normalLimit;
         if (
-          limit != null &&
-          ((typeof limit !== 'number' && typeof limit !== 'string') || Number(limit) <= 0)
+          (field === undefined && limit === null) ||
+          (limit != null &&
+            ((typeof limit !== 'number' && typeof limit !== 'string') || Number(limit) <= 0))
         ) {
           errors.push('Max tokens must be greater than 0');
         }
