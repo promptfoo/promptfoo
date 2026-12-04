@@ -1830,10 +1830,14 @@ describe('ResultsTable rating actions', () => {
       ([url]) => url === '/eval/123/results/test-output-1/rating',
     )![1];
     const { commentOnly: savedCommentOnly, ...payload } = JSON.parse(request!.body as string);
-    expect(savedCommentOnly).toBe(commentOnly);
+    expect(savedCommentOnly).toBe(commentOnly ? true : undefined);
     expect(payload).toEqual(
       commentOnly
-        ? { ...updatedOutput.gradingResult, pass: updatedOutput.pass, score: updatedOutput.score }
+        ? {
+            pass: updatedOutput.pass,
+            score: updatedOutput.score,
+            comment: updatedOutput.gradingResult?.comment,
+          }
         : updatedOutput.gradingResult,
     );
     return { payload, output: updatedOutput };
@@ -1860,10 +1864,8 @@ describe('ResultsTable rating actions', () => {
     await act(async () => {
       await cell.onRating(undefined, undefined, '!highlight New comment');
     });
-    const { payload, output } = await savedRating(true);
-    expect(payload).toMatchObject({
-      pass: false,
-      score: 0.2,
+    const { output } = await savedRating(true);
+    expect(output.gradingResult).toMatchObject({
       reason: gradingResult?.reason ?? 'Manual result',
       comment: '!highlight New comment',
     });
@@ -1873,9 +1875,9 @@ describe('ResultsTable rating actions', () => {
       'componentResults' in gradingResult &&
       gradingResult.componentResults.length
     ) {
-      expect(payload.componentResults).toEqual([automated]);
+      expect(output.gradingResult?.componentResults).toEqual([automated]);
     } else {
-      expect(payload).not.toHaveProperty('componentResults');
+      expect(output.gradingResult?.componentResults ?? []).toEqual([]);
     }
   });
 

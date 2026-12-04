@@ -724,8 +724,6 @@ evalRouter.post(
     try {
       const { evalId, id } = paramsResult.data;
       const { commentOnly, ...submittedGradingResult } = bodyResult.data;
-      // Double-cast needed: Zod's .passthrough() adds index signature that doesn't overlap with GradingResult
-      const gradingResult = submittedGradingResult as unknown as GradingResult;
       const result = await EvalResult.findById(id);
       if (!result || result.evalId !== evalId) {
         res.status(404).json({ error: 'Result not found' });
@@ -739,24 +737,26 @@ evalRouter.post(
       }
 
       if (commentOnly) {
-        if (result.success !== gradingResult.pass || result.score !== gradingResult.score) {
+        const { pass, score, comment } = submittedGradingResult;
+        if (result.success !== pass || result.score !== score) {
           res.status(400).json({ error: 'Comment-only updates cannot change pass or score' });
           return;
         }
-        result.gradingResult = {
-          ...(result.gradingResult ?? {
-            pass: result.success,
-            score: result.score,
-            reason: 'Manual result',
-          }),
-          comment: gradingResult.comment,
-        };
-        await result.save();
-        await eval_.save();
-        res.json(EvalSchemas.SubmitRating.Response.parse(result));
+        if (comment !== undefined && typeof comment !== 'string') {
+          res.status(400).json({ error: 'Comment must be a string' });
+          return;
+        }
+        const updated = await result.updateComment(comment);
+        if (!updated) {
+          res.status(409).json({ error: 'Result changed while saving comment' });
+          return;
+        }
+        res.json(EvalSchemas.SubmitRating.Response.parse(updated));
         return;
       }
 
+      // The request schema allows additional grading fields for existing API clients.
+      const gradingResult = submittedGradingResult as unknown as GradingResult;
       // Capture the current state before we change it
       const hasExistingManualOverride = Boolean(
         result.gradingResult?.componentResults?.some(

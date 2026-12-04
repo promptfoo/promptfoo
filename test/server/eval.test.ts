@@ -224,6 +224,39 @@ describe('eval routes', () => {
       expect((await EvalResult.findById(row.id))?.success).toBe(row.success);
     });
 
+    it.each([false, true])(
+      'does not overwrite a rating saved during a comment update (verdict changed: %s)',
+      async (verdictChanged) => {
+        const evaluation = await EvalFactory.create();
+        testEvalIds.add(evaluation.id);
+        const [row] = await EvalResult.findManyByEvalId(evaluation.id);
+        const originalPass = row.success;
+        const newGrade = {
+          pass: verdictChanged ? !originalPass : originalPass,
+          score: row.score,
+          reason: 'Concurrent rating',
+        };
+        const findEval = Eval.findById.bind(Eval);
+        vi.spyOn(Eval, 'findById').mockImplementationOnce(async (id) => {
+          row.success = newGrade.pass;
+          row.gradingResult = newGrade;
+          await row.save();
+          return findEval(id);
+        });
+
+        const response = await api
+          .post(`/api/eval/${evaluation.id}/results/${row.id}/rating`)
+          .send({ pass: originalPass, score: row.score, comment: 'note', commentOnly: true });
+
+        expect(response.status).toBe(verdictChanged ? 409 : 200);
+        const reloaded = await EvalResult.findById(row.id);
+        expect(reloaded?.success).toBe(newGrade.pass);
+        expect(reloaded?.gradingResult).toEqual(
+          verdictChanged ? newGrade : { ...newGrade, comment: 'note' },
+        );
+      },
+    );
+
     it('rejects result ratings when the URL eval does not own the result', async () => {
       const evalA = await EvalFactory.create();
       const evalB = await EvalFactory.create();

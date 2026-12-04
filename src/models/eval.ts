@@ -1534,9 +1534,7 @@ export default class Eval {
     const calculator = new RepeatStabilityCalculator();
     const results = this.results.map((result) => {
       const exported = result.toEvaluateResult(stripFlags);
-      // Output stripping must not turn cached grading into independent samples.
-      // Keep projected labels in the summary while using the original cache evidence.
-      calculator.addResult({ ...exported, gradingResult: result.gradingResult });
+      calculator.addResult(exported);
       return exported;
     });
     const repeatStability = calculator.getSummary();
