@@ -1,6 +1,6 @@
 ---
 title: Audit Logging
-description: Investigate administrative changes in Promptfoo Enterprise. Filter audit logs by actor, action, target type, and date, then inspect resource IDs with the API.
+description: Investigate administrative changes in Promptfoo Enterprise. Filter audit logs by actor, action, resource type, and date, and find resource IDs in the UI or API.
 sidebar_label: Audit Logging
 keywords: [audit, logging, security, compliance, enterprise, forensics, admin operations]
 ---
@@ -63,7 +63,7 @@ The following sections highlight supported events. For the complete action and t
 
 ## Audit Log format
 
-The audit log entries are stored in JSON format with the following structure:
+The API returns audit log entries in the following format. Actor fields, `targetId`, `metadata`, and `teamId` may be omitted when an event has no corresponding details.
 
 ```json
 {
@@ -168,10 +168,10 @@ Audit logs are available in the UI and API to organization administrators. Resul
 
 1. Open the profile menu, select **Organization Settings**, then **Audit Logs**.
 2. Set **Start Date** and **End Date** around the event you are investigating. These fields use your browser's local time.
-3. Optionally enter the user's **Actor ID** and select an **Action** and **Target**. For sign-ins, choose **User Login** and **User**, then click **Apply Filters**.
-4. Review **Date**, **Action**, **Actor**, **Actor Email**, and **Description**. Page through the results or click **Clear Filters** to start over.
+3. Optionally filter by **Actor ID**, **Action**, or **Target** (resource type). For sign-ins, choose **User Login** and **User**. Click **Apply Filters** to show entries that match all selected filters.
+4. Review the matching events. Scroll right to see **Target Type** and **Target ID**, when available. Page through the results or click **Clear Filters** to start over.
 
-All filters must match. **Target** filters by resource type. To identify a specific resource, check `targetId` in the [API response](#example-api-response). The optional `metadata` field contains event details.
+For automation or additional event details, use the [API response](#example-api-response), which can include `targetId` and event-specific `metadata`.
 
 [![Synthetic audit logs filtered by actor, User Login action, User target, and date](/img/enterprise-docs/audit-log-filters.png)](pathname:///img/enterprise-docs/audit-log-filters.png)
 
@@ -201,7 +201,7 @@ Use an organization administrator's session in the UI or their organization-wide
 
 ### Example API Request
 
-Supply `PROMPTFOO_API_KEY` through your secret manager. Replace the hostname, actor ID, and UTC time window for your investigation.
+Supply `PROMPTFOO_API_KEY` through your secret manager. Replace the example hostname with `api.promptfoo.app` for Promptfoo Cloud or your Enterprise API hostname for an on-prem installation. Set the actor ID and UTC time window for your investigation.
 
 ```bash
 curl --fail-with-body --get \
@@ -216,7 +216,7 @@ curl --fail-with-body --get \
   --data-urlencode "offset=0"
 ```
 
-The response includes the current page in `logs` and the number of matching entries in `total`. To fetch the next page, keep the filters and increase `offset` by `limit`.
+The response includes the current page in `logs` and the number of matching entries in `total`. To fetch the next page, keep the filters and increase `offset` by `limit`. A fixed end time in the past reduces page shifts as new entries arrive.
 
 ### Example API Response
 
@@ -264,7 +264,7 @@ For additional support, contact the promptfoo support team with details about yo
 
 ## See Also
 
-- [Service Accounts](service-accounts.md) - Create API tokens for accessing audit logs
+- [Service Accounts](service-accounts.md) - Manage service accounts and their permissions
 - [Teams](teams.md) - Learn about team management and permissions
 - [Authentication](authentication.md) - Enterprise authentication and security features
 - [API Reference](/docs/api-reference/) - Complete audit logs API documentation
