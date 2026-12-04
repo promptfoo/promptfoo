@@ -147,6 +147,16 @@ describe('Python pool executable validation', () => {
     expect(execFileAsync).toHaveBeenCalledTimes(2);
   });
 
+  it('shares executable validation and worker startup between concurrent callers', async () => {
+    const pool = new PythonWorkerPool('fixture.py', 'call_api', 2, 'fixture-python');
+    pools.push(pool);
+
+    await Promise.all([pool.initialize(), pool.initialize()]);
+
+    expect(execFileAsync).toHaveBeenCalledOnce();
+    expect(shells).toHaveLength(2);
+  });
+
   it.each(['starting', 'ready'] as const)(
     'cleans up a %s peer before retrying failed pool initialization',
     async (peerState) => {
@@ -199,6 +209,30 @@ describe('Python pool executable validation', () => {
     expect(await initialized).toEqual(new Error('startup'));
     expect(shutdown).toHaveBeenCalledOnce();
     await expect(pool.initialize()).rejects.toThrow('Worker pool shutting down');
+  });
+
+  it('retries stopping a real worker after its first stop attempt throws', async () => {
+    const pool = new PythonWorkerPool('fixture.py', 'call_api', 1, 'fixture-python');
+    pools.push(pool);
+    signals.autoReady = false;
+    const initialized = pool.initialize().catch((error: Error) => error);
+    await setImmediate();
+    const shell = shells[0];
+    const kill = vi.spyOn(shell, 'kill').mockImplementationOnce(() => {
+      throw new Error('stop failed');
+    });
+
+    try {
+      await expect(pool.shutdown()).rejects.toThrow('stop failed');
+      expect(pool.getWorkerCount()).toBe(1);
+      await pool.shutdown();
+
+      expect(await initialized).toMatchObject({ message: expect.stringMatching(/shutting down/) });
+      expect(kill).toHaveBeenCalledTimes(2);
+      expect(pool.getWorkerCount()).toBe(0);
+    } finally {
+      shell.emit('close');
+    }
   });
 
   it.each([

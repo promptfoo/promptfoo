@@ -14,6 +14,7 @@ export class PythonWorkerPool {
   private queue: QueuedRequest[] = [];
   private isInitialized: boolean = false;
   private shuttingDown: boolean = false;
+  private initializationPromise?: Promise<void>;
   private shutdownPromise: Promise<void> | null = null;
 
   constructor(
@@ -25,13 +26,19 @@ export class PythonWorkerPool {
   ) {}
 
   async initialize(): Promise<void> {
-    if (this.shuttingDown || this.shutdownPromise) {
+    if (this.shuttingDown) {
       throw new Error('Worker pool shutting down');
     }
     if (this.isInitialized) {
       return;
     }
+    this.initializationPromise ??= this.startWorkers().finally(() => {
+      this.initializationPromise = undefined;
+    });
+    return this.initializationPromise;
+  }
 
+  private async startWorkers(): Promise<void> {
     // Validate worker count
     if (this.workerCount < 1) {
       throw new Error(`Invalid worker count: ${this.workerCount}. Must be at least 1.`);
@@ -55,7 +62,7 @@ export class PythonWorkerPool {
       this.pythonPath || 'python',
       typeof this.pythonPath === 'string',
     );
-    if (this.shuttingDown || this.shutdownPromise) {
+    if (this.shuttingDown) {
       throw new Error('Worker pool shutting down');
     }
 
@@ -80,7 +87,7 @@ export class PythonWorkerPool {
       await this.releaseWorkers();
       throw error;
     }
-    if (this.shuttingDown || this.shutdownPromise) {
+    if (this.shuttingDown) {
       throw new Error('Worker pool shutting down');
     }
     this.isInitialized = true;

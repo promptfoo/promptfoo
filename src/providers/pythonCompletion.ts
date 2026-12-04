@@ -8,6 +8,7 @@ import logger from '../logger';
 import { getConfiguredPythonPath } from '../python/pythonUtils';
 import { PythonWorkerPool } from '../python/workerPool';
 import { sha256 } from '../util/createHash';
+import { waitForPromiseWithAbort } from '../util/fetch/requestSignal';
 import { processConfigFileReferences } from '../util/fileReference';
 import { parsePathOrGlob } from '../util/index';
 import { safeJsonStringify } from '../util/json';
@@ -19,7 +20,6 @@ import {
   hasScriptResultError,
   validateScriptResult,
 } from './scriptResult';
-import { waitForPromiseWithAbort } from './shared';
 
 import type {
   ApiProvider,
@@ -101,7 +101,7 @@ export class PythonProvider implements ApiProvider {
 
     const startup = new AbortController();
     this.startup = startup;
-    const initialization = this.startPool(startup.signal);
+    const initialization = Promise.resolve().then(() => this.startPool(startup.signal));
     this.initializationPromise = initialization;
     providerRegistry.register(this);
     try {
@@ -117,6 +117,7 @@ export class PythonProvider implements ApiProvider {
   }
 
   private async startPool(signal: AbortSignal) {
+    signal.throwIfAborted();
     const basePath = this.options?.config.basePath || '';
     if (this.config !== this.resolvedConfig) {
       const config = await processConfigFileReferences(this.config, basePath, signal);
@@ -213,9 +214,9 @@ export class PythonProvider implements ApiProvider {
     signal?.throwIfAborted();
     const pool = this.pool;
 
-    const absPath = path.resolve(path.join(this.options?.config.basePath || '', this.scriptPath));
+    const absPath = path.resolve(this.options?.config.basePath || '', this.scriptPath);
     logger.debug(`Computing file hash for script ${absPath}`);
-    const fileHash = sha256(await fs.readFile(absPath, 'utf-8'));
+    const fileHash = sha256(await fs.readFile(absPath, { encoding: 'utf8', signal }));
 
     // Create cache key including the function name to ensure different functions don't share caches
     const cacheKey = `python:${this.scriptPath}:${this.functionName || 'default'}:${apiType}:${fileHash}:${prompt}:${JSON.stringify(
@@ -232,8 +233,8 @@ export class PythonProvider implements ApiProvider {
       cachedResult = await cache.get(cacheKey);
       logger.debug(`PythonProvider cache hit: ${Boolean(cachedResult)}`);
     }
-
     if (cachedResult) {
+      signal?.throwIfAborted();
       logger.debug(`Returning cached ${apiType} result for script ${absPath}`);
       const parsedResult = JSON.parse(cachedResult as string);
 
@@ -322,6 +323,7 @@ export class PythonProvider implements ApiProvider {
         this.initializationPromise,
       ]);
       if (cleanup.status === 'rejected') {
+        providerRegistry.retainForProcessShutdown(this);
         throw cleanup.reason;
       }
       this.pool = null;

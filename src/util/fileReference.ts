@@ -32,14 +32,7 @@ export async function loadFileReference(
   );
 
   try {
-    if (signal) {
-      signal.throwIfAborted();
-      const stats = await waitForPromiseWithAbort(fs.promises.stat(resolvedPath), signal);
-      if (!stats.isFile()) {
-        throw new Error('Config reference must be a regular file');
-      }
-      signal.throwIfAborted();
-    }
+    signal?.throwIfAborted();
     if (isJavascriptFile(resolvedPath)) {
       const mod = await waitForPromiseWithAbort(importModule(resolvedPath, functionName), signal);
       signal?.throwIfAborted();
@@ -57,6 +50,14 @@ export async function loadFileReference(
     }
     if (!['.json', '.yaml', '.yml', '.txt', '.md', ''].includes(extension)) {
       throw new Error(`Unsupported file extension: ${extension}`);
+    }
+    if (signal) {
+      // Opening a pipe can block before readFile is able to honor cancellation.
+      const stats = await waitForPromiseWithAbort(fs.promises.stat(resolvedPath), signal);
+      if (!stats.isFile()) {
+        throw new Error('Config reference must be a regular file');
+      }
+      signal.throwIfAborted();
     }
     const content = await waitForPromiseWithAbort(
       fs.promises.readFile(resolvedPath, signal ? { encoding: 'utf8', signal } : 'utf8'),

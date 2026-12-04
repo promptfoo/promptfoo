@@ -598,9 +598,8 @@ describe('PythonProvider', () => {
       const firstInitialize = provider.initialize();
       const secondInitialize = provider.initialize();
 
-      await Promise.resolve();
+      await vi.waitFor(() => expect(mockPoolInstance.initialize).toHaveBeenCalledTimes(1));
       expect(mockPythonWorkerPool).toHaveBeenCalledTimes(1);
-      expect(mockPoolInstance.initialize).toHaveBeenCalledTimes(1);
 
       resolveInitialize?.();
       await expect(Promise.all([firstInitialize, secondInitialize])).resolves.toEqual([
@@ -624,6 +623,21 @@ describe('PythonProvider', () => {
       expect(providerRegistry.has(provider)).toBe(false);
     });
 
+    it('keeps a failed evaluation cleanup registered for process shutdown', async () => {
+      const provider = new PythonProvider('script.py');
+      const shutdown = vi.fn().mockRejectedValueOnce(new Error('still running'));
+      PythonWorkerPoolMock.mockImplementationOnce(function () {
+        return { ...mockPoolInstance, shutdown };
+      });
+
+      await providerRegistry.withEvaluation(() => provider.initialize());
+
+      expect(providerRegistry.has(provider)).toBe(true);
+      await providerRegistry.shutdownAll();
+      expect(shutdown).toHaveBeenCalledTimes(2);
+      expect(providerRegistry.has(provider)).toBe(false);
+    });
+
     it('does not cancel another caller of a provider still starting', async () => {
       const ready = createDeferred<void>();
       mockPoolInstance.initialize.mockReturnValueOnce(ready.promise);
@@ -639,6 +653,26 @@ describe('PythonProvider', () => {
       expect(mockPoolInstance.initialize).toHaveBeenCalledOnce();
       expect(mockPoolInstance.execute).not.toHaveBeenCalled();
       await provider.shutdown();
+    });
+
+    it('honors cancellation while reading a cached response', async () => {
+      const provider = new PythonProvider('script.py');
+      await provider.initialize();
+      try {
+        const cacheRead = createDeferred<string>();
+        const get = vi.fn(() => cacheRead.promise);
+        mockGetCache.mockResolvedValue({ get } as never);
+        mockIsCacheEnabled.mockReturnValue(true);
+        const controller = new AbortController();
+        const result = provider.callApi('cached', undefined, { abortSignal: controller.signal });
+        await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
+        controller.abort();
+        cacheRead.resolve(JSON.stringify({ output: 'cached' }));
+
+        await expect(result).rejects.toBe(controller.signal.reason);
+      } finally {
+        await provider.shutdown();
+      }
     });
 
     it('should clear the initialization promise after a failed initialization attempt', async () => {

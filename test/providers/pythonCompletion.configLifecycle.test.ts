@@ -109,6 +109,13 @@ describe('Python provider configuration lifetime', () => {
     expect(await provider.callApi('retry')).toMatchObject({ output: 'file://store.db' });
     expect(mocks.initialize).toHaveBeenCalledOnce();
   });
+
+  it('preserves JavaScript extension normalization for cancellable configuration', async () => {
+    await writeSettings('javascript');
+    const provider = createProvider(`file://${path.join(directory, 'settings.MJS')}`);
+    expect(await provider.callApi('load')).toMatchObject({ output: 'file://store.db' });
+  });
+
   it('rejects a non-regular config file before reading it', async () => {
     const provider = createProvider(`file://${directory}`);
     await expect(provider.initialize()).rejects.toThrow('regular file');

@@ -52,8 +52,8 @@ export class PythonWorker {
   private readonly maxCrashes: number = 3;
   /** Settles once a process has exited and its output has been handled. */
   private readonly processClosed = new WeakMap<PythonShell, Promise<void>>();
-  /** Stops still in progress, including a timed-out process being replaced. */
-  private readonly pendingStops = new Set<Promise<void>>();
+  /** Detached processes stay owned until their stop succeeds. */
+  private readonly pendingStops = new Map<PythonShell, Promise<void> | undefined>();
   private pendingRequest: {
     responseFile: string;
     resolve: (result: unknown) => void;
@@ -115,7 +115,9 @@ export class PythonWorker {
     const onStdinError = (err: Error) => {
       logger.debug(`Python worker stdin error: ${err}`);
       if (this.shuttingDown) {
-        void this.stopProcess(pythonProcess);
+        void this.stopProcess(pythonProcess).catch((error) => {
+          logger.warn('Failed to stop Python worker after stdin error', { error });
+        });
       }
     };
     pythonProcess.stdin?.on('error', onStdinError);
@@ -132,9 +134,7 @@ export class PythonWorker {
         // Stop the process so it isn't orphaned, and fail this start only once it has
         // exited so a retry doesn't overlap with it. stopProcess detaches it first, so
         // its close is not treated as a crash.
-        void this.stopProcess(pythonProcess).then(() =>
-          reject(new Error('Worker failed to become ready within timeout')),
-        );
+        void this.stopProcess(pythonProcess).then(() => reject(startupError), reject);
       }, 30000);
 
       pythonProcess.on('message', (message: string) => {
@@ -172,7 +172,7 @@ export class PythonWorker {
           markClosed();
           reject(err);
         } else {
-          void this.stopProcess(pythonProcess).then(() => reject(err));
+          void this.stopProcess(pythonProcess).then(() => reject(err), reject);
         }
       });
 
@@ -279,13 +279,21 @@ export class PythonWorker {
       if (replace) {
         // Keep the request's files until the process can no longer write them.
         this.pendingRequest = null;
-        await this.stopProcess(pythonProcess);
+        try {
+          await this.stopProcess(pythonProcess);
+        } catch (error) {
+          void this.processClosed
+            .get(pythonProcess)
+            ?.then(() => pending.reject(request.signal.reason));
+          this.markDead(`Python worker could not stop after a timed out request: ${error}`);
+          throw error;
+        }
         if (!this.shuttingDown && !this.dead) {
           this.restart();
         }
         pending.reject(request.signal.reason);
       }
-      await Promise.all(this.pendingStops);
+      await Promise.all(this.pendingStops.values());
       if (pending) {
         await execution.catch(() => {});
       } else {
@@ -432,8 +440,20 @@ export class PythonWorker {
    * Resolves once the process has exited and its output has been handled.
    */
   private stopProcess(pythonProcess: PythonShell): Promise<void> {
-    const stop = this.endProcess(pythonProcess).finally(() => this.pendingStops.delete(stop));
-    this.pendingStops.add(stop);
+    const pending = this.pendingStops.get(pythonProcess);
+    if (pending) {
+      return pending;
+    }
+    const stop = this.endProcess(pythonProcess).then(
+      () => {
+        this.pendingStops.delete(pythonProcess);
+      },
+      (error: unknown) => {
+        this.pendingStops.set(pythonProcess, undefined);
+        throw error;
+      },
+    );
+    this.pendingStops.set(pythonProcess, stop);
     return stop;
   }
 
@@ -445,21 +465,18 @@ export class PythonWorker {
     const closed = this.processClosed.get(pythonProcess) ?? Promise.resolve();
 
     if (!hasExited(pythonProcess)) {
-      const forceKill = setTimeout(() => {
-        if (!hasExited(pythonProcess)) {
-          logger.warn(`Python worker did not exit after SIGINT, killing ${this.scriptPath}`);
-          pythonProcess.kill('SIGKILL');
-        }
-      }, STOP_GRACE_MS);
-      forceKill.unref();
-      void closed.then(() => clearTimeout(forceKill));
-
       pythonProcess.stdin?.end();
       if (process.platform === 'win32') {
-        clearTimeout(forceKill);
         this.killProcessTree(pythonProcess);
       } else {
         pythonProcess.kill('SIGINT');
+        const forceKill = setTimeout(() => {
+          if (!hasExited(pythonProcess)) {
+            logger.warn(`Python worker did not exit after SIGINT, killing ${this.scriptPath}`);
+            pythonProcess.kill('SIGKILL');
+          }
+        }, STOP_GRACE_MS).unref();
+        void closed.then(() => clearTimeout(forceKill));
       }
     }
 
@@ -531,6 +548,10 @@ export class PythonWorker {
       if (this.shuttingDown || this.dead) {
         return;
       }
+      if (this.pendingStops.size > 0) {
+        this.markDead(`Python worker could not stop its failed replacement: ${err}`);
+        return;
+      }
       // A failed restart counts like a crash, so a transient startup failure is retried
       // instead of disabling the worker for the rest of the run.
       this.crashCount++;
@@ -570,7 +591,10 @@ export class PythonWorker {
   }
 
   async shutdown(): Promise<void> {
-    this.shutdownPromise ??= this.shutdownWorker();
+    this.shutdownPromise ??= this.shutdownWorker().catch((error: unknown) => {
+      this.shutdownPromise = null;
+      throw error;
+    });
     return this.shutdownPromise;
   }
 
@@ -596,7 +620,7 @@ export class PythonWorker {
         await this.stopProcess(pythonProcess);
       }
     }
-    await Promise.all(this.pendingStops);
+    await Promise.all([...this.pendingStops.keys()].map((process) => this.stopProcess(process)));
     // Only release request temp files after Python can no longer write them.
     this.rejectPendingRequest(new Error('Worker shutting down'));
     this.busy = false;
