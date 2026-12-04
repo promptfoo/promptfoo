@@ -21,9 +21,11 @@ import {
   isBedrockAgentProviderId,
   isLocalOpenAiProviderType,
   isOpenAiChatProviderId,
+  isVertexResponsesId,
   withLocalProviderType,
 } from './helpers';
-import { getProviderEditorKind } from './providerCatalog';
+import { getProviderEditorKind, getVertexResponsesModelIdError } from './providerCatalog';
+import VertexConfiguration from './VertexConfiguration';
 import WebSocketEndpointConfiguration from './WebSocketEndpointConfiguration';
 
 import type { ProviderOptions } from '../../types';
@@ -459,10 +461,13 @@ function ProviderConfigEditor({
           errors.push('Estimated scan budget must be a finite number greater than 0');
         }
       }
-    } else if (editorKind === 'foundation') {
+    } else if (editorKind === 'foundation' || editorKind === 'vertex') {
       // Foundation model providers validation
-      if (!provider.id || provider.id.trim() === '') {
-        errors.push('Model ID is required');
+      const modelError = provider.id?.trim()
+        ? getVertexResponsesModelIdError(provider)
+        : 'Model ID is required';
+      if (modelError) {
+        errors.push(modelError);
       }
       // Validate that temperature is within reasonable bounds if provided
       if (
@@ -474,6 +479,13 @@ function ProviderConfigEditor({
       // Validate that max_tokens is positive if provided
       if (provider.config?.max_tokens !== undefined && provider.config.max_tokens <= 0) {
         errors.push('Max tokens must be greater than 0');
+      }
+      if (
+        isVertexResponsesId(provider.id) &&
+        provider.config?.max_output_tokens !== undefined &&
+        provider.config.max_output_tokens <= 0
+      ) {
+        errors.push('Max output tokens must be greater than 0');
       }
       // Validate that top_p is between 0 and 1 if provided
       if (
@@ -697,6 +709,13 @@ function ProviderConfigEditor({
 
       {editorKind === 'codex-security' && (
         <CodexSecurityConfiguration
+          selectedTarget={structuredProvider}
+          updateCustomTarget={updateCustomTarget}
+        />
+      )}
+
+      {editorKind === 'vertex' && (
+        <VertexConfiguration
           selectedTarget={structuredProvider}
           updateCustomTarget={updateCustomTarget}
         />
