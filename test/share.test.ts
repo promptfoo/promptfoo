@@ -819,6 +819,7 @@ describe('createShareableUrl', () => {
         expect.anything(),
         expect.any(Map),
         mockEval.id,
+        expect.any(Function),
       );
       expect(uploadBlobRefsForShare).not.toHaveBeenCalled();
     });

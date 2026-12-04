@@ -4,6 +4,7 @@ import { gunzipSync } from 'node:zlib';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getBlobStorageProvider, isBlobAllowedForShare, storeBlob } from '../src/blobs';
 import { cloudConfig } from '../src/globalConfig/cloud';
+import logger from '../src/logger';
 import { runDbMigrations } from '../src/migrate';
 import Eval from '../src/models/eval';
 import EvalResult from '../src/models/evalResult';
@@ -562,6 +563,109 @@ describe('sharing interrupted checkpoints', () => {
     ]);
     expect(reads.mock.calls.filter(([digest]) => digest === hash(firstBytes))).toHaveLength(2);
     expect(unexpectedUrls).toEqual([]);
+  });
+
+  it('strips materialized test variables from both checkpoint copies and nested turns', async () => {
+    vi.spyOn(cloudConfig, 'isEnabled').mockReturnValue(false);
+    const { record, row } = await createCheckpoint('both', {
+      PROMPTFOO_STRIP_TEST_VARS: 'true',
+    });
+    const materializedVars = { image: 'synthetic-private-variable' };
+    const metadata = nestedMetadata(
+      {
+        materializedVars,
+        output: 'target output',
+        tokenUsage: { total: 3 },
+        ...{ turns: [{ materializedVars, output: 'turn output' }] },
+      },
+      2,
+    );
+    row.metadata = metadata;
+    row.response = { ...row.response, materializedVars, metadata };
+    await row.save();
+
+    const stored = (await EvalResult.findById(row.id))!;
+    expect(
+      stored.toEvaluateResult({
+        shouldStripPromptText: false,
+        shouldStripResponseOutput: false,
+        shouldStripTestVars: true,
+        shouldStripGradingResult: false,
+        shouldStripMetadata: false,
+      }).response,
+    ).not.toHaveProperty('materializedVars');
+    await createShareableUrl(record, { silent: true });
+    const sent = sentRow();
+    expect(sent.response).not.toHaveProperty('materializedVars');
+    for (const copy of [sent.metadata!, sent.response!.metadata!]) {
+      const target = checkpointAtDepth(copy, 2).completedTargetResponses[0].response;
+      expect(target).toMatchObject({
+        output: 'target output',
+        tokenUsage: { total: 3 },
+        turns: [{ output: 'turn output' }],
+      });
+      expect(target).not.toHaveProperty('materializedVars');
+      expect(target.turns[0]).not.toHaveProperty('materializedVars');
+    }
+    expect(stored.response?.materializedVars).toEqual(materializedVars);
+  });
+
+  it('rejects an oversized row before sending repeated inlined media', async () => {
+    vi.spyOn(cloudConfig, 'isEnabled').mockReturnValue(false);
+    const errors = vi.spyOn(logger, 'error');
+    const { record, row } = await createCheckpoint('result-only');
+    const { ref } = await storeBlob(Buffer.alloc(1024 * 1024, 65), 'audio/wav', {
+      evalId: record.id,
+      kind: 'audio',
+    });
+    row.metadata.completedTargetResponses = Array.from({ length: 80 }, () => ({
+      response: { audio: { blobRef: ref } },
+    }));
+    await row.save();
+
+    await expect(createShareableUrl(record, { silent: true })).resolves.toBeNull();
+    expect(requests).toEqual([]);
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining('100 MiB share limit'));
+  });
+
+  it('bounds concurrent reads across nested Cloud checkpoint uploads', async () => {
+    vi.spyOn(cloudConfig, 'isEnabled').mockReturnValue(true);
+    const { record, row } = await createCheckpoint('result-only');
+    const entries = [];
+    for (let index = 0; index < 12; index++) {
+      const { ref } = await storeBlob(Buffer.alloc(2048, index), 'audio/wav', {
+        evalId: record.id,
+        kind: 'audio',
+      });
+      entries.push({ response: { audio: { blobRef: ref } } });
+    }
+    row.metadata = nestedMetadata(
+      {
+        metadata: {
+          interruptedStrategy: true,
+          completedTargetResponses: entries,
+        },
+      },
+      3,
+    );
+    await row.save();
+
+    const provider = getBlobStorageProvider();
+    const read = provider.getByHash.bind(provider);
+    let active = 0;
+    let peak = 0;
+    vi.spyOn(provider, 'getByHash').mockImplementation(async (digest) => {
+      peak = Math.max(peak, ++active);
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return await read(digest);
+      } finally {
+        active--;
+      }
+    });
+    await expect(createShareableUrl(record, { silent: true })).resolves.toBeTruthy();
+    expect(uploads()).toHaveLength(13);
+    expect(peak).toBeLessThanOrEqual(4);
   });
 
   it.each([

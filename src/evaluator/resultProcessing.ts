@@ -117,8 +117,10 @@ export function projectOutputMetadata<T>(
   responseMetadata: ProviderResponse['metadata'],
   testMetadata?: AtomicTestCase['metadata'],
 ): T {
+  const checkpointOutput =
+    options.checkpointOutput || asRecord(metadata)?.interruptedStrategy === true;
   const metadataIsMedia =
-    options.checkpointOutput &&
+    checkpointOutput &&
     options.stripOutput &&
     (options.inheritedMediaOutput || containsCheckpointMedia(metadata));
   let projected = metadata;
@@ -134,7 +136,7 @@ export function projectOutputMetadata<T>(
           }
         : '[output stripped]'
     ) as T;
-  } else if (options.checkpointOutput && options.stripOutput && !asRecord(metadata)) {
+  } else if (checkpointOutput && options.stripOutput && !asRecord(metadata)) {
     return stripMediaReferences(sanitizeForDb(metadata)) as T;
   } else if (options.stripOutput && metadata && responseMetadata && typeof metadata === 'object') {
     projected = Object.fromEntries(
@@ -210,6 +212,7 @@ interface ResponseProjectionOptions {
   stripMetadata: boolean;
   stripOutput: boolean;
   stripPromptText: boolean;
+  stripVars: boolean;
   checkpointOutput?: boolean;
   // An ancestor was media: child output payloads share its exclusion policy.
   inheritedMediaOutput?: boolean;
@@ -255,13 +258,16 @@ export function projectProviderResponse(
     !options.stripMetadata &&
     !options.stripOutput &&
     !options.stripPromptText &&
+    !options.stripVars &&
     response.metadata?.interruptedStrategy !== true
   ) {
     return response;
   }
 
+  const checkpointOutput =
+    options.checkpointOutput || response.metadata?.interruptedStrategy === true;
   const mediaOutput =
-    options.checkpointOutput &&
+    checkpointOutput &&
     options.stripOutput &&
     (options.inheritedMediaOutput ||
       containsCheckpointMedia(response, {
@@ -272,8 +278,11 @@ export function projectProviderResponse(
   // unrelated diagnostics and the inputs of sibling checkpoint entries.
   const inheritedMediaOutput =
     options.inheritedMediaOutput || extractBlobHashesFromValue(response).length > 0;
-  const childOptions =
-    mediaOutput && inheritedMediaOutput ? { ...options, inheritedMediaOutput: true } : options;
+  const childOptions = {
+    ...options,
+    checkpointOutput,
+    inheritedMediaOutput: mediaOutput && inheritedMediaOutput,
+  };
 
   let projectedResponse: ProviderResponse & { turns?: unknown } = options.stripMetadata
     ? (({ metadata: _metadata, ...rest }) => rest)(response)
@@ -291,7 +300,10 @@ export function projectProviderResponse(
   if (options.stripPromptText && 'prompt' in projectedResponse) {
     projectedResponse.prompt = '[prompt stripped]';
   }
-  if (options.checkpointOutput && options.stripOutput) {
+  if (options.stripVars) {
+    delete projectedResponse.materializedVars;
+  }
+  if (checkpointOutput && options.stripOutput) {
     if (mediaOutput) {
       // Direct media records may contain unknown inline payload aliases. Retain
       // only declared inputs, controls, and independently projected children.
@@ -978,7 +990,6 @@ function mapCompletedTargetResponses<T>(
   if (record?.interruptedStrategy !== true) {
     return metadata;
   }
-  assertCheckpointBounds(metadata);
   if (!Array.isArray(record.completedTargetResponses)) {
     return projectUnsupported && 'completedTargetResponses' in record
       ? ({
@@ -1238,6 +1249,7 @@ export function redactSensitiveResultFieldsForDb<
   gradingResult: G;
   metadata: M;
 } {
+  assertCheckpointBounds(fields.metadata, fields.response);
   return {
     response: sanitizeResponseForDb(fields.response),
     gradingResult: sanitizeGradingResultForDb(fields.gradingResult),
@@ -1287,18 +1299,19 @@ export function sanitizeResultForJsonlArtifact<T extends object>(
   } = stripFlags;
 
   const artifactResult = serializeResultProviderRefs(result) as T & Record<string, unknown>;
-  assertCheckpointBounds(artifactResult.metadata);
-  assertCheckpointBounds(asRecord(artifactResult.response)?.metadata);
+  assertCheckpointBounds(artifactResult.metadata, artifactResult.response);
   const redacted = redactSensitiveResultFieldsForDb({
     response: sanitizeForDb(artifactResult.response as ProviderResponse | null | undefined),
     gradingResult: sanitizeForDb(artifactResult.gradingResult),
     metadata: sanitizeForDb(artifactResult.metadata),
   });
-  const response = projectProviderResponse(redacted.response ?? undefined, {
+  const responseProjection = {
     stripMetadata: shouldStripMetadata,
     stripOutput: shouldStripResponseOutput,
     stripPromptText: shouldStripPromptText,
-  });
+    stripVars: shouldStripTestVars,
+  };
+  const response = projectProviderResponse(redacted.response ?? undefined, responseProjection);
 
   return {
     ...result,
@@ -1344,11 +1357,7 @@ export function sanitizeResultForJsonlArtifact<T extends object>(
       ? {}
       : projectOutputMetadata(
           redacted.metadata,
-          {
-            stripMetadata: shouldStripMetadata,
-            stripOutput: shouldStripResponseOutput,
-            stripPromptText: shouldStripPromptText,
-          },
+          responseProjection,
           redacted.response?.metadata,
           (artifactResult.testCase as AtomicTestCase | undefined)?.metadata,
         ),

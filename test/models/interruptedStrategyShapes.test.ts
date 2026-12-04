@@ -1041,5 +1041,8 @@ describe('imported checkpoint boundaries', () => {
     for (const metadata of [nested, wide]) {
       expect(() => sanitizeResultForJsonlArtifact({ metadata })).toThrow('checkpoint exceeds');
     }
+    expect(() =>
+      sanitizeResultForJsonlArtifact({ response: { turns: [{ metadata: nested }] } }),
+    ).toThrow('checkpoint exceeds');
   });
 });

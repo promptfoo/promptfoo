@@ -3,6 +3,7 @@ import { extractAndStoreResultMedia, isBlobStorageEnabled } from '../blobs/extra
 import { getDb } from '../database/index';
 import { evalResultsTable, evalsTable } from '../database/tables';
 import { parseEnvBool } from '../envars';
+import { assertCheckpointBounds } from '../evaluator/checkpointMetadata';
 import {
   getStripFlags,
   persistRepeatMetadata,
@@ -463,6 +464,7 @@ export default class EvalResult {
   }
 
   toEvaluateResult(stripFlags = getStripFlags()): EvaluateResult {
+    assertCheckpointBounds(this.metadata, this.response);
     const {
       shouldStripPromptText,
       shouldStripResponseOutput,
@@ -471,11 +473,13 @@ export default class EvalResult {
       shouldStripMetadata,
     } = stripFlags;
 
-    const response = projectProviderResponse(this.response, {
+    const responseProjection = {
       stripMetadata: shouldStripMetadata,
       stripOutput: shouldStripResponseOutput,
       stripPromptText: shouldStripPromptText,
-    });
+      stripVars: shouldStripTestVars,
+    };
+    const response = projectProviderResponse(this.response, responseProjection);
 
     const prompt = projectPrompt(this.prompt, shouldStripPromptText);
 
@@ -532,11 +536,7 @@ export default class EvalResult {
         ? {}
         : projectOutputMetadata(
             this.metadata,
-            {
-              stripMetadata: shouldStripMetadata,
-              stripOutput: shouldStripResponseOutput,
-              stripPromptText: shouldStripPromptText,
-            },
+            responseProjection,
             this.response?.metadata,
             this.testCase.metadata,
           ),

@@ -358,28 +358,24 @@ async function externalizeCompletedTargetResponses<T>(
     return metadata;
   }
   let mutated = false;
-  const completedTargetResponses = await Promise.all(
-    record.completedTargetResponses.map(async (entry, index) => {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-        return entry;
-      }
-      const response = entry.response;
-      if (!response || typeof response !== 'object' || Array.isArray(response)) {
-        return entry;
-      }
-      const processed = await extractResponseBinaryData(
-        response,
-        context,
-        storeOnce,
-        `${location}.completedTargetResponses[${index}].response`,
-      );
-      if (processed === response) {
-        return entry;
-      }
-      mutated = true;
-      return { ...entry, response: processed };
-    }),
-  );
+  const completedTargetResponses = [];
+  for (const [index, entry] of record.completedTargetResponses.entries()) {
+    const response = entry?.response;
+    if (!response || typeof response !== 'object' || Array.isArray(response)) {
+      completedTargetResponses.push(entry);
+      continue;
+    }
+    const processed = await extractResponseBinaryData(
+      response,
+      context,
+      storeOnce,
+      `${location}.completedTargetResponses[${index}].response`,
+    );
+    mutated ||= processed !== response;
+    completedTargetResponses.push(
+      processed === response ? entry : { ...entry, response: processed },
+    );
+  }
   return (mutated ? { ...record, completedTargetResponses } : metadata) as T;
 }
 
@@ -591,7 +587,7 @@ export async function extractAndStoreBinaryData(
   response: ProviderResponse | null | undefined,
   context: BlobContext = {},
 ): Promise<ProviderResponse | null | undefined> {
-  assertCheckpointBounds(response?.metadata);
+  assertCheckpointBounds(undefined, response);
   const processed = await extractResponseBinaryData(
     response,
     context,
@@ -615,7 +611,7 @@ export async function extractAndStoreResultMedia<T>(
   storageEnabled: StoragePolicy = isBlobStorageEnabled(),
 ): Promise<{ response: ProviderResponse | null | undefined; metadata: T }> {
   assertCheckpointBounds(fields.metadata);
-  assertCheckpointBounds(fields.response?.metadata);
+  assertCheckpointBounds(undefined, fields.response);
   const storeOnce = createStoreOnce(context, storageEnabled);
   const response = await extractResponseBinaryData(fields.response, context, storeOnce, 'response');
   const metadata = await externalizeCompletedTargetResponses(

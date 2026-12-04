@@ -1,18 +1,37 @@
-/** Bound imported checkpoint trees before recursive projection or media IO. */
-export function assertCheckpointBounds(metadata: unknown): void {
+/** Bound owned checkpoints and their response trees before recursive processing. */
+export function assertCheckpointBounds(metadata: unknown, response?: unknown): void {
   let remainingTargets = 10_000;
-  function visit(value: unknown, depth: number) {
+
+  function assertDepth(depth: number) {
+    if (depth > 32 || remainingTargets < 0) {
+      throw new Error('Interrupted checkpoint exceeds the nesting or target limit');
+    }
+  }
+
+  function visitResponse(value: unknown, depth: number) {
+    const record = value as Record<string, unknown> | null | undefined;
+    visitMetadata(record?.metadata, depth);
+    if (Array.isArray(record?.turns)) {
+      assertDepth(depth);
+      for (const turn of record.turns) {
+        visitResponse(turn, depth + 1);
+      }
+    }
+  }
+
+  function visitMetadata(value: unknown, depth: number) {
     const record = value as Record<string, unknown> | null | undefined;
     if (record?.interruptedStrategy !== true || !Array.isArray(record.completedTargetResponses)) {
       return;
     }
     remainingTargets -= record.completedTargetResponses.length;
-    if (depth > 32 || remainingTargets < 0) {
-      throw new Error('Interrupted checkpoint exceeds the nesting or target limit');
-    }
+    assertDepth(depth);
     for (const entry of record.completedTargetResponses) {
-      visit(entry?.response?.metadata, depth + 1);
+      visitResponse(entry?.response, depth + 1);
     }
   }
-  visit(metadata, 1);
+
+  visitMetadata(metadata, 1);
+  remainingTargets = 10_000;
+  visitResponse(response, 1);
 }
