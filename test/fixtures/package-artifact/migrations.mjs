@@ -329,7 +329,9 @@ if (process.argv[2] === '--evaluate') {
     recordMigrationPhase(journal, 'supervisor-complete');
   } finally {
     // Replay before the installed-consumer harness removes its directory, including on failure.
-    replayMigrationJournal(journal);
+    // The installed-artifact harness caps this process at 60s. Leave 5s for
+    // launch overhead, returning the original failure, and forwarding output.
+    replayMigrationJournal(journal, { remainingMs: 55_000 - process.uptime() * 1000 });
   }
   console.log('Verified installed migration cleanup after child exit');
 }

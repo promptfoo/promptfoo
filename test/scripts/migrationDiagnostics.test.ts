@@ -155,11 +155,15 @@ describe('installed migration diagnostics', () => {
       '-NonInteractive',
       '-EncodedCommand',
     ]);
-    expect(Buffer.from(args[4], 'base64').toString('utf16le')).toContain(
-      'Get-WinEvent -FilterHashtable',
+    const command = Buffer.from(args[4], 'base64').toString('utf16le');
+    expect(command).toContain(
+      'Get-WinEvent -LogName Application -FilterXPath $filter -MaxEvents 20',
     );
+    expect(command).toContain("Provider[@Name='Application Error'] and EventID=1000");
+    expect(command).toContain("TimeCreated[@SystemTime >= '$start' and @SystemTime <= '$finish']");
+    expect(command).not.toContain(request.executable);
     expect(JSON.parse(options.input)).toEqual(request);
-    expect(options.timeout).toBe(3000);
+    expect(options.timeout).toBe(10_000);
     expect(options.maxBuffer).toBe(64 * 1024);
     expect(options).toHaveProperty('stdio', ['pipe', 'pipe', 'pipe']);
     expect(options).not.toHaveProperty('shell');
@@ -198,6 +202,27 @@ describe('installed migration diagnostics', () => {
       },
     });
     expect(result).toEqual({ status: 'unavailable', reason: 'ETIMEDOUT' });
+  });
+
+  it('uses only the remaining fixture budget and refuses an exhausted or unbounded query', () => {
+    const execute = vi.fn(() => JSON.stringify({ status: 'queried', events: [] }));
+    const options = { platform: 'win32', systemRoot: 'C:\\Windows', execute };
+    expect(diagnostics.collectCrashEvents(request, { ...options, timeoutMs: 1234 })).toEqual({
+      status: 'no-match',
+      events: [],
+    });
+    expect(execute).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(Array),
+      expect.objectContaining({ timeout: 1234 }),
+    );
+    for (const timeoutMs of [0, -1, Number.NaN, Infinity, 10_001]) {
+      expect(diagnostics.collectCrashEvents(request, { ...options, timeoutMs })).toEqual({
+        status: 'unavailable',
+        reason: 'BUDGET_EXHAUSTED',
+      });
+    }
+    expect(execute).toHaveBeenCalledOnce();
   });
 
   it('does not forward a real failed reader stderr outside the allowlisted result', () => {
@@ -363,6 +388,37 @@ console.log(JSON.stringify(result));
     expect(readCrashEvents).toHaveBeenCalledOnce();
     expect(output.join('')).toContain('"reason":"ETIMEDOUT"');
     expect(output.join('')).not.toContain('private event-reader failure');
+  });
+
+  it('preserves late native failures without spending the remaining harness cleanup budget', () => {
+    const output: string[] = [];
+    vi.spyOn(fs, 'writeSync').mockImplementation((_fd, message) => {
+      output.push(String(message));
+      return String(message).length;
+    });
+    const readCrashEvents = vi.fn(() => ({ status: 'no-match', events: [] }));
+    for (const remainingMs of [0, -100, Number.NaN, Infinity]) {
+      const journal = diagnostics.createMigrationJournal(temporary());
+      // execFileSync can report the Windows exception as a signed 32-bit value.
+      diagnostics.recordMigrationFailure(
+        journal,
+        { status: -1073741819, pid: 42 },
+        request.startedAt,
+      );
+      diagnostics.replayMigrationJournal(journal, { readCrashEvents, remainingMs });
+      expect(fs.existsSync(path.dirname(journal))).toBe(false);
+    }
+    expect(readCrashEvents).not.toHaveBeenCalled();
+    expect(output.join('')).toContain('"statusHex":"0xc0000005"');
+    expect(output.join('')).toContain('"reason":"BUDGET_EXHAUSTED"');
+    expect(output.join('')).not.toContain('"status":"no-match"');
+
+    const journal = diagnostics.createMigrationJournal(temporary());
+    diagnostics.recordMigrationFailure(journal, { status: 0xc0000005, pid: 42 }, request.startedAt);
+    diagnostics.replayMigrationJournal(journal, { readCrashEvents, remainingMs: 1234.5 });
+    expect(readCrashEvents).toHaveBeenCalledWith(expect.objectContaining({ pid: 42 }), {
+      timeoutMs: 1234,
+    });
   });
 
   it.runIf(process.platform === 'win32')(

@@ -6,6 +6,7 @@ import path from 'node:path';
 
 const MAX_JOURNAL_BYTES = 64 * 1024;
 const MAX_NATIVE_BYTES = 64 * 1024 * 1024;
+const MAX_QUERY_MS = 10_000;
 const phases = new Set([
   'seed-start',
   'seed-imported',
@@ -61,7 +62,10 @@ export function createMigrationJournal(consumerDir) {
   return journal;
 }
 
-export function replayMigrationJournal(journal, { readCrashEvents = collectCrashEvents } = {}) {
+export function replayMigrationJournal(
+  journal,
+  { readCrashEvents = collectCrashEvents, remainingMs = MAX_QUERY_MS } = {},
+) {
   try {
     const size = fs.statSync(journal).size;
     if (size > MAX_JOURNAL_BYTES) {
@@ -78,13 +82,22 @@ export function replayMigrationJournal(journal, { readCrashEvents = collectCrash
         // The supervisor has finished. Optional event lookup cannot consume its cleanup deadline.
         let result;
         try {
-          result = readCrashEvents({
-            pid: record.childPid,
-            startedAt: record.startedAt,
-            finishedAt: record.finishedAt,
-            executable: process.execPath,
-            consumerRoot: path.dirname(path.dirname(journal)),
-          });
+          const timeoutMs = Number.isFinite(remainingMs)
+            ? Math.min(MAX_QUERY_MS, Math.floor(remainingMs))
+            : 0;
+          result =
+            timeoutMs > 0
+              ? readCrashEvents(
+                  {
+                    pid: record.childPid,
+                    startedAt: record.startedAt,
+                    finishedAt: record.finishedAt,
+                    executable: process.execPath,
+                    consumerRoot: path.dirname(path.dirname(journal)),
+                  },
+                  { timeoutMs },
+                )
+              : { status: 'unavailable', reason: 'BUDGET_EXHAUSTED' };
         } catch (error) {
           result = { status: 'unavailable', reason: errorCode(error) };
         }
@@ -307,9 +320,10 @@ const eventQuery = `
 $ErrorActionPreference = 'Stop'
 $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
 try {
-  $start = [DateTimeOffset]::Parse($request.startedAt).UtcDateTime
-  $finish = [DateTimeOffset]::Parse($request.finishedAt).UtcDateTime.AddSeconds(1)
-  $events = Get-WinEvent -FilterHashtable @{LogName='Application';ProviderName='Application Error';Id=1000;StartTime=$start;EndTime=$finish} -MaxEvents 20
+  $start = [DateTimeOffset]::Parse($request.startedAt).UtcDateTime.ToString('o')
+  $finish = [DateTimeOffset]::Parse($request.finishedAt).UtcDateTime.AddSeconds(1).ToString('o')
+  $filter = "*[System[Provider[@Name='Application Error'] and EventID=1000 and TimeCreated[@SystemTime >= '$start' and @SystemTime <= '$finish']]]"
+  $events = Get-WinEvent -LogName Application -FilterXPath $filter -MaxEvents 20
   $rows = @()
   foreach ($event in $events) {
     $data = @{}
@@ -335,6 +349,7 @@ export function collectCrashEvents(
     platform = process.platform,
     systemRoot = process.env.SystemRoot || process.env.WINDIR,
     execute = execFileSync,
+    timeoutMs = MAX_QUERY_MS,
   } = {},
 ) {
   if (platform !== 'win32') {
@@ -357,6 +372,9 @@ export function collectCrashEvents(
   if (!systemRoot || !path.win32.isAbsolute(systemRoot)) {
     return { status: 'unavailable', reason: 'SYSTEM_ROOT' };
   }
+  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_QUERY_MS) {
+    return { status: 'unavailable', reason: 'BUDGET_EXHAUSTED' };
+  }
   try {
     const output = execute(
       path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
@@ -371,7 +389,9 @@ export function collectCrashEvents(
         input: JSON.stringify(request),
         encoding: 'utf8',
         stdio: ['pipe', 'pipe', 'pipe'],
-        timeout: 3000,
+        // Include cold Windows PowerShell startup in this optional lookup budget.
+        // Replay runs after supervised migration cleanup, outside its 45s deadline.
+        timeout: timeoutMs,
         maxBuffer: 64 * 1024,
         windowsHide: true,
       },
