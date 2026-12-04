@@ -221,6 +221,8 @@ describe('retry command', () => {
       const jsonlOutputPath = path.join(os.tmpdir(), `promptfoo-retry-${artifactId}.JSONL`);
       const jsonOutputPath = path.join(os.tmpdir(), `promptfoo-retry-${artifactId}.json`);
       const configPath = path.join(os.tmpdir(), `promptfoo-retry-${artifactId}.yaml`);
+      const providerPath = path.join(os.tmpdir(), `promptfoo-retry-${artifactId}.mjs`);
+      const cleanupMarker = path.join(os.tmpdir(), `promptfoo-retry-${artifactId}.cleanup`);
       const prompt = { raw: 'Hello {{name}}', label: 'Hello {{name}}' };
       const evalRecord = await Eval.create(
         {
@@ -254,10 +256,19 @@ describe('retry command', () => {
         `${JSON.stringify({ id: staleResultId, error: 'stale error' })}\n`,
       );
       fs.writeFileSync(
+        providerPath,
+        `import { appendFileSync } from 'node:fs';
+        export default class {
+          id() { return 'echo'; }
+          async callApi(prompt) { return { output: prompt }; }
+          cleanup() { appendFileSync(${JSON.stringify(cleanupMarker)}, 'closed\\n'); }
+        }`,
+      );
+      fs.writeFileSync(
         configPath,
         [
           'providers:',
-          '  - echo',
+          `  - ${JSON.stringify(providerPath)}`,
           'prompts:',
           `  - "${prompt.raw}"`,
           'tests:',
@@ -280,6 +291,7 @@ describe('retry command', () => {
 
       try {
         await retryCommand(evalRecord.id, { config: configPath });
+        expect(fs.readFileSync(cleanupMarker, 'utf8')).toBe('closed\n');
 
         const rows = fs
           .readFileSync(jsonlOutputPath, 'utf8')
@@ -314,6 +326,8 @@ describe('retry command', () => {
         fs.rmSync(jsonlOutputPath, { force: true });
         fs.rmSync(jsonOutputPath, { force: true });
         fs.rmSync(configPath, { force: true });
+        fs.rmSync(providerPath, { force: true });
+        fs.rmSync(cleanupMarker, { force: true });
       }
     });
 

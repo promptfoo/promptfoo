@@ -1,6 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import logger from '../logger';
+import { isApiProvider } from '../types/providers';
+
+import type { ApiProvider, ProvidersConfig } from '../types/providers';
 
 interface CleanupProvider {
   shutdown(): Promise<void>;
@@ -26,6 +29,7 @@ interface ProviderState {
   users: Set<EvaluationScope>;
   resources: Set<ResourceState>;
   activeCalls: number;
+  callerOwned: boolean;
   cleanupRequested: boolean;
   cleanup?: Promise<void>;
   processCleanup?: Promise<void>;
@@ -152,36 +156,86 @@ export class ProviderRegistry {
         state.activeCalls--;
         this.activeCalls.delete(finished);
         finish();
-        const cleanup = this.maybeCleanupProvider(state);
-        for (const resource of state.resources) {
-          void this.maybeReleaseResource(
-            resource,
-            resource.resource === provider ? cleanup : undefined,
-          );
-        }
+        this.releaseIfIdle(state);
       }
     });
   }
 
-  /** The CLI owns its loaded targets; the eventual provider call waits for any earlier cleanup. */
+  private releaseIfIdle(state: ProviderState) {
+    const cleanup = this.maybeCleanupProvider(state);
+    for (const resource of state.resources) {
+      void this.maybeReleaseResource(
+        resource,
+        resource.resource === state.provider ? cleanup : undefined,
+      );
+    }
+  }
+
+  /** Reserve supplied instances before loading and enroll new targets before further setup. */
+  async loadTargets(
+    configured: ProvidersConfig,
+    load: () => Promise<ApiProvider[]>,
+  ): Promise<ApiProvider[]> {
+    const scope = this.evaluation.getStore();
+    if (!scope) {
+      return load();
+    }
+    for (const provider of Array.isArray(configured) ? configured : [configured]) {
+      if (isApiProvider(provider)) {
+        // A factory can return this same instance in another run. Supplying it explicitly
+        // takes precedence over pending evaluation cleanup for the provider identity.
+        const state = this.getProvider(provider);
+        state.callerOwned = true;
+        state.cleanupRequested = false;
+        this.ownedProviders.delete(state);
+        if (scope.active) {
+          void this.claimProvider(scope, state);
+        }
+      }
+    }
+    const providers = await load();
+    for (const provider of providers) {
+      this.ownProvider(provider);
+    }
+    return providers;
+  }
+
+  hasCleanupOwner(provider: IdleCleanupProvider): boolean {
+    const state = this.providers.get(provider);
+    return Boolean(
+      state?.callerOwned || state?.cleanupRequested || state?.cleanup || state?.processCleanup,
+    );
+  }
+
+  ownProvider(provider: IdleCleanupProvider) {
+    const scope = this.evaluation.getStore();
+    if (!scope) {
+      return;
+    }
+    const state = this.getProvider(provider);
+    if (state.callerOwned) {
+      return;
+    }
+    state.cleanupRequested = true;
+    this.ownedProviders.add(state);
+    if (this.processShuttingDown) {
+      void this.forceProviderCleanup(state);
+    } else if (scope.active) {
+      this.ensureShutdownHandlers();
+      void this.claimProvider(scope, state);
+    } else {
+      // A concurrent load may finish after another setup step failed.
+      this.releaseIfIdle(state);
+    }
+  }
+
+  /** The CLI owns its loaded targets except explicitly supplied instances. */
   async cleanupWhenIdle(
     providers: Iterable<IdleCleanupProvider>,
     signal?: AbortSignal,
   ): Promise<void> {
-    const scope = this.evaluation.getStore();
-    if (!scope?.active) {
-      return;
-    }
     for (const provider of providers) {
-      const state = this.getProvider(provider);
-      state.cleanupRequested = true;
-      this.ownedProviders.add(state);
-      if (this.processShuttingDown) {
-        void this.forceProviderCleanup(state);
-      } else {
-        this.ensureShutdownHandlers();
-        void this.claimProvider(scope, state);
-      }
+      this.ownProvider(provider);
     }
     signal?.throwIfAborted();
   }
@@ -438,6 +492,7 @@ export class ProviderRegistry {
         users: new Set(),
         resources: new Set(),
         activeCalls: 0,
+        callerOwned: false,
         cleanupRequested: false,
       };
       this.providers.set(provider, state);

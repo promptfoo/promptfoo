@@ -20,6 +20,52 @@ function deferred() {
   return { promise, resolve };
 }
 
+it.each([false, true])(
+  'leaves a shared provider open when an overlapping evaluation borrows it (borrowerFinishesFirst=%s)',
+  async (borrowerFinishesFirst) => {
+    const registry = new ProviderRegistry(false);
+    const provider = {
+      id: () => 'shared',
+      callApi: async () => ({ output: 'ok' }),
+      cleanup: vi.fn(),
+    };
+    const finishOwner = deferred();
+    const finishBorrower = deferred();
+    const owned = deferred();
+    const borrowed = deferred();
+    const owner = registry.withEvaluation(async () => {
+      await registry.loadTargets(['shared'], async () => [provider]);
+      owned.resolve();
+      await finishOwner.promise;
+    });
+    await owned.promise;
+    const borrower = registry.withEvaluation(async () => {
+      await registry.loadTargets([provider], async () => {
+        borrowed.resolve();
+        await finishBorrower.promise;
+        return [provider];
+      });
+      await registry.useProvider(provider);
+    });
+    try {
+      await borrowed.promise;
+      if (borrowerFinishesFirst) {
+        finishBorrower.resolve();
+        await borrower;
+      } else {
+        finishOwner.resolve();
+        await owner;
+      }
+      expect(provider.cleanup).not.toHaveBeenCalled();
+    } finally {
+      finishOwner.resolve();
+      finishBorrower.resolve();
+      await Promise.all([owner, borrower]);
+    }
+    expect(provider.cleanup).not.toHaveBeenCalled();
+  },
+);
+
 it('keeps the registry reusable across nonterminal beforeExit events', async () => {
   const events = ['beforeExit', 'SIGINT', 'SIGTERM'] as const;
   const existing = new Map(events.map((event) => [event, new Set(process.rawListeners(event))]));
