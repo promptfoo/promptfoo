@@ -4,6 +4,8 @@ import {
   trackAdditionalGenerationProvider,
   trackGenerationTokenUsage,
 } from '../../src/redteam/generationTokenUsage';
+import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
+import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import { createEmptyTokenUsage } from '../../src/util/tokenUsageUtils';
 
 import type { ApiProvider, TokenUsage } from '../../src/types/index';
@@ -13,6 +15,100 @@ function createProvider(callApi: ApiProvider['callApi']): ApiProvider {
 }
 
 describe('generation token usage', () => {
+  it.each([
+    { accountingFirst: false, cached: false },
+    { accountingFirst: true, cached: false },
+    { accountingFirst: false, cached: true },
+    { accountingFirst: true, cached: true },
+  ])(
+    'records one call with accountingFirst=$accountingFirst and cached=$cached',
+    async ({ accountingFirst, cached }) => {
+      const usage: TokenUsage = {};
+      const response = {
+        output: 'Hello, world.',
+        cached,
+        tokenUsage: { total: 23, prompt: 14, completion: 9, numRequests: 1 },
+      };
+      const callApi = vi.fn().mockResolvedValue(response);
+      const source = createProvider(callApi);
+      const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+      const provider = accountingFirst
+        ? wrapProviderWithRateLimiting(trackGenerationTokenUsage(source, usage), registry)
+        : trackGenerationTokenUsage(wrapProviderWithRateLimiting(source, registry), usage);
+
+      try {
+        expect(await provider.callApi('Say hello.')).toBe(response);
+        expect(callApi).toHaveBeenCalledExactlyOnceWith(
+          'Say hello.',
+          undefined,
+          expect.objectContaining({ onResponseHeaders: expect.any(Function) }),
+        );
+        expect(Object.values(registry.getMetrics())).toMatchObject([
+          { totalRequests: 1, retriedRequests: 0 },
+        ]);
+        expect(usage).toMatchObject({ total: 23, prompt: 14, completion: 9, numRequests: 1 });
+        expect(usage.cached ?? 0).toBe(cached ? 23 : 0);
+        expect(usage.incurredTokenUsage ?? usage).toMatchObject({
+          total: cached ? 0 : 23,
+          prompt: cached ? 0 : 14,
+          completion: cached ? 0 : 9,
+          numRequests: cached ? 0 : 1,
+        });
+        expect(response).toEqual({
+          output: 'Hello, world.',
+          cached,
+          tokenUsage: { total: 23, prompt: 14, completion: 9, numRequests: 1 },
+        });
+      } finally {
+        registry.dispose();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'counts both attempts with accounting inside the scheduler and a cached=%s retry',
+    async (cached) => {
+      const usage: TokenUsage = {};
+      const throttled = {
+        error: 'Rate limited',
+        metadata: { http: { status: 429, headers: { 'retry-after-ms': '1000' } } },
+        tokenUsage: { total: 2, prompt: 2, completion: 0, numRequests: 1 },
+      };
+      const success = {
+        output: 'Hello',
+        cached,
+        tokenUsage: { total: 3, prompt: 2, completion: 1, numRequests: 1 },
+      };
+      const callApi = vi.fn().mockResolvedValueOnce(throttled).mockResolvedValueOnce(success);
+      const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+      const source = { ...createProvider(callApi), config: { maxRetries: 1 } };
+      // The scheduler returns the final response as-is after a 429 retry.
+      const provider = wrapProviderWithRateLimiting(
+        trackGenerationTokenUsage(source, usage),
+        registry,
+      );
+      vi.useFakeTimers();
+      try {
+        const response = provider.callApi('Say hello');
+        await vi.runAllTimersAsync();
+        expect(await response).toBe(success);
+        expect(callApi).toHaveBeenCalledTimes(2);
+        expect(Object.values(registry.getMetrics())).toMatchObject([
+          { totalRequests: 1, retriedRequests: 1 },
+        ]);
+        const logical = { total: 5, prompt: 4, completion: 1, numRequests: 2 };
+        expect(usage).toMatchObject(logical);
+        expect(usage.cached ?? 0).toBe(cached ? 3 : 0);
+        const incurred = usage.incurredTokenUsage ?? usage;
+        expect(incurred).toMatchObject(cached ? throttled.tokenUsage : logical);
+        expect(incurred.cached ?? 0).toBe(0);
+      } finally {
+        registry.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('preserves cached generation in the logical footprint without incurring usage', async () => {
     const usage: TokenUsage = {};
     const provider = trackGenerationTokenUsage(
