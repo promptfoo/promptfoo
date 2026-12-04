@@ -16,12 +16,14 @@ type DataRecord = {
 type WordNetInstance = {
   lookup(word: string, callback: (results: DataRecord[]) => void): void;
 };
+type NaturalDependencies = {
+  stemmer: Stemmer;
+  WordNet: new () => WordNetInstance;
+};
 
 const naturalRange = '^8.2.6';
 const installHelp = optionalPackageInstallHint(`npm install promptfoo natural@${naturalRange}`);
-
-let PorterStemmer: Stemmer | undefined;
-let WordNet: (new () => WordNetInstance) | undefined;
+let naturalDependencies: NaturalDependencies | undefined;
 
 // Native dynamic import resolves from the deployed bundle. Do not embed the
 // build directory or load the unrelated database clients in Natural's root.
@@ -34,31 +36,35 @@ function loadNatural(
     : import(/* webpackIgnore: true */ specifier);
 }
 
-async function ensureNaturalPackage(): Promise<void> {
-  if (PorterStemmer && WordNet) {
-    return;
+async function loadNaturalDependencies(): Promise<NaturalDependencies | string> {
+  if (naturalDependencies) {
+    return naturalDependencies;
   }
 
+  let version: string;
   try {
-    const {
+    ({
       default: { version },
-    } = await loadNatural('package.json');
-    if (!semverSatisfies(version, naturalRange)) {
-      throw new Error(`METEOR requires natural@${naturalRange}; found ${version}. ${installHelp}`);
-    }
-    const [stemmers, wordnet] = await Promise.all([
-      loadNatural('lib/natural/stemmers/index.js'),
-      loadNatural('lib/natural/wordnet/index.js'),
-    ]);
-    // In native ESM the CommonJS module is always available as the default.
-    PorterStemmer = ('default' in stemmers ? stemmers.default : stemmers).PorterStemmer;
-    WordNet = ('default' in wordnet ? wordnet.default : wordnet).WordNet;
+    } = await loadNatural('package.json'));
   } catch (error) {
     if (isMissingPackageImportError(error, 'natural')) {
-      throw new Error(`METEOR requires natural@${naturalRange}. ${installHelp}`);
+      return `METEOR requires natural@${naturalRange}. ${installHelp}`;
     }
     throw error;
   }
+  if (!semverSatisfies(version, naturalRange)) {
+    return `METEOR requires natural@${naturalRange}; found ${version}. ${installHelp}`;
+  }
+
+  const [stemmers, wordnet] = await Promise.all([
+    loadNatural('lib/natural/stemmers/index.js'),
+    loadNatural('lib/natural/wordnet/index.js'),
+  ]);
+  naturalDependencies = {
+    stemmer: ('default' in stemmers ? stemmers.default : stemmers).PorterStemmer,
+    WordNet: ('default' in wordnet ? wordnet.default : wordnet).WordNet,
+  };
+  return naturalDependencies;
 }
 
 type WordPair = [number, string];
@@ -112,21 +118,17 @@ function matchExactEnums(
   return [wordMatch, candidateCopy, referenceCopy];
 }
 
-async function matchStemEnums(
+function matchStemEnums(
   enumCandidateList: WordPair[],
   enumReferenceList: WordPair[],
-): Promise<[MatchPair[], WordPair[], WordPair[]]> {
-  await ensureNaturalPackage();
-  invariant(PorterStemmer, 'PorterStemmer should be loaded');
-
-  const actualStemmer = PorterStemmer;
-
+  stemmer: Stemmer,
+): [MatchPair[], WordPair[], WordPair[]] {
   // Create stemmed versions of words
   const candidateStems = enumCandidateList.map(
-    ([idx, word]) => [idx, actualStemmer.stem(word)] as [number, string],
+    ([idx, word]) => [idx, stemmer.stem(word)] as [number, string],
   );
   const referenceStems = enumReferenceList.map(
-    ([idx, word]) => [idx, actualStemmer.stem(word)] as [number, string],
+    ([idx, word]) => [idx, stemmer.stem(word)] as [number, string],
   );
 
   return matchExactEnums(candidateStems, referenceStems);
@@ -135,10 +137,8 @@ async function matchStemEnums(
 async function matchSynonymEnums(
   enumCandidateList: WordPair[],
   enumReferenceList: WordPair[],
+  WordNet: NaturalDependencies['WordNet'],
 ): Promise<MatchPair[]> {
-  await ensureNaturalPackage();
-  invariant(WordNet, 'WordNet should be loaded');
-
   const actualWordNet = new WordNet();
   const wordMatch: MatchPair[] = [];
   const referenceCopy = [...enumReferenceList];
@@ -189,6 +189,7 @@ function countChunks(matches: MatchPair[]): number {
 async function calculateSingleMeteorScore(
   reference: string[],
   candidate: string[],
+  { stemmer, WordNet }: NaturalDependencies,
   alpha: number = 0.9,
   beta: number = 3.0,
   gamma: number = 0.5,
@@ -204,13 +205,17 @@ async function calculateSingleMeteorScore(
   );
 
   // Stage 2: Stem matches
-  const [stemMatches, remainingCandidateAfterStem, remainingReferenceAfterStem] =
-    await matchStemEnums(remainingCandidate, remainingReference);
+  const [stemMatches, remainingCandidateAfterStem, remainingReferenceAfterStem] = matchStemEnums(
+    remainingCandidate,
+    remainingReference,
+    stemmer,
+  );
 
   // WordNet indexes original words, while the previous stage compares stems.
   const synonymMatches = await matchSynonymEnums(
     remainingCandidateAfterStem.map(([idx]) => enumCandidate[idx]),
     remainingReferenceAfterStem.map(([idx]) => enumReference[idx]),
+    WordNet,
   );
 
   // Combine all matches
@@ -242,19 +247,17 @@ async function calculateSingleMeteorScore(
 async function calculateMeteorScore(
   candidate: string,
   references: string[],
+  natural: NaturalDependencies,
   alpha: number = 0.9,
   beta: number = 3.0,
   gamma: number = 0.5,
 ): Promise<number> {
-  if (!candidate || references.length === 0) {
-    throw new Error('Invalid inputs');
-  }
-
   const scores = await Promise.all(
     references.map((reference) =>
       calculateSingleMeteorScore(
         reference.split(/\s+/).map((word) => word.replace(/\.+$/, '')),
         candidate.split(/\s+/).map((word) => word.replace(/\.+$/, '')),
+        natural,
         alpha,
         beta,
         gamma,
@@ -279,6 +282,14 @@ export async function handleMeteorAssertion({
   );
 
   const references = Array.isArray(renderedValue) ? renderedValue : [renderedValue];
+  if (!outputString || references.length === 0) {
+    throw new Error('Invalid inputs');
+  }
+
+  const natural = await loadNaturalDependencies();
+  if (typeof natural === 'string') {
+    return { pass: false, score: 0, reason: natural, assertion };
+  }
 
   // Get parameters from assertion or use defaults
   const meteorAssertion = assertion as unknown as MeteorAssertion;
@@ -287,7 +298,7 @@ export async function handleMeteorAssertion({
   const gamma = meteorAssertion.gamma ?? 0.5;
   const threshold = meteorAssertion.threshold ?? 0.5;
 
-  const score = await calculateMeteorScore(outputString, references, alpha, beta, gamma);
+  const score = await calculateMeteorScore(outputString, references, natural, alpha, beta, gamma);
 
   const pass = inverse ? score < threshold : score >= threshold;
 

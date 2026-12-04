@@ -16,14 +16,17 @@ afterEach(() => {
 
 describe('METEOR optional dependency compatibility', () => {
   it.each(['7.1.0', '8.1.0', '8.2.5', '9.0.0', 'invalid'])(
-    'rejects unsupported Natural %s only when METEOR is used',
+    'reports unsupported Natural %s as a failed assertion, including when negated',
     async (version) => {
       vi.resetModules();
       vi.doMock('natural/package.json', () => ({ default: { version } }));
       const { handleMeteorAssertion } = await import('../../src/assertions/meteor');
-      await expect(handleMeteorAssertion(params)).rejects.toThrow(
-        `METEOR requires natural@^8.2.6; found ${version}.`,
-      );
+      await expect(handleMeteorAssertion({ ...params, inverse: true })).resolves.toMatchObject({
+        pass: false,
+        score: 0,
+        reason: expect.stringContaining(`METEOR requires natural@^8.2.6; found ${version}.`),
+        assertion: params.assertion,
+      });
     },
   );
 

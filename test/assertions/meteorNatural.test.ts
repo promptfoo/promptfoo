@@ -1,19 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { handleMeteorAssertion } from '../../src/assertions/meteor';
 
 import type { AssertionParams } from '../../src/types/index';
 
-// Match Node's default-only CommonJS namespace while using the real NLP implementations.
-vi.mock('natural', async (importOriginal) => {
-  const natural = await importOriginal<typeof import('natural')>();
-  return { default: 'default' in natural ? natural.default : natural };
-});
-
-afterEach(() => {
-  vi.resetAllMocks();
-});
-
-describe('METEOR with the Natural CommonJS default export', () => {
+describe('METEOR with Natural', () => {
   it.each([
     {
       description: 'matches real Porter stems',

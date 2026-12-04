@@ -53,26 +53,12 @@ describe('METEOR assertion', () => {
   });
 
   it.each([
-    'METEOR requires natural@^8.2.6. Install it with: npm install promptfoo natural@^8.2.6',
-    'METEOR requires natural@^8.2.6; found 7.1.0. Install it with: npm install promptfoo natural@^8.2.6',
-  ])('should handle a rejected missing-package error: %s', async (message) => {
-    mockHandleMeteorAssertion.mockRejectedValue(new Error(message));
+    new Error('Some other error'),
+    Object.assign(new Error("Cannot find module 'natural-binding'"), { code: 'MODULE_NOT_FOUND' }),
+    new Error('METEOR requires natural@runtime: unexpected dependency error'),
+  ])('preserves unexpected handler errors: $message', async (error) => {
+    mockHandleMeteorAssertion.mockRejectedValue(error);
 
-    const result = await runAssertion(params);
-
-    expect(result.pass).toBe(false);
-    expect(result.score).toBe(0);
-    expect(result.reason).toBe(message);
-    expect(result.assertion).toBe(params.assertion);
+    await expect(runAssertion(params)).rejects.toBe(error);
   });
-
-  it.each(['Some other error', "Cannot find module 'natural-binding'"])(
-    'preserves unexpected handler errors: %s',
-    async (message) => {
-      const error = Object.assign(new Error(message), { code: 'MODULE_NOT_FOUND' });
-      mockHandleMeteorAssertion.mockRejectedValue(error);
-
-      await expect(runAssertion(params)).rejects.toBe(error);
-    },
-  );
 });

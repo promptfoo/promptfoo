@@ -11,7 +11,6 @@ import webpack from 'webpack';
 export async function withWebpackBundle<T>(
   source: URL,
   check: (exports: T) => Promise<void>,
-  unavailablePackages: string[] = [],
 ): Promise<void> {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-webpack-'));
@@ -37,9 +36,7 @@ export async function withWebpackBundle<T>(
           target: 'node',
           externals: [
             ({ request }, callback) => {
-              if (request && unavailablePackages.includes(request)) {
-                callback(new Error(`${request} is not installed in this consumer`));
-              } else if (request && !path.isAbsolute(request) && /^[a-z@]/i.test(request)) {
+              if (request && !path.isAbsolute(request) && /^[a-z@]/i.test(request)) {
                 callback(null, `commonjs ${request}`);
               } else {
                 callback();

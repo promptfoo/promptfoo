@@ -273,15 +273,8 @@ const ASSERTION_HANDLERS: Record<
   levenshtein: handleLevenshtein,
   'llm-rubric': handleLlmRubric,
   meteor: async (params: AssertionParams) => {
-    try {
-      const { handleMeteorAssertion } = await import('./meteor.js');
-      return await handleMeteorAssertion(params);
-    } catch (error) {
-      if (error instanceof Error && error.message.startsWith('METEOR requires natural@')) {
-        return { pass: false, score: 0, reason: error.message, assertion: params.assertion };
-      }
-      throw error;
-    }
+    const { handleMeteorAssertion } = await import('./meteor.js');
+    return handleMeteorAssertion(params);
   },
   'model-graded-closedqa': handleModelGradedClosedQa,
   'model-graded-factuality': handleFactuality,
