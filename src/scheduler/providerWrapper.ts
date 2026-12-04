@@ -6,9 +6,11 @@
  */
 
 import { hasFunctionToolCallValidator } from '../contracts/providers';
+import { providerRegistry } from '../providers/providerRegistry';
 import { composeResponseHeadersObservers } from '../util/fetch/responseHeadersObserver';
 import { isSafeCost, isSafeTokenCount } from '../util/numeric';
 import { parseRetryAfter } from './headerParser';
+import { getProviderCallExecutionContext } from './providerCallExecutionContext';
 import {
   getProviderResponseHeaders,
   isProviderResponseRateLimited,
@@ -139,6 +141,17 @@ export function createProviderRateLimitOptions<Result extends ProviderResponse =
           }
         }
       }
+      // Providers with transport-specific recovery guidance can attach a
+      // finite delay directly to the error instead of encoding it in text.
+      const errorRetryAfterMs = (error as (Error & { retryAfterMs?: unknown }) | undefined)
+        ?.retryAfterMs;
+      if (
+        typeof errorRetryAfterMs === 'number' &&
+        Number.isFinite(errorRetryAfterMs) &&
+        errorRetryAfterMs >= 0
+      ) {
+        return errorRetryAfterMs;
+      }
       // Try to extract from error message (some providers include it)
       const match = error?.message?.match(/\bretry after (\d+)\b/i);
       if (match) {
@@ -198,12 +211,21 @@ export function wrapProviderWithRateLimiting(
     operation: (...args: Args) => Promise<Result>,
     signalFor?: (...args: Args) => AbortSignal | undefined,
   ) => {
-    return (...args: Args): Promise<Result> =>
-      registry.execute<Result>(
+    return (...args: Args): Promise<Result> => {
+      // Legacy operations still need evaluation cancellation for queued requests and retries.
+      const abortSignal = signalFor?.(...args) ?? getProviderCallExecutionContext()?.abortSignal;
+      return registry.execute<Result>(
         provider,
-        () => operation.apply(provider, args),
-        createProviderRateLimitOptions<Result>(signalFor?.(...args)),
+        // Keep resources owned by the wrapper active until the actual attempt settles.
+        () =>
+          providerRegistry.withProvider(
+            wrappedProvider,
+            () => operation.apply(provider, args),
+            abortSignal,
+          ),
+        createProviderRateLimitOptions<Result>(abortSignal),
       );
+    };
   };
 
   const wrappedProvider: ApiProvider = {

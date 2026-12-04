@@ -18,6 +18,7 @@ import type {
   CallApiOptionsParams,
   CancellableEmbeddingProvider,
   GradingConfig,
+  ProviderCapability,
   ProviderOptions,
   ProviderResponse,
   ProviderType,
@@ -25,6 +26,13 @@ import type {
   TestCase,
   VarValue,
 } from '../types/index';
+
+const capabilityByProviderType = {
+  text: 'callApi',
+  embedding: 'callEmbeddingApi',
+  classification: 'callClassificationApi',
+  moderation: 'callModerationApi',
+} satisfies Record<ProviderType, ProviderCapability>;
 
 // These wrappers keep src/matchers' imports of the redteam layer confined to this file.
 // Inlining shouldGenerateRemote (or a context-payload helper) into similarity.ts and
@@ -293,16 +301,9 @@ export async function getAndCheckProvider(
     throw new Error(`No provider of type ${type} found for '${checkName}'`);
   }
 
-  let isValidProviderType = hasProviderCapability(matchedProvider, 'callApi');
-  if (type === 'embedding') {
-    isValidProviderType =
-      hasProviderCapability(matchedProvider, 'callEmbeddingApi') ||
-      hasProviderCapability(matchedProvider, 'callSimilarityApi');
-  } else if (type === 'classification') {
-    isValidProviderType = hasProviderCapability(matchedProvider, 'callClassificationApi');
-  } else if (type === 'moderation') {
-    isValidProviderType = hasProviderCapability(matchedProvider, 'callModerationApi');
-  }
+  const isValidProviderType: boolean =
+    hasProviderCapability(matchedProvider, capabilityByProviderType[type]) ||
+    (type === 'embedding' && hasProviderCapability(matchedProvider, 'callSimilarityApi'));
 
   if (!isValidProviderType) {
     // If the user explicitly configured a provider that doesn't match the

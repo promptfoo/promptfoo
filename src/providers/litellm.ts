@@ -70,7 +70,7 @@ abstract class LiteLLMProviderWrapper<TProvider extends LiteLLMDelegate>
 
   id(): string {
     const typePrefix = this.providerType === 'chat' ? '' : `:${this.providerType}`;
-    return this.customId || `litellm${typePrefix}:${this.modelName}`;
+    return this.customId ?? `litellm${typePrefix}:${this.modelName}`;
   }
 
   toString(): string {

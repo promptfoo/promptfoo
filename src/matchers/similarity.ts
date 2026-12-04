@@ -136,10 +136,7 @@ async function calculateProviderSimilarity(
     return similarityResp.similarity;
   }
 
-  const callEmbeddingApi = hasProviderCapability(finalProvider, 'callEmbeddingApi')
-    ? finalProvider.callEmbeddingApi
-    : undefined;
-  if (typeof callEmbeddingApi !== 'function') {
+  if (!hasProviderCapability(finalProvider, 'callEmbeddingApi')) {
     if (hasProviderCapability(finalProvider, 'callSimilarityApi')) {
       return fail(
         `Provider ${finalProvider.id()} only supports cosine similarity via callSimilarityApi`,
