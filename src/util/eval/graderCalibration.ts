@@ -97,15 +97,15 @@ function stableStringify(value: unknown, seen = new Set<object>()): string {
   }
 }
 
-// A canonical identity for one classifier occurrence in a grading result
-// tree. AssertionsResult.testResult() flattens nested component results, so
-// a classifier inside an assert-set appears twice in one tree: once as the
-// assert-set's own child and once as a shallow copy in the parent's
-// component list. The copy shares every field with the original, so a stable
-// serialization of the node's own fields (excluding its children)
-// identifies both occurrences as one. The identity is content-based, not
-// object identity: persisted results round-trip through JSON, which breaks
-// the shared references the in-memory tree has.
+// A content key for one component result, built from the node's own
+// fields (its children excluded). AssertionsResult.testResult() flattens
+// nested component results, so a classifier inside an assert-set appears
+// twice in one tree: once as the assert-set's own child and once as a
+// shallow copy in the list that holds the assert-set. The copy shares
+// every field with the original, so this key matches the two occurrences.
+// The key is content based, not object identity: persisted results
+// round-trip through JSON, which breaks the shared references the
+// in-memory tree has.
 function classifierOccurrenceKey(component: GraderCalibrationGradingResult): string {
   return stableStringify({
     assertion: component.assertion,
@@ -226,46 +226,95 @@ export class GraderCalibrationCalculator {
     if (!result.gradingResult) {
       return;
     }
-    // Component results can nest (e.g. assert-set); walk the whole tree with
-    // a visited set, as repeatStability does for its cached response check.
-    const pending = [result.gradingResult];
+    // Component results can nest (e.g. assert-set); walk the whole tree, as
+    // repeatStability does for its cached response check. The visited set
+    // guards shared references in the in-memory tree, which JSON storage
+    // would break up anyway.
     const visited = new Set<GraderCalibrationGradingResult>();
-    // One canonical occurrence per classifier per result: the flattened
-    // copy AssertionsResult.testResult() emits next to the assert-set node
-    // must not be scored (or counted as excluded) a second time. The
-    // dedup set is per result, not per calculator: the same assertion
-    // legitimately recurs across the eval's other results.
-    const seenClassifiers = new Set<string>();
-    for (let index = 0; index < pending.length; index++) {
-      const node = pending[index];
-      if (!node || typeof node !== 'object' || visited.has(node)) {
+    this.visitComponent(result.gradingResult, visited);
+  }
+
+  // Scores one genuine occurrence of an assertion: classifier assertions
+  // are scored, and classifier assertions that cannot be scored, along
+  // with inverse assertions, are counted as excluded.
+  private scoreComponentResult(node: GraderCalibrationGradingResult): void {
+    const type = node.assertion?.type;
+    if (type !== 'classifier' && type !== 'not-classifier') {
+      return;
+    }
+    // Inverse assertions are excluded: their retained distribution is
+    // over the original expected class, so neither the predicted class
+    // nor the outcome has the meaning the aggregates assume.
+    const scoredAssertion = type === 'classifier' ? scoreComponent(node) : undefined;
+    if (scoredAssertion) {
+      this.scored.push(scoredAssertion);
+    } else {
+      this.excluded++;
+    }
+  }
+
+  private visitComponent(
+    node: GraderCalibrationGradingResult,
+    visited: Set<GraderCalibrationGradingResult>,
+  ): void {
+    if (!node || typeof node !== 'object' || visited.has(node)) {
+      return;
+    }
+    visited.add(node);
+    this.scoreComponentResult(node);
+    const components = node.componentResults;
+    if (Array.isArray(components)) {
+      this.visitComponentList(components, visited);
+    }
+  }
+
+  private visitComponentList(
+    components: GraderCalibrationGradingResult[],
+    visited: Set<GraderCalibrationGradingResult>,
+  ): void {
+    // AssertionsResult.testResult() flattens each nested result into the
+    // list that holds it: the nested result is followed by a shallow copy
+    // of each of its children, with the parent assertion filled in where a
+    // child has none. A copy is a second occurrence of its child, not a
+    // separate assertion, so it is skipped here and the original is scored
+    // when the nested result is visited. The copies are counted by content
+    // key for this list only, and only as many occurrences are skipped as
+    // copies were emitted: two separate assertions that merely carry the
+    // same content are both genuine occurrences and both are scored.
+    const flattenedCopies = new Map<string, number>();
+    const nestedResults = new Set<GraderCalibrationGradingResult>();
+    for (const component of components) {
+      const children = component?.componentResults;
+      if (!Array.isArray(children)) {
         continue;
       }
-      visited.add(node);
-      const type = node.assertion?.type;
-      if (type === 'classifier' || type === 'not-classifier') {
-        const occurrenceKey = classifierOccurrenceKey(node);
-        if (!seenClassifiers.has(occurrenceKey)) {
-          seenClassifiers.add(occurrenceKey);
-          // Inverse assertions are excluded: their retained distribution is
-          // over the original expected class, so neither the predicted class
-          // nor the outcome has the meaning the aggregates assume.
-          const scoredAssertion = type === 'classifier' ? scoreComponent(node) : undefined;
-          if (scoredAssertion) {
-            this.scored.push(scoredAssertion);
-          } else {
-            this.excluded++;
-          }
+      nestedResults.add(component);
+      for (const child of children) {
+        if (!child || typeof child !== 'object') {
+          continue;
         }
-        // Otherwise this is the duplicate occurrence of an assertion already
-        // visited in this result; skip it without scoring or excluding it again.
+        const copy: GraderCalibrationGradingResult = {
+          ...child,
+          assertion: child.assertion || component.assertion,
+        };
+        const key = classifierOccurrenceKey(copy);
+        flattenedCopies.set(key, (flattenedCopies.get(key) ?? 0) + 1);
       }
-      const components = node.componentResults;
-      if (Array.isArray(components)) {
-        for (let childIndex = 0; childIndex < components.length; childIndex++) {
-          pending.push(components[childIndex]);
+    }
+    for (const component of components) {
+      if (!component || typeof component !== 'object' || visited.has(component)) {
+        continue;
+      }
+      if (!nestedResults.has(component)) {
+        const key = classifierOccurrenceKey(component);
+        const copies = flattenedCopies.get(key) ?? 0;
+        if (copies > 0) {
+          flattenedCopies.set(key, copies - 1);
+          visited.add(component);
+          continue;
         }
       }
+      this.visitComponent(component, visited);
     }
   }
 

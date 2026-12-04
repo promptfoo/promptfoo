@@ -231,6 +231,98 @@ describe('calculateGraderCalibration', () => {
     expect(summary!.brierScore).toBeCloseTo(0.4);
   });
 
+  it('scores two separate identical classifier assertions as two', () => {
+    // Two assertion positions in one test case can carry the same
+    // classifier, and a deterministic provider returns the same grading
+    // result for each. They are two evaluations, not one: with a third,
+    // different classifier the summary is 3 scored assertions and
+    // accuracy 2 / 3. Only the flattened copies testResult() emits next
+    // to a nested result are duplicate occurrences.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+
+    const gradingResult = {
+      componentResults: [
+        classifierResult('cat', { cat: 0.9, dog: 0.1 }, true, 1),
+        classifierResult('cat', { cat: 0.9, dog: 0.1 }, true, 1),
+        classifierResult('cat', { cat: 0.2, dog: 0.8 }, false, 0),
+      ],
+    };
+    // The multiplicity survives a JSON round trip: persisted results hold
+    // no shared references the calculator could lean on.
+    for (const candidate of [gradingResult, JSON.parse(JSON.stringify(gradingResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(3);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      // Brier = (0.02 + 0.02 + 1.28) / 3 = 0.44.
+      expect(summary!.brierScore).toBeCloseTo(0.44);
+    }
+  });
+
+  it('scores a standalone classifier that matches an assert-set child alongside the set', async () => {
+    // The flattened copy of the set child is skipped, but a separate
+    // top-level assertion with the same content is a genuine second
+    // evaluation: the child counts once inside the set and the standalone
+    // counts once more.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+
+    const set = new AssertionsResult({
+      parentAssertionSet: {
+        index: 0,
+        assertionSet: {
+          type: 'assert-set',
+          assert: [{ type: 'classifier', value: 'cat' }],
+        },
+      },
+    });
+    set.addResult({
+      index: 0,
+      result: classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1),
+    });
+    const setResult = await set.testResult();
+
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: setResult });
+    parent.addResult({
+      index: 1,
+      result: classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1),
+    });
+    const parentResult = await parent.testResult();
+
+    const summary = calculateGraderCalibration([{ gradingResult: parentResult }]);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(2);
+    expect(summary!.excludedAssertions).toBe(0);
+    expect(summary!.accuracy).toBeCloseTo(1);
+  });
+
   it('excludes an explicitly empty rendered label instead of scoring the template', () => {
     const summary = calculateGraderCalibration([
       {
