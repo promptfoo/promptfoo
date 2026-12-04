@@ -19,6 +19,7 @@ import { callApi } from '@app/utils/api';
 import { loadYaml } from '@promptfoo/util/yamlLoad';
 import { Check, Upload } from 'lucide-react';
 import { ErrorBoundary } from 'react-error-boundary';
+import { configHasInvalidToolSet } from './assertionValueValidation';
 import ConfigureEnvButton from './ConfigureEnvButton';
 import { InfoBox } from './InfoBox';
 import PromptsSection from './PromptsSection';
@@ -136,7 +137,10 @@ const EvaluateTestSuiteCreator = () => {
   const testCount = React.useMemo(() => countTests(config.tests), [config.tests]);
 
   const isReadyToRun =
-    normalizedProviders.length > 0 && normalizedPrompts.length > 0 && testCount > 0;
+    normalizedProviders.length > 0 &&
+    normalizedPrompts.length > 0 &&
+    testCount > 0 &&
+    !configHasInvalidToolSet(config);
 
   const setupSteps: SetupStep[] = [
     {
