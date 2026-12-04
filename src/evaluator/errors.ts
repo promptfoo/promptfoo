@@ -17,8 +17,8 @@ export class PromptSuggestionsRejectedError extends Error {
   }
 }
 
-// Retry cleanup deletes every previous error after evaluating the static seed
-// list. That list cannot reconstruct failed, dynamically proposed children.
+// Error retries use the static seed list, which cannot reconstruct failed,
+// dynamically proposed children.
 export function ticketRevisionRetryError(
   ...configs: Array<
     { plugins?: readonly (string | { id: string; config?: Record<string, unknown> })[] } | undefined
