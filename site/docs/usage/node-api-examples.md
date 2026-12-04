@@ -462,36 +462,32 @@ const results = await evaluateWithExternalData();
 
 ### Example 12: Streaming Results Processing
 
-Process evaluation results as they complete:
+Use `progressCallback` to report counts while an evaluation runs. Read individual results from the returned eval record once it finishes.
 
 ```typescript
 import { evaluate } from 'promptfoo';
 
-async function streamingEvaluation() {
-  const evalRecord = await evaluate(
-    {
-      prompts: ['Analyze: {{ text }}'],
-      providers: ['openai:chat:gpt-5.5'],
-      tests: largeTestArray, // 1000+ tests
+const evalRecord = await evaluate(
+  {
+    prompts: ['{{ city }}'],
+    providers: ['echo'],
+    tests: [
+      { description: 'France', vars: { city: 'Paris' } },
+      { description: 'Japan', vars: { city: 'Tokyo' } },
+    ],
+    defaultTest: { assert: [{ type: 'equals', value: '{{ city }}' }] },
+  },
+  {
+    progressCallback: (completed, total) => {
+      console.log(`${completed}/${total} rows completed`);
     },
-    {
-      maxConcurrency: 10,
-      onTestComplete: (result) => {
-        // Process each result as it completes
-        if (result.score >= 0.8) {
-          console.log(`✓ ${result.testCase.description ?? 'test'}: ${result.score.toFixed(2)}`);
-        } else {
-          console.log(`✗ ${result.testCase.description ?? 'test'}: ${result.score.toFixed(2)}`);
-        }
-      },
-    },
-  );
+  },
+);
 
-  const results = await evalRecord.toEvaluateSummary();
-  console.log(`\nFinal stats: ${results.stats.successes}/${results.results.length}`);
+const summary = await evalRecord.toEvaluateSummary();
+for (const result of summary.results) {
+  console.log(`${result.testCase.description}: ${result.score.toFixed(2)}`);
 }
-
-await streamingEvaluation();
 ```
 
 ---

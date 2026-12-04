@@ -37,60 +37,41 @@ async function evaluate(testSuite: EvaluateTestSuite, options?: EvaluateOptions)
 **Parameters:**
 
 - `testSuite`: Configuration object containing `prompts`, `providers`, and `tests`
-- `options`: Optional evaluation settings (caching, output, concurrency, etc.)
+- `options`: Optional execution settings (caching, concurrency, progress, etc.)
 
 **Returns:** `Eval` record. Call `toEvaluateSummary()` when you need the serializable results summary.
 
-**Example:**
+**Suite settings and runtime options:**
+
+Set `outputPath` on the suite to export results and `writeLatestResults: true` to save the eval to the local database. With persistence enabled, `sharing: true` requests a shareable URL, available on `evalRecord.shareableUrl` if sharing succeeds.
+
+The second argument controls execution. Use `cache: false` to bypass the cache for this call and `progressCallback` to report counts. The callback receives the completed count, total count, row index, execution context, and aggregate prompt metrics. Read individual results from the record after `evaluate()` resolves.
 
 ```typescript
-import { evaluate } from 'promptfoo';
+import { evaluate, type EvaluateOptions, type EvaluateTestSuite } from 'promptfoo';
 
-const evalRecord = await evaluate({
-  prompts: ['What is 2+2?'],
-  providers: ['openai:chat:gpt-5.5', 'anthropic:messages:claude-opus-5'],
-  tests: [
-    {
-      vars: { query: 'math question' },
-      assert: [
-        {
-          type: 'contains',
-          value: '4',
-          metric: 'is_correct',
-        },
-      ],
-    },
-  ],
-});
-const results = await evalRecord.toEvaluateSummary();
+const testSuite: EvaluateTestSuite = {
+  prompts: ['{{answer}}'],
+  providers: ['echo'],
+  tests: [{ vars: { answer: 'Paris' }, assert: [{ type: 'equals', value: 'Paris' }] }],
+  outputPath: 'results.json',
+  writeLatestResults: true,
+};
 
-console.log(`Passed: ${results.stats.successes}/${results.results.length}`);
-console.log(`Shareable URL: ${evalRecord.shareableUrl}`);
+const options: EvaluateOptions = {
+  cache: false,
+  maxConcurrency: 2,
+  progressCallback: (completed, total) => {
+    console.log(`${completed}/${total} rows completed`);
+  },
+};
+
+const evalRecord = await evaluate(testSuite, options);
+const summary = await evalRecord.toEvaluateSummary();
+console.log(summary.results.map(({ success, score, error }) => ({ success, score, error })));
 ```
 
-**Common Options:**
-
-```typescript
-interface EvaluateOptions {
-  // Output and format
-  outputPath?: string | string[];
-  formatOutput?: boolean;
-
-  // Evaluation behavior
-  maxConcurrency?: number;
-  nunjucksFilters?: Record<string, Function>;
-
-  // Caching
-  cache?: boolean;
-
-  // Sharing and persistence
-  sharing?: boolean;
-  writeLatestResults?: boolean;
-
-  // Progress tracking
-  onTestComplete?: (result: EvaluateResult) => void;
-}
-```
+Set `outputPath` to a local file path, a [Google Sheets URL](/docs/integrations/google-sheets/#writing-evaluation-results-to-google-sheets), or an array of destinations. Local file extensions select the export format. Google Sheets exports require Google Application Default Credentials with write access to the spreadsheet.
 
 ---
 
