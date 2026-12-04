@@ -3205,12 +3205,12 @@ describe('OpenAiAgentsApiProvider', () => {
   it('keeps a root-turn usage read that completes after a session read fails', async () => {
     vi.useFakeTimers();
     let sessionReads = 0;
+    const turnResponse = createDeferred<Response>();
     vi.mocked(fetchWithRetries).mockImplementation(async (url, options) => {
       const path = new URL(String(url)).pathname;
       const method = options?.method ?? 'GET';
       if (path.endsWith('/turns/turn_test')) {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        return json(turn);
+        return turnResponse.promise;
       }
       if (method === 'GET' && path.endsWith('/sess_test') && ++sessionReads > 1) {
         return apiError(403, 'session usage unavailable');
@@ -3219,7 +3219,8 @@ describe('OpenAiAgentsApiProvider', () => {
     });
 
     const pending = provider({ usageTimeoutMs: 1_000 }).callApi('hi');
-    await vi.advanceTimersByTimeAsync(5);
+    await vi.advanceTimersByTimeAsync(0);
+    turnResponse.resolve(json(turn));
     await expect(pending).resolves.toMatchObject({
       output: '42',
       tokenUsage: { total: usage.total_tokens },
