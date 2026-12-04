@@ -446,6 +446,36 @@ describe('App component target selector rendering', () => {
     expect(await screen.findByLabelText('240 total tokens')).toHaveTextContent('Total Tokens: 240');
   });
 
+  it('shows billed generation without reducing target cache savings', async () => {
+    const user = userEvent.setup();
+    const results = [createComponentMockResult(0, 'plugin1', true)];
+    const evalData = createComponentMockEvalData(1, results);
+    evalData.results.stats = {
+      successes: 1,
+      failures: 0,
+      errors: 0,
+      tokenUsage: {
+        total: 100,
+        prompt: 75,
+        completion: 25,
+        cached: 100,
+        numRequests: 10,
+        completionDetails: {},
+        assertions: {},
+        incurredTokenUsage: { total: 0, numRequests: 0, generation: { total: 12, numRequests: 1 } },
+      },
+    };
+    mockCallApiResponse({ data: evalData });
+    renderWithProviders(<App />);
+
+    await user.hover(await screen.findByLabelText('100 total tokens'));
+
+    const tooltip = await screen.findByRole('tooltip');
+    expect(tooltip).toHaveTextContent('Incurred Tokens: 12');
+    expect(tooltip).toHaveTextContent('Cached Savings: 100');
+    expect(tooltip).toHaveTextContent('Actual Target Requests: 0');
+  });
+
   it('shows unmetered generation requests without adding target probes or tokens', async () => {
     const user = userEvent.setup();
     const results = [createComponentMockResult(0, 'plugin1', true)];

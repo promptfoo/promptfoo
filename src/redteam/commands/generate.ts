@@ -42,7 +42,7 @@ import { printBorder, renderVarsInObject, setupEnv } from '../../util/index';
 import invariant from '../../util/invariant';
 import { promptfooCommand } from '../../util/promptfooCommand';
 import { checkRedteamProbeLimit, MONTHLY_PROBE_LIMIT } from '../../util/redteamProbeLimit';
-import { accumulateTokenUsage } from '../../util/tokenUsageUtils';
+import { accumulateTokenUsage, hasGenerationTokenUsage } from '../../util/tokenUsageUtils';
 import { isUuid } from '../../util/uuid';
 import { loadYaml } from '../../util/yamlLoad';
 import { RedteamConfigSchema, RedteamGenerateOptionsSchema } from '../../validators/redteam';
@@ -846,13 +846,19 @@ async function doGenerateRedteamInternal(
       sharing: config.sharing,
       ...(contexts && contexts.length > 0 ? { contexts } : {}),
     };
-    const generationRequestCount = generationTokenUsage.numRequests ?? 0;
-    const generation = {
-      id: options.generationRunId ?? randomUUID(),
-      generatedAt: new Date().toISOString(),
-      ...(generationRequestCount > 0 ? { tokenUsage: generationTokenUsage } : {}),
+    const tokenUsage = hasGenerationTokenUsage(generationTokenUsage)
+      ? generationTokenUsage
+      : undefined;
+    const generationMetadata = {
+      ...(tokenUsage && { generationTokenUsage: tokenUsage }),
+      generation: {
+        id: options.generationRunId ?? randomUUID(),
+        generatedAt: new Date().toISOString(),
+        ...(tokenUsage && { tokenUsage }),
+      },
     };
-    if (generationRequestCount > 0) {
+    const generationRequestCount = generationTokenUsage.numRequests ?? 0;
+    if (tokenUsage && generationRequestCount > 0) {
       const hasReportedGenerationTokens =
         (generationTokenUsage.total ?? 0) > 0 ||
         (generationTokenUsage.prompt ?? 0) > 0 ||
@@ -915,8 +921,7 @@ async function doGenerateRedteamInternal(
           ...(configPath && redteamTests.length > 0
             ? { configHash: await getConfigHash(configPath, options) }
             : { configHash: 'force-regenerate' }),
-          ...((generationTokenUsage.numRequests ?? 0) > 0 && { generationTokenUsage }),
-          generation,
+          ...generationMetadata,
           ...(pluginSeverityOverridesId ? { pluginSeverityOverridesId } : {}),
         },
       };
@@ -985,8 +990,7 @@ async function doGenerateRedteamInternal(
       existingConfig.metadata = {
         ...existingMetadata,
         configHash: await getConfigHash(configPath, options),
-        ...((generationTokenUsage.numRequests ?? 0) > 0 && { generationTokenUsage }),
-        generation,
+        ...generationMetadata,
       };
       const author = getAuthor();
       const userEmail = getUserEmail();
@@ -1028,10 +1032,7 @@ async function doGenerateRedteamInternal(
         {
           ...(options.description ? { description: options.description } : {}),
           ...(parsedConfig.data.frameworks && { redteam: updatedRedteamConfig }),
-          metadata: {
-            ...((generationTokenUsage.numRequests ?? 0) > 0 ? { generationTokenUsage } : {}),
-            generation,
-          },
+          metadata: generationMetadata,
           tests: redteamTests,
         },
         'redteam.yaml',
