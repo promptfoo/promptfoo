@@ -10,7 +10,7 @@ Share your eval results with others using the `share` command or the web interfa
 
 Sharing uploads the snapshot needed to view an eval. That snapshot may contain prompts, test vars, model outputs, traces, metadata, configuration, media, and other results. Depending on your Cloud account and config, evals may also be shared automatically.
 
-Saved `PROMPTFOO_STRIP_*` settings also apply to shared results and traces. They remove the fields each setting names; they do not disable sharing or remove sensitive content from other fields. See the [security policy](https://github.com/promptfoo/promptfoo/blob/main/SECURITY.md) for details.
+Saved `PROMPTFOO_STRIP_*` settings also apply to shared results and traces. Each setting removes specific fields. Shared snapshots can still contain sensitive data in other fields. See the [security policy](https://github.com/promptfoo/promptfoo/blob/main/SECURITY.md) for details.
 
 ## Quick Start (Cloud)
 
@@ -172,11 +172,9 @@ For multi-tenant environments, reducing the chunk size on the client is usually 
 
 ## Disabling Sharing
 
-Use `--no-share` to stop sharing for one eval or model-audit run. For evals, `sharing: false` disables automatic sharing unless `--share` or `commandLineOptions.share: true` explicitly enables it. To share later, sign in to Cloud or configure a self-hosted destination.
-
-Set `PROMPTFOO_DISABLE_SHARING=true` in the process environment to block eval, model-audit, and associated media uploads. Eval options and environment overrides cannot lift this restriction. Media remains available locally for sharing later.
-
 ### Disable for One Eval
+
+Use `--no-share` for one eval or model-audit run.
 
 ```sh
 promptfoo eval --no-share
@@ -184,11 +182,15 @@ promptfoo eval --no-share
 
 ### Disable via Configuration
 
+Set `sharing: false` to disable automatic eval sharing. An explicit `--share` or `commandLineOptions.share: true` takes precedence.
+
 ```yaml title="promptfooconfig.yaml"
 sharing: false
 ```
 
 ### Disable via Environment Variable
+
+Set `PROMPTFOO_DISABLE_SHARING=true` in the process environment to block eval and model-audit sharing, including associated media uploads. Eval environment files and suite `env` settings can also disable sharing for the invocation. A later override cannot lift a restriction. Media remains available locally.
 
 ```sh
 export PROMPTFOO_DISABLE_SHARING=true

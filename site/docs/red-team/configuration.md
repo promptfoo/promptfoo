@@ -119,7 +119,7 @@ For multi-input testing, define `inputs` on the target/provider rather than unde
 
 ### Target output data handling
 
-Strategies that support `excludeTargetOutputFromAgenticAttackGeneration` use it to limit target-response content in follow-up prompts. It does not make a run local-only: GOAT failure extraction, optional unblocking, and remote graders can still receive target responses. A local `redteam.provider`, a local grader, and `PROMPTFOO_DISABLE_REMOTE_GENERATION=true` do not prevent hosted-only strategies such as `indirect-web-pwn` from sending generation context remotely. These settings do not disable [sharing](/docs/usage/sharing/#disabling-sharing), telemetry, or other configured network calls.
+Strategies that support `excludeTargetOutputFromAgenticAttackGeneration` use it to limit target-response content in follow-up prompts. GOAT failure extraction, optional unblocking, and remote graders can still receive target responses. Hosted features such as `indirect-web-pwn` can send generation context to Promptfoo even with a local `redteam.provider`, a local grader, and `PROMPTFOO_DISABLE_REMOTE_GENERATION=true`. Manage [sharing](/docs/usage/sharing/#disabling-sharing) and telemetry separately.
 
 ### Framework Filtering
 
