@@ -287,43 +287,48 @@ export function accumulateAttackerTokenUsage(
   });
 }
 
-/** Record one strategy grading task while retaining all model usage reported for that task. */
+/** Record one grading task and retain its reported model usage. */
 export function accumulateGradingResponseTokenUsage(
   target: TokenUsage,
-  response: { cached?: boolean; tokenUsage?: Partial<TokenUsage> } | undefined,
+  response: { cached?: boolean; error?: string; tokenUsage?: Partial<TokenUsage> } | undefined,
 ): void {
   if (!response) {
     return;
   }
 
+  const { cached, error, tokenUsage } = response;
+  const reportedIncurredUsage = tokenUsage?.incurredTokenUsage;
   const reportedTotal =
-    response.tokenUsage?.total ??
-    (response.tokenUsage?.prompt ?? 0) + (response.tokenUsage?.completion ?? 0);
-  const cachedTokens = response.tokenUsage?.cached ?? 0;
+    tokenUsage?.total ?? (tokenUsage?.prompt ?? 0) + (tokenUsage?.completion ?? 0);
+  const cachedTokens = tokenUsage?.cached ?? 0;
   const cachedResponse =
-    response.cached === true ||
-    (response.tokenUsage?.numRequests === 0 && reportedTotal <= cachedTokens);
+    cached === true ||
+    (cached === undefined &&
+      !reportedIncurredUsage &&
+      tokenUsage?.numRequests === 0 &&
+      cachedTokens > 0 &&
+      reportedTotal <= cachedTokens);
 
-  const logicalUsage = {
-    ...response.tokenUsage,
-    ...(cachedResponse && reportedTotal === 0 && cachedTokens > 0 && { total: cachedTokens }),
-    ...(cachedResponse && { cached: Math.max(cachedTokens, reportedTotal) }),
-    numRequests: 1,
-  };
-  const incurredUsage = cachedResponse
-    ? createEmptyAssertions()
-    : {
-        ...(response.tokenUsage?.incurredTokenUsage ?? response.tokenUsage),
-        numRequests: 1,
-      };
+  // A sparse preflight rejection explicitly reports zero requests. An all-zero
+  // normalized usage record can also follow a request that failed.
+  const preflightFailure =
+    Boolean(error) && tokenUsage?.numRequests === 0 && Object.keys(tokenUsage).length === 1;
+  const incurredAssertions =
+    cachedResponse || preflightFailure
+      ? createEmptyAssertions()
+      : reportedIncurredUsage && {
+          ...reportedIncurredUsage,
+          numRequests: reportedIncurredUsage.numRequests === 0 ? 0 : 1,
+        };
 
   accumulateTokenUsage(target, {
-    assertions: logicalUsage,
-    ...((target.incurredTokenUsage ||
-      response.tokenUsage?.incurredTokenUsage ||
-      cachedResponse) && {
-      incurredTokenUsage: { assertions: incurredUsage },
-    }),
+    assertions: {
+      ...tokenUsage,
+      ...(cachedResponse && reportedTotal === 0 && cachedTokens > 0 && { total: cachedTokens }),
+      ...(cachedResponse && { cached: Math.max(cachedTokens, reportedTotal) }),
+      numRequests: 1,
+    },
+    ...(incurredAssertions && { incurredTokenUsage: { assertions: incurredAssertions } }),
   });
 }
 
