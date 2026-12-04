@@ -166,7 +166,14 @@ describe('VVAH example provider', () => {
     await finish(report, run);
     expect(await resultPromise).toMatchObject({
       output: JSON.stringify(report),
-      tokenUsage: { prompt: 150, completion: 20, total: 170, cached: 50, numRequests: 4 },
+      tokenUsage: {
+        prompt: 150,
+        completion: 20,
+        total: 170,
+        cached: 50,
+        numRequests: 4,
+        completionDetails: { cacheReadInputTokens: 50, cacheCreationInputTokens: 30 },
+      },
       cost: 0.01,
       metadata: { version: '1.3.0', usage: { cache_write_tokens: 30 } },
     });
@@ -219,6 +226,8 @@ describe('VVAH example provider', () => {
     'src/app.py ',
     '\ud800.py',
     'NUL.txt',
+    'NUL .txt',
+    'src/COM1  .py',
     'CONIN$',
     'CONOUT$.txt',
     ...['COM', 'LPT'].flatMap((device) =>
@@ -415,17 +424,36 @@ describe('VVAH example provider', () => {
     expect((await pending).tokenUsage).toBeUndefined();
   });
 
-  it.each([null, {}, { finding: null }, { finding: {} }])(
-    'rejects an invalid finding %j',
-    async (entry) => {
-      const pending = provider().callApi(prompt);
-      await finish({ findings: [entry] });
-      const result = await pending;
-      expect(result.error).toContain('invalid finding');
-      expect(result.output).toBeUndefined();
-      expect(result.tokenUsage?.total).toBe(170);
-    },
-  );
+  it.each([null, undefined])('preserves findings with an unclassified CWE (%s)', async (cwe) => {
+    const pending = provider().callApi(prompt);
+    const report = {
+      findings: [
+        { finding: { title: 'Unclassified finding', cwe } },
+        { finding: { title: 'SQL injection', cwe: 'CWE-89' } },
+      ],
+    };
+    await finish(report);
+    const result = await pending;
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe(JSON.stringify(report));
+  });
+
+  it.each([
+    null,
+    {},
+    { finding: null },
+    { finding: [] },
+    { finding: 123 },
+    { finding: { cwe: 89 } },
+    { finding: { cwe: ' ' } },
+  ])('rejects an invalid finding %j', async (entry) => {
+    const pending = provider().callApi(prompt);
+    await finish({ findings: [entry] });
+    const result = await pending;
+    expect(result.error).toContain('invalid finding');
+    expect(result.output).toBeUndefined();
+    expect(result.tokenUsage?.total).toBe(170);
+  });
 
   it('rejects missing scan artifacts even after a zero exit code', async () => {
     const resultPromise = provider().callApi(prompt);
