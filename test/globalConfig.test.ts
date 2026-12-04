@@ -56,6 +56,22 @@ describe('Global Config', () => {
 
   const mockConfig = { id: 'test-id', account: { email: 'test@example.com' } };
 
+  function expectConfigWrite(contents: unknown) {
+    if (process.platform === 'win32') {
+      expect(fs.writeFileSync).toHaveBeenLastCalledWith(
+        expect.stringContaining('promptfoo.yaml'),
+        contents,
+        { mode: 0o600 },
+      );
+    } else {
+      expect(fs.writeFileSync).toHaveBeenLastCalledWith(123, contents);
+      expect(fs.renameSync).toHaveBeenLastCalledWith(
+        expect.stringMatching(/\.promptfoo-.*\.tmp$/),
+        expect.stringContaining('promptfoo.yaml'),
+      );
+    }
+  }
+
   describe('readGlobalConfig', () => {
     describe('when config file exists', () => {
       beforeEach(() => {
@@ -95,11 +111,7 @@ describe('Global Config', () => {
         expect(isValidUUID(result.id!)).toBe(true);
         expect(result.account).toEqual(configWithoutId.account);
         // Should have written the config with the new ID
-        expect(fs.writeFileSync).toHaveBeenCalledWith(
-          expect.stringContaining('promptfoo.yaml'),
-          expect.stringContaining(`id: ${result.id}`),
-          expect.objectContaining({ mode: 0o600 }),
-        );
+        expectConfigWrite(expect.stringContaining(`id: ${result.id}`));
       });
     });
 
@@ -115,11 +127,7 @@ describe('Global Config', () => {
 
         expect(fs.existsSync).toHaveBeenCalledTimes(1);
         expect(fs.writeFileSync).toHaveBeenCalledTimes(1);
-        expect(fs.writeFileSync).toHaveBeenCalledWith(
-          expect.stringContaining('promptfoo.yaml'),
-          expect.any(String),
-          expect.objectContaining({ mode: 0o600 }),
-        );
+        expectConfigWrite(expect.any(String));
         expect(result).toEqual({ id: expect.any(String) });
         expect(result.id).toBeDefined();
         expect(typeof result.id).toBe('string');
@@ -159,11 +167,7 @@ describe('Global Config', () => {
         ...mockConfig,
       });
 
-      expect(fs.writeFileSync).toHaveBeenCalledWith(
-        expect.stringContaining('promptfoo.yaml'),
-        expect.stringContaining('account:'),
-        expect.objectContaining({ mode: 0o600 }),
-      );
+      expectConfigWrite(expect.stringContaining('account:'));
     });
   });
 
@@ -198,11 +202,7 @@ describe('Global Config', () => {
 
       globalConfig.writeGlobalConfigPartial(partialConfig);
 
-      expect(fs.writeFileSync).toHaveBeenCalledWith(
-        expect.stringContaining('promptfoo.yaml'),
-        expect.not.stringContaining('apiKey: old-key'),
-        expect.objectContaining({ mode: 0o600 }),
-      );
+      expectConfigWrite(expect.not.stringContaining('apiKey: old-key'));
     });
 
     it('should update specific keys while preserving others', () => {

@@ -16,35 +16,45 @@ const CONFIG_FILE_MODE = 0o600;
 export function writeGlobalConfig(config: GlobalConfig): void {
   const file = path.join(getConfigDirectoryPath(true), 'promptfoo.yaml');
   const contents = yaml.dump(config);
-  if (process.platform === 'win32' || !config.cloud?.apiKey) {
+  if (process.platform === 'win32') {
     fs.writeFileSync(file, contents, { mode: CONFIG_FILE_MODE });
     return;
   }
 
-  // Replace the file so a reader holding an old, permissive inode cannot read a new key.
+  // Replace the file so readers see a complete config and a reader holding an old,
+  // permissive inode cannot read a new key.
   const existing = fs.statSync(file, { throwIfNoEntry: false });
   if (!existing && fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
-    throw new Error('Create the global config symlink target before saving credentials.');
+    if (config.cloud?.apiKey) {
+      throw new Error('Create the global config symlink target before saving credentials.');
+    }
+    fs.writeFileSync(file, contents, { mode: CONFIG_FILE_MODE });
+    return;
   }
   const target = existing ? fs.realpathSync(file) : file;
   if (existing) {
     if (!existing.isFile()) {
-      throw new Error('The global config must be a regular file to save credentials.');
+      throw new Error('The global config must be a regular file.');
     }
     fs.accessSync(target, fs.constants.W_OK);
   }
   const temporary = path.join(path.dirname(target), `.promptfoo-${crypto.randomUUID()}.tmp`);
-  const fd = fs.openSync(
-    temporary,
-    'wx',
-    existing ? existing.mode & CONFIG_FILE_MODE : CONFIG_FILE_MODE,
-  );
+  const mode = existing
+    ? existing.mode & (config.cloud?.apiKey ? CONFIG_FILE_MODE : 0o777)
+    : CONFIG_FILE_MODE;
+  const fd = fs.openSync(temporary, 'wx', CONFIG_FILE_MODE);
   try {
     try {
-      if (existing && existing.uid !== process.geteuid?.()) {
-        fs.fchownSync(fd, existing.uid, existing.gid);
+      if (existing) {
+        const temporaryFile = fs.fstatSync(fd);
+        if (existing.uid !== temporaryFile.uid || existing.gid !== temporaryFile.gid) {
+          fs.fchownSync(fd, existing.uid, existing.gid);
+        }
       }
       fs.writeFileSync(fd, contents);
+      if (mode !== CONFIG_FILE_MODE) {
+        fs.fchmodSync(fd, mode);
+      }
     } finally {
       fs.closeSync(fd);
     }
@@ -92,25 +102,42 @@ function restrictLegacyConfig(fd: number): void {
   }
 }
 
+/** Read the latest configuration before applying this caller's changes. */
+export function updateGlobalConfig(update: (config: GlobalConfig) => undefined | false): void {
+  const config = readGlobalConfig();
+  if (update(config) !== false) {
+    writeGlobalConfig(config);
+  }
+}
+
+/** Reset email verification whenever the address changes. */
+export function updateAccountEmail(config: GlobalConfig, email?: string): void {
+  const account = (config.account ??= {});
+  if (email) {
+    if (account.email !== email) {
+      account.emailValidated = false;
+      account.emailNeedsValidation = true;
+    }
+    account.email = email;
+  } else {
+    delete account.email;
+    delete account.emailValidated;
+    delete account.emailNeedsValidation;
+  }
+}
+
 /**
  * Merges the top-level keys into existing config.
  * @param partialConfig New keys to merge into the existing config.
  */
 export function writeGlobalConfigPartial(partialConfig: Partial<GlobalConfig>): void {
-  const currentConfig = readGlobalConfig();
-  // Create a shallow copy of the current config
-  const updatedConfig: GlobalConfig = { ...currentConfig };
-
-  // Use Object.entries for better type safety
-  Object.entries(partialConfig).forEach(([key, value]) => {
-    if (value !== undefined && value !== null) {
-      // Type assertion: we know key is valid from partialConfig, and value matches the key's type
-      (updatedConfig as Record<string, unknown>)[key] = value;
-    } else {
-      // Remove the property if value is falsy
-      delete (updatedConfig as Record<string, unknown>)[key];
+  updateGlobalConfig((config) => {
+    for (const [key, value] of Object.entries(partialConfig)) {
+      if (value !== undefined && value !== null) {
+        (config as Record<string, unknown>)[key] = value;
+      } else {
+        delete (config as Record<string, unknown>)[key];
+      }
     }
   });
-
-  writeGlobalConfig(updatedConfig);
 }

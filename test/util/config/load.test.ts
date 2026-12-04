@@ -243,6 +243,7 @@ describe('combineConfigs', () => {
   });
 
   afterEach(() => {
+    vi.mocked(fs.statSync).mockReset();
     vi.restoreAllMocks();
   });
 
