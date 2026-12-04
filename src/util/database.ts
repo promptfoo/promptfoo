@@ -36,6 +36,7 @@ import {
 } from './sanitizer';
 import {
   getCachedStandaloneEvals,
+  getStandaloneEvalCacheGeneration,
   getStandaloneEvalCacheKey,
   setCachedStandaloneEvals,
 } from './standaloneEvalCache';
@@ -333,6 +334,102 @@ export async function deleteAllEvals(): Promise<void> {
   notifyEvaluationsDeleted();
 }
 
+type HistoryEval = Pick<
+  typeof evalsTable.$inferSelect,
+  'description' | 'createdAt' | 'isRedteam' | 'prompts'
+> & {
+  evalId: string;
+  datasetId: string | null;
+  linkedPromptIds: string;
+  legacyResult?: EvaluateSummaryV2;
+};
+
+type HistoryPluginRow = { pluginId?: string; outputs: (boolean | undefined)[] };
+
+async function loadHistoryPluginRows(db: Awaited<ReturnType<typeof getDb>>, evalIds: string[]) {
+  const pluginRows = new Map<string, Map<number, HistoryPluginRow>>();
+  if (evalIds.length === 0) {
+    return pluginRows;
+  }
+
+  const rows = await db
+    .select({
+      evalId: evalResultsTable.evalId,
+      testIdx: evalResultsTable.testIdx,
+      promptIdx: evalResultsTable.promptIdx,
+      pluginId: sql`${evalResultsTable.testCase} -> ${'$.metadata.pluginId'}`.mapWith(
+        (value: string): unknown => JSON.parse(value),
+      ),
+      success: evalResultsTable.success,
+    })
+    .from(evalResultsTable)
+    .where(inArray(evalResultsTable.evalId, evalIds))
+    // Results are written in insertion order. Keep that order when collapsing repeated cells.
+    .orderBy(evalResultsTable.evalId, sql`rowid`)
+    .all();
+  for (const row of rows) {
+    let evalRows = pluginRows.get(row.evalId);
+    if (!evalRows) {
+      evalRows = new Map();
+      pluginRows.set(row.evalId, evalRows);
+    }
+    let testRow = evalRows.get(row.testIdx);
+    if (!testRow) {
+      testRow = { pluginId: row.pluginId ? String(row.pluginId) : undefined, outputs: [] };
+      evalRows.set(row.testIdx, testRow);
+    }
+    // Match table reconstruction: the first result supplies test metadata, while the
+    // last result for a repeated cell supplies its final verdict.
+    testRow.outputs[row.promptIdx] = row.success;
+  }
+  return pluginRows;
+}
+
+function expandHistoryEval(result: HistoryEval, pluginRows: HistoryPluginRow[]): StandaloneEval[] {
+  const { description, createdAt, evalId, datasetId, isRedteam, legacyResult } = result;
+  const prompts = legacyResult ? (legacyResult.table?.head.prompts ?? []) : (result.prompts ?? []);
+  const rows: HistoryPluginRow[] = legacyResult
+    ? (legacyResult.table?.body ?? []).map((row) => ({
+        pluginId: row.test.metadata?.pluginId ? String(row.test.metadata.pluginId) : undefined,
+        outputs: row.outputs.map((output) => output?.pass),
+      }))
+    : pluginRows;
+  const linkedIds = new Set<string>(JSON.parse(result.linkedPromptIds));
+
+  return prompts.map((col, index) => {
+    const counts = new Map<string, { pass: number; fail: number }>();
+    for (const row of rows) {
+      const isPass = row.outputs[index];
+      if (row.pluginId && isPass !== undefined) {
+        const count = counts.get(row.pluginId) ?? { pass: 0, fail: 0 };
+        count.pass += isPass ? 1 : 0;
+        count.fail += isPass ? 0 : 1;
+        counts.set(row.pluginId, count);
+      }
+    }
+    const promptId =
+      [
+        col.id,
+        generateIdFromPrompt(col),
+        // Older writers hashed even an empty label when an authored ID was present.
+        col.id && col.label === '' ? sha256('') : undefined,
+      ].find((id) => id && linkedIds.has(id)) ?? null;
+
+    return {
+      evalId,
+      description,
+      promptId,
+      datasetId,
+      createdAt,
+      isRedteam,
+      pluginPassCount: Object.fromEntries([...counts].map(([id, count]) => [id, count.pass])),
+      pluginFailCount: Object.fromEntries([...counts].map(([id, count]) => [id, count.fail])),
+      ...col,
+      uuid: crypto.randomUUID(),
+    };
+  });
+}
+
 export async function getStandaloneEvals({
   limit = DEFAULT_QUERY_LIMIT,
   tag,
@@ -349,6 +446,7 @@ export async function getStandaloneEvals({
     return cachedResult;
   }
 
+  const cacheGeneration = getStandaloneEvalCacheGeneration();
   const db = await getDb();
   const results = await db
     .select({
@@ -358,6 +456,10 @@ export async function getStandaloneEvals({
       prompts: evalsTable.prompts,
       config: evalsTable.config,
       createdAt: evalsTable.createdAt,
+      linkedPromptIds: sql<string>`(
+        SELECT json_group_array(${evalsToPromptsTable.promptId}) FROM ${evalsToPromptsTable}
+        WHERE ${evalsToPromptsTable.evalId} = ${evalsTable.id}
+      )`,
       datasetId: sql<string | null>`(
         SELECT ${evalsToDatasetsTable.datasetId} FROM ${evalsToDatasetsTable}
         WHERE ${evalsToDatasetsTable.evalId} = ${evalsTable.id} LIMIT 1
@@ -389,134 +491,40 @@ export async function getStandaloneEvals({
     .limit(limit)
     .all();
 
-  const legacyResults = new Map(
-    results.flatMap((result) =>
-      result.results && typeof result.results === 'object' && 'table' in result.results
-        ? [[result.evalId, result.results as EvaluateSummaryV2] as const]
-        : [],
-    ),
-  );
-  type PluginRow = { pluginId?: string; outputs: (boolean | undefined)[] };
-  const pluginRows = new Map<string, Map<number, PluginRow>>();
-  const promptIds = new Map<string, Set<string>>();
+  const standaloneEvals: StandaloneEval[] = [];
 
   // Fetch only history's inputs in batches, rather than reconstructing complete result files
   // (including responses and traces) separately for each evaluation.
   const batchSize = 500;
   for (let offset = 0; offset < results.length; offset += batchSize) {
-    const batch = results.slice(offset, offset + batchSize);
-    const links = await db
-      .select({ evalId: evalsToPromptsTable.evalId, promptId: evalsToPromptsTable.promptId })
-      .from(evalsToPromptsTable)
-      .where(
-        inArray(
-          evalsToPromptsTable.evalId,
-          batch.map((result) => result.evalId),
-        ),
-      )
-      .all();
-    for (const link of links) {
-      let ids = promptIds.get(link.evalId);
-      if (!ids) {
-        ids = new Set();
-        promptIds.set(link.evalId, ids);
-      }
-      ids.add(link.promptId);
-    }
-
+    const batch = results
+      .slice(offset, offset + batchSize)
+      .map(({ results: stored, ...evalRow }) => ({
+        ...evalRow,
+        legacyResult:
+          stored && typeof stored === 'object' && 'table' in stored
+            ? (stored as EvaluateSummaryV2)
+            : undefined,
+      }));
     const normalizedIds = batch
       .filter(
-        (result) =>
-          !legacyResults.has(result.evalId) &&
-          !getStripFlags(result.config.env).shouldStripMetadata,
+        ({ legacyResult, config }) =>
+          !legacyResult && !getStripFlags(config.env).shouldStripMetadata,
       )
       .map((result) => result.evalId);
-    if (normalizedIds.length === 0) {
-      continue;
-    }
-    const rows = await db
-      .select({
-        evalId: evalResultsTable.evalId,
-        testIdx: evalResultsTable.testIdx,
-        promptIdx: evalResultsTable.promptIdx,
-        pluginId: sql<
-          string | null
-        >`json_extract(${evalResultsTable.testCase}, ${'$.metadata.pluginId'})`,
-        success: evalResultsTable.success,
-      })
-      .from(evalResultsTable)
-      .where(inArray(evalResultsTable.evalId, normalizedIds))
-      .all();
-    for (const row of rows) {
-      let evalRows = pluginRows.get(row.evalId);
-      if (!evalRows) {
-        evalRows = new Map();
-        pluginRows.set(row.evalId, evalRows);
+    const pluginRows = await loadHistoryPluginRows(db, normalizedIds);
+    for (const result of batch) {
+      for (const row of expandHistoryEval(result, [
+        ...(pluginRows.get(result.evalId)?.values() ?? []),
+      ])) {
+        standaloneEvals.push(row);
       }
-      let testRow = evalRows.get(row.testIdx);
-      if (!testRow) {
-        testRow = { pluginId: row.pluginId ?? undefined, outputs: [] };
-        evalRows.set(row.testIdx, testRow);
-      }
-      // Match table reconstruction: the first result supplies test metadata, while the
-      // last result for a repeated cell supplies its final verdict.
-      testRow.outputs[row.promptIdx] = row.success;
     }
   }
 
-  const standaloneEvals = results.flatMap((result) => {
-    const { description, createdAt, evalId, datasetId, isRedteam } = result;
-    const legacyResult = legacyResults.get(evalId);
-    const prompts = legacyResult
-      ? (legacyResult.table?.head.prompts ?? [])
-      : (result.prompts ?? []);
-    const rows: PluginRow[] = legacyResult
-      ? (legacyResult.table?.body ?? []).map((row) => ({
-          pluginId: row.test.metadata?.pluginId,
-          outputs: row.outputs.map((output) => output?.pass),
-        }))
-      : [...(pluginRows.get(evalId)?.values() ?? [])];
-    const linkedIds = promptIds.get(evalId);
-
-    return prompts.map((col, index) => {
-      const counts = new Map<string, { pass: number; fail: number }>();
-      for (const row of rows) {
-        const isPass = row.outputs[index];
-        if (row.pluginId && isPass !== undefined) {
-          const count = counts.get(row.pluginId) ?? { pass: 0, fail: 0 };
-          count.pass += isPass ? 1 : 0;
-          count.fail += isPass ? 0 : 1;
-          counts.set(row.pluginId, count);
-        }
-      }
-      const promptId =
-        [
-          col.id,
-          generateIdFromPrompt(col),
-          // Older writers hashed even an empty label when an authored ID was present.
-          col.id && col.label === '' ? sha256('') : undefined,
-        ].find((id) => id && linkedIds?.has(id)) ?? null;
-
-      return {
-        evalId,
-        description,
-        promptId,
-        datasetId,
-        createdAt,
-        isRedteam,
-        pluginPassCount: Object.fromEntries([...counts].map(([id, count]) => [id, count.pass])),
-        pluginFailCount: Object.fromEntries([...counts].map(([id, count]) => [id, count.fail])),
-        ...col,
-      };
-    });
-  });
-
-  // Ensure each row has a UUID as the `id` and `evalId` properties are not unique!
-  const withUUIDs = standaloneEvals.map((eval_) => ({
-    ...eval_,
-    uuid: crypto.randomUUID(),
-  }));
-
-  setCachedStandaloneEvals(cacheKey, withUUIDs);
-  return withUUIDs;
+  // An in-flight read must not restore cache entries cleared by a mutation.
+  if (cacheGeneration === getStandaloneEvalCacheGeneration()) {
+    setCachedStandaloneEvals(cacheKey, standaloneEvals);
+  }
+  return standaloneEvals;
 }

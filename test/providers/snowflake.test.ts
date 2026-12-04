@@ -103,7 +103,7 @@ describe('Snowflake Cortex Provider', () => {
       mockProcessEnv({ SNOWFLAKE_API_KEY: 'test-key' });
     });
 
-    it.each([undefined, ''])(
+    it.each([undefined, '', '  '])(
       'rejects a missing API key (%s) without dispatching',
       async (apiKey) => {
         const restoreEnv = mockProcessEnv({ SNOWFLAKE_API_KEY: apiKey });

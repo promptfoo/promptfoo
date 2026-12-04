@@ -122,6 +122,7 @@ describe('gateway provider config handling', () => {
       expect((provider as typeof provider & { getApiUrl(): string }).getApiUrl()).toBe(
         'https://proxy.example.com/v1',
       );
+      expect(provider).toHaveProperty('config.apiBaseUrl', undefined);
     });
 
     it('honors an explicit apiBaseUrl instead of rebuilding it from domain/namespace', async () => {
@@ -151,12 +152,15 @@ describe('gateway provider config handling', () => {
       expect(provider).toHaveProperty('config.apiKeyEnvar', 'CDP_TOKEN');
     });
 
-    it('does not fall back to the ambient domain when the scoped domain is empty', async () => {
-      vi.stubEnv('CDP_DOMAIN', 'process.example.com');
-      await expect(
-        loadApiProvider('cloudera:my-model', { options: { env: { CDP_DOMAIN: '' } } }),
-      ).rejects.toThrow(/Cloudera provider requires a domain/);
-    });
+    it.each(['', '  '])(
+      'rejects a blank scoped domain (%j) without falling back',
+      async (domain) => {
+        vi.stubEnv('CDP_DOMAIN', 'process.example.com');
+        await expect(
+          loadApiProvider('cloudera:my-model', { options: { env: { CDP_DOMAIN: domain } } }),
+        ).rejects.toThrow(/Cloudera provider requires a domain/);
+      },
+    );
 
     it('reads a scoped domain and token after config validation', async () => {
       vi.stubEnv('CDP_DOMAIN', 'process.example.com');

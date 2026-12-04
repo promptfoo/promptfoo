@@ -137,11 +137,16 @@ describe('getStandaloneEvals', () => {
   it('counts completed plugin results by column, including sparse and repeated result cells', async () => {
     const prompts = [completedPrompt, { ...completedPrompt, provider: 'other-provider' }];
     const eval_ = await Eval.create({}, renderedPrompts, { completedPrompts: prompts });
-    const addResult = (testIdx: number, promptIdx: number, success: boolean) =>
+    const addResult = (
+      testIdx: number,
+      promptIdx: number,
+      success: boolean,
+      pluginId: string | boolean = 'plugin-a',
+    ) =>
       eval_.addResult({
         promptIdx,
         testIdx,
-        testCase: { metadata: { pluginId: 'plugin-a' } },
+        testCase: { metadata: { pluginId } },
         promptId: generateIdFromPrompt(completedPrompt),
         provider: { id: prompts[promptIdx].provider },
         prompt: renderedPrompts[0],
@@ -159,15 +164,16 @@ describe('getStandaloneEvals', () => {
       });
     await addResult(0, 0, false);
     await addResult(0, 1, true);
-    await addResult(0, 0, true);
+    await addResult(0, 0, true, 'later-result-plugin');
     await addResult(1, 1, false);
+    await addResult(2, 1, false, true);
 
     const rows = await getStandaloneEvals();
     expect(rows).toHaveLength(2);
     expect(rows[0].pluginPassCount).toEqual({ 'plugin-a': 1 });
     expect(rows[0].pluginFailCount).toEqual({ 'plugin-a': 0 });
-    expect(rows[1].pluginPassCount).toEqual({ 'plugin-a': 1 });
-    expect(rows[1].pluginFailCount).toEqual({ 'plugin-a': 1 });
+    expect(rows[1].pluginPassCount).toEqual({ 'plugin-a': 1, true: 0 });
+    expect(rows[1].pluginFailCount).toEqual({ 'plugin-a': 1, true: 1 });
   });
 
   it('preserves legacy table prompts, authored IDs, and plugin counts', async () => {
@@ -265,6 +271,21 @@ describe('getStandaloneEvals', () => {
     },
   );
 
+  it('does not cache a history read invalidated while its queries are in progress', async () => {
+    await createEvalWithPrompts({});
+    const queries = vi
+      .spyOn(DrizzleLogWriter.prototype, 'write')
+      .mockImplementationOnce(() => clearStandaloneEvalCache());
+    try {
+      expect(await getStandaloneEvals()).toHaveLength(1);
+      expect(getCachedStandaloneEvals(getStandaloneEvalCacheKey())).toBeUndefined();
+      expect(await getStandaloneEvals()).toHaveLength(1);
+      expectStandaloneHistoryCached();
+    } finally {
+      queries.mockRestore();
+    }
+  });
+
   it('keeps history query count bounded as the number of evaluations grows', async () => {
     await createEvalWithPrompts({});
     const queries = vi.spyOn(DrizzleLogWriter.prototype, 'write');
@@ -278,7 +299,7 @@ describe('getStandaloneEvals', () => {
       const rows = await getStandaloneEvals();
       expect(rows).toHaveLength(6);
       expect(queries.mock.calls.length).toBe(singleEvalQueries);
-      expect(queries.mock.calls.length).toBeLessThanOrEqual(3);
+      expect(queries.mock.calls.length).toBeLessThanOrEqual(2);
     } finally {
       queries.mockRestore();
     }

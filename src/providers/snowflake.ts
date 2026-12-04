@@ -134,8 +134,8 @@ export class SnowflakeCortexProvider extends OpenAiChatCompletionProvider {
     if (authorization === '') {
       throw new Error('Snowflake Authorization header must be nonempty');
     }
-    const apiKey = authorization ? undefined : this.getApiKey();
-    if (this.requiresApiKey() && !apiKey && !authorization) {
+    const apiKey = authorization ? undefined : this.getApiKey()?.trim();
+    if (!authorization && !apiKey && this.requiresApiKey()) {
       throw new Error(this.getMissingApiKeyErrorMessage());
     }
 
