@@ -121,14 +121,8 @@ export async function addLayerTestCases(
             ? remaining
             : { id: remaining.id, config: remaining.config },
         );
-      const providerId = getAttackProviderFullId(stepObj.id.replace('promptfoo:redteam:', ''));
-      const persistProvider = [
-        'promptfoo:redteam:crescendo',
-        'promptfoo:redteam:custom',
-        'promptfoo:redteam:iterative',
-        'promptfoo:redteam:iterative:meta',
-        'promptfoo:redteam:iterative:tree',
-      ].includes(providerId);
+      // The other registered adapters that persist a generation provider do so themselves.
+      const persistProvider = actionId === 'jailbreak' || actionId === 'jailbreak:meta';
       const scanId = crypto.randomUUID();
       const label = typeof config?.label === 'string' ? config.label : undefined;
       const strategyId = getStrategyId(stepObj.id, perTurnLayers, label);
@@ -139,9 +133,7 @@ export async function addLayerTestCases(
         applicable.map(async (originalTest) => {
           const options: Record<string, unknown> = {
             scanId,
-            ...(persistProvider
-              ? withPersistableGenerationProvider(stepObj.config || {}, runtimeContext)
-              : stepObj.config),
+            ...stepObj.config,
             ...remoteGenerationContextPayload(
               typeof config?.targetId === 'string' ? config.targetId : undefined,
             ),
@@ -150,15 +142,16 @@ export async function addLayerTestCases(
           const [test] = await action(
             [originalTest.vars ? originalTest : { ...originalTest, vars: {} }],
             injectVar,
-            options,
+            persistProvider ? withPersistableGenerationProvider(options, runtimeContext) : options,
             actionId,
             runtimeContext,
           );
           // Layers retain explicit step inputs; plugin metadata does not enable provider inputs.
           const providerConfig = (test.provider as ProviderOptions).config!;
-          delete providerConfig.inputs;
-          if (Object.prototype.hasOwnProperty.call(options, 'inputs')) {
+          if (Object.hasOwn(options, 'inputs')) {
             providerConfig.inputs = options.inputs;
+          } else {
+            delete providerConfig.inputs;
           }
           return {
             ...test,

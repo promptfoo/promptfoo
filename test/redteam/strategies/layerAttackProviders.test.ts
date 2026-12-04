@@ -130,6 +130,16 @@ describe('registered layer attack adapters', () => {
     expect(await layer([sequence, standalone], { steps: ['hydra'] })).toEqual([]);
   });
 
+  it('shares one generated scan ID across Hydra cases', async () => {
+    const results = await layer([example, example], { steps: ['hydra'] });
+
+    expect(crypto.randomUUID).toHaveBeenCalledTimes(1);
+    expect(results.map((test) => (test.provider as ProviderOptions).config?.scanId)).toEqual([
+      '00000000-0000-4000-8000-000000000001',
+      '00000000-0000-4000-8000-000000000001',
+    ]);
+  });
+
   it('uses step plugin targets ahead of outer targets', async () => {
     const harmful = { ...example, metadata: { ...example.metadata, pluginId: 'harmful:hate' } };
     const tests = [example, harmful];
@@ -243,11 +253,16 @@ describe('registered layer attack adapters', () => {
   );
 
   it('preserves an explicit attack scan ID and generation provider', async () => {
+    const getGenerationProvider = vi.fn().mockReturnValueOnce('echo');
+    const config = {
+      scanId: 'existing-scan',
+      get redteamProvider() {
+        return getGenerationProvider();
+      },
+    };
     const [result] = await layer(
       [example],
-      {
-        steps: [{ id: 'crescendo', config: { scanId: 'existing-scan', redteamProvider: 'echo' } }],
-      },
+      { steps: [{ id: 'crescendo', config }] },
       {
         generationProviderSelection: {
           provider: { id: () => 'runtime-only', callApi: vi.fn(async () => ({ output: '' })) },
@@ -257,6 +272,7 @@ describe('registered layer attack adapters', () => {
       },
     );
 
+    expect(getGenerationProvider).toHaveBeenCalledTimes(1);
     expect(result.provider).toEqual(
       expect.objectContaining({
         config: expect.objectContaining({ scanId: 'existing-scan', redteamProvider: 'echo' }),

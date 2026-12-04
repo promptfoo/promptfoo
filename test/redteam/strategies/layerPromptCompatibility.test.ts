@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../../src/providers/index';
-import RedteamIterativeProvider from '../../../src/redteam/providers/iterative';
 import { runMetaAgentRedteam } from '../../../src/redteam/providers/iterativeMeta';
-import RedteamIterativeTreeProvider from '../../../src/redteam/providers/iterativeTree';
 import { redteamProviderManager } from '../../../src/redteam/providers/shared';
 import * as runtimeTransform from '../../../src/redteam/shared/runtimeTransform';
 import { loadStrategy, Strategies } from '../../../src/redteam/strategies/index';
@@ -123,8 +121,8 @@ async function attack(
             maxBacktracks: 0,
             stateful: true,
             maxDepth: 1,
-            branchingFactor: 1,
-            maxAttempts: 5,
+            branchingFactor: expectTransformFailure ? 3 : 1,
+            maxAttempts: expectTransformFailure ? 2 : 5,
           },
         },
         ...(overlap ? ['base64'] : []),
@@ -173,15 +171,13 @@ async function attack(
       perTurnLayers: providerConfig.config!._perTurnLayers,
     });
   } else {
-    const provider =
-      step === 'jailbreak'
-        ? new RedteamIterativeProvider(providerConfig.config!)
-        : step === 'jailbreak:tree'
-          ? new RedteamIterativeTreeProvider(providerConfig.config!)
-          : await loadApiProvider(providerConfig.id!, { options: providerConfig });
+    const provider = await loadApiProvider(providerConfig.id!, { options: providerConfig });
     const result = await provider.callApi('Synthetic initial prompt', context);
     if (expectTransformFailure) {
-      expect(result).toMatchObject({ error: expect.stringMatching(/required transforms/) });
+      expect(result).toMatchObject({
+        error: expect.stringMatching(/required transforms/),
+        metadata: { attempts: 2, stopReason: 'MAX_ATTEMPTS' },
+      });
       expect(targetCalls).toHaveLength(0);
       return;
     }
