@@ -1,9 +1,19 @@
 import { fetchWithCache } from '../cache';
 import { resolveProviderEnv } from './env';
-import { getRequestTimeoutMs } from './shared';
+import {
+  getRequestTimeoutMs,
+  rethrowCallerAbort,
+  shouldBustProviderCache,
+  throwIfAborted,
+} from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
-import type { ApiProvider, ProviderResponse } from '../types/index';
+import type {
+  ApiProvider,
+  CallApiContextParams,
+  CallApiOptionsParams,
+  ProviderResponse,
+} from '../types/index';
 
 interface LlamaCompletionOptions {
   n_predict?: number;
@@ -49,7 +59,13 @@ export class LlamaProvider implements ApiProvider {
     return `[Llama Provider ${this.modelName}]`;
   }
 
-  async callApi(prompt: string): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    const signal = options?.abortSignal;
+    throwIfAborted(signal);
     const body = {
       prompt,
       n_predict: this.config?.n_predict ?? 512,
@@ -89,15 +105,20 @@ export class LlamaProvider implements ApiProvider {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(body),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
+        'json',
+        shouldBustProviderCache(context),
       ));
     } catch (err) {
+      rethrowCallerAbort(err, signal);
       return {
         error: `API call error: ${String(err)}`,
       };
     }
 
+    throwIfAborted(signal);
     try {
       return {
         output: data.content,

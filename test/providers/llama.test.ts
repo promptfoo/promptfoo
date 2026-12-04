@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchWithCache } from '../../src/cache';
 import { LlamaProvider } from '../../src/providers/llama';
 import { getRequestTimeoutMs } from '../../src/providers/shared';
@@ -10,6 +10,8 @@ vi.mock('../../src/cache', async (importOriginal) => {
     fetchWithCache: vi.fn(),
   };
 });
+
+afterEach(() => vi.restoreAllMocks());
 
 describe('LlamaProvider', () => {
   const modelName = 'testModel';
@@ -52,6 +54,55 @@ describe('LlamaProvider', () => {
     beforeEach(() => {
       vi.clearAllMocks();
     });
+
+    it.each(['before', 'during', 'late'])('propagates cancellation %s transport', async (stage) => {
+      const controller = new AbortController();
+      vi.mocked(fetchWithCache).mockImplementation(async (_url, options) => {
+        expect(options?.signal).toBe(controller.signal);
+        controller.abort(new Error('stopped'));
+        if (stage === 'during') {
+          throw controller.signal.reason;
+        }
+        return createMockFetchResponse({ content: 'late result' });
+      });
+      if (stage === 'before') {
+        controller.abort(new Error('stopped'));
+      }
+      await expect(
+        new LlamaProvider(modelName).callApi(prompt, undefined, { abortSignal: controller.signal }),
+      ).rejects.toMatchObject({ name: 'AbortError', message: 'stopped' });
+      expect(fetchWithCache).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
+    });
+
+    it('retains an unrelated transport failure when cancellation happens concurrently', async () => {
+      const controller = new AbortController();
+      vi.mocked(fetchWithCache).mockImplementation(async () => {
+        controller.abort(new Error('pause'));
+        throw new SyntaxError('independent JSON parse failure');
+      });
+      const provider = new LlamaProvider('fixture');
+      await expect(
+        provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
+      ).resolves.toMatchObject({
+        error: expect.stringContaining('independent JSON parse failure'),
+      });
+    });
+
+    it.each([
+      [{ bustCache: true }, true],
+      [{ debug: true }, true],
+      [{ bustCache: false, debug: true }, false],
+      [{}, false],
+    ])('honors per-call cache policy %j', async (flags, expected) => {
+      vi.mocked(fetchWithCache).mockResolvedValue(createMockFetchResponse({ content: 'ok' }));
+      await new LlamaProvider(modelName).callApi(prompt, {
+        vars: {},
+        prompt: { raw: prompt, label: prompt },
+        ...flags,
+      });
+      expect(vi.mocked(fetchWithCache).mock.calls[0][4]).toBe(expected);
+    });
+
     it('should call fetchWithCache with correct parameters', async () => {
       vi.mocked(fetchWithCache).mockResolvedValue({
         ...response,
@@ -91,6 +142,8 @@ describe('LlamaProvider', () => {
           }),
         },
         getRequestTimeoutMs(),
+        'json',
+        false,
       );
     });
     it.each([0, -1, 128])(

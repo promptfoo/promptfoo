@@ -1422,6 +1422,8 @@ describe('provider environment scopes', () => {
       'http://provider.test/completion',
       expect.any(Object),
       expect.any(Number),
+      'json',
+      false,
     );
   });
   it.each(['chat', 'embedding'])(
