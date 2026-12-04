@@ -67,6 +67,7 @@ import { handleIsValidFunctionCall } from './functionToolCall';
 import { handleGEval } from './geval';
 import { handleGleuScore } from './gleu';
 import { handleGuardrails } from './guardrails';
+import { prepareHostedTraceAssertion } from './hostedTrace';
 import { handleContainsHtml, handleIsHtml } from './html';
 import { handleJavascript } from './javascript';
 import { handleContainsJson, handleIsJson } from './json';
@@ -545,6 +546,7 @@ async function runAssertionInternal({
   latencyMs,
   providerResponse,
   traceData,
+  preloadedTraceData,
   traceId = traceData?.traceId,
   traceUnavailable,
   traceIncomplete,
@@ -560,6 +562,7 @@ async function runAssertionInternal({
   assertIndex?: number;
   traceId?: string;
   traceData?: TraceData | null;
+  preloadedTraceData?: TraceData | null;
   traceUnavailable?: boolean;
   traceIncomplete?: boolean;
   claimStoredGradingUsage?: () => boolean;
@@ -594,7 +597,10 @@ async function runAssertionInternal({
   // Add trace data if traceId is available
   if (!traceUnavailable && traceId && assertionMayNeedTraceContext(assertion)) {
     try {
-      const resolvedTraceData = traceData === undefined ? await loadTraceData(traceId) : traceData;
+      let resolvedTraceData = traceData === undefined ? preloadedTraceData : traceData;
+      if (resolvedTraceData === undefined) {
+        resolvedTraceData = await loadTraceData(traceId);
+      }
       const evidence = resolvedTraceData?.metadata?.promptfooTraceEvidence;
       if (evidence === 'unavailable') {
         traceUnavailable = true;
@@ -783,7 +789,7 @@ async function runAssertionInternal({
 
   const assertionParams: AssertionParams = {
     assertion,
-    baseType: getAssertionBaseType(assertion),
+    baseType,
     providerCallContext,
     assertionValueContext: context,
     cost,
@@ -807,7 +813,7 @@ async function runAssertionInternal({
 
   const handler = ASSERTION_HANDLERS[assertionParams.baseType as keyof typeof ASSERTION_HANDLERS];
   if (handler) {
-    const traceError = getTraceEvidenceError(
+    const evidenceError = getTraceEvidenceError(
       assertionParams,
       traceId,
       traceUnavailable,
@@ -815,9 +821,11 @@ async function runAssertionInternal({
     );
     // Validate deterministic matchers on partial captures. Never run a model judge
     // against incomplete evidence or award a pass for missing spans.
-    if (traceError && context.trace && assertionParams.baseType !== 'trajectory:goal-success') {
+    if (evidenceError && context.trace && assertionParams.baseType !== 'trajectory:goal-success') {
       await handler(assertionParams);
     }
+    const traceError =
+      evidenceError ?? prepareHostedTraceAssertion(assertionParams, traceData === undefined);
     const result: GradingResult = traceError
       ? { pass: false, score: 0, reason: traceError, assertion }
       : await handler(assertionParams);
@@ -843,6 +851,12 @@ async function runAssertionInternal({
 }
 
 export async function runAssertion(
+  options: Omit<Parameters<typeof runAssertionInternal>[0], 'preloadedTraceData'>,
+): Promise<GradingResult> {
+  return runAssertionWithTracing({ ...options, preloadedTraceData: undefined });
+}
+
+async function runAssertionWithTracing(
   options: Parameters<typeof runAssertionInternal>[0],
 ): Promise<GradingResult> {
   if (!options.traceId && !options.traceData?.traceId) {
@@ -1016,7 +1030,7 @@ export async function runAssertions({
       return;
     }
 
-    const result = await runAssertion({
+    const result = await runAssertionWithTracing({
       prompt,
       provider,
       providerResponse,
@@ -1026,7 +1040,7 @@ export async function runAssertions({
       latencyMs,
       assertIndex: index,
       traceId,
-      traceData: preloadedTraceData,
+      preloadedTraceData,
       traceUnavailable,
       traceIncomplete,
       claimStoredGradingUsage,
