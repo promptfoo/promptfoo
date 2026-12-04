@@ -87,8 +87,8 @@ function runCompiler(configPath: string, repositoryRoot: string, args: string[])
 
 function readProjectConfig(configPath: string, repositoryRoot: string): ProjectConfig {
   // --showConfig can discard invalid options without returning an error.
-  // Validate every project, including root reference diagnostics, without emitting.
-  runCompiler(configPath, repositoryRoot, ['--listFilesOnly', '--pretty', 'false']);
+  // Check compiler options and project references without loading their import graphs.
+  runCompiler(configPath, repositoryRoot, ['--listFilesOnly', '--noResolve', '--pretty', 'false']);
   return JSON.parse(runCompiler(configPath, repositoryRoot, ['--showConfig']));
 }
 
