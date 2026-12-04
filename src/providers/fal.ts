@@ -30,35 +30,26 @@ interface FalResult<T = unknown> {
   requestId: string;
 }
 
-const FAL_CACHE_KEY_HMAC_KEY = 'promptfoo:fal:cache-key:v1';
+const FAL_CACHE_KEY_HMAC_KEY = 'promptfoo:fal:cache-key:v2';
 
-function sortObject(obj: any, seen = new WeakSet<object>()): any {
-  if (obj === null || obj === undefined) {
-    return obj;
+function sortObject(value: unknown, ancestors = new WeakSet<object>()): unknown {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (ancestors.has(value)) {
+    return '[Circular]';
   }
 
-  if (Array.isArray(obj)) {
-    if (seen.has(obj)) {
-      return '[Circular]';
-    }
-    seen.add(obj);
-    return obj.map((item) => sortObject(item, seen));
-  }
-
-  if (typeof obj === 'object') {
-    if (seen.has(obj)) {
-      return '[Circular]';
-    }
-    seen.add(obj);
-    return Object.keys(obj)
-      .sort()
-      .reduce<any>((result, key) => {
-        result[key] = sortObject(obj[key], seen);
-        return result;
-      }, {});
-  }
-
-  return obj;
+  ancestors.add(value);
+  const result = Array.isArray(value)
+    ? value.map((item) => sortObject(item, ancestors))
+    : Object.fromEntries(
+        Object.keys(value)
+          .sort()
+          .map((key) => [key, sortObject((value as Record<string, unknown>)[key], ancestors)]),
+      );
+  ancestors.delete(value);
+  return result;
 }
 
 function omitFalSecretConfigFields(config: FalProviderOptions): Record<string, unknown> {
@@ -72,10 +63,7 @@ function getFalModelInput(config: FalProviderOptions): Record<string, unknown> {
 }
 
 function generateConfigHash(config: FalProviderOptions): string {
-  const sortedConfig = sortObject(omitFalSecretConfigFields(config));
-  return createHmac('sha256', FAL_CACHE_KEY_HMAC_KEY)
-    .update(JSON.stringify(sortedConfig))
-    .digest('hex');
+  return generateInputHash(omitFalSecretConfigFields(config));
 }
 
 function getAuthCacheNamespace(apiKey: string | undefined): string {

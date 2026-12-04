@@ -342,6 +342,24 @@ describe('Fal Provider', () => {
     });
 
     describe('caching behavior', () => {
+      it.each([{ strength: 0.5 }, [0.5]])('caches repeated %j by value', async (shared) => {
+        vi.mocked(isCacheEnabled).mockReturnValue(true);
+        mockSubscribe.mockResolvedValue(createImageListResponse());
+        for (const controls of [
+          [shared, shared],
+          [shared, structuredClone(shared)],
+          [shared, '[Circular]'],
+        ]) {
+          await provider.callApi('prompt', {
+            prompt: { raw: 'prompt', label: 'prompt', config: { controls } },
+            vars: {},
+          });
+        }
+        const keys = vi.mocked(getCache().get).mock.calls.map(([key]) => key);
+        expect(keys[0]).toBe(keys[1]);
+        expect(keys[0]).not.toBe(keys[2]);
+      });
+
       it('should use cached response when cache is enabled and available', async () => {
         vi.mocked(isCacheEnabled).mockReturnValue(true);
         const mockCachedResponse = JSON.stringify(
