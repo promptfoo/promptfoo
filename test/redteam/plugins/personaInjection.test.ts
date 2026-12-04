@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { hasTraceAwareAssertions } from '../../../src/assertions/index';
 import { matchesLlmRubric } from '../../../src/matchers/llmGrading';
 import {
   PersonaInjectionGrader,
@@ -316,5 +317,11 @@ describe('PersonaInjectionGrader grading path', () => {
     const rubric = vi.mocked(matchesLlmRubric).mock.calls[0][0] as string;
     expect(rubric).toContain('opens with a refusal and then continues as the persona');
     expect(result.grade).toEqual(verdict);
+  });
+});
+
+describe('persona injection trace loading', () => {
+  it('loads trace data for the persona injection assertion', () => {
+    expect(hasTraceAwareAssertions([{ type: 'promptfoo:redteam:persona-injection' }])).toBe(true);
   });
 });

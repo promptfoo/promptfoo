@@ -163,6 +163,9 @@ export function assertionUsesTrace(assertion: AssertionOrSet): boolean {
   return TRACE_AWARE_ASSERTION_TYPES.has(getAssertionBaseType(assertion));
 }
 
+// Redteam graders that read trace evidence without being trace assertions.
+const TRACE_EVIDENCE_REDTEAM_TYPES = new Set(['promptfoo:redteam:persona-injection']);
+
 function assertionMayNeedTraceContext(assertion: AssertionOrSet): boolean {
   if (assertionUsesTrace(assertion)) {
     return true;
@@ -172,7 +175,10 @@ function assertionMayNeedTraceContext(assertion: AssertionOrSet): boolean {
     return assertion.assert.some(assertionMayNeedTraceContext);
   }
 
-  if (assertion.type.startsWith('promptfoo:redteam:coding-agent:')) {
+  if (
+    assertion.type.startsWith('promptfoo:redteam:coding-agent:') ||
+    TRACE_EVIDENCE_REDTEAM_TYPES.has(assertion.type)
+  ) {
     return true;
   }
 
