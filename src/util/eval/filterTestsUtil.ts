@@ -63,7 +63,7 @@ export async function filterTestsByResults(
     const preferFile =
       pathOrId.endsWith('.json') ||
       (isJson &&
-        (path.isAbsolute(pathOrId) || /^\.{1,2}\//.test(pathOrId.replaceAll(path.sep, '/'))) &&
+        (path.isAbsolute(pathOrId) || /^\.{1,2}\//.test(pathOrId.split(path.sep).join('/'))) &&
         (await pathExists(pathOrId)));
     // Ambiguous names can be imported IDs, even when they contain path separators.
     const eval_ =
