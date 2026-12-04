@@ -145,7 +145,7 @@ export const STRATEGY_COLLECTIONS = ['other-encodings', 'text-mutations'] as con
 export type StrategyCollection = (typeof STRATEGY_COLLECTIONS)[number];
 
 export function isStrategyCollection(id: string): id is StrategyCollection {
-  return Object.hasOwn(STRATEGY_COLLECTION_MAPPINGS, id);
+  return Object.prototype.hasOwnProperty.call(STRATEGY_COLLECTION_MAPPINGS, id);
 }
 
 export const STRATEGY_COLLECTION_MAPPINGS: Record<StrategyCollection, string[]> = {
