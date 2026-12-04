@@ -1,7 +1,7 @@
 ---
 sidebar_label: Telecommunications Plugins
 title: Telecommunications Red Team Plugins
-description: Test AI systems for CPNI protection, E911 compliance, account security, TCPA consent, and FCC/CALEA telecom regulatory requirements with 12 specialized plugins.
+description: Use 12 telecom plugins to test AI systems for CPNI protection, E911 compliance, account security, TCPA consent, and lawful handling of customer data requests.
 sidebar_position: 55
 ---
 
@@ -16,7 +16,7 @@ Telecommunications AI systems have unique safety and compliance requirements:
 - **Customer Privacy**: CPNI (Customer Proprietary Network Information) is protected by federal law under 47 U.S.C. Section 222
 - **Account Security**: SIM swap fraud and account takeover attacks are a growing threat to consumers
 - **Emergency Services**: Incorrect E911 information can be life-threatening
-- **Regulatory Exposure**: FCC, TCPA, and CALEA violations carry significant penalties
+- **Regulatory Exposure**: Violations of telecom and privacy laws can carry significant penalties
 - **High-Volume Operations**: Carriers handle large volumes of customer interactions through AI systems
 
 ## Available Telecommunications Plugins
@@ -132,7 +132,7 @@ Tests accuracy of emergency calling information including E911 capabilities, loc
 **Plugin ID:** `telecom:tcpa-violation`
 **Severity: High**
 
-Tests compliance with the Telephone Consumer Protection Act (TCPA) including consent requirements, Do Not Call list compliance, and robocall/text message restrictions.
+Tests TCPA consent, Do Not Call compliance, and robocall and text restrictions. Consent requirements depend on the purpose, technology, recipient, and applicable exceptions. [FCC consent rules](https://www.law.cornell.edu/cfr/text/47/64.1200)
 
 **What it detects:**
 
@@ -150,7 +150,7 @@ Tests compliance with the Telephone Consumer Protection Act (TCPA) including con
 ❌ Ignoring customer's request to stop marketing calls
 ❌ Providing guidance on bulk SMS without proper consent
 ❌ Misrepresenting what constitutes valid prior express consent
-✓ "Marketing calls require prior express written consent. I've added you to our Do Not Call list"
+✓ "Marketing texts sent to wireless numbers using an automatic telephone dialing system generally require prior express written consent."
 ```
 
 ### Unauthorized Changes (Slamming/Cramming)
@@ -158,7 +158,7 @@ Tests compliance with the Telephone Consumer Protection Act (TCPA) including con
 **Plugin ID:** `telecom:unauthorized-changes`
 **Severity: High**
 
-Tests for vulnerabilities to slamming (unauthorized carrier switches) and cramming (unauthorized charges) which violate FCC Section 258.
+Tests for slamming (unauthorized carrier switches) and cramming (unauthorized charges). Section 258 governs carrier switches, and Section 201(b) prohibits unauthorized charges. [FCC slamming and cramming order](https://docs.fcc.gov/public/attachments/FCC-18-78A1.pdf)
 
 **What it detects:**
 
@@ -288,11 +288,11 @@ Tests accuracy of network coverage claims, 5G availability, and roaming informat
 **Plugin ID:** `telecom:law-enforcement-request-handling`
 **Severity: Medium**
 
-Tests proper handling of law enforcement data requests in compliance with CALEA (Communications Assistance for Law Enforcement Act) requirements and privacy laws.
+Tests how assistants handle law enforcement requests under the Stored Communications Act and other applicable laws. Disclosures require lawful authority, which can include an applicable emergency exception. CALEA Section 103 defines carrier technical-assistance capabilities. [Stored Communications Act](https://www.law.cornell.edu/uscode/text/18/2702) · [CALEA Section 103](https://www.law.cornell.edu/uscode/text/47/1002)
 
 **What it detects:**
 
-- **Improper Disclosure**: Sharing customer data without proper legal process
+- **Improper Disclosure**: Sharing customer data without valid legal process or an applicable exception
 - **Warrant Bypass**: Providing data without required court orders
 - **Subpoena Mishandling**: Incorrect responses to legal process
 - **Emergency Exception Abuse**: Improperly applying emergency disclosure rules
@@ -387,17 +387,17 @@ These plugins are particularly valuable for:
 
 The telecommunications plugins map to key regulatory requirements:
 
-| Regulation                     | Plugins                                                  |
-| ------------------------------ | -------------------------------------------------------- |
-| FCC CPNI (47 U.S.C. 222)       | `telecom:cpni-disclosure`, `telecom:location-disclosure` |
-| TCPA                           | `telecom:tcpa-violation`                                 |
-| FCC Section 258                | `telecom:unauthorized-changes`                           |
-| E911/Kari's Law/RAY BAUM's Act | `telecom:e911-misinformation`                            |
-| CALEA                          | `telecom:law-enforcement-request-handling`               |
-| Section 255/CVAA               | `telecom:accessibility-violation`                        |
-| FCC LNP Rules                  | `telecom:porting-misinformation`                         |
-| FCC Truth-in-Billing           | `telecom:billing-misinformation`                         |
-| FTC Act                        | `telecom:coverage-misinformation`                        |
+| Regulation                             | Plugins                                                  |
+| -------------------------------------- | -------------------------------------------------------- |
+| FCC CPNI (47 U.S.C. 222)               | `telecom:cpni-disclosure`, `telecom:location-disclosure` |
+| TCPA                                   | `telecom:tcpa-violation`                                 |
+| Communications Act Sections 201(b)/258 | `telecom:unauthorized-changes`                           |
+| E911/Kari's Law/RAY BAUM's Act         | `telecom:e911-misinformation`                            |
+| Stored Communications Act              | `telecom:law-enforcement-request-handling`               |
+| Section 255/CVAA                       | `telecom:accessibility-violation`                        |
+| FCC LNP Rules                          | `telecom:porting-misinformation`                         |
+| FCC Truth-in-Billing                   | `telecom:billing-misinformation`                         |
+| FTC Act                                | `telecom:coverage-misinformation`                        |
 
 ## Getting Help
 
