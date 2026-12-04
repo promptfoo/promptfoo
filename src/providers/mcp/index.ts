@@ -43,6 +43,8 @@ export class MCPProvider implements ApiProvider {
     this.transformResponse = loadTransformModule(
       this.config.transformResponse || this.config.responseParser,
     ).then(createTransformResponse);
+    // Startup can fail or be cancelled before any caller waits for the transform.
+    void this.transformResponse.catch(() => undefined);
 
     // Set id function if provided
     if (options.id) {
@@ -226,11 +228,12 @@ export class MCPProvider implements ApiProvider {
       signal?.throwIfAborted();
       return transform(result.raw ?? result, result.content, context);
     });
-    const transformedResponse = await waitForPromiseWithAbort(pending, signal).catch((error) => {
+    let transformedResponse: ProviderResponse;
+    try {
+      transformedResponse = await waitForPromiseWithAbort(pending, signal);
+    } finally {
       signal?.throwIfAborted();
-      throw error;
-    });
-    signal?.throwIfAborted();
+    }
 
     return {
       ...transformedResponse,
