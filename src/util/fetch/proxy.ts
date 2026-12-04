@@ -29,17 +29,15 @@ export function getProxyEnvironment(): Record<string, string> {
 
 /** Resolve protocol proxies and NO_PROXY without exporting scoped values to process.env. */
 export function getProxyForUrl(url: string, env = getProxyEnvironment()): string {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return '';
-  }
-  if (!parsed.hostname) {
+  const parsed = URL.parse(url);
+  if (!parsed?.hostname) {
     return '';
   }
   const protocol = parsed.protocol.slice(0, -1);
-  const port = Number(parsed.port) || DEFAULT_PORTS[protocol] || 0;
+  if (!Object.prototype.hasOwnProperty.call(DEFAULT_PORTS, protocol)) {
+    return '';
+  }
+  const port = Number(parsed.port) || DEFAULT_PORTS[protocol];
   const hostname = parsed.hostname.toLowerCase();
   const bypass = (env.no_proxy || '')
     .toLowerCase()
@@ -62,7 +60,7 @@ export function getProxyForUrl(url: string, env = getProxyEnvironment()): string
   if (!proxy) {
     return '';
   }
-  const route = proxy.includes('://') ? proxy : `${protocol}://${proxy}`;
+  const route = proxy.includes('://') ? proxy : `http://${proxy}`;
   // Some SDKs include an unsupported proxy URL verbatim in exported errors.
   // Reject it before handing credentials to them. PAC scripts are never loaded.
   const parsedProxy = URL.parse(route);

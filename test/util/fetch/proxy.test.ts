@@ -22,7 +22,7 @@ describe('effective proxy environment', () => {
     const env = JSON.parse('{"HTTPS_PROXY":8080,"NO_PROXY":false}');
     cliState.withEnv(env, () => {
       expect(getProxyEnvironment()).toMatchObject({ https_proxy: '8080', no_proxy: 'false' });
-      expect(getProxyForUrl('https://fixture.example')).toBe('https://8080');
+      expect(getProxyForUrl('https://fixture.example')).toBe('http://8080');
     });
   });
 
@@ -204,6 +204,13 @@ describe('proxy routing compatibility', () => {
     expect(getProxyForUrl('http://example.com', env)).toBe('http://http-proxy.example:8080');
     expect(getProxyForUrl('https://example.com', env)).toBe('socks://fallback.example:1080');
     expect(getProxyForUrl('not a url', env)).toBe('');
-    expect(getProxyForUrl('file:///tmp/example', env)).toBe('');
+    expect(getProxyForUrl('file://server.example/share', env)).toBe('');
+    expect(getProxyForUrl('custom://example.com', env)).toBe('');
+  });
+
+  it.each(['https_proxy', 'all_proxy'])('defaults a bare %s to a plaintext proxy', (key) => {
+    expect(getProxyForUrl('https://example.com', { [key]: 'proxy.example:8080' })).toBe(
+      'http://proxy.example:8080',
+    );
   });
 });

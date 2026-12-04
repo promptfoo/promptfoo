@@ -212,6 +212,7 @@ export async function monkeyPatchFetch(
   url: string | URL | Request,
   options?: FetchOptions,
   proxyUrl?: string,
+  omitResponseBodyFor?: (response: Response) => boolean,
 ): Promise<Response> {
   const NO_LOG_URLS = [R_ENDPOINT, CONSENT_ENDPOINT, EVENTS_ENDPOINT];
   const urlString = getRequestUrlString(url);
@@ -277,6 +278,7 @@ export async function monkeyPatchFetch(
         requestBody: originalBody,
         requestMethod: opts.method || 'GET',
         response,
+        ...(omitResponseBodyFor?.(response) && { includeResponseBody: false }),
       });
     }
 

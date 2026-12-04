@@ -7,7 +7,7 @@ import cliState from '../src/cliState';
 import { DEFAULT_MAX_CONCURRENCY, VERSION } from '../src/constants';
 import { getEnvBool, getEnvInt, getEnvString } from '../src/envars';
 import { cloudConfig } from '../src/globalConfig/cloud';
-import logger from '../src/logger';
+import logger, { logRequestResponse } from '../src/logger';
 import { getRequestTimeoutMs } from '../src/providers/shared';
 import { HttpRateLimitError } from '../src/util/fetch/errors';
 import {
@@ -2669,7 +2669,8 @@ describe('fetchWithProxy transient error retries', () => {
   });
 
   it('should retry on 503 Service Unavailable', async () => {
-    const transientResponse = createMockResponse({
+    const cancel = vi.fn();
+    const transientResponse = new Response(new ReadableStream({ cancel }), {
       status: 503,
       statusText: 'Service Unavailable',
     });
@@ -2686,7 +2687,11 @@ describe('fetchWithProxy transient error retries', () => {
     expect(mockFetch).toHaveBeenCalledTimes(2);
     expect(result).toBe(successResponse);
     expect(sleep).toHaveBeenCalledTimes(1);
-    expect(sleep).toHaveBeenCalledWith(1000); // First retry: 2^0 * 1000 = 1000ms
+    expect(sleep).toHaveBeenCalledWith(1000);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(logRequestResponse).toHaveBeenCalledWith(
+      expect.objectContaining({ response: transientResponse, includeResponseBody: false }),
+    );
   });
 
   it('should not retry on 502 without matching status text', async () => {

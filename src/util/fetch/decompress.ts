@@ -60,7 +60,10 @@ function hasContentEncoding(headers: Record<string, string | string[]>): boolean
 class StripEncodingHandler implements Dispatcher.DispatchHandler {
   readonly #handler: Dispatcher.DispatchHandler;
 
-  constructor(handler: Dispatcher.DispatchHandler) {
+  constructor(
+    handler: Dispatcher.DispatchHandler,
+    private readonly onSettled?: () => void,
+  ) {
     this.#handler = handler;
   }
 
@@ -74,7 +77,11 @@ class StripEncodingHandler implements Dispatcher.DispatchHandler {
     headers: Record<string, string | string[]>,
     socket: import('stream').Duplex,
   ) {
-    return this.#handler.onRequestUpgrade?.(controller, statusCode, headers, socket);
+    try {
+      return this.#handler.onRequestUpgrade?.(controller, statusCode, headers, socket);
+    } finally {
+      this.onSettled?.();
+    }
   }
 
   onResponseStart(
@@ -120,14 +127,32 @@ class StripEncodingHandler implements Dispatcher.DispatchHandler {
     controller: Dispatcher.DispatchController,
     trailers: Record<string, string | string[]>,
   ) {
-    return this.#handler.onResponseEnd?.(controller, trailers);
+    try {
+      return this.#handler.onResponseEnd?.(controller, trailers);
+    } finally {
+      this.onSettled?.();
+    }
   }
 
   onResponseError(controller: Dispatcher.DispatchController, err: Error) {
-    return this.#handler.onResponseError?.(controller, err);
+    try {
+      return this.#handler.onResponseError?.(controller, err);
+    } finally {
+      this.onSettled?.();
+    }
   }
 }
 
-export function stripDecompressionHeaders(): Dispatcher.DispatchInterceptor {
-  return (dispatch) => (opts, handler) => dispatch(opts, new StripEncodingHandler(handler));
+export function stripDecompressionHeaders(
+  retainDispatch?: () => () => void,
+): Dispatcher.DispatchInterceptor {
+  return (dispatch) => (opts, handler) => {
+    const release = retainDispatch?.();
+    try {
+      return dispatch(opts, new StripEncodingHandler(handler, release));
+    } catch (error) {
+      release?.();
+      throw error;
+    }
+  };
 }

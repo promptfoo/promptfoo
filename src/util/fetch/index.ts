@@ -63,11 +63,11 @@ async function resolveAuthenticationHeaders(
   return Object.fromEntries(headers);
 }
 
-type ActiveAgent = { key: string; dispatcher: Dispatcher; users: number };
-const activeAgents = new Map<string, ActiveAgent>();
+type AgentEntry = { key: string; dispatcher: Dispatcher; users: number };
+const activeAgents = new Map<string, AgentEntry>();
 // Limit retained transport configurations, independently of how many requests are in flight.
 const MAX_IDLE_AGENTS = 32;
-const idleAgents = new Map<string, Dispatcher>();
+const idleAgents = new Map<string, AgentEntry>();
 
 /**
  * Get the connection pool size for HTTP agents.
@@ -92,20 +92,21 @@ function getConnectionPoolSize(): number {
  */
 export function clearAgentCache(): void {
   activeAgents.clear(); // Outstanding calls close their dispatcher on last release.
-  for (const agent of idleAgents.values()) {
-    if (typeof agent.close === 'function') {
-      agent.close();
+  for (const { dispatcher } of idleAgents.values()) {
+    if (typeof dispatcher.close === 'function') {
+      void dispatcher.close();
     }
   }
   idleAgents.clear();
 }
 
 function createAgent(
+  key: string,
   proxyUrl: string,
   tlsOptions: ConnectionOptions,
   connections: number,
   headersTimeout: number,
-): Dispatcher {
+): AgentEntry {
   const options = {
     connections,
     headersTimeout,
@@ -115,10 +116,24 @@ function createAgent(
   const agent = proxyUrl
     ? new ProxyAgent({ ...options, uri: proxyUrl, proxyTls: tlsOptions, requestTls: tlsOptions })
     : new Agent({ ...options, connect: tlsOptions });
-  return agent.compose(createDecompressionInterceptor()).compose(stripDecompressionHeaders());
+  const entry: AgentEntry = { key, dispatcher: agent, users: 0 };
+  entry.dispatcher = agent.compose(createDecompressionInterceptor()).compose(
+    stripDecompressionHeaders(() => {
+      entry.users++;
+      // A fetch resolves at the headers. Keep the pool reusable until Undici finishes the body.
+      let released = false;
+      return () => {
+        if (!released) {
+          released = true;
+          releaseAgent(entry);
+        }
+      };
+    }),
+  );
+  return entry;
 }
 
-function acquireAgent(proxyUrl: string, tlsOptions: ConnectionOptions): ActiveAgent {
+function acquireAgent(proxyUrl: string, tlsOptions: ConnectionOptions): AgentEntry {
   const connections = getConnectionPoolSize();
   const headersTimeout = getRequestTimeoutMs();
   // Hash the effective settings so cache keys don't retain proxy credentials or CA bundles.
@@ -128,15 +143,15 @@ function acquireAgent(proxyUrl: string, tlsOptions: ConnectionOptions): ActiveAg
     active.users++;
     return active;
   }
-  const dispatcher =
-    idleAgents.get(key) ?? createAgent(proxyUrl, tlsOptions, connections, headersTimeout);
+  const entry =
+    idleAgents.get(key) ?? createAgent(key, proxyUrl, tlsOptions, connections, headersTimeout);
   idleAgents.delete(key);
-  const entry = { key, dispatcher, users: 1 };
+  entry.users++;
   activeAgents.set(key, entry);
   return entry;
 }
 
-function releaseAgent(entry: ActiveAgent): void {
+function releaseAgent(entry: AgentEntry): void {
   if (--entry.users > 0) {
     return;
   }
@@ -146,12 +161,11 @@ function releaseAgent(entry: ActiveAgent): void {
     return;
   }
   activeAgents.delete(entry.key);
-  idleAgents.set(entry.key, entry.dispatcher);
+  idleAgents.set(entry.key, entry);
   if (idleAgents.size > MAX_IDLE_AGENTS) {
     const [key, oldest] = idleAgents.entries().next().value!;
     idleAgents.delete(key);
-    // Undici drains outstanding response bodies before closing the dispatcher.
-    void oldest.close();
+    void oldest.dispatcher.close();
   }
 }
 
@@ -358,15 +372,23 @@ async function fetchWithTransientRetries(
         ),
       };
     }
-    const response = await monkeyPatchFetch(url, attemptOptions, proxyUrl);
+    const canRetry = attempt < maxTransientRetries;
+    // Logging must not tee a discarded stream and keep its connection occupied during the retry.
+    const response = await monkeyPatchFetch(
+      url,
+      attemptOptions,
+      proxyUrl,
+      canRetry ? isTransientError : undefined,
+    );
 
-    if (!disableTransientRetries && isTransientError(response) && attempt < maxTransientRetries) {
+    if (canRetry && isTransientError(response)) {
       const backoffMs = Math.pow(2, attempt) * 1000; // 1s, 2s, 4s
       if (logEnabled) {
         logger.debug(
           `Transient error (${response.status} ${response.statusText}), retry ${attempt + 1}/${maxTransientRetries} after ${backoffMs}ms`,
         );
       }
+      void response.body?.cancel().catch(() => {});
       await sleep(backoffMs);
       continue;
     }

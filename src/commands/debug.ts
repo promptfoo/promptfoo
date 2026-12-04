@@ -22,7 +22,11 @@ interface DebugOptions {
 }
 
 async function doDebug(options: DebugOptions): Promise<void> {
-  const fileEnv = { ...cliState.envFileOverrides };
+  const fileEnv = options.envPath?.length ? {} : { ...cliState.envFileOverrides };
+  if (options.envPath?.length) {
+    // Keep file aliases together so an uppercase file proxy wins over a lowercase shell proxy.
+    setupEnv(options.envPath, { processEnv: fileEnv });
+  }
   let configEnv = options.config ? undefined : options.defaultConfig.env;
   const configInfo = {
     defaultConfigPath: options.defaultConfigPath,
@@ -36,11 +40,8 @@ async function doDebug(options: DebugOptions): Promise<void> {
   if (configPath && (await pathExists(configPath))) {
     configInfo.configExists = true;
     try {
-      const resolved = await resolveConfigs(
-        {
-          config: [configPath],
-        },
-        options.defaultConfig,
+      const resolved = await cliState.withEnvFileOverrides(fileEnv, () =>
+        resolveConfigs({ config: [configPath] }, options.defaultConfig),
       );
       configInfo.configContent = resolved.config;
       configEnv = resolved.config.env;
@@ -103,17 +104,12 @@ export function debugCommand(
     .description('Display debug information for troubleshooting')
     .option('-c, --config [path]', 'Path to configuration file. Defaults to promptfooconfig.yaml')
     .action((opts, command: Command) => {
-      const globalOptions = command.optsWithGlobals();
-      const envPath = globalOptions.envFile ?? globalOptions.envPath;
-      const run = () => doDebug({ ...opts, envPath, defaultConfig, defaultConfigPath });
-      if (!envPath?.length) {
-        return run();
-      }
-
-      // The early CLI loader also populates process.env. Keep the file's own layer
-      // so an uppercase proxy override still wins over a lowercase shell alias.
-      const envFileOverrides = {};
-      setupEnv(envPath, { processEnv: envFileOverrides });
-      return cliState.withEnvFileOverrides(envFileOverrides, run);
+      const { envFile, envPath } = command.optsWithGlobals();
+      return doDebug({
+        ...opts,
+        envPath: envFile ?? envPath,
+        defaultConfig,
+        defaultConfigPath,
+      });
     });
 }
