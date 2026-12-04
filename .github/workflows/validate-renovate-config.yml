@@ -38,3 +38,37 @@ jobs:
 
       - name: Validate renovate.json
         run: node "$RUNNER_TEMP/renovate-tool/node_modules/renovate/dist/config-validator.js"
+
+      - name: Check SDK proposals for the standalone Agents examples
+        run: |
+          fixture=$(mktemp -d "$RUNNER_TEMP/agents-examples.XXXXXXXX")
+          # Keep the repository rules in order and supply local CLI publication dates.
+          jq 'del(.extends) | .enabledManagers = ["npm"] |
+            .customDatasources["promptfoo-agents"].defaultRegistryUrlTemplate = "file://cli.json"
+          ' renovate.json > "$fixture/renovate.json"
+          cd "$fixture"
+          for dir in examples/openai-agents-{basic,advanced}; do
+            mkdir -p "$dir"
+            echo '{"dependencies":{"@openai/agents":"^0.21.0"}}' > "$dir/package.json"
+          done
+          for age in 9 11; do
+            jq -n --argjson age "$age" '
+              def cli($version; $sdk): {version: $version, devDependencies: {"@openai/agents": $sdk}};
+              def daysAgo($n): (now - $n * 86400 | todateiso8601);
+              {
+                "dist-tags": {latest: "1.0.1", next: "1.1.0"},
+                versions: {
+                  "1.0.0-rc.1": cli("1.0.0-rc.1"; "^0.22.0"),
+                  "1.0.0": cli("1.0.0"; "^0.22.0"),
+                  "1.0.1": cli("1.0.1"; "^0.22.0"),
+                  "1.1.0": cli("1.1.0"; "^0.23.0")
+                },
+                time: {"1.0.0-rc.1": daysAgo(20), "1.0.0": daysAgo($age), "1.0.1": daysAgo(1), "1.1.0": daysAgo(12)}
+              }' > cli.json
+            "$RUNNER_TEMP/renovate-tool/node_modules/.bin/renovate" --platform=local --report-type=file --report-path="$fixture/report.json"
+            jq -e --argjson age "$age" '
+              (if $age == 9 then [] else ["^0.22.0"] end) as $expected |
+              [.repositories.local.packageFiles.npm[] | [.deps[].updates[] | select(.pendingChecks | not).newValue]]
+                == [$expected, $expected]
+            ' report.json
+          done
