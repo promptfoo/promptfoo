@@ -86,7 +86,7 @@ function resolveOutputConfig(
   vars: CallApiContextParams['vars'] | undefined,
 ): Anthropic.Messages.OutputConfig | undefined {
   // extra_body is a raw override of complete top-level fields.
-  if (extraBody && Object.hasOwn(extraBody, 'output_config')) {
+  if (extraBody && Object.prototype.hasOwnProperty.call(extraBody, 'output_config')) {
     return extraBody.output_config;
   }
   const { format, effort } = {
