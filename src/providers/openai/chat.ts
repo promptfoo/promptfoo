@@ -25,6 +25,7 @@ import {
   getOpenRouterBillingMetadata,
   isOpenRouterEndpoint,
 } from '../openrouterBilling';
+import { isChatSearchModel } from '../searchCapabilities';
 import {
   getRequestTimeoutMs,
   parseChatPrompt,
@@ -52,7 +53,6 @@ import {
   prepareOpenAiResponseFormat,
   prepareOpenAiTools,
 } from './prepare';
-import { isChatSearchModel } from './search';
 import {
   appendOpenAiApiPath,
   assertOpenAiApiModel,

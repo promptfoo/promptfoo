@@ -15,9 +15,9 @@ import {
   getGpt6Variant,
   isGpt6Model,
 } from '../openai/gpt6';
-import { hasResponsesSearchTool } from '../openai/search';
 import { flattenResponseTool } from '../openai/util';
 import { ResponsesProcessor } from '../responses/index';
+import { hasResponsesSearchTool } from '../searchCapabilities';
 import { getRequestTimeoutMs, LONG_RUNNING_MODEL_TIMEOUT_MS } from '../shared';
 import { AzureGenericProvider } from './generic';
 import { calculateAzureCost } from './util';

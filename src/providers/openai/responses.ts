@@ -32,6 +32,7 @@ import {
   IncompleteResponsesStreamError,
   readResponsesStream,
 } from '../responses/stream';
+import { hasResponsesSearchTool } from '../searchCapabilities';
 import { getRequestTimeoutMs, LONG_RUNNING_MODEL_TIMEOUT_MS } from '../shared';
 import { buildChatSpanContext, extractProviderResponseAttributes, withGenAISpan } from '../tracing';
 import { OpenAiGenericProvider } from '.';
@@ -55,7 +56,6 @@ import {
   prepareOpenAiResponseFormat,
   prepareOpenAiTools,
 } from './prepare';
-import { hasResponsesSearchTool } from './search';
 import {
   appendOpenAiApiPath,
   assertOpenAiApiModel,
@@ -747,7 +747,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
   }
 
   hasWebSearchCapability(): boolean {
-    return hasResponsesSearchTool(this.config);
+    return hasResponsesSearchTool(this.config, this.getGenAISystem());
   }
 
   private functionCallbackHandler = new FunctionCallbackHandler();

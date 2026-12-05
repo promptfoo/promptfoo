@@ -1,10 +1,14 @@
 import logger from '../logger';
 import { loadApiProvider } from '../providers/index';
-import { hasAnthropicSearchTool, hasXaiSearchTool } from './declaredSearchTools';
 import { DEFAULT_AI_STUDIO_MODEL } from './google/ai.studio';
 import { hasGoogleSearchTool } from './google/util';
 import { DEFAULT_VERTEX_MODEL } from './google/vertex';
-import { hasResponsesSearchTool, isChatSearchModel, isCodexSearchEnabled } from './openai/search';
+import {
+  hasAnthropicSearchTool,
+  hasResponsesSearchTool,
+  isChatSearchModel,
+  isCodexSearchEnabled,
+} from './searchCapabilities';
 
 import type { ApiProvider } from '../types/index';
 
@@ -52,7 +56,7 @@ export function hasWebSearchCapability(provider: ApiProvider | null | undefined)
   if (id.includes('xai') && config?.search_parameters?.mode === 'on') {
     return true;
   }
-  if (id.includes('xai:responses') && hasXaiSearchTool(config)) {
+  if (id.includes('xai:responses') && hasResponsesSearchTool(config, 'xai')) {
     return true;
   }
   if (id.includes('openai:responses') && hasResponsesSearchTool(config)) {
@@ -66,106 +70,33 @@ export function hasWebSearchCapability(provider: ApiProvider | null | undefined)
   return id.startsWith('openai:codex') && isCodexSearchEnabled(config);
 }
 
-/**
- * Load a provider with web search capabilities.
- * Tries multiple providers in order of preference until one succeeds.
- * Uses the latest and most capable models from each provider with specific checkpoint IDs.
- *
- * @param preferAnthropic Whether to try Anthropic first (true) or OpenAI first (false)
- * @returns A provider with web search capabilities or null
- */
-export async function loadWebSearchProvider(
-  preferAnthropic: boolean = false,
-): Promise<ApiProvider | null> {
-  const providerLoader =
-    (name: string, ...args: Parameters<typeof loadApiProvider>) =>
-    async () => {
-      try {
-        return await loadApiProvider(...args);
-      } catch (err) {
-        logger.debug(`Failed to load ${name} provider: ${err}`);
-        return null;
-      }
-    };
-
-  const loadAnthropicWebSearch = providerLoader(
-    'Anthropic web search',
-    'anthropic:messages:claude-opus-5-5',
-    {
-      options: {
-        config: {
-          tools: [
-            {
-              type: 'web_search_20260209',
-              name: 'web_search',
-              max_uses: 5,
-            },
-          ],
-        },
-      },
-    },
-  );
-
-  const loadOpenAIWebSearch = providerLoader('OpenAI web search', 'openai:responses:gpt-6-sol', {
-    options: {
-      config: { tools: [{ type: 'web_search' }] },
-    },
-  });
-
-  // Perplexity Sonar Pro (built-in web search)
-  const loadPerplexity = providerLoader('Perplexity', 'perplexity:sonar-pro');
-
-  // Google Gemini with googleSearch tool
-  const loadGoogleWebSearch = providerLoader(
-    'Google web search',
-    `google:${DEFAULT_AI_STUDIO_MODEL}`,
-    {
-      options: {
-        config: { tools: [{ googleSearch: {} }] },
-      },
-    },
-  );
-
-  // Vertex AI Gemini with googleSearch tool
-  const loadVertexWebSearch = providerLoader(
-    'Vertex web search',
-    `vertex:${DEFAULT_VERTEX_MODEL}`,
-    {
-      options: {
-        config: { tools: [{ googleSearch: {} }] },
-      },
-    },
-  );
-
-  // xAI Grok 4.3 with Responses API web search (available to US and EU accounts)
-  const loadXaiWebSearch = providerLoader('xAI web search', 'xai:responses:grok-4.3', {
-    options: {
-      config: { tools: [{ type: 'web_search' }] },
-    },
-  });
-
-  // Order providers based on preference
-  const providers = [
-    preferAnthropic ? loadAnthropicWebSearch : loadOpenAIWebSearch,
-    preferAnthropic ? loadOpenAIWebSearch : loadAnthropicWebSearch,
-    loadPerplexity,
-    loadGoogleWebSearch,
-    loadVertexWebSearch,
-    loadXaiWebSearch,
+export async function loadWebSearchProvider(preferAnthropic = false): Promise<ApiProvider | null> {
+  const anthropic = {
+    id: 'anthropic:messages:claude-opus-5-5',
+    tool: { type: 'web_search_20260209', name: 'web_search', max_uses: 5 },
+  };
+  const openai = { id: 'openai:responses:gpt-6-sol', tool: { type: 'web_search' } };
+  const candidates = [
+    ...(preferAnthropic ? [anthropic, openai] : [openai, anthropic]),
+    { id: 'perplexity:sonar-pro' },
+    { id: `google:${DEFAULT_AI_STUDIO_MODEL}`, tool: { googleSearch: {} } },
+    { id: `vertex:${DEFAULT_VERTEX_MODEL}`, tool: { googleSearch: {} } },
+    { id: 'xai:responses:grok-4.3', tool: { type: 'web_search' } },
   ];
 
-  for (const getProvider of providers) {
-    const provider = await getProvider();
-    if (provider && hasWebSearchCapability(provider)) {
-      logger.info(`Using ${getProviderId(provider) ?? 'loaded provider'} as web search provider`);
-      return provider;
-    }
-    if (provider) {
-      logger.debug(
-        `Loaded provider ${getProviderId(provider) ?? 'unknown'} does not support web search`,
-      );
+  for (const { id, tool } of candidates) {
+    try {
+      const provider = tool
+        ? await loadApiProvider(id, { options: { config: { tools: [tool] } } })
+        : await loadApiProvider(id);
+      if (hasWebSearchCapability(provider)) {
+        logger.info(`Using ${getProviderId(provider) ?? id} as web search provider`);
+        return provider;
+      }
+      logger.debug(`Loaded provider ${id} does not support web search`);
+    } catch (err) {
+      logger.debug(`Failed to load ${id} provider: ${err}`);
     }
   }
-
   return null;
 }

@@ -7,13 +7,13 @@ import {
   renderVarsInObject,
 } from '../../util/index';
 import { resolveProviderApiKey } from '../credentials';
-import { hasXaiSearchTool } from '../declaredSearchTools';
 import { resolveProviderEnv } from '../env';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { getOpenAiEffectiveServiceTier } from '../openai/util';
 import { ResponsesProcessor } from '../responses/index';
 import { normalizeResponsesInput } from '../responses/input';
 import { readResponsesStream } from '../responses/stream';
+import { hasResponsesSearchTool } from '../searchCapabilities';
 import { getRequestTimeoutMs } from '../shared';
 import {
   assertXAIServiceTier,
@@ -220,7 +220,7 @@ export class XAIResponsesProvider implements ApiProvider {
   }
 
   hasWebSearchCapability(): boolean {
-    return hasXaiSearchTool(this.config);
+    return hasResponsesSearchTool(this.config, 'xai');
   }
 
   modelName: string;

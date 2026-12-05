@@ -15,12 +15,7 @@ const createSearchConfig = <TType extends 'web_search_preview' | 'web_search'>(t
   tools: [{ type }],
 });
 
-vi.mock('../../src/providers', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    loadApiProvider: vi.fn(),
-  };
-});
+vi.mock('../../src/providers/index', { spy: true });
 
 vi.mock('../../src/logger', () => createLoggerModule());
 
@@ -84,10 +79,7 @@ describe('webSearchUtils', () => {
       ],
       ['xai:responses:grok-4.3', { tools: [{ type: 'web_search' }] }, true],
     ])('recognizes search on aliased %s with config %j as %s', async (id, config, expected) => {
-      const actual = await vi.importActual<typeof import('../../src/providers/index')>(
-        '../../src/providers/index',
-      );
-      const provider = await actual.loadApiProvider(id, {
+      const provider = await loadApiProvider(id, {
         options: { id: 'openai:responses:grader', config },
       });
       expect(hasWebSearchCapability(provider)).toBe(expected);
@@ -418,17 +410,6 @@ describe('webSearchUtils', () => {
 
   describe('loadWebSearchProvider', () => {
     const mockLoadApiProvider = vi.mocked(loadApiProvider);
-    const mockAnthropicWebSearchProvider = (): Partial<ApiProvider> => ({
-      id: () => 'anthropic:messages:claude-opus-5-5',
-      config: {
-        tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 5 }],
-      },
-    });
-    const mockOpenAiWebSearchProvider = () =>
-      new OpenAiResponsesProvider('gpt-6-sol', {
-        config: createSearchConfig('web_search_preview'),
-      });
-
     it('should return null when no providers can be loaded', async () => {
       mockLoadApiProvider.mockRejectedValue(new Error('API key not found'));
 
@@ -453,150 +434,41 @@ describe('webSearchUtils', () => {
       expect(result).toBeNull();
     });
 
-    it('should load Anthropic provider first when preferAnthropic is true', async () => {
-      const mockProvider = mockAnthropicWebSearchProvider();
-      mockLoadApiProvider.mockResolvedValueOnce(mockProvider as ApiProvider);
-
-      const result = await loadWebSearchProvider(true);
-
-      expect(result).toBe(mockProvider);
-      expect(mockLoadApiProvider).toHaveBeenCalledWith(
-        'anthropic:messages:claude-opus-5-5',
-        expect.objectContaining({
-          options: expect.objectContaining({
-            config: expect.objectContaining({
-              tools: expect.arrayContaining([
-                expect.objectContaining({ type: 'web_search_20260209' }),
-              ]),
-            }),
-          }),
-        }),
-      );
+    it.each([undefined, false])('prefers OpenAI when preferAnthropic is %s', async (preference) => {
+      const provider = await loadWebSearchProvider(preference);
+      expect(provider).toBeInstanceOf(OpenAiResponsesProvider);
+      expect(mockLoadApiProvider).toHaveBeenCalledTimes(1);
     });
 
-    it('should load OpenAI provider first when preferAnthropic is false', async () => {
-      const mockProvider = mockOpenAiWebSearchProvider();
-      mockLoadApiProvider.mockResolvedValueOnce(mockProvider as ApiProvider);
+    const candidates = [
+      {
+        id: 'anthropic:messages:claude-opus-5-5',
+        tool: { type: 'web_search_20260209', name: 'web_search', max_uses: 5 },
+      },
+      { id: 'openai:responses:gpt-6-sol', tool: { type: 'web_search' } },
+      { id: 'perplexity:sonar-pro' },
+      { id: 'google:gemini-3.8-flash', tool: { googleSearch: {} } },
+      { id: 'vertex:gemini-3.8-flash', tool: { googleSearch: {} } },
+      { id: 'xai:responses:grok-4.3', tool: { type: 'web_search' } },
+    ];
 
-      const result = await loadWebSearchProvider(false);
+    it.each(candidates)('stops at $id when earlier search providers fail', async ({ id, tool }) => {
+      const index = candidates.findIndex((candidate) => candidate.id === id);
+      for (let i = 0; i < index; i++) {
+        mockLoadApiProvider.mockRejectedValueOnce(new Error('Provider unavailable'));
+      }
 
-      expect(result).toBe(mockProvider);
-      expect(mockLoadApiProvider).toHaveBeenCalledWith(
-        'openai:responses:gpt-6-sol',
-        expect.objectContaining({
-          options: expect.objectContaining({
-            config: expect.objectContaining({
-              tools: expect.arrayContaining([expect.objectContaining({ type: 'web_search' })]),
-            }),
-          }),
-        }),
-      );
-    });
+      const provider = await loadWebSearchProvider(true);
 
-    it('should fallback to next provider when first fails', async () => {
-      const mockProvider = mockOpenAiWebSearchProvider();
-      mockLoadApiProvider
-        .mockRejectedValueOnce(new Error('Anthropic API key not found'))
-        .mockResolvedValueOnce(mockProvider as ApiProvider);
-
-      const result = await loadWebSearchProvider(true);
-
-      expect(result).toBe(mockProvider);
-      expect(mockLoadApiProvider).toHaveBeenCalledTimes(2);
-    });
-
-    it('should try all providers in order until one succeeds', async () => {
-      const mockProvider: Partial<ApiProvider> = {
-        id: () => 'perplexity:sonar-pro',
-      };
-      mockLoadApiProvider
-        .mockRejectedValueOnce(new Error('Anthropic failed'))
-        .mockRejectedValueOnce(new Error('OpenAI failed'))
-        .mockResolvedValueOnce(mockProvider as ApiProvider);
-
-      const result = await loadWebSearchProvider(true);
-
-      expect(result).toBe(mockProvider);
-      expect(mockLoadApiProvider).toHaveBeenCalledTimes(3);
-    });
-
-    it('should load Perplexity without additional config', async () => {
-      const mockProvider: Partial<ApiProvider> = {
-        id: () => 'perplexity:sonar-pro',
-      };
-      mockLoadApiProvider
-        .mockRejectedValueOnce(new Error('Anthropic failed'))
-        .mockRejectedValueOnce(new Error('OpenAI failed'))
-        .mockResolvedValueOnce(mockProvider as ApiProvider);
-
-      await loadWebSearchProvider(true);
-
-      expect(mockLoadApiProvider).toHaveBeenCalledWith('perplexity:sonar-pro');
-    });
-
-    it('should configure Google provider with googleSearch tool', async () => {
-      const mockProvider: Partial<ApiProvider> = {
-        id: () => 'google:gemini-3.8-flash',
-      };
-      mockLoadApiProvider
-        .mockRejectedValueOnce(new Error('Anthropic failed'))
-        .mockRejectedValueOnce(new Error('OpenAI failed'))
-        .mockRejectedValueOnce(new Error('Perplexity failed'))
-        .mockResolvedValueOnce(mockProvider as ApiProvider);
-
-      await loadWebSearchProvider(true);
-
-      expect(mockLoadApiProvider).toHaveBeenCalledWith(
-        'google:gemini-3.8-flash',
-        expect.objectContaining({
-          options: expect.objectContaining({
-            config: expect.objectContaining({
-              tools: expect.arrayContaining([expect.objectContaining({ googleSearch: {} })]),
-            }),
-          }),
-        }),
-      );
-    });
-
-    it('should configure xAI provider with Responses API web search', async () => {
-      const mockProvider: Partial<ApiProvider> = {
-        id: () => 'xai:responses:grok-4.3',
-        config: { tools: [{ type: 'web_search' }] },
-      };
-      mockLoadApiProvider
-        .mockRejectedValueOnce(new Error('Anthropic failed'))
-        .mockRejectedValueOnce(new Error('OpenAI failed'))
-        .mockRejectedValueOnce(new Error('Perplexity failed'))
-        .mockRejectedValueOnce(new Error('Google failed'))
-        .mockRejectedValueOnce(new Error('Vertex failed'))
-        .mockResolvedValueOnce(mockProvider as ApiProvider);
-
-      const result = await loadWebSearchProvider(true);
-
-      expect(mockLoadApiProvider).toHaveBeenCalledWith(
-        'xai:responses:grok-4.3',
-        expect.objectContaining({
-          options: expect.objectContaining({
-            config: expect.objectContaining({
-              tools: [{ type: 'web_search' }],
-            }),
-          }),
-        }),
-      );
-      expect(result).toBe(mockProvider);
-    });
-
-    it('should use default value (false) for preferAnthropic parameter', async () => {
-      const mockProvider = mockOpenAiWebSearchProvider();
-      mockLoadApiProvider.mockResolvedValueOnce(mockProvider as ApiProvider);
-
-      await loadWebSearchProvider();
-
-      // Should try OpenAI first (since preferAnthropic defaults to false)
-      expect(mockLoadApiProvider).toHaveBeenCalledWith(
-        'openai:responses:gpt-6-sol',
-        expect.anything(),
-      );
+      expect(hasWebSearchCapability(provider)).toBe(true);
+      expect(mockLoadApiProvider).toHaveBeenCalledTimes(index + 1);
+      if (tool) {
+        expect(mockLoadApiProvider).toHaveBeenLastCalledWith(id, {
+          options: { config: { tools: [tool] } },
+        });
+      } else {
+        expect(mockLoadApiProvider).toHaveBeenLastCalledWith(id);
+      }
     });
   });
 });

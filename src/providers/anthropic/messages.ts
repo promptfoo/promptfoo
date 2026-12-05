@@ -19,10 +19,10 @@ import {
 } from '../../util/file';
 import { normalizeFinishReason } from '../../util/finishReason';
 import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
-import { hasAnthropicSearchTool } from '../declaredSearchTools';
 import { McpClientSession } from '../mcp/session';
 import { transformMCPToolsToAnthropic } from '../mcp/transform';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
+import { hasAnthropicSearchTool } from '../searchCapabilities';
 import { transformToolChoice, transformTools } from '../shared';
 import {
   CLAUDE_CODE_IDENTITY_PROMPT,
