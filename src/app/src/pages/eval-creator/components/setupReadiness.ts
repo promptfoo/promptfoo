@@ -1,5 +1,9 @@
 import { getMissingAssertionVariables } from './assertionPrerequisites';
-import { getFirstRunnableAssertionValueError, isRecord } from './assertionValueValidation';
+import {
+  getFirstRunnableAssertionValueError,
+  getTraceAssertionValueError,
+  isRecord,
+} from './assertionValueValidation';
 import type { AssertionOrSet, ProviderOptions, UnifiedConfig } from '@promptfoo/types';
 
 export type SetupStepId = 1 | 2 | 3 | 4;
@@ -146,6 +150,43 @@ function getEffectiveAssertions(
   const disablesDefaultAsserts =
     isRecord(testCase.options) && testCase.options.disableDefaultAsserts === true;
   return [...(disablesDefaultAsserts ? [] : defaultAssertions), ...getAssertions(testCase)];
+}
+
+export function getTraceSetupIssue(config: Partial<UnifiedConfig>): string | undefined {
+  const findError = (assertions: AssertionOrSet[]): string | undefined => {
+    for (const assertion of assertions) {
+      const error =
+        assertion.type === 'assert-set'
+          ? findError(getAssertions(assertion))
+          : getTraceAssertionValueError(assertion);
+      if (error) {
+        return error;
+      }
+    }
+  };
+
+  if (Array.isArray(config.tests)) {
+    for (const [index, test] of config.tests.entries()) {
+      const error = findError(getAssertions(test));
+      if (error) {
+        return `Test case ${index + 1}: ${error}`;
+      }
+    }
+    if (
+      config.tests.every(
+        (test) =>
+          isRecord(test) &&
+          'options' in test &&
+          isRecord(test.options) &&
+          test.options.disableDefaultAsserts === true,
+      )
+    ) {
+      return undefined;
+    }
+  }
+
+  const error = findError(getAssertions(config.defaultTest));
+  return error && `Default test: ${error}`;
 }
 
 function referenceMatchesValue(reference: string, value: string | undefined): boolean {
