@@ -12,6 +12,7 @@ import './setup';
 
 import { describe, expect, it, vi } from 'vitest';
 import * as cache from '../../../../src/cache';
+import cliState from '../../../../src/cliState';
 import { loadApiProvider } from '../../../../src/providers';
 import { OpenAiResponsesProvider } from '../../../../src/providers/openai/responses';
 import * as createHash from '../../../../src/util/createHash';
@@ -166,6 +167,8 @@ describe('Responses requests through migrated OpenAI shorthand', () => {
 
   it.each([
     [{ store: true }, true],
+    [{ passthrough: { store: true } }, true],
+    [{ store: false, passthrough: { store: true } }, false],
     [{ previous_response_id: 'resp_1' }, undefined],
     [{ passthrough: { conversation: 'conv_1' } }, undefined],
     [{ background: true }, undefined],
@@ -196,6 +199,39 @@ describe('Responses requests through migrated OpenAI shorthand', () => {
       { type: 'custom_tool_call', call_id: 'call_1', name: 'translate', input: 'hi' },
       { type: 'custom_tool_call_output', call_id: 'call_1', output: 'hola' },
     ]);
+  });
+
+  it.each(['config', 'passthrough'])('translates Chat allowed tools in %s', async (source) => {
+    const tools = [
+      { type: 'function', function: { name: 'search' } },
+      { type: 'custom', custom: { name: 'translate' } },
+    ];
+    const selection = {
+      tool_choice: { type: 'allowed_tools', allowed_tools: { mode: 'required', tools } },
+    };
+    const provider = await loadApiProvider('openai:gpt-5.5', {
+      options: {
+        config: {
+          apiKey: 'test-key',
+          tools,
+          ...(source === 'config' ? selection : { passthrough: selection }),
+        },
+      },
+    });
+    vi.mocked(cache.fetchWithCache).mockResolvedValue(
+      createMockFetchResponse(createCompletedResponse('done', 10, 20)),
+    );
+    await provider.callApi('test');
+    const [url, options] = vi.mocked(cache.fetchWithCache).mock.calls[0];
+    expect(url).toBe('https://api.openai.com/v1/responses');
+    expect(JSON.parse(options?.body as string).tool_choice).toEqual({
+      type: 'allowed_tools',
+      mode: 'required',
+      tools: [
+        { type: 'function', name: 'search' },
+        { type: 'custom', name: 'translate' },
+      ],
+    });
   });
 
   it.each([
@@ -253,6 +289,62 @@ describe('Responses requests through migrated OpenAI shorthand', () => {
     expect(JSON.parse(chatRequest?.body as string).max_tokens).toBe(1);
     expect(responses).toBe('https://api.openai.com/v1/responses');
     expect(JSON.parse(responsesRequest?.body as string).max_output_tokens).toBe(32);
+  });
+
+  it('routes preloaded shorthand using each concurrent evaluation environment', async () => {
+    const provider = await loadApiProvider('openai:gpt-4.1', {
+      options: { config: { apiKey: 'test-key' } },
+    });
+    vi.mocked(cache.fetchWithCache).mockImplementation(async (url) =>
+      createMockFetchResponse(
+        String(url).endsWith('/responses')
+          ? createCompletedResponse('responses', 10, 20)
+          : createChatCompletion('chat'),
+      ),
+    );
+    const call = () => provider.callApi('test');
+    const results = await Promise.all([
+      cliState.withEnv({ OPENAI_BASE_URL: 'https://gateway.example/v1' }, call),
+      cliState.withEnv({ OPENAI_PRESENCE_PENALTY: '0.3' }, call),
+      cliState.withEnv({ OPENAI_API_HOST: 'eu.api.openai.com' }, call),
+    ]);
+    expect(results.map(({ output }) => output)).toEqual(['chat', 'chat', 'responses']);
+    const requests = Object.fromEntries(
+      vi
+        .mocked(cache.fetchWithCache)
+        .mock.calls.map(([url, options]) => [url, JSON.parse(options?.body as string)]),
+    );
+    expect(requests).toMatchObject({
+      'https://gateway.example/v1/chat/completions': { model: 'gpt-4.1' },
+      'https://api.openai.com/v1/chat/completions': { presence_penalty: 0.3 },
+      'https://eu.api.openai.com/v1/responses': { input: 'test' },
+    });
+  });
+
+  it('uses updated provider credentials and options on later Chat calls', async () => {
+    const provider = await loadApiProvider('openai:gpt-4.1');
+    vi.mocked(cache.fetchWithCache).mockResolvedValue(
+      createMockFetchResponse(createChatCompletion()),
+    );
+    provider.config = { apiKey: 'first-key', stop: 'END' };
+    await provider.callApi('test');
+    provider.config.stop = 'DONE';
+    await provider.callApi('test');
+    provider.config = { apiKey: 'second-key', stop: 'FIN' };
+    await provider.callApi('test');
+    const requests = vi
+      .mocked(cache.fetchWithCache)
+      .mock.calls.map(([url, options]) => [
+        url,
+        new Headers(options?.headers).get('authorization'),
+        JSON.parse(options?.body as string).stop,
+      ]);
+    const endpoint = 'https://api.openai.com/v1/chat/completions';
+    expect(requests).toEqual([
+      [endpoint, 'Bearer first-key', 'END'],
+      [endpoint, 'Bearer first-key', 'DONE'],
+      [endpoint, 'Bearer second-key', 'FIN'],
+    ]);
   });
 
   it('rejects a malformed Chat tool call before sending the request', async () => {

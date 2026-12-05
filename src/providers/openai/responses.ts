@@ -36,7 +36,11 @@ import {
   IncompleteResponsesStreamError,
   readResponsesStream,
 } from '../responses/stream';
-import { getRequestTimeoutMs, LONG_RUNNING_MODEL_TIMEOUT_MS } from '../shared';
+import {
+  getRequestTimeoutMs,
+  LONG_RUNNING_MODEL_TIMEOUT_MS,
+  withResponseCacheMetadata,
+} from '../shared';
 import { buildChatSpanContext, extractProviderResponseAttributes, withGenAISpan } from '../tracing';
 import { OpenAiGenericProvider, type OpenAiRequestAuthentication } from '.';
 import {
@@ -54,6 +58,7 @@ import {
   isGpt6Model,
 } from './gpt6';
 import {
+  getChatRequestAttributes,
   OpenAiChatOnlyRequestError,
   type PreparedOpenAiResponseFormat,
   prepareOpenAiReasoning,
@@ -70,6 +75,7 @@ import {
 import {
   appendOpenAiApiPath,
   assertOpenAiApiModel,
+  canMigrateOpenAiTextToResponses,
   classifyOpenAiGatewayStreamError,
   flattenResponseTool,
   formatOpenAiError,
@@ -949,6 +955,10 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     config: OpenAiBillingConfig,
     cached: boolean,
   ): ProviderResponse {
+    // Some graders propagate only tokenUsage, so include replay provenance there.
+    if (this.preserveChatDefaults && cached) {
+      result = withResponseCacheMetadata(result, cached);
+    }
     if (this.getGenAISystem() === 'openai' && isOpenRouterEndpoint(this.getApiUrl())) {
       const { cost: _existingCost, ...unbilled } = result;
       const cost = calculateOpenRouterResponseCost(data, config, 'responses');
@@ -1127,7 +1137,10 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     const config = { ...mergedConfig, passthrough };
     const effectiveServiceTier = getOpenAiEffectiveServiceTier(this.config, promptConfig);
 
-    if (this.preserveChatDefaults && requiresOpenAiChat(promptConfig)) {
+    if (
+      this.preserveChatDefaults &&
+      (!canMigrateOpenAiTextToResponses(this.modelName, this) || requiresOpenAiChat(promptConfig))
+    ) {
       throw new OpenAiChatOnlyRequestError();
     }
     const input = prepareOpenAiResponsesInput(prompt, this.preserveChatDefaults);
@@ -1310,6 +1323,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         ? {}
         : { prompt_cache_retention: config.prompt_cache_retention }),
       ...(config.passthrough || {}),
+      ...(this.preserveChatDefaults && getChatRequestAttributes(config)),
       ...(effectiveServiceTier === undefined || effectiveServiceTier === null
         ? {}
         : {
@@ -1386,6 +1400,35 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     };
   }
 
+  private async callChat(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    const { OpenAiChatCompletionProvider } = await import('./chat');
+    const signal = options?.abortSignal;
+    providerRegistry.throwIfResourceUseAborted(signal);
+    if (this.chatFallback?.config !== this.config || this.chatFallback?.env !== this.env) {
+      this.chatFallback = new OpenAiChatCompletionProvider(this.modelName, {
+        id: this.id(),
+        env: this.env,
+      });
+      // Share in-place updates. The Chat adapter initializes MCP inside its first call.
+      this.chatFallback.config = this.config as OpenAiChatConfig;
+    }
+    const chat = this.chatFallback;
+    return providerRegistry.withEvaluation(async () => {
+      if (chat.config.mcp?.enabled) {
+        await providerRegistry.cleanupWhenIdle([chat], signal);
+      }
+      return providerRegistry.withProvider(
+        chat,
+        () => chat.callApi(prompt, context, options),
+        signal,
+      );
+    });
+  }
+
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
@@ -1409,19 +1452,8 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       if (!this.preserveChatDefaults || !(error instanceof OpenAiChatOnlyRequestError)) {
         throw error;
       }
-      // Prompt overrides and message history are only available at call time.
-      // Choose Chat during preparation, before either endpoint receives the prompt.
-      const { OpenAiChatCompletionProvider } = await import('./chat');
-      const chat = (this.chatFallback ??= new OpenAiChatCompletionProvider(this.modelName, {
-        id: this.id(),
-        env: this.env,
-        config: this.config as OpenAiChatConfig,
-      }));
-      return providerRegistry.withProvider(
-        chat,
-        () => chat.callApi(prompt, context, callApiOptions),
-        callApiOptions?.abortSignal,
-      );
+      // Route in the active evaluation scope before either endpoint receives the prompt.
+      return this.callChat(prompt, context, callApiOptions);
     }
     if (callApiOptions?.abortSignal?.aborted) {
       throw getAbortError(callApiOptions.abortSignal);

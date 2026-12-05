@@ -46,6 +46,7 @@ import {
   resolveGpt6ChatOutputCap,
 } from './gpt6';
 import {
+  getChatRequestAttributes,
   isOpenAiJsonSchemaFormat,
   prepareOpenAiFunctions,
   prepareOpenAiReasoning,
@@ -616,16 +617,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       body.reasoning = prepareOpenAiReasoning(config.reasoning, context?.vars);
     }
 
-    // Add other basic parameters
-    if (config.user) {
-      body.user = config.user;
-    }
-    if (config.metadata) {
-      body.metadata = config.metadata;
-    }
-    if (config.store !== undefined) {
-      body.store = config.store;
-    }
+    Object.assign(body, getChatRequestAttributes(config));
 
     // Sanitize body for models that reject max_tokens (e.g. GPT-5, reasoning models).
     // This catches max_tokens introduced via passthrough or YAML anchors that bypass

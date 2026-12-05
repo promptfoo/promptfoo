@@ -5,6 +5,7 @@ import { normalizeResponsesInput } from '../responses/input';
 import { parseChatPrompt, waitForPromiseWithAbort } from '../shared';
 
 import type { VarValue } from '../../types/shared';
+import type { OpenAiChatConfig } from './config';
 
 // Loaded API fragments stay open for compatible endpoints. Validate the structure
 // consumed locally without stripping vendor fields or imposing the SDK's model list.
@@ -29,6 +30,17 @@ const ResponseFormat = z.looseObject({
 const Tools = z.array(z.looseObject({ type: z.string() }));
 
 export type PreparedOpenAiResponseFormat = z.output<typeof ResponseFormat>;
+
+/** Chat applies these provider settings after passthrough, including explicit store: false. */
+export function getChatRequestAttributes(
+  config: Pick<OpenAiChatConfig, 'user' | 'metadata' | 'store'>,
+) {
+  return {
+    ...(config.user && { user: config.user }),
+    ...(config.metadata && { metadata: config.metadata }),
+    ...(config.store !== undefined && { store: config.store }),
+  };
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);

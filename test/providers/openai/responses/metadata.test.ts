@@ -1,4 +1,8 @@
-import { createApiKeyOptions, createStreamingOptions } from '../../../factories/literalFixtures';
+import {
+  createApiKeyOptions,
+  createCompletedResponse,
+  createStreamingOptions,
+} from '../../../factories/literalFixtures';
 import { createMockFetchResponse } from '../../mockProviderResponses';
 // Load-bearing: registers shared vi.mock / beforeEach hooks before any
 // module-under-test import below. See ./setup.ts for details.
@@ -17,6 +21,20 @@ describe('OpenAI Responses results for migrated Chat defaults', () => {
   const provider = new OpenAiResponsesProvider('gpt-4.1', {
     ...createApiKeyOptions(),
     preserveChatDefaults: true,
+  });
+
+  it('marks cached grading tokens as replayed with zero incurred requests', async () => {
+    vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(
+      createMockFetchResponse(createCompletedResponse('Y', 5, 15), { cached: true }),
+    );
+    const result = await provider.callApi('Grade this answer');
+    expect(result.cached).toBe(true);
+    expect(result.tokenUsage).toEqual({
+      total: 15,
+      cached: 15,
+      numRequests: 0,
+      incurredTokenUsage: {},
+    });
   });
 
   it('reports the finish reason, token log probabilities, latency and live rate limits', async () => {
