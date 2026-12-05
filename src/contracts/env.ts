@@ -31,6 +31,7 @@ export const ProviderEnvOverridesSchema = z.object({
   AZURE_OPENAI_API_KEY: z.string().optional(),
   AZURE_OPENAI_BASE_URL: z.string().optional(),
   AZURE_OPENAI_DEPLOYMENT_NAME: z.string().optional(),
+  AZURE_OPENAI_DEFAULT_API: z.string().optional(),
   AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME: z.string().optional(),
   AZURE_TENANT_ID: z.string().optional(),
   AZURE_TOKEN_SCOPE: z.string().optional(),

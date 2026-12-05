@@ -1,9 +1,9 @@
 import { getEnvString } from '../envars';
 import logger from '../logger';
 import { getAnthropicProviders } from './anthropic/defaults';
-import { AzureChatCompletionProvider } from './azure/chat';
 import { AzureEmbeddingProvider } from './azure/embedding';
 import { AzureModerationProvider } from './azure/moderation';
+import { createAzureDefaultTextProvider } from './azure/textDefaults';
 import { resolveProviderApiKey } from './credentials';
 import { AIStudioEmbeddingProvider, getGoogleAiStudioProviders } from './google/ai.studio';
 import { hasGoogleDefaultCredentials } from './google/util';
@@ -160,7 +160,7 @@ export async function getDefaultProviders(env?: EnvOverrides): Promise<DefaultPr
       throw new Error('AZURE_OPENAI_DEPLOYMENT_NAME must be set when using Azure OpenAI');
     }
 
-    const azureProvider = new AzureChatCompletionProvider(deploymentName, { env });
+    const azureProvider = createAzureDefaultTextProvider(deploymentName, env);
 
     providers = {
       embeddingProvider: await getEmbeddingProviderForAzureDefaults(env),

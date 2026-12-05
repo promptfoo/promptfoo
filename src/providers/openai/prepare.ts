@@ -69,6 +69,23 @@ export function prepareOpenAiResponseFormat(value: unknown, vars: Record<string,
   return ResponseFormat.parse(loaded);
 }
 
+export function getResponsesTextFormat(
+  format: PreparedOpenAiResponseFormat | undefined,
+  fromChat = false,
+) {
+  if (format?.type !== 'json_schema') {
+    return { type: format?.type === 'json_object' ? 'json_object' : 'text' };
+  }
+  const nested = format.json_schema;
+  return {
+    type: 'json_schema',
+    name: nested?.name || format.name || 'response_schema',
+    schema: format.schema || nested?.schema,
+    strict: fromChat && nested ? (nested.strict ?? false) : true,
+    ...(fromChat && nested?.description !== undefined && { description: nested.description }),
+  };
+}
+
 export function prepareOpenAiFunctions(value: unknown, vars: Record<string, VarValue> = {}) {
   const loaded = loadAndRender(value, vars);
   if (loaded !== undefined && !Array.isArray(loaded)) {

@@ -569,7 +569,21 @@ export async function createDummyFiles(
         value: ['https://example.com/api/generate'],
       },
       {
-        name: '[Azure] OpenAI, DeepSeek, Llama, ...',
+        name: '[Azure] OpenAI (Responses API)',
+        value: [
+          {
+            id: 'azure:responses:deploymentNameHere',
+            config: {
+              apiHost: 'xxxxxxxx.openai.azure.com',
+              apiVersion: 'v1',
+              omitDefaults: true,
+              store: false,
+            },
+          },
+        ],
+      },
+      {
+        name: '[Azure] Chat Completions (OpenAI, DeepSeek, Llama, ...)',
         value: [
           {
             id: 'azure:chat:deploymentNameHere',
