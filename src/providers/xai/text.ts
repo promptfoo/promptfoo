@@ -13,6 +13,7 @@ import {
   getXAIOutputLimit,
   getXAIReasoningOption,
   getXAIRequestModel,
+  getXAIRequestSettings,
   normalizeXAIConfig,
   omitUnsupportedXAISampling,
   XAI_CHAT_MODELS,
@@ -39,7 +40,7 @@ const chatOptions = [...sharedChatOnlyOptions, 'search_parameters', 'top_logprob
 function canUseResponses(modelName: string, config: Record<string, any>) {
   const url = URL.parse(config.apiBaseUrl ?? 'https://api.x.ai/v1');
   return (
-    responsesModels.has(getXAIRequestModel(modelName, config)) &&
+    responsesModels.has(modelName) &&
     url?.protocol === 'https:' &&
     /^(?:[\w-]+\.)?api\.x\.ai$/.test(url.host) &&
     /^\/v1\/?$/.test(url.pathname) &&
@@ -49,6 +50,13 @@ function canUseResponses(modelName: string, config: Record<string, any>) {
     config.apiKeyRequired !== false &&
     config.passthrough?.response_format === undefined &&
     !chatOptions.some((key) => config[key] !== undefined || config.passthrough?.[key] !== undefined)
+  );
+}
+
+function containsCustomTools(items: unknown) {
+  return (
+    Array.isArray(items) &&
+    items.some((item) => item?.type === 'custom' || item?.type === 'custom_tool_call')
   );
 }
 
@@ -88,10 +96,8 @@ export class XAITextProvider extends OpenAiResponsesProvider {
     defaultLimit: number | undefined,
     context?: CallApiContextParams,
   ) {
-    const config = { ...this.config, ...context?.prompt?.config };
-    const model = getXAIRequestModel(this.modelName, config);
-    const scopes = [context?.test?.options, context?.prompt?.config, this.config];
-    return getXAIOutputLimit(model, config, scopes, defaultLimit);
+    const settings = getXAIRequestSettings(this.modelName, this.config, context);
+    return getXAIOutputLimit(settings, defaultLimit);
   }
 
   protected prepareResponsesInput(prompt: string) {
@@ -112,25 +118,20 @@ export class XAITextProvider extends OpenAiResponsesProvider {
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ) {
-    const config = { ...this.config, ...context?.prompt?.config };
-    if (options?.includeLogProbs || !canUseResponses(this.modelName, config)) {
+    const settings = getXAIRequestSettings(this.modelName, this.config, context);
+    const { config, model } = settings;
+    if (options?.includeLogProbs || !canUseResponses(model, config)) {
       throw new OpenAiChatOnlyRequestError();
     }
 
-    const model = getXAIRequestModel(this.modelName, config);
-    const scopes = [context?.test?.options, context?.prompt?.config, this.config];
-    const reasoning = resolveXAIReasoning(
-      model,
-      getXAIReasoningOption(model, scopes),
-      context?.vars,
-    );
+    const reasoning = resolveXAIReasoning(model, getXAIReasoningOption(settings), context?.vars);
 
     const request = await super.getOpenAiBody(prompt, context, options);
     const { body } = request;
     if (!body.previous_response_id) {
       body.store ??= false;
     }
-    if (Array.isArray(body.tools) && body.tools.some((tool) => tool.type === 'custom')) {
+    if (containsCustomTools(body.tools) || containsCustomTools(body.input)) {
       throw new OpenAiChatOnlyRequestError();
     }
     assertXAIServiceTier(body.service_tier);
@@ -174,7 +175,7 @@ export function createXAITextProvider(
   options: ProviderOptions = {},
 ): XAITextProvider | OpenAiChatCompletionProvider {
   const config = normalizeXAIConfig(options.config);
-  if (modelName && canUseResponses(modelName, config)) {
+  if (modelName && canUseResponses(getXAIRequestModel(modelName, config), config)) {
     return new XAITextProvider(modelName, { ...options, config, preserveChatDefaults: true });
   }
   return createXAIProvider(`xai:${modelName}`, options);

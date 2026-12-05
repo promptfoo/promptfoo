@@ -500,6 +500,31 @@ providers:
                 - location
 ```
 
+To evaluate a follow-up answer after a client-side function has run, include the call and its result in your prompt. The shorthand translates the pair into Responses items linked by the call ID. This lets you replay a recorded result in a stateless eval. [xAI function calling](https://docs.x.ai/developers/tools/function-calling)
+
+```yaml
+providers:
+  - xai:grok-4.3
+prompts:
+  - |
+    - role: user
+      content: What's the weather in Paris?
+    - role: assistant
+      tool_calls:
+        - id: weather
+          type: function
+          function:
+            name: get_weather
+            arguments: '{"location":"Paris"}'
+    - role: tool
+      tool_call_id: weather
+      content: Sunny
+tests:
+  - assert:
+      - type: icontains
+        value: sunny
+```
+
 ### Structured Outputs
 
 xAI supports structured outputs via JSON schema:

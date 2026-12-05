@@ -13,7 +13,7 @@ import {
   throwIfAborted,
 } from '../shared';
 
-import type { ProviderOptions } from '../../types/index';
+import type { CallApiContextParams, ProviderOptions } from '../../types/index';
 import type { OpenAiCompletionOptions } from '../openai/types';
 
 /**
@@ -816,10 +816,24 @@ export function getXAIRequestModel(modelName: string, config?: { passthrough?: o
   return typeof model === 'string' ? model : modelName;
 }
 
+export function getXAIRequestSettings<T extends { passthrough?: object }>(
+  modelName: string,
+  providerConfig: T,
+  context?: CallApiContextParams,
+) {
+  const promptConfig = context?.prompt?.config;
+  const config = { ...providerConfig, ...promptConfig };
+  return {
+    config,
+    model: getXAIRequestModel(modelName, config),
+    scopes: [context?.test?.options, promptConfig, providerConfig],
+  };
+}
+
+type XAIRequestSettings = ReturnType<typeof getXAIRequestSettings>;
+
 export function getXAIOutputLimit(
-  model: string,
-  config: { passthrough?: object },
-  scopes: (object | undefined)[],
+  { model, config, scopes }: XAIRequestSettings,
   defaultLimit?: number,
 ) {
   if (usesXAIChatLimitAliases(model, config)) {
@@ -841,7 +855,7 @@ export function getXAIOutputLimit(
   );
 }
 
-export function getXAIReasoningOption(model: string, scopes: (object | undefined)[]) {
+export function getXAIReasoningOption({ model, scopes }: XAIRequestSettings) {
   return getXAIRequestOption(
     GROK_REASONING_EFFORT_MODELS.includes(model) ? ['reasoning', 'reasoning_effort'] : 'reasoning',
     ...scopes,
@@ -939,18 +953,15 @@ class XAIProvider extends OpenAiChatCompletionProvider {
   }
 
   async getOpenAiBody(prompt: string, context?: any, callApiOptions?: any) {
-    const config = { ...this.config, ...context?.prompt?.config };
-    const model = getXAIRequestModel(this.modelName, config);
-    const scopes = [context?.test?.options, context?.prompt?.config, this.config];
+    const settings = getXAIRequestSettings(this.modelName, this.config, context);
+    const { config, model, scopes } = settings;
     const supportsEffort = GROK_REASONING_EFFORT_MODELS.includes(model);
     const scopedEffort =
       supportsEffort &&
       (model === 'grok-4.7' ||
         typeof config.passthrough?.model === 'string' ||
         getXAIRequestOption('reasoning', ...scopes) !== undefined);
-    const configuredEffort = scopedEffort
-      ? getXAIReasoningOption(model, scopes)?.effort
-      : undefined;
+    const configuredEffort = scopedEffort ? getXAIReasoningOption(settings)?.effort : undefined;
     const effort =
       model === 'grok-4.7'
         ? resolveGrok47ReasoningEffort(configuredEffort, context?.vars)
@@ -970,7 +981,7 @@ class XAIProvider extends OpenAiChatCompletionProvider {
       usesXAIChatLimitAliases(model, config) ||
       getXAIRequestOption('max_output_tokens', ...scopes) !== undefined
     ) {
-      const limit = getXAIOutputLimit(model, config, scopes);
+      const limit = getXAIOutputLimit(settings);
       delete body.max_output_tokens;
       delete body.max_tokens;
       delete body.max_completion_tokens;

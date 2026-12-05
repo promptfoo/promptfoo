@@ -11,14 +11,14 @@ import { resolveProviderEnv } from '../env';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { getOpenAiEffectiveServiceTier } from '../openai/util';
 import { ResponsesProcessor } from '../responses/index';
-import { normalizeResponsesInput } from '../responses/input';
+import { parseResponsesPrompt } from '../responses/input';
 import { readResponsesStream } from '../responses/stream';
 import { getRequestTimeoutMs } from '../shared';
 import {
   assertXAIServiceTier,
   calculateXAIUsageCost,
-  getXAIRequestModel,
   getXAIRequestOption,
+  getXAIRequestSettings,
   omitUnsupportedXAISampling,
   resolveGrok47ReasoningEffort,
   validateXAIReasoningEffort,
@@ -301,29 +301,13 @@ export class XAIResponsesProvider implements ApiProvider {
     context?: CallApiContextParams,
     _callApiOptions?: CallApiOptionsParams,
   ) {
-    const promptConfig = context?.prompt?.config;
-    const config = {
-      ...this.config,
-      ...promptConfig,
-    };
-    const effectiveServiceTier = getOpenAiEffectiveServiceTier(this.config, promptConfig);
-    const model = getXAIRequestModel(this.modelName, config);
+    const { config, model, scopes } = getXAIRequestSettings(this.modelName, this.config, context);
+    const effectiveServiceTier = getOpenAiEffectiveServiceTier(
+      this.config,
+      context?.prompt?.config,
+    );
+    const input = parseResponsesPrompt(prompt, false);
     const usesGrok47 = model === 'grok-4.7';
-
-    // Parse input - can be string or array of messages. Chat-format content parts are
-    // translated to their Responses equivalents so multimodal prompts authored for the chat
-    // API work here too (the Responses API rejects `type: "text"` / `"image_url"` outright).
-    let input;
-    try {
-      const parsedJson = JSON.parse(prompt);
-      if (Array.isArray(parsedJson)) {
-        input = normalizeResponsesInput(parsedJson);
-      } else {
-        input = prompt;
-      }
-    } catch {
-      input = prompt;
-    }
 
     // Handle max_output_tokens
     const maxOutputTokens = config.max_output_tokens ?? 4096;
@@ -372,14 +356,7 @@ export class XAIResponsesProvider implements ApiProvider {
 
     assertXAIServiceTier(body.service_tier);
 
-    const reasoning = usesGrok47
-      ? getXAIRequestOption(
-          'reasoning',
-          context?.test?.options,
-          context?.prompt?.config,
-          this.config,
-        )
-      : body.reasoning;
+    const reasoning = usesGrok47 ? getXAIRequestOption('reasoning', ...scopes) : body.reasoning;
     if (reasoning == null) {
       delete body.reasoning;
     } else {

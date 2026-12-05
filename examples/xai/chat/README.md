@@ -38,6 +38,8 @@ This example includes configurations to test different Grok capabilities:
 - **Agent Tools (Responses API)** (`promptfooconfig.responses.yaml`) - Autonomous web and X search using Agent Tools
 - **Search Demo** (`promptfooconfig.promptfoo-search.yaml`) - Responses API search with assertions example
 
+For a follow-up turn with a recorded function result, use a message prompt with matching `tool_calls[].id` and `tool_call_id` values. [Runnable weather example](https://www.promptfoo.dev/docs/providers/xai/#function-calling)
+
 ## Run Individual Tests
 
 ```bash

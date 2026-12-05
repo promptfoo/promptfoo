@@ -71,6 +71,19 @@ describe('XAIResponsesProvider', () => {
         config: { apiKey: 'test-key', ...config },
       });
 
+    it('translates function calls and their results for Responses', async () => {
+      const fn = { name: 'get_weather', arguments: '{"location":"Paris"}' };
+      const messages = [
+        { role: 'assistant', tool_calls: [{ type: 'function', id: 'weather', function: fn }] },
+        { role: 'tool', tool_call_id: 'weather', content: 'Sunny' },
+      ];
+      const { body } = await create().getOpenAiBody(JSON.stringify(messages));
+      expect(body.input).toEqual([
+        { type: 'function_call', call_id: 'weather', ...fn },
+        { type: 'function_call_output', call_id: 'weather', output: 'Sunny' },
+      ]);
+    });
+
     it('provides the same invalid-call verdict for plain text as the Chat validator', () => {
       const provider = create();
       expect(() => provider.validateFunctionToolCall?.('hello')).toThrow(
@@ -174,6 +187,15 @@ describe('XAIResponsesProvider', () => {
 
     it.each([
       ['[{"role":"user","name":"Alice","content":"hello"}]', {}],
+      [
+        JSON.stringify([
+          {
+            role: 'assistant',
+            tool_calls: [{ type: 'custom', id: 'c', custom: { name: 'echo', input: 'test' } }],
+          },
+        ]),
+        {},
+      ],
       ['hello', { seed: 5 }],
       ['hello', { passthrough: { model: 'grok-2' } }],
     ])(
