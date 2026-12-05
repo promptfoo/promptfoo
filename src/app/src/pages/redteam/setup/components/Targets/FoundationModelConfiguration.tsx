@@ -27,7 +27,11 @@ import {
 } from '../constants';
 import { SetupSection } from '../SetupSection';
 import BedrockAuthentication from './BedrockAuthentication';
-import { resolveGoogleTokenLimit, withGoogleTokenLimit } from './editGoogleTokenLimit';
+import {
+  resolveGoogleTokenLimit,
+  type TokenLimit,
+  withGoogleTokenLimit,
+} from './editGoogleTokenLimit';
 import ModelTokenLimitField from './ModelTokenLimitField';
 
 import type { ProviderOptions } from '../../types';
@@ -207,7 +211,7 @@ const FoundationModelConfiguration = ({
   const isBedrock = providerType === 'bedrock';
   const bedrockRoute = isBedrock ? getBedrockTextRoute(selectedTarget.id || 'bedrock:') : undefined;
   const [bedrockApiMode, setBedrockApiMode] = useState(bedrockRoute?.apiMode);
-  const limit = resolveTokenLimit(
+  const limit: TokenLimit = resolveTokenLimit(
     bedrockApiMode,
     getBedrockModelFromId(selectedTarget.id),
     selectedTarget.config,
@@ -278,7 +282,7 @@ const FoundationModelConfiguration = ({
     updateProviderId(providerId);
   };
 
-  const needsTokenMigration = (destination: typeof limit) =>
+  const needsTokenMigration = (destination: TokenLimit) =>
     limit.key !== destination.key ||
     limit.googleStyle !== destination.googleStyle ||
     [...limit.fields, ...destination.fields].some(
@@ -305,7 +309,7 @@ const FoundationModelConfiguration = ({
   };
 
   const updateProviderId = (id: string, apiMode = bedrockApiMode) => {
-    const destination = resolveTokenLimit(
+    const destination: TokenLimit = resolveTokenLimit(
       apiMode,
       getBedrockModelFromId(id),
       selectedTarget.config,

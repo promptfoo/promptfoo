@@ -7,6 +7,13 @@ type Config = ProviderOptions['config'];
 
 type LimitStyle = 'generateContent' | 'interactions' | 'llama' | 'flat';
 
+export interface TokenLimit {
+  key: string;
+  fields: readonly string[];
+  value: number | string | null | undefined;
+  googleStyle?: LimitStyle;
+}
+
 /** Identify where each Google text adapter reads the native maxOutputTokens field. */
 function getGoogleLimitStyle(id: string): LimitStyle | undefined {
   const match = /^(google|palm|vertex):(?:(chat|interactions):)?([^:]+)$/.exec(id);
@@ -58,7 +65,7 @@ function withoutNativeLimit(config: Config) {
   return copy;
 }
 
-export function resolveGoogleTokenLimit(id: string, config?: Config) {
+export function resolveGoogleTokenLimit(id: string, config?: Config): TokenLimit | undefined {
   if (isVertexResponsesId(id)) {
     return {
       key: 'max_output_tokens',
