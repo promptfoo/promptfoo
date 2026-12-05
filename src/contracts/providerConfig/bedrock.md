@@ -17,7 +17,9 @@ Coverage follows the current runtime: AWS credentials/profile/bearer key, region
 endpoint, guardrails, sampling aliases, thinking, Nova reasoning, service tiers,
 MCP, the three tool formats, tool choices, and callback strings. The config does
 not toggle streaming; streaming uses a separate runtime entry point.
-Tool files and template strings are retained for execution. Native Converse tools
+Tool files and template strings are retained for execution, including `tools: '{{ toolFile }}'`
+and lists such as `tools: ['file://shared.json', '{{ toolFile }}']`. The provider renders
+each reference before loading it. Native Converse tools
 require `type: object` in `toolSpec.inputSchema.json`. OpenAI `function.parameters`,
 Anthropic `input_schema`, and shorthand `parameters` follow the same rule, but may
 be omitted or set to `{}` for no-argument tools. The provider supplies an empty
