@@ -13,6 +13,16 @@ const REQUEST_TIMEOUT_MS = 300_000; // 5 minutes
  */
 export const INFERENCE_PROFILE_PREFIX = /^(?:us|us-gov|eu|apac|global|jp|au|ca|in)\./;
 
+// Ergo uses fixed sampling. Stop sequences can truncate its internal reasoning.
+export function omitErgoUnsupportedFields(fields: Record<string, unknown>) {
+  delete fields.temperature;
+  delete fields.topP;
+  delete fields.top_p;
+  delete fields.stop;
+  delete fields.stopSequences;
+  delete fields.stop_sequences;
+}
+
 export function hasProxyEnv(): boolean {
   return Boolean(getEnvString('HTTP_PROXY') || getEnvString('HTTPS_PROXY'));
 }

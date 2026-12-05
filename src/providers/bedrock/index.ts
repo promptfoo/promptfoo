@@ -27,10 +27,16 @@ import {
 } from './pricing';
 import {
   getBedrockErgoModelError,
+  isBedrockErgoModel,
   isBedrockErgoProfile,
   requiresBedrockAnthropicMessagesModel,
 } from './routing';
-import { INFERENCE_PROFILE_PREFIX, novaOutputFromMessage, novaParseMessages } from './util';
+import {
+  INFERENCE_PROFILE_PREFIX,
+  novaOutputFromMessage,
+  novaParseMessages,
+  omitErgoUnsupportedFields,
+} from './util';
 
 import type {
   ApiEmbeddingProvider,
@@ -2827,10 +2833,10 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
     }
     const params = await model.params(mergedConfig, prompt, stop, this.modelName, context?.vars);
 
-    const ergo =
-      isBedrockErgoProfile(this.modelName) ||
-      (this.modelName.includes(':application-inference-profile/') &&
-        mergedConfig.inferenceModelType === 'ergo');
+    const ergo = isBedrockErgoModel(this.modelName, mergedConfig.inferenceModelType);
+    if (ergo) {
+      omitErgoUnsupportedFields(params);
+    }
     const ergoTier = ergo ? mergedConfig.service_tier : undefined;
     const grok47 =
       isBedrockGrokRuntimeProfile(this.modelName) && this.modelName.endsWith('grok-4.7');

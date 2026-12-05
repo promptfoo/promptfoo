@@ -44,6 +44,8 @@ import {
   getBedrockRuntimeBillingRegion,
   isBedrockGrokRuntimeProfile,
 } from './pricing';
+import { isBedrockErgoModel } from './routing';
+import { omitErgoUnsupportedFields } from './util';
 import type {
   ContentBlock,
   ConverseCommandInput,
@@ -88,7 +90,15 @@ export interface BedrockConverseOptions
   extends BedrockOptions,
     Pick<
       BedrockConverseConfigInput,
-      'maxTokens' | 'max_tokens' | 'temperature' | 'topP' | 'top_p' | 'stopSequences' | 'stop'
+      | 'maxTokens'
+      | 'max_tokens'
+      | 'temperature'
+      | 'topP'
+      | 'top_p'
+      | 'stopSequences'
+      | 'stop'
+      | 'inferenceModelType'
+      | 'reasoning_effort'
     > {
   // Inference configuration (standard Converse API params)
 
@@ -821,6 +831,10 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     });
   }
 
+  private get isErgo(): boolean {
+    return isBedrockErgoModel(this.modelName, this.config.inferenceModelType);
+  }
+
   /**
    * Build the inference configuration from options
    *
@@ -839,6 +853,11 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       this.config.max_tokens ??
       getEnvInt('AWS_BEDROCK_MAX_TOKENS') ??
       undefined;
+
+    // Ergo accepts an output budget but rejects temperature, topP and stopSequences.
+    if (this.isErgo) {
+      return maxTokensValue === undefined ? undefined : { maxTokens: maxTokensValue };
+    }
 
     const temperatureValue =
       this.config.temperature ?? getEnvFloat('AWS_BEDROCK_TEMPERATURE') ?? undefined;
@@ -1009,10 +1028,23 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
   /**
    * Build additional model request fields (including thinking config and reasoningConfig)
    */
-  private buildAdditionalModelRequestFields(): DocumentType | undefined {
+  private buildAdditionalModelRequestFields(
+    reasoningEffort = this.config.reasoning_effort,
+  ): DocumentType | undefined {
     const fields: Record<string, unknown> = {
       ...(this.config.additionalModelRequestFields || {}),
     };
+    if (this.isErgo) {
+      omitErgoUnsupportedFields(fields);
+      if (reasoningEffort !== undefined) {
+        const reasoning = fields.reasoning;
+        fields.reasoning = {
+          ...(typeof reasoning === 'object' && !Array.isArray(reasoning) ? reasoning : {}),
+          effort: reasoningEffort,
+        };
+      }
+      return Object.keys(fields).length > 0 ? (fields as DocumentType) : undefined;
+    }
     // Converse has no typed effort option, but `output_config.effort` is a supported escape
     // hatch through these raw fields, so read it back out for the effort-capped thinking rules
     // (turning thinking off at `xhigh`/`max` is a 400 on Opus 5 and Sonnet 5.5).
@@ -1169,7 +1201,9 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     );
     const toolsDisabled = this.isRequestToolsDisabled(context);
     const guardrailConfig = this.buildGuardrailConfig();
-    const additionalModelRequestFields = this.buildAdditionalModelRequestFields();
+    const additionalModelRequestFields = this.buildAdditionalModelRequestFields(
+      context?.prompt?.config?.reasoning_effort,
+    );
     const betweenToolsThinking =
       (additionalModelRequestFields as { thinking?: { type?: string } } | undefined)?.thinking
         ?.type === 'between_tools';
@@ -1417,8 +1451,11 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     betweenToolsThinking = false,
   ): Promise<ProviderResponse> {
     // Extract output text
-    const outputMessage = response.output?.message;
-    const content = outputMessage?.content || [];
+    const blocks = response.output?.message?.content || [];
+    // Ergo includes an opaque continuation token before even a JSON-only answer.
+    const content = this.isErgo
+      ? blocks.filter((block) => block.reasoningContent?.redactedContent === undefined)
+      : blocks;
     const showThinking = this.config.showThinking !== false;
 
     // Extract token usage
@@ -1670,7 +1707,9 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     );
     const toolsDisabled = this.isRequestToolsDisabled(context);
     const guardrailConfig = this.buildGuardrailConfig();
-    const additionalModelRequestFields = this.buildAdditionalModelRequestFields();
+    const additionalModelRequestFields = this.buildAdditionalModelRequestFields(
+      context?.prompt?.config?.reasoning_effort,
+    );
     const performanceConfig = this.buildPerformanceConfig();
     const serviceTier = this.buildServiceTier();
 

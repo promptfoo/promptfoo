@@ -13,6 +13,7 @@ import {
   getBedrockRuntimeBillingRegion,
 } from './pricing';
 import { getBedrockRuntimeModelError, isBedrockErgoProfile } from './routing';
+import { omitErgoUnsupportedFields } from './util';
 
 import type { ProviderOptions, ProviderResponse } from '../../types/providers';
 import type { OpenAiChatCompletionCostData } from '../openai/chat';
@@ -218,6 +219,9 @@ export class BedrockRuntimeChatProvider extends BedrockMantleChatProvider {
     if (modelError) {
       throw new Error(modelError);
     }
+    if (isBedrockErgoProfile(result.body.model)) {
+      omitErgoUnsupportedFields(result.body);
+    }
     if (capabilityName(result.body.model).startsWith('grok-')) {
       delete result.body.presence_penalty;
       delete result.body.frequency_penalty;
@@ -349,6 +353,10 @@ export class BedrockRuntimeResponsesProvider extends BedrockOpenAiResponsesProvi
     if (modelError) {
       throw new Error(modelError);
     }
+    const topP = this.getConfiguredTopP(result.config);
+    if (flexibleReasoningModel(body.model) && topP !== undefined && body.top_p === undefined) {
+      body.top_p = topP;
+    }
     const serverTools = new Set([
       'web_search',
       'web_search_preview',
@@ -358,6 +366,7 @@ export class BedrockRuntimeResponsesProvider extends BedrockOpenAiResponsesProvi
       'mcp',
     ]);
     if (isBedrockErgoProfile(body.model)) {
+      omitErgoUnsupportedFields(body);
       serverTools.delete('web_search');
     }
     if (
@@ -370,10 +379,6 @@ export class BedrockRuntimeResponsesProvider extends BedrockOpenAiResponsesProvi
       throw new Error(
         'This Bedrock Runtime Responses provider does not support the requested server-side tools. Check the supported tools for the selected model.',
       );
-    }
-    const topP = this.getConfiguredTopP(result.config);
-    if (flexibleReasoningModel(body.model) && topP !== undefined && body.top_p === undefined) {
-      body.top_p = topP;
     }
     return result;
   }

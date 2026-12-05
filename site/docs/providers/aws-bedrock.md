@@ -641,7 +641,9 @@ Ergo always reasons before answering. Reasoning consumes part of the output budg
 | Chat Completions    | `bedrock:runtime:chat:us.amazon.ergo-1.0`      | `max_completion_tokens: 8192` |
 | Responses           | `bedrock:runtime:responses:us.amazon.ergo-1.0` | `max_output_tokens: 8192`     |
 
-Set `config.reasoning_effort` on Runtime Chat or `config.reasoning.effort` on Runtime Responses to `low`, `medium`, `high`, `xhigh`, or `max`. [Coding eval across all four APIs](https://github.com/promptfoo/promptfoo/blob/main/examples/amazon-bedrock/models/promptfooconfig.ergo.yaml)
+Set `config.reasoning_effort` on Converse or Runtime Chat, or `config.reasoning.effort` on Runtime Responses. Choose `low`, `medium`, `high`, `xhigh`, or `max`. Promptfoo omits temperature, top-p sampling, and stop sequences for Ergo. [Coding eval across all four APIs](https://github.com/promptfoo/promptfoo/blob/main/examples/amazon-bedrock/models/promptfooconfig.ergo.yaml)
+
+When using an Ergo application inference profile ARN, set `inferenceModelType: ergo` on InvokeModel to select the request schema or on Converse to enable Ergo-specific options.
 
 To give Ergo access to Bedrock Web Search, use Runtime Responses from `us-east-1`, `us-east-2`, or `us-west-2`. The example below uses Bedrock's web index and cached pages. Grant the caller `bedrock-websearch:InvokeSearch` and `bedrock-websearch:InvokeFetch` in addition to the [Runtime Responses permissions](#runtime-chat-completions-and-responses). [AWS Web Search guide](https://docs.aws.amazon.com/bedrock/latest/userguide/web-search.html#web-search-cris)
 

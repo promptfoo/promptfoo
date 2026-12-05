@@ -25,6 +25,14 @@ describe('portable Bedrock Converse configuration', () => {
     'bedrock:converse:arn:aws:bedrock:us-east-1:123:application-inference-profile/test',
   ];
   const cases: [unknown, boolean][] = [
+    [
+      {
+        id: 'bedrock:converse:arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/test',
+        config: { inferenceModelType: 'ergo', reasoning_effort: 'xhigh' },
+      },
+      true,
+    ],
+    [{ id: 'bedrock:converse:us.amazon.ergo-1.0', config: { reasoning_effort: 'none' } }, false],
     ...[
       { tools: [{ name: 'lookup', parameters: { type: 'object' } }] },
       { tools: [{ name: 'empty', parameters: {} }, { name: 'omitted' }] },

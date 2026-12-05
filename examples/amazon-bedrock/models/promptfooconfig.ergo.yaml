@@ -27,6 +27,7 @@ providers:
     config:
       region: us-east-1
       maxTokens: 8192
+      reasoning_effort: medium
       showThinking: false
 
   - id: bedrock:runtime:chat:us.amazon.ergo-1.0

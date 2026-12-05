@@ -4112,6 +4112,9 @@ describe('AwsBedrockCompletionProvider', () => {
         region: 'us-east-1',
         ...(modelId.startsWith('arn:') ? { inferenceModelType: 'ergo' } : {}),
         service_tier: 'flex',
+        temperature: 0,
+        top_p: 0.8,
+        stop: ['END'],
         max_tokens: 8192,
         showThinking: false,
       };

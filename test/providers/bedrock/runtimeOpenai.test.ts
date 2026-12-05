@@ -95,6 +95,26 @@ describe.each([
     await expect(provider.getOpenAiBody('hello')).rejects.toThrow('cross-region inference profile');
   });
 
+  it('omits sampling controls and stops for an Ergo prompt override', async () => {
+    const provider = new Provider('global.zai.glm-5.3', {
+      config: { temperature: 0, top_p: 0.9, reasoning_effort: 'high' },
+    });
+    const model = 'us.amazon.ergo-1.0';
+    const { body } = await provider.getOpenAiBody('hello', {
+      vars: {},
+      prompt: {
+        raw: 'hello',
+        label: 'hello',
+        config: { passthrough: { model, stop: ['END'] } },
+      },
+    });
+    expect(body.model).toBe(model);
+    expect(mode === 'chat' ? body.reasoning_effort : body.reasoning?.effort).toBe('high');
+    for (const key of ['temperature', 'top_p', 'stop']) {
+      expect(body).not.toHaveProperty(key);
+    }
+  });
+
   const mockPricingResponse = (read = 200, write = 100, serviceTier?: string) => {
     vi.mocked(fetchWithCache).mockResolvedValue({
       data: {
@@ -343,6 +363,18 @@ describe.each([
   const bedrockFactory = awsProviderFactories.find((factory) =>
     factory.test('bedrock:runtime:chat:us.moonshotai.kimi-k3'),
   )!;
+
+  it('suggests the corresponding Runtime route for an Ergo override on Mantle', async () => {
+    const route = mode === 'chat' ? 'mantle' : 'responses';
+    const model = 'us.amazon.ergo-1.0';
+    const provider = await bedrockFactory.create(
+      `bedrock:${route}:openai.gpt-5.6-sol`,
+      { config: { apiKey: 'fixture', passthrough: { model } } },
+      {},
+    );
+    await expect(provider.callApi('hello')).rejects.toThrow(`bedrock:runtime:${mode}:${model}`);
+    expect(fetchWithCache).not.toHaveBeenCalled();
+  });
 
   it.each(['moonshotai.kimi-k3', 'arn:aws:bedrock:us-east-1::foundation-model/moonshotai.kimi-k3'])(
     'rejects Kimi K3 factory selector or override %s before dispatch',

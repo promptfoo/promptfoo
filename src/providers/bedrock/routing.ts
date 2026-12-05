@@ -19,6 +19,13 @@ export function isBedrockErgoProfile(modelName: string): boolean {
   return id === 'us.amazon.ergo-1.0' || id === 'global.amazon.ergo-1.0';
 }
 
+export function isBedrockErgoModel(modelName: string, inferenceModelType?: string): boolean {
+  return (
+    isBedrockErgoProfile(modelName) ||
+    (inferenceModelType === 'ergo' && modelName.includes(':application-inference-profile/'))
+  );
+}
+
 export function getBedrockErgoModelError(
   mode: BedrockApiMode,
   modelName: string,
