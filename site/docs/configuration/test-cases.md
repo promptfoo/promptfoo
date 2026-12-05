@@ -113,7 +113,7 @@ tests:
         value: 'Provides accurate physics explanation'
 ```
 
-A selector can match either the configured ID or the ID reported in results. For example, `meta:muse-spark-1.3` and `meta:responses:muse-spark-1.3` both select the same shorthand declaration.
+A selector can match either the configured ID or the ID reported in results. For a suite that declares `providers: [meta:muse-spark-1.3]`, both `meta:muse-spark-1.3` and its expanded ID, `meta:responses:muse-spark-1.3`, select that entry.
 
 | Selector           | Matches                                                     |
 | ------------------ | ----------------------------------------------------------- |
