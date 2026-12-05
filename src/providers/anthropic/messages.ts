@@ -35,6 +35,7 @@ import {
   ANTHROPIC_MODELS,
   calculateAnthropicCost,
   clampMaxTokensForThinkingBudget,
+  claudeTextFromBlocks,
   claudeThinkingConsumesTokens,
   getClaudeModelWarningName,
   getFileReferences,
@@ -50,6 +51,7 @@ import {
   normalizeClaudeThinkingConfig,
   outputFromMessage,
   parseMessages,
+  parseStructuredClaudeOutput,
   processAnthropicTools,
   resolveClaudeMessageParams,
 } from './util';
@@ -281,10 +283,7 @@ function toCachedMessage(
   return {
     ...message,
     fileReferences: responses.flatMap((response) => response.content.flatMap(getFileReferences)),
-    finalText: responses[responses.length - 1].content
-      .filter((block) => block.type === 'text')
-      .map((block) => block.text)
-      .join(''),
+    finalText: claudeTextFromBlocks(responses[responses.length - 1].content),
     billedCalls: responses.map(({ stop_details, stop_reason, usage }) => ({
       stop_details,
       stop_reason,
@@ -852,20 +851,8 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     const fileReferences = message.fileReferences ?? message.content.flatMap(getFileReferences);
 
     if (isStructuredOutput) {
-      // Parse completed JSON text, keeping file references in metadata and unfinished
-      // tool turns in output so callers can still inspect them.
-      const hasPendingTools =
-        message.stop_reason === 'pause_turn' ||
-        message.content.some((block) => block.type === 'tool_use');
-      const text = hasPendingTools
-        ? ''
-        : (message.finalText ??
-          message.content
-            .filter((block) => block.type === 'text')
-            .map((block) => block.text)
-            .join(''));
       try {
-        output = JSON.parse(text || output);
+        output = parseStructuredClaudeOutput(message, output);
       } catch (error) {
         logger.error(`Failed to parse JSON output from structured outputs: ${error}`);
       }

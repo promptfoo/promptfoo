@@ -11,7 +11,6 @@ import {
 import { fetchWithProxy } from '../../util/fetch/index';
 import { normalizeFinishReason } from '../../util/finishReason';
 import { loadYaml } from '../../util/yamlLoad';
-import { parseStructuredClaudeOutput } from '../anthropic/outputConfig';
 import {
   applyClaudeRegionalPremium,
   calculateAnthropicCost,
@@ -22,6 +21,7 @@ import {
   normalizeClaudeThinkingConfig,
   outputFromMessage,
   parseMessages,
+  parseStructuredClaudeOutput,
   resolveClaudeMessageParams,
 } from '../anthropic/util';
 import { resolveProviderEnv } from '../env';
@@ -243,7 +243,7 @@ function mergeVertexClaudeConfig(
   provider: GoogleProviderConfig,
   prompt?: Partial<GoogleProviderConfig>,
 ) {
-  const config = mergeGoogleCompletionOptions(provider, prompt);
+  const config = { ...provider, ...prompt };
   // Resolve both spellings within the prompt before inheriting a provider default.
   return {
     ...config,
@@ -395,12 +395,12 @@ export class VertexChatProvider extends GoogleGenericProvider {
           ? 'vertex:llama'
           : 'vertex:palm2';
 
-    const claudeConfig =
+    const sampling =
       system === 'vertex:anthropic'
         ? mergeVertexClaudeConfig(this.config, context?.prompt?.config)
-        : undefined;
-    const sampling =
-      claudeConfig ?? (system === 'vertex:llama' ? this.getLlamaSamplingOptions() : undefined);
+        : system === 'vertex:llama'
+          ? this.getLlamaSamplingOptions()
+          : undefined;
     const spanContext: GenAISpanContext = {
       system,
       operationName: 'chat',
@@ -418,7 +418,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
 
     return withGenAISpan(
       spanContext,
-      () => this.callApiInternal(prompt, context, options, claudeConfig),
+      () => this.callApiInternal(prompt, context, options),
       extractGenAIResponse,
     );
   }
@@ -427,10 +427,9 @@ export class VertexChatProvider extends GoogleGenericProvider {
     prompt: string,
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
-    claudeConfig?: ReturnType<typeof mergeVertexClaudeConfig>,
   ): Promise<ProviderResponse> {
-    if (claudeConfig) {
-      return this.callClaudeApi(prompt, context, claudeConfig);
+    if (this.modelName.includes('claude')) {
+      return this.callClaudeApi(prompt, context);
     } else if (this.modelName.includes('gemini')) {
       return this.callGeminiApi(prompt, context, options);
     } else if (this.modelName.includes('llama')) {
@@ -439,11 +438,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
     return this.callPalm2Api(prompt, context);
   }
 
-  async callClaudeApi(
-    prompt: string,
-    context?: CallApiContextParams,
-    effectiveConfig = mergeVertexClaudeConfig(this.config, context?.prompt?.config),
-  ): Promise<ProviderResponse> {
+  async callClaudeApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
     // Support YAML chat prompts (legacy format used by parseChatPrompt)
     let normalizedPrompt = prompt;
     if (prompt.trim().startsWith('- role:')) {
@@ -458,25 +453,19 @@ export class VertexChatProvider extends GoogleGenericProvider {
     const { system, extractedMessages, thinking } = parseMessages(normalizedPrompt);
 
     // Merge config.systemInstruction (if set) with the system instruction extracted from the prompt.
-    let mergedSystem = system;
     const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
-    const promptBasePath = promptConfig?.basePath ?? this.config.basePath;
-    const parsedConfigInstruction = parseConfigSystemInstruction(
+    const effectiveConfig = mergeVertexClaudeConfig(this.config, promptConfig);
+    const basePath = (fromPrompt: boolean) =>
+      (fromPrompt ? promptConfig?.basePath : undefined) ?? this.config.basePath;
+    const instruction = parseConfigSystemInstruction(
       effectiveConfig.systemInstruction,
       context?.vars,
-      promptConfig?.systemInstruction === undefined ? this.config.basePath : promptBasePath,
+      basePath(promptConfig?.systemInstruction !== undefined),
     );
-    if (parsedConfigInstruction) {
-      const configSystemBlocks: Array<{ type: 'text'; text: string }> = [];
-      for (const part of parsedConfigInstruction.parts) {
-        if (part.text) {
-          configSystemBlocks.push({ type: 'text', text: part.text });
-        }
-      }
-      if (configSystemBlocks.length > 0) {
-        mergedSystem = [...configSystemBlocks, ...(mergedSystem || [])];
-      }
-    }
+    const configBlocks = instruction?.parts.flatMap(({ text }) =>
+      text ? [{ type: 'text' as const, text }] : [],
+    );
+    const mergedSystem = configBlocks?.length ? [...configBlocks, ...(system ?? [])] : system;
 
     const apiHost = this.getApiHost();
     const apiHostUrl = `https://${apiHost}`;
@@ -486,21 +475,15 @@ export class VertexChatProvider extends GoogleGenericProvider {
     const samplingParamsDeprecated = isSamplingParamsDeprecatedClaudeModel(this.modelName, {
       allowGenerationFallback,
     });
-    const requestedThinkingConfig: ClaudeThinkingConfig | undefined =
-      effectiveConfig.thinking || (thinking as ClaudeThinkingConfig | undefined);
     const { outputConfig, processedTools, requiredBetaFeatures } = await loadVertexClaudeOptions(
       this.config,
       promptConfig,
       context?.vars,
-      (fromPrompt, load) =>
-        cliState.withBasePath(
-          (fromPrompt ? promptBasePath : this.config.basePath) ?? cliState.basePath,
-          load,
-        ),
+      (fromPrompt, load) => cliState.withBasePath(basePath(fromPrompt) ?? cliState.basePath, load),
     );
-    const thinkingConfig: ClaudeThinkingConfig | undefined = normalizeClaudeThinkingConfig(
+    const thinkingConfig = normalizeClaudeThinkingConfig(
       this.modelName,
-      requestedThinkingConfig,
+      effectiveConfig.thinking || (thinking as ClaudeThinkingConfig | undefined),
       outputConfig?.effort,
       { allowGenerationFallback },
     );

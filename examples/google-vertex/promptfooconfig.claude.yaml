@@ -2,12 +2,16 @@
 description: Review code with Claude on Vertex AI
 
 prompts:
-  - 'What happens if this Python function receives an empty list? {{code}}'
+  - raw: 'What happens if this Python function receives an empty list? {{code}}'
+    label: Empty list
+    config:
+      output_config: { effort: low }
 
 providers:
   - id: vertex:claude-sonnet-5-5
     config:
       region: global
+      max_tokens: 1024
 
 tests:
   - vars:

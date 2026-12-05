@@ -79,6 +79,8 @@ defaultTest:
             max_uses: 5
 ```
 
+To grade with Google-managed Claude, set the grader ID to `vertex:claude-sonnet-5-5`, select a supported region in `config.region`, and use `type: web_search_20250305` with `name: web_search`. Check that your organization enables Claude web search. [Vertex Claude configuration](/docs/providers/vertex/#claude-model-features) · [Google's web search guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/web-search)
+
 ### 2. OpenAI with Web Search
 
 Set `web_search` on the OpenAI Responses grader.

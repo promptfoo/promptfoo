@@ -771,24 +771,41 @@ Llama Guard settings apply only to older Llama models. Omit them for Llama 4. Go
 
 ### Claude Model Features
 
-The Claude adapter sends non-streaming Messages requests to Vertex `rawPredict`. Use `systemInstruction` for a system message and `thinking` or `effort` where supported. The [Google-managed Claude model guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude) lists features, endpoints, and quotas for each model.
+Promptfoo sends Claude Messages to Vertex `rawPredict`. Put generation defaults in the provider's `config`. Set a field in the prompt's `config` to override that default, including `max_tokens` (`maxOutputTokens`), `thinking`, and `stop_sequences` (`stopSequences`). [Code review example](https://github.com/promptfoo/promptfoo/blob/main/examples/google-vertex/promptfooconfig.claude.yaml) · [Endpoint and model availability](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude)
 
-Prompt-level `config` overrides provider defaults for generation settings such as `max_tokens` (`maxOutputTokens`), `thinking`, and `stop_sequences` (`stopSequences`). Supply Anthropic tools or OpenAI function definitions in `tools` and control selection with `tool_choice`. Promptfoo returns Claude's `tool_use` block as JSON text for assertions. See [Claude tool configuration](./anthropic.md#tool-calling).
-
-Set `output_config.format` for a parsed JSON answer and `output_config.effort` for reasoning depth. These fields take precedence over their `output_format` and `effort` aliases within each config. A prompt can override either field and inherit the other. See [Google's structured output guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/structured-outputs).
+Google supports structured output on Claude 4.5 and later. Your organization's `constraints/vertexai.allowedPartnerModelFeatures` policy must allow `structured_outputs`. Set `output_config.format` to a JSON schema and assert on the parsed object. [Google's structured output guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/structured-outputs)
 
 ```yaml
 providers:
-  - id: vertex:claude-sonnet-4-6
+  - id: vertex:claude-sonnet-5-5
     config:
+      region: global
       output_config:
         effort: medium
-        format: { type: json_schema, schema: file://schema.json }
+        format:
+          type: json_schema
+          schema:
+            type: object
+            properties:
+              city: { type: string }
+            required: [city]
+            additionalProperties: false
+
+prompts:
+  - raw: 'What is the capital of France?'
+    label: Capital
+    config:
+      output_config: { effort: low }
+
+tests:
+  - assert:
+      - type: javascript
+        value: output.city === 'Paris'
 ```
 
-Place `schema.json` alongside the config that declares it, or [define the schema inline](./anthropic.md#json-outputs).
+The prompt inherits the schema and sets the effort to `low`. Within each config, the nested fields take precedence over the `output_format` and `effort` aliases. For `schema: file://schema.json`, place the file alongside the config that declares it.
 
-For a Claude `search-rubric` grader on Vertex, set `tools: [{ type: web_search_20250305, name: web_search }]` in the grader's config. Check model availability and your organization's policy in [Google's Claude web search guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/web-search).
+Supply Claude tools or OpenAI functions through `tools` and control selection with `tool_choice`. Promptfoo preserves a pending tool call as text even with a schema. For a single `tool_use` block, assert on `JSON.parse(output).name`. [Tool configuration](./anthropic.md#tool-calling) · [Vertex Claude search grading](../configuration/expected-outputs/model-graded/search-rubric.md#1-anthropic-claude)
 
 ## Advanced Usage
 
@@ -895,7 +912,7 @@ You need to:
 
 ### Function Calling and Tools
 
-Gemini and Claude models support function calling and tool use. Configure tools in your provider:
+For Gemini, put `functionDeclarations` in `tools` and select a mode with `toolConfig`. Claude accepts a list of tool definitions with `tool_choice`. [Claude model features](#claude-model-features)
 
 ```yaml
 providers:
