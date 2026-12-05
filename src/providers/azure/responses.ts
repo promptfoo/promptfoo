@@ -18,6 +18,7 @@ import {
 import { flattenResponseTool } from '../openai/util';
 import { ResponsesProcessor } from '../responses/index';
 import { getRequestTimeoutMs, LONG_RUNNING_MODEL_TIMEOUT_MS } from '../shared';
+import { hasResponsesSearchTool } from '../webSearchTools';
 import { AzureGenericProvider } from './generic';
 import { calculateAzureCost } from './util';
 
@@ -33,6 +34,14 @@ import type { AzureProviderOptions, AzureResponsesOptions } from './types';
 const AZURE_RESPONSES_API_VERSION = 'preview';
 
 export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesOptions> {
+  getImageInputFormat(): 'responses' {
+    return 'responses';
+  }
+
+  hasWebSearchCapability(): boolean {
+    return hasResponsesSearchTool(this.config);
+  }
+
   declare config: AzureResponsesOptions;
 
   private functionCallbackHandler = new FunctionCallbackHandler();

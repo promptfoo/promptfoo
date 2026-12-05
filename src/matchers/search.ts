@@ -43,34 +43,20 @@ export async function matchesSearchRubric(
     ? await getGradingProvider('text', grading.provider, null)
     : null;
 
-  let searchProvider =
-    configuredProvider || defaultSearchProviders.find((provider) => Boolean(provider));
+  const searchProvider =
+    [configuredProvider, ...defaultSearchProviders].find(hasWebSearchCapability) ??
+    (await loadWebSearchProvider(true));
 
-  // Prefer a known web-search default over a configured/default text grader that lacks search.
-  if (!hasWebSearchCapability(searchProvider)) {
-    const webSearchDefault = defaultSearchProviders.find((provider) =>
-      hasWebSearchCapability(provider),
-    );
-    if (webSearchDefault) {
-      searchProvider = webSearchDefault;
-    }
-  }
-
-  // Check if current provider has web search, if not try to load one
-  if (!hasWebSearchCapability(searchProvider)) {
-    // Try to load a provider with web search capabilities
-    // For search-rubric assertion, prefer Anthropic first (pass true)
-    const webSearchProvider = await loadWebSearchProvider(true);
-    if (webSearchProvider) {
-      searchProvider = webSearchProvider;
-    }
-  }
-
-  // Ensure we have a provider with web search capabilities
-  if (!searchProvider || !hasWebSearchCapability(searchProvider)) {
+  if (!searchProvider) {
     throw new Error(
       'search-rubric assertion requires a grading provider with web search capabilities. ' +
         `Use --grader with a web search provider (e.g., anthropic:messages:${DEFAULT_ANTHROPIC_MODEL}, openai:responses:gpt-6-luna with web_search configured, perplexity:sonar) or configure one in defaultTest.options.provider`,
+    );
+  }
+
+  if (configuredProvider && configuredProvider !== searchProvider) {
+    logger.warn(
+      '[search-rubric] Using the fallback search grader because the configured grader has no recognized web search capability. Check metadata.searchProvider for the selected grader.',
     );
   }
 

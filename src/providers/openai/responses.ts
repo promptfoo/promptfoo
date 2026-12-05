@@ -34,6 +34,7 @@ import {
 } from '../responses/stream';
 import { getRequestTimeoutMs, LONG_RUNNING_MODEL_TIMEOUT_MS } from '../shared';
 import { buildChatSpanContext, extractProviderResponseAttributes, withGenAISpan } from '../tracing';
+import { hasResponsesSearchTool } from '../webSearchTools';
 import { OpenAiGenericProvider } from '.';
 import {
   calculateObservableOpenAIToolCost,
@@ -741,6 +742,14 @@ async function coalesceBackgroundResponse(
 }
 
 export class OpenAiResponsesProvider extends OpenAiGenericProvider {
+  getImageInputFormat(): 'responses' {
+    return 'responses';
+  }
+
+  hasWebSearchCapability(): boolean {
+    return hasResponsesSearchTool(this.config);
+  }
+
   private functionCallbackHandler = new FunctionCallbackHandler();
   private processor: ResponsesProcessor;
   private readonly backgroundCacheScope = `provider:${++nextBackgroundProviderScope}`;

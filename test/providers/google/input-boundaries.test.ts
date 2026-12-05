@@ -10,6 +10,7 @@ import cliState from '../../../src/cliState';
 import { GeminiProviderOptionsInputSchema } from '../../../src/contracts';
 import { runEval } from '../../../src/evaluator';
 import { renderPrompt } from '../../../src/evaluatorHelpers';
+import { matchesSearchRubric } from '../../../src/matchers/search';
 import { loadApiProvider, loadApiProviders } from '../../../src/providers';
 import { geminiFormatAndSystemInstructions } from '../../../src/providers/google/util';
 import telemetry from '../../../src/telemetry';
@@ -73,6 +74,42 @@ describe('Google media and tool-policy input boundaries', () => {
     cliState.config = previousConfig;
     await rm(temporaryDirectory, { recursive: true, force: true });
   });
+
+  it.each([undefined, 'google_search', 'googleSearch'])(
+    'uses the grounded Gemini endpoint for search grading with tool spelling %s',
+    async (spelling) => {
+      const model = spelling ? 'gemini-2.5-pro' : 'gemini-3.8-flash';
+      const verdict = { pass: true, score: 1, reason: 'grounded' };
+      fetchMock.mockResolvedValue(
+        Response.json({
+          candidates: [{ content: { parts: [{ text: JSON.stringify(verdict) }] } }],
+        }),
+      );
+      vi.stubEnv('OPENAI_API_KEY', spelling ? 'competing-key' : undefined);
+      vi.stubEnv('ANTHROPIC_API_KEY', undefined);
+      vi.stubEnv('AZURE_OPENAI_DEPLOYMENT_NAME', undefined);
+      vi.stubEnv('GEMINI_API_KEY', 'google-fixture');
+      try {
+        const provider = spelling
+          ? await loadApiProvider('google:' + model, {
+              options: { id: 'grader', config: { tools: [{ [spelling]: {} }] } },
+            })
+          : undefined;
+        const result = await withCacheEnabled(false, () =>
+          matchesSearchRubric('current facts', 'answer', { provider }),
+        );
+        expect(result).toMatchObject(verdict);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        const [url, init] = fetchMock.mock.calls[0];
+        expect(String(url)).toContain(
+          'generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
+        );
+        expect(JSON.parse(String(init?.body)).tools).toEqual([{ googleSearch: {} }]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   async function load(
     route: Route,

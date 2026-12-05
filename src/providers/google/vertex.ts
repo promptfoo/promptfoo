@@ -35,7 +35,7 @@ import {
 import { GoogleAuthManager } from './auth';
 import { GoogleGenericProvider, type GoogleProviderOptions } from './base';
 import { getEmbedding2OptionError, isEmbeddingVector, isGeminiEmbedding2 } from './embedding';
-import { getVertexApiHostForRegion } from './shared';
+import { DEFAULT_GEMINI_GRADING_MODEL, getVertexApiHostForRegion } from './shared';
 import {
   calculateGoogleCost,
   calculateGoogleCostFromUsage,
@@ -47,6 +47,7 @@ import {
   getGoogleClient,
   getGoogleResponseServiceTier,
   getVertexServiceTierHeaders,
+  hasGoogleSearchTool,
   isNonCandidateStreamChunk,
   loadCredentials,
   mergeGoogleCompletionOptions,
@@ -263,6 +264,17 @@ function getVertexClientOptions(provider: { config: GoogleProviderConfig }) {
  * authentication management, and resource cleanup.
  */
 export class VertexChatProvider extends GoogleGenericProvider {
+  getImageInputFormat(): 'google' | 'anthropic' | 'openai' {
+    if (this.modelName.includes('claude')) {
+      return 'anthropic';
+    }
+    return this.modelName.includes('gemini') ? 'google' : 'openai';
+  }
+
+  hasWebSearchCapability(): boolean {
+    return this.modelName.includes('gemini') && hasGoogleSearchTool(this.config);
+  }
+
   constructor(modelName: string, options: GoogleProviderOptions = {}) {
     // Force vertex mode for Vertex AI provider
     super(modelName, {
@@ -1544,7 +1556,6 @@ export class VertexEmbeddingProvider implements ApiEmbeddingProvider {
   }
 }
 
-const DEFAULT_VERTEX_MODEL = 'gemini-3.8-flash';
 const DEFAULT_VERTEX_REGION = 'global';
 const DEFAULT_VERTEX_EMBEDDING_MODEL = 'gemini-embedding-001';
 
@@ -1553,7 +1564,7 @@ export function getGoogleVertexEmbeddingProvider(env?: EnvOverrides) {
 }
 
 export function getGoogleVertexProviders(env?: EnvOverrides) {
-  const gradingProvider = new VertexChatProvider(DEFAULT_VERTEX_MODEL, {
+  const gradingProvider = new VertexChatProvider(DEFAULT_GEMINI_GRADING_MODEL, {
     env,
     config: { region: DEFAULT_VERTEX_REGION },
   });
@@ -1563,5 +1574,9 @@ export function getGoogleVertexProviders(env?: EnvOverrides) {
     gradingProvider,
     suggestionsProvider: gradingProvider,
     synthesizeProvider: gradingProvider,
+    webSearchProvider: new VertexChatProvider(DEFAULT_GEMINI_GRADING_MODEL, {
+      env,
+      config: { region: DEFAULT_VERTEX_REGION, tools: [{ googleSearch: {} }] },
+    }),
   };
 }

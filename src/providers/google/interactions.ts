@@ -858,6 +858,19 @@ function mergeGoogleInteractionsRequestConfig(
 }
 
 export class GoogleInteractionsProvider implements ApiProvider {
+  getImageInputFormat(): 'google' {
+    return 'google';
+  }
+
+  hasWebSearchCapability(): boolean {
+    const tools = this.config.passthrough?.tools;
+    return (
+      !resolveGoogleToolConfig(this.config).toolsDisabled &&
+      Array.isArray(tools) &&
+      tools.some((tool) => tool?.type === 'google_search')
+    );
+  }
+
   modelName: string;
   config: GoogleProviderConfig;
   env?: EnvOverrides;

@@ -14,6 +14,7 @@ import { ResponsesProcessor } from '../responses/index';
 import { normalizeResponsesInput } from '../responses/input';
 import { readResponsesStream } from '../responses/stream';
 import { getRequestTimeoutMs } from '../shared';
+import { hasXaiSearchTool } from '../webSearchTools';
 import {
   assertXAIServiceTier,
   calculateXAICost,
@@ -214,6 +215,14 @@ function resolveGrok47Reasoning(reasoning: unknown, vars?: Record<string, unknow
  *   xai:responses:grok-4.20-0309-reasoning
  */
 export class XAIResponsesProvider implements ApiProvider {
+  getImageInputFormat(): 'responses' {
+    return 'responses';
+  }
+
+  hasWebSearchCapability(): boolean {
+    return hasXaiSearchTool(this.config);
+  }
+
   modelName: string;
   config: XAIResponsesConfig;
   env?: EnvOverrides;

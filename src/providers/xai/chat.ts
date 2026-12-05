@@ -809,6 +809,10 @@ export function getXAIRequestOption(
 }
 
 class XAIProvider extends OpenAiChatCompletionProvider {
+  hasWebSearchCapability(): boolean {
+    return this.originalConfig?.search_parameters?.mode === 'on';
+  }
+
   private originalConfig?: XAIConfig;
 
   protected get apiKey(): string | undefined {

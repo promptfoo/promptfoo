@@ -23,6 +23,7 @@ import { McpClientSession } from '../mcp/session';
 import { transformMCPToolsToAnthropic } from '../mcp/transform';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
 import { transformToolChoice, transformTools } from '../shared';
+import { hasAnthropicSearchTool } from '../webSearchTools';
 import {
   CLAUDE_CODE_IDENTITY_PROMPT,
   CLAUDE_CODE_OAUTH_BETA_FEATURES,
@@ -295,6 +296,14 @@ function toCachedMessage(
 }
 
 export class AnthropicMessagesProvider extends AnthropicGenericProvider {
+  getImageInputFormat(): 'anthropic' {
+    return 'anthropic';
+  }
+
+  hasWebSearchCapability(): boolean {
+    return hasAnthropicSearchTool(this.config);
+  }
+
   declare config: AnthropicMessageOptions;
 
   protected calculateMessageCost(

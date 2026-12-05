@@ -54,6 +54,45 @@ describe('webSearchUtils', () => {
       expect(hasWebSearchCapability(provider as ApiProvider)).toBe(false);
     });
 
+    it.each([
+      [
+        'anthropic:claude-sonnet-5',
+        { tools: [{ type: 'web_search_20260209', name: 'web_search' }] },
+        true,
+      ],
+      ['vertex:gemini-3.8-flash', { tools: [{ google_search: {} }] }, true],
+      ['palm:gemini-3.8-flash', { passthrough: { tools: [{ googleSearch: {} }] } }, true],
+      [
+        'google:interactions:gemini-4-argon',
+        { passthrough: { tools: [{ type: 'google_search' }] } },
+        true,
+      ],
+      ['google:interactions:gemini-4-argon', { tools: [{ google_search: {} }] }, false],
+      ['google:gemini-3.8-flash', { tools: [{ type: 'web_search' }] }, false],
+      ['openai:chat:gpt-4o', { tools: [{ type: 'web_search' }] }, false],
+      [
+        'openai:responses:gpt-5.5',
+        { tools: [{ type: 'web_search' }], passthrough: { tools: [] } },
+        false,
+      ],
+      ['openrouter:perplexity/sonar-pro', {}, true],
+      ['openai:responses:gpt-5.5', { tools: [{ type: 'web_search' }], tool_choice: 'none' }, false],
+      [
+        'anthropic:claude-sonnet-5',
+        { tools: [{ type: 'web_search_20260209' }], tool_choice: { type: 'none' } },
+        false,
+      ],
+      ['xai:responses:grok-4.3', { tools: [{ type: 'web_search' }] }, true],
+    ])('recognizes search on aliased %s with config %j as %s', async (id, config, expected) => {
+      const actual = await vi.importActual<typeof import('../../src/providers/index')>(
+        '../../src/providers/index',
+      );
+      const provider = await actual.loadApiProvider(id, {
+        options: { id: 'openai:responses:grader', config },
+      });
+      expect(hasWebSearchCapability(provider)).toBe(expected);
+    });
+
     it('should return true for Perplexity provider', () => {
       const provider: Partial<ApiProvider> = {
         id: () => 'perplexity:sonar-pro',
@@ -70,7 +109,7 @@ describe('webSearchUtils', () => {
 
     it('should return true for Google provider with googleSearch tool', () => {
       const provider: Partial<ApiProvider> = {
-        id: () => 'google:gemini-3.1-pro-preview',
+        id: () => 'google:gemini-3.8-flash',
         config: {
           tools: [{ googleSearch: {} }],
         },
@@ -80,7 +119,7 @@ describe('webSearchUtils', () => {
 
     it('should return false for Google provider without googleSearch tool', () => {
       const provider: Partial<ApiProvider> = {
-        id: () => 'google:gemini-3.1-pro-preview',
+        id: () => 'google:gemini-3.8-flash',
         config: {
           tools: [{ codeExecution: {} }],
         },
@@ -90,7 +129,7 @@ describe('webSearchUtils', () => {
 
     it('should return true for Vertex provider with googleSearch tool', () => {
       const provider: Partial<ApiProvider> = {
-        id: () => 'vertex:gemini-3.1-pro-preview',
+        id: () => 'vertex:gemini-3.8-flash',
         config: {
           tools: [{ googleSearch: {} }],
         },
@@ -385,12 +424,10 @@ describe('webSearchUtils', () => {
         tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 5 }],
       },
     });
-    const mockOpenAiWebSearchProvider = (): Partial<ApiProvider> =>
-      ({
-        id: () => 'openai:gpt-6-sol',
-        constructor: { name: 'OpenAiResponsesProvider' },
+    const mockOpenAiWebSearchProvider = () =>
+      new OpenAiResponsesProvider('gpt-6-sol', {
         config: createSearchConfig('web_search_preview'),
-      }) as any;
+      });
 
     it('should return null when no providers can be loaded', async () => {
       mockLoadApiProvider.mockRejectedValue(new Error('API key not found'));
@@ -499,7 +536,7 @@ describe('webSearchUtils', () => {
 
     it('should configure Google provider with googleSearch tool', async () => {
       const mockProvider: Partial<ApiProvider> = {
-        id: () => 'google:gemini-3.1-pro-preview',
+        id: () => 'google:gemini-3.8-flash',
       };
       mockLoadApiProvider
         .mockRejectedValueOnce(new Error('Anthropic failed'))
@@ -510,7 +547,7 @@ describe('webSearchUtils', () => {
       await loadWebSearchProvider(true);
 
       expect(mockLoadApiProvider).toHaveBeenCalledWith(
-        'google:gemini-3.1-pro-preview',
+        'google:gemini-3.8-flash',
         expect.objectContaining({
           options: expect.objectContaining({
             config: expect.objectContaining({

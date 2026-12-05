@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => {
   };
   const webSearchProvider = {
     id: () => 'openai:gpt-5.5-2026-04-23',
-    constructor: { name: 'OpenAiResponsesProvider' },
+    hasWebSearchCapability: () => true,
     config: {
       tools: [{ type: 'web_search_preview' }],
     },

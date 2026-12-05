@@ -37,6 +37,7 @@ import {
   type GenAISpanContext,
   withGenAISpan,
 } from '../tracing';
+import { isChatSearchModel } from '../webSearchTools';
 import { OpenAiGenericProvider } from './';
 import { calculateOpenAIUsageCost, usesAzureOpenAiBilling } from './billing';
 import {
@@ -308,6 +309,14 @@ function reconcileOpenRouterReasoning(
 }
 
 export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
+  getImageInputFormat(): 'openai' {
+    return 'openai';
+  }
+
+  hasWebSearchCapability(): boolean {
+    return isChatSearchModel(this.modelName, this.config.passthrough);
+  }
+
   private usesOpenRouter(): boolean {
     const system = this.getGenAISystem();
     return (
