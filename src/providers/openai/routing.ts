@@ -53,34 +53,30 @@ export const OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS = [
   'max_tokens',
 ] as const;
 
-function findOpenAiShorthandOutputLimit(config?: object) {
-  const fields = config as Record<string, unknown> | undefined;
-  const passthrough = fields?.passthrough as Record<string, unknown> | undefined;
-  for (const key of OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS) {
-    const value = passthrough?.[key] === undefined ? fields?.[key] : passthrough[key];
-    if (value !== undefined) {
-      return { key, value };
-    }
-  }
-  return undefined;
-}
-
 export class OpenAiChatOnlyRequestError extends Error {
   constructor() {
     super('This request requires Chat Completions. Use openai:chat:<model>.');
   }
 }
 
-export function resolveShorthandOutputLimit(
-  provider: object,
-  prompt: object | undefined,
-  fallback?: number,
-) {
-  const limit = findOpenAiShorthandOutputLimit(prompt) ?? findOpenAiShorthandOutputLimit(provider);
-  if (!limit && isOpenAiShortOutputLimit(fallback)) {
+export function resolveShorthandOutputLimit(provider?: object, prompt?: object, fallback?: number) {
+  for (const config of [prompt, provider]) {
+    if (!config) {
+      continue;
+    }
+    const fields = config as Record<string, unknown>;
+    const passthrough = fields.passthrough as Record<string, unknown> | undefined;
+    for (const key of OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS) {
+      const value = passthrough?.[key] === undefined ? fields[key] : passthrough[key];
+      if (value !== undefined) {
+        return value;
+      }
+    }
+  }
+  if (isOpenAiShortOutputLimit(fallback)) {
     throw new OpenAiChatOnlyRequestError();
   }
-  return limit ? limit.value : fallback;
+  return fallback;
 }
 
 /** Responses requires at least 16 output tokens. Chat allows shorter answers. */
@@ -93,12 +89,11 @@ export function requiresOpenAiChat(config?: object, modelName?: string): boolean
   const passthrough = fields?.passthrough as Record<string, unknown> | undefined;
   const model = passthrough?.model ?? modelName;
   const mcp = fields?.mcp as { enabled?: boolean } | undefined;
-  const limit = findOpenAiShorthandOutputLimit(fields);
   return (
     (typeof model === 'string' && /^(?:ft:)?(?:gpt-audio|gpt-5-search-api)(?:-|:|$)/.test(model)) ||
     Boolean(mcp?.enabled) ||
     chatOnlyOptions.some((name) => fields?.[name] !== undefined) ||
     chatOnlyPassthrough.some((name) => passthrough?.[name] !== undefined) ||
-    (limit?.key !== 'max_output_tokens' && isOpenAiShortOutputLimit(limit?.value))
+    isOpenAiShortOutputLimit(resolveShorthandOutputLimit(config))
   );
 }

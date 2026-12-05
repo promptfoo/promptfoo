@@ -20,7 +20,7 @@ prompts:
   - 'Please translate the following text to {{language}}: {{input}}'
 providers:
   - anthropic:messages:claude-sonnet-5
-  - openai:chat:gpt-5
+  - openai:gpt-5
 // highlight-start
 tests: https://docs.google.com/spreadsheets/d/1eqFnv1vzkPvS7zG-mYsqNDwOzvSaiIAsKB3zKg9H18c/edit?usp=sharing
 // highlight-end
@@ -119,7 +119,7 @@ prompts:
   - file://prompt2.txt
 providers:
   - anthropic:messages:claude-sonnet-5
-  - openai:chat:gpt-5-mini
+  - openai:gpt-5-mini
 tests: https://docs.google.com/spreadsheets/d/1eqFnv1vzkPvS7zG-mYsqNDwOzvSaiIAsKB3zKg9H18c/edit?usp=sharing
 defaultTest:
   options:

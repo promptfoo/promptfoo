@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { maybeLoadFromExternalFile, maybeLoadToolsFromExternalFile } from '../../util/file';
 import { renderVarsInObject } from '../../util/render';
-import { normalizeResponsesInput } from '../responses/input';
-import { parseChatPrompt, waitForPromiseWithAbort } from '../shared';
+import { parseResponsesPrompt } from '../responses/input';
+import { waitForPromiseWithAbort } from '../shared';
 import { OpenAiChatOnlyRequestError } from './routing';
 
 import type { VarValue } from '../../types/shared';
@@ -51,33 +51,13 @@ function isFileReference(value: unknown): value is string {
   return typeof value === 'string' && value.startsWith('file://');
 }
 
-export function getResponsesTextFormat(
-  format: PreparedOpenAiResponseFormat | undefined,
-  fromChat = false,
-) {
-  if (format?.type !== 'json_schema') {
-    return { type: format?.type === 'json_object' ? 'json_object' : 'text' };
-  }
-  const nested = format.json_schema;
-  return {
-    type: 'json_schema',
-    name: nested?.name || format.name || 'response_schema',
-    schema: format.schema || nested?.schema,
-    strict: fromChat && nested ? (nested.strict ?? false) : true,
-    ...(fromChat && nested?.description !== undefined && { description: nested.description }),
-  };
-}
-
 /** Translate tool history carried in a Chat message into individual Responses input items. */
-function expandChatToolHistory(message: unknown, customCalls: Set<string> | undefined): unknown[] {
+function expandChatToolHistory(message: unknown, customCalls: Set<string>): unknown[] {
   if (!isRecord(message) || (message.type !== undefined && message.type !== 'message')) {
     return [message];
   }
-  if (!customCalls && (message.role === 'tool' || 'tool_calls' in message)) {
-    throw new OpenAiChatOnlyRequestError();
-  }
   if (message.role === 'tool' && typeof message.tool_call_id === 'string') {
-    const type = customCalls?.has(message.tool_call_id)
+    const type = customCalls.has(message.tool_call_id)
       ? 'custom_tool_call_output'
       : 'function_call_output';
     return [{ type, call_id: message.tool_call_id, output: message.content }];
@@ -98,7 +78,7 @@ function expandChatToolHistory(message: unknown, customCalls: Set<string> | unde
       throw new Error('Expected a tool call with an id.');
     }
     if (call.type === 'custom' && isRecord(call.custom)) {
-      customCalls?.add(call.id);
+      customCalls.add(call.id);
       items.push({
         type: 'custom_tool_call',
         call_id: call.id,
@@ -119,29 +99,12 @@ function expandChatToolHistory(message: unknown, customCalls: Set<string> | unde
   return items;
 }
 
-export function prepareOpenAiResponsesInput(
-  prompt: string,
-  preserveChatDefaults: boolean,
-  convertToolHistory = true,
-) {
-  let parsed: unknown;
-  if (preserveChatDefaults) {
-    parsed = parseChatPrompt(prompt, prompt);
-  } else {
-    try {
-      parsed = JSON.parse(prompt);
-    } catch {
-      return prompt;
-    }
-  }
-  if (!Array.isArray(parsed)) {
-    return prompt;
-  }
-  const input = normalizeResponsesInput(parsed);
-  if (!preserveChatDefaults) {
+export function prepareOpenAiResponsesInput(prompt: string, preserveChatDefaults: boolean) {
+  const input = parseResponsesPrompt(prompt, preserveChatDefaults);
+  if (!preserveChatDefaults || typeof input === 'string') {
     return input;
   }
-  const customCalls = convertToolHistory ? new Set<string>() : undefined;
+  const customCalls = new Set<string>();
   return input.flatMap((message) => expandChatToolHistory(message, customCalls));
 }
 
@@ -176,6 +139,23 @@ export function prepareOpenAiResponseFormat(value: unknown, vars: Record<string,
     }
   }
   return ResponseFormat.parse(loaded);
+}
+
+export function getResponsesTextFormat(
+  format: PreparedOpenAiResponseFormat | undefined,
+  fromChat = false,
+) {
+  if (format?.type !== 'json_schema') {
+    return { type: format?.type === 'json_object' ? 'json_object' : 'text' };
+  }
+  const nested = format.json_schema;
+  return {
+    type: 'json_schema',
+    name: nested?.name || format.name || 'response_schema',
+    schema: format.schema || nested?.schema,
+    strict: fromChat && nested ? (nested.strict ?? false) : true,
+    ...(fromChat && nested?.description !== undefined && { description: nested.description }),
+  };
 }
 
 export function prepareOpenAiFunctions(value: unknown, vars: Record<string, VarValue> = {}) {

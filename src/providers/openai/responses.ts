@@ -40,6 +40,8 @@ import {
 import {
   getOpenAIChatOutputLimitFromEnv,
   getOpenAICompletionTokenLimitFromEnv,
+  getOpenAIDefaultMaxTokens,
+  getOpenAIDefaultTemperature,
   getRequestTimeoutMs,
   LONG_RUNNING_MODEL_TIMEOUT_MS,
   withResponseCacheMetadata,
@@ -1200,7 +1202,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       : getOpenAICompletionTokenLimitFromEnv();
     const defaultLimit = isReasoningModel
       ? reasoningLimit
-      : (getEnvInt('OPENAI_MAX_TOKENS') ?? (config.omitDefaults ? undefined : 1024));
+      : getOpenAIDefaultMaxTokens(config.omitDefaults);
     const maxOutputTokens = this.preserveChatDefaults
       ? this.getShorthandOutputLimit(defaultLimit, context)
       : (config.max_output_tokens ?? defaultLimit);
@@ -1215,11 +1217,9 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       effectiveReasoningEffort !== undefined &&
       effectiveReasoningEffort !== 'none';
 
-    const temperatureDefault =
-      getEnvFloat('OPENAI_TEMPERATURE') ?? (config.omitDefaults || isGPT6Model ? undefined : 0);
     const temperature =
       supportsTemperature && (isGPT6Model || !hasAzureReasoningEffort)
-        ? (config.temperature ?? temperatureDefault)
+        ? (config.temperature ?? getOpenAIDefaultTemperature(config.omitDefaults || isGPT6Model))
         : undefined;
     const reasoningEffort = isReasoningModel ? effectiveReasoningEffort : undefined;
     const topP = this.getConfiguredTopP(config);

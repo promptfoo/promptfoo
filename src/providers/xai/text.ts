@@ -95,7 +95,7 @@ export class XAITextProvider extends OpenAiResponsesProvider {
   }
 
   protected prepareResponsesInput(prompt: string) {
-    return prepareOpenAiResponsesInput(prompt, true, false);
+    return prepareOpenAiResponsesInput(prompt, true);
   }
 
   protected createChatFallback(): OpenAiChatCompletionProvider {
