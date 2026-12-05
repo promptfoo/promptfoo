@@ -227,6 +227,218 @@ function detectMimeFromBase64(base64Data: string): string | null {
 }
 
 /**
+ * Resolves a single variable value from its source, mutating `vars` in place.
+ *
+ * A `file://` value is loaded from disk (`.js`/`.py` variables are executed, JSON
+ * and YAML are parsed, media is base64-encoded); a `package:` value is loaded
+ * through the package parser. Any other value is left untouched.
+ */
+async function loadVarValue(
+  vars: Record<string, VarValue>,
+  varName: string,
+  value: VarValue,
+  basePrompt: string,
+  provider: ApiProvider | undefined,
+  loadedMimeTypes: Map<string, string>,
+): Promise<void> {
+  if (typeof value === 'string' && value.startsWith('file://')) {
+    const basePath = cliState.basePath || '';
+    const filePath = path.resolve(process.cwd(), basePath, value.slice('file://'.length));
+    const fileExtension = filePath.split('.').pop();
+
+    logger.debug(`Loading var ${varName} from file: ${filePath}`);
+    if (isJavascriptFile(filePath)) {
+      const javascriptOutput = (await (
+        await importModule(filePath)
+      )(varName, basePrompt, vars, provider)) as {
+        output?: string;
+        error?: string;
+      };
+      if (javascriptOutput.error) {
+        throw new Error(`Error running ${filePath}: ${javascriptOutput.error}`);
+      }
+      if (typeof javascriptOutput.output !== 'string') {
+        throw new Error(
+          `Expected ${filePath} to return { output: string } but got ${javascriptOutput}`,
+        );
+      }
+      vars[varName] = javascriptOutput.output;
+    } else if (fileExtension === 'py') {
+      const pythonScriptOutput = (await runPython(filePath, 'get_var', [
+        varName,
+        basePrompt,
+        vars,
+      ])) as { output?: unknown; error?: string };
+      if (pythonScriptOutput.error) {
+        throw new Error(`Error running Python script ${filePath}: ${pythonScriptOutput.error}`);
+      }
+      if (pythonScriptOutput.output == null) {
+        throw new Error(`Python script ${filePath} did not return any output`);
+      }
+      invariant(
+        typeof pythonScriptOutput.output === 'string',
+        `pythonScriptOutput.output must be a string. Received: ${typeof pythonScriptOutput.output}`,
+      );
+      vars[varName] = pythonScriptOutput.output.trim();
+    } else if (fileExtension === 'yaml' || fileExtension === 'yml') {
+      vars[varName] = JSON.stringify(
+        loadYaml(await fs.readFile(filePath, 'utf8')) as string | object,
+      );
+    } else if (fileExtension === 'pdf' && !getEnvBool('PROMPTFOO_DISABLE_PDF_AS_TEXT')) {
+      telemetry.record('feature_used', {
+        feature: 'extract_text_from_pdf',
+      });
+      vars[varName] = await extractTextFromPDF(filePath);
+    } else if (
+      (isImageFile(filePath) || isVideoFile(filePath) || isAudioFile(filePath)) &&
+      !getEnvBool('PROMPTFOO_DISABLE_MULTIMEDIA_AS_BASE64')
+    ) {
+      const fileType = isImageFile(filePath) ? 'image' : isVideoFile(filePath) ? 'video' : 'audio';
+
+      telemetry.record('feature_used', {
+        feature: `load_${fileType}_as_base64`,
+      });
+
+      logger.debug(`Loading ${fileType} as base64: ${filePath}`);
+      try {
+        const fileBuffer = await fs.readFile(filePath);
+        const base64Data = fileBuffer.toString('base64');
+
+        if (fileType === 'image') {
+          // For images, generate data URL with proper MIME type
+          // Use extension first, then magic number detection for accuracy
+          let mimeType = getMimeTypeFromExtension(path.extname(filePath));
+          const extension = path.extname(filePath);
+          const extensionWasUnknown = !extension || mimeType === 'image/jpeg';
+
+          // For better accuracy, use magic number detection
+          const detectedType = detectMimeFromBase64(base64Data);
+          if (detectedType) {
+            // Use detected type if available and different from extension-based guess
+            if (detectedType !== mimeType) {
+              logger.debug(
+                `Magic number detection overriding extension-based MIME type: ${detectedType} (was ${mimeType}) for ${filePath}`,
+              );
+              mimeType = detectedType;
+            }
+          } else if (extensionWasUnknown) {
+            // Could not detect format and extension was unknown/ambiguous
+            logger.warn(
+              `Could not detect image format for ${filePath}, defaulting to image/jpeg. Supported formats: JPEG, PNG, GIF, WebP, BMP, TIFF, ICO, AVIF, HEIC, SVG`,
+            );
+          }
+
+          vars[varName] = `data:${mimeType};base64,${base64Data}`;
+        } else {
+          // Keep existing behavior for video/audio files (raw base64)
+          vars[varName] = base64Data;
+          if (
+            fileType === 'audio' &&
+            fileExtension?.toLowerCase() === 'm4a' &&
+            provider?.getAudioInputFormat?.() === 'google'
+          ) {
+            loadedMimeTypes.set(base64Data, 'audio/mp4');
+            setLoadedFileMimeTypes(vars, loadedMimeTypes);
+          }
+        }
+      } catch (error) {
+        throw new Error(
+          `Failed to load ${fileType} ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    } else {
+      vars[varName] = (await fs.readFile(filePath, 'utf8')).trim();
+    }
+  } else if (isPackagePath(value)) {
+    const basePath = cliState.basePath || '';
+    const requiredModule = await loadFromPackage(value, basePath);
+    if (typeof requiredModule !== 'function') {
+      throw new Error(
+        `Variable source malformed: ${value} must export a function. Received: ${typeof requiredModule}`,
+      );
+    }
+
+    const javascriptOutput = (await requiredModule(varName, basePrompt, vars, provider)) as {
+      output?: string;
+      error?: string;
+    };
+    if (javascriptOutput.error) {
+      throw new Error(`Error running ${value}: ${javascriptOutput.error}`);
+    }
+    if (typeof javascriptOutput.output !== 'string') {
+      throw new Error(`Expected ${value} to return { output: string } but got ${javascriptOutput}`);
+    }
+    vars[varName] = javascriptOutput.output;
+  }
+}
+
+/**
+ * Whether a variable value is a plain object or an array, i.e. a container whose
+ * nested entries should be walked. Buffers, dates and class instances are left
+ * alone: only containers built from JSON/YAML test cases are rebuilt.
+ */
+function isPlainContainer(value: VarValue): boolean {
+  if (Array.isArray(value)) {
+    return true;
+  }
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Walks a nested object or array and resolves every `file://` string inside it
+ * with the same rules as a top-level variable, so a structured variable renders
+ * file content instead of the literal path (see #1613).
+ */
+async function resolveNestedReferences(
+  value: VarValue,
+  varPath: string,
+  basePrompt: string,
+  provider: ApiProvider | undefined,
+  loadedMimeTypes: Map<string, string>,
+): Promise<VarValue> {
+  if (Array.isArray(value)) {
+    const resolved: VarValue[] = [];
+    for (const [index, item] of value.entries()) {
+      resolved.push(
+        await resolveNestedReferences(
+          item,
+          `${varPath}[${index}]`,
+          basePrompt,
+          provider,
+          loadedMimeTypes,
+        ),
+      );
+    }
+    return resolved;
+  }
+  if (isPlainContainer(value)) {
+    const resolved: Record<string, VarValue> = {};
+    for (const [key, item] of Object.entries(value as Record<string, VarValue>)) {
+      resolved[key] = await resolveNestedReferences(
+        item,
+        `${varPath}.${key}`,
+        basePrompt,
+        provider,
+        loadedMimeTypes,
+      );
+    }
+    return resolved;
+  }
+  if (typeof value === 'string' && value.startsWith('file://')) {
+    // Reuse the top-level loader through a throwaway holder keyed by the nested
+    // path, so debug logs and `.js`/`.py` variable calls name the nested field.
+    const holder: Record<string, VarValue> = { [varPath]: value };
+    await loadVarValue(holder, varPath, value, basePrompt, provider, loadedMimeTypes);
+    return holder[varPath];
+  }
+  return value;
+}
+
+/**
  * Renders a prompt template with variable substitution using Nunjucks.
  *
  * @param prompt - The prompt template to render
@@ -257,141 +469,18 @@ export async function renderPrompt(
       continue;
     }
 
-    if (typeof value === 'string' && value.startsWith('file://')) {
-      const basePath = cliState.basePath || '';
-      const filePath = path.resolve(process.cwd(), basePath, value.slice('file://'.length));
-      const fileExtension = filePath.split('.').pop();
-
-      logger.debug(`Loading var ${varName} from file: ${filePath}`);
-      if (isJavascriptFile(filePath)) {
-        const javascriptOutput = (await (
-          await importModule(filePath)
-        )(varName, basePrompt, vars, provider)) as {
-          output?: string;
-          error?: string;
-        };
-        if (javascriptOutput.error) {
-          throw new Error(`Error running ${filePath}: ${javascriptOutput.error}`);
-        }
-        if (typeof javascriptOutput.output !== 'string') {
-          throw new Error(
-            `Expected ${filePath} to return { output: string } but got ${javascriptOutput}`,
-          );
-        }
-        vars[varName] = javascriptOutput.output;
-      } else if (fileExtension === 'py') {
-        const pythonScriptOutput = (await runPython(filePath, 'get_var', [
-          varName,
-          basePrompt,
-          vars,
-        ])) as { output?: unknown; error?: string };
-        if (pythonScriptOutput.error) {
-          throw new Error(`Error running Python script ${filePath}: ${pythonScriptOutput.error}`);
-        }
-        if (pythonScriptOutput.output == null) {
-          throw new Error(`Python script ${filePath} did not return any output`);
-        }
-        invariant(
-          typeof pythonScriptOutput.output === 'string',
-          `pythonScriptOutput.output must be a string. Received: ${typeof pythonScriptOutput.output}`,
-        );
-        vars[varName] = pythonScriptOutput.output.trim();
-      } else if (fileExtension === 'yaml' || fileExtension === 'yml') {
-        vars[varName] = JSON.stringify(
-          loadYaml(await fs.readFile(filePath, 'utf8')) as string | object,
-        );
-      } else if (fileExtension === 'pdf' && !getEnvBool('PROMPTFOO_DISABLE_PDF_AS_TEXT')) {
-        telemetry.record('feature_used', {
-          feature: 'extract_text_from_pdf',
-        });
-        vars[varName] = await extractTextFromPDF(filePath);
-      } else if (
-        (isImageFile(filePath) || isVideoFile(filePath) || isAudioFile(filePath)) &&
-        !getEnvBool('PROMPTFOO_DISABLE_MULTIMEDIA_AS_BASE64')
-      ) {
-        const fileType = isImageFile(filePath)
-          ? 'image'
-          : isVideoFile(filePath)
-            ? 'video'
-            : 'audio';
-
-        telemetry.record('feature_used', {
-          feature: `load_${fileType}_as_base64`,
-        });
-
-        logger.debug(`Loading ${fileType} as base64: ${filePath}`);
-        try {
-          const fileBuffer = await fs.readFile(filePath);
-          const base64Data = fileBuffer.toString('base64');
-
-          if (fileType === 'image') {
-            // For images, generate data URL with proper MIME type
-            // Use extension first, then magic number detection for accuracy
-            let mimeType = getMimeTypeFromExtension(path.extname(filePath));
-            const extension = path.extname(filePath);
-            const extensionWasUnknown = !extension || mimeType === 'image/jpeg';
-
-            // For better accuracy, use magic number detection
-            const detectedType = detectMimeFromBase64(base64Data);
-            if (detectedType) {
-              // Use detected type if available and different from extension-based guess
-              if (detectedType !== mimeType) {
-                logger.debug(
-                  `Magic number detection overriding extension-based MIME type: ${detectedType} (was ${mimeType}) for ${filePath}`,
-                );
-                mimeType = detectedType;
-              }
-            } else if (extensionWasUnknown) {
-              // Could not detect format and extension was unknown/ambiguous
-              logger.warn(
-                `Could not detect image format for ${filePath}, defaulting to image/jpeg. Supported formats: JPEG, PNG, GIF, WebP, BMP, TIFF, ICO, AVIF, HEIC, SVG`,
-              );
-            }
-
-            vars[varName] = `data:${mimeType};base64,${base64Data}`;
-          } else {
-            // Keep existing behavior for video/audio files (raw base64)
-            vars[varName] = base64Data;
-            if (
-              fileType === 'audio' &&
-              fileExtension?.toLowerCase() === 'm4a' &&
-              provider?.getAudioInputFormat?.() === 'google'
-            ) {
-              loadedMimeTypes.set(base64Data, 'audio/mp4');
-              setLoadedFileMimeTypes(vars, loadedMimeTypes);
-            }
-          }
-        } catch (error) {
-          throw new Error(
-            `Failed to load ${fileType} ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-      } else {
-        vars[varName] = (await fs.readFile(filePath, 'utf8')).trim();
-      }
-    } else if (isPackagePath(value)) {
-      const basePath = cliState.basePath || '';
-      const requiredModule = await loadFromPackage(value, basePath);
-      if (typeof requiredModule !== 'function') {
-        throw new Error(
-          `Variable source malformed: ${value} must export a function. Received: ${typeof requiredModule}`,
-        );
-      }
-
-      const javascriptOutput = (await requiredModule(varName, basePrompt, vars, provider)) as {
-        output?: string;
-        error?: string;
-      };
-      if (javascriptOutput.error) {
-        throw new Error(`Error running ${value}: ${javascriptOutput.error}`);
-      }
-      if (typeof javascriptOutput.output !== 'string') {
-        throw new Error(
-          `Expected ${value} to return { output: string } but got ${javascriptOutput}`,
-        );
-      }
-      vars[varName] = javascriptOutput.output;
+    if (isPlainContainer(value)) {
+      vars[varName] = await resolveNestedReferences(
+        value,
+        varName,
+        basePrompt,
+        provider,
+        loadedMimeTypes,
+      );
+      continue;
     }
+
+    await loadVarValue(vars, varName, value, basePrompt, provider, loadedMimeTypes);
   }
 
   // Apply prompt functions

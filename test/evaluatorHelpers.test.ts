@@ -324,6 +324,37 @@ describe('evaluatorHelpers', () => {
       expect(renderedPrompt).toBe('Test prompt with loaded from file');
     });
 
+    it('should load file:// references nested inside a var object', async () => {
+      const prompt = toPrompt('Report: {{ reporting_period.previous.report }}');
+      const vars = {
+        reporting_period: {
+          current: { period: '2023-12-31' },
+          previous: { period: '2024-02-15', report: 'file://data/report.txt' },
+        },
+      };
+
+      vi.spyOn(fs, 'readFileSync').mockReturnValueOnce('loaded from nested file');
+
+      const renderedPrompt = await renderPrompt(prompt, vars, {});
+
+      expect(fs.readFileSync).toHaveBeenCalledWith(expect.stringContaining('report.txt'), 'utf8');
+      expect(renderedPrompt).toBe('Report: loaded from nested file');
+    });
+
+    it('should load file:// references nested inside a var array', async () => {
+      const prompt = toPrompt('First: {{ docs[0] }}');
+      const vars = { docs: ['file://data/a.txt', 'file://data/b.txt'] };
+
+      vi.spyOn(fs, 'readFileSync')
+        .mockReturnValueOnce('first document')
+        .mockReturnValueOnce('second document');
+
+      const renderedPrompt = await renderPrompt(prompt, vars, {});
+
+      expect(fs.readFileSync).toHaveBeenCalledTimes(2);
+      expect(renderedPrompt).toBe('First: first document');
+    });
+
     it('should load external js files in renderPrompt and execute the exported function', async () => {
       const prompt = toPrompt('Test prompt with {{ var1 }} {{ var2 }} {{ var3 }}');
       const vars = {

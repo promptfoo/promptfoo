@@ -196,6 +196,20 @@ tests:
       var3: file://path/to/var3.txt
 ```
 
+The prefix works for values nested inside a variable object or array too, so a structured variable can reference a file anywhere in its tree:
+
+```yaml
+tests:
+  - vars:
+      reporting_period:
+        current:
+          period: '2023-12-31'
+        previous:
+          period: '2024-02-15'
+          report: file://data/report.html
+      # {{ reporting_period.previous.report }} renders the file content
+```
+
 Javascript and Python variable files are supported. For example:
 
 ```yaml
