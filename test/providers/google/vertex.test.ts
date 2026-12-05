@@ -3974,15 +3974,17 @@ describe('VertexChatProvider.callClaudeApi', () => {
     },
   );
 
+  const toolCall = { type: 'tool_use', name: 'weather', id: 'tool-1', input: {} };
   it.each([
-    { text: '{"city":', stopReason: 'max_tokens' },
-    { text: '{"partial":true}', stopReason: 'refusal' },
-  ])('keeps structured answer text on $stopReason', async ({ text, stopReason }) => {
-    mockVertexRequest({ content: [{ type: 'text', text }], stop_reason: stopReason });
+    ['max_tokens', { type: 'text', text: '{"city":' }, '{"city":'],
+    ['refusal', { type: 'text', text: '{"partial":true}' }, '{"partial":true}'],
+    ['tool_use', toolCall, JSON.stringify(toolCall)],
+  ])('preserves formatted output on %s with a schema', async (stopReason, block, expected) => {
+    mockVertexRequest({ content: [block], stop_reason: stopReason });
     provider = new VertexChatProvider('claude-sonnet-4-6', {
       config: { output_format: cityFormat },
     });
-    expect((await provider.callApi('hello')).output).toBe(text);
+    expect((await provider.callApi('hello')).output).toBe(expected);
   });
 
   it('renders prompt tool files relative to their base path and returns a Claude tool call', async () => {
@@ -3991,10 +3993,9 @@ describe('VertexChatProvider.callClaudeApi', () => {
       input_schema: { type: 'object', properties: {} },
       strict: true,
     };
-    const content = { type: 'tool_use', name: 'weather', id: 'tool-1', input: {} };
     vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify([tool]));
     const request = mockVertexRequest({
-      content: [content],
+      content: [toolCall],
       stop_reason: 'tool_use',
       usage: { input_tokens: 10, output_tokens: 4 },
     });
@@ -4012,7 +4013,7 @@ describe('VertexChatProvider.callClaudeApi', () => {
       data: { tools: [tool], tool_choice: { type: 'any' } },
       headers: { 'anthropic-beta': 'structured-outputs-2025-11-13' },
     });
-    expect(result.output).toBe(JSON.stringify(content));
+    expect(result.output).toBe(JSON.stringify(toolCall));
   });
 
   const search = { type: 'web_search_20250305', name: 'web_search', max_uses: 2 };
