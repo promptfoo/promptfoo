@@ -801,7 +801,7 @@ export function getXAIChatApiUrl(config?: Pick<XAIConfig, 'apiHost' | 'apiBaseUr
   );
 }
 
-export function normalizeXAIConfig(options: ProviderOptions['config']) {
+export function normalizeXAIConfig(options: ProviderOptions['config']): Record<string, unknown> {
   const { config: nested, ...outer } = options ?? {};
   const config: Record<string, unknown> = { ...outer, ...nested };
   return {
