@@ -74,7 +74,7 @@ export class OpenAiChatOnlyRequestError extends Error {
 export function resolveShorthandOutputLimit(
   provider: object,
   prompt: object | undefined,
-  fallback: number | undefined,
+  fallback?: number,
 ) {
   const limit = findOpenAiShorthandOutputLimit(prompt) ?? findOpenAiShorthandOutputLimit(provider);
   if (!limit && isOpenAiShortOutputLimit(fallback)) {
