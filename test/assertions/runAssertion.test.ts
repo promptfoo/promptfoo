@@ -2042,10 +2042,11 @@ describe('runAssertion', () => {
     const grader = new AnthropicMessagesProvider('claude-sonnet-5', { config: { apiKey: 'test' } });
     const grade = { pass: true, score: 1, reason: 'Claude verdict' };
     vi.spyOn(grader, 'callApi').mockResolvedValue({ output: JSON.stringify(grade) });
+    const assertion: Assertion = { type: 'llm-rubric', value: 'Expected output', provider: grader };
     const result = await runAssertion({
       prompt: 'Some prompt',
-      assertion: { type: 'llm-rubric', value: 'Expected output', provider: grader },
-      test: { options: { provider: Grader } },
+      assertion,
+      test: { assert: [assertion], options: { provider: Grader } },
       providerResponse: { output: 'Expected output' },
     });
     expect(result).toMatchObject(grade);

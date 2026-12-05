@@ -9,21 +9,27 @@ import { loadYaml } from '../util/yamlLoad';
 
 const clone = Clone();
 
+// Provider instances own live SDK clients. Preserve them throughout the assertion tree.
+function cloneWithProviders<T extends { provider?: unknown; assert?: TestCase['assert'] }>(
+  config: T,
+): T {
+  const { provider: _provider, assert, ...fields } = config;
+  return {
+    ...config,
+    ...clone(fields),
+    ...(assert && { assert: assert.map(cloneWithProviders) }),
+  };
+}
+
 export function getFinalTest(test: TestCase, assertion: Assertion) {
-  // Deep copy
-  const ret = clone({
-    ...test,
-    ...(test.options &&
-      test.options.provider && {
-        options: {
-          ...test.options,
-          provider: undefined,
-        },
-      }),
-    ...(test.provider && {
-      provider: undefined,
-    }),
-  });
+  const { options, ...fields } = test;
+  const ret = {
+    ...cloneWithProviders(fields),
+    options: {
+      ...clone({ ...options, provider: undefined }),
+      provider: assertion.provider || options?.provider,
+    },
+  };
 
   // rfdc omits symbol keys, including loaded-media metadata used by graders.
   // Clone their values too so assertions retain independent variable ownership.
@@ -40,13 +46,6 @@ export function getFinalTest(test: TestCase, assertion: Assertion) {
     }
   }
 
-  // Assertion provider overrides test provider
-  ret.options = ret.options || {};
-  // NOTE: Clone does not copy functions so we set the provider again
-  if (test.provider) {
-    ret.provider = test.provider;
-  }
-  ret.options.provider = assertion.provider || test?.options?.provider;
   ret.options.rubricPrompt = assertion.rubricPrompt || ret.options.rubricPrompt;
   return Object.freeze(ret);
 }

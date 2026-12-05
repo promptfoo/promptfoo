@@ -218,7 +218,7 @@ describe('getFinalTest', () => {
     expect(result.provider).toBeUndefined();
   });
 
-  it('should handle both provider in options and direct provider', () => {
+  it('preserves direct and nested providers while copying assertion data', () => {
     const optionsProvider = createMockProvider('optionsProvider');
     const directProvider = createMockProvider('directProvider');
     const assertionProvider = createMockProvider('assertionProvider');
@@ -234,9 +234,14 @@ describe('getFinalTest', () => {
       type: 'equals',
       value: 'expected value',
       provider: assertionProvider,
+      config: { example: { label: 'expected' } },
     };
-
-    const result = getFinalTest(testCase, assertion);
+    const set = { type: 'assert-set' as const, assert: [assertion] };
+    const result = getFinalTest({ ...testCase, assert: [set] }, assertion);
+    const copy = result.assert?.[0] as typeof set;
+    expect(copy).toEqual(set);
+    expect(copy.assert[0].config?.example).not.toBe(assertion.config?.example);
+    expect(copy.assert[0].provider).toBe(assertionProvider);
     expect(result.provider).toBe(directProvider);
     expect(result.options?.provider).toBe(assertionProvider);
   });
