@@ -3207,6 +3207,11 @@ describe('Provider Registry', () => {
       ['palm:interactions:gemini-omni-1.1-flash', false],
       ['vertex:interactions:gemini-omni-flash-preview', true],
       ['vertex:interactions:gemini-omni-1.1-flash-preview', true],
+      ['vertex:interactions:gemini-4-argon', true],
+      ['vertex:interactions:gemini-4-hydrogen', true],
+      ['vertex:interactions:gemini-3.8-flash', true],
+      ['google:interactions:gemini-3.8-flash', true],
+      ['palm:interactions:gemini-3.8-flash', true],
     ])(
       'routes explicit Interactions selector %s without losing its model',
       async (providerPath, vertexai) => {
@@ -3265,8 +3270,7 @@ describe('Provider Registry', () => {
     it.each([
       'google:interactions:gemini-3.5-flash',
       'palm:interactions:gemini-3.5-flash',
-      'vertex:interactions:gemini-4-argon',
-      'vertex:interactions:gemini-4-hydrogen',
+      'vertex:interactions:gemini-2.5-flash',
       'vertex:interactions:gemini-robotics-er-2-preview',
       'vertex:interactions:gemini-omni-1.1-flash',
     ])(

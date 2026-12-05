@@ -39,6 +39,14 @@ describe('Google example provider contracts', () => {
   let imageOutcome: 'image' | 'text-only' | 'blocked';
 
   function respond({ url, body }: WireRequest) {
+    if (url.endsWith('/interactions')) {
+      const text = JSON.stringify({ pass: true, score: 1, reason: 'The output requests weather.' });
+      return {
+        status: 'completed',
+        steps: [{ type: 'model_output', content: [{ type: 'text', text }] }],
+        usage: { total_input_tokens: 10, total_output_tokens: 20, total_tokens: 30 },
+      };
+    }
     if (url.endsWith(':embedContent')) {
       return { embedding: { values: [1, 0, 0] } };
     }
@@ -363,12 +371,12 @@ describe('Google example provider contracts', () => {
       });
       expect(grading.pass).toBe(true);
       expect(requests).toHaveLength(2);
-      expect(JSON.stringify(requests[0].body.systemInstruction)).toContain('Classify each message');
-      const graderInstructions = JSON.stringify(requests[1].body.systemInstruction);
+      expect(requests[0].body.system_instruction).toContain('Classify each message');
+      const graderInstructions = requests[1].body.system_instruction;
       expect(graderInstructions).toContain('You are grading output');
       expect(graderInstructions).not.toContain('Classify each message');
       expect(requests[1].url).toBe(
-        'https://aiplatform.googleapis.com/v1/projects/example-project/locations/global/publishers/google/models/gemini-3.8-flash:generateContent',
+        'https://aiplatform.googleapis.com/v1beta1/projects/example-project/locations/global/interactions',
       );
       expect(requests.every(({ auth }) => auth === 'oauth')).toBe(true);
     },
@@ -431,13 +439,15 @@ describe('Google example provider contracts', () => {
             : 'https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent',
         );
       }
-      const textRequests = requests.filter(({ url }) => url.endsWith(':generateContent'));
+      const textRequests = requests.filter(
+        ({ url }) => url.endsWith(':generateContent') || url.endsWith('/interactions'),
+      );
       expect(textRequests).toHaveLength(2);
       expect(textRequests[1].body.tools ?? []).toEqual([]);
       expect(textRequests[1].url).toBe(
         vertex
-          ? 'https://aiplatform.googleapis.com/v1/projects/example-project/locations/global/publishers/google/models/gemini-3.8-flash:generateContent'
-          : 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent',
+          ? 'https://aiplatform.googleapis.com/v1beta1/projects/example-project/locations/global/interactions'
+          : 'https://generativelanguage.googleapis.com/v1beta/interactions',
       );
       expect(requests.every(({ auth }) => auth === (vertex ? 'oauth' : 'native'))).toBe(true);
     },

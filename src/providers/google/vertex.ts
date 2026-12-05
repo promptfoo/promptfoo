@@ -41,6 +41,7 @@ import {
   calculateGoogleCostFromUsage,
   collectGroundingMetadata,
   collectThoughtSignatures,
+  createAuthCacheDiscriminator,
   formatCandidateContents,
   geminiFormatAndSystemInstructions,
   getCandidate,
@@ -243,6 +244,27 @@ function getVertexBodyCacheKey(prefix: string, body: unknown, apiHost: string): 
     .update('\0')
     .update(serialized)
     .digest('hex')}`;
+}
+
+function vertexRequestCancellation(
+  client: Awaited<ReturnType<typeof getGoogleClient>>['client'],
+  abortSignal?: AbortSignal,
+) {
+  if (!abortSignal) {
+    return {};
+  }
+  return {
+    signal: abortSignal,
+    adapter: ((requestOptions, defaultAdapter) => {
+      // Gaxios can replace the caller signal after OAuth refresh or a timed-out retry.
+      abortSignal.throwIfAborted();
+      requestOptions.signal = requestOptions.signal
+        ? AbortSignal.any([abortSignal, requestOptions.signal])
+        : abortSignal;
+      const adapter = client.transporter?.defaults.adapter;
+      return adapter ? adapter(requestOptions, defaultAdapter) : defaultAdapter(requestOptions);
+    }) satisfies NonNullable<gaxios.GaxiosOptions['adapter']>,
+  };
 }
 
 function getVertexClientOptions(provider: { config: GoogleProviderConfig }) {
@@ -647,12 +669,32 @@ export class VertexChatProvider extends GoogleGenericProvider {
     return hasApiKey && !explicitlyDisabled && !hasOAuthConfig;
   }
 
+  /** Scope stateless Interactions replays to the caller's project and credentials. */
+  private async getInteractionCacheScope(): Promise<string | undefined> {
+    if (this.isExpressMode()) {
+      return createAuthCacheDiscriminator(await this.getAuthHeaders());
+    }
+    try {
+      const client = await this.getClientWithCredentials();
+      const project = await this.getProjectId();
+      const headers = await client.getRequestHeaders();
+      if (headers.has('authorization')) {
+        return `${project}:${createAuthCacheDiscriminator(Object.fromEntries(headers.entries()))}`;
+      }
+    } catch {
+      // An auth client may only expose request(). Let it authenticate the POST.
+    }
+    return undefined;
+  }
+
   async callGeminiApi(
     prompt: string,
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    await this.initializeMCP(options?.abortSignal);
+    const signal = options?.abortSignal;
+    signal?.throwIfAborted();
+    await this.initializeMCP(signal);
 
     // Merge configs from the provider and the prompt
     const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
@@ -779,14 +821,32 @@ export class VertexChatProvider extends GoogleGenericProvider {
       body.generationConfig.response_mime_type = 'application/json';
     }
 
-    const useCache = isCacheEnabled() && !shouldBustProviderCache(context);
     const apiHost = this.getApiHost();
+    const region = this.getRegion();
+    const interaction = await this.prepareTextInteraction(
+      body,
+      config,
+      ['global', 'us', 'eu'].includes(region) &&
+        (region === 'global' || !this.isExpressMode()) &&
+        apiHost === getVertexApiHostForRegion(region) &&
+        this.getPublisher() === 'google' &&
+        !this.config.apiBaseUrl &&
+        !this.config.apiVersion &&
+        !resolveProviderEnv(this.env, ['VERTEX_API_VERSION'])?.value,
+      context,
+    );
+    if (interaction && 'error' in interaction) {
+      return interaction;
+    }
+    const requestBody = interaction?.body ?? body;
+    const useCache =
+      isCacheEnabled() && !shouldBustProviderCache(context) && !interaction?.stateful;
     const tierHeader = Object.entries(tierHeaders).find(
       ([name]) => name.toLowerCase() === 'x-vertex-ai-llm-shared-request-type',
     )?.[1];
     // Tier selection moved to a header; retain it in the local cache identity only.
     const cacheBody =
-      tierHeader === undefined ? body : { requestBody: body, serviceTierHeader: tierHeader };
+      tierHeader === undefined ? requestBody : { requestBody, serviceTierHeader: tierHeader };
     // Arbitrary provider headers can select a tenant or contain secrets. Only the
     // tier header is represented safely in this cache identity.
     const cache =
@@ -796,9 +856,18 @@ export class VertexChatProvider extends GoogleGenericProvider {
       )
         ? await getCache()
         : undefined;
-    const cacheKey = cache
-      ? getVertexBodyCacheKey(`vertex:${this.modelName}`, cacheBody, apiHost)
-      : undefined;
+    const scope =
+      cache && interaction
+        ? await waitForPromiseWithAbort(this.getInteractionCacheScope(), signal)
+        : undefined;
+    const cacheKey =
+      cache && (!interaction || scope)
+        ? getVertexBodyCacheKey(
+            `vertex:${this.modelName}`,
+            scope ? { cacheBody, scope } : cacheBody,
+            apiHost,
+          )
+        : undefined;
 
     let response;
     let cachedResponse;
@@ -824,6 +893,14 @@ export class VertexChatProvider extends GoogleGenericProvider {
         // Set streaming: true to use streamGenerateContent if needed
         const endpoint = config.streaming === true ? 'streamGenerateContent' : 'generateContent';
         const requestHeaders = { ...tierHeaders, ...(await this.getAuthHeaders()) };
+        if (interaction) {
+          requestHeaders['Api-Revision'] = '2026-05-20';
+        }
+        const version = interaction ? 'v1beta1' : this.getApiVersion();
+        const operation = interaction
+          ? 'interactions'
+          : `publishers/${this.getPublisher()}/models/${this.modelName}:${endpoint}`;
+        const baseUrl = `https://${apiHost}/${version}`;
         requestedServiceTier = Object.entries(requestHeaders).find(
           ([name]) => name.toLowerCase() === 'x-vertex-ai-llm-shared-request-type',
         )?.[1];
@@ -831,13 +908,15 @@ export class VertexChatProvider extends GoogleGenericProvider {
         // Check if we should use express mode (API key without OAuth)
         if (this.isExpressMode()) {
           // Express mode: use simplified endpoint with API key in header
-          const url = `https://${apiHost}/${this.getApiVersion()}/publishers/${this.getPublisher()}/models/${this.modelName}:${endpoint}`;
+          const url = `${baseUrl}/${operation}`;
+          const timeout = AbortSignal.timeout(getRequestTimeoutMs());
+          signal?.throwIfAborted();
 
           const res = await fetchWithProxy(url, {
             method: 'POST',
             headers: requestHeaders,
-            body: JSON.stringify(body),
-            signal: AbortSignal.timeout(getRequestTimeoutMs()),
+            body: JSON.stringify(requestBody),
+            signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
           });
 
           if (!res.ok) {
@@ -853,22 +932,26 @@ export class VertexChatProvider extends GoogleGenericProvider {
           responseHeaders = res.headers;
         } else {
           // Standard mode: use OAuth and full endpoint
-          const client = await this.getClientWithCredentials();
-          const projectId = await this.getProjectId();
-          const url = `https://${apiHost}/${this.getApiVersion()}/projects/${projectId}/locations/${this.getRegion()}/publishers/${this.getPublisher()}/models/${
-            this.modelName
-          }:${endpoint}`;
-          const res = await client.request({
-            url,
-            method: 'POST',
-            data: body,
-            headers: requestHeaders,
-            timeout: getRequestTimeoutMs(),
-          });
-          data = res.data as GeminiApiResponse;
+          const client = await waitForPromiseWithAbort(this.getClientWithCredentials(), signal);
+          const projectId = await waitForPromiseWithAbort(this.getProjectId(), signal);
+          const url = `${baseUrl}/projects/${projectId}/locations/${region}/${operation}`;
+          signal?.throwIfAborted();
+          const res = await waitForPromiseWithAbort<{ data: GeminiApiResponse; headers: unknown }>(
+            client.request({
+              url,
+              method: 'POST',
+              data: requestBody,
+              headers: requestHeaders,
+              timeout: getRequestTimeoutMs(),
+              ...vertexRequestCancellation(client, signal),
+            }),
+            signal,
+          );
+          data = res.data;
           responseHeaders = res.headers;
         }
       } catch (err) {
+        signal?.throwIfAborted();
         const geminiError = err as GaxiosError;
         if (
           geminiError.response &&
@@ -891,6 +974,15 @@ export class VertexChatProvider extends GoogleGenericProvider {
         };
       }
 
+      signal?.throwIfAborted();
+      if (interaction) {
+        const result = await interaction.read(data, responseHeaders);
+        signal?.throwIfAborted();
+        if (!result.error && cache && cacheKey) {
+          await cache.set(cacheKey, JSON.stringify(result));
+        }
+        return result;
+      }
       try {
         // Normalize response: non-streaming returns single object, streaming returns array
         const normalizedData = Array.isArray(data) ? data : [data];
@@ -1102,6 +1194,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
         };
       }
     }
+    signal?.throwIfAborted();
     try {
       response.output = await this.executeFunctionToolCallbacks(
         response.output,
@@ -1493,20 +1586,7 @@ export class VertexEmbeddingProvider implements ApiEmbeddingProvider {
           method: 'POST',
           data: body,
           timeout: client.transporter.defaults.timeout ?? getRequestTimeoutMs(),
-          ...(abortSignal && {
-            signal: abortSignal,
-            adapter: ((requestOptions, defaultAdapter) => {
-              // Gaxios can replace the caller signal after OAuth refresh or a timed-out retry.
-              abortSignal.throwIfAborted();
-              requestOptions.signal = requestOptions.signal
-                ? AbortSignal.any([abortSignal, requestOptions.signal])
-                : abortSignal;
-              const adapter = client.transporter.defaults.adapter;
-              return adapter
-                ? adapter(requestOptions, defaultAdapter)
-                : defaultAdapter(requestOptions);
-            }) satisfies NonNullable<gaxios.GaxiosOptions['adapter']>,
-          }),
+          ...vertexRequestCancellation(client, abortSignal),
         }),
         abortSignal,
       );
@@ -1555,6 +1635,7 @@ export function getGoogleVertexEmbeddingProvider(env?: EnvOverrides) {
 export function getGoogleVertexProviders(env?: EnvOverrides) {
   const gradingProvider = new VertexChatProvider(DEFAULT_VERTEX_MODEL, {
     env,
+    preferInteractions: true,
     config: { region: DEFAULT_VERTEX_REGION },
   });
   return {

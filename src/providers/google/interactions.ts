@@ -5,11 +5,12 @@ import { fetchWithTimeout } from '../../util/fetch/index';
 import { getNunjucksEngine } from '../../util/templates';
 import { sleep } from '../../util/time';
 import { resolveProviderEnv } from '../env';
-import { getRequestTimeoutMs } from '../shared';
+import { getRequestTimeoutMs, parseChatPrompt, waitForPromiseWithAbort } from '../shared';
 import { GoogleAuthManager } from './auth';
 import { GOOGLE_MODELS, getVertexApiHostForRegion } from './shared';
 import {
   calculateGoogleCost,
+  getGoogleResponseServiceTier,
   getNativeGeminiApiKey,
   mergeGoogleCompletionOptions,
   parseConfigResponseSchema,
@@ -18,7 +19,12 @@ import {
 } from './util';
 
 import type { EnvOverrides } from '../../types/env';
-import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../types/index';
+import type {
+  ApiProvider,
+  CallApiContextParams,
+  CallApiOptionsParams,
+  ProviderResponse,
+} from '../../types/index';
 import type { CompletionOptions, GoogleProviderConfig } from './types';
 
 type InteractionContent = {
@@ -94,11 +100,16 @@ function getInteractionText(value: unknown): string[] {
 }
 
 function parseInteractionInput(
-  prompt: string,
+  prompt: string | Record<string, unknown>,
   extractSystemInstructions: boolean,
 ): ParsedInteractionInput {
+  const yaml =
+    typeof prompt === 'string' && prompt.trimStart().startsWith('- role:')
+      ? parseChatPrompt<unknown>(prompt, undefined)
+      : undefined;
   try {
-    const parsedPrompt = JSON.parse(prompt) as unknown;
+    const parsedPrompt: unknown =
+      typeof prompt === 'string' ? (yaml ?? JSON.parse(prompt)) : prompt;
     const promptEnvelope =
       parsedPrompt && typeof parsedPrompt === 'object' && !Array.isArray(parsedPrompt)
         ? (parsedPrompt as {
@@ -115,7 +126,9 @@ function parseInteractionInput(
       !Array.isArray(parsedPrompt) &&
       Array.isArray((parsedPrompt as { contents?: unknown }).contents)
         ? (parsedPrompt as { contents: unknown[] }).contents
-        : parsedPrompt;
+        : parsedPrompt && typeof parsedPrompt === 'object' && 'role' in parsedPrompt
+          ? [parsedPrompt]
+          : parsedPrompt;
     if (Array.isArray(parsed)) {
       const systemInstructions = [...envelopeSystemInstruction];
       const input = parsed.flatMap((content): unknown[] => {
@@ -149,7 +162,9 @@ function parseInteractionInput(
                 ? 'video'
                 : mimeType.startsWith('audio/')
                   ? 'audio'
-                  : 'image';
+                  : mimeType.toLowerCase() === 'application/pdf'
+                    ? 'document'
+                    : 'image';
               return inlineData
                 ? { type, mime_type: mimeType, data: inlineData.data }
                 : {
@@ -857,6 +872,126 @@ function mergeGoogleInteractionsRequestConfig(
   };
 }
 
+function hasOnlyFields(
+  value: unknown,
+  fields: readonly string[],
+): value is Record<string, unknown> {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.entries(value).every(([key, entry]) => entry === undefined || fields.includes(key))
+  );
+}
+
+function isPlainText(part: unknown) {
+  return hasOnlyFields(part, ['text']) && typeof part.text === 'string';
+}
+
+function isInteractionPart(part: unknown) {
+  if (isPlainText(part)) {
+    return true;
+  }
+  // Preserve part-level metadata (e.g. video clipping or thought signatures)
+  // and file references on their original API.
+  for (const [field, mimeField] of [
+    ['inlineData', 'mimeType'],
+    ['inline_data', 'mime_type'],
+  ]) {
+    if (hasOnlyFields(part, [field])) {
+      const media = part[field];
+      if (hasOnlyFields(media, [mimeField, 'data']) && typeof media.data === 'string') {
+        return /^(image\/|video\/|audio\/|application\/pdf$)/.test(String(media[mimeField]));
+      }
+    }
+  }
+  return false;
+}
+
+function isInteractionTurn(turn: unknown) {
+  return (
+    hasOnlyFields(turn, ['role', 'parts']) &&
+    (turn.role === 'user' || turn.role === 'model') &&
+    Array.isArray(turn.parts) &&
+    turn.parts.length > 0 &&
+    turn.parts.every(isInteractionPart)
+  );
+}
+
+/**
+ * Decide using the final, rendered GenerateContent payload so provider and
+ * prompt settings, file inputs, and dynamically resolved tools all participate.
+ * Keep unknown fields on GenerateContent to preserve their semantics.
+ */
+export function prepareTextInteraction(
+  model: string,
+  request: Record<string, unknown>,
+  config: GoogleProviderConfig,
+  region?: string,
+) {
+  const system = request.systemInstruction ?? request.system_instruction;
+  const generation = request.generationConfig;
+  if (
+    !hasOnlyFields(request, [
+      'contents',
+      'systemInstruction',
+      'system_instruction',
+      'generationConfig',
+    ]) ||
+    !Array.isArray(request.contents) ||
+    !request.contents.length ||
+    !request.contents.every(isInteractionTurn) ||
+    (system !== undefined &&
+      (!hasOnlyFields(system, ['parts', 'role']) ||
+        !Array.isArray(system.parts) ||
+        !system.parts.every(isPlainText))) ||
+    !hasOnlyFields(generation, [
+      'maxOutputTokens',
+      'max_output_tokens',
+      'thinkingConfig',
+      'thinking_config',
+      'stopSequences',
+      'stop_sequences',
+      'seed',
+    ]) ||
+    [generation.thinkingConfig, generation.thinking_config].some(
+      (thinking) =>
+        thinking !== undefined && !hasOnlyFields(thinking, ['thinkingLevel', 'thinking_level']),
+    )
+  ) {
+    return undefined;
+  }
+  const { input, systemInstruction } = parseInteractionInput(request, true);
+  const generationConfig = normalizeInteractionGenerationConfig(generation).config;
+  const previousId = config.previousInteractionId;
+  const store = config.store ?? !!previousId;
+  return {
+    stateful: store || !!previousId,
+    body: {
+      model,
+      input,
+      ...(systemInstruction && { system_instruction: systemInstruction }),
+      generation_config: generationConfig,
+      store,
+      ...(previousId && { previous_interaction_id: previousId }),
+    },
+    async read(raw: unknown, responseHeaders?: unknown, pricingTime?: number) {
+      if (!raw || typeof raw !== 'object') {
+        return { error: 'Empty or invalid Gemini interaction response', raw };
+      }
+      return GoogleInteractionsProvider.readResult(raw as InteractionResponse, {
+        effectiveModel: model,
+        config,
+        region,
+        cached: false,
+        responseHeaders,
+        pricingTime,
+        fromGenerateContent: true,
+      });
+    },
+  };
+}
+
 export class GoogleInteractionsProvider implements ApiProvider {
   modelName: string;
   config: GoogleProviderConfig;
@@ -882,7 +1017,21 @@ export class GoogleInteractionsProvider implements ApiProvider {
     return `[Google Interactions Provider ${this.modelName}]`;
   }
 
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    const signal = options?.abortSignal;
+    signal?.throwIfAborted();
+    return waitForPromiseWithAbort(this.callInteraction(prompt, context, signal), signal);
+  }
+
+  private async callInteraction(
+    prompt: string,
+    context?: CallApiContextParams,
+    signal?: AbortSignal,
+  ): Promise<ProviderResponse> {
     const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
     const config = mergeGoogleInteractionsRequestConfig(this.config, promptConfig);
     if (this.modelName === 'gemini-omni-1.1-flash') {
@@ -896,6 +1045,16 @@ export class GoogleInteractionsProvider implements ApiProvider {
       ...providerPassthrough,
       ...promptPassthrough,
     };
+    if (
+      config.streaming ||
+      mergedPassthrough.stream === true ||
+      mergedPassthrough.background === true
+    ) {
+      return {
+        error:
+          'Promptfoo supports synchronous Gemini Interactions. For streaming on GenerateContent models, use a :chat: provider with streaming: true.',
+      };
+    }
     const passthroughModel = promptPassthrough.model ?? providerPassthrough.model;
     const effectiveModel = typeof passthroughModel === 'string' ? passthroughModel : this.modelName;
     // REST model resource names and short SDK names refer to the same catalog entry.
@@ -1341,6 +1500,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
     };
 
     let data: InteractionResponse;
+    signal?.throwIfAborted();
     let cached: boolean;
     let httpStatus: number;
     let httpStatusText: string;
@@ -1354,6 +1514,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
         endpoint,
         {
           method: 'POST',
+          signal,
           headers,
           body: JSON.stringify(body),
         } as RequestInit,
@@ -1389,8 +1550,9 @@ export class GoogleInteractionsProvider implements ApiProvider {
         };
       }
       if (pollCount > 0) {
-        await sleep(Math.min(1_000, pollTimeoutMs - elapsed));
+        await waitForPromiseWithAbort(sleep(Math.min(1_000, pollTimeoutMs - elapsed)), signal);
       }
+      signal?.throwIfAborted();
       try {
         ({
           data,
@@ -1398,7 +1560,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
           statusText: httpStatusText,
         } = (await fetchWithCache(
           `${endpoint}/${encodeURIComponent(data.id)}`,
-          { method: 'GET', headers } as RequestInit,
+          { method: 'GET', headers, signal } as RequestInit,
           Math.max(pollTimeoutMs - (Date.now() - pollStartedAt), 1),
           'json',
           true,
@@ -1418,7 +1580,57 @@ export class GoogleInteractionsProvider implements ApiProvider {
         };
       }
     }
-    if (data.status && data.status !== 'completed') {
+    signal?.throwIfAborted();
+    return GoogleInteractionsProvider.readResult(data, {
+      config: billingConfig,
+      effectiveModel,
+      isTranscriptionModel,
+      cached,
+      region: config.vertexai ? getVertexInteractionsRegion(config, this.env) : undefined,
+      videoRequest: isVideoModel
+        ? { endpoint, headers, apiKey, prompt, context, signal }
+        : undefined,
+    });
+  }
+
+  static async readResult(
+    data: InteractionResponse,
+    options: {
+      config: GoogleProviderConfig;
+      effectiveModel: string;
+      isTranscriptionModel?: boolean;
+      cached: boolean;
+      region?: string;
+      responseHeaders?: unknown;
+      pricingTime?: number;
+      fromGenerateContent?: boolean;
+      videoRequest?: {
+        endpoint: string;
+        headers: Record<string, string>;
+        apiKey?: string;
+        prompt: string;
+        context?: CallApiContextParams;
+        signal?: AbortSignal;
+      };
+    },
+  ): Promise<ProviderResponse> {
+    const { config, effectiveModel, cached, isTranscriptionModel, videoRequest } = options;
+    const catalogModelName = effectiveModel.replace(/^models\//, '');
+    const hasCatalogModel = GOOGLE_MODELS.some((model) => model.id === catalogModelName);
+    const serviceTier = getGoogleResponseServiceTier(
+      options.responseHeaders,
+      undefined,
+      config.vertexai,
+    );
+    if (data.error?.message) {
+      return { error: `Gemini Interactions API error: ${data.error.message}`, raw: data };
+    }
+    // A GenerateContent caller receives any text emitted before its token cap.
+    if (
+      data.status &&
+      data.status !== 'completed' &&
+      !(options.fromGenerateContent && data.status === 'incomplete')
+    ) {
       return { error: `Gemini interaction did not complete (status: ${data.status})`, raw: data };
     }
 
@@ -1478,26 +1690,29 @@ export class GoogleInteractionsProvider implements ApiProvider {
     const videoTokens = getInteractionModalityTokenCount(usage?.output_tokens_by_modality, [
       'video',
     ]);
+    const { fromGenerateContent } = options;
     const tokenUsage = {
-      prompt: promptTokens,
-      completion: outputTokens,
-      total: usage?.total_tokens ?? promptTokens + outputTokens + thoughtTokens,
-      cached: usage?.total_cached_tokens ?? 0,
+      prompt: fromGenerateContent && usage?.total_input_tokens == null ? undefined : promptTokens,
+      completion: fromGenerateContent ? usage?.total_output_tokens : outputTokens,
+      total:
+        usage?.total_tokens ??
+        (fromGenerateContent ? undefined : promptTokens + outputTokens + thoughtTokens),
+      cached: usage?.total_cached_tokens ?? (fromGenerateContent ? undefined : 0),
       numRequests: 1,
       ...(thoughtTokens > 0 ? { completionDetails: { reasoning: thoughtTokens } } : {}),
     };
     // Opaque gateway aliases retain the provider's request capabilities, but their
     // prices must come from explicit configuration rather than an assumed model mapping.
-    const missingTranscriptionUsage =
-      isTranscriptionModel &&
+    const missingUsage =
+      (isTranscriptionModel || fromGenerateContent) &&
       (usage?.total_input_tokens == null || usage?.total_output_tokens == null);
-    const skipCost = cached || missingTranscriptionUsage;
+    const skipCost = cached || missingUsage;
     const cost = skipCost
       ? undefined
       : hasCatalogModel
         ? calculateGoogleCost(
             catalogModelName,
-            billingConfig,
+            config,
             promptTokens,
             outputTokens + thoughtTokens,
             config.vertexai,
@@ -1508,11 +1723,13 @@ export class GoogleInteractionsProvider implements ApiProvider {
             usage?.total_cached_tokens,
             cachedAudioTokens,
             cachedImageTokens,
+            serviceTier,
+            options.region,
             undefined,
-            config.vertexai ? getVertexInteractionsRegion(config, this.env) : undefined,
+            options.pricingTime,
           )
         : calculateExplicitInteractionCost(
-            billingConfig,
+            config,
             promptTokens,
             outputTokens + thoughtTokens,
             audioInputTokens,
@@ -1521,19 +1738,39 @@ export class GoogleInteractionsProvider implements ApiProvider {
             imageInputTokens,
           );
 
-    if (!isVideoModel) {
+    if (!videoRequest) {
       if (!text) {
-        return { error: 'Gemini interaction did not return text output', raw: data };
+        return {
+          error: 'Gemini interaction did not return text output',
+          raw: data,
+          ...(fromGenerateContent && {
+            tokenUsage,
+            cost,
+            metadata: { interactionId: data.id, status: data.status },
+          }),
+        };
       }
+      const signatures = (data.steps ?? [])
+        .slice(latestUserInput + 1)
+        .flatMap((step) =>
+          step.type === 'thought' && typeof step.signature === 'string' ? [step.signature] : [],
+        );
       return {
         output: text,
         cached,
         tokenUsage,
         cost,
-        metadata: { interactionId: data.id, status: data.status, ...groundingMetadata },
+        metadata: {
+          interactionId: data.id,
+          status: data.status,
+          ...groundingMetadata,
+          ...(serviceTier && { serviceTier }),
+          ...(signatures.length > 0 && { thoughtSignatures: signatures }),
+        },
       };
     }
 
+    const { endpoint, headers, apiKey, prompt, context, signal } = videoRequest;
     const video = [...outputContent].reverse().find((part) => part.type === 'video');
     if (!video?.data && !video?.uri) {
       return { error: 'Gemini interaction did not return video output', raw: data };
@@ -1577,6 +1814,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
             {
               method: 'GET',
               headers: downloadHeaders,
+              signal,
               redirect: 'manual',
             },
             getRequestTimeoutMs(),
@@ -1600,6 +1838,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
               {
                 method: 'GET',
                 ...(redirectUrl.origin === downloadUrl.origin ? { headers: downloadHeaders } : {}),
+                signal,
                 redirect: 'manual',
               },
               getRequestTimeoutMs(),
@@ -1625,6 +1864,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
       }
     }
     if (videoBuffer) {
+      signal?.throwIfAborted();
       try {
         ({ ref: blobRef } = await storeBlob(videoBuffer, video.mime_type || 'video/mp4', {
           evalId: context?.evaluationId,

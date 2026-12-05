@@ -134,9 +134,10 @@ describe('portable Gemini configuration', () => {
       },
       true,
     ],
+    [{ id: 'google:chat:gemini-2.5-flash' }, true],
+    [{ id: 'palm:chat:gemini-4-argon' }, true],
     ...[
       'google:live:gemini-2.5-flash',
-      'google:chat:gemini-2.5-flash',
       'google:gemini-2.5-flash-image',
       'google:gemini-omni-flash-preview',
       'vertex:gemini-omni-1.1-flash-preview',

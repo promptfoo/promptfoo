@@ -11,7 +11,7 @@ See [custom code providers](./customCode.md) for JavaScript, TypeScript, Python,
 
 `GeminiProviderOptionsInputSchema` pairs configuration with these provider IDs:
 
-- `google:gemini-*` and `palm:gemini-*` for AI Studio.
+- `google:gemini-*` and `google:chat:gemini-*` for AI Studio, with `palm:` as an alias.
 - `vertex:gemini-*` and `vertex:chat:gemini-*` for Vertex Gemini.
 
 The union validates the service-specific configuration even when the other branch
@@ -31,8 +31,8 @@ Executable callback functions and SDK auth clients belong to runtime configurati
 Image generation, video, Live, embeddings, Interactions, and non-Gemini Vertex
 models are outside this contract. Model IDs dispatched to those APIs by the current
 factory are excluded, including implicit Omni, Robotics, transcription, Live Translate and native
-image routes. `google:chat:<model>` is not a supported GenerateContent alias in the
-current factory. Future routing changes must update these route tests.
+image routes. Current Gemini text shorthand accepts GenerateContent configuration
+and selects Interactions for compatible requests. Use `:chat:` to pin GenerateContent.
 
 Tool files can be specified directly (e.g. `file://tools.json`) or selected by a
 template (e.g. `{{ toolFile }}`), individually or in a list. The provider renders

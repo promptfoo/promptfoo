@@ -28,11 +28,17 @@ import { transformMCPToolsToGoogle } from '../mcp/transform';
 import { getRequestTimeoutMs } from '../shared';
 import { withGenAIToolSpan } from '../tracing';
 import { GoogleAuthManager } from './auth';
+import { PREFER_INTERACTIONS_MODELS } from './routing';
 import { getVertexModelDefaultRegion } from './shared';
 import { loadGoogleTools, resolveGoogleToolConfig, validateFunctionCall } from './util';
 
 import type { EnvOverrides } from '../../types/env';
-import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../types/index';
+import type {
+  ApiProvider,
+  AtomicTestCase,
+  CallApiContextParams,
+  ProviderResponse,
+} from '../../types/index';
 import type { MCPClient } from '../mcp/client';
 import type {
   CompletionOptions,
@@ -46,6 +52,8 @@ import type {
  * Options for creating a Google provider instance.
  */
 export interface GoogleProviderOptions {
+  /** Shorthand text routes can use Interactions for compatible requests. */
+  preferInteractions?: boolean;
   /** Provider configuration */
   config?: GoogleProviderConfig;
   /** Custom provider ID override */
@@ -328,6 +336,61 @@ function restoreStreamedFunctionCallParts(
  * between the two services.
  */
 export abstract class GoogleGenericProvider implements ApiProvider {
+  protected readonly preferInteractions: boolean;
+
+  protected async prepareTextInteraction(
+    body: Record<string, unknown>,
+    config: GoogleProviderConfig,
+    nativeEndpoint: boolean,
+    context?: CallApiContextParams,
+  ) {
+    if (!this.preferInteractions) {
+      return undefined;
+    }
+    // GenerateContent exposes safety ratings that guardrails assertions inspect.
+    const test = context?.test as AtomicTestCase | undefined;
+    const needsRatings = test?.assert?.some((assertion) =>
+      (assertion.type === 'assert-set' ? assertion.assert : [assertion]).some(
+        ({ type }) => type === 'guardrails' || type === 'not-guardrails',
+      ),
+    );
+    if (
+      nativeEndpoint &&
+      !needsRatings &&
+      !config.streaming &&
+      !config.apiVersion &&
+      !config.service_tier &&
+      !config.modelArmor &&
+      !config.mcp?.enabled &&
+      !config.functionToolCallbacks &&
+      !Object.keys(config.headers ?? {}).length &&
+      !Object.keys(config.passthrough ?? {}).length
+    ) {
+      const { prepareTextInteraction } = await import('./interactions');
+      const interaction = prepareTextInteraction(
+        this.modelName,
+        body,
+        { ...config, vertexai: this.isVertexMode },
+        this.isVertexMode ? this.getRegion() : undefined,
+      );
+      if (interaction) {
+        return interaction;
+      }
+    }
+    if (
+      config.previousInteractionId ||
+      config.store === true ||
+      config.passthrough?.previous_interaction_id ||
+      config.passthrough?.store === true
+    ) {
+      return {
+        error:
+          'Gemini previousInteractionId and store: true require Interactions. This request selects GenerateContent. Remove the settings that require GenerateContent or use an explicit :interactions: provider with supported settings.',
+      };
+    }
+    return undefined;
+  }
+
   /** The model name (e.g., 'gemini-2.5-pro') */
   modelName: string;
 
@@ -354,6 +417,8 @@ export abstract class GoogleGenericProvider implements ApiProvider {
 
   constructor(modelName: string, options: GoogleProviderOptions = {}) {
     const { config, id, env } = options;
+    this.preferInteractions =
+      !!options.preferInteractions && PREFER_INTERACTIONS_MODELS.has(modelName);
     this.env = env;
     this.modelName = modelName;
     this.config = config || {};
