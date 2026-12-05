@@ -706,8 +706,9 @@ it('configures OpenAI Responses from the Vertex form without carrying over other
 
   const saved = page.getByTestId('saved-target');
   expect(JSON.parse((await saved.element()).textContent ?? '{}')).toEqual({
-    id: 'vertex:responses:gpt-6-luna',
+    id: 'vertex:responses',
     config: {
+      model: 'gpt-6-luna',
       region: 'global',
       ...googleAuth,
       projectId: 'another-preview-project',
