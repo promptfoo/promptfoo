@@ -34,6 +34,7 @@ import {
   DefaultSuggestionsProvider as OpenAiSuggestionsProvider,
 } from '../../src/providers/openai/defaults';
 import { providerRegistry } from '../../src/providers/providerRegistry';
+import { createInputOutputUsage, createResponseMessage } from '../factories/literalFixtures';
 import { mockProcessEnv } from '../util/utils';
 import { createMockFetchResponse } from './mockProviderResponses';
 
@@ -377,15 +378,11 @@ describe('Provider override tests', () => {
         AZURE_API_HOST: host,
         AZURE_OPENAI_DEPLOYMENT_NAME: deployment,
       });
-      for (const provider of [
-        providers.gradingProvider,
-        providers.gradingJsonProvider,
-        providers.suggestionsProvider,
-        providers.synthesizeProvider,
-      ]) {
-        expect(provider).toBeInstanceOf(providerType);
-        expect(provider.id()).toBe(`azure:${deployment}`);
-      }
+      expect(providers.gradingProvider).toBeInstanceOf(providerType);
+      expect(providers.gradingProvider.id()).toBe(`azure:${deployment}`);
+      expect(providers.gradingJsonProvider).toBe(providers.gradingProvider);
+      expect(providers.suggestionsProvider).toBe(providers.gradingProvider);
+      expect(providers.synthesizeProvider).toBe(providers.gradingProvider);
       expect(providers.embeddingProvider).toBeInstanceOf(AzureEmbeddingProvider);
       expect(providers.embeddingProvider.id()).toContain('vectors');
     });
@@ -443,13 +440,9 @@ describe('Provider override tests', () => {
         status: 'completed',
         output: [
           { type: 'reasoning', summary: [{ text: '{"pass":false}' }] },
-          {
-            type: 'message',
-            role: 'assistant',
-            content: [{ type: 'output_text', text: JSON.stringify(verdict) }],
-          },
+          createResponseMessage(JSON.stringify(verdict)),
         ],
-        usage: { input_tokens: 50, output_tokens: 15, total_tokens: 65 },
+        usage: { ...createInputOutputUsage(50, 15), total_tokens: 65 },
       };
       using fetch = vi.spyOn(cache, 'fetchWithCache').mockResolvedValue({
         ...createMockFetchResponse(data),

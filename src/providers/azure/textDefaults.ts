@@ -81,10 +81,6 @@ export function createAzureDefaultTextProvider(
     throw new Error('AZURE_OPENAI_DEFAULT_API must be "chat" or "responses".');
   }
   const baseUrl = getAzureApiBaseUrl(resolveAzureEndpoint(env));
-  // The SDK accepts a base URL ending with /openai/v1. Azure providers append their own path.
-  const v1Config = baseUrl?.endsWith('/openai/v1')
-    ? { apiBaseUrl: baseUrl.slice(0, -'/openai/v1'.length), apiVersion: 'v1' }
-    : {};
   const knownModel = responsesTextModels.has(deploymentName);
   const useResponses =
     api === 'responses' ||
@@ -93,8 +89,8 @@ export function createAzureDefaultTextProvider(
     return new AzureResponsesProvider(deploymentName, {
       env,
       isDefaultTextProvider: true,
-      config: { ...v1Config, apiVersion: 'v1', store: false, omitDefaults: !knownModel },
+      config: { apiVersion: 'v1', store: false, omitDefaults: !knownModel },
     });
   }
-  return new AzureChatCompletionProvider(deploymentName, { env, config: v1Config });
+  return new AzureChatCompletionProvider(deploymentName, { env });
 }

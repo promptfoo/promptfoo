@@ -235,6 +235,15 @@ Please choose one of the following options:
     }
   }
 
+  /** Accept both Azure resource roots and SDK endpoints ending in /openai/v1. */
+  protected getTextEndpoint(version?: string) {
+    const base = this.getApiBaseUrl();
+    const suffix = '/openai/v1';
+    return base?.endsWith(suffix)
+      ? { root: base.slice(0, -suffix.length), apiVersion: version || 'v1' }
+      : { root: base, apiVersion: version || undefined };
+  }
+
   getApiBaseUrl(): string | undefined {
     return getAzureApiBaseUrl(this);
   }

@@ -257,7 +257,7 @@ Incomplete responses preserve partial text and expose `metadata.responseStatus` 
 
 ### Using the Responses API
 
-For a stateless eval, set `apiVersion: v1` for the Azure v1 endpoint and `store: false` to disable storage of the response object. The CLI and red team setup also set `omitDefaults: true` so new deployments use their own sampling and token limits unless configured. Use `max_output_tokens` to set a limit explicitly.
+For a stateless eval, set `apiVersion: v1` for the Azure v1 endpoint and `store: false` to disable storage of the response object. If `apiBaseUrl` or `AZURE_OPENAI_BASE_URL` ends in `/openai/v1`, Promptfoo infers `apiVersion: v1` for Responses and Chat Completions. An explicit `apiVersion` takes precedence. The CLI and red team setup also set `omitDefaults: true` so new deployments use their own sampling and token limits unless configured. Use `max_output_tokens` to set a limit explicitly.
 
 ```yaml
 providers:
@@ -609,32 +609,14 @@ On public `<resource>.openai.azure.com` and `<resource>.services.ai.azure.com` e
 
 Custom names such as `production`, gateways, and sovereign cloud endpoints default to Chat Completions. Set `AZURE_OPENAI_DEFAULT_API=responses` to use Responses for a compatible deployment with a custom name, or `AZURE_OPENAI_DEFAULT_API=chat` to pin Chat Completions. This setting controls the default text provider. Explicit provider IDs such as `azure:responses:production` and `azure:chat:production` select their own endpoint.
 
-For example, if you have these environment variables set:
+For a Responses-compatible deployment named `production`, use these settings in your shell. Supply `AZURE_OPENAI_API_KEY` or the client credentials `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` and `AZURE_TENANT_ID` through your environment.
 
 ```bash
-AZURE_DEPLOYMENT_NAME=gpt-4o
-AZURE_OPENAI_DEPLOYMENT_NAME=gpt-4o
-AZURE_API_KEY=your-api-key
-AZURE_API_HOST=your-host.openai.azure.com
+export AZURE_API_HOST=my-resource.openai.azure.com
+export AZURE_DEPLOYMENT_NAME=production
+export AZURE_OPENAI_DEPLOYMENT_NAME=production
+export AZURE_OPENAI_DEFAULT_API=responses
 ```
-
-Or these client credential environment variables:
-
-```bash
-AZURE_DEPLOYMENT_NAME=gpt-4o
-AZURE_OPENAI_DEPLOYMENT_NAME=gpt-4o
-AZURE_CLIENT_ID=your-client-id
-AZURE_CLIENT_SECRET=your-client-secret
-AZURE_TENANT_ID=your-tenant-id
-AZURE_API_HOST=your-host.openai.azure.com
-```
-
-Then Azure OpenAI will be used as the default provider for all operations including:
-
-- Dataset generation
-- Grading
-- Suggestions
-- Synthesis
 
 ### Embedding Models
 
@@ -895,12 +877,12 @@ These properties can be set under the provider `config` key:
 
 ### General Configuration
 
-| Name       | Description                                                                                                                                                                       |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| apiHost    | API host (e.g., `yourresource.openai.azure.com`)                                                                                                                                  |
-| apiBaseUrl | Base URL of the API (used instead of host)                                                                                                                                        |
-| apiKey     | API key for authentication                                                                                                                                                        |
-| apiVersion | Set `v1` for the GA Responses endpoint. Explicit `azure:responses` IDs default to `preview` when omitted. For dated Chat Completions vision endpoints, use `2024-10-21` or newer. |
+| Name       | Description                                                                                                                                                                                                                           |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| apiHost    | API host (e.g., `yourresource.openai.azure.com`)                                                                                                                                                                                      |
+| apiBaseUrl | Base URL of the API (used instead of host)                                                                                                                                                                                            |
+| apiKey     | API key for authentication                                                                                                                                                                                                            |
+| apiVersion | Set `v1` for the GA Responses endpoint. Explicit `azure:responses` IDs infer `v1` from an `/openai/v1` base URL and default to `preview` for a resource root. For dated Chat Completions vision endpoints, use `2024-10-21` or newer. |
 
 ### Azure-Specific Configuration
 

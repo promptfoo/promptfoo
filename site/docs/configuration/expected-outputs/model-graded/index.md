@@ -386,13 +386,16 @@ defaultTest:
   options:
     provider:
       text:
-        id: azureopenai:chat:gpt-4-deployment
+        id: azure:responses:my-grader-deployment
         config:
-          apiHost: xxx.openai.azure.com
+          apiHost: my-resource.openai.azure.com
+          apiVersion: v1
+          store: false
+          omitDefaults: true
       embedding:
-        id: azureopenai:embeddings:text-embedding-ada-002-deployment
+        id: azure:embedding:my-embedding-deployment
         config:
-          apiHost: xxx.openai.azure.com
+          apiHost: my-resource.openai.azure.com
 ```
 
 If you are implementing a custom provider, `text` providers require a `callApi` function that returns a [`ProviderResponse`](/docs/configuration/reference/#providerresponse), whereas embedding providers require a `callEmbeddingApi` function that returns a [`ProviderEmbeddingResponse`](/docs/configuration/reference/#providerembeddingresponse).

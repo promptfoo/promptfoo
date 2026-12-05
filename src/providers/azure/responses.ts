@@ -16,14 +16,16 @@ import {
   getGpt6Variant,
   isGpt6Model,
 } from '../openai/gpt6';
+import { getResponsesTextFormat } from '../openai/prepare';
 import { flattenResponseTool } from '../openai/util';
 import { ResponsesProcessor } from '../responses/index';
-import { normalizeResponsesInput } from '../responses/input';
+import { parseJsonOrText, parseResponsesPrompt } from '../responses/input';
 import {
-  getOpenAIChatOutputLimitFromEnv,
+  getOpenAICompletionTokenLimitFromEnv,
+  getOpenAIDefaultMaxTokens,
+  getOpenAIDefaultTemperature,
   getRequestTimeoutMs,
   LONG_RUNNING_MODEL_TIMEOUT_MS,
-  parseChatPrompt,
 } from '../shared';
 import { buildChatSpanContext, extractProviderResponseAttributes, withGenAISpan } from '../tracing';
 import { AzureGenericProvider } from './generic';
@@ -36,17 +38,6 @@ import type {
 } from '../../types/index';
 import type { ReasoningEffort } from '../openai/types';
 import type { AzureProviderOptions, AzureResponsesOptions } from './types';
-
-// Azure Responses API uses the v1 preview API version
-const AZURE_RESPONSES_API_VERSION = 'preview';
-
-function parseJsonOrText(value: string) {
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value;
-  }
-}
 
 function formatAzureResult(
   result: ProviderResponse,
@@ -162,10 +153,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
       ...context?.prompt?.config,
     };
 
-    const parsed = this.isDefaultTextProvider
-      ? parseChatPrompt(prompt, prompt)
-      : parseJsonOrText(prompt);
-    const input = Array.isArray(parsed) ? normalizeResponsesInput(parsed) : prompt;
+    const input = parseResponsesPrompt(prompt, this.isDefaultTextProvider);
 
     const passthroughModel = (config.passthrough as { model?: unknown } | undefined)?.model;
     const capabilityModelName = (
@@ -191,18 +179,12 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     const maxOutputTokens =
       config.max_output_tokens ??
       legacyOutputLimit ??
-      (isReasoningModel ? getOpenAIChatOutputLimitFromEnv() : getEnvInt('OPENAI_MAX_TOKENS')) ??
-      (useChatDefaults || (!config.omitDefaults && !isReasoningModel) ? 1024 : undefined);
+      (isReasoningModel ? getOpenAICompletionTokenLimitFromEnv() : undefined) ??
+      getOpenAIDefaultMaxTokens(isReasoningModel ? !useChatDefaults : config.omitDefaults);
 
-    const temperatureDefault =
-      config.omitDefaults || isGPT6Model
-        ? getEnvString('OPENAI_TEMPERATURE') === undefined
-          ? undefined
-          : getEnvFloat('OPENAI_TEMPERATURE')
-        : getEnvFloat('OPENAI_TEMPERATURE', 0);
     const temperature =
       isGPT6Model || this.supportsTemperature(capabilityModelName)
-        ? (config.temperature ?? temperatureDefault)
+        ? (config.temperature ?? getOpenAIDefaultTemperature(config.omitDefaults || isGPT6Model))
         : undefined;
     const gpt6Reasoning = isGPT6Model
       ? getGpt6ResponsesReasoning(
@@ -238,52 +220,10 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
       );
     }
 
-    let textFormat;
-    if (responseFormat) {
-      if (responseFormat.type === 'json_object') {
-        textFormat = {
-          format: {
-            type: 'json_object',
-          },
-        };
-      } else if (responseFormat.type === 'json_schema') {
-        // Schema is already loaded by maybeLoadResponseFormatFromExternalFile
-        const schema = responseFormat.schema || responseFormat.json_schema?.schema;
-        const schemaName =
-          responseFormat.json_schema?.name || responseFormat.name || 'response_schema';
-
-        textFormat = {
-          format: {
-            type: 'json_schema',
-            name: schemaName,
-            schema,
-            strict: true,
-          },
-        };
-      } else {
-        textFormat = { format: { type: 'text' } };
-      }
-    } else {
-      textFormat = { format: { type: 'text' } };
-    }
-
-    // Add verbosity for reasoning models if configured
-    if (isReasoningModel && config.verbosity) {
-      textFormat = { ...textFormat, verbosity: config.verbosity };
-    }
-
     const loadedTools = config.tools
       ? await maybeLoadToolsFromExternalFile(config.tools, context?.vars)
       : undefined;
     const tools = Array.isArray(loadedTools) ? loadedTools.map(flattenResponseTool) : loadedTools;
-    const toolChoice =
-      typeof config.tool_choice === 'object' &&
-      config.tool_choice?.type === 'function' &&
-      'function' in config.tool_choice &&
-      config.tool_choice.function?.name
-        ? { type: 'function', name: config.tool_choice.function.name }
-        : config.tool_choice;
-
     // Azure Responses API uses 'model' field for deployment name
     const body = {
       model: this.deploymentName,
@@ -296,10 +236,13 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
         ? { top_p: config.top_p ?? getEnvFloat('OPENAI_TOP_P', 1) }
         : {}),
       ...(tools ? { tools } : {}),
-      ...(toolChoice ? { tool_choice: toolChoice } : {}),
+      ...(config.tool_choice ? { tool_choice: flattenResponseTool(config.tool_choice) } : {}),
       ...(config.max_tool_calls ? { max_tool_calls: config.max_tool_calls } : {}),
       ...(config.previous_response_id ? { previous_response_id: config.previous_response_id } : {}),
-      text: textFormat,
+      text: {
+        format: getResponsesTextFormat(responseFormat, this.isDefaultTextProvider),
+        ...(isReasoningModel && config.verbosity ? { verbosity: config.verbosity } : {}),
+      },
       ...(config.truncation ? { truncation: config.truncation } : {}),
       ...(config.metadata ? { metadata: config.metadata } : {}),
       ...(config.prompt_cache_key === undefined
@@ -405,9 +348,9 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     let latencyMs: number | undefined;
     let cached = false;
     try {
-      const version = this.config.apiVersion || AZURE_RESPONSES_API_VERSION;
-      const base = `${this.getApiBaseUrl()}/openai/v1/responses`;
-      const url = version === 'v1' ? base : `${base}?api-version=${version}`;
+      const { root, apiVersion = 'preview' } = this.getTextEndpoint(this.config.apiVersion);
+      const base = `${root}/openai/v1/responses`;
+      const url = apiVersion === 'v1' ? base : `${base}?api-version=${apiVersion}`;
 
       ({ data, cached, status, statusText, latencyMs } = await fetchWithCache(
         url,

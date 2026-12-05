@@ -1,5 +1,5 @@
 import { fetchWithCache } from '../../cache';
-import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
+import { getEnvFloat, getEnvInt } from '../../envars';
 import logger from '../../logger';
 import {
   type GenAISpanContext,
@@ -30,7 +30,13 @@ import {
   resolveGpt6ChatOutputCap,
 } from '../openai/gpt6';
 import { getOpenAICompletionTokenDetails } from '../openai/util';
-import { getRequestTimeoutMs, parseChatPrompt, transformTools } from '../shared';
+import {
+  getOpenAIDefaultMaxTokens,
+  getOpenAIDefaultTemperature,
+  getRequestTimeoutMs,
+  parseChatPrompt,
+  transformTools,
+} from '../shared';
 import { DEFAULT_AZURE_API_VERSION } from './defaults';
 import { AzureGenericProvider } from './generic';
 import { calculateAzureCost, isAzureReasoningModel } from './util';
@@ -186,32 +192,19 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
     const grokSamplingRestricted = this.isGrok4OrNewerModel();
 
     // Get max tokens based on model type
-    const maxTokensDefault =
-      config.omitDefaults || useModelDefaults
-        ? getEnvString('OPENAI_MAX_TOKENS') === undefined
-          ? undefined
-          : getEnvInt('OPENAI_MAX_TOKENS')
-        : getEnvInt('OPENAI_MAX_TOKENS', 1024);
-    const maxTokens = config.max_tokens ?? maxTokensDefault;
+    const maxTokens =
+      config.max_tokens ?? getOpenAIDefaultMaxTokens(config.omitDefaults || useModelDefaults);
     const maxCompletionTokens =
       config.max_completion_tokens ?? getEnvInt('OPENAI_MAX_COMPLETION_TOKENS') ?? maxTokens;
 
-    const temperatureDefault = config.omitDefaults
-      ? getEnvString('OPENAI_TEMPERATURE') === undefined
-        ? undefined
-        : getEnvFloat('OPENAI_TEMPERATURE')
-      : getEnvFloat('OPENAI_TEMPERATURE', 0);
-    const temperature = config.temperature ?? temperatureDefault;
-
-    const topP = config.omitDefaults
-      ? (config.top_p ?? getEnvFloat('OPENAI_TOP_P'))
-      : (config.top_p ?? getEnvFloat('OPENAI_TOP_P', 1));
-    const presencePenalty = config.omitDefaults
-      ? (config.presence_penalty ?? getEnvFloat('OPENAI_PRESENCE_PENALTY'))
-      : (config.presence_penalty ?? getEnvFloat('OPENAI_PRESENCE_PENALTY', 0));
-    const frequencyPenalty = config.omitDefaults
-      ? (config.frequency_penalty ?? getEnvFloat('OPENAI_FREQUENCY_PENALTY'))
-      : (config.frequency_penalty ?? getEnvFloat('OPENAI_FREQUENCY_PENALTY', 0));
+    const temperature = config.temperature ?? getOpenAIDefaultTemperature(config.omitDefaults);
+    const topP =
+      config.top_p ?? getEnvFloat('OPENAI_TOP_P') ?? (config.omitDefaults ? undefined : 1);
+    const defaultPenalty = config.omitDefaults ? undefined : 0;
+    const presencePenalty =
+      config.presence_penalty ?? getEnvFloat('OPENAI_PRESENCE_PENALTY') ?? defaultPenalty;
+    const frequencyPenalty =
+      config.frequency_penalty ?? getEnvFloat('OPENAI_FREQUENCY_PENALTY') ?? defaultPenalty;
 
     // Get reasoning effort for reasoning models
     const configuredGpt6Effort = gpt6Variant
@@ -426,13 +419,13 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
 
     try {
       const variant = getGpt6Variant(config.modelName ?? this.deploymentName);
-      const useV1 =
-        config.apiVersion === 'v1' || (!config.apiVersion && variant?.startsWith('6.2-'));
+      const { root, apiVersion } = this.getTextEndpoint(config.apiVersion);
+      const useV1 = apiVersion === 'v1' || (!apiVersion && variant?.startsWith('6.2-'));
       const chatPath = config.dataSources ? 'extensions/chat/completions' : 'chat/completions';
       const url =
         useV1 && !config.dataSources
-          ? `${this.getApiBaseUrl()}/openai/v1/chat/completions`
-          : `${this.getApiBaseUrl()}/openai/deployments/${this.deploymentName}/${chatPath}?api-version=${config.apiVersion || DEFAULT_AZURE_API_VERSION}`;
+          ? `${root}/openai/v1/chat/completions`
+          : `${root}/openai/deployments/${this.deploymentName}/${chatPath}?api-version=${config.apiVersion || DEFAULT_AZURE_API_VERSION}`;
 
       const {
         data: responseData,
