@@ -143,11 +143,17 @@ describe('ProviderTypeSelector', () => {
   });
 
   it.each([
-    ['OpenAI', 'openai', 'openai:gpt-6-sol'],
-    ['Anthropic', 'anthropic', 'anthropic:messages:claude-sonnet-5'],
-    ['DeepSeek', 'deepseek', 'deepseek:deepseek-flash'],
-    ['X.AI (Grok)', 'xai', 'xai:grok-4.7'],
-  ])('selects the current %s model for new targets', async (label, type, id) => {
+    [
+      'Azure OpenAI',
+      'azure',
+      'azure:responses:your-deployment-name',
+      { apiVersion: 'v1', omitDefaults: true, store: false },
+    ],
+    ['OpenAI', 'openai', 'openai:gpt-6-sol', {}],
+    ['Anthropic', 'anthropic', 'anthropic:messages:claude-sonnet-5', {}],
+    ['DeepSeek', 'deepseek', 'deepseek:deepseek-flash', {}],
+    ['X.AI (Grok)', 'xai', 'xai:grok-4.7', {}],
+  ] as const)('selects the %s starter for new targets', async (label, type, id, config) => {
     const user = userEvent.setup();
     const setProvider = vi.fn();
     renderWithTooltipProvider(
@@ -157,7 +163,7 @@ describe('ProviderTypeSelector', () => {
       />,
     );
     await user.click(screen.getByText(label, { exact: true }).closest('[role="button"]')!);
-    expect(setProvider).toHaveBeenCalledWith({ id, config: {}, label: 'New target' }, type);
+    expect(setProvider).toHaveBeenCalledWith({ id, config, label: 'New target' }, type);
   });
 
   it('defaults newly selected OpenRouter targets to OpenAI GPT-6 Sol', async () => {

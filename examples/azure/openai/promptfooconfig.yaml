@@ -1,14 +1,16 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Azure OpenAI chat and embeddings with fact generation
+description: Azure OpenAI Responses and embeddings with fact generation
 
 prompts:
   - 'Generate one very interesting fact about {{topic}}'
 
 providers:
-  # GPT-5.1 - Latest flagship model
-  - id: azure:chat:gpt-5.1
+  - id: azure:responses:gpt-5.1
     config:
       apiHost: 'your-org.openai.azure.com'
+      apiVersion: v1
+      modelName: gpt-5.1
+      store: false
 
 defaultTest:
   assert:

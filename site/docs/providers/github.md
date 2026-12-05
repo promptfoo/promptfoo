@@ -40,9 +40,12 @@ Replace `github:` with a [provider](./index.md) that hosts the model you need. G
 ```yaml
 providers:
   # Before: - id: github:openai/gpt-4o
-  - id: azure:chat:my-deployment-name
+  - id: azure:responses:my-deployment-name
     config:
       apiHost: my-resource.openai.azure.com
+      apiVersion: v1
+      omitDefaults: true
+      store: false
 ```
 
 ## See also

@@ -19,6 +19,7 @@ import {
 } from '@promptfoo/providers/bedrock/routing';
 import { getOpenAiTokenLimitField } from '@promptfoo/providers/constants';
 import {
+  DEFAULT_AZURE_TARGET_ID,
   DEFAULT_BEDROCK_TARGET_ID,
   DEFAULT_GOOGLE_TARGET_ID,
   DEFAULT_OPENAI_TARGET_ID,
@@ -435,8 +436,8 @@ const FoundationModelConfiguration = ({
       },
       azure: {
         name: 'Azure OpenAI',
-        defaultModel: 'azure:chat:gpt-4o',
-        placeholder: 'azure:responses:your-deployment-name',
+        defaultModel: DEFAULT_AZURE_TARGET_ID,
+        placeholder: DEFAULT_AZURE_TARGET_ID,
         docUrl: 'https://www.promptfoo.dev/docs/providers/azure',
         envVar: 'AZURE_OPENAI_API_KEY',
       },
@@ -563,7 +564,9 @@ const FoundationModelConfiguration = ({
           <p className="text-sm text-muted-foreground">
             {isBedrock
               ? `Provider ID: ${selectedTarget.id || 'bedrock:<model>'}. `
-              : 'Specify the model to use. '}
+              : providerType === 'azure'
+                ? 'Use azure:responses:<deployment> for Responses or azure:chat:<deployment> for Chat Completions. For a dated API version, set apiVersion in YAML. '
+                : 'Specify the model to use. '}
             See{' '}
             <a
               href={providerInfo.docUrl}
@@ -834,13 +837,17 @@ const FoundationModelConfiguration = ({
                   placeholder={
                     isBedrock
                       ? 'Use the provider-selected Bedrock endpoint'
-                      : 'https://api.openai.com/v1'
+                      : providerType === 'azure'
+                        ? 'https://your-resource.openai.azure.com'
+                        : 'https://api.openai.com/v1'
                   }
                 />
                 <p className="text-sm text-muted-foreground">
                   {isBedrock
                     ? 'Optional override for a trusted proxy or custom endpoint supporting the selected API. Bedrock credentials are sent to this URL.'
-                    : 'For proxies, local models (Ollama, LMStudio), or custom API endpoints'}
+                    : providerType === 'azure'
+                      ? 'Enter your Azure resource URL or set AZURE_API_HOST on the Promptfoo server.'
+                      : 'For proxies, local models (Ollama, LMStudio), or custom API endpoints'}
                 </p>
               </div>
             )}
