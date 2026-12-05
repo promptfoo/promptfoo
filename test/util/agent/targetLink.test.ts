@@ -249,14 +249,13 @@ describe('attachTargetLink', () => {
         callApi: vi.fn(async () => ({ output: 'ok' })),
       });
       fakeClient._simulateEvent(TargetLinkEvents.PROBE_HTTP, request);
-      await vi.waitFor(() => {
-        expect(
-          fakeClient._emittedToServer.some((e) => e.event === TargetLinkEvents.PROBE_HTTP_RESULT),
-        ).toBe(true);
+      return vi.waitFor(() => {
+        const result = fakeClient._emittedToServer.find(
+          (event) => event.event === TargetLinkEvents.PROBE_HTTP_RESULT,
+        );
+        expect(result).toBeDefined();
+        return result?.args[0];
       });
-      return fakeClient._emittedToServer.find(
-        (e) => e.event === TargetLinkEvents.PROBE_HTTP_RESULT,
-      )!.args[0] as any;
     }
 
     it.each([301, 302, 303, 307, 308])(
@@ -276,16 +275,69 @@ describe('attachTargetLink', () => {
       },
     );
 
-    it('follows a same-origin relative redirect and preserves the 307 body', async () => {
+    it.each([
+      [301, 'GET', undefined],
+      [302, 'GET', undefined],
+      [303, 'GET', undefined],
+      [307, 'POST', request.body],
+      [308, 'POST', request.body],
+    ] as const)('follows a same-origin %i with %s', async (status, method, body) => {
       vi.mocked(fetchWithProxy)
-        .mockResolvedValueOnce(new Response(null, { status: 307, headers: { location: '/next' } }))
+        .mockResolvedValueOnce(new Response(null, { status, headers: { location: '/next' } }))
         .mockResolvedValueOnce(new Response('OK'));
       const result = await probe();
-      expect(result).toMatchObject({ success: true, finalUrl: 'http://localhost:8000/next' });
+      const finalUrl = 'http://localhost:8000/next';
+      expect(result).toMatchObject({ requestId: request.requestId, success: true, finalUrl });
+      expect(fetchWithProxy).toHaveBeenCalledTimes(2);
+      expect(fetchWithProxy).toHaveBeenNthCalledWith(
+        1,
+        source,
+        expect.objectContaining({
+          redirect: 'manual',
+          method: request.method,
+          headers: request.headers,
+          body: request.body,
+        }),
+      );
+      expect(fetchWithProxy).toHaveBeenNthCalledWith(
+        2,
+        finalUrl,
+        expect.objectContaining({ redirect: 'manual', method, headers: request.headers, body }),
+      );
+    });
+
+    it('checks the destination again after a same-origin redirect', async () => {
+      vi.mocked(fetchWithProxy)
+        .mockResolvedValueOnce(new Response(null, { status: 307, headers: { location: '/next' } }))
+        .mockResolvedValueOnce(
+          new Response(null, {
+            status: 308,
+            headers: { location: 'http://localhost:8001/collect' },
+          }),
+        );
+      expect(await probe()).toMatchObject({
+        success: false,
+        error: expect.stringContaining('Cross-origin'),
+      });
+      expect(fetchWithProxy).toHaveBeenCalledTimes(2);
       expect(fetchWithProxy).toHaveBeenLastCalledWith(
         'http://localhost:8000/next',
-        expect.objectContaining({ method: 'POST', headers: request.headers, body: request.body }),
+        expect.objectContaining({ redirect: 'manual' }),
       );
+    });
+
+    it('rejects an HTTP-to-HTTPS redirect on the same host', async () => {
+      vi.mocked(fetchWithProxy).mockResolvedValueOnce(
+        new Response(null, {
+          status: 307,
+          headers: { location: 'https://localhost:8000/next' },
+        }),
+      );
+      expect(await probe()).toMatchObject({
+        success: false,
+        error: expect.stringContaining('Cross-origin'),
+      });
+      expect(fetchWithProxy).toHaveBeenCalledTimes(1);
     });
   });
 });
