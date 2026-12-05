@@ -42,6 +42,32 @@ async function replaceText(
 }
 
 describe('VertexConfiguration', () => {
+  it.each([
+    [{ generationConfig: { maxOutputTokens: 48, max_output_tokens: 96 } }, 96],
+    [{ generationConfig: { max_output_tokens: 96, maxOutputTokens: 48 } }, 48],
+    [{ maxOutputTokens: 24, generationConfig: { maxOutputTokens: 48, max_output_tokens: 96 } }, 48],
+    [
+      {
+        passthrough: {
+          generationConfig: { maxOutputTokens: 48 },
+          generation_config: { maxOutputTokens: 72, max_output_tokens: 96 },
+        },
+      },
+      96,
+    ],
+  ] as const)(
+    'transfers the limit normalized by Interactions from %j',
+    async (config, expected) => {
+      const user = userEvent.setup();
+      render(
+        <Editor initial={{ id: 'vertex:interactions:gemini-omni-1.1-flash-preview', config }} />,
+      );
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      expect(screen.getByLabelText('Max Output Tokens')).toHaveValue(expected);
+      await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'responses');
+      expect(savedTarget().config.max_output_tokens).toBe(expected);
+    },
+  );
   it('preserves Google OAuth identity and maps the token limit in both directions', async () => {
     const user = userEvent.setup();
     const shared = {

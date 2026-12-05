@@ -46,8 +46,8 @@ export function getGoogleLimitStyle(id: string): LimitStyle | undefined {
   return /^(gemini|gemma|codegemma|paligemma)/.test(model) ? 'generateContent' : 'flat';
 }
 
-function nativeLimit(config?: Config) {
-  return config?.maxOutputTokens ?? config?.max_output_tokens;
+function hasField(config: Config | undefined, key: string) {
+  return config != null && Object.prototype.hasOwnProperty.call(config, key);
 }
 
 function withoutNativeLimit(config: Config) {
@@ -58,26 +58,36 @@ function withoutNativeLimit(config: Config) {
 }
 
 export function getGoogleTokenLimit(style: LimitStyle, config?: Config) {
-  const flat = nativeLimit(config) ?? config?.max_tokens;
+  const legacy = config?.max_output_tokens ?? config?.max_tokens;
+  const topLevel = config?.maxOutputTokens;
   if (style === 'flat') {
-    return flat;
+    return topLevel ?? legacy;
   }
   if (style === 'llama') {
-    return config?.generationConfig?.maxOutputTokens ?? flat;
+    return config?.generationConfig?.maxOutputTokens ?? topLevel ?? legacy;
   }
   const overrides = config?.passthrough;
-  const overrideLimit =
-    nativeLimit(overrides?.generation_config) ?? nativeLimit(overrides?.generationConfig);
   // GenerateContent spreads the passthrough over the whole body. Interactions
   // merges the fields of each generation config individually.
-  if (
-    style === 'generateContent' &&
-    overrides &&
-    Object.prototype.hasOwnProperty.call(overrides, 'generationConfig')
-  ) {
-    return overrideLimit;
+  const replacesBase = style === 'generateContent' && hasField(overrides, 'generationConfig');
+  const topLevelKey = style === 'interactions' ? 'max_output_tokens' : 'maxOutputTokens';
+  const base = replacesBase
+    ? undefined
+    : {
+        ...(topLevel !== undefined && { [topLevelKey]: topLevel }),
+        ...config?.generationConfig,
+      };
+  // Interactions normalizes aliases in insertion order after spreading the
+  // nested config over the top-level option. Preserve that order in each layer.
+  let limit = replacesBase ? undefined : legacy;
+  for (const layer of [base, overrides?.generationConfig, overrides?.generation_config]) {
+    for (const field of Object.keys(layer ?? {})) {
+      if (field === 'maxOutputTokens' || field === 'max_output_tokens') {
+        limit = layer[field];
+      }
+    }
   }
-  return overrideLimit ?? nativeLimit(config?.generationConfig) ?? flat;
+  return limit;
 }
 
 // generationConfig overrides top-level options, and passthrough can replace the
@@ -87,13 +97,17 @@ export function withGoogleTokenLimit(style: LimitStyle, config: Config, value: u
   delete next.max_tokens;
   let destination = next;
   let key = 'maxOutputTokens';
-  if (style !== 'flat' && nativeLimit(config.generationConfig) !== undefined) {
+  if (
+    style !== 'flat' &&
+    (hasField(config.generationConfig, 'maxOutputTokens') ||
+      hasField(config.generationConfig, 'max_output_tokens'))
+  ) {
     destination = withoutNativeLimit(config.generationConfig);
     next.generationConfig = destination;
   }
   if (style === 'generateContent' || style === 'interactions') {
     for (const name of ['generationConfig', 'generation_config']) {
-      if (config.passthrough && Object.prototype.hasOwnProperty.call(config.passthrough, name)) {
+      if (hasField(config.passthrough, name)) {
         destination = withoutNativeLimit(config.passthrough[name]);
         next.passthrough = { ...next.passthrough, [name]: destination };
         key = name === 'generation_config' ? 'max_output_tokens' : 'maxOutputTokens';
