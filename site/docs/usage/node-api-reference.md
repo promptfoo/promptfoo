@@ -37,7 +37,7 @@ async function evaluate(testSuite: EvaluateTestSuite, options?: EvaluateOptions)
 **Parameters:**
 
 - `testSuite`: Configuration object containing `prompts`, `providers`, and `tests`
-- `options`: Optional evaluation settings (caching, output, concurrency, etc.)
+- `options`: Optional settings for caching, concurrency, and progress reporting
 
 **Returns:** `Eval` record. Call `toEvaluateSummary()` when you need the serializable results summary.
 
@@ -71,25 +71,13 @@ console.log(`Shareable URL: ${evalRecord.shareableUrl}`);
 **Common Options:**
 
 ```typescript
-interface EvaluateOptions {
-  // Output and format
-  outputPath?: string | string[];
-  formatOutput?: boolean;
+import type { EvaluateOptions } from 'promptfoo';
 
-  // Evaluation behavior
-  maxConcurrency?: number;
-  nunjucksFilters?: Record<string, Function>;
-
-  // Caching
-  cache?: boolean;
-
-  // Sharing and persistence
-  sharing?: boolean;
-  writeLatestResults?: boolean;
-
-  // Progress tracking
-  onTestComplete?: (result: EvaluateResult) => void;
-}
+const options: EvaluateOptions = {
+  cache: true,
+  maxConcurrency: 2,
+  progressCallback: (completed, total) => console.log(completed, 'of', total, 'complete'),
+};
 ```
 
 ---
@@ -175,17 +163,20 @@ const providers = await loadApiProviders([
   'openai:gpt-5.5',
   'anthropic:messages:claude-opus-5',
   {
-    id: 'custom-provider',
+    id: 'openai:gpt-4.1-mini',
     config: {
-      model: 'my-model',
       temperature: 0.7,
     },
   },
 ]);
 
-for (const provider of providers) {
-  const result = await provider.callApi('Test');
-  console.log(`${provider.id()}: ${result.output}`);
+try {
+  for (const provider of providers) {
+    const result = await provider.callApi('Test');
+    console.log(provider.id(), result.error ?? result.output);
+  }
+} finally {
+  await Promise.all(providers.map((provider) => provider.cleanup?.()));
 }
 ```
 
@@ -867,15 +858,14 @@ console.log(isTransformFunction(maybeTransform)); // true
 Dynamically generate test cases:
 
 ```typescript
-import { evaluate } from 'promptfoo';
+import { evaluate, type TestCase } from 'promptfoo';
 
-const generateTests = (questions) => {
-  return questions.map((q) => ({
+const generateTests = (questions: string[]) => {
+  return questions.map<TestCase>((q) => ({
     vars: { question: q },
     assert: [
-      { type: 'contains', value: 'verified-fact' },
       {
-        type: 'custom-llm-rubric',
+        type: 'llm-rubric',
         value: 'Is the answer accurate?',
       },
     ],
@@ -911,7 +901,7 @@ const evalRecord = await evaluate({
       assert: [
         {
           type: 'javascript',
-          value: (output, context) => {
+          value: (_output, context) => {
             // Access token usage from provider response
             const tokens = context.providerResponse?.tokenUsage?.total || 0;
             const pass = tokens < 100;
@@ -932,66 +922,13 @@ const evalRecord = await evaluate({
 
 ### Pattern 3: Batch Provider Testing
 
-Load providers and test in parallel:
-
-```typescript
-import { assertions, loadApiProviders } from 'promptfoo';
-
-const providers = await loadApiProviders(['openai:gpt-5.5', 'anthropic:messages:claude-opus-5']);
-
-const testCases = ['2+2=?', 'What is AI?'];
-
-for (const provider of providers) {
-  console.log(`Testing ${provider.id()}:`);
-  for (const test of testCases) {
-    const response = await provider.callApi(test);
-
-    const result = await assertions.runAssertion({
-      provider,
-      assertion: { type: 'contains', value: 'answer' },
-      test: { vars: { prompt: test } },
-      providerResponse: response,
-    });
-
-    console.log(`  ${test}: ${result.pass ? '✓' : '✗'}`);
-  }
-}
-```
+Run `assertions.runAssertion` on each provider response and release the providers after their final calls. See the [batch provider example](./node-api-examples.md#example-6-batch-provider-testing).
 
 ---
 
 ### Pattern 4: Cache Isolation for A/B Testing
 
-Compare two model versions with isolated caches:
-
-```typescript
-import { cache, evaluate } from 'promptfoo';
-
-async function compareModels(oldVersion, newVersion, testSuite) {
-  const oldEval = await cache.withCacheNamespace(`model-${oldVersion}`, () =>
-    evaluate({
-      ...testSuite,
-      providers: [`openai:${oldVersion}`],
-    }),
-  );
-
-  const newEval = await cache.withCacheNamespace(`model-${newVersion}`, () =>
-    evaluate({
-      ...testSuite,
-      providers: [`openai:${newVersion}`],
-    }),
-  );
-
-  const oldResults = await oldEval.toEvaluateSummary();
-  const newResults = await newEval.toEvaluateSummary();
-
-  return {
-    oldPass: oldResults.stats.successes,
-    newPass: newResults.stats.successes,
-    improvement: newResults.stats.successes - oldResults.stats.successes,
-  };
-}
-```
+Use `cache.withCacheNamespace` around each evaluation to keep results for different model versions separate. See the [cache isolation example](./node-api-examples.md#example-8-namespaced-cache-for-ab-testing).
 
 ---
 
