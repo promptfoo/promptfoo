@@ -31,7 +31,7 @@ import {
   isCredentialExpired,
 } from './claudeCodeAuth';
 import { AnthropicGenericProvider, hashAnthropicCacheValue } from './generic';
-import { parseStructuredClaudeOutput, resolveClaudeOutputConfig } from './outputConfig';
+import { resolveClaudeOutputConfig } from './outputConfig';
 import {
   ANTHROPIC_MODELS,
   calculateAnthropicCost,
@@ -52,8 +52,10 @@ import {
   normalizeClaudeThinkingConfig,
   outputFromMessage,
   parseMessages,
+  parseStructuredClaudeOutput,
   processAnthropicTools,
   resolveClaudeSamplingParams,
+  textFromClaudeBlocks,
 } from './util';
 import type Anthropic from '@anthropic-ai/sdk';
 
@@ -283,10 +285,7 @@ function toCachedMessage(
   return {
     ...message,
     fileReferences: responses.flatMap((response) => response.content.flatMap(getFileReferences)),
-    finalText: responses[responses.length - 1].content
-      .filter((block) => block.type === 'text')
-      .map((block) => block.text)
-      .join(''),
+    finalText: textFromClaudeBlocks(responses[responses.length - 1].content),
     billedCalls: responses.map(({ stop_details, stop_reason, usage }) => ({
       stop_details,
       stop_reason,

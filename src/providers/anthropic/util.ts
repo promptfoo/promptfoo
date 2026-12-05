@@ -720,6 +720,34 @@ export function getFileReferences(
   return [];
 }
 
+export function textFromClaudeBlocks(blocks: { type: string; text?: string }[]) {
+  return blocks
+    .filter((block) => block.type === 'text')
+    .map((block) => block.text)
+    .join('');
+}
+
+/** Parse completed answer text, preserving any unfinished tool turn in the formatted output. */
+export function parseStructuredClaudeOutput(
+  message: {
+    content: { type: string; text?: string }[];
+    finalText?: string;
+    stop_reason: string | null;
+  },
+  fallbackOutput: string,
+) {
+  if (
+    message.stop_reason === 'refusal' ||
+    message.stop_reason === 'pause_turn' ||
+    message.stop_reason === 'tool_use' ||
+    message.content.some((block) => block.type === 'tool_use')
+  ) {
+    return fallbackOutput;
+  }
+  const text = message.finalText ?? textFromClaudeBlocks(message.content);
+  return text ? JSON.parse(text) : fallbackOutput;
+}
+
 export function outputFromMessage(message: Anthropic.Messages.Message, showThinking: boolean) {
   const segments: string[] = [];
   let previousBlockWasText = false;
