@@ -13,7 +13,7 @@ import {
 } from './openaiModels';
 import { getBedrockPricing } from './pricing';
 import {
-  getBedrockErgoModelError,
+  getBedrockModelRouteError,
   isBedrockGptOssResponsesModel,
   isBedrockGrokModel,
   isBedrockMantleResponsesModel,
@@ -227,7 +227,7 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
         'Amazon Bedrock Responses uses service_tier. Replace serviceTier with service_tier to select an inference tier.',
       );
     }
-    const modelError = getBedrockErgoModelError('responses', model);
+    const modelError = getBedrockModelRouteError('responses', model);
     if (modelError && getMantleEndpointRegion(new URL(this.getApiUrl()))) {
       throw new Error(modelError);
     }

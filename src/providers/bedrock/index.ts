@@ -26,7 +26,7 @@ import {
   isBedrockGrokRuntimeProfile,
 } from './pricing';
 import {
-  getBedrockErgoModelError,
+  assertBedrockModelRoute,
   isBedrockErgoModel,
   isBedrockErgoProfile,
   requiresBedrockAnthropicMessagesModel,
@@ -2608,10 +2608,7 @@ const INFERENCE_PROFILE_ONLY_MODELS = new Set([
 
 /** Reject withdrawn models and IDs that require a cross-region inference profile. */
 export function assertBedrockModelIsAvailable(modelName: string): void {
-  const ergoError = getBedrockErgoModelError('invoke', modelName);
-  if (ergoError) {
-    throw new Error(ergoError);
-  }
+  assertBedrockModelRoute('invoke', modelName);
   const modelId = getBedrockModelId(modelName);
   if (RETIRED_BEDROCK_MODELS.has(modelId.replace(INFERENCE_PROFILE_PREFIX, ''))) {
     throw new Error(`Unknown Amazon Bedrock model: ${modelName}`);

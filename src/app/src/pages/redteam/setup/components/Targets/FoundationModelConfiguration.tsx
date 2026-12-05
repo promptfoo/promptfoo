@@ -6,8 +6,7 @@ import { Label } from '@app/components/ui/label';
 import { NumberInput } from '@app/components/ui/number-input';
 import {
   type BedrockApiMode,
-  getBedrockErgoModelError,
-  getBedrockRuntimeModelError,
+  getBedrockModelRouteError,
   getBedrockTextRoute,
   isBedrockAnthropicMessagesModel,
   isBedrockGptOssResponsesModel,
@@ -141,10 +140,7 @@ const getBedrockApiError = (apiMode: BedrockApiMode, modelId: string): string | 
   if (!modelId) {
     return 'Enter a model ID.';
   }
-  const modelError =
-    apiMode === 'runtime-chat' || apiMode === 'runtime-responses'
-      ? getBedrockRuntimeModelError(apiMode, modelId)
-      : getBedrockErgoModelError(apiMode, modelId);
+  const modelError = getBedrockModelRouteError(apiMode, modelId);
   if (modelError) {
     return modelError;
   }

@@ -535,42 +535,38 @@ describe('AwsBedrockConverseProvider', () => {
     it.each(['callApi', 'callApiStreaming'] as const)(
       'uses prompt effort and omits environment sampling for Ergo %s',
       async (method) => {
-        const restore = mockProcessEnv({
+        mockProcessEnv({
           AWS_BEDROCK_TEMPERATURE: '0.8',
           AWS_BEDROCK_TOP_P: '0.95',
           AWS_BEDROCK_STOP: '["END"]',
         });
-        try {
-          const model = 'us.amazon.ergo-1.0';
-          const provider = new AwsBedrockConverseProvider(model, {
-            config: { reasoning_effort: 'low' },
-          });
-          mockSend.mockResolvedValueOnce(
-            method === 'callApi'
-              ? createMockConverseResponse('ok')
-              : {
-                  stream: [
-                    { contentBlockDelta: { delta: { text: 'ok' } } },
-                    { messageStop: { stopReason: 'end_turn' } },
-                  ],
-                },
-          );
-          const result = await provider[method]('Say ok', {
-            prompt: { raw: 'Say ok', label: 'test', config: { reasoning_effort: 'medium' } },
-            vars: {},
-          });
-          expect(mockSend).toHaveBeenCalledWith({
-            input: {
-              modelId: model,
-              messages: [{ role: 'user', content: [{ text: 'Say ok' }] }],
-              additionalModelRequestFields: { reasoning: { effort: 'medium' } },
-            },
-          });
-          expect(result.output).toBe('ok');
-          expect(provider.config.reasoning_effort).toBe('low');
-        } finally {
-          restore();
-        }
+        const model = 'us.amazon.ergo-1.0';
+        const provider = new AwsBedrockConverseProvider(model, {
+          config: { reasoning_effort: 'low' },
+        });
+        mockSend.mockResolvedValueOnce(
+          method === 'callApi'
+            ? createMockConverseResponse('ok')
+            : {
+                stream: [
+                  { contentBlockDelta: { delta: { text: 'ok' } } },
+                  { messageStop: { stopReason: 'end_turn' } },
+                ],
+              },
+        );
+        const result = await provider[method]('Say ok', {
+          prompt: { raw: 'Say ok', label: 'test', config: { reasoning_effort: 'medium' } },
+          vars: {},
+        });
+        expect(mockSend).toHaveBeenCalledWith({
+          input: {
+            modelId: model,
+            messages: [{ role: 'user', content: [{ text: 'Say ok' }] }],
+            additionalModelRequestFields: { reasoning: { effort: 'medium' } },
+          },
+        });
+        expect(result.output).toBe('ok');
+        expect(provider.config.reasoning_effort).toBe('low');
       },
     );
 

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchWithCache } from '../../../src/cache';
 import { BedrockOpenAiResponsesProvider } from '../../../src/providers/bedrock/openaiResponses';
 import {
-  getBedrockRuntimeModelError,
+  getBedrockModelRouteError,
   getBedrockTextRoute,
 } from '../../../src/providers/bedrock/routing';
 import {
@@ -67,21 +67,28 @@ describe.each([
     'us.amazon.ergo-1.0',
     'global.amazon.ergo-1.0',
     'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.amazon.ergo-1.0',
-  ])('serializes the reasoning effort and output budget for %s', async (model) => {
-    const provider = new Provider(model, {
+  ])('sends supported reasoning settings when the prompt selects %s', async (model) => {
+    const provider = new Provider('global.zai.glm-5.3', {
       config: {
         reasoning_effort: 'xhigh',
+        temperature: 0,
+        top_p: 0.9,
         ...(mode === 'chat' ? { max_tokens: 8192 } : { max_output_tokens: 8192 }),
       },
     });
-    const { body } = await provider.getOpenAiBody('hello');
+    const { body } = await provider.getOpenAiBody('hello', {
+      prompt: { raw: 'hello', label: 'hello', config: { passthrough: { model, stop: ['END'] } } },
+      vars: {},
+    });
     expect(body).toMatchObject({
       model,
       ...(mode === 'chat'
         ? { reasoning_effort: 'xhigh', max_completion_tokens: 8192 }
         : { reasoning: { effort: 'xhigh' }, max_output_tokens: 8192 }),
     });
-    expect(body).not.toHaveProperty('max_tokens');
+    for (const key of ['max_tokens', 'temperature', 'top_p', 'stop']) {
+      expect(body).not.toHaveProperty(key);
+    }
   });
 
   it.each([
@@ -93,26 +100,6 @@ describe.each([
       config: { passthrough: { model } },
     });
     await expect(provider.getOpenAiBody('hello')).rejects.toThrow('cross-region inference profile');
-  });
-
-  it('omits sampling controls and stops for an Ergo prompt override', async () => {
-    const provider = new Provider('global.zai.glm-5.3', {
-      config: { temperature: 0, top_p: 0.9, reasoning_effort: 'high' },
-    });
-    const model = 'us.amazon.ergo-1.0';
-    const { body } = await provider.getOpenAiBody('hello', {
-      vars: {},
-      prompt: {
-        raw: 'hello',
-        label: 'hello',
-        config: { passthrough: { model, stop: ['END'] } },
-      },
-    });
-    expect(body.model).toBe(model);
-    expect(mode === 'chat' ? body.reasoning_effort : body.reasoning?.effort).toBe('high');
-    for (const key of ['temperature', 'top_p', 'stop']) {
-      expect(body).not.toHaveProperty(key);
-    }
   });
 
   const mockPricingResponse = (read = 200, write = 100, serviceTier?: string) => {
@@ -448,7 +435,7 @@ describe.each([
   it.each(['moonshotai.kimi-k2.5', 'moonshotai.kimi-k3-custom'])(
     'does not apply the Kimi K3 profile requirement to similar Kimi model %s',
     (model) => {
-      expect(getBedrockRuntimeModelError(`runtime-${mode}`, model)).toBeUndefined();
+      expect(getBedrockModelRouteError(`runtime-${mode}`, model)).toBeUndefined();
     },
   );
 

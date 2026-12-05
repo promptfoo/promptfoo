@@ -26,30 +26,32 @@ export function isBedrockErgoModel(modelName: string, inferenceModelType?: strin
   );
 }
 
-export function getBedrockErgoModelError(
+export function assertBedrockModelRoute(mode: BedrockApiMode, modelName: string): void {
+  const error = getBedrockModelRouteError(mode, modelName);
+  if (error) {
+    throw new Error(error);
+  }
+}
+
+export function getBedrockModelRouteError(
   mode: BedrockApiMode,
   modelName: string,
 ): string | undefined {
-  const id = modelName
-    .replace(SYSTEM_PROFILE_ARN_PREFIX, '')
-    .replace(FOUNDATION_MODEL_ARN_PREFIX, '');
-  if (!/^(?:[^:/]+\.)?amazon\.ergo-1\.0$/.test(id)) {
+  const foundationModel = modelName.replace(FOUNDATION_MODEL_ARN_PREFIX, '');
+  const profileModel = foundationModel.replace(SYSTEM_PROFILE_ARN_PREFIX, '');
+  const isFoundationModelArn = foundationModel !== modelName;
+  if (/^(?:[^:/]+\.)?amazon\.ergo-1\.0$/.test(profileModel)) {
+    if (mode === 'chat' || mode === 'responses' || mode === 'messages') {
+      const api = mode === 'chat' ? 'chat' : 'responses';
+      return `Ergo 1.0 requires Bedrock Runtime. Use bedrock:runtime:${api}:us.amazon.ergo-1.0 or bedrock:runtime:${api}:global.amazon.ergo-1.0.`;
+    }
+    if (!isBedrockErgoProfile(modelName)) {
+      return 'Ergo 1.0 requires a cross-region inference profile. Use us.amazon.ergo-1.0 or global.amazon.ergo-1.0.';
+    }
+  }
+  if (mode !== 'runtime-chat' && mode !== 'runtime-responses') {
     return undefined;
   }
-  if (mode === 'chat' || mode === 'responses' || mode === 'messages') {
-    const api = mode === 'chat' ? 'chat' : 'responses';
-    return `Ergo 1.0 requires Bedrock Runtime. Use bedrock:runtime:${api}:us.amazon.ergo-1.0 or bedrock:runtime:${api}:global.amazon.ergo-1.0.`;
-  }
-  if (!isBedrockErgoProfile(modelName)) {
-    return 'Ergo 1.0 requires a cross-region inference profile. Use us.amazon.ergo-1.0 or global.amazon.ergo-1.0.';
-  }
-  return undefined;
-}
-
-export function getBedrockRuntimeModelError(
-  mode: 'runtime-chat' | 'runtime-responses',
-  modelName: string,
-): string | undefined {
   if (modelName.includes(':application-inference-profile/')) {
     return 'Bedrock Runtime Chat and Responses do not support application inference profiles. Use a foundation model or system inference profile.';
   }
@@ -59,9 +61,6 @@ export function getBedrockRuntimeModelError(
   ) {
     return 'GPT OSS does not support Bedrock Runtime Responses. Use Runtime Chat or Mantle Responses.';
   }
-  const foundationModel = modelName.replace(FOUNDATION_MODEL_ARN_PREFIX, '');
-  const profileModel = foundationModel.replace(SYSTEM_PROFILE_ARN_PREFIX, '');
-  const isFoundationModelArn = foundationModel !== modelName;
   if (
     /^(?:[^:/]+\.)?zai\.glm-5\.3$/.test(profileModel) &&
     (isFoundationModelArn || !/^(?:us|global)\.zai\.glm-5\.3$/.test(profileModel))
@@ -100,7 +99,7 @@ export function getBedrockRuntimeModelError(
   ) {
     return 'Closed OpenAI GPT models on Bedrock Runtime require a system inference profile, such as us.openai.gpt-5.6-sol or global.openai.gpt-5.6-sol.';
   }
-  return getBedrockErgoModelError(mode, modelName);
+  return undefined;
 }
 
 export function isRejectedPrefixedMythosId(modelName: string): boolean {
