@@ -238,10 +238,10 @@ describe('createDummyFiles', () => {
       if (action === 'agent') {
         expect(config.providers).toEqual([
           expect.objectContaining({
-            id: 'openai:chat:gpt-6-sol',
+            id: 'openai:gpt-6-sol',
             config: expect.objectContaining({
-              reasoning_effort: 'none',
-              tools: [expect.objectContaining({ type: 'function' })],
+              reasoning: { effort: 'none' },
+              tools: [expect.objectContaining({ type: 'function', name: 'get_current_weather' })],
             }),
           }),
         ]);

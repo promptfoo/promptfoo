@@ -123,7 +123,7 @@ const mockContext: AssertionValueFunctionContext = {
 };
 
 describe('OpenAI assertions', () => {
-  const createValidToolsCallCheck = () => async () => {
+  const expectValidToolsCall = async (provider: ApiProvider) => {
     const toolsOutput = [
       {
         id: 'call_123',
@@ -135,7 +135,7 @@ describe('OpenAI assertions', () => {
     const result = await handleIsValidOpenAiToolsCall({
       assertion: toolsAssertion,
       output: toolsOutput,
-      provider: mockProvider,
+      provider,
       test: { vars: {} },
       baseType: toolsAssertion.type,
       assertionValueContext: mockContext,
@@ -598,7 +598,14 @@ describe('OpenAI assertions', () => {
   });
 
   describe('handleIsValidOpenAiToolsCall', () => {
-    it('should pass when tool calls match schema', createValidToolsCallCheck());
+    it('should pass when tool calls match schema', () => expectValidToolsCall(mockProvider));
+
+    it('validates structured calls against flat Responses function definitions', () =>
+      expectValidToolsCall(
+        createMockProvider({
+          config: { tools: [{ type: 'function', ...createTemperatureFunction() }] },
+        }),
+      ));
 
     it('should load tools from external file', async () => {
       const toolsOutput = [
@@ -1193,10 +1200,8 @@ describe('OpenAI assertions', () => {
       });
     });
 
-    it(
-      'should fall back to traditional function tool validation when no MCP content',
-      createValidToolsCallCheck(),
-    );
+    it('should fall back to traditional function tool validation when no MCP content', () =>
+      expectValidToolsCall(mockProvider));
 
     it('should handle object output with MCP content', async () => {
       const outputObject = {

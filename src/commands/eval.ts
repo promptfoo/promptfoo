@@ -43,7 +43,7 @@ export function evalCommand(
     .option('-p, --prompts <paths...>', 'Paths to prompt files (.txt)')
     .option(
       '-r, --providers <name or path...>',
-      'One of: openai:chat, openai:completion, openai:<model name>, or path to custom API caller module',
+      'Provider ID or path to a custom API caller. openai:<model> prefers the Responses API where supported. Select an API explicitly with openai:responses:<model>, openai:chat:<model>, or openai:completion:<model>.',
     )
     .option('-t, --tests <path>', 'Path to CSV with test cases')
     .option(

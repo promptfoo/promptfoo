@@ -16,7 +16,7 @@ prompts:
     Think through this step by step, then provide your final answer in the format "Therefore, the answer is A/B/C/D."
 
 providers:
-  - openai:chat:gpt-5.6
+  - openai:gpt-5.6
   - id: deepseek:deepseek-flash
     config:
       max_tokens: 8192

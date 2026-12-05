@@ -1751,12 +1751,23 @@ function transcriptionModelsWithCost(
   return ids.map((id) => ({ id, cost: { ...cost } }));
 }
 
-export function flattenResponseTool<T>(tool: T): T | Record<string, unknown> {
+export function flattenResponseTool<T>(
+  tool: T,
+  migratedKind?: 'definition' | 'choice',
+): T | Record<string, unknown> {
   const record = getRecord(tool);
-  const definition = getRecord(record?.function);
-  if (record?.type !== 'function' || !definition) {
+  if (record?.type !== 'function' && !(migratedKind && record?.type === 'custom')) {
     return tool;
   }
-  const { function: _definition, ...rest } = record;
-  return { ...rest, ...definition };
+  const { [record.type]: nested, ...rest } = record;
+  const definition = getRecord(nested);
+  if (!definition) {
+    return tool;
+  }
+  const flattened = { ...rest, ...definition };
+  // Chat function parameters are optional unless the schema explicitly opts into strict mode.
+  if (record.type === 'function' && migratedKind === 'definition') {
+    flattened.strict ??= false;
+  }
+  return flattened;
 }

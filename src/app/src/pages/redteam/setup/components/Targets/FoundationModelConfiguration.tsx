@@ -17,7 +17,10 @@ import {
   isRejectedPrefixedMythosId,
   requiresBedrockAnthropicMessagesModel,
 } from '@promptfoo/providers/bedrock/routing';
-import { getOpenAiTokenLimitField } from '@promptfoo/providers/constants';
+import {
+  getOpenAiTokenLimitField,
+  OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS,
+} from '@promptfoo/providers/constants';
 import {
   DEFAULT_BEDROCK_TARGET_ID,
   DEFAULT_GOOGLE_TARGET_ID,
@@ -66,6 +69,13 @@ function resolveTokenLimit(
   config?: ProviderOptions['config'],
 ) {
   const openAiField = mode ? undefined : getOpenAiTokenLimitField(modelId, config);
+  if (!openAiField && modelId !== 'openai:chat' && /^openai:(?:ft:|[^:]+$)/.test(modelId)) {
+    // The server selects the endpoint for these IDs. Preserve imported caps when editing
+    // and use the portable max_tokens alias when switching from another model.
+    const fields = OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS;
+    const editKey = fields.find((field) => config?.[field] !== undefined) ?? 'max_tokens';
+    return { key: 'max_tokens', editKey, fields, value: config?.[editKey] };
+  }
   const key =
     openAiField ??
     (mode === 'responses' || mode === 'runtime-responses'
@@ -84,7 +94,7 @@ function resolveTokenLimit(
   const source = fields.find((field) =>
     mode === 'converse' ? config?.[field] != null : config?.[field] !== undefined,
   );
-  return { key, fields, value: source === undefined ? undefined : config?.[source] };
+  return { key, editKey: key, fields, value: source === undefined ? undefined : config?.[source] };
 }
 
 const BEDROCK_API_HELP: Record<BedrockApiMode, string> = {
@@ -202,7 +212,7 @@ const FoundationModelConfiguration = ({
   const bedrockRoute = isBedrock ? getBedrockTextRoute(selectedTarget.id || 'bedrock:') : undefined;
   const [bedrockApiMode, setBedrockApiMode] = useState(bedrockRoute?.apiMode);
   const {
-    key: tokenLimitKey,
+    editKey: tokenLimitKey,
     fields: tokenLimitFields,
     value: tokenLimit,
   } = resolveTokenLimit(

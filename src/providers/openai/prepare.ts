@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { maybeLoadFromExternalFile, maybeLoadToolsFromExternalFile } from '../../util/file';
 import { renderVarsInObject } from '../../util/render';
-import { waitForPromiseWithAbort } from '../shared';
+import { normalizeResponsesInput } from '../responses/input';
+import { parseChatPrompt, waitForPromiseWithAbort } from '../shared';
 
 import type { VarValue } from '../../types/shared';
 
@@ -34,6 +35,82 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 function isFileReference(value: unknown): value is string {
   return typeof value === 'string' && value.startsWith('file://');
+}
+
+export class OpenAiChatOnlyRequestError extends Error {
+  constructor() {
+    super('This request requires Chat Completions. Use openai:chat:<model>.');
+  }
+}
+
+/** Translate tool history carried in a Chat message into individual Responses input items. */
+function expandChatToolHistory(message: unknown, customCalls: Set<string>): unknown[] {
+  if (!isRecord(message) || (message.type !== undefined && message.type !== 'message')) {
+    return [message];
+  }
+  if (message.role === 'tool' && typeof message.tool_call_id === 'string') {
+    const type = customCalls.has(message.tool_call_id)
+      ? 'custom_tool_call_output'
+      : 'function_call_output';
+    return [{ type, call_id: message.tool_call_id, output: message.content }];
+  }
+  if (
+    message.role === 'function' ||
+    ['function_call', 'name', 'audio', 'refusal'].some((key) => key in message)
+  ) {
+    throw new OpenAiChatOnlyRequestError();
+  }
+  if (message.role !== 'assistant' || !Array.isArray(message.tool_calls)) {
+    return [message];
+  }
+  const { tool_calls, ...rest } = message;
+  const items: unknown[] = message.content ? [rest] : [];
+  for (const call of tool_calls) {
+    if (!isRecord(call) || typeof call.id !== 'string') {
+      throw new Error('Expected a tool call with an id.');
+    }
+    if (call.type === 'custom' && isRecord(call.custom)) {
+      customCalls.add(call.id);
+      items.push({
+        type: 'custom_tool_call',
+        call_id: call.id,
+        name: call.custom.name,
+        input: call.custom.input,
+      });
+    } else if (call.type === 'function' && isRecord(call.function)) {
+      items.push({
+        type: 'function_call',
+        call_id: call.id,
+        name: call.function.name,
+        arguments: call.function.arguments,
+      });
+    } else {
+      throw new OpenAiChatOnlyRequestError();
+    }
+  }
+  return items;
+}
+
+export function prepareOpenAiResponsesInput(prompt: string, preserveChatDefaults: boolean) {
+  let parsed: unknown;
+  if (preserveChatDefaults) {
+    parsed = parseChatPrompt(prompt, prompt);
+  } else {
+    try {
+      parsed = JSON.parse(prompt);
+    } catch {
+      return prompt;
+    }
+  }
+  if (!Array.isArray(parsed)) {
+    return prompt;
+  }
+  const input = normalizeResponsesInput(parsed);
+  if (!preserveChatDefaults) {
+    return input;
+  }
+  const customCalls = new Set<string>();
+  return input.flatMap((message) => expandChatToolHistory(message, customCalls));
 }
 
 /** Render authored values once. Loaded files are new authored input, not rendered output. */

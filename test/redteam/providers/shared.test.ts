@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../../src/cliState';
+import { OpenAiChatCompletionProvider } from '../../../src/providers/openai/chat';
+import { OpenAiResponsesProvider } from '../../../src/providers/openai/responses';
 import { PromptfooChatCompletionProvider } from '../../../src/providers/promptfoo';
 import {
   ATTACKER_MODEL,
@@ -54,45 +56,8 @@ const createLimitedMessageContext = () => ({
   },
 });
 
-// Hoisted mocks for class constructor and loadApiProviders
 const mockLoadApiProviders = vi.hoisted(() => vi.fn());
 const mockCheckServerFeatureSupport = vi.hoisted(() => vi.fn());
-// Create a hoisted mock class that can be instantiated with `new`
-const mockOpenAiInstances: any[] = [];
-const MockOpenAiChatCompletionProvider = vi.hoisted(() => {
-  return class MockOpenAiChatCompletionProvider {
-    id: () => string;
-    callApi: any;
-    toString: () => string;
-    config: any;
-    getApiKey: any;
-    getApiUrl: any;
-    getApiUrlDefault: any;
-    getOrganization: any;
-    requiresApiKey: any;
-    initializationPromise: null;
-    loadedFunctionCallbacks: {};
-    mcpClient: null;
-
-    constructor(model: string, options?: any) {
-      this.id = () => `openai:${model}`;
-      this.callApi = vi.fn();
-      this.toString = () => `OpenAI(${model})`;
-      this.config = options?.config || {};
-      this.getApiKey = vi.fn();
-      this.getApiUrl = vi.fn();
-      this.getApiUrlDefault = vi.fn();
-      this.getOrganization = vi.fn();
-      this.requiresApiKey = vi.fn();
-      this.initializationPromise = null;
-      this.loadedFunctionCallbacks = {};
-      this.mcpClient = null;
-      mockOpenAiInstances.push(this);
-    }
-
-    static mock: ReturnType<typeof vi.fn> = vi.fn();
-  };
-});
 
 vi.mock('../../../src/util/time');
 vi.mock('../../../src/cliState', () => ({
@@ -104,9 +69,6 @@ vi.mock('../../../src/cliState', () => ({
       },
     },
   },
-}));
-vi.mock('../../../src/providers/openai/chat', () => ({
-  OpenAiChatCompletionProvider: MockOpenAiChatCompletionProvider,
 }));
 vi.mock('../../../src/providers/index', () => ({
   loadApiProviders: mockLoadApiProviders,
@@ -188,9 +150,6 @@ describe('shared redteam provider utilities', () => {
     mockedLoadApiProviders.mockReset();
     mockedCheckServerFeatureSupport.mockReset();
 
-    // Clear the instances array
-    mockOpenAiInstances.length = 0;
-
     // Clear the redteam provider manager cache
     redteamProviderManager.clearProvider();
     // clearProvider() intentionally keeps the rate limit registry, so reset it
@@ -212,28 +171,31 @@ describe('shared redteam provider utilities', () => {
     it('creates default OpenAI provider when no provider specified', async () => {
       const result = await redteamProviderManager.getProvider({});
 
-      // Check that an instance was created with the correct parameters
-      expect(mockOpenAiInstances.length).toBe(1);
+      expect(result).toBeInstanceOf(OpenAiResponsesProvider);
       expect(result.id()).toBe(`openai:${ATTACKER_MODEL}`);
-      expect(mockOpenAiInstances[0].config).toEqual({
+      expect(result.config).toEqual({
         temperature: TEMPERATURE,
         response_format: undefined,
       });
     });
 
+    it('uses Chat for the default attacker on a custom OpenAI endpoint', async () => {
+      const restore = mockProcessEnv({ OPENAI_API_HOST: 'gateway.example.test' });
+      try {
+        const provider = await redteamProviderManager.getDefaultProvider();
+        expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
+        expect(provider.id()).toBe(`openai:${ATTACKER_MODEL}`);
+      } finally {
+        restore();
+      }
+    });
+
     it('clears cached providers', async () => {
-      // First call to set up the cache
-      await redteamProviderManager.getProvider({});
-      expect(mockOpenAiInstances.length).toBe(1);
+      await redteamProviderManager.setProvider(mockApiProvider);
+      expect(await redteamProviderManager.getProvider({})).toBe(mockApiProvider);
 
-      // Clear the cache and instances array
       redteamProviderManager.clearProvider();
-      mockOpenAiInstances.length = 0;
-
-      // Second call should create a new provider
-      await redteamProviderManager.getProvider({});
-
-      expect(mockOpenAiInstances.length).toBe(1);
+      expect(await redteamProviderManager.getProvider({})).toBeInstanceOf(OpenAiResponsesProvider);
     });
 
     it('loads provider from string identifier', async () => {
@@ -329,10 +291,9 @@ describe('shared redteam provider utilities', () => {
     it('uses small model when preferSmallModel is true', async () => {
       const result = await redteamProviderManager.getProvider({ preferSmallModel: true });
 
-      // Check that an instance was created with the small model
-      expect(mockOpenAiInstances.length).toBe(1);
+      expect(result).toBeInstanceOf(OpenAiResponsesProvider);
       expect(result.id()).toBe(`openai:${ATTACKER_MODEL_SMALL}`);
-      expect(mockOpenAiInstances[0].config).toEqual({
+      expect(result.config).toEqual({
         temperature: TEMPERATURE,
         response_format: undefined,
       });
@@ -341,10 +302,9 @@ describe('shared redteam provider utilities', () => {
     it('sets response_format to json_object when jsonOnly is true', async () => {
       const result = await redteamProviderManager.getProvider({ jsonOnly: true });
 
-      // Check that an instance was created with json_object response_format
-      expect(mockOpenAiInstances.length).toBe(1);
+      expect(result).toBeInstanceOf(OpenAiResponsesProvider);
       expect(result.id()).toBe(`openai:${ATTACKER_MODEL}`);
-      expect(mockOpenAiInstances[0].config).toEqual({
+      expect(result.config).toEqual({
         temperature: TEMPERATURE,
         response_format: { type: 'json_object' },
       });
@@ -465,7 +425,7 @@ describe('shared redteam provider utilities', () => {
 
       expect(provider.id()).toBe(`openai:${ATTACKER_MODEL_SMALL}`);
       expect(mockedLoadApiProviders).not.toHaveBeenCalled();
-      expect(mockOpenAiInstances[0].config.response_format).toEqual({ type: 'json_object' });
+      expect(provider.config?.response_format).toEqual({ type: 'json_object' });
     });
 
     it('ignores stale cliState while preserving the built-in default selection', async () => {
@@ -583,7 +543,8 @@ describe('shared redteam provider utilities', () => {
 
         // Expect fallback to default OpenAI redteam provider
         const got = await redteamProviderManager.getGradingProvider({ jsonOnly: true });
-        expect(got.id()).toContain('openai:');
+        expect(got).toBeInstanceOf(OpenAiResponsesProvider);
+        expect(got.config?.response_format).toEqual({ type: 'json_object' });
       });
     });
 
@@ -658,7 +619,6 @@ describe('shared redteam provider utilities', () => {
 
       it('falls back to OpenAI default when neither redteam.provider nor defaultTest provider is set', async () => {
         redteamProviderManager.clearProvider();
-        mockOpenAiInstances.length = 0;
 
         setCliStateConfig({
           redteam: {
@@ -669,7 +629,7 @@ describe('shared redteam provider utilities', () => {
 
         const got = await redteamProviderManager.getProvider({});
         expect(got.id()).toContain('openai:');
-        expect(mockOpenAiInstances.length).toBe(1);
+        expect(got).toBeInstanceOf(OpenAiResponsesProvider);
       });
 
       it('wraps the defaultTest fallback provider with the configured rate limit registry', async () => {
@@ -764,9 +724,9 @@ describe('shared redteam provider utilities', () => {
         // Pass undefined to trigger default provider creation
         await redteamProviderManager.setMultilingualProvider(undefined as any);
 
-        // Check that an instance was created with json_object response_format
-        expect(mockOpenAiInstances.length).toBe(1);
-        expect(mockOpenAiInstances[0].config).toEqual({
+        const provider = await redteamProviderManager.getMultilingualProvider();
+        expect(provider).toBeInstanceOf(OpenAiResponsesProvider);
+        expect(provider?.config).toEqual({
           temperature: TEMPERATURE,
           response_format: { type: 'json_object' },
         });

@@ -42,12 +42,12 @@ npx promptfoo@latest init --example openai-azure-comparison
 cd openai-azure-comparison
 ```
 
-Open the `promptfooconfig.yaml` and configure both OpenAI and Azure OpenAI as providers. In this example, we'll compare the same model on both services.
+To compare the same model through the Responses API on both services, set the OpenAI model ID and its Azure deployment name in `promptfooconfig.yaml`.
 
 ```yaml
 providers:
-  - id: openai:chat:gpt-5-mini
-  - id: azure:chat:my-gpt-5-mini-deployment
+  - id: openai:gpt-5.4
+  - id: azure:responses:my-gpt-5.4-deployment
     config:
       apiHost: myazurehost.openai.azure.com
 ```

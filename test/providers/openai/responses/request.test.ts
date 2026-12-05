@@ -1,5 +1,6 @@
 import {
   createApiKeyOptions,
+  createChatCompletion,
   createCompletedResponse,
   createContentTypeResponse,
   createResponseMessage,
@@ -11,6 +12,7 @@ import './setup';
 
 import { describe, expect, it, vi } from 'vitest';
 import * as cache from '../../../../src/cache';
+import { loadApiProvider } from '../../../../src/providers';
 import { OpenAiResponsesProvider } from '../../../../src/providers/openai/responses';
 import * as createHash from '../../../../src/util/createHash';
 import { HttpRateLimitError } from '../../../../src/util/fetch/errors';
@@ -85,6 +87,181 @@ function mockBackgroundCreateAndPoll(
   });
   return counts;
 }
+
+describe('Responses requests through migrated OpenAI shorthand', () => {
+  it('sends a YAML conversation, function tools, and a JSON schema to /responses', async () => {
+    const schema = { type: 'object', properties: { result: { type: 'string' } } };
+    const definition = { name: 'search', parameters: schema };
+    const format = { name: 'answer', description: 'Search results', schema };
+    const provider = await loadApiProvider('openai:gpt-4.1', {
+      options: {
+        config: {
+          apiKey: 'test-key',
+          max_tokens: 256,
+          tools: [{ type: 'function', function: definition }],
+          tool_choice: { type: 'function', function: { name: 'search' } },
+          response_format: { type: 'json_schema', json_schema: format },
+        },
+      },
+    });
+    vi.mocked(cache.fetchWithCache).mockResolvedValue(
+      createMockFetchResponse(createCompletedResponse('{"result":"done"}', 10, 20)),
+    );
+    const result = await provider.callApi(`
+- role: system
+  content: Search this file
+- role: user
+  content:
+    - type: file
+      file: {file_id: file_1}
+- role: assistant
+  content: Searching
+  tool_calls:
+    - id: call_1
+      type: function
+      function: {name: search, arguments: '{}'}
+- role: tool
+  tool_call_id: call_1
+  content: done`);
+    expect(result.output).toEqual({ result: 'done' });
+    const [url, options] = vi.mocked(cache.fetchWithCache).mock.calls[0];
+    expect(url).toBe('https://api.openai.com/v1/responses');
+    expect(JSON.parse(options?.body as string)).toEqual({
+      model: 'gpt-4.1',
+      store: false,
+      temperature: 0,
+      max_output_tokens: 256,
+      input: [
+        { role: 'system', content: 'Search this file' },
+        { role: 'user', content: [{ type: 'input_file', file_id: 'file_1' }] },
+        { role: 'assistant', content: 'Searching' },
+        { type: 'function_call', call_id: 'call_1', name: 'search', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'call_1', output: 'done' },
+      ],
+      tools: [{ type: 'function', ...definition, strict: false }],
+      tool_choice: { type: 'function', name: 'search' },
+      text: { format: { type: 'json_schema', ...format, strict: false } },
+    });
+  });
+
+  it.each([
+    [{}, 256],
+    [{ max_tokens: 128 }, 128],
+    [{ max_output_tokens: 64, max_tokens: 128 }, 64],
+    [{ passthrough: { max_completion_tokens: 128 } }, 128],
+    [{ passthrough: { max_tokens: null } }, undefined],
+  ])('resolves prompt and provider token limits for %j', async (config, expected) => {
+    const provider = new OpenAiResponsesProvider('gpt-5.5', {
+      preserveChatDefaults: true,
+      config: { max_completion_tokens: 256 },
+    });
+    const { body } = await provider.getOpenAiBody('test', {
+      vars: {},
+      prompt: { raw: 'test', label: 'test', config },
+    });
+    expect(body.max_output_tokens).toBe(expected);
+    expect(body).not.toHaveProperty('max_tokens');
+    expect(body).not.toHaveProperty('max_completion_tokens');
+  });
+
+  it.each([
+    [{ store: true }, true],
+    [{ previous_response_id: 'resp_1' }, undefined],
+    [{ passthrough: { conversation: 'conv_1' } }, undefined],
+    [{ background: true }, undefined],
+    [{ background: true, store: false }, false],
+  ])('respects storage settings and stateful requests for %j', async (config, expected) => {
+    const provider = new OpenAiResponsesProvider('gpt-4.1', { preserveChatDefaults: true, config });
+    const { body } = await provider.getOpenAiBody('test');
+    expect(body.store).toBe(expected);
+  });
+
+  it('flattens custom tool definitions, selections and history while preserving call IDs', async () => {
+    const tool = { type: 'custom', custom: { name: 'translate' } };
+    const prompt = JSON.stringify([
+      {
+        role: 'assistant',
+        tool_calls: [{ ...tool, id: 'call_1', custom: { name: 'translate', input: 'hi' } }],
+      },
+      { role: 'tool', tool_call_id: 'call_1', content: 'hola' },
+    ]);
+    const provider = new OpenAiResponsesProvider('gpt-5.5', {
+      preserveChatDefaults: true,
+      config: { passthrough: { tools: [tool], tool_choice: tool } },
+    });
+    const { body } = await provider.getOpenAiBody(prompt);
+    expect(body.tools).toEqual([{ type: 'custom', name: 'translate' }]);
+    expect(body.tool_choice).toEqual({ type: 'custom', name: 'translate' });
+    expect(body.input).toEqual([
+      { type: 'custom_tool_call', call_id: 'call_1', name: 'translate', input: 'hi' },
+      { type: 'custom_tool_call_output', call_id: 'call_1', output: 'hola' },
+    ]);
+  });
+
+  it.each([
+    [{}, { role: 'user', name: 'tester', content: 'hello' }],
+    [{ stop: ['END'] }, { role: 'user', content: 'hello' }],
+    [{ max_tokens: 5 }, { role: 'user', content: 'hello' }],
+  ])('dispatches only the prompt requiring Chat to Chat (%j, %j)', async (config, message) => {
+    const provider = await loadApiProvider('openai:gpt-4.1', {
+      options: { config: { apiKey: 'test-key', temperature: 0.3 } },
+    });
+    vi.mocked(cache.fetchWithCache)
+      .mockResolvedValueOnce(createMockFetchResponse(createChatCompletion('chat')))
+      .mockResolvedValueOnce(createMockFetchResponse(createCompletedResponse('responses', 10, 20)));
+    const prompt = JSON.stringify([message]);
+    const response = await provider.callApi(
+      prompt,
+      {
+        vars: {},
+        prompt: { raw: prompt, label: 'chat', config },
+      },
+      { includeLogProbs: true },
+    );
+    expect(response.output).toBe('chat');
+    expect((await provider.callApi('hello')).output).toBe('responses');
+    const calls = vi.mocked(cache.fetchWithCache).mock.calls;
+    expect(calls.map(([url]) => url)).toEqual([
+      'https://api.openai.com/v1/chat/completions',
+      'https://api.openai.com/v1/responses',
+    ]);
+    expect(JSON.parse(calls[0][1]?.body as string)).toMatchObject({
+      model: 'gpt-4.1',
+      messages: [message],
+      temperature: 0.3,
+      logprobs: true,
+      ...config,
+    });
+  });
+
+  it('uses Chat for a short inherited limit and honors an explicit Responses limit', async () => {
+    setOpenAiEnv({ OPENAI_MAX_TOKENS: '1' });
+    const provider = await loadApiProvider('openai:gpt-4.1', {
+      options: { config: { apiKey: 'test-key' } },
+    });
+    vi.mocked(cache.fetchWithCache)
+      .mockResolvedValueOnce(createMockFetchResponse(createChatCompletion()))
+      .mockResolvedValueOnce(createMockFetchResponse(createCompletedResponse('test', 10, 20)));
+    await provider.callApi('test');
+    await provider.callApi('test', {
+      vars: {},
+      prompt: { raw: 'test', label: 'test', config: { max_output_tokens: 32 } },
+    });
+    const [[chat, chatRequest], [responses, responsesRequest]] = vi.mocked(cache.fetchWithCache)
+      .mock.calls;
+    expect(chat).toBe('https://api.openai.com/v1/chat/completions');
+    expect(JSON.parse(chatRequest?.body as string).max_tokens).toBe(1);
+    expect(responses).toBe('https://api.openai.com/v1/responses');
+    expect(JSON.parse(responsesRequest?.body as string).max_output_tokens).toBe(32);
+  });
+
+  it('rejects a malformed Chat tool call before sending the request', async () => {
+    const provider = new OpenAiResponsesProvider('gpt-4.1', { preserveChatDefaults: true });
+    await expect(
+      provider.getOpenAiBody('[{"role":"assistant","tool_calls":[null]}]'),
+    ).rejects.toThrow('Expected a tool call with an id.');
+  });
+});
 
 describe('OpenAiResponsesProvider request building', () => {
   it.each([
