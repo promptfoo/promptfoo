@@ -1,13 +1,18 @@
 import dns from 'node:dns/promises';
+import fs from 'node:fs';
 import http, { createServer } from 'node:http';
 import https from 'node:https';
 import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import type { LookupAddress } from 'node:dns';
 import type { AddressInfo, LookupFunction, Socket } from 'node:net';
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { dereferenceConfig } from '../../../src/util/config/load';
+import { loadTestsFromGlob } from '../../../src/util/testCaseReader';
 
 import type { UnifiedConfig } from '../../../src/types/index';
 
@@ -138,6 +143,153 @@ async function startPinnedServer(handler: http.RequestListener) {
       } as unknown as UnifiedConfig),
   };
 }
+
+async function createLocalSchema(schema: object) {
+  const directory = await fs.promises.mkdtemp(path.join(tmpdir(), 'promptfoo-reference-origin-'));
+  onTestFinished(() => fs.promises.rm(directory, { recursive: true, force: true }));
+  const filePath = path.join(directory, 'schema.json');
+  await fs.promises.writeFile(filePath, JSON.stringify(schema));
+  return { directory, filePath, fileUrl: pathToFileURL(filePath).href };
+}
+
+function readsOfFile(calls: readonly (readonly unknown[])[], filePath: string) {
+  const normalize = (file: string) =>
+    process.platform === 'win32' ? path.normalize(file).toLowerCase() : path.normalize(file);
+  return calls.filter(
+    ([file]) => typeof file === 'string' && normalize(file) === normalize(filePath),
+  );
+}
+
+describe('reference document origins', () => {
+  it('rejects local file access from a remote document before reading the file', async () => {
+    const local = await createLocalSchema({ value: 'local file sentinel' });
+    const readFile = vi.spyOn(fs.promises, 'readFile');
+    const fixture = await startPinnedServer((_request, response) => {
+      response.end(JSON.stringify({ prompt: { $ref: `${local.fileUrl}#/value` } }));
+    });
+
+    await expect(fixture.resolve()).rejects.toMatchObject({
+      code: 'ERESOLVER',
+      source: `${fixture.baseUrl}/prompt.json`,
+      path: ['prompt'],
+    });
+    expect(readsOfFile(readFile.mock.calls, local.filePath)).toHaveLength(0);
+    expect(fixture.request).toHaveBeenCalledOnce();
+  });
+
+  it('checks remote access even when a local document is already cached', async () => {
+    const local = await createLocalSchema({ value: 'cached local sentinel' });
+    const fixture = await startPinnedServer((_request, response) => {
+      response.end(JSON.stringify({ prompt: { $ref: `${local.fileUrl}#/value` } }));
+    });
+    await fs.promises.writeFile(
+      local.filePath,
+      JSON.stringify({
+        value: 'cached local sentinel',
+        remote: { $ref: `${fixture.baseUrl}/prompt.json#/prompt` },
+      }),
+    );
+    const readFile = vi.spyOn(fs.promises, 'readFile');
+
+    // The local document must be parsed and cached before its remote child is loaded.
+    await expect(
+      dereferenceConfig({
+        prompts: [{ $ref: `${local.fileUrl}#/remote` }],
+        providers: ['echo'],
+        tests: [],
+      } as unknown as UnifiedConfig),
+    ).rejects.toMatchObject({
+      code: 'ERESOLVER',
+      source: `${fixture.baseUrl}/prompt.json`,
+      path: ['prompt'],
+    });
+    expect(readsOfFile(readFile.mock.calls, local.filePath)).toHaveLength(1);
+    expect(fixture.request).toHaveBeenCalledOnce();
+  });
+
+  it('does not let a remote document use a file identifier to gain local access', async () => {
+    const local = await createLocalSchema({ value: 'local file sentinel' });
+    const readFile = vi.spyOn(fs.promises, 'readFile');
+    const fixture = await startPinnedServer((_request, response) => {
+      response.end(
+        JSON.stringify({
+          $id: new URL('canonical.json', local.fileUrl).href,
+          prompt: { $ref: 'schema.json#/value' },
+        }),
+      );
+    });
+
+    await expect(fixture.resolve()).rejects.toMatchObject({
+      code: 'ERESOLVER',
+      source: `${fixture.baseUrl}/prompt.json`,
+      path: ['prompt'],
+    });
+    expect(readsOfFile(readFile.mock.calls, local.filePath)).toHaveLength(0);
+  });
+
+  it('resolves an embedded file identifier without reading the matching local file', async () => {
+    const local = await createLocalSchema({ value: 'physical file sentinel' });
+    const readFile = vi.spyOn(fs.promises, 'readFile');
+    const fixture = await startPinnedServer((request, response) => {
+      response.end(
+        JSON.stringify({
+          $id: `http://${request.headers.host}/prompt.json`,
+          $defs: { embedded: { $id: local.fileUrl, value: 'embedded value' } },
+          prompt: { $ref: `${local.fileUrl}#/value` },
+        }),
+      );
+    });
+
+    expect((await fixture.resolve()).prompts).toEqual(['embedded value']);
+    expect(readsOfFile(readFile.mock.calls, local.filePath)).toHaveLength(0);
+    expect(fixture.request).toHaveBeenCalledOnce();
+  });
+
+  it('allows a local document with an HTTP identifier to reference another local file', async () => {
+    const local = await createLocalSchema({ value: 'local value' });
+    const root = await createLocalSchema({
+      $id: 'https://schemas.example.com/canonical.json',
+      prompt: { $ref: `${local.fileUrl}#/value` },
+    });
+    const request = vi.spyOn(https, 'request').mockImplementation(() => {
+      throw new Error('unexpected outbound HTTPS request');
+    });
+    syncBuiltinESMExports();
+
+    const config = await dereferenceConfig({
+      prompts: [{ $ref: `${root.fileUrl}#/prompt` }],
+      providers: ['echo'],
+      tests: [],
+    } as unknown as UnifiedConfig);
+    expect(config.prompts).toEqual(['local value']);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each(['yaml', 'json', 'jsonl'])(
+    'rejects remote filesystem references in %s test files',
+    async (extension) => {
+      const local = await createLocalSchema({ value: 'local test sentinel' });
+      const fixture = await startPinnedServer((_request, response) => {
+        response.end(JSON.stringify({ prompt: { $ref: `${local.fileUrl}#/value` } }));
+      });
+      const testCase = { vars: { value: { $ref: `${fixture.baseUrl}/prompt.json#/prompt` } } };
+      const testFile = path.join(local.directory, `tests.${extension}`);
+      await fs.promises.writeFile(
+        testFile,
+        JSON.stringify(extension === 'jsonl' ? testCase : [testCase]),
+      );
+      const readFile = vi.spyOn(fs.promises, 'readFile');
+
+      await expect(loadTestsFromGlob(testFile)).rejects.toMatchObject({
+        code: 'ERESOLVER',
+        source: `${fixture.baseUrl}/prompt.json`,
+        path: ['prompt'],
+      });
+      expect(readsOfFile(readFile.mock.calls, local.filePath)).toHaveLength(0);
+      expect(fixture.request).toHaveBeenCalledOnce();
+    },
+  );
+});
 
 describe('dereferenceConfig remote references', () => {
   it.each(['identity', 'gzip'])('resolves a %s response with DNS pinning', async (encoding) => {
