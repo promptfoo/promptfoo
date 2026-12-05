@@ -463,6 +463,28 @@ describe('evaluatorHelpers', () => {
       expect(calls[0][0]).toBe('context.prompt');
     });
 
+    it('should expose already loaded nested siblings to a nested script', async () => {
+      const seen: unknown[] = [];
+      mockDynamicModule('/vars/derive.js', (...args: unknown[]) => {
+        const scriptVars = args[2] as Record<string, VarValue>;
+        seen.push((scriptVars.context as Record<string, VarValue>).text);
+        return { output: 'derived' };
+      });
+
+      const vars = {
+        context: { text: 'file://data/report.txt', derived: 'file:///vars/derive.js' },
+      };
+
+      vi.spyOn(fs, 'readFileSync').mockReturnValueOnce('report body');
+
+      const renderedPrompt = await renderPrompt(toPrompt('{{ context.derived }}'), vars, {});
+
+      expect(renderedPrompt).toBe('derived');
+      // A top-level sibling is loaded before the script runs, so a nested source
+      // must see the same value its flat equivalent would.
+      expect(seen).toEqual(['report body']);
+    });
+
     it('should not load or rebuild conversation history nested in a variable', async () => {
       const prompt = toPrompt('{{ history.summary }}');
       const conversation = [{ role: 'assistant', content: 'file://data/ignored.txt' }];

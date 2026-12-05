@@ -425,34 +425,106 @@ function isPlainContainer(value: VarValue): boolean {
   return proto === Object.prototype || proto === null;
 }
 
+/** What a nested variable contains, as far as the async resolver cares. */
+type NestedScan = {
+  /** At least one `file://` string to load. */
+  files: boolean;
+  /** At least one `.js`/`.py` source, which reads its siblings as `otherVars`. */
+  scripts: boolean;
+};
+
 /**
- * Whether a nested value holds at least one `file://` reference.
+ * Whether a nested value holds a `file://` reference, and whether it holds a
+ * nested script source.
  *
  * Walking this synchronously keeps the common case (no file references at all)
  * out of the async resolver below: that resolver allocates one promise per
  * visited node, which is fine for a handful of variables but adds up when a
  * suite renders structured vars thousands of times.
  */
-function containsFileReference(value: VarValue, seen = new WeakSet<object>()): boolean {
+function scanNestedReferences(value: VarValue, seen = new WeakSet<object>()): NestedScan {
   if (typeof value === 'string') {
-    return value.startsWith('file://');
+    if (!value.startsWith('file://')) {
+      return { files: false, scripts: false };
+    }
+    // `loadVarValue` executes these instead of reading them as text, so they
+    // need the live variable map to be published while the walk is running.
+    return { files: true, scripts: isJavascriptFile(value) || value.endsWith('.py') };
   }
   if (!isPlainContainer(value) || isRuntimeVar(value)) {
-    return false;
+    return { files: false, scripts: false };
   }
   // Variables can be built programmatically, so a self-referencing object must
   // not send this walk into infinite recursion.
   const container = value as object;
   if (seen.has(container)) {
-    return false;
+    return { files: false, scripts: false };
   }
   seen.add(container);
-  if (Array.isArray(value)) {
-    return (value as VarValue[]).some((item) => containsFileReference(item, seen));
+  const children = Array.isArray(value)
+    ? (value as VarValue[])
+    : Object.entries(value as Record<string, VarValue>)
+        .filter(([key]) => key !== '_conversation')
+        .map(([, item]) => item);
+  const found: NestedScan = { files: false, scripts: false };
+  for (const child of children) {
+    const result = scanNestedReferences(child, seen);
+    found.files = found.files || result.files;
+    found.scripts = found.scripts || result.scripts;
+    if (found.files && found.scripts) {
+      break;
+    }
   }
-  return Object.entries(value as Record<string, VarValue>).some(
-    ([key, item]) => key !== '_conversation' && containsFileReference(item, seen),
-  );
+  return found;
+}
+
+/**
+ * Assigns an own data property, so a literal `__proto__` key from a JSON/YAML
+ * variable stays a plain entry instead of invoking the legacy prototype setter.
+ */
+function setOwnEntry(target: Record<string, VarValue>, key: string, value: VarValue): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+/**
+ * A live view of the container being walked.
+ *
+ * A nested `.js` or `.py` source reads its siblings as `otherVars`, and a
+ * top-level script already sees them resolved, so a nested container is
+ * published entry by entry instead of being handed over once the walk is done.
+ */
+type ContainerView = {
+  /** Publishes a resolved entry so a script that runs later can read it. */
+  set(key: string | number, value: VarValue): void;
+  /** The publisher to hand to a child container (`undefined` for leaves). */
+  child(key: string | number): ((partial: VarValue) => void) | undefined;
+};
+
+/** Used when no nested script can observe the container: allocates nothing. */
+const NO_VIEW: ContainerView = { set: () => {}, child: () => undefined };
+
+function createView(
+  isArray: boolean,
+  publish: ((partial: VarValue) => void) | undefined,
+): ContainerView {
+  if (!publish) {
+    return NO_VIEW;
+  }
+  const partial: VarValue = isArray ? [] : {};
+  publish(partial);
+  const set = (key: string | number, value: VarValue): void => {
+    if (Array.isArray(partial)) {
+      (partial as VarValue[])[key as number] = value;
+    } else {
+      setOwnEntry(partial as Record<string, VarValue>, key as string, value);
+    }
+  };
+  return { set, child: (key) => (value) => set(key, value) };
 }
 
 /**
@@ -470,8 +542,9 @@ async function resolveNestedReferences(
   basePrompt: string,
   provider: ApiProvider | undefined,
   loadedMimeTypes: Map<string, string>,
-  vars: Record<string, VarValue>,
+  scriptVars: Record<string, VarValue>,
   active: WeakSet<object> = new WeakSet(),
+  publish?: (partial: VarValue) => void,
 ): Promise<VarValue> {
   if (Array.isArray(value)) {
     const array = value as VarValue[] & object;
@@ -482,6 +555,7 @@ async function resolveNestedReferences(
     active.add(array);
     let changed = false;
     const resolved: VarValue[] = [];
+    const view = createView(true, publish);
     for (const [index, item] of array.entries()) {
       const next = await resolveNestedReferences(
         item,
@@ -489,11 +563,13 @@ async function resolveNestedReferences(
         basePrompt,
         provider,
         loadedMimeTypes,
-        vars,
+        scriptVars,
         active,
+        view.child(index),
       );
       changed = changed || next !== item;
       resolved.push(next);
+      view.set(index, next);
     }
     // Entries of `active` are the containers currently being walked, not every
     // container seen: a value referenced twice is resolved both times.
@@ -510,11 +586,13 @@ async function resolveNestedReferences(
     // `Object.fromEntries` defines own data properties, so a literal
     // `__proto__` key in a JSON/YAML variable survives the rebuild.
     const entries: [string, VarValue][] = [];
+    const view = createView(false, publish);
     for (const [key, item] of Object.entries(container)) {
       // Conversation history is runtime data and may contain untrusted model
       // output, so it is passed through untouched (see `renderVarsInObject`).
       if (key === '_conversation') {
         entries.push([key, item]);
+        view.set(key, item);
         continue;
       }
       const next = await resolveNestedReferences(
@@ -523,21 +601,23 @@ async function resolveNestedReferences(
         basePrompt,
         provider,
         loadedMimeTypes,
-        vars,
+        scriptVars,
         active,
+        view.child(key),
       );
       changed = changed || next !== item;
       entries.push([key, next]);
+      view.set(key, next);
     }
     active.delete(container);
     return changed ? Object.fromEntries(entries) : value;
   }
   if (typeof value === 'string' && value.startsWith('file://')) {
     // Reuse the top-level loader through a throwaway holder keyed by the nested
-    // path, so debug logs name the nested field, while `.js`/`.py` sources still
-    // receive the full variable map as their `otherVars`.
+    // path, so debug logs name the nested field, while `.js`/`.py` sources read
+    // `scriptVars` as their `otherVars`.
     const holder: Record<string, VarValue> = { [varPath]: value };
-    await loadVarValue(holder, varPath, value, basePrompt, provider, loadedMimeTypes, vars);
+    await loadVarValue(holder, varPath, value, basePrompt, provider, loadedMimeTypes, scriptVars);
     return holder[varPath];
   }
   return value;
@@ -584,14 +664,25 @@ export async function renderPrompt(
     if (isPlainContainer(value)) {
       // Only structured variables that actually reference a file need the async
       // walk; anything else is left exactly as the caller passed it.
-      if (containsFileReference(value)) {
+      const nested = scanNestedReferences(value);
+      if (nested.files) {
+        // A nested script reads its siblings as `otherVars`, so it must see the
+        // resolved values rather than the untouched container: the walk
+        // publishes a live view under this variable's name.
+        const scriptVars = nested.scripts ? { ...vars } : vars;
         vars[varName] = await resolveNestedReferences(
           value,
           varName,
           basePrompt,
           provider,
           loadedMimeTypes,
-          vars,
+          scriptVars,
+          undefined,
+          nested.scripts
+            ? (partial) => {
+                scriptVars[varName] = partial;
+              }
+            : undefined,
         );
       }
       continue;
