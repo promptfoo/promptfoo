@@ -6,12 +6,9 @@ import { getAjv, safeJsonStringify } from '../../util/json';
 import { isSafeCost, isSafeTokenCount } from '../../util/numeric';
 import { isNonCredentialHeader, looksLikeSecret, sanitizeUrl } from '../../util/sanitizer';
 import { isKnownClaudeModelWithDeprecatedSampling } from '../anthropic/util';
-import { resolveProviderEnv } from '../env';
 import { calculateCost } from '../shared';
 import { InvalidToolSchemaError } from '../toolSchemaError';
-import { type OpenAiGenericProvider, resolveOpenAiApiUrl } from './index';
 import { prepareOpenAiFunctions } from './prepare';
-import { requiresOpenAiChat } from './routing';
 
 import type { TokenUsage, VarValue } from '../../types/index';
 import type { ProviderConfig } from '../shared';
@@ -777,18 +774,6 @@ export function isOpenAiFirstPartyApiUrl(apiUrl?: string): boolean {
   } catch {
     return false;
   }
-}
-
-/** Choose an endpoint for text providers that previously defaulted to Chat Completions. */
-export function canMigrateOpenAiTextToResponses(
-  modelName: string,
-  { config, env }: Partial<Pick<OpenAiGenericProvider, 'config' | 'env'>> = {},
-): boolean {
-  return (
-    isOpenAiFirstPartyApiUrl(resolveOpenAiApiUrl(config, env)) &&
-    !requiresOpenAiChat(config, modelName) &&
-    !resolveProviderEnv(env, ['OPENAI_PRESENCE_PENALTY', 'OPENAI_FREQUENCY_PENALTY'])
-  );
 }
 
 /** Apply Claude's wire-format restriction after prompt and passthrough overrides are merged. */

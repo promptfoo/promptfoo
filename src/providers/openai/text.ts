@@ -1,6 +1,5 @@
 import { OpenAiChatCompletionProvider } from './chat';
-import { OpenAiResponsesProvider } from './responses';
-import { canMigrateOpenAiTextToResponses } from './util';
+import { canMigrateOpenAiTextToResponses, OpenAiResponsesProvider } from './responses';
 
 import type { OpenAiGenericProvider } from './index';
 

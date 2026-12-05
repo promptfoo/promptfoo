@@ -22,6 +22,7 @@ import {
 import { renderVarsInObject } from '../../util/index';
 import { isSecretField, sanitizeUrl } from '../../util/sanitizer';
 import { sleep } from '../../util/time';
+import { resolveProviderEnv } from '../env';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import {
   calculateOpenRouterResponseCost,
@@ -42,7 +43,7 @@ import {
   withResponseCacheMetadata,
 } from '../shared';
 import { buildChatSpanContext, extractProviderResponseAttributes, withGenAISpan } from '../tracing';
-import { OpenAiGenericProvider, type OpenAiRequestAuthentication } from '.';
+import { OpenAiGenericProvider, type OpenAiRequestAuthentication, resolveOpenAiApiUrl } from '.';
 import {
   calculateObservableOpenAIToolCost,
   calculateOpenAIUsageCost,
@@ -75,7 +76,6 @@ import {
 import {
   appendOpenAiApiPath,
   assertOpenAiApiModel,
-  canMigrateOpenAiTextToResponses,
   classifyOpenAiGatewayStreamError,
   flattenResponseTool,
   formatOpenAiError,
@@ -781,6 +781,18 @@ async function coalesceBackgroundResponse(
     }
     release();
   }
+}
+
+/** Choose an endpoint for text providers that previously defaulted to Chat Completions. */
+export function canMigrateOpenAiTextToResponses(
+  modelName: string,
+  { config, env }: Partial<Pick<OpenAiGenericProvider, 'config' | 'env'>> = {},
+): boolean {
+  return (
+    isOpenAiFirstPartyApiUrl(resolveOpenAiApiUrl(config, env)) &&
+    !requiresOpenAiChat(config, modelName) &&
+    !resolveProviderEnv(env, ['OPENAI_PRESENCE_PENALTY', 'OPENAI_FREQUENCY_PENALTY'])
+  );
 }
 
 export class OpenAiResponsesProvider extends OpenAiGenericProvider {

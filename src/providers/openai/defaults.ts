@@ -1,8 +1,7 @@
 import { OpenAiEmbeddingProvider } from './embedding';
 import { OpenAiModerationProvider } from './moderation';
-import { OpenAiResponsesProvider } from './responses';
+import { canMigrateOpenAiTextToResponses, OpenAiResponsesProvider } from './responses';
 import { createOpenAiTextProvider } from './text';
-import { canMigrateOpenAiTextToResponses } from './util';
 
 import type { EnvOverrides } from '../../contracts/env';
 
