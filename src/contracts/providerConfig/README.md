@@ -5,6 +5,8 @@ Import the input schemas, inferred input types, and JSON Schema documents from
 The schemas apply no defaults, load no files, resolve no templates, and initialize
 no SDKs. JSON Schema export fails if a type cannot be represented.
 
+See [custom code providers](./customCode.md) for JavaScript, TypeScript, Python, Go, Ruby, and exec.
+
 ## Gemini GenerateContent
 
 `GeminiProviderOptionsInputSchema` pairs configuration with these provider IDs:
