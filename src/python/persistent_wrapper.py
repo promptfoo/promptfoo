@@ -178,6 +178,15 @@ def call_method(method_callable, args):
         return method_callable(*args)
 
 
+def _json_default(value):
+    """Let json.dump write NumPy scalars and arrays (np.bool_, np.float32, np.int64,
+    ndarray), which providers and graders often return, as plain JSON values."""
+    to_list = getattr(value, "tolist", None)
+    if callable(to_list):
+        return to_list()
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def _truncate_body(text, max_length=4096):
     """Truncate text to max_length, adding indicator if truncated."""
     if not isinstance(text, str):
@@ -268,7 +277,9 @@ def _traced_call(method_callable, args, function_name):
                         elif output is not None:
                             span.set_attribute(
                                 "promptfoo.response.body",
-                                _truncate_body(json.dumps(output)),
+                                _truncate_body(
+                                    json.dumps(output, default=_json_default)
+                                ),
                             )
 
                     # Token usage following GenAI conventions
@@ -407,7 +418,7 @@ def handle_call(command_line, user_module, default_function_name):
 
         # Write response
         with open(response_file, "w", encoding="utf-8") as f:
-            json.dump(response, f, ensure_ascii=False)
+            json.dump(response, f, ensure_ascii=False, default=_json_default)
             f.flush()  # Flush Python buffer
             os.fsync(f.fileno())  # Force OS to write to disk (critical for Windows)
 
