@@ -86,6 +86,7 @@ describe('webSearchUtils', () => {
         { tools: [{ type: 'web_search_20260209' }], tool_choice: { type: 'none' } },
         false,
       ],
+      ['xai:grok-4.3', { search_parameters: { mode: 'on' } }, true],
       ['xai:responses:grok-4.3', { tools: [{ type: 'web_search' }] }, true],
     ])('recognizes search on aliased %s with config %j as %s', async (id, config, expected) => {
       const provider = await loadApiProvider(id, {
