@@ -1,3 +1,8 @@
+import {
+  GoogleAiStudioProviderOptionsInputSchema,
+  VertexGeminiProviderOptionsInputSchema,
+} from '@promptfoo/contracts';
+
 import type { ProviderOptions } from '../../types';
 
 type Config = ProviderOptions['config'];
@@ -11,13 +16,23 @@ export function getGoogleLimitStyle(id: string): LimitStyle | undefined {
     return undefined;
   }
   const [, provider, route, model] = match;
-  if (
-    route === 'interactions' ||
-    model.startsWith('gemini-omni-') ||
-    (provider !== 'vertex' &&
-      (model === 'gemini-3.5-transcribe' || model === 'gemini-robotics-er-2-preview'))
-  ) {
+  if (route === 'interactions') {
     return 'interactions';
+  }
+  // For these families the portable Gemini contracts identify which platform
+  // serves the bare ID through GenerateContent, even with a passthrough config.
+  if (
+    model.startsWith('gemini-omni-') ||
+    model === 'gemini-3.5-transcribe' ||
+    model === 'gemini-robotics-er-2-preview'
+  ) {
+    const schema =
+      provider === 'vertex'
+        ? VertexGeminiProviderOptionsInputSchema
+        : GoogleAiStudioProviderOptionsInputSchema;
+    return schema.shape.id.safeParse(`${provider}:${model}`).success
+      ? 'generateContent'
+      : 'interactions';
   }
   if (provider === 'vertex') {
     if (model.includes('claude')) {
@@ -55,7 +70,11 @@ export function getGoogleTokenLimit(style: LimitStyle, config?: Config) {
     nativeLimit(overrides?.generation_config) ?? nativeLimit(overrides?.generationConfig);
   // GenerateContent spreads the passthrough over the whole body. Interactions
   // merges the fields of each generation config individually.
-  if (style === 'generateContent' && overrides && Object.hasOwn(overrides, 'generationConfig')) {
+  if (
+    style === 'generateContent' &&
+    overrides &&
+    Object.prototype.hasOwnProperty.call(overrides, 'generationConfig')
+  ) {
     return overrideLimit;
   }
   return overrideLimit ?? nativeLimit(config?.generationConfig) ?? flat;
@@ -74,7 +93,7 @@ export function withGoogleTokenLimit(style: LimitStyle, config: Config, value: u
   }
   if (style === 'generateContent' || style === 'interactions') {
     for (const name of ['generationConfig', 'generation_config']) {
-      if (config.passthrough && Object.hasOwn(config.passthrough, name)) {
+      if (config.passthrough && Object.prototype.hasOwnProperty.call(config.passthrough, name)) {
         destination = withoutNativeLimit(config.passthrough[name]);
         next.passthrough = { ...next.passthrough, [name]: destination };
         key = name === 'generation_config' ? 'max_output_tokens' : 'maxOutputTokens';

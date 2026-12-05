@@ -59,6 +59,8 @@ describe('FoundationModelConfiguration', () => {
     ['vertex:gemini-3.8-flash', null],
     ['google:interactions:gemini-4-argon', 48],
     ['google:gemini-3.5-transcribe', 48],
+    ['vertex:gemini-3.5-transcribe', null],
+    ['google:gemini-robotics-er-2-preview', 48],
     ['vertex:meta/llama-4-scout-17b-16e-instruct-maas', 48],
     ['vertex:chat-bison', 24],
   ] as const)(
