@@ -69,12 +69,15 @@ export function getResponsesTextFormat(
 }
 
 /** Translate tool history carried in a Chat message into individual Responses input items. */
-function expandChatToolHistory(message: unknown, customCalls: Set<string>): unknown[] {
+function expandChatToolHistory(message: unknown, customCalls: Set<string> | undefined): unknown[] {
   if (!isRecord(message) || (message.type !== undefined && message.type !== 'message')) {
     return [message];
   }
+  if (!customCalls && (message.role === 'tool' || 'tool_calls' in message)) {
+    throw new OpenAiChatOnlyRequestError();
+  }
   if (message.role === 'tool' && typeof message.tool_call_id === 'string') {
-    const type = customCalls.has(message.tool_call_id)
+    const type = customCalls?.has(message.tool_call_id)
       ? 'custom_tool_call_output'
       : 'function_call_output';
     return [{ type, call_id: message.tool_call_id, output: message.content }];
@@ -95,7 +98,7 @@ function expandChatToolHistory(message: unknown, customCalls: Set<string>): unkn
       throw new Error('Expected a tool call with an id.');
     }
     if (call.type === 'custom' && isRecord(call.custom)) {
-      customCalls.add(call.id);
+      customCalls?.add(call.id);
       items.push({
         type: 'custom_tool_call',
         call_id: call.id,
@@ -116,7 +119,11 @@ function expandChatToolHistory(message: unknown, customCalls: Set<string>): unkn
   return items;
 }
 
-export function prepareOpenAiResponsesInput(prompt: string, preserveChatDefaults: boolean) {
+export function prepareOpenAiResponsesInput(
+  prompt: string,
+  preserveChatDefaults: boolean,
+  convertToolHistory = true,
+) {
   let parsed: unknown;
   if (preserveChatDefaults) {
     parsed = parseChatPrompt(prompt, prompt);
@@ -134,7 +141,7 @@ export function prepareOpenAiResponsesInput(prompt: string, preserveChatDefaults
   if (!preserveChatDefaults) {
     return input;
   }
-  const customCalls = new Set<string>();
+  const customCalls = convertToolHistory ? new Set<string>() : undefined;
   return input.flatMap((message) => expandChatToolHistory(message, customCalls));
 }
 

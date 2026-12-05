@@ -39,13 +39,11 @@ Similarity assertions use a separate embedding provider. Moderation defaults to 
 
 ### Choosing a text API
 
-On xAI's global and regional endpoints, `xai:<model>` uses the Responses API for Grok 4.7, 4.6, 4.5, 4.3, 4.20, and Grok Build 0.1, including their catalog aliases. For example, `xai:grok-4.3` now sends text and vision requests to `/v1/responses`. See [xAI's migration guide](https://docs.x.ai/developers/model-capabilities/text/comparison).
+On xAI’s global and regional endpoints, `xai:<model>` uses Responses for Grok 4.7, 4.6, 4.5, 4.3, 4.20, and Build 0.1, including their catalog aliases. It uses Chat Completions for older or unrecognized models, custom gateways, and Chat features such as `search_parameters`, local MCP, and `functionToolCallbacks`. [xAI migration guide](https://docs.x.ai/developers/model-capabilities/text/comparison)
 
-Use `xai:responses:grok-4.3` to select Responses explicitly or `xai:chat:grok-4.3` to select Chat Completions. The shorthand uses Chat for older families such as `grok-4-fast` and `grok-3`, unrecognized models, custom gateways, and Chat-specific settings such as `search_parameters`, `functions`, local MCP, and `functionToolCallbacks`. Configure the shorthand destination with `apiHost`, `apiBaseUrl`, or `region`. The explicit Responses provider also supports `XAI_API_BASE_URL`.
+Use `xai:chat:grok-4.3` to pin Chat for transforms that read `response.raw.choices`. Use `xai:responses:grok-4.3` to pin Responses. Configure the destination with `apiHost`, `apiBaseUrl`, or `region` for shorthand, or `XAI_API_BASE_URL` for explicit Responses.
 
-Existing evals can use YAML and JSON messages, `reasoning_effort`, `max_tokens`, and `max_completion_tokens` with the shorthand. For new Responses configs, use `reasoning.effort` and `max_output_tokens`. Stateless shorthand requests send `store: false`. Set `store: true` to retrieve the response later.
-
-On Responses, `response.raw.output` contains the items returned by xAI. The shorthand returns function calls in Chat format for existing assertions. Use the explicit Chat ID if a transform reads `response.raw.choices`.
+Shorthand accepts YAML and JSON messages, `reasoning_effort`, `max_tokens`, and `max_completion_tokens`. For new configs, use `reasoning.effort` and `max_output_tokens`. The shorthand returns function calls in Chat format and exposes all Responses items in `response.raw.output`. Stateless requests default to `store: false`.
 
 The xAI provider includes support for the following model formats. [xAI recommends `grok-4.7`](https://docs.x.ai/developers/grok-4-7) for coding, agentic tasks, and knowledge work; consult the [public model catalog](https://docs.x.ai/developers/models) for current availability.
 

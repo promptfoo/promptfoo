@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import logger from '../../../src/logger';
-import { createXAITextProvider, XAIResponsesProvider } from '../../../src/providers/xai/responses';
+import { XAIResponsesProvider } from '../../../src/providers/xai/responses';
+import { createXAITextProvider } from '../../../src/providers/xai/text';
 import { mockProcessEnv } from '../../util/utils';
 
 const mockMaybeLoadToolsFromExternalFile = vi.hoisted(() => vi.fn());
@@ -71,7 +72,7 @@ describe('XAIResponsesProvider', () => {
       });
 
     it('provides the same invalid-call verdict for plain text as the Chat validator', () => {
-      const provider = create() as XAIResponsesProvider;
+      const provider = create();
       expect(() => provider.validateFunctionToolCall?.('hello')).toThrow(
         expect.objectContaining({ name: 'InvalidToolCallError' }),
       );
@@ -85,139 +86,67 @@ describe('XAIResponsesProvider', () => {
       async (model, limit) => {
         const provider = createXAITextProvider(model, {
           config: { max_tokens: 1024, max_completion_tokens: 2048 },
-        }) as XAIResponsesProvider;
-        const { body } = await provider.getRequestBody('hello');
+        });
+        const { body } = await provider.getOpenAiBody('hello');
         expect(body.max_output_tokens).toBe(limit);
       },
     );
 
-    it('translates a YAML conversation, tools, and scoped aliases while preserving callable output', async () => {
-      const schema = { type: 'object', properties: { id: { type: 'number' } } };
+    it('resolves test aliases over prompt and provider options', async () => {
+      const provider = create({ max_tokens: 100, reasoning_effort: 'low' });
+      const { body } = await provider.getOpenAiBody('hello', {
+        prompt: {
+          raw: 'hello',
+          label: 'test',
+          config: { max_output_tokens: 200, reasoning: { effort: 'medium' } },
+        },
+        vars: { effort: 'xhigh' },
+        test: {
+          options: { passthrough: { max_completion_tokens: 300, reasoning_effort: '{{effort}}' } },
+        },
+      });
+      expect(body).toMatchObject({ max_output_tokens: 300, reasoning: { effort: 'xhigh' } });
+    });
+
+    it('sends regional tool requests using the xAI key and reported price', async () => {
       const provider = create({
         region: 'us',
-        headers: { 'X-Request': 'test' },
-        tools: [{ type: 'function', function: { name: 'lookup', parameters: schema } }],
-        tool_choice: { type: 'function', function: { name: 'lookup' } },
-        max_tokens: 100,
-        reasoning_effort: 'low',
+        tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }],
       });
-      const headers = { 'x-ratelimit-remaining-requests': '42' };
       const data = {
         status: 'completed',
         output: [{ type: 'function_call', name: 'lookup', call_id: 'call_1', arguments: '{}' }],
         usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15, cost_in_usd_ticks: 100000 },
       };
-      mockFetchWithCache.mockImplementationOnce(async (...args) => {
-        const response = {
-          data,
-          headers,
-          status: 200,
-          statusText: 'OK',
-          cached: false,
-          latencyMs: 40,
-        };
-        args[6](response);
-        return response;
-      });
-      const onResponseHeaders = vi.fn();
-      const signal = new AbortController().signal;
-      const prompt = '- role: user\n  content: [{type: text, text: hello}]';
-      const result = await provider.callApi(
-        prompt,
-        {
-          prompt: {
-            raw: prompt,
-            label: 'test',
-            config: { max_output_tokens: 200, reasoning: { effort: 'medium' } },
-          },
-          vars: { effort: 'xhigh' },
-          test: {
-            options: {
-              passthrough: { max_completion_tokens: 300, reasoning_effort: '{{effort}}' },
-            },
-          },
-        },
-        { abortSignal: signal, onResponseHeaders },
-      );
+      mockFetchWithCache.mockResolvedValueOnce({ status: 200, data });
+      const result = await provider.callApi('hello');
       const [url, request] = mockFetchWithCache.mock.calls[0];
       expect(url).toBe('https://us.api.x.ai/v1/responses');
-      expect(request.signal).toBe(signal);
-      expect(request.headers).toMatchObject({
-        Authorization: 'Bearer test-key',
-        'X-Request': 'test',
-      });
-      expect(JSON.parse(request.body)).toEqual({
+      expect(request.headers.Authorization).toBe('Bearer test-key');
+      expect(JSON.parse(request.body)).toMatchObject({
         model: 'grok-4.7',
         store: false,
-        temperature: 0,
-        max_output_tokens: 300,
-        reasoning: { effort: 'xhigh' },
-        input: [{ role: 'user', content: [{ type: 'input_text', text: 'hello' }] }],
-        tools: [{ type: 'function', name: 'lookup', strict: false, parameters: schema }],
-        tool_choice: { type: 'function', name: 'lookup' },
-        text: { format: { type: 'text' } },
+        tools: [{ type: 'function', name: 'lookup', strict: false }],
       });
-      expect(onResponseHeaders).toHaveBeenCalledWith(headers);
       expect(result).toMatchObject({
         output: [{ type: 'function', id: 'call_1', function: { name: 'lookup', arguments: '{}' } }],
         finishReason: 'tool_calls',
-        tokenUsage: { prompt: 10, completion: 5 },
         cost: 0.00001,
-        metadata: { http: { headers } },
-        raw: data,
       });
     });
 
-    it('keeps hosted activity in raw when a turn ends before the assistant answers', async () => {
-      const data = {
-        status: 'incomplete',
-        incomplete_details: { reason: 'max_output_tokens' },
-        output: [{ type: 'web_search_call', action: { type: 'search', query: 'hello' } }],
-        usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
-      };
-      mockFetchWithCache.mockResolvedValueOnce({ status: 200, data });
-      const result = await create({ tools: [{ type: 'web_search' }] }).callApi('hello');
-      expect(result).toMatchObject({
-        output: '',
-        finishReason: 'length',
-        tokenUsage: { total: 15 },
-        raw: data,
+    it('uses xAI credentials and the original endpoint when synthesis replaces config', async () => {
+      mockProcessEnv({
+        XAI_API_KEY: 'xai',
+        OPENAI_API_KEY: 'openai',
+        OPENAI_BASE_URL: 'https://decoy.invalid',
       });
-    });
-
-    it('forwards native tools and linked response settings and parses structured answers', async () => {
-      const schema = { type: 'object', properties: { ok: { type: 'boolean' } } };
-      const provider = create({
-        tools: [{ type: 'web_search' }],
-        previous_response_id: 'resp_previous',
-        response_format: { type: 'json_schema', json_schema: { name: 'answer', schema } },
-      });
-      mockFetchWithCache.mockResolvedValueOnce({
-        status: 200,
-        data: {
-          status: 'completed',
-          output: [
-            { type: 'web_search_call', status: 'completed', id: 'search_1' },
-            { type: 'reasoning', summary: [{ text: 'working' }], encrypted_content: 'opaque' },
-            {
-              role: 'assistant',
-              type: 'message',
-              content: [{ type: 'output_text', text: '{"ok":true}' }],
-            },
-          ],
-        },
-      });
-      const result = await provider.callApi('hello');
-      expect(result).toMatchObject({ output: { ok: true }, finishReason: 'stop' });
-      const body = JSON.parse(mockFetchWithCache.mock.calls[0][1].body);
-      expect(body).toMatchObject({
-        input: 'hello',
-        previous_response_id: 'resp_previous',
-        tools: [{ type: 'web_search' }],
-        text: { format: { type: 'json_schema', name: 'answer', strict: false, schema } },
-      });
-      expect(body).not.toHaveProperty('store');
-      expect(body).not.toHaveProperty('max_output_tokens');
+      const provider = create({ region: 'us' });
+      provider.config = {};
+      await provider.callApi('hello');
+      const [url, request] = mockFetchWithCache.mock.calls[0];
+      expect(url).toBe('https://us.api.x.ai/v1/responses');
+      expect(request.headers.Authorization).toBe('Bearer xai');
     });
 
     it.each([

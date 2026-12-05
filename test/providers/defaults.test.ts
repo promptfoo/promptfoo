@@ -32,7 +32,7 @@ import {
   DefaultSuggestionsProvider as OpenAiSuggestionsProvider,
 } from '../../src/providers/openai/defaults';
 import { providerRegistry } from '../../src/providers/providerRegistry';
-import { XAIResponsesProvider } from '../../src/providers/xai/responses';
+import { XAITextProvider } from '../../src/providers/xai/text';
 import { mockProcessEnv } from '../util/utils';
 
 import type { EnvOverrides } from '../../src/types/env';
@@ -269,11 +269,11 @@ describe('Provider override tests', () => {
 
     // xAI has no public embeddings/moderation API, so we fall back to OpenAI for those.
     expect(providers.embeddingProvider).toBe(OpenAiEmbeddingProvider);
-    expect(providers.gradingJsonProvider).toBeInstanceOf(XAIResponsesProvider);
+    expect(providers.gradingJsonProvider).toBeInstanceOf(XAITextProvider);
     expect(providers.gradingJsonProvider.config?.response_format).toEqual({ type: 'json_object' });
-    expect(providers.gradingProvider).toBeInstanceOf(XAIResponsesProvider);
-    expect(providers.suggestionsProvider).toBeInstanceOf(XAIResponsesProvider);
-    expect(providers.synthesizeProvider).toBeInstanceOf(XAIResponsesProvider);
+    expect(providers.gradingProvider).toBeInstanceOf(XAITextProvider);
+    expect(providers.suggestionsProvider).toBeInstanceOf(XAITextProvider);
+    expect(providers.synthesizeProvider).toBeInstanceOf(XAITextProvider);
     expect(providers.gradingJsonProvider.id()).toBe('xai:grok-4.3');
     expect(providers.gradingProvider.id()).toBe('xai:grok-4.3');
     expect(providers.suggestionsProvider.id()).toBe('xai:grok-4.3');

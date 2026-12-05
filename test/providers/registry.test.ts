@@ -14,6 +14,7 @@ import { PythonProvider } from '../../src/providers/pythonCompletion';
 import { getProviderFactories, mergeProviderEnv, providerMap } from '../../src/providers/registry';
 import { ScriptCompletionProvider } from '../../src/providers/scriptCompletion';
 import { XAIResponsesProvider } from '../../src/providers/xai/responses';
+import { XAITextProvider } from '../../src/providers/xai/text';
 
 import type { CometApiImageProvider } from '../../src/providers/cometapi';
 import type { OpenAiDecisionsProvider } from '../../src/providers/openai/decisions';
@@ -36,7 +37,7 @@ describe('xAI text API routing', () => {
   ])('selects Responses for %s and retains its shorthand identity', async (model) => {
     const id = `xai:${model}`;
     const provider = await loadApiProvider(id);
-    expect(provider).toBeInstanceOf(XAIResponsesProvider);
+    expect(provider).toBeInstanceOf(XAITextProvider);
     expect(provider.id()).toBe(id);
     expect(provider.toJSON?.()).toMatchObject({ provider: 'xai', model });
   });
@@ -46,7 +47,7 @@ describe('xAI text API routing', () => {
       options: { config: { region: 'us' } },
       env: { XAI_API_BASE_URL: 'https://proxy.invalid/v1' },
     });
-    expect(provider).toBeInstanceOf(XAIResponsesProvider);
+    expect(provider).toBeInstanceOf(XAITextProvider);
     expect(provider.config?.apiBaseUrl).toBe('https://us.api.x.ai/v1');
   });
 
@@ -57,6 +58,7 @@ describe('xAI text API routing', () => {
     ['grok-4.7', { apiHost: 'gateway.invalid' }],
     ['grok-4.7', { apiBaseUrl: 'https://api.x.ai.gateway.invalid/v1' }],
     ['grok-4.7', { search_parameters: { mode: 'auto' } }],
+    ['grok-4.7', { config: { search_parameters: { mode: 'on' } } }],
     ['grok-4.7', { passthrough: { model: 'grok-3-mini-beta' } }],
   ] as const)('routes %s with %j through Chat', async (model, config) => {
     const id = `xai:${model}`;

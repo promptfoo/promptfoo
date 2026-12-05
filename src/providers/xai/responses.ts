@@ -1,10 +1,6 @@
-import { type FetchWithCacheResult, fetchWithCache } from '../../cache';
+import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
 import { fetchWithProxy } from '../../util/fetch/index';
-import {
-  isResponseHeadersObserverError,
-  preserveResponseHeadersObserverError,
-} from '../../util/fetch/responseHeadersObserver';
 import {
   maybeLoadResponseFormatFromExternalFile,
   maybeLoadToolsFromExternalFile,
@@ -13,37 +9,23 @@ import {
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
-import { getOpenAiRateLimitResponse } from '../openai/chat';
-import { prepareOpenAiResponseFormat, prepareOpenAiTools } from '../openai/prepare';
-import { getOpenAiEffectiveServiceTier, validateFunctionCall } from '../openai/util';
-import { providerRegistry } from '../providerRegistry';
+import { getOpenAiEffectiveServiceTier } from '../openai/util';
 import { ResponsesProcessor } from '../responses/index';
-import { getResponsesTokenUsage } from '../responses/processor';
-import { getResponsesOutputText, readResponsesStream } from '../responses/stream';
-import { getRequestTimeoutMs, throwIfAborted, throwIfCallerAborted } from '../shared';
-import { buildChatSpanContext, extractProviderResponseAttributes, withGenAISpan } from '../tracing';
+import { normalizeResponsesInput } from '../responses/input';
+import { readResponsesStream } from '../responses/stream';
+import { getRequestTimeoutMs } from '../shared';
 import {
   assertXAIServiceTier,
-  calculateXAICost,
-  createXAIProvider,
-  GROK_4_MODELS,
-  getXAIChatApiUrl,
-  getXAICostInUsd,
+  calculateXAIUsageCost,
   getXAIRequestModel,
   getXAIRequestOption,
-  hasXAICostOverrides,
+  omitUnsupportedXAISampling,
   resolveGrok47ReasoningEffort,
   validateXAIReasoningEffort,
   type XAICostConfig,
   XAIRequestConfigError,
   type XAIServiceTier,
 } from './chat';
-import {
-  applyXAIShorthandSettings,
-  canUseXAIResponses,
-  getXAIInput,
-  XAIChatRequired,
-} from './shorthand';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -129,7 +111,7 @@ export type XAIAgentTool =
   | XAICollectionsSearchTool
   | XAIMCPTool;
 
-function buildTextFormat(responseFormat: any, shorthand: boolean) {
+function buildTextFormat(responseFormat: any) {
   if (!responseFormat) {
     return { format: { type: 'text' } };
   }
@@ -141,14 +123,12 @@ function buildTextFormat(responseFormat: any, shorthand: boolean) {
   if (responseFormat.type === 'json_schema') {
     const schema = responseFormat.schema || responseFormat.json_schema?.schema;
     const schemaName = responseFormat.json_schema?.name || responseFormat.name || 'response_schema';
-    const nested = shorthand && responseFormat.json_schema;
     return {
       format: {
         type: 'json_schema',
         name: schemaName,
         schema,
-        strict: nested ? (nested.strict ?? false) : true,
-        ...(nested?.description && { description: nested.description }),
+        strict: true,
       },
     };
   }
@@ -218,6 +198,24 @@ function resolveGrok47Reasoning(reasoning: unknown, vars?: Record<string, unknow
   return { ...config, effort: resolveGrok47ReasoningEffort(config.effort, vars) };
 }
 
+export function resolveXAIReasoning(
+  model: string,
+  value: unknown,
+  vars?: CallApiContextParams['vars'],
+) {
+  if (value == null) {
+    return undefined;
+  }
+  const reasoning =
+    model === 'grok-4.7' ? resolveGrok47Reasoning(value, vars) : renderVarsInObject(value, vars);
+  validateXAIReasoningEffort(
+    model,
+    (reasoning as { effort?: unknown })?.effort,
+    'reasoning.effort',
+  );
+  return reasoning;
+}
+
 /**
  * xAI Responses API Provider
  *
@@ -237,33 +235,14 @@ export class XAIResponsesProvider implements ApiProvider {
   env?: EnvOverrides;
   private functionCallbackHandler = new FunctionCallbackHandler();
   private processor: ResponsesProcessor;
-  private readonly shorthand: boolean;
-  private readonly shorthandApiUrl?: string;
-  private chatFallback?: ApiProvider;
-  readonly validateFunctionToolCall?: (
-    output: string | object,
-    vars?: CallApiContextParams['vars'],
-  ) => void;
 
   constructor(
     modelName: string,
-    options: {
-      config?: XAIResponsesConfig;
-      id?: string;
-      env?: EnvOverrides;
-      preserveChatDefaults?: boolean;
-    } = {},
+    options: { config?: XAIResponsesConfig; id?: string; env?: EnvOverrides } = {},
   ) {
     this.modelName = modelName;
     this.config = options.config || {};
     this.env = options.env;
-    this.shorthand = options.preserveChatDefaults ?? false;
-    if (this.shorthand) {
-      this.shorthandApiUrl = getXAIChatApiUrl(this.config).replace(/\/$/, '');
-      this.id = () => options.id ?? `xai:${this.modelName}`;
-      this.validateFunctionToolCall = (output, vars) =>
-        validateFunctionCall(output, undefined, vars);
-    }
 
     // Initialize the shared response processor
     this.processor = new ResponsesProcessor({
@@ -271,32 +250,13 @@ export class XAIResponsesProvider implements ApiProvider {
       providerType: 'xai',
       functionCallbackHandler: this.functionCallbackHandler,
       costCalculator: (_modelName, usage, config, responseData) =>
-        this.calculateCost(usage, config, responseData),
+        calculateXAIUsageCost(
+          this.modelName,
+          config,
+          { usage, service_tier: responseData?.service_tier },
+          this.getApiUrl(),
+        ),
     });
-  }
-
-  private calculateCost(
-    usage: any,
-    config: XAIResponsesConfig = {},
-    responseData?: { service_tier?: string },
-  ): number | undefined {
-    const reportedCost = hasXAICostOverrides(config) ? undefined : getXAICostInUsd(usage);
-    return (
-      reportedCost ??
-      calculateXAICost(
-        getXAIRequestModel(this.modelName, config),
-        config,
-        usage?.input_tokens ?? usage?.prompt_tokens,
-        usage?.output_tokens ?? usage?.completion_tokens,
-        usage?.output_tokens_details?.reasoning_tokens ??
-          usage?.completion_tokens_details?.reasoning_tokens,
-        usage?.input_tokens_details?.cached_tokens ?? usage?.prompt_tokens_details?.cached_tokens,
-        {
-          apiUrl: this.getApiUrl(),
-          serviceTier: responseData?.service_tier === 'priority' ? 'priority' : undefined,
-        },
-      )
-    );
   }
 
   id(): string {
@@ -309,7 +269,7 @@ export class XAIResponsesProvider implements ApiProvider {
 
   toJSON() {
     return {
-      provider: this.shorthand ? 'xai' : 'xai:responses',
+      provider: 'xai:responses',
       model: this.modelName,
       config: {
         ...this.config,
@@ -326,9 +286,6 @@ export class XAIResponsesProvider implements ApiProvider {
     if (this.config.apiBaseUrl) {
       return this.config.apiBaseUrl;
     }
-    if (this.shorthandApiUrl) {
-      return this.shorthandApiUrl;
-    }
     const envApiBaseUrl = resolveProviderEnv(this.env, ['XAI_API_BASE_URL'])?.value;
     if (envApiBaseUrl) {
       return envApiBaseUrl;
@@ -342,7 +299,7 @@ export class XAIResponsesProvider implements ApiProvider {
   async getRequestBody(
     prompt: string,
     context?: CallApiContextParams,
-    callApiOptions?: CallApiOptionsParams,
+    _callApiOptions?: CallApiOptionsParams,
   ) {
     const promptConfig = context?.prompt?.config;
     const config = {
@@ -353,13 +310,20 @@ export class XAIResponsesProvider implements ApiProvider {
     const model = getXAIRequestModel(this.modelName, config);
     const usesGrok47 = model === 'grok-4.7';
 
-    if (
-      this.shorthand &&
-      (callApiOptions?.includeLogProbs || !canUseXAIResponses(this.modelName, config))
-    ) {
-      throw new XAIChatRequired();
+    // Parse input - can be string or array of messages. Chat-format content parts are
+    // translated to their Responses equivalents so multimodal prompts authored for the chat
+    // API work here too (the Responses API rejects `type: "text"` / `"image_url"` outright).
+    let input;
+    try {
+      const parsedJson = JSON.parse(prompt);
+      if (Array.isArray(parsedJson)) {
+        input = normalizeResponsesInput(parsedJson);
+      } else {
+        input = prompt;
+      }
+    } catch {
+      input = prompt;
     }
-    const input = getXAIInput(prompt, this.shorthand);
 
     // Handle max_output_tokens
     const maxOutputTokens = config.max_output_tokens ?? 4096;
@@ -368,18 +332,17 @@ export class XAIResponsesProvider implements ApiProvider {
     const temperature = config.temperature ?? 0.7;
 
     // Load response_format from external file if needed (handles nested schema loading)
-    const responseFormat = this.shorthand
-      ? prepareOpenAiResponseFormat(config.response_format, context?.vars)
-      : maybeLoadResponseFormatFromExternalFile(config.response_format, context?.vars);
+    const responseFormat = maybeLoadResponseFormatFromExternalFile(
+      config.response_format,
+      context?.vars,
+    );
 
-    const textFormat = buildTextFormat(responseFormat, this.shorthand);
+    const textFormat = buildTextFormat(responseFormat);
 
     // Load tools from external file if needed
-    const loadedTools = this.shorthand
-      ? await prepareOpenAiTools(config.tools, context?.vars, callApiOptions?.abortSignal)
-      : config.tools
-        ? await maybeLoadToolsFromExternalFile(config.tools, context?.vars)
-        : undefined;
+    const loadedTools = config.tools
+      ? await maybeLoadToolsFromExternalFile(config.tools, context?.vars)
+      : undefined;
 
     // Build request body
     const body: Record<string, any> = {
@@ -408,35 +371,21 @@ export class XAIResponsesProvider implements ApiProvider {
     };
 
     assertXAIServiceTier(body.service_tier);
-    if (this.shorthand) {
-      applyXAIShorthandSettings(body, this.config, context?.prompt?.config, context?.test?.options);
-    }
-    if (usesGrok47) {
-      const reasoning = this.shorthand
-        ? body.reasoning
-        : getXAIRequestOption(
-            'reasoning',
-            context?.test?.options,
-            context?.prompt?.config,
-            this.config,
-          );
-      if (reasoning == null) {
-        delete body.reasoning;
-      } else {
-        body.reasoning = resolveGrok47Reasoning(reasoning, context?.vars);
-      }
-    } else if (body.reasoning !== undefined) {
-      body.reasoning = renderVarsInObject(body.reasoning, context?.vars);
-    }
 
-    // Filter unsupported parameters for Grok 4-family models
-    if (GROK_4_MODELS.includes(model)) {
-      delete body.presence_penalty;
-      delete body.frequency_penalty;
-      delete body.stop;
+    const reasoning = usesGrok47
+      ? getXAIRequestOption(
+          'reasoning',
+          context?.test?.options,
+          context?.prompt?.config,
+          this.config,
+        )
+      : body.reasoning;
+    if (reasoning == null) {
+      delete body.reasoning;
+    } else {
+      body.reasoning = resolveXAIReasoning(model, reasoning, context?.vars);
     }
-
-    validateXAIReasoningEffort(model, body.reasoning?.effort, 'reasoning.effort');
+    omitUnsupportedXAISampling(model, body);
 
     return {
       body,
@@ -454,8 +403,6 @@ export class XAIResponsesProvider implements ApiProvider {
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    const signal = callApiOptions?.abortSignal;
-    throwIfAborted(signal);
     const apiKey = this.getApiKey();
     if (!apiKey) {
       return {
@@ -464,58 +411,17 @@ export class XAIResponsesProvider implements ApiProvider {
       };
     }
 
-    let request: Awaited<ReturnType<XAIResponsesProvider['getRequestBody']>>;
-    try {
-      request = await this.getRequestBody(prompt, context, callApiOptions);
-    } catch (error) {
-      if (this.shorthand && error instanceof XAIChatRequired) {
-        const config: ProviderOptions['config'] = this.config;
-        const chat = (this.chatFallback ??= createXAIProvider(`xai:${this.modelName}`, {
-          id: this.id(),
-          env: this.env,
-          config: { config },
-        }));
-        return providerRegistry.withProvider(
-          chat,
-          () => chat.callApi(prompt, context, callApiOptions),
-          signal,
-        );
-      }
-      throwIfCallerAborted(error, signal);
-      if (error instanceof XAIRequestConfigError || this.shorthand) {
-        return {
-          error: `xAI request error: ${error instanceof Error ? error.message : String(error)}`,
-        };
-      }
-      throw error;
-    }
-    throwIfAborted(signal);
-    const { body } = request;
-    const span = buildChatSpanContext({
-      system: 'xai',
-      providerId: this.id(),
-      model: body.model,
-      prompt,
-      context,
-      request: {
-        maxTokens: body.max_output_tokens,
-        temperature: body.temperature,
-        topP: body.top_p,
+    const request = await this.getRequestBody(prompt, context, callApiOptions).catch(
+      (error: unknown) => {
+        if (error instanceof XAIRequestConfigError) {
+          return { error: `xAI request error: ${error.message}` };
+        }
+        throw error;
       },
-    });
-    return withGenAISpan(
-      { ...span, openaiApiType: 'responses' },
-      () => this.callResponses(apiKey, request, context, callApiOptions),
-      extractProviderResponseAttributes,
     );
-  }
-
-  private async callResponses(
-    apiKey: string,
-    request: Awaited<ReturnType<XAIResponsesProvider['getRequestBody']>>,
-    context?: CallApiContextParams,
-    { abortSignal, onResponseHeaders }: CallApiOptionsParams = {},
-  ): Promise<ProviderResponse> {
+    if ('error' in request) {
+      return request;
+    }
     const { body, config } = request;
 
     logger.debug(`[xAI Responses] Calling ${this.getApiUrl()}/responses`, {
@@ -528,22 +434,6 @@ export class XAIResponsesProvider implements ApiProvider {
     let cached = false;
     let status: number;
     let statusText: string;
-    let headers: Record<string, string> | undefined;
-    let latencyMs: number | undefined;
-    const observers: [
-      Parameters<typeof fetchWithCache>[6]?,
-      Parameters<typeof fetchWithCache>[7]?,
-    ] = onResponseHeaders
-      ? [
-          (response: FetchWithCacheResult<unknown>) => {
-            headers = response.headers;
-            if (response.status >= 200 && response.status < 300 && headers) {
-              onResponseHeaders(headers);
-            }
-          },
-          (backoff) => onResponseHeaders(backoff.headers, backoff),
-        ]
-      : [];
 
     try {
       if (body.stream) {
@@ -559,14 +449,11 @@ export class XAIResponsesProvider implements ApiProvider {
               ...config.headers,
             },
             body: JSON.stringify(body),
-            signal: abortSignal
-              ? AbortSignal.any([abortSignal, controller.signal])
-              : controller.signal,
+            signal: controller.signal,
           });
 
           status = response.status;
           statusText = response.statusText;
-          headers = response.headers ? Object.fromEntries(response.headers) : undefined;
           // Streaming bypasses fetchWithCache, so cache-hit telemetry is always false.
           cached = false;
           if (status < 200 || status >= 300) {
@@ -578,12 +465,9 @@ export class XAIResponsesProvider implements ApiProvider {
             }
           } else {
             data = await readResponsesStream(response, 'xAI', logger);
-            if (headers) {
-              onResponseHeaders?.(headers);
-            }
           }
         } catch (err) {
-          if (err instanceof Error && err.name === 'AbortError' && !abortSignal?.aborted) {
+          if (err instanceof Error && err.name === 'AbortError') {
             throw new Error(`xAI streaming response timed out after ${timeoutMs}ms`);
           }
           throw err;
@@ -601,60 +485,37 @@ export class XAIResponsesProvider implements ApiProvider {
               ...config.headers,
             },
             body: JSON.stringify(body),
-            ...(abortSignal && { signal: abortSignal }),
           },
           getRequestTimeoutMs(),
           'json',
           context?.bustCache ?? context?.debug,
           this.config.maxRetries,
-          ...observers,
         );
 
         data = response.data;
         cached = response.cached;
         status = response.status;
         statusText = response.statusText;
-        headers = response.headers;
-        latencyMs = response.latencyMs;
       }
 
       if (status < 200 || status >= 300) {
-        const result = this.handleUnsuccessfulResponse(data, status, statusText, cached, config);
-        if (this.shorthand) {
-          result.metadata = { http: { status, statusText, headers: headers ?? {} } };
-          if (result.isRefusal) {
-            result.guardrails = { flagged: true, flaggedInput: true };
-            result.tokenUsage = getResponsesTokenUsage(data, cached);
-            result.latencyMs = latencyMs;
-          }
-        }
-        return result;
+        return this.handleUnsuccessfulResponse(data, status, statusText, cached, config);
       }
     } catch (err) {
-      if (!isResponseHeadersObserverError(onResponseHeaders, err)) {
-        throwIfCallerAborted(err, abortSignal);
-      }
-      const rateLimit = getOpenAiRateLimitResponse(err, headers);
-      if (rateLimit) {
-        return preserveResponseHeadersObserverError(onResponseHeaders, err, rateLimit);
-      }
       const errorMessage = err instanceof Error ? err.message : String(err);
 
       // Handle common xAI errors
       if (errorMessage.includes('502') || errorMessage.includes('Bad Gateway')) {
-        return preserveResponseHeadersObserverError(onResponseHeaders, err, {
+        return {
           error: `xAI API error: 502 Bad Gateway - This often indicates an invalid API key.\n\nTip: Ensure your XAI_API_KEY environment variable is set correctly. You can get an API key from https://x.ai/`,
-        });
+        };
       }
 
-      return preserveResponseHeadersObserverError(onResponseHeaders, err, {
+      return {
         error: `xAI API error: ${errorMessage}\n\nIf this persists, verify your API key at https://x.ai/`,
-      });
+      };
     }
 
-    if (data == null) {
-      return { error: 'xAI API error: missing response body' };
-    }
     if (data.error) {
       return {
         error: `xAI API error: ${typeof data.error === 'string' ? data.error : JSON.stringify(data.error)}`,
@@ -662,30 +523,9 @@ export class XAIResponsesProvider implements ApiProvider {
     }
 
     // Use shared processor for consistent response handling
-    // Keep tool activity in raw; text and JSON assertions consume the final assistant message.
-    const messages =
-      this.shorthand && Array.isArray(data?.output)
-        ? data.output.filter((item: any) => item?.type === 'message')
-        : [];
-    const answer = messages.length ? { ...data, output: messages } : data;
-    const result = await this.processor.processResponseOutput(answer, config, cached, {
-      suppressReasoningOutput: this.shorthand || Boolean(body.stream),
+    const result = await this.processor.processResponseOutput(data, config, cached, {
+      suppressReasoningOutput: Boolean(body.stream),
     });
-    if (this.shorthand) {
-      if (!messages.length && !result.isRefusal && !result.error) {
-        result.output = '';
-      }
-      applyXAIShorthandOutput(result, data);
-      result.raw = data;
-      result.metadata = {
-        ...result.metadata,
-        http: { status, statusText, headers: headers ?? {} },
-      };
-      result.latencyMs = latencyMs;
-    }
-    if (!result.isRefusal && !result.error) {
-      throwIfAborted(abortSignal);
-    }
     if (cached) {
       result.cost = 0;
     }
@@ -707,7 +547,7 @@ export class XAIResponsesProvider implements ApiProvider {
         output: errorMessage,
         tokenUsage: this.getTokenUsage(data, cached),
         cached,
-        cost: cached ? 0 : this.calculateCost(data.usage, config, data),
+        cost: cached ? 0 : calculateXAIUsageCost(this.modelName, config, data, this.getApiUrl()),
         isRefusal: true,
       };
     }
@@ -770,57 +610,4 @@ export function createXAIResponsesProvider(
     id: options.id,
     env: options.env,
   });
-}
-
-export function createXAITextProvider(
-  modelName: string,
-  options: ProviderOptions = {},
-): ApiProvider {
-  // XAI_API_BASE_URL is a setting of the explicit Responses provider. Preserve
-  // the original endpoint and credential namespace of shorthand IDs and graders.
-  const config = {
-    ...options.config,
-    apiKeyEnvar: 'XAI_API_KEY',
-    apiBaseUrl: getXAIChatApiUrl(options.config),
-  };
-  if (modelName && canUseXAIResponses(modelName, config)) {
-    return new XAIResponsesProvider(modelName, {
-      ...options,
-      config: { ...config, apiBaseUrl: config.apiBaseUrl.replace(/\/$/, '') },
-      preserveChatDefaults: true,
-    });
-  }
-  return createXAIProvider(`xai:${modelName}`, {
-    ...options,
-    config: { config: options.config },
-  });
-}
-
-/** Expose the function calls, finish reason, and guardrail flags that existing evals assert. */
-function applyXAIShorthandOutput(result: ProviderResponse, data: any) {
-  const filtered = result.finishReason === 'content_filter';
-  if (filtered) {
-    result.isRefusal = true;
-    result.output ||= 'Content filtered by provider';
-    delete result.error;
-  }
-  if (result.error) {
-    return;
-  }
-  result.guardrails = { flagged: !!result.isRefusal };
-  const output = Array.isArray(data.output) ? data.output : [];
-  const calls = output
-    .filter((item: any) => item?.type === 'function_call')
-    .map((item: any) => ({
-      type: 'function',
-      id: item.call_id,
-      function: { name: item.name, arguments: item.arguments },
-    }));
-  if (data.status === 'completed') {
-    result.finishReason = calls?.length ? 'tool_calls' : 'stop';
-  }
-  if (calls?.length && !result.isRefusal) {
-    const content = getResponsesOutputText(data);
-    result.output = content ? { role: 'assistant', content, tool_calls: calls } : calls;
-  }
 }

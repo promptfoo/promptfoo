@@ -1,7 +1,7 @@
-import { createXAITextProvider, XAIResponsesProvider } from './responses';
+import { XAIResponsesProvider } from './responses';
+import { createXAITextProvider } from './text';
 
-import type { EnvOverrides } from '../../types/env';
-import type { DefaultProviders } from '../../types/index';
+import type { DefaultProviders, EnvOverrides } from '../../types/index';
 
 // Keep automatic defaults on a model available to both US and EU accounts.
 // Grok 4.5 can still be selected explicitly where it is available.
