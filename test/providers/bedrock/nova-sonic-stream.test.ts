@@ -9,7 +9,7 @@ type Event = Record<string, any>;
 
 type SessionAccess = {
   createSession(id: string): { promptName: string; input: Input };
-  sendEvent(id: string, event: { event: Event }): Promise<void>;
+  sendEvent(id: string, event: { event: Event }): void;
   sessions: Map<string, unknown>;
 };
 
@@ -21,12 +21,49 @@ function encode(event: Event) {
   return { chunk: { bytes: new TextEncoder().encode(JSON.stringify({ event })) } };
 }
 
-async function collect(input: Input): Promise<Event[]> {
+async function collect(input: Input, onEvent?: (event: Event) => void): Promise<Event[]> {
   const events: Event[] = [];
   for await (const event of input) {
-    events.push(decode(event));
+    const decoded = decode(event);
+    events.push(decoded);
+    onEvent?.(decoded);
   }
   return events;
+}
+
+// Reply during upload, after the SDK has pulled the first audio chunk.
+function replyDuringUpload(
+  provider: NovaSonicProvider,
+  reply: () => unknown,
+  onEvent?: (event: Event) => void,
+) {
+  const audio = createDeferred<void>();
+  let events: Promise<Event[]>;
+  const send = vi.fn(
+    async (
+      command: InvokeModelWithBidirectionalStreamCommand,
+      _options: { abortSignal: AbortSignal },
+    ) => {
+      events = collect(command.input.body!, (event) => {
+        if (event.audioInput) {
+          audio.resolve();
+        }
+        onEvent?.(event);
+      });
+      await audio.promise;
+      return reply();
+    },
+  );
+  Object.assign(provider, { bedrockClient: { send } });
+  return {
+    get events() {
+      return events;
+    },
+    get signal() {
+      return send.mock.calls[0][1].abortSignal;
+    },
+    audio: audio.promise,
+  };
 }
 
 vi.mock('../../../src/logger', () => ({
@@ -113,28 +150,149 @@ describe('Nova Sonic request stream', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it.each([
+    ['Use short answers', undefined, 'Use short answers'],
+    [
+      [
+        { type: 'input_text', text: 'Be concise' },
+        { type: 'text', text: 'Use French' },
+      ],
+      undefined,
+      'Be concise\nUse French',
+    ],
+    ['Use short answers', 'Use full sentences', 'Use full sentences'],
+    ['Use short answers', '', ''],
+  ] as const)(
+    'sends the system instruction from %j with metadata override %j before chat history',
+    async (content, systemPrompt, expected) => {
+      const request = replyDuringUpload(provider, () => ({
+        body: [encode({ completionEnd: {} })],
+      }));
+      const prompt = JSON.stringify([
+        { role: 'system', content },
+        { role: 'user', content: [{ type: 'input_text', text: 'Hello' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Hi' }] },
+        { role: 'user', content: [{ type: 'audio', text: 'YXVkaW8=' }] },
+      ]);
+      const call = provider.callApi(prompt, {
+        prompt: { raw: prompt, label: 'conversation' },
+        vars: {},
+        test: { metadata: { systemPrompt }, vars: {} },
+      });
+      await request.audio;
+      await vi.runAllTimersAsync();
+      expect((await call).error).toBeUndefined();
+      const events = await request.events;
+      expect(
+        events?.flatMap(({ contentStart }) => (contentStart ? [contentStart.role] : [])),
+      ).toEqual(['SYSTEM', 'USER', 'ASSISTANT', 'USER']);
+      expect(events?.flatMap(({ textInput }) => (textInput ? [textInput.content] : []))).toEqual([
+        expected,
+        'Hello',
+        'Hi',
+      ]);
+      expect(events?.find(({ audioInput }) => audioInput)?.audioInput.content).toBe('YXVkaW8=');
+    },
+  );
+
+  it.each(['request rejection', 'response exception', 'premature EOF'])(
+    'cancels the remaining audio after a %s',
+    async (failure) => {
+      const error = new Error('Bedrock rejected the upload');
+      const request = replyDuringUpload(provider, () => {
+        if (failure === 'request rejection') {
+          throw error;
+        }
+        return {
+          body: (async function* () {
+            yield encode({ completionStart: {} });
+            yield encode({ textOutput: { role: 'ASSISTANT', content: 'Partial result' } });
+            yield encode({ contentEnd: { stopReason: 'END_TURN' } });
+            yield encode({ usageEvent: { totalTokens: 12 } });
+            if (failure === 'response exception') {
+              throw error;
+            }
+          })(),
+        };
+      });
+
+      const call = provider.callApi('A'.repeat(80 * 1024));
+      await request.audio;
+      await vi.runAllTimersAsync();
+      const result = await call;
+
+      expect(result.error).toBe(
+        failure === 'premature EOF'
+          ? 'Nova Sonic response stream ended before completionEnd'
+          : error.message,
+      );
+      expect(result.output).toBeUndefined();
+      expect(result.tokenUsage).toEqual(
+        failure === 'request rejection' ? { numRequests: 1 } : { numRequests: 1, total: 12 },
+      );
+      expect((await request.events).filter((event) => event.audioInput)).toHaveLength(1);
+      expect(request.signal.aborted).toBe(true);
+      expect(session.sessions.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it('sends the remaining audio before promptEnd when END_TURN arrives during upload', async () => {
+    const promptEnded = createDeferred<void>();
+    const request = replyDuringUpload(
+      provider,
+      () => ({
+        body: (async function* () {
+          yield encode({ completionStart: {} });
+          yield encode({ contentEnd: { stopReason: 'END_TURN' } });
+          await promptEnded.promise;
+          yield encode({ textOutput: { role: 'ASSISTANT', content: 'Complete result' } });
+          yield encode({ completionEnd: {} });
+        })(),
+      }),
+      (event) => {
+        if (event.promptEnd) {
+          promptEnded.resolve();
+        }
+      },
+    );
+    const audio = 'A'.repeat(1024) + 'B'.repeat(1024) + 'CC==';
+    const call = provider.callApi(audio);
+    await request.audio;
+    await vi.runAllTimersAsync();
+    expect((await call).output).toBe('Complete result\n');
+    const events = await request.events;
+    expect(events.slice(-6).map((event) => Object.keys(event)[0])).toEqual([
+      'audioInput',
+      'audioInput',
+      'audioInput',
+      'contentEnd',
+      'promptEnd',
+      'sessionEnd',
+    ]);
+    expect(events.map((event) => event.audioInput?.content).join('')).toBe(audio);
+    expect(request.signal.aborted).toBe(false);
+  });
+
+  it('propagates a caller abort to the transport and stops audio', async () => {
+    const controller = new AbortController();
+    const request = replyDuringUpload(provider, () => {
+      controller.abort(new Error('Upload cancelled'));
+      return { body: [] };
+    });
+    const call = provider.callApi('A'.repeat(8192), undefined, { abortSignal: controller.signal });
+    await request.audio;
+    await vi.runAllTimersAsync();
+    expect((await call).error).toBe('Upload cancelled');
+    expect(request.signal.reason).toBe(controller.signal.reason);
+    expect((await request.events).filter((event) => event.audioInput)).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each(['success', 'response error', 'request error', 'malformed response'])(
     'finishes the actual provider request after %s',
     async (outcome) => {
-      const audioEnded = createDeferred<void>();
-      let requestEvents: Promise<Event[]> | undefined;
-      const send = vi.fn(async (command: InvokeModelWithBidirectionalStreamCommand) => {
-        const events: Event[] = [];
-        requestEvents = (async () => {
-          let audioContentName: string | undefined;
-          for await (const value of command.input.body!) {
-            const event = decode(value);
-            events.push(event);
-            if (event.contentStart?.type === 'AUDIO') {
-              audioContentName = event.contentStart.contentName;
-            }
-            if (audioContentName && event.contentEnd?.contentName === audioContentName) {
-              audioEnded.resolve();
-            }
-          }
-          return events;
-        })();
-        await audioEnded.promise;
+      const request = replyDuringUpload(provider, () => {
         if (outcome === 'request error') {
           throw new Error('access denied by Bedrock');
         }
@@ -152,14 +310,11 @@ describe('Nova Sonic request stream', () => {
           })(),
         };
       });
-      Object.assign(provider, { bedrockClient: { send } });
-
       const resultPromise = provider.callApi('YXVkaW8=');
-      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      await request.audio;
       await vi.runAllTimersAsync();
       const result = await resultPromise;
-      const events = await requestEvents;
-      expect(send).toHaveBeenCalledOnce();
+      const events = await request.events;
       expect(events?.map((event) => Object.keys(event)[0])).toEqual([
         'sessionStart',
         'promptStart',
