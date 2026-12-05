@@ -1,4 +1,20 @@
+import { formatRateLimitErrorMessage, HttpRateLimitError } from '../../util/fetch/errors';
+
 import type { ProviderResponse } from '../../types/index';
+
+// Preserve the structured rate-limit signal so the scheduler skips retries on hard quotas.
+export function formatRateLimitResponse(error: unknown): ProviderResponse | undefined {
+  if (!(error instanceof HttpRateLimitError)) {
+    return undefined;
+  }
+  return {
+    error: formatRateLimitErrorMessage(error),
+    metadata: {
+      rateLimitKind: error.kind,
+      http: { status: error.status, statusText: error.statusText, headers: error.headers ?? {} },
+    },
+  };
+}
 
 const CONTENT_FILTER_FALLBACK_MESSAGE =
   "The generated content was filtered due to triggering Azure OpenAI Service's content filtering system.";

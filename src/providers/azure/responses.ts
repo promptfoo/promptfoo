@@ -1,8 +1,6 @@
 import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
-import { formatRateLimitErrorMessage, HttpRateLimitError } from '../../util/fetch/errors';
-import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import {
   maybeLoadResponseFormatFromExternalFile,
   maybeLoadToolsFromExternalFile,
@@ -22,6 +20,7 @@ import { ResponsesProcessor } from '../responses/index';
 import { normalizeResponsesInput } from '../responses/input';
 import { getRequestTimeoutMs, LONG_RUNNING_MODEL_TIMEOUT_MS, parseChatPrompt } from '../shared';
 import { buildChatSpanContext, withGenAISpan } from '../tracing';
+import { formatRateLimitResponse } from './errors';
 import { AzureGenericProvider } from './generic';
 import { calculateAzureCost } from './util';
 
@@ -207,11 +206,16 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     const isReasoningModel = this.isReasoningModel(capabilityModelName);
     const isFixedReasoningModel = /^gpt-chat-latest(?:-|$)/.test(capabilityModelName);
     const isGPT6Model = isGpt6Model(capabilityModelName);
-    // Built-in graders previously used Chat's 1,024-token cap, except on models
-    // configured to use the API's own reasoning budget.
+    // Built-in graders used Chat's 1,024-token cap and medium effort on
+    // reasoning models that accept those defaults.
     const variant = getGpt6Variant(capabilityModelName);
-    const needsDefaultCap =
-      !isReasoningModel || (this.isDefaultTextProvider && (!variant || variant === 'astra'));
+    const useChatDefaults =
+      this.isDefaultTextProvider && !config.omitDefaults && (!variant || variant === 'astra');
+    const needsDefaultCap = !isReasoningModel || useChatDefaults;
+    const defaultEffort =
+      useChatDefaults && !/^gpt-5-(?:chat|pro)(?:-|$)/.test(capabilityModelName)
+        ? 'medium'
+        : undefined;
     const legacyOutputLimit = this.isDefaultTextProvider
       ? (config.max_completion_tokens ?? config.max_tokens)
       : undefined;
@@ -233,13 +237,18 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
         ? (config.temperature ?? temperatureDefault)
         : undefined;
     const gpt6Reasoning = isGPT6Model
-      ? getGpt6ResponsesReasoning(this.config, context?.prompt?.config, (value) =>
-          renderVarsInObject(value, context?.vars),
+      ? getGpt6ResponsesReasoning(
+          { reasoning_effort: defaultEffort, ...this.config },
+          context?.prompt?.config,
+          (value) => renderVarsInObject(value, context?.vars),
         )
       : undefined;
     const reasoningEffort =
       isReasoningModel && !isGPT6Model && !isFixedReasoningModel
-        ? (renderVarsInObject(config.reasoning_effort, context?.vars) as ReasoningEffort)
+        ? (renderVarsInObject(
+            config.reasoning_effort ?? defaultEffort,
+            context?.vars,
+          ) as ReasoningEffort)
         : undefined;
 
     const instructions = config.instructions;
@@ -468,17 +477,10 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
         };
       }
     } catch (err) {
-      if (isCallerAbortError(err, signal)) {
-        throw err;
-      }
-      if (err instanceof HttpRateLimitError) {
-        return {
-          error: formatRateLimitErrorMessage(err),
-          metadata: {
-            rateLimitKind: err.kind,
-            http: { status: err.status, statusText: err.statusText, headers: err.headers ?? {} },
-          },
-        };
+      signal?.throwIfAborted();
+      const rateLimitResponse = formatRateLimitResponse(err);
+      if (rateLimitResponse) {
+        return rateLimitResponse;
       }
       logger.error(`API call error: ${String(err)}`);
       return {

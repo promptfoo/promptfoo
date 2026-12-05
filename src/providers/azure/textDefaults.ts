@@ -3,7 +3,7 @@ import { AzureChatCompletionProvider } from './chat';
 import { getAzureApiBaseUrl, resolveAzureEndpoint } from './generic';
 import { AzureResponsesProvider } from './responses';
 
-import type { EnvOverrides } from '../../contracts/env';
+import type { AzureProviderOptions } from './types';
 
 // Azure deployment names are customer-defined. Only recognize exact names and versions
 // of text models listed by Microsoft. Availability also depends on the resource region.
@@ -63,7 +63,7 @@ function isPublicAzureEndpoint(baseUrl?: string) {
   );
 }
 
-function hasChatDefaults(env?: EnvOverrides) {
+function hasChatDefaults(env: AzureProviderOptions['env']) {
   return (
     Boolean(resolveProviderEnv(env, ['OPENAI_PRESENCE_PENALTY', 'OPENAI_FREQUENCY_PENALTY'])) ||
     ['OPENAI_MAX_TOKENS', 'OPENAI_MAX_COMPLETION_TOKENS'].some(
@@ -72,7 +72,10 @@ function hasChatDefaults(env?: EnvOverrides) {
   );
 }
 
-export function createAzureDefaultTextProvider(deploymentName: string, env?: EnvOverrides) {
+export function createAzureDefaultTextProvider(
+  deploymentName: string,
+  env?: AzureProviderOptions['env'],
+) {
   const api = resolveProviderEnv(env, ['AZURE_OPENAI_DEFAULT_API'])?.value;
   if (api && api !== 'chat' && api !== 'responses') {
     throw new Error('AZURE_OPENAI_DEFAULT_API must be "chat" or "responses".');

@@ -405,6 +405,21 @@ describe('Provider override tests', () => {
       expect(body.temperature).toBeUndefined();
     });
 
+    it.each([
+      ['gpt-5.2', 'medium', 1024],
+      ['gpt-6-astra', 'medium', 1024],
+      ['gpt-6-sol', undefined, undefined],
+      ['gpt-chat-latest', undefined, 1024],
+    ])('preserves the grading budget for %s', async (deployment, effort, cap) => {
+      const { gradingProvider } = await getDefaultProviders({
+        ...env,
+        AZURE_OPENAI_DEPLOYMENT_NAME: deployment,
+      });
+      const body = await (gradingProvider as AzureResponsesProvider).getAzureResponsesBody('Hello');
+      expect(body.reasoning?.effort).toBe(effort);
+      expect(body.max_output_tokens).toBe(cap);
+    });
+
     it('validates the API override when Azure is selected', async () => {
       const badConfig = { ...env, AZURE_OPENAI_DEFAULT_API: 'invalid' };
       await expect(getDefaultProviders(badConfig)).rejects.toThrow('AZURE_OPENAI_DEFAULT_API');
