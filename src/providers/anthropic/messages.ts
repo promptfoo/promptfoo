@@ -51,8 +51,7 @@ import {
   outputFromMessage,
   parseMessages,
   processAnthropicTools,
-  resolveClaudeSamplingParams,
-  resolveClaudeToolChoice,
+  resolveClaudeMessageParams,
 } from './util';
 import type Anthropic from '@anthropic-ai/sdk';
 
@@ -764,8 +763,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
   }
 
   /**
-   * Reconcile a requested thinking config with what the target model actually accepts, and
-   * report whether the request will end up thinking.
+   * Reconcile a requested thinking config with what the target model accepts.
    *
    * Three model-level rules apply, each verified against the live API:
    * - Manual budget thinking (`type: 'enabled'`) is rejected on adaptive-only models and is
@@ -786,20 +784,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       alwaysOnAdaptiveThinking: boolean;
       modelWarningName: string;
     },
-  ): {
-    thinking: ClaudeThinkingConfig | undefined;
-    /**
-     * Thinking was explicitly turned on (or is always on). Callers combine this with
-     * model sampling capabilities before applying legacy extended-thinking restrictions.
-     */
-    thinkingEnabled: boolean;
-    /**
-     * Thinking will consume output tokens, including the Opus 5 / Sonnet 5 case where an omitted
-     * `thinking` field still runs adaptive. Only used to size the default `max_tokens`:
-     * a request that thinks by default needs headroom or it truncates mid-answer.
-     */
-    thinkingConsumesTokens: boolean;
-  } {
+  ): ClaudeThinkingConfig | undefined {
     const { samplingParamsDeprecated, alwaysOnAdaptiveThinking, modelWarningName } = flags;
 
     if ((samplingParamsDeprecated || alwaysOnAdaptiveThinking) && requested?.type === 'enabled') {
@@ -841,15 +826,9 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       this.disabledThinkingRemovalWarned = true;
     }
 
-    const resolved = normalizeClaudeThinkingConfig(this.modelName, requested, effort, {
+    return normalizeClaudeThinkingConfig(this.modelName, requested, effort, {
       allowGenerationFallback: samplingParamsDeprecated,
     });
-    const thinkingEnabled = alwaysOnAdaptiveThinking || isClaudeThinkingEnabled(resolved);
-    // Deliberately NOT folded into thinkingEnabled: adaptive thinking is compatible with a
-    // forced tool_choice (verified against the live API on Opus 5 and Opus 4.8), so treating
-    // thinks-by-default as "thinking enabled" would silently drop a user's tool_choice.
-    const thinkingConsumesTokens = claudeThinkingConsumesTokens(this.modelName, resolved);
-    return { thinking: resolved, thinkingEnabled, thinkingConsumesTokens };
   }
 
   /**
@@ -952,37 +931,25 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     });
     const alwaysOnAdaptiveThinking = isAlwaysOnAdaptiveThinkingClaudeModel(this.modelName);
     const modelWarningName = getClaudeModelWarningName(this.modelName) ?? 'this Claude model';
-    const {
-      thinking: resolvedThinking,
-      thinkingEnabled,
-      thinkingConsumesTokens,
-    } = this.resolveModelThinking(
+    const resolvedThinking = this.resolveModelThinking(
       // Provider config wins over a thinking block embedded in the prompt.
       config.thinking ?? thinking,
       config.effort,
       { samplingParamsDeprecated, alwaysOnAdaptiveThinking, modelWarningName },
     );
 
-    const { toolChoice: resolvedToolChoice, warning: toolChoiceWarning } = resolveClaudeToolChoice(
-      this.modelName,
-      resolvedThinking,
-      config.tool_choice,
-    );
-    if (toolChoiceWarning) {
-      logger.warn(toolChoiceWarning);
-    }
-
+    const thinkingConsumesTokens = claudeThinkingConsumesTokens(this.modelName, resolvedThinking);
     const envTemperature = parseEnvFloat(
       this.env?.ANTHROPIC_TEMPERATURE ?? getEnvString('ANTHROPIC_TEMPERATURE'),
     );
-    // The rules Claude enforces for temperature, top_p, top_k, and thinking live in one helper
-    // shared with the Vertex and Bedrock paths.
-    const { sampling, warnings: samplingWarnings } = resolveClaudeSamplingParams(config, {
-      thinkingEnabled,
+    const { params: messageParams, warnings } = resolveClaudeMessageParams(config, {
+      modelName: this.modelName,
+      thinking: resolvedThinking,
+      toolChoice: config.tool_choice,
       samplingParamsDeprecated,
       defaultTemperature: envTemperature ?? 0,
     });
-    for (const warning of samplingWarnings) {
+    for (const warning of warnings) {
       logger.warn(warning);
     }
 
@@ -1035,13 +1002,12 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       ),
       messages: extractedMessages,
       stream: shouldStream,
-      ...sampling,
+      ...messageParams,
       ...(config.cache_control ? { cache_control: config.cache_control } : {}),
       ...(config.service_tier ? { service_tier: config.service_tier } : {}),
       ...(config.stop_sequences?.length ? { stop_sequences: config.stop_sequences } : {}),
       ...(config.metadata ? { metadata: config.metadata } : {}),
       ...(allTools.length > 0 ? { tools: allTools as any } : {}),
-      ...(resolvedToolChoice ? { tool_choice: resolvedToolChoice } : {}),
       // The pinned SDK forwards between_tools unchanged but does not yet type it.
       ...(resolvedThinking
         ? { thinking: resolvedThinking as Anthropic.Messages.ThinkingConfigParam }

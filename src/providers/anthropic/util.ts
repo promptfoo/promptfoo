@@ -591,33 +591,39 @@ export interface ClaudeSamplingParams {
   top_k?: number;
 }
 
-export function resolveClaudeToolChoice(
-  modelName: string,
-  thinking: { type: string } | undefined,
-  requestedChoice: unknown,
-): { toolChoice?: Anthropic.Messages.ToolChoice; warning?: string } {
-  if (!requestedChoice) {
-    return {};
+/** Apply the sampling and tool-choice constraints for a Messages request. */
+export function resolveClaudeMessageParams(
+  config: ClaudeSamplingParams,
+  options: {
+    modelName: string;
+    thinking?: { type: string };
+    toolChoice?: unknown;
+    samplingParamsDeprecated: boolean;
+    defaultTemperature?: number;
+  },
+) {
+  const { modelName, thinking, toolChoice, ...samplingOptions } = options;
+  const { sampling, warnings } = resolveClaudeSamplingParams(config, {
+    ...samplingOptions,
+    thinkingEnabled:
+      isAlwaysOnAdaptiveThinkingClaudeModel(modelName) || isClaudeThinkingEnabled(thinking),
+  });
+  const choice = transformToolChoice(toolChoice, 'anthropic') as
+    | Anthropic.Messages.ToolChoice
+    | undefined;
+  const forced = choice?.type === 'any' || choice?.type === 'tool';
+  // Earlier adaptive models accept forced choices. Manual thinking rules them out.
+  const modelRejectsForced = isForcedToolChoiceUnsupportedClaudeModel(modelName);
+  if (forced && (modelRejectsForced || thinking?.type === 'enabled')) {
+    const name = getClaudeModelWarningName(modelName) ?? 'this Claude model';
+    warnings.unshift(
+      modelRejectsForced
+        ? `tool_choice type '${choice.type}' (forced tool use) is not supported on ${name} and will be omitted. Use 'auto' or 'none' instead.`
+        : `tool_choice type '${choice.type}' (forced tool use) is incompatible with extended thinking and will be omitted. Use 'auto' or remove tool_choice.`,
+    );
+    return { params: sampling, warnings };
   }
-  const toolChoice = transformToolChoice(
-    requestedChoice,
-    'anthropic',
-  ) as Anthropic.Messages.ToolChoice;
-  if (toolChoice.type === 'any' || toolChoice.type === 'tool') {
-    if (isForcedToolChoiceUnsupportedClaudeModel(modelName)) {
-      const name = getClaudeModelWarningName(modelName) ?? 'this Claude model';
-      return {
-        warning: `tool_choice type '${toolChoice.type}' (forced tool use) is not supported on ${name} and will be omitted. Use 'auto' or 'none' instead.`,
-      };
-    }
-    // Earlier adaptive models accept a forced choice. Manual thinking rules it out.
-    if (thinking?.type === 'enabled') {
-      return {
-        warning: `tool_choice type '${toolChoice.type}' (forced tool use) is incompatible with extended thinking and will be omitted. Use 'auto' or remove tool_choice.`,
-      };
-    }
-  }
-  return { toolChoice };
+  return { params: { ...sampling, ...(choice && { tool_choice: choice }) }, warnings };
 }
 
 /**

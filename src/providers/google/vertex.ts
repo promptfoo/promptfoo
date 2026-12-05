@@ -18,13 +18,11 @@ import {
   clampMaxTokensForThinkingBudget,
   claudeThinkingConsumesTokens,
   getTokenUsage,
-  isClaudeThinkingEnabled,
   isSamplingParamsDeprecatedClaudeModel,
   normalizeClaudeThinkingConfig,
   outputFromMessage,
   parseMessages,
-  resolveClaudeSamplingParams,
-  resolveClaudeToolChoice,
+  resolveClaudeMessageParams,
 } from '../anthropic/util';
 import { resolveProviderEnv } from '../env';
 import { hasAnthropicSearchTool } from '../nativeSearch';
@@ -388,59 +386,48 @@ export class VertexChatProvider extends GoogleGenericProvider {
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    // Determine the system based on model name
-    const system = this.modelName.includes('claude')
-      ? 'vertex:anthropic'
-      : this.modelName.includes('gemini')
-        ? 'vertex:gemini'
-        : this.modelName.includes('llama')
-          ? 'vertex:llama'
-          : 'vertex:palm2';
-
-    const sampling =
-      system === 'vertex:anthropic'
-        ? mergeVertexClaudeConfig(this.config, context?.prompt?.config)
-        : system === 'vertex:llama'
-          ? this.getLlamaSamplingOptions()
-          : undefined;
+    let system: GenAISpanContext['system'];
+    let sampling: GoogleProviderConfig = {};
+    let call: () => Promise<ProviderResponse>;
+    if (this.modelName.includes('claude')) {
+      system = 'vertex:anthropic';
+      const config = mergeVertexClaudeConfig(this.config, context?.prompt?.config);
+      sampling = config;
+      call = () => this.callClaudeApi(prompt, context, config);
+    } else if (this.modelName.includes('gemini')) {
+      system = 'vertex:gemini';
+      call = () => this.callGeminiApi(prompt, context, options);
+    } else if (this.modelName.includes('llama')) {
+      system = 'vertex:llama';
+      sampling = this.getLlamaSamplingOptions();
+      call = () => this.callLlamaApi(prompt, context);
+    } else {
+      system = 'vertex:palm2';
+      call = () => this.callPalm2Api(prompt, context);
+    }
     const spanContext: GenAISpanContext = {
       system,
       operationName: 'chat',
       model: this.modelName,
       providerId: this.id(),
-      temperature: sampling?.temperature ?? this.config.temperature,
-      topP: sampling?.top_p ?? this.config.topP,
-      topK: sampling?.top_k,
-      maxTokens: sampling?.max_tokens ?? (this.config.maxOutputTokens || this.config.max_tokens),
+      temperature: sampling.temperature ?? this.config.temperature,
+      topP: sampling.top_p ?? this.config.topP,
+      topK: sampling.top_k,
+      maxTokens: sampling.max_tokens ?? (this.config.maxOutputTokens || this.config.max_tokens),
       testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
       promptLabel: context?.prompt?.label,
       // W3C Trace Context for linking to evaluation trace
       traceparent: context?.traceparent,
     };
 
-    return withGenAISpan(
-      spanContext,
-      () => this.callApiInternal(prompt, context, options),
-      extractGenAIResponse,
-    );
+    return withGenAISpan(spanContext, call, extractGenAIResponse);
   }
 
-  private async callApiInternal(
+  async callClaudeApi(
     prompt: string,
     context?: CallApiContextParams,
-    options?: CallApiOptionsParams,
+    effectiveConfig = mergeVertexClaudeConfig(this.config, context?.prompt?.config),
   ): Promise<ProviderResponse> {
-    if (this.modelName.includes('claude')) {
-      return this.callClaudeApi(prompt, context);
-    } else if (this.modelName.includes('gemini')) {
-      return this.callGeminiApi(prompt, context, options);
-    } else if (this.modelName.includes('llama')) {
-      return this.callLlamaApi(prompt, context);
-    }
-    return this.callPalm2Api(prompt, context);
-  }
-
-  async callClaudeApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
     // Support YAML chat prompts (legacy format used by parseChatPrompt)
     let normalizedPrompt = prompt;
     if (prompt.trim().startsWith('- role:')) {
@@ -457,7 +444,6 @@ export class VertexChatProvider extends GoogleGenericProvider {
     // Merge config.systemInstruction (if set) with the system instruction extracted from the prompt.
     let mergedSystem = system;
     const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
-    const effectiveConfig = mergeVertexClaudeConfig(this.config, promptConfig);
     const promptBasePath = promptConfig?.basePath ?? this.config.basePath;
     const parsedConfigInstruction = parseConfigSystemInstruction(
       effectiveConfig.systemInstruction,
@@ -511,33 +497,23 @@ export class VertexChatProvider extends GoogleGenericProvider {
       thinkingConfig,
     );
 
-    // Vertex forwards the body verbatim, so apply the same combination rules the Anthropic
-    // API enforces (temperature vs top_p, and the limits extended thinking imposes).
-    const { sampling, warnings: samplingWarnings } = resolveClaudeSamplingParams(effectiveConfig, {
-      thinkingEnabled: isClaudeThinkingEnabled(thinkingConfig),
+    const { params, warnings } = resolveClaudeMessageParams(effectiveConfig, {
+      modelName: this.modelName,
+      thinking: thinkingConfig,
+      toolChoice: processedTools.length ? effectiveConfig.tool_choice : undefined,
       samplingParamsDeprecated,
     });
-    for (const warning of samplingWarnings) {
+    for (const warning of warnings) {
       logger.warn(warning);
-    }
-
-    const { toolChoice, warning: toolChoiceWarning } = resolveClaudeToolChoice(
-      this.modelName,
-      thinkingConfig,
-      processedTools.length ? effectiveConfig.tool_choice : undefined,
-    );
-    if (toolChoiceWarning) {
-      logger.warn(toolChoiceWarning);
     }
     const body: ClaudeRequest = {
       anthropic_version: effectiveConfig.anthropic_version || 'vertex-2023-10-16',
       stream: false,
       max_tokens: maxTokens,
-      ...sampling,
+      ...params,
       ...(mergedSystem ? { system: mergedSystem } : {}),
       ...(thinkingConfig ? { thinking: thinkingConfig } : {}),
       ...(processedTools.length ? { tools: processedTools } : {}),
-      ...(toolChoice ? { tool_choice: toolChoice } : {}),
       ...(effectiveConfig.stop_sequences?.length
         ? { stop_sequences: effectiveConfig.stop_sequences }
         : {}),
