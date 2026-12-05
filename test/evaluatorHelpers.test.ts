@@ -965,6 +965,17 @@ describe('evaluatorHelpers', () => {
       });
     });
 
+    it('should not render a top-level _conversation var', () => {
+      const variables = {
+        country: 'France',
+        _conversation: [{ input: 'What is the capital of {{country}}?', output: 'Paris' }],
+      };
+      expect(resolveVariables(variables)).toEqual({
+        country: 'France',
+        _conversation: [{ input: 'What is the capital of {{country}}?', output: 'Paris' }],
+      });
+    });
+
     it('should not recurse forever on self-referencing variables', () => {
       const cyclic: Record<string, VarValue> = { label: '{{ name }}' };
       cyclic.self = cyclic;
