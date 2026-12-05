@@ -386,41 +386,57 @@ export class VertexChatProvider extends GoogleGenericProvider {
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    let system: GenAISpanContext['system'];
-    let sampling: GoogleProviderConfig = {};
-    let call: () => Promise<ProviderResponse>;
-    if (this.modelName.includes('claude')) {
-      system = 'vertex:anthropic';
-      const config = mergeVertexClaudeConfig(this.config, context?.prompt?.config);
-      sampling = config;
-      call = () => this.callClaudeApi(prompt, context, config);
-    } else if (this.modelName.includes('gemini')) {
-      system = 'vertex:gemini';
-      call = () => this.callGeminiApi(prompt, context, options);
-    } else if (this.modelName.includes('llama')) {
-      system = 'vertex:llama';
-      sampling = this.getLlamaSamplingOptions();
-      call = () => this.callLlamaApi(prompt, context);
-    } else {
-      system = 'vertex:palm2';
-      call = () => this.callPalm2Api(prompt, context);
-    }
+    // Determine the system based on model name
+    const system = this.modelName.includes('claude')
+      ? 'vertex:anthropic'
+      : this.modelName.includes('gemini')
+        ? 'vertex:gemini'
+        : this.modelName.includes('llama')
+          ? 'vertex:llama'
+          : 'vertex:palm2';
+
+    const claudeConfig =
+      system === 'vertex:anthropic'
+        ? mergeVertexClaudeConfig(this.config, context?.prompt?.config)
+        : undefined;
+    const sampling =
+      claudeConfig ?? (system === 'vertex:llama' ? this.getLlamaSamplingOptions() : undefined);
     const spanContext: GenAISpanContext = {
       system,
       operationName: 'chat',
       model: this.modelName,
       providerId: this.id(),
-      temperature: sampling.temperature ?? this.config.temperature,
-      topP: sampling.top_p ?? this.config.topP,
-      topK: sampling.top_k,
-      maxTokens: sampling.max_tokens ?? (this.config.maxOutputTokens || this.config.max_tokens),
+      temperature: sampling?.temperature ?? this.config.temperature,
+      topP: sampling?.top_p ?? this.config.topP,
+      topK: sampling?.top_k,
+      maxTokens: sampling?.max_tokens ?? (this.config.maxOutputTokens || this.config.max_tokens),
       testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
       promptLabel: context?.prompt?.label,
       // W3C Trace Context for linking to evaluation trace
       traceparent: context?.traceparent,
     };
 
-    return withGenAISpan(spanContext, call, extractGenAIResponse);
+    return withGenAISpan(
+      spanContext,
+      () => this.callApiInternal(prompt, context, options, claudeConfig),
+      extractGenAIResponse,
+    );
+  }
+
+  private async callApiInternal(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+    claudeConfig?: ReturnType<typeof mergeVertexClaudeConfig>,
+  ): Promise<ProviderResponse> {
+    if (claudeConfig) {
+      return this.callClaudeApi(prompt, context, claudeConfig);
+    } else if (this.modelName.includes('gemini')) {
+      return this.callGeminiApi(prompt, context, options);
+    } else if (this.modelName.includes('llama')) {
+      return this.callLlamaApi(prompt, context);
+    }
+    return this.callPalm2Api(prompt, context);
   }
 
   async callClaudeApi(
