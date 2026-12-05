@@ -34,7 +34,6 @@ import {
 } from '../responses/stream';
 import { getRequestTimeoutMs, LONG_RUNNING_MODEL_TIMEOUT_MS } from '../shared';
 import { buildChatSpanContext, extractProviderResponseAttributes, withGenAISpan } from '../tracing';
-import { hasResponsesSearchTool } from '../webSearchTools';
 import { OpenAiGenericProvider } from '.';
 import {
   calculateObservableOpenAIToolCost,
@@ -56,6 +55,7 @@ import {
   prepareOpenAiResponseFormat,
   prepareOpenAiTools,
 } from './prepare';
+import { hasResponsesSearchTool } from './search';
 import {
   appendOpenAiApiPath,
   assertOpenAiApiModel,

@@ -7,7 +7,6 @@ import { importModule } from '../../src/esm';
 import { matchesLlmRubric } from '../../src/matchers/llmGrading';
 import { renderLlmRubricPrompt } from '../../src/matchers/rubric';
 import { tryParse } from '../../src/matchers/shared';
-import { loadApiProvider } from '../../src/providers/index';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { DefaultGradingProvider } from '../../src/providers/openai/defaults';
 import * as remoteGrading from '../../src/remoteGrading';
@@ -833,6 +832,7 @@ describe('matchesLlmRubric', () => {
     ['anthropic:claude-sonnet-5', 'image'],
     ['openai:chat:gpt-4o', 'image_url'],
   ])('uses the adapter image format for %s with a display alias', async (id, format) => {
+    const { loadApiProvider } = await import('../../src/providers/index');
     const provider = await loadApiProvider(id, { options: { id: 'grader' } });
     const call = vi.spyOn(provider, 'callApi').mockResolvedValue({
       output: JSON.stringify(createPassingGrade()),

@@ -1,14 +1,10 @@
 import logger from '../logger';
 import { loadApiProvider } from '../providers/index';
-import { DEFAULT_GEMINI_GRADING_MODEL } from './google/shared';
+import { hasAnthropicSearchTool, hasXaiSearchTool } from './declaredSearchTools';
+import { DEFAULT_AI_STUDIO_MODEL } from './google/ai.studio';
 import { hasGoogleSearchTool } from './google/util';
-import {
-  hasAnthropicSearchTool,
-  hasResponsesSearchTool,
-  hasXaiSearchTool,
-  isChatSearchModel,
-  isCodexSearchEnabled,
-} from './webSearchTools';
+import { DEFAULT_VERTEX_MODEL } from './google/vertex';
+import { hasResponsesSearchTool, isChatSearchModel, isCodexSearchEnabled } from './openai/search';
 
 import type { ApiProvider } from '../types/index';
 
@@ -122,7 +118,7 @@ export async function loadWebSearchProvider(
   // Google Gemini with googleSearch tool
   const loadGoogleWebSearch = providerLoader(
     'Google web search',
-    `google:${DEFAULT_GEMINI_GRADING_MODEL}`,
+    `google:${DEFAULT_AI_STUDIO_MODEL}`,
     {
       options: {
         config: { tools: [{ googleSearch: {} }] },
@@ -133,7 +129,7 @@ export async function loadWebSearchProvider(
   // Vertex AI Gemini with googleSearch tool
   const loadVertexWebSearch = providerLoader(
     'Vertex web search',
-    `vertex:${DEFAULT_GEMINI_GRADING_MODEL}`,
+    `vertex:${DEFAULT_VERTEX_MODEL}`,
     {
       options: {
         config: { tools: [{ googleSearch: {} }] },

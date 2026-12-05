@@ -37,7 +37,6 @@ import {
   type GenAISpanContext,
   withGenAISpan,
 } from '../tracing';
-import { isChatSearchModel } from '../webSearchTools';
 import { OpenAiGenericProvider } from './';
 import { calculateOpenAIUsageCost, usesAzureOpenAiBilling } from './billing';
 import {
@@ -53,6 +52,7 @@ import {
   prepareOpenAiResponseFormat,
   prepareOpenAiTools,
 } from './prepare';
+import { isChatSearchModel } from './search';
 import {
   appendOpenAiApiPath,
   assertOpenAiApiModel,

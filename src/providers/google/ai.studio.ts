@@ -10,7 +10,7 @@ import {
 } from '../shared';
 import { GoogleGenericProvider, type GoogleProviderOptions } from './base';
 import { getEmbedding2OptionError, isEmbeddingVector, isGeminiEmbedding2 } from './embedding';
-import { CHAT_MODELS, DEFAULT_GEMINI_GRADING_MODEL } from './shared';
+import { CHAT_MODELS } from './shared';
 import {
   calculateGoogleCost,
   calculateGoogleCostFromUsage,
@@ -673,18 +673,20 @@ export class AIStudioEmbeddingProvider
   }
 }
 
+export const DEFAULT_AI_STUDIO_MODEL = 'gemini-3.8-flash';
+
 export function getGoogleAiStudioProviders(env?: EnvOverrides) {
-  const gradingProvider = new AIStudioChatProvider(DEFAULT_GEMINI_GRADING_MODEL, { env });
+  const gradingProvider = new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, { env });
   return {
-    gradingJsonProvider: new AIStudioChatProvider(DEFAULT_GEMINI_GRADING_MODEL, {
+    gradingJsonProvider: new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, {
       env,
       config: { generationConfig: { response_mime_type: 'application/json' } },
     }),
     gradingProvider,
-    llmRubricProvider: new AIStudioChatProvider(DEFAULT_GEMINI_GRADING_MODEL, { env }),
+    llmRubricProvider: new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, { env }),
     suggestionsProvider: gradingProvider,
     synthesizeProvider: gradingProvider,
-    webSearchProvider: new AIStudioChatProvider(DEFAULT_GEMINI_GRADING_MODEL, {
+    webSearchProvider: new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, {
       env,
       config: { tools: [{ googleSearch: {} }] },
     }),

@@ -7,6 +7,7 @@ import {
   renderVarsInObject,
 } from '../../util/index';
 import { resolveProviderApiKey } from '../credentials';
+import { hasXaiSearchTool } from '../declaredSearchTools';
 import { resolveProviderEnv } from '../env';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { getOpenAiEffectiveServiceTier } from '../openai/util';
@@ -14,7 +15,6 @@ import { ResponsesProcessor } from '../responses/index';
 import { normalizeResponsesInput } from '../responses/input';
 import { readResponsesStream } from '../responses/stream';
 import { getRequestTimeoutMs } from '../shared';
-import { hasXaiSearchTool } from '../webSearchTools';
 import {
   assertXAIServiceTier,
   calculateXAICost,

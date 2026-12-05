@@ -574,5 +574,3 @@ export const CHAT_MODELS = GOOGLE_MODELS.map((m) => m.id);
 function modelsWithCost(ids: string[], cost: GoogleModelCost) {
   return ids.map((id) => ({ id, cost: { ...cost } }));
 }
-
-export const DEFAULT_GEMINI_GRADING_MODEL = 'gemini-3.8-flash';
