@@ -2292,8 +2292,19 @@ describe('Nova 2 native reasoning settings', () => {
   const legacy = { max_new_tokens: 1024, temperature: 0.2, top_p: 0.7, top_k: 16 };
   const canonical = { maxTokens: 1024, temperature: 0.2, topP: 0.7, topK: 16 };
   const stop = { stopSequences: ['END'] };
+  const high = { type: 'enabled', maxReasoningEffort: 'high' } as const;
+
+  it('resolves nested reasoning before applying token and sampling settings', async () => {
+    const result = await BEDROCK_MODEL.AMAZON_NOVA_2.params(
+      { interfaceConfig: { reasoningConfig: high, ...legacy, ...stop } },
+      'Hello',
+    );
+    expect(result.reasoningConfig).toEqual(high);
+    expect(result.inferenceConfig).toEqual(stop);
+  });
+
   it.each([
-    ['low', legacy, canonical],
+    ['low', { ...legacy, reasoningConfig: high }, canonical],
     ['medium', { topP: 0, top_p: 0.7, topK: 0, top_k: 16 }, { topP: 0, topK: 0, maxTokens: 512 }],
     ['high', { ...legacy, ...canonical, ...stop }, stop],
     ['high', {}, undefined],

@@ -40,6 +40,11 @@ import { providerRegistry } from '../providerRegistry';
 import { isOpenAIToolChoice, type OpenAIToolChoice, openaiToolChoiceToBedrock } from '../shared';
 import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
 import {
+  applyNovaConverseReasoning,
+  type NovaReasoningConfig,
+  resolveNovaConverseReasoning,
+} from './novaReasoning';
+import {
   calculateBedrockCost,
   getBedrockRuntimeBillingRegion,
   isBedrockGrokRuntimeProfile,
@@ -96,10 +101,7 @@ export interface BedrockConverseOptions
   thinking?: ClaudeThinkingConfig;
 
   // Reasoning configuration (Amazon Nova 2 models)
-  reasoningConfig?: {
-    type: 'enabled' | 'disabled';
-    maxReasoningEffort?: 'low' | 'medium' | 'high';
-  };
+  reasoningConfig?: NovaReasoningConfig;
 
   // Performance configuration
   performanceConfig?: {
@@ -676,13 +678,6 @@ function extractTextFromContentBlocks(
   return parts.join('\n\n');
 }
 
-function removeNovaHighEffortConflicts(params: Record<string, unknown>): void {
-  delete params.maxTokens;
-  delete params.temperature;
-  delete params.topP;
-  delete params.topK;
-}
-
 /**
  * AWS Bedrock Converse API Provider
  */
@@ -826,14 +821,6 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     });
   }
 
-  private hasHighEffortNovaReasoning(): boolean {
-    const reasoning =
-      this.config.reasoningConfig ??
-      (this.config.additionalModelRequestFields
-        ?.reasoningConfig as BedrockConverseOptions['reasoningConfig']);
-    return reasoning?.type === 'enabled' && reasoning.maxReasoningEffort === 'high';
-  }
-
   private buildInferenceConfig(): InferenceConfiguration | undefined {
     // Get potential values
     const maxTokensValue =
@@ -859,15 +846,15 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       }
     }
 
-    const highEffort = this.hasHighEffortNovaReasoning();
+    const { highEffort, omitSampling } = resolveNovaConverseReasoning(this.modelName, this.config);
     const maxTokens = highEffort ? undefined : maxTokensValue;
     // Newer Claude models deprecate manual sampling controls at the model
     // level — a request that pins `temperature` or `topP` on Bedrock returns
     // ValidationException. Drop both regardless of where they came from (config
     // or AWS_BEDROCK_TEMPERATURE / AWS_BEDROCK_TOP_P).
     const samplingParamsDeprecated = isSamplingParamsDeprecatedClaudeModel(this.modelName);
-    let temperature = highEffort || samplingParamsDeprecated ? undefined : temperatureValue;
-    let topP = highEffort || samplingParamsDeprecated ? undefined : topPValue;
+    let temperature = omitSampling || samplingParamsDeprecated ? undefined : temperatureValue;
+    let topP = omitSampling || samplingParamsDeprecated ? undefined : topPValue;
     // Converse relays Claude's own rules as ValidationExceptions: no temperature with topP,
     // and with extended thinking no temperature and a topP of at least 0.95. Other model
     // families accept both, so only Claude models go through the shared resolver.
@@ -1052,23 +1039,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       }
     }
 
-    // Add reasoning configuration for Amazon Nova 2 models
-    if (this.config.reasoningConfig) {
-      fields.reasoningConfig = this.config.reasoningConfig;
-    }
-    if (this.hasHighEffortNovaReasoning()) {
-      removeNovaHighEffortConflicts(fields);
-      // Nova-specific settings such as topK can also appear inside inferenceConfig.
-      if (fields.inferenceConfig && typeof fields.inferenceConfig === 'object') {
-        const inferenceConfig = { ...fields.inferenceConfig };
-        removeNovaHighEffortConflicts(inferenceConfig);
-        if (Object.keys(inferenceConfig).length) {
-          fields.inferenceConfig = inferenceConfig;
-        } else {
-          delete fields.inferenceConfig;
-        }
-      }
-    }
+    applyNovaConverseReasoning(fields, resolveNovaConverseReasoning(this.modelName, this.config));
 
     return Object.keys(fields).length > 0 ? (fields as DocumentType) : undefined;
   }

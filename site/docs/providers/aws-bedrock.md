@@ -690,6 +690,8 @@ Nova 2 Lite returns `[REDACTED]` for the reasoning text and bills reasoning toke
 
 With `low` or `medium` effort on InvokeModel, set `maxTokens`, `temperature`, `topP`, and `topK` under `config.interfaceConfig` as needed. With `high` effort, Nova 2 Lite manages its own token budget and sampling, so Promptfoo omits all four fields from the request. [AWS Nova 2 migration guide](https://aws.amazon.com/blogs/machine-learning/migrate-from-amazon-nova-1-to-amazon-nova-2-on-amazon-bedrock/)
 
+On both APIs, `config.reasoningConfig` takes precedence over nested reasoning settings. When calling Nova 2 Lite through a Converse application inference profile, use `config.reasoningConfig` so Promptfoo can apply the effort constraints to the opaque profile ID.
+
 **Regional Model IDs:**
 
 Nova 2 models require cross-region inference profiles for on-demand access:
