@@ -11,22 +11,25 @@ If you are using Vertex AI instead of Google AI Studio, see the [`vertex` provid
 
 ## Choosing a Gemini text API
 
-For `gemini-3.8-flash`, `gemini-4-hydrogen`, and `gemini-4-argon`, start with `google:<model>`. Promptfoo chooses the API for each rendered prompt. On Google's endpoint it uses Interactions for text conversations and inline images, audio, video, and PDFs. It supports system instructions, `maxOutputTokens`, stop sequences, and thinking levels. It sends `store: false` for independent evals. [Google's Interactions guide](https://aistudio.google.com/docs/interactions-overview)
+Start with `google:<model>` for Gemini text evals. For `gemini-3.8-flash`, `gemini-4-hydrogen`, and `gemini-4-argon`, promptfoo selects an API for each rendered request on Google's endpoint. This applies to text graders too. The `palm:` prefix accepts the same selectors. [Google's Interactions guide](https://aistudio.google.com/docs/interactions-overview)
 
-Requests with function tools, grounding, MCP, streaming, safety settings, guardrails assertions, structured output schemas, file references, custom headers, or custom endpoints use GenerateContent. If a request also sets `previousInteractionId` or `store: true`, Promptfoo reports the incompatible settings before sending it. To pin the API, use `google:chat:<model>` for GenerateContent or `google:interactions:<model>` for synchronous Interactions. The `palm:` prefix accepts the same selectors.
+| Provider ID                            | API selection                                                                                           |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `google:gemini-3.8-flash`              | Interactions for compatible text and inline media. GenerateContent for requests that need its features. |
+| `google:chat:gemini-3.8-flash`         | GenerateContent for every request.                                                                      |
+| `google:interactions:gemini-3.8-flash` | Synchronous Interactions for every request.                                                             |
 
-```yaml
-providers:
-  - google:gemini-3.8-flash
-  - id: google:chat:gemini-3.8-flash
-    config:
-      streaming: true
-  - id: google:interactions:gemini-3.8-flash
-    config:
-      store: false
-```
+**Interactions** supports system instructions, conversations, inline images, audio, video, PDFs, `maxOutputTokens`, stop sequences, and thinking levels. For example, promptfoo loads a `file://` system instruction as text before selecting the API. [Gemini and Gemma arithmetic example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-aistudio-gemini)
 
-The explicit Interactions selector also supports `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, `gemini-3.1-flash-lite`, and `gemini-3-flash-preview`. Explicit Interactions uses Google's storage default when `store` is omitted. For a stored conversation set `store: true`, then pass the returned `metadata.interactionId` as `previousInteractionId` on a follow-up. [Google's storage policy](https://aistudio.google.com/docs/interactions-overview#data-storage)
+**GenerateContent** handles tools, grounding, MCP, streaming, safety settings, guardrails assertions, response schemas, media references such as `fileData.fileUri`, custom headers, and gateways on the shorthand route. [Function calling example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-aistudio-tools)
+
+The explicit Interactions selector also supports `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, `gemini-3.1-flash-lite`, and `gemini-3-flash-preview`.
+
+### Stored conversations
+
+On shorthand, independent Interactions requests send `store: false`. The explicit `:interactions:` selector uses Google's storage default when you omit `store`. Set `store: false` for independent evals on that selector. [Google's storage policy](https://aistudio.google.com/docs/interactions-overview#data-storage)
+
+To continue a conversation, set `store: true` on the first request and pass the returned `metadata.interactionId` as `previousInteractionId` on the follow-up. Stored turns bypass promptfoo's local cache. Promptfoo reports an error before submission if a stored turn also requires GenerateContent.
 
 ## Authentication
 

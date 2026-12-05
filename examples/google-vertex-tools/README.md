@@ -1,6 +1,6 @@
 # google-vertex-tools (Google Vertex Tools)
 
-Example configurations for testing Google Vertex AI models with function calling and tool callbacks.
+Test function calling and tool callbacks on Vertex AI. The weather example uses `vertex:gemini-3.8-flash` with function declarations, so promptfoo calls GenerateContent and checks the returned function name and arguments. [Vertex Gemini API selection](https://www.promptfoo.dev/docs/providers/vertex/#gemini-models)
 
 You can run this example with:
 
