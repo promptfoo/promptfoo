@@ -172,7 +172,7 @@ export async function prepareClientForCache<Client extends BedrockClient>(
   }
   try {
     if (state.bearerProofKey) {
-      // The request handler injects this exact token after SDK signing.
+      // This client's bearer token was fixed at construction.
       return { client, cache: bindCache(store, state.bearerProofKey) };
     }
     const credentials = await resolveCacheCredentials(client);

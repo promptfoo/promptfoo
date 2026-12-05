@@ -12,6 +12,7 @@ import * as path from 'path';
 import { getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import telemetry from '../../telemetry';
+import { getProviderEnvLayers } from '../env';
 import {
   createCacheableBedrockClient,
   fingerprintBedrockIdentity,
@@ -46,12 +47,22 @@ export interface BedrockOptions {
 type ClientKind = 'runtime' | 'agents' | 'knowledgeBase';
 type ClientOptions = Pick<
   BedrockRuntimeClientConfig,
-  'region' | 'maxAttempts' | 'retryMode' | 'requestHandler' | 'credentials' | 'endpoint' | 'profile'
+  | 'region'
+  | 'maxAttempts'
+  | 'retryMode'
+  | 'requestHandler'
+  | 'credentials'
+  | 'endpoint'
+  | 'profile'
+  | 'authSchemePreference'
+  | 'token'
 >;
 
 // The SDK reads environment credentials lazily and then memoizes them. Capture
 // the tuple together with its selector before any asynchronous client setup.
-function readEnvironmentCredentials(): AwsCredentialIdentity | undefined {
+function readEnvironmentCredentials(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): AwsCredentialIdentity | undefined {
   const {
     AWS_ACCESS_KEY_ID: accessKeyId,
     AWS_SECRET_ACCESS_KEY: secretAccessKey,
@@ -59,7 +70,7 @@ function readEnvironmentCredentials(): AwsCredentialIdentity | undefined {
     AWS_CREDENTIAL_EXPIRATION: expiration,
     AWS_CREDENTIAL_SCOPE: credentialScope,
     AWS_ACCOUNT_ID: accountId,
-  } = process.env;
+  } = env;
   if (!accessKeyId || !secretAccessKey) {
     return undefined;
   }
@@ -128,9 +139,9 @@ export abstract class AwsBedrockGenericProvider {
     return this.config.apiKey || getEnvString('AWS_BEARER_TOKEN_BEDROCK');
   }
 
-  async getCredentials(): Promise<
-    AwsCredentialIdentity | AwsCredentialIdentityProvider | undefined
-  > {
+  async getCredentials(
+    apiKey = this.getApiKey(),
+  ): Promise<AwsCredentialIdentity | AwsCredentialIdentityProvider | undefined> {
     // 1. Explicit credentials have ABSOLUTE highest priority (as documented)
     if (this.config.accessKeyId && this.config.secretAccessKey) {
       logger.debug(`Using credentials from config file`);
@@ -142,7 +153,6 @@ export abstract class AwsBedrockGenericProvider {
     }
 
     // 2. API key authentication as second priority
-    const apiKey = this.getApiKey();
     if (apiKey) {
       logger.debug(`Using Bedrock API key authentication`);
       // For Bedrock API keys, we don't need traditional AWS credentials
@@ -170,14 +180,50 @@ export abstract class AwsBedrockGenericProvider {
     return undefined;
   }
 
+  // Pick one auth source before client creation. Keep IAM key pairs and
+  // their session token together when lower layers select different accounts.
+  private getRuntimeAuth(): {
+    apiKey?: string;
+    scopedCredentials?: AwsCredentialIdentity;
+    profile?: string;
+  } {
+    if (this.config.accessKeyId && this.config.secretAccessKey) {
+      return {};
+    }
+    if (this.config.apiKey) {
+      return { apiKey: this.config.apiKey };
+    }
+    let bearer: string | undefined;
+    for (const layer of getProviderEnvLayers(this.env)) {
+      if (!layer) {
+        continue;
+      }
+      bearer ??= layer.AWS_BEARER_TOKEN_BEDROCK;
+      if (bearer) {
+        return { apiKey: bearer };
+      }
+      if (!this.config.profile && layer.AWS_PROFILE) {
+        return { profile: layer.AWS_PROFILE, apiKey: '' };
+      }
+      const credentials = readEnvironmentCredentials(layer);
+      if (credentials && !this.config.profile) {
+        return { scopedCredentials: credentials };
+      }
+    }
+    return { apiKey: bearer ?? this.getApiKey() };
+  }
+
   // The SDK memoizes the credential provider and the profile on a client. Rebuild
   // it when the caller selects another source, even for calls with caching off.
-  private clientSettings() {
+  private clientSettings(runtime: boolean) {
     const { accessKeyId, secretAccessKey, sessionToken, endpoint } = this.config;
     const explicit = accessKeyId && secretAccessKey;
     const region = this.getRegion();
-    const apiKey = this.getApiKey();
-    const profile = process.env.AWS_PROFILE;
+    const {
+      apiKey,
+      scopedCredentials,
+      profile = process.env.AWS_PROFILE,
+    } = runtime ? this.getRuntimeAuth() : { apiKey: this.getApiKey() };
     const authContext = fingerprintBedrockIdentity(
       region,
       endpoint,
@@ -202,21 +248,26 @@ export abstract class AwsBedrockGenericProvider {
       .filter((name) => /^AWS_/i.test(name))
       .sort()
       .flatMap((name) => [name, process.env[name]]);
-    const clientScope = fingerprintBedrockIdentity(authContext, ...awsSettings);
-    return { authContext, clientScope, region, apiKey, profile, endpoint };
+    const clientScope = fingerprintBedrockIdentity(
+      authContext,
+      JSON.stringify(scopedCredentials),
+      ...awsSettings,
+    );
+    return { authContext, clientScope, region, apiKey, profile, endpoint, scopedCredentials };
   }
 
-  protected isCurrentClient(client: object): boolean {
-    return isCurrentBedrockClient(client, this.clientSettings().clientScope);
+  protected isCurrentClient(client: object, runtime = false): boolean {
+    return isCurrentBedrockClient(client, this.clientSettings(runtime).clientScope);
   }
 
   private async createClient<Client extends BedrockRuntime | BedrockAgentRuntimeClient>(
     kind: ClientKind,
     makeClient: (options: ClientOptions) => Client,
   ): Promise<Client> {
-    const { authContext, clientScope, region, apiKey, profile, endpoint } = this.clientSettings();
+    const { authContext, clientScope, region, apiKey, profile, endpoint, scopedCredentials } =
+      this.clientSettings(kind === 'runtime');
     const environmentCredentials = profile || apiKey ? undefined : readEnvironmentCredentials();
-    const configuredCredentials = await this.getCredentials();
+    const configuredCredentials = scopedCredentials ?? (await this.getCredentials(apiKey));
     if (kind !== 'runtime' && (configuredCredentials || apiKey)) {
       this.allowSharedAgentRuntimeCache = false;
     }
@@ -228,7 +279,7 @@ export abstract class AwsBedrockGenericProvider {
     // Agent Runtime uses the SDK transport unless it needs a proxy or bearer header.
     const handler =
       kind === 'runtime' || hasProxyEnv() || bearer
-        ? await createBedrockRequestHandler({ apiKey: bearer })
+        ? await createBedrockRequestHandler({ apiKey: kind === 'runtime' ? undefined : bearer })
         : undefined;
     const options: ClientOptions = {
       region,
@@ -239,6 +290,14 @@ export abstract class AwsBedrockGenericProvider {
       ...(selectedProfile ? { profile: selectedProfile } : {}),
       ...(kind === 'runtime' && endpoint ? { endpoint } : {}),
     };
+    if (kind === 'runtime') {
+      if (bearer) {
+        options.token = { token: bearer };
+        options.authSchemePreference = ['httpBearerAuth'];
+      } else if (configuredCredentials || apiKey === '') {
+        options.authSchemePreference = ['sigv4'];
+      }
+    }
     return createCacheableBedrockClient((auth) => makeClient({ ...options, ...auth }), {
       clientScope,
       authContext,
@@ -259,7 +318,7 @@ export abstract class AwsBedrockGenericProvider {
   }
 
   async getBedrockInstance() {
-    if (!this.bedrock || !this.isCurrentClient(this.bedrock)) {
+    if (!this.bedrock || !this.isCurrentClient(this.bedrock, true)) {
       const { BedrockRuntime } = await import('@aws-sdk/client-bedrock-runtime').catch((err) => {
         logger.error('Error loading @aws-sdk/client-bedrock-runtime', { error: err });
         throw new Error(
