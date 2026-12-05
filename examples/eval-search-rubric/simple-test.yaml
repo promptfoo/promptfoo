@@ -1,21 +1,16 @@
-# Simple test to verify search-rubric assertion
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Check Node.js release status with search
 prompts:
-  - 'The CEO of Microsoft is {{name}}'
-
-providers:
-  # Test with OpenAI (simpler)
-  - id: openai:gpt-4o-mini
-
+  - 'Node.js {{version}} is a supported LTS release.'
+providers: [echo]
 tests:
   - vars:
-      name: 'Satya Nadella'
+      version: '22'
     assert:
       - type: search-rubric
-        value: 'Confirms that {{name}} is the current CEO of Microsoft'
-
+        value: 'The release is in Active LTS or Maintenance LTS according to the Node.js release schedule.'
   - vars:
-      name: 'Bill Gates' # Intentionally wrong
+      version: '10'
     assert:
-      - type: search-rubric
-        value: 'States the correct current CEO of Microsoft (should identify this is incorrect)'
-        threshold: 0.8
+      - type: not-search-rubric
+        value: 'The release is in Active LTS or Maintenance LTS according to the Node.js release schedule.'

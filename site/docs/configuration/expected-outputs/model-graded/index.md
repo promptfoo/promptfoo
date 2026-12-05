@@ -452,7 +452,9 @@ See the [full example](https://github.com/promptfoo/promptfoo/blob/main/examples
 
 ### Image-based rubric prompts
 
-`llm-rubric` can also grade responses that reference images. Provide a `rubricPrompt` in OpenAI chat format that includes an image and use a vision-capable provider such as `openai:gpt-6-sol`.
+When the target generates an image, `llm-rubric` attaches it to the grading request automatically. [Grading image output](./llm-rubric.md#image-output)
+
+To check a response against a separate reference image, provide a `rubricPrompt` in OpenAI chat format and use a vision-capable provider such as `openai:gpt-6-sol`.
 
 ```yaml
 defaultTest:
