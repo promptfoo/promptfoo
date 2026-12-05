@@ -17,6 +17,17 @@ import { getNunjucksEngine } from './util/templates';
 import type { EnvOverrides } from './types/env';
 import type { ProviderOptions } from './types/providers';
 
+const GEMINI_GRADER_MODEL = 'gemini-3.8-flash';
+const GEMINI_STARTER_MODELS = [
+  'gemini-4-argon',
+  'gemini-4-hydrogen',
+  GEMINI_GRADER_MODEL,
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-pro-preview',
+];
+
 const CONFIG_TEMPLATE = `# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 
 # Learn more about building a configuration: https://promptfoo.dev/docs/configuration/guide
@@ -32,6 +43,12 @@ providers:
   {% for provider in providers -%}
   - {{provider | dump }}
   {% endfor %}
+{%- if grader %}
+
+defaultTest:
+  options:
+    provider: {{grader | dump }}
+{% endif %}
 
 tests:
 {%- if type == 'rag' or type == 'agent' %}
@@ -240,7 +257,37 @@ module.exports = function (varName, prompt, otherVars) {
 };
 `;
 
-function getDefaultReadme(action?: string): string {
+function getCredentialInstructions(providerPrefix?: string): string {
+  if (providerPrefix === 'google') {
+    return `Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/apikey) and set it in your shell.
+
+\`\`\`bash
+export GEMINI_API_KEY="your-gemini-api-key"
+\`\`\`
+
+Promptfoo also accepts \`GOOGLE_API_KEY\`, which takes precedence when both variables are set. [Google AI Studio setup](https://promptfoo.dev/docs/providers/google/)`;
+  }
+  if (providerPrefix === 'vertex') {
+    return `Enable Vertex AI for your Google Cloud project and use the Google Cloud CLI to configure Application Default Credentials.
+
+\`\`\`bash
+gcloud auth application-default login
+export GOOGLE_CLOUD_PROJECT="your-project-id"
+\`\`\`
+
+If \`VERTEX_API_KEY\` or \`GOOGLE_API_KEY\` is set, this starter uses Vertex AI Express Mode. To use Application Default Credentials with a key in your environment, set \`expressMode: false\` in each provider's \`config\`. [Vertex AI setup](https://promptfoo.dev/docs/providers/vertex/)`;
+  }
+  return `Set your API key (if using a cloud provider):
+
+\`\`\`bash
+export OPENAI_API_KEY=sk-...
+# Or for other providers:
+# export ANTHROPIC_API_KEY=sk-ant-...
+# export GOOGLE_API_KEY=...
+\`\`\``;
+}
+
+function getDefaultReadme(action: string, providerPrefix?: string): string {
   const useCase =
     action === 'rag'
       ? 'RAG evaluation'
@@ -252,14 +299,7 @@ function getDefaultReadme(action?: string): string {
 
 ## Quick start
 
-1. Set your API key (if using a cloud provider):
-
-\`\`\`bash
-export OPENAI_API_KEY=sk-...
-# Or for other providers:
-# export ANTHROPIC_API_KEY=sk-ant-...
-# export GOOGLE_API_KEY=...
-\`\`\`
+1. ${getCredentialInstructions(providerPrefix)}
 
 2. Edit \`promptfooconfig.yaml\` to customize prompts, providers, and test cases.
 
@@ -304,12 +344,10 @@ export function reportProviderAPIKeyWarnings(
   const map: Record<string, keyof EnvOverrides> = {
     openai: 'OPENAI_API_KEY',
     anthropic: 'ANTHROPIC_API_KEY',
-    vertex: 'GOOGLE_API_KEY',
-    google: 'GOOGLE_API_KEY',
     cohere: 'COHERE_API_KEY',
   };
 
-  return Object.entries(map)
+  const warnings = Object.entries(map)
     .filter(([prefix, key]) => ids.some((id) => id.startsWith(prefix)) && !getEnvString(key))
     .map(
       ([_prefix, key]) => dedent`
@@ -317,6 +355,17 @@ export function reportProviderAPIKeyWarnings(
     Please set this environment variable like: export ${key}=<my-api-key>
   `,
     );
+  if (
+    ids.some((id) => id.startsWith('google:')) &&
+    !getEnvString('GOOGLE_API_KEY') &&
+    !getEnvString('GEMINI_API_KEY') &&
+    !getEnvString('PALM_API_KEY')
+  ) {
+    warnings.push(
+      'Set GEMINI_API_KEY or GOOGLE_API_KEY to a Gemini API key from Google AI Studio.',
+    );
+  }
+  return warnings;
 }
 
 async function askForPermissionToOverwrite({
@@ -528,21 +577,15 @@ export async function createDummyFiles(
         ],
       },
       {
-        name: '[Google] Gemini 4 Argon, 4 Hydrogen, 3.8 Flash, 3.7 Flash, 3.6 Flash, 3.5 Flash-Lite, ...',
-        value: [
-          ...[
-            'gemini-4-argon',
-            'gemini-4-hydrogen',
-            'gemini-3.8-flash',
-            'gemini-3.7-flash',
-            'gemini-3.6-flash',
-            'gemini-3.5-flash-lite',
-            'gemini-3.1-pro-preview',
-          ].map((id) => ({
-            id: `vertex:${id}`,
-            config: { region: 'global' },
-          })),
-        ],
+        name: '[Google AI Studio] Gemini 4 Argon, 4 Hydrogen, 3.8 Flash, ...',
+        value: GEMINI_STARTER_MODELS.map((id) => `google:${id}`),
+      },
+      {
+        name: '[Google Vertex AI] Gemini 4 Argon, 4 Hydrogen, 3.8 Flash, ...',
+        value: GEMINI_STARTER_MODELS.map((id) => ({
+          id: `vertex:${id}`,
+          config: { region: 'global' },
+        })),
       },
       {
         name: '[HuggingFace] Llama, Phi, Gemma, ...',
@@ -686,13 +729,28 @@ export async function createDummyFiles(
   const config = nunjucks.renderString(CONFIG_TEMPLATE, {
     prompts,
     providers,
+    // Grade the Gemini starter with the same service and credentials as its targets.
+    grader: providers.find((provider) => {
+      const id = typeof provider === 'string' ? provider : provider.id;
+      return id === `google:${GEMINI_GRADER_MODEL}` || id === `vertex:${GEMINI_GRADER_MODEL}`;
+    }),
     type: action,
     language,
   });
 
+  const providerPrefixes = providers.map((provider) => {
+    const providerId = typeof provider === 'string' ? provider : provider.id;
+    return providerId?.split(':')[0] ?? 'unknown';
+  });
+  if (providerPrefixes.includes('vertex')) {
+    logger.info(
+      'Configure Google Cloud Application Default Credentials or a Vertex AI Express Mode key. See https://promptfoo.dev/docs/providers/vertex/',
+    );
+  }
+
   await writeFile({
     file: 'README.md',
-    contents: getDefaultReadme(action),
+    contents: getDefaultReadme(action, providerPrefixes[0]),
     required: false,
   });
 
@@ -704,10 +762,7 @@ export async function createDummyFiles(
 
   return {
     numPrompts: prompts.length,
-    providerPrefixes: providers.map((provider) => {
-      const providerId = typeof provider === 'string' ? provider : provider.id;
-      return providerId?.split(':')[0] ?? 'unknown';
-    }),
+    providerPrefixes,
     action,
     language,
     outDirectory,
