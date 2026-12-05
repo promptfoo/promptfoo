@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import logger from '../../../src/logger';
 import * as genaiTracer from '../../../src/tracing/genaiTracer';
+import { createBedrockTestCache } from '../../factories/moduleMocks';
 import { mockProcessEnv } from '../../util/utils';
 import type { ContentBlock, StopReason } from '@aws-sdk/client-bedrock-runtime';
 
@@ -162,6 +163,7 @@ vi.mock('@aws-sdk/client-bedrock-runtime', async (importOriginal) => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           credentials: vi.fn<any>().mockResolvedValue({
             accessKeyId: 'test-key',
+            secretAccessKey: 'test-secret',
           }),
         },
       };
@@ -3069,31 +3071,28 @@ Third line`;
       }
     });
 
-    it('should set cached flag when returning cached response', async () => {
-      // Import cache utilities to mock them
+    async function enableTestCache() {
       const cacheModule = await import('../../../src/cache');
+      const cache = createBedrockTestCache();
+      cacheSpies.push(
+        vi.spyOn(cacheModule, 'isCacheEnabled').mockReturnValue(true),
+        vi.spyOn(cacheModule, 'getCache').mockResolvedValue(cache as any),
+      );
+      mockSend.mockResolvedValueOnce(
+        createMockConverseResponse('Cached response', {
+          usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 },
+        }),
+      );
+      return cache;
+    }
 
-      // Create a mock cache that returns a cached response
-      const mockCachedResponse = createMockConverseResponse('Cached response', {
-        usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 },
-      });
-
-      const mockCache = {
-        get: vi.fn().mockResolvedValue(JSON.stringify(mockCachedResponse)),
-        set: vi.fn(),
-      } as any;
-
-      // Mock cache to be enabled and return the cached response
-      const isCacheEnabledSpy = vi.spyOn(cacheModule, 'isCacheEnabled').mockReturnValue(true);
-      const getCacheSpy = vi.spyOn(cacheModule, 'getCache').mockResolvedValue(mockCache);
-
-      // Store spies for cleanup
-      cacheSpies.push(isCacheEnabledSpy, getCacheSpy);
-
+    it('should set cached flag when returning cached response', async () => {
+      await enableTestCache();
       const provider = new AwsBedrockConverseProvider('anthropic.claude-3-5-sonnet-20241022-v2:0', {
         config: { region: 'us-east-1' },
       });
 
+      await provider.callApi('Test prompt');
       const result = await provider.callApi('Test prompt');
 
       // Verify the cached flag is set
@@ -3105,26 +3104,13 @@ Third line`;
         total: 150,
       });
 
-      // Verify the mock send was never called (response came from cache)
-      expect(mockSend).not.toHaveBeenCalled();
+      expect(mockSend).toHaveBeenCalledTimes(1);
     });
 
     it('should hash prompt and request fields in the cache key', async () => {
-      const cacheModule = await import('../../../src/cache');
+      const cache = await enableTestCache();
       const prompt = 'PFQA_BEDROCK_CONVERSE_PROMPT_SENTINEL';
       const requestSecret = 'PFQA_BEDROCK_CONVERSE_SECRET_SENTINEL';
-      const mockCachedResponse = createMockConverseResponse('Cached response', {
-        usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 },
-      });
-
-      const mockCache = {
-        get: vi.fn().mockResolvedValue(JSON.stringify(mockCachedResponse)),
-        set: vi.fn(),
-      } as any;
-
-      vi.mocked(cacheModule.isCacheEnabled).mockReturnValueOnce(true);
-      vi.mocked(cacheModule.getCache).mockResolvedValueOnce(mockCache);
-
       const provider = new AwsBedrockConverseProvider('anthropic.claude-3-5-sonnet-20241022-v2:0', {
         config: {
           region: 'us-east-1',
@@ -3134,19 +3120,19 @@ Third line`;
         },
       });
 
+      await provider.callApi(prompt);
       const result = await provider.callApi(prompt);
-
       expect(result.cached).toBe(true);
       expect(result.output).toBe('Cached response');
-      expect(mockSend).not.toHaveBeenCalled();
-      expect(mockCache.get).toHaveBeenCalledTimes(1);
-
-      const cacheKey = mockCache.get.mock.calls[0][0] as string;
-      expect(cacheKey).toContain(
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      const keys = cache.keysWithPrefix(
         'bedrock:converse:anthropic.claude-3-5-sonnet-20241022-v2:0:us-east-1:',
       );
-      expect(cacheKey).not.toContain(prompt);
-      expect(cacheKey).not.toContain(requestSecret);
+      expect(keys).toHaveLength(1);
+      for (const key of cache.entries.keys()) {
+        expect(key).not.toContain(prompt);
+        expect(key).not.toContain(requestSecret);
+      }
     });
   });
 

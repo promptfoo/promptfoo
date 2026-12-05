@@ -20,6 +20,7 @@ import {
 } from '../anthropic/util';
 import { parseChatPrompt } from '../shared';
 import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
+import { prepareClientForCache } from './cacheIdentity';
 import {
   calculateBedrockInvokeModelCost,
   getBedrockRuntimeBillingRegion,
@@ -42,6 +43,12 @@ import type { ClaudeEffort, ClaudeThinkingConfig } from '../anthropic/types';
 // Utility function to coerce string values to numbers
 export const coerceStrToNum = (value: string | number | undefined): number | undefined =>
   value === undefined ? undefined : typeof value === 'string' ? Number(value) : value;
+
+function invokeModelError(err: unknown) {
+  return {
+    error: `Bedrock API invoke model error: ${String(err)}`,
+  };
+}
 
 function getNovaTokenUsage(responseJson: any): TokenUsage {
   const usage = responseJson?.usage;
@@ -2827,16 +2834,21 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
 
     logger.debug('Calling Amazon Bedrock API', { params });
 
-    const cache = await getCache();
+    const store = isCacheEnabled() ? await getCache() : undefined;
     const region = this.getRegion();
+    let prepared;
+    try {
+      prepared = await prepareClientForCache(await this.getBedrockInstance(), store);
+    } catch (err) {
+      return invokeModelError(err);
+    }
+    const { client, cache } = prepared;
     const cacheKey = `bedrock:${this.modelName}:${region}:${createBedrockCacheKeyHash({
-      config: this.config,
       params,
       region,
     })}`;
 
-    if (isCacheEnabled()) {
-      // Try to get the cached response
+    if (cache) {
       const cachedResponse = await cache.get(cacheKey);
       if (cachedResponse) {
         logger.debug(`Returning cached response for ${prompt}: ${cachedResponse}`);
@@ -2850,22 +2862,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
 
     let response;
     try {
-      const bedrockInstance = await this.getBedrockInstance();
-
-      try {
-        const testCredentials = await bedrockInstance.config.credentials?.();
-        logger.debug(
-          `Actual credentials being used: ${
-            testCredentials?.accessKeyId
-              ? `accessKeyId starts with: ${testCredentials.accessKeyId.substring(0, 4)}...`
-              : 'no explicit credentials (using instance metadata)'
-          }`,
-        );
-      } catch (credErr) {
-        logger.debug(`Error getting credentials: ${credErr}`);
-      }
-
-      response = await bedrockInstance.invokeModel({
+      response = await client.invokeModel({
         modelId: this.modelName,
         ...(this.config.guardrailIdentifier
           ? { guardrailIdentifier: String(this.config.guardrailIdentifier) }
@@ -2879,13 +2876,11 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         body: JSON.stringify(params),
       });
     } catch (err) {
-      return {
-        error: `Bedrock API invoke model error: ${String(err)}`,
-      };
+      return invokeModelError(err);
     }
 
     logger.debug(`Amazon Bedrock API response: ${response.body.transformToString()}`);
-    if (isCacheEnabled()) {
+    if (cache && isCacheEnabled()) {
       try {
         await cache.set(cacheKey, new TextDecoder().decode(response.body));
       } catch (err) {
