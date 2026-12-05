@@ -1,6 +1,7 @@
-import type { BedrockConverseConfigInput } from '../../contracts/providerConfig/bedrock';
-
-export type NovaReasoningConfig = NonNullable<BedrockConverseConfigInput['reasoningConfig']>;
+export interface NovaReasoningConfig {
+  type: 'enabled' | 'disabled';
+  maxReasoningEffort?: 'low' | 'medium' | 'high';
+}
 
 export function isHighEffortNovaReasoning(reasoning?: NovaReasoningConfig): boolean {
   return reasoning?.type === 'enabled' && reasoning.maxReasoningEffort === 'high';
