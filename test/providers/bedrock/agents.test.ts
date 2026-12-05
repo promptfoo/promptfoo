@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AwsBedrockAgentsProvider } from '../../../src/providers/bedrock/agents';
 import { sha256 } from '../../../src/util/createHash';
+import { escapeRegExp } from '../../../src/util/text';
 
 const { createNodeHttpHandlerFactory, createBedrockCacheFactory } = await vi.hoisted(
   () => import('../../factories/moduleMocks'),
@@ -12,6 +13,9 @@ const createAgentConfig = () => ({
 
 const mockSend = vi.fn();
 const mockBedrockClient = {
+  config: {
+    credentials: async () => ({ accessKeyId: 'fixture-id', secretAccessKey: 'fixture-secret' }),
+  },
   send: mockSend,
 };
 
@@ -19,7 +23,7 @@ vi.mock('@aws-sdk/client-bedrock-agent-runtime', async (importOriginal) => {
   return {
     ...(await importOriginal()),
     BedrockAgentRuntimeClient: vi.fn().mockImplementation(function () {
-      return mockBedrockClient;
+      return { ...mockBedrockClient };
     }),
     InvokeAgentCommand: vi.fn().mockImplementation(function (params) {
       return params;
@@ -46,7 +50,7 @@ vi.mock(
   createBedrockCacheFactory(mockGet, mockSet, () => mockIsCacheEnabled),
 );
 
-function buildAgentCacheKey({
+function buildAgentCacheKeyPattern({
   agentId,
   agentAliasId,
   prompt,
@@ -79,7 +83,7 @@ function buildAgentCacheKey({
   sessionId?: string;
   sessionState?: Record<string, unknown>;
 }) {
-  return `bedrock-agent:v3:${agentId}:${agentAliasId}:${region}:${sha256(
+  const keyPrefix = `bedrock-agent:v4:${agentId}:${agentAliasId}:${region}:${sha256(
     JSON.stringify({
       prompt,
       actionGroups,
@@ -95,6 +99,7 @@ function buildAgentCacheKey({
       sessionState,
     }),
   )}`;
+  return new RegExp(`^${escapeRegExp(keyPrefix)}:[a-f0-9]{64}$`);
 }
 
 function makeCompletionResponse(output: string) {
@@ -123,6 +128,9 @@ describe('AwsBedrockAgentsProvider', () => {
     mockSet.mockReset();
     mockIsCacheEnabled.mockReset().mockReturnValue(false);
     vi.unstubAllEnvs();
+    vi.stubEnv('AWS_PROFILE', undefined);
+    vi.stubEnv('AWS_ACCESS_KEY_ID', undefined);
+    vi.stubEnv('AWS_SECRET_ACCESS_KEY', undefined);
     vi.stubEnv('AWS_BEDROCK_MAX_RETRIES', '');
     vi.stubEnv('AWS_BEARER_TOKEN_BEDROCK', '');
     vi.stubEnv('HTTPS_PROXY', '');
@@ -234,7 +242,7 @@ describe('AwsBedrockAgentsProvider', () => {
   it('does not replay legacy cached guardrail claims', async () => {
     mockIsCacheEnabled.mockReturnValue(true);
     mockGet.mockImplementation(async (key: string) =>
-      key.startsWith('bedrock-agent:v3:')
+      key.startsWith('bedrock-agent:v4:')
         ? null
         : JSON.stringify({
             output: 'legacy response',
@@ -334,8 +342,8 @@ describe('AwsBedrockAgentsProvider', () => {
     const firstKey = mockGet.mock.calls[0][0];
     const secondKey = mockGet.mock.calls[1][0];
 
-    expect(firstKey).toBe(
-      buildAgentCacheKey({
+    expect(firstKey).toMatch(
+      buildAgentCacheKeyPattern({
         agentId: 'agent-123',
         agentAliasId: 'alias-456',
         prompt,
@@ -433,6 +441,7 @@ describe('AwsBedrockAgentsProvider', () => {
 
     expect(BedrockAgentRuntimeClient).toHaveBeenCalledWith({
       region: 'us-east-1',
+      profile: 'default',
       retryMode: 'adaptive',
       maxAttempts: 10,
     });

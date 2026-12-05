@@ -162,6 +162,7 @@ vi.mock('@aws-sdk/client-bedrock-runtime', async (importOriginal) => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           credentials: vi.fn<any>().mockResolvedValue({
             accessKeyId: 'test-key',
+            secretAccessKey: 'test-secret',
           }),
         },
       };

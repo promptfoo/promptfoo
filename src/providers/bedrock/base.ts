@@ -5,16 +5,27 @@
  * This is extracted to avoid circular dependency issues.
  */
 
-import { createHmac } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 
 import { getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import telemetry from '../../telemetry';
+import { sha256 } from '../../util/createHash';
+import {
+  createCacheableBedrockClient,
+  fingerprintBedrockIdentity,
+  isCurrentBedrockClient,
+} from './cacheIdentity';
 import { resolveBedrockMantleRegion } from './mantle';
-import { createBedrockRequestHandler } from './util';
-import type { BedrockRuntime, GuardrailTrace, Trace } from '@aws-sdk/client-bedrock-runtime';
+import { createBedrockRequestHandler, hasProxyEnv } from './util';
+import type { BedrockAgentRuntimeClient } from '@aws-sdk/client-bedrock-agent-runtime';
+import type {
+  BedrockRuntime,
+  BedrockRuntimeClientConfig,
+  GuardrailTrace,
+  Trace,
+} from '@aws-sdk/client-bedrock-runtime';
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@smithy/types';
 
 import type { EnvOverrides } from '../../types/env';
@@ -33,88 +44,48 @@ export interface BedrockOptions {
   endpoint?: string;
 }
 
-const BEDROCK_CACHE_KEY_HMAC_KEY = 'promptfoo:bedrock:cache-key:v1';
+type ClientKind = 'runtime' | 'agents' | 'knowledgeBase';
+type ClientOptions = Pick<
+  BedrockRuntimeClientConfig,
+  'region' | 'maxAttempts' | 'retryMode' | 'requestHandler' | 'credentials' | 'endpoint' | 'profile'
+>;
 
-function hashBedrockCacheValue(value: unknown) {
-  return createHmac('sha256', BEDROCK_CACHE_KEY_HMAC_KEY)
-    .update(JSON.stringify(value) ?? '')
-    .digest('hex');
-}
-
-function getNonEmptyString(value: unknown): string | undefined {
-  return typeof value === 'string' && value.length > 0 ? value : undefined;
-}
-
-function fingerprintBedrockAuthValue(authSource: string, value: string, index: number) {
-  return createHmac('sha256', value)
-    .update(`${BEDROCK_CACHE_KEY_HMAC_KEY}:${authSource}:${index}`)
-    .digest('hex');
-}
-
-function getBedrockAuthCacheNamespace(authSource: string, values: (string | undefined)[]) {
-  return hashBedrockCacheValue([
-    authSource,
-    ...values.map((value, index) =>
-      value ? fingerprintBedrockAuthValue(authSource, value, index) : undefined,
-    ),
-  ]);
-}
-
-function createBedrockAuthCacheMetadata({ config }: { config: BedrockOptions }) {
-  const bearerConfig = getNonEmptyString(config.apiKey);
-  const bearerEnv = getNonEmptyString(getEnvString('AWS_BEARER_TOKEN_BEDROCK'));
-  const accessKeyId = getNonEmptyString(config.accessKeyId);
-  const secretAccessKey = getNonEmptyString(config.secretAccessKey);
-  const sessionToken = getNonEmptyString(config.sessionToken);
-  const profile = getNonEmptyString(config.profile);
-  const hasExplicitCredentials = Boolean(accessKeyId && secretAccessKey);
-  const authSource = hasExplicitCredentials
-    ? 'explicit-credentials'
-    : bearerConfig
-      ? 'bearer-config'
-      : bearerEnv
-        ? 'bearer-env'
-        : profile
-          ? 'profile'
-          : 'default';
-  const credentialNamespace =
-    authSource === 'bearer-config'
-      ? getBedrockAuthCacheNamespace(authSource, [bearerConfig])
-      : authSource === 'bearer-env'
-        ? getBedrockAuthCacheNamespace(authSource, [bearerEnv])
-        : authSource === 'explicit-credentials'
-          ? getBedrockAuthCacheNamespace(authSource, [accessKeyId, secretAccessKey, sessionToken])
-          : authSource === 'profile'
-            ? getBedrockAuthCacheNamespace(authSource, [profile])
-            : undefined;
-
+// The SDK reads environment credentials lazily and then memoizes them. Capture
+// the tuple together with its selector before any asynchronous client setup.
+function readEnvironmentCredentials(): AwsCredentialIdentity | undefined {
+  const {
+    AWS_ACCESS_KEY_ID: accessKeyId,
+    AWS_SECRET_ACCESS_KEY: secretAccessKey,
+    AWS_SESSION_TOKEN: sessionToken,
+    AWS_CREDENTIAL_EXPIRATION: expiration,
+    AWS_CREDENTIAL_SCOPE: credentialScope,
+    AWS_ACCOUNT_ID: accountId,
+  } = process.env;
+  if (!accessKeyId || !secretAccessKey) {
+    return undefined;
+  }
   return {
-    authSource,
-    credentialNamespace,
-    endpoint: config.endpoint,
-    hasExplicitCredentials,
-    hasSessionToken: hasExplicitCredentials && Boolean(sessionToken),
+    accessKeyId,
+    secretAccessKey,
+    ...(sessionToken && { sessionToken }),
+    ...(expiration && { expiration: new Date(expiration) }),
+    ...(credentialScope && { credentialScope }),
+    ...(accountId && { accountId }),
   };
 }
 
 export function createBedrockCacheKeyHash({
-  config,
+  cacheIdentity,
   params,
   region,
   guardrailHeaders,
 }: {
-  config: BedrockOptions;
+  cacheIdentity: string;
   params: unknown;
   region: string;
   guardrailHeaders?: Pick<BedrockOptions, 'guardrailIdentifier' | 'guardrailVersion' | 'trace'>;
 }) {
-  const authFingerprint = hashBedrockCacheValue(createBedrockAuthCacheMetadata({ config }));
-
-  return `${authFingerprint}:${hashBedrockCacheValue({
-    params,
-    region,
-    guardrailHeaders,
-  })}`;
+  return `${cacheIdentity}:${sha256(JSON.stringify({ params, region, guardrailHeaders }))}`;
 }
 
 export abstract class AwsBedrockGenericProvider {
@@ -122,8 +93,7 @@ export abstract class AwsBedrockGenericProvider {
   env?: EnvOverrides;
   bedrock?: BedrockRuntime;
   config: BedrockOptions;
-  // Agent Runtime clients are reused. Once one sees configured credentials, its
-  // responses cannot safely enter a shared cache, even if the config is later cleared.
+  // Explicitly credentialed Agent Runtime providers opt out for their entire lifetime.
   protected allowSharedAgentRuntimeCache = true;
 
   constructor(
@@ -204,11 +174,12 @@ export abstract class AwsBedrockGenericProvider {
     }
 
     // 3. SSO profile as third priority
-    if (this.config.profile) {
-      logger.debug(`Using SSO profile: ${this.config.profile}`);
+    const profile = this.config.profile;
+    if (profile) {
+      logger.debug(`Using SSO profile: ${profile}`);
       try {
         const { fromSSO } = await import('@aws-sdk/credential-provider-sso');
-        return fromSSO({ profile: this.config.profile });
+        return fromSSO({ profile });
       } catch (err) {
         logger.error(`Error loading @aws-sdk/credential-provider-sso: ${err}`);
         throw new Error(
@@ -222,30 +193,103 @@ export abstract class AwsBedrockGenericProvider {
     return undefined;
   }
 
+  // The SDK memoizes the credential provider and the profile on a client. Rebuild
+  // it when the caller selects another source, even for calls with caching off.
+  private clientSettings() {
+    const { accessKeyId, secretAccessKey, sessionToken, endpoint } = this.config;
+    const explicit = accessKeyId && secretAccessKey;
+    const region = this.getRegion();
+    const apiKey = this.getApiKey();
+    const profile = process.env.AWS_PROFILE;
+    const cacheScope = fingerprintBedrockIdentity(
+      region,
+      endpoint,
+      apiKey,
+      this.config.profile,
+      explicit ? accessKeyId : undefined,
+      explicit ? secretAccessKey : undefined,
+      explicit ? sessionToken : undefined,
+      profile,
+      process.env.AWS_ACCESS_KEY_ID,
+      process.env.AWS_SECRET_ACCESS_KEY,
+      process.env.AWS_SESSION_TOKEN,
+      process.env.AWS_CONFIG_FILE,
+      process.env.AWS_SHARED_CREDENTIALS_FILE,
+      process.env.AWS_ENDPOINT_URL,
+      process.env.AWS_ENDPOINT_URL_BEDROCK_RUNTIME,
+      process.env.AWS_ENDPOINT_URL_BEDROCK_AGENT_RUNTIME,
+    );
+    // Any SDK setting (including role, container and IMDS selectors) can
+    // invalidate a memoized client. Keep unrelated settings out of disk keys.
+    const awsSettings = Object.keys(process.env)
+      .filter((name) => /^AWS_/i.test(name))
+      .sort()
+      .flatMap((name) => [name, process.env[name]]);
+    const clientScope = fingerprintBedrockIdentity(cacheScope, ...awsSettings);
+    return { cacheScope, clientScope, region, apiKey, profile, endpoint };
+  }
+
+  protected isCurrentClient(client: object): boolean {
+    return isCurrentBedrockClient(client, this.clientSettings().clientScope);
+  }
+
+  private async createClient<Client extends BedrockRuntime | BedrockAgentRuntimeClient>(
+    kind: ClientKind,
+    makeClient: (options: ClientOptions) => Client,
+  ): Promise<Client> {
+    const { cacheScope, clientScope, region, apiKey, profile, endpoint } = this.clientSettings();
+    const environmentCredentials = profile || apiKey ? undefined : readEnvironmentCredentials();
+    const configuredCredentials = await this.getCredentials();
+    if (kind !== 'runtime' && (configuredCredentials || apiKey)) {
+      this.allowSharedAgentRuntimeCache = false;
+    }
+    const credentials = configuredCredentials ?? environmentCredentials;
+    // Bind the default profile too so later environment changes cannot change
+    // which profile this client resolves on its first request.
+    const selectedProfile = profile || (!credentials && !apiKey ? 'default' : undefined);
+    const bearer = kind === 'agents' ? undefined : apiKey;
+    // Agent Runtime uses the SDK transport unless it needs a proxy or bearer header.
+    const handler =
+      kind === 'runtime' || hasProxyEnv() || bearer
+        ? await createBedrockRequestHandler({ apiKey: bearer })
+        : undefined;
+    const options: ClientOptions = {
+      region,
+      maxAttempts: getEnvInt('AWS_BEDROCK_MAX_RETRIES', 10),
+      retryMode: 'adaptive',
+      ...(handler ? { requestHandler: handler } : {}),
+      ...(credentials ? { credentials } : {}),
+      ...(selectedProfile ? { profile: selectedProfile } : {}),
+      ...(kind === 'runtime' && endpoint ? { endpoint } : {}),
+    };
+    return createCacheableBedrockClient((auth) => makeClient({ ...options, ...auth }), {
+      clientScope,
+      cacheScope,
+      apiKey: bearer,
+    });
+  }
+
+  protected async createAgentRuntimeClient(kind: 'agents' | 'knowledgeBase') {
+    try {
+      const { BedrockAgentRuntimeClient } = await import('@aws-sdk/client-bedrock-agent-runtime');
+      return this.createClient(kind, (options) => new BedrockAgentRuntimeClient(options));
+    } catch (err) {
+      throw new Error(
+        'The @aws-sdk/client-bedrock-agent-runtime package is required. Please install it: npm install @aws-sdk/client-bedrock-agent-runtime',
+        { cause: err },
+      );
+    }
+  }
+
   async getBedrockInstance() {
-    if (!this.bedrock) {
-      const handler = await createBedrockRequestHandler({ apiKey: this.getApiKey() });
-
-      try {
-        const { BedrockRuntime } = await import('@aws-sdk/client-bedrock-runtime');
-        const credentials = await this.getCredentials();
-
-        const bedrock = new BedrockRuntime({
-          region: this.getRegion(),
-          maxAttempts: getEnvInt('AWS_BEDROCK_MAX_RETRIES', 10),
-          retryMode: 'adaptive',
-          requestHandler: handler,
-          ...(credentials ? { credentials } : {}),
-          ...(this.config.endpoint ? { endpoint: this.config.endpoint } : {}),
-        });
-
-        this.bedrock = bedrock;
-      } catch (err) {
-        logger.error(`Error creating BedrockRuntime: ${err}`);
+    if (!this.bedrock || !this.isCurrentClient(this.bedrock)) {
+      const { BedrockRuntime } = await import('@aws-sdk/client-bedrock-runtime').catch((err) => {
         throw new Error(
           'The @aws-sdk/client-bedrock-runtime package is required as a peer dependency. Please install it in your project or globally.',
+          { cause: err },
         );
-      }
+      });
+      this.bedrock = await this.createClient('runtime', (options) => new BedrockRuntime(options));
     }
     return this.bedrock;
   }
