@@ -139,7 +139,7 @@ export const ANTHROPIC_MODELS = [
     output: 5 / 1e6, // $5 / MTok
   }),
 
-  // NOTE: Claude 2.x models are deprecated and will be retired on July 21, 2025.
+  // Retired July 21, 2025. Keep historical costs.
   ...modelsWithCost(['claude-2.0'], {
     input: 0.008 / 1000,
     output: 0.024 / 1000,
@@ -186,11 +186,6 @@ const ANTHROPIC_COMPATIBILITY_ALIAS_MODELS = [
   ...modelsWithCost(['claude-opus-4-latest'], { input: 15 / 1e6, output: 75 / 1e6 }),
   ...modelsWithCost(['claude-sonnet-4-latest'], { input: 3 / 1e6, output: 15 / 1e6 }),
 ];
-
-export const ANTHROPIC_SHORTHAND_MODEL_IDS = new Set([
-  ...ANTHROPIC_MODELS.map((model) => model.id),
-  ...ANTHROPIC_COMPATIBILITY_ALIAS_MODELS.map((model) => model.id),
-]);
 
 // Model-ID matchers for each Claude family, across Anthropic, Bedrock (incl. the
 // `us.`/`eu.`/`jp.`/`global.` inference-profile prefixes), Vertex, and Azure deployment
@@ -490,21 +485,6 @@ export function isDisabledThinkingRejectedAtEffort(
     hasClaudeCapability(modelId, 'disabledThinkingEffortCapped') &&
     (effort === 'xhigh' || effort === 'max')
   );
-}
-
-/**
- * Whether a bare Anthropic model id has the shape of a Claude model.
- *
- * Used by the `anthropic:<model>` shorthand so a model released after this build still
- * resolves instead of being rejected at config load. Anthropic is the authority on which
- * ids exist and returns a clear `not_found_error` for one that does not, so gating the
- * shorthand on a local catalog only delays that answer to the next promptfoo release.
- *
- * The shape check is what keeps a genuine typo (`anthropic:sonnet-5`) failing at config
- * load with the usage message, rather than surfacing as a request-time 404.
- */
-export function looksLikeClaudeModelId(modelId: string): boolean {
-  return /^claude-[a-z0-9]/i.test(modelId);
 }
 
 /**
@@ -812,7 +792,16 @@ export function parseMessages(messages: string): {
   } catch {
     // Not JSON, parse as plain text below.
   }
-  if (Array.isArray(parsed) && parsed.every((msg) => msg != null)) {
+  if (
+    Array.isArray(parsed) &&
+    parsed.some((msg) => msg?.role) &&
+    parsed.every((msg) =>
+      msg?.role
+        ? ['system', 'developer', 'user', 'assistant', 'tool'].includes(msg.role) &&
+          ('content' in msg || 'tool_calls' in msg || 'tool_call_id' in msg)
+        : Boolean(msg?.thinking),
+    )
+  ) {
     const extractedMessages: Anthropic.MessageParam[] = [];
     const systemMessages = parsed.filter(
       (msg) => msg.role === 'system' || msg.role === 'developer',
@@ -877,6 +866,10 @@ export function parseMessages(messages: string): {
       thinking: parsed.find((msg) => msg.thinking)?.thinking,
     };
   }
+  if (!/^\s*(?:system|user|assistant|thinking):/.test(messages)) {
+    return { extractedMessages: [{ role: 'user', content: [{ type: 'text', text: messages }] }] };
+  }
+
   const lines = messages
     .split('\n')
     .map((line) => line.trim())

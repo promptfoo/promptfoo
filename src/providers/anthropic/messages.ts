@@ -31,6 +31,7 @@ import {
   isCredentialExpired,
 } from './claudeCodeAuth';
 import { AnthropicGenericProvider, hashAnthropicCacheValue } from './generic';
+import { getAnthropicProviderId } from './types';
 import {
   ANTHROPIC_MODELS,
   calculateAnthropicCost,
@@ -69,6 +70,37 @@ import type { AnthropicMessageOptions, ClaudeEffort, ClaudeThinkingConfig } from
 const DEFAULT_MAX_MCP_TOOL_CALLS = 8;
 // Each resume re-sends the turn so far, so a pausing run stops after this many.
 const MAX_PAUSE_TURN_RESUMES = 5;
+
+function outputConfigForScope(scope?: AnthropicMessageOptions) {
+  return {
+    ...(scope && 'effort' in scope && { effort: scope.effort }),
+    ...(scope && 'output_format' in scope && { format: scope.output_format }),
+    ...scope?.output_config,
+  };
+}
+
+function resolveOutputConfig(
+  providerConfig: AnthropicMessageOptions,
+  promptConfig: AnthropicMessageOptions | undefined,
+  extraBody: AnthropicMessageOptions['extra_body'],
+  vars: CallApiContextParams['vars'] | undefined,
+): Anthropic.Messages.OutputConfig | undefined {
+  // extra_body is a raw override of complete top-level fields.
+  if (extraBody && Object.hasOwn(extraBody, 'output_config')) {
+    return extraBody.output_config;
+  }
+  const { format, effort } = {
+    ...outputConfigForScope(providerConfig),
+    ...outputConfigForScope(promptConfig),
+  };
+  if (format === undefined && effort === undefined) {
+    return undefined;
+  }
+  return {
+    ...(format !== undefined && { format: maybeLoadResponseFormatFromExternalFile(format, vars) }),
+    ...(effort !== undefined && { effort }),
+  };
+}
 
 type AnthropicMessageStream = {
   finalMessage(): Promise<Anthropic.Messages.Message>;
@@ -623,6 +655,10 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     }
   }
 
+  id(): string {
+    return getAnthropicProviderId(this.modelName, 'messages');
+  }
+
   toString(): string {
     if (!this.modelName) {
       throw new Error('Anthropic model name is not set. Please provide a valid model name.');
@@ -932,11 +968,13 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     // Combine all tools
     const allTools = [...mcpTools, ...processedConfigTools];
 
-    // Process output_format with external file loading and variable rendering
-    const processedOutputFormat = maybeLoadResponseFormatFromExternalFile(
-      config.output_format,
+    const outputConfig = resolveOutputConfig(
+      this.config,
+      context?.prompt?.config,
+      config.extra_body,
       context?.vars,
     );
+    const processedOutputFormat = outputConfig?.format ?? undefined;
 
     // Newer Claude models are adaptive-only — manual budget-based thinking
     // (`thinking: { type: 'enabled', budget_tokens }`) returns a 400. Translate a
@@ -954,7 +992,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     } = this.resolveModelThinking(
       // Provider config wins over a thinking block embedded in the prompt.
       config.thinking ?? thinking,
-      config.effort,
+      outputConfig?.effort ?? undefined,
       { samplingParamsDeprecated, alwaysOnAdaptiveThinking, modelWarningName },
     );
 
@@ -1056,14 +1094,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       ...(resolvedThinking
         ? { thinking: resolvedThinking as Anthropic.Messages.ThinkingConfigParam }
         : {}),
-      ...(processedOutputFormat || config.effort
-        ? {
-            output_config: {
-              ...(processedOutputFormat ? { format: processedOutputFormat } : {}),
-              ...(config.effort ? { effort: config.effort } : {}),
-            } as Anthropic.Messages.OutputConfig,
-          }
-        : {}),
+      ...(outputConfig ? { output_config: outputConfig } : {}),
       ...(typeof config?.extra_body === 'object' && config.extra_body ? config.extra_body : {}),
     };
 

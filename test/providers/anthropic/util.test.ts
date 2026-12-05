@@ -1041,6 +1041,20 @@ describe('Anthropic utilities', () => {
   });
 
   describe('parseMessages', () => {
+    it.each([
+      '  def f():\r\n    return 1\r\n\r\nprint(f())\n',
+      'Explain this dialogue:\nuser: hello\nassistant: hi',
+      '[1,2,3]',
+      '[]',
+      '[{"role":"reviewer","name":"Sam"}]',
+      '[{"role":"user","name":"Sam"}]',
+      '[{"role":"user","content":"sample"}, {"score":2}]',
+    ])('preserves a literal prompt as one user message: %j', (prompt) => {
+      expect(parseMessages(prompt)).toEqual({
+        extractedMessages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+      });
+    });
+
     it('should parse messages with user and assistant roles', () => {
       const inputMessages = dedent`user: What is the weather?
           assistant: The weather is sunny.`;

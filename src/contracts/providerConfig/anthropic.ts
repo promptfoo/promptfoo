@@ -98,6 +98,15 @@ const ToolChoice = z.union([
   }),
   z.strictObject({ type: z.literal('function'), function: z.strictObject({ name: z.string() }) }),
 ]);
+const Effort = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
+const OutputFormat = z.union([
+  FileReferenceInputSchema,
+  z.strictObject({
+    type: z.literal('json_schema'),
+    schema: z.union([JsonObjectInputSchema, FileReferenceInputSchema]),
+  }),
+]);
+
 export const AnthropicMessagesConfigInputSchema = AnthropicSharedConfigInputSchema.extend({
   max_tokens: z.number().optional(),
   temperature: z.number().optional(),
@@ -105,7 +114,7 @@ export const AnthropicMessagesConfigInputSchema = AnthropicSharedConfigInputSche
   top_k: z.number().optional(),
   stop_sequences: z.array(z.string()).optional(),
   cache_control: CacheControl.nullable().optional(),
-  effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional(),
+  effort: Effort.optional(),
   extra_body: JsonObjectInputSchema.optional(),
   metadata: z.strictObject({ user_id: z.string().nullable().optional() }).optional(),
   service_tier: z.enum(['auto', 'standard_only']).optional(),
@@ -119,14 +128,9 @@ export const AnthropicMessagesConfigInputSchema = AnthropicSharedConfigInputSche
     enabled: z.boolean().describe('Set true to initialize MCP tools'),
   }).optional(),
   max_tool_calls: z.number().int().nonnegative().optional(),
-  output_format: z
-    .union([
-      FileReferenceInputSchema,
-      z.strictObject({
-        type: z.literal('json_schema'),
-        schema: z.union([JsonObjectInputSchema, FileReferenceInputSchema]),
-      }),
-    ])
+  output_format: OutputFormat.optional(),
+  output_config: z
+    .strictObject({ format: OutputFormat.nullish(), effort: Effort.nullish() })
     .optional(),
 }).describe('Serializable Anthropic Messages configuration');
 export const AnthropicCompletionConfigInputSchema = AnthropicSharedConfigInputSchema.omit({
@@ -141,13 +145,55 @@ export const AnthropicCompletionConfigInputSchema = AnthropicSharedConfigInputSc
   })
   .describe('Serializable legacy Anthropic Completions configuration');
 
+const agentPrefixes = ['claude-code', 'claude-agent-sdk'];
+export const legacyCompletionModels = ['claude-2.0', 'claude-2.1'] as const;
+const reserved = [
+  ...agentPrefixes,
+  ...legacyCompletionModels.map((model) => `${model.replace('.', '\\.')}(?::|$)`),
+].join('|');
+// Spell out the case-insensitive prefix so the inferred template literal type
+// stays distinct from the explicit completion ID and works in JSON Schema.
+const ClaudeModel = z.templateLiteral([
+  z.enum(['c', 'C']),
+  z.enum(['l', 'L']),
+  z.enum(['a', 'A']),
+  z.enum(['u', 'U']),
+  z.enum(['d', 'D']),
+  z.enum(['e', 'E']),
+  '-',
+  z.string().regex(/[a-zA-Z0-9][\s\S]*/),
+]);
+
+export function getAnthropicShorthandType(model: string) {
+  if (agentPrefixes.some((prefix) => model.startsWith(prefix))) {
+    return 'agent';
+  }
+  const segment = model.split(':', 1)[0];
+  if (legacyCompletionModels.some((id) => segment === id)) {
+    return 'completion';
+  }
+  return ClaudeModel.safeParse(model).success ? 'messages' : undefined;
+}
+
 export const AnthropicProviderOptionsInputSchema = z.union([
   ProviderOptionsInputFieldsSchema.extend({
-    id: z.templateLiteral(['anthropic:messages:', z.string().regex(/[\s\S]+/)]),
+    id: z.union([
+      z.templateLiteral(['anthropic:messages:', z.string().regex(/[\s\S]+/)]),
+      z
+        .templateLiteral(['anthropic:', ClaudeModel])
+        .and(z.string().regex(new RegExp(`^anthropic:(?!${reserved})`))),
+    ]),
     config: AnthropicMessagesConfigInputSchema.optional(),
   }),
   ProviderOptionsInputFieldsSchema.extend({
-    id: z.templateLiteral(['anthropic:completion:', z.string().regex(/[\s\S]+/)]),
+    id: z.union([
+      z.templateLiteral(['anthropic:completion:', z.string().regex(/[\s\S]+/)]),
+      z.templateLiteral([
+        'anthropic:',
+        z.enum(legacyCompletionModels),
+        z.string().regex(/(?::[\s\S]*)?/),
+      ]),
+    ]),
     config: AnthropicCompletionConfigInputSchema.optional(),
   }),
 ]);

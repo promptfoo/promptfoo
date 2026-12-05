@@ -1480,7 +1480,7 @@ describe('Provider Registry', () => {
       );
       expect(completionProvider).toBeDefined();
 
-      expect(completionProvider.id()).toBe('anthropic:claude-2');
+      expect(completionProvider.id()).toBe('anthropic:completion:claude-2');
 
       const shorthandProvider = await factory!.create(
         'anthropic:claude-3-5-sonnet-20241022',
@@ -1534,6 +1534,23 @@ describe('Provider Registry', () => {
       await expect(
         factory!.create('anthropic:non-existent-model', mockProviderOptions, mockContext),
       ).rejects.toThrow('Unknown Anthropic model type or model name');
+    });
+
+    it.each([
+      ['messages:my-gateway:rev1', 'messages:my-gateway:rev1'],
+      ['messages:claude-sonnet-5', 'claude-sonnet-5'],
+      ['messages:claude-2.1:v1', 'messages:claude-2.1:v1'],
+      ['messages:claude-code', 'messages:claude-code'],
+      ['messages:claude-agent-sdk:custom', 'messages:claude-agent-sdk:custom'],
+      ['messages:claude-code-next', 'messages:claude-code-next'],
+      ['completion:claude-future', 'completion:claude-future'],
+      ['completion:claude-2.0:v1', 'claude-2.0:v1'],
+    ])('reloads the same Anthropic adapter and model for %s', async (route, canonical) => {
+      const provider = await loadApiProvider(`anthropic:${route}`);
+      expect(provider.id()).toBe(`anthropic:${canonical}`);
+      const reloaded = await loadApiProvider(provider.id());
+      expect(reloaded.constructor).toBe(provider.constructor);
+      expect(reloaded).toHaveProperty('modelName', route.slice(route.indexOf(':') + 1));
     });
 
     it('resolves the anthropic shorthand for models not yet in the catalog', async () => {
