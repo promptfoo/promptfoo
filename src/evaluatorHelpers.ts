@@ -389,6 +389,29 @@ function isPlainContainer(value: VarValue): boolean {
 }
 
 /**
+ * Whether a nested value holds at least one `file://` reference.
+ *
+ * Walking this synchronously keeps the common case (no file references at all)
+ * out of the async resolver below: that resolver allocates one promise per
+ * visited node, which is fine for a handful of variables but adds up when a
+ * suite renders structured vars thousands of times.
+ */
+function containsFileReference(value: VarValue): boolean {
+  if (typeof value === 'string') {
+    return value.startsWith('file://');
+  }
+  if (Array.isArray(value)) {
+    return value.some(containsFileReference);
+  }
+  if (isPlainContainer(value)) {
+    return Object.entries(value as Record<string, VarValue>).some(
+      ([key, item]) => key !== '_conversation' && containsFileReference(item),
+    );
+  }
+  return false;
+}
+
+/**
  * Walks a nested object or array and resolves every `file://` string inside it
  * with the same rules as a top-level variable, so a structured variable renders
  * file content instead of the literal path (see #1613).
@@ -484,13 +507,17 @@ export async function renderPrompt(
     }
 
     if (isPlainContainer(value)) {
-      vars[varName] = await resolveNestedReferences(
-        value,
-        varName,
-        basePrompt,
-        provider,
-        loadedMimeTypes,
-      );
+      // Only structured variables that actually reference a file need the async
+      // walk; anything else is left exactly as the caller passed it.
+      if (containsFileReference(value)) {
+        vars[varName] = await resolveNestedReferences(
+          value,
+          varName,
+          basePrompt,
+          provider,
+          loadedMimeTypes,
+        );
+      }
       continue;
     }
 
