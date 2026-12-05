@@ -23,7 +23,7 @@ function isLiveOnlyModel(modelName: string): boolean {
 function validateGoogleModelRoute(
   modelName: string,
   serviceType?: string,
-  allowNativeInteractions = false,
+  developerPrefix?: string,
 ): void {
   if (serviceType === 'responses' || (serviceType === undefined && modelName === 'responses')) {
     throw new Error(
@@ -48,11 +48,10 @@ function validateGoogleModelRoute(
   if (
     modelName === GEMINI_ROBOTICS_STANDARD_MODEL &&
     serviceType !== undefined &&
-    serviceType !== 'chat' &&
-    !(allowNativeInteractions && serviceType === 'interactions')
+    serviceType !== (developerPrefix ? 'interactions' : 'chat')
   ) {
     throw new Error(
-      `Use google:${modelName} for Gemini Interactions or vertex:${modelName} for Vertex GenerateContent.`,
+      `Use ${developerPrefix ?? 'google'}:${modelName} for Gemini Interactions or vertex:${modelName} for global Vertex GenerateContent.`,
     );
   }
 }
@@ -111,15 +110,6 @@ export const googleProviderFactories: ProviderFactory[] = [
       const routedModelName = explicitServiceType
         ? splits.slice(2).join(':')
         : splits.slice(1).join(':');
-      if (
-        explicitServiceType === 'interactions' &&
-        routedModelName === GEMINI_ROBOTICS_STANDARD_MODEL
-      ) {
-        throw new Error(
-          'The Vertex Interactions provider does not support gemini-robotics-er-2-preview. ' +
-            'Use vertex:gemini-robotics-er-2-preview for global Vertex GenerateContent.',
-        );
-      }
       validateGoogleModelRoute(routedModelName, explicitServiceType);
       if (
         explicitServiceType === 'interactions' &&
@@ -210,16 +200,10 @@ export const googleProviderFactories: ProviderFactory[] = [
       if (splits.length >= 3) {
         const serviceType = splits[1];
         const modelName = splits.slice(2).join(':');
-        if (modelName === GEMINI_ROBOTICS_STANDARD_MODEL && serviceType === 'chat') {
-          const providerPrefix = splits[0];
-          throw new Error(
-            `Model "${modelName}" uses the standard Gemini Interactions API and does not support ${providerPrefix}:chat:. Use ${providerPrefix}:${modelName}.`,
-          );
-        }
         if (modelName === 'gemini-3.5-transcribe' && serviceType !== 'interactions') {
           throw new Error(`For file transcription, use ${splits[0]}:${modelName}.`);
         }
-        validateGoogleModelRoute(modelName, serviceType, true);
+        validateGoogleModelRoute(modelName, serviceType, splits[0]);
 
         if (serviceType === 'interactions') {
           if (
