@@ -668,16 +668,20 @@ export class VertexChatProvider extends GoogleGenericProvider {
     return hasApiKey && !explicitlyDisabled && !hasOAuthConfig;
   }
 
-  readonly #interactionCacheNamespace = randomUUID();
+  #interactionCacheNamespace = randomUUID();
+  #lastExpressKey?: string;
 
   /** The cache lookup and the POST on a miss share the same connection. */
   private async getGeminiConnection(signal?: AbortSignal) {
     const headers = await this.getAuthHeaders();
     if (this.isExpressMode()) {
-      const scope = createHmac('sha256', this.#interactionCacheNamespace)
-        .update(headers['x-goog-api-key'] ?? '')
-        .digest('hex');
-      return { headers, scope };
+      // Rotate the namespace on credential changes. Only the random ID enters the cache key.
+      const apiKey = headers['x-goog-api-key'];
+      if (this.#lastExpressKey !== apiKey) {
+        this.#interactionCacheNamespace = randomUUID();
+        this.#lastExpressKey = apiKey;
+      }
+      return { headers, scope: this.#interactionCacheNamespace };
     }
     const client = await waitForPromiseWithAbort(this.getClientWithCredentials(), signal);
     const project = await waitForPromiseWithAbort(this.getProjectId(), signal);
