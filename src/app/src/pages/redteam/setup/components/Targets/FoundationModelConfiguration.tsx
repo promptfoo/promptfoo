@@ -27,7 +27,11 @@ import {
 } from '../constants';
 import { SetupSection } from '../SetupSection';
 import BedrockAuthentication from './BedrockAuthentication';
-import { getGeminiTokenLimit, isGeminiTarget, withGeminiTokenLimit } from './editGeminiTokenLimit';
+import {
+  getGoogleLimitStyle,
+  getGoogleTokenLimit,
+  withGoogleTokenLimit,
+} from './editGoogleTokenLimit';
 import ModelTokenLimitField from './ModelTokenLimitField';
 
 import type { ProviderOptions } from '../../types';
@@ -69,7 +73,7 @@ function resolveTokenLimit(
   const openAiField = mode ? undefined : getOpenAiTokenLimitField(modelId, config);
   const key =
     openAiField ??
-    (isGeminiTarget(modelId) ? 'maxOutputTokens' : undefined) ??
+    (!mode && getGoogleLimitStyle(modelId) ? 'maxOutputTokens' : undefined) ??
     (mode === 'responses' || mode === 'runtime-responses'
       ? 'max_output_tokens'
       : mode === 'runtime-chat' || (mode === 'invoke' && modelId.includes('openai.gpt-oss'))
@@ -217,8 +221,10 @@ const FoundationModelConfiguration = ({
   const hasAlternateTokenLimit = tokenLimitFields.some(
     (field) => field !== tokenLimitKey && selectedTarget.config?.[field] !== undefined,
   );
-  const isGemini = tokenLimitKey === 'maxOutputTokens';
-  const tokenLimit = isGemini ? getGeminiTokenLimit(selectedTarget.config) : flatTokenLimit;
+  const googleStyle = getGoogleLimitStyle(selectedTarget.id);
+  const tokenLimit = googleStyle
+    ? getGoogleTokenLimit(googleStyle, selectedTarget.config)
+    : flatTokenLimit;
   const lastEditedTarget = useRef<{ id: string; providerType: string } | undefined>(undefined);
   const isBedrockHttpApi =
     bedrockApiMode === 'responses' ||
@@ -284,17 +290,22 @@ const FoundationModelConfiguration = ({
     updateProviderId(providerId);
   };
 
-  const updateTokenLimit = (key: string, value: unknown, fields = tokenLimitFields) => {
+  const updateTokenLimit = (
+    key: string,
+    value: unknown,
+    nextStyle: typeof googleStyle,
+    fields = tokenLimitFields,
+  ) => {
     const config =
-      isGemini && key !== 'maxOutputTokens'
-        ? withGeminiTokenLimit(selectedTarget.config, undefined)
+      googleStyle && googleStyle !== nextStyle
+        ? withGoogleTokenLimit(googleStyle, selectedTarget.config, undefined)
         : { ...selectedTarget.config };
     for (const field of [...tokenLimitFields, ...fields]) {
       delete config[field];
     }
     updateCustomTarget(
       'config',
-      key === 'maxOutputTokens' ? withGeminiTokenLimit(config, value) : { ...config, [key]: value },
+      nextStyle ? withGoogleTokenLimit(nextStyle, config, value) : { ...config, [key]: value },
     );
   };
 
@@ -307,12 +318,12 @@ const FoundationModelConfiguration = ({
     const hasCompetingLimit = [...tokenLimitFields, ...destination.fields].some(
       (field) => field !== destination.key && selectedTarget.config?.[field] !== undefined,
     );
-    if (tokenLimitKey !== destination.key || hasCompetingLimit) {
-      const value =
-        destination.key === 'maxOutputTokens'
-          ? (tokenLimit ?? getGeminiTokenLimit(selectedTarget.config))
-          : tokenLimit;
-      updateTokenLimit(destination.key, value, destination.fields);
+    const nextStyle = getGoogleLimitStyle(id);
+    if (tokenLimitKey !== destination.key || hasCompetingLimit || nextStyle !== googleStyle) {
+      const value = nextStyle
+        ? (tokenLimit ?? getGoogleTokenLimit(nextStyle, selectedTarget.config))
+        : tokenLimit;
+      updateTokenLimit(destination.key, value, nextStyle, destination.fields);
     }
     lastEditedTarget.current = { id, providerType };
     updateCustomTarget('id', id);
@@ -797,15 +808,15 @@ const FoundationModelConfiguration = ({
 
             <ModelTokenLimitField
               label={
-                isGemini || tokenLimitKey === 'max_output_tokens'
+                googleStyle || tokenLimitKey === 'max_output_tokens'
                   ? 'Max Output Tokens'
                   : 'Max Tokens'
               }
               min={isBedrock ? 0 : 1}
               value={tokenLimit}
               onChange={(value) => {
-                if (isGemini || hasAlternateTokenLimit) {
-                  updateTokenLimit(tokenLimitKey, value);
+                if (googleStyle || hasAlternateTokenLimit) {
+                  updateTokenLimit(tokenLimitKey, value, googleStyle);
                 } else {
                   updateCustomTarget(tokenLimitKey, value);
                 }

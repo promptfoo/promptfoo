@@ -23,30 +23,66 @@ describe('FoundationModelConfiguration', () => {
     mockUpdateCustomTarget = vi.fn();
   });
 
-  it('moves the effective nested Gemini cap to Vertex Claude without mutating the imported config', async () => {
-    const user = userEvent.setup();
-    const config = {
-      generationConfig: { maxOutputTokens: 24, seed: 5 },
-      passthrough: { generationConfig: { maxOutputTokens: 48, seed: 7 } },
-    };
-    render(
-      <FoundationModelConfiguration
-        selectedTarget={{ id: 'vertex:gemini-3.8-flash', config }}
-        updateCustomTarget={mockUpdateCustomTarget}
-        providerType="vertex"
-      />,
-    );
-    await user.click(screen.getByLabelText(/Model ID/));
-    await user.keyboard('{Control>}a{/Control}');
-    await user.paste('vertex:claude-sonnet-5-5');
-    expect(mockUpdateCustomTarget).toHaveBeenCalledWith('config', {
-      max_tokens: 48,
-      generationConfig: { seed: 5 },
-      passthrough: { generationConfig: { seed: 7 } },
-    });
-    expect(config.generationConfig.maxOutputTokens).toBe(24);
-    expect(config.passthrough.generationConfig.maxOutputTokens).toBe(48);
-  });
+  it.each([
+    ['vertex:claude-sonnet-5-5', 'max_tokens'],
+    ['vertex:meta/llama-4-scout-17b-16e-instruct-maas', 'maxOutputTokens'],
+  ])(
+    'moves the effective nested Gemini cap to %s without mutating the imported config',
+    async (id, field) => {
+      const user = userEvent.setup();
+      const config = {
+        generationConfig: { maxOutputTokens: 24, seed: 5 },
+        passthrough: { generationConfig: { maxOutputTokens: 48, seed: 7 } },
+      };
+      render(
+        <FoundationModelConfiguration
+          selectedTarget={{ id: 'vertex:gemini-3.8-flash', config }}
+          updateCustomTarget={mockUpdateCustomTarget}
+          providerType="vertex"
+        />,
+      );
+      await user.click(screen.getByLabelText(/Model ID/));
+      await user.keyboard('{Control>}a{/Control}');
+      await user.paste(id);
+      expect(mockUpdateCustomTarget).toHaveBeenCalledWith('config', {
+        [field]: 48,
+        generationConfig: { seed: 5 },
+        passthrough: { generationConfig: { seed: 7 } },
+      });
+      expect(config.generationConfig.maxOutputTokens).toBe(24);
+      expect(config.passthrough.generationConfig.maxOutputTokens).toBe(48);
+    },
+  );
+
+  it.each([
+    ['google:gemini-3.8-flash', null],
+    ['vertex:gemini-3.8-flash', null],
+    ['google:interactions:gemini-4-argon', 48],
+    ['google:gemini-3.5-transcribe', 48],
+    ['vertex:meta/llama-4-scout-17b-16e-instruct-maas', 48],
+    ['vertex:chat-bison', 24],
+  ] as const)(
+    'displays the cap that %s uses with a passthrough generation config',
+    async (id, expected) => {
+      const user = userEvent.setup();
+      render(
+        <FoundationModelConfiguration
+          selectedTarget={{
+            id,
+            config: {
+              maxOutputTokens: 24,
+              generationConfig: { maxOutputTokens: 48 },
+              passthrough: { generationConfig: { temperature: 0.5 } },
+            },
+          }}
+          updateCustomTarget={mockUpdateCustomTarget}
+          providerType={id.split(':')[0]}
+        />,
+      );
+      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+      expect(screen.getByLabelText('Max Output Tokens')).toHaveValue(expected);
+    },
+  );
 
   it('should display advanced configuration fields with values from selectedTarget.config and call updateCustomTarget with the correct field and value when changed', async () => {
     const user = userEvent.setup();
