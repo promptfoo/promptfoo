@@ -2,6 +2,7 @@ import crypto from 'crypto';
 
 import { SageMakerRuntimeClient } from '@aws-sdk/client-sagemaker-runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import logger from '../../src/logger';
 
 // Use vi.hoisted to create mock functions that can be used in vi.mock factories
@@ -67,49 +68,34 @@ describe('SageMakerCompletionProvider', () => {
     vi.restoreAllMocks();
   });
 
-  describe('config validation warning', () => {
-    it('does not log an exception thrown by a config accessor', () => {
-      const warnSpy = vi.spyOn(logger, 'warn');
-      const config = {
-        modelType: 'custom' as const,
-        get accessKeyId(): string {
-          throw new Error('synthetic-accessor-secret');
-        },
-      };
-      new SageMakerCompletionProvider('test-endpoint', { config });
-      expect(warnSpy).toHaveBeenCalledWith('Error validating SageMaker config');
-      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('synthetic-accessor-secret');
+  it('reports the invalid option without logging rejected values', () => {
+    const warn = vi.spyOn(logger, 'warn');
+    const config = {
+      accessKeyId: 'private-id',
+      secretAccessKey: 'private-secret',
+      sessionToken: 'private-token',
+      unknownOption: 'private-option',
+    };
+    new SageMakerCompletionProvider('test-endpoint', {
+      config,
+      id: 'sagemaker:custom:test-endpoint',
     });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('unknownOption'));
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private-');
+  });
 
-    it('logs the validation problem without attaching the rejected config', () => {
-      const secretAccessKey = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY';
-      const sessionToken = 'FwoGZXIvYXdzEXAMPLESESSIONTOKEN1234567890';
-      const warnSpy = vi.spyOn(logger, 'warn');
-
-      new SageMakerCompletionProvider('test-endpoint', {
-        config: {
-          modelType: 'custom',
-          region: 'us-east-1',
-          accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
-          secretAccessKey,
-          sessionToken,
-          // The strict schema rejects unknown fields, which can hold arbitrary secrets.
-          unknownOption: 'invalid-config-value-sentinel',
-        } as any,
-      });
-
-      const warningCall = warnSpy.mock.calls.find(([message]) =>
-        String(message).startsWith('Error validating SageMaker config'),
-      );
-      expect(warningCall).toBeDefined();
-      expect(warningCall).toHaveLength(1);
-      const [message] = warningCall!;
-      expect(message).toContain('unknownOption');
-      expect(message).not.toContain('invalid-config-value-sentinel');
-      expect(message).not.toContain(secretAccessKey);
-      expect(message).not.toContain(sessionToken);
-      expect(message).not.toContain('AKIAIOSFODNN7EXAMPLE');
+  it('keeps exceptions from config accessors out of validation warnings', () => {
+    const warn = vi.spyOn(logger, 'warn');
+    const config = {
+      get accessKeyId(): string {
+        throw new z.ZodError([{ code: 'custom', path: [], message: 'private-secret' }]);
+      },
+    };
+    new SageMakerCompletionProvider('test-endpoint', {
+      config,
+      id: 'sagemaker:custom:test-endpoint',
     });
+    expect(warn.mock.calls).toEqual([['Error validating SageMaker config']]);
   });
 
   describe('cache flag behavior', () => {

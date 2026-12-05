@@ -114,12 +114,14 @@ abstract class SageMakerGenericProvider {
     this.env = env;
     this.endpointName = endpointName;
 
-    // Validate the config
     try {
-      SageMakerConfigSchema.parse(config);
-    } catch (error) {
-      const detail = error instanceof z.ZodError ? `\n${z.prettifyError(error)}` : '';
-      logger.warn(`Error validating SageMaker config${detail}`);
+      const { error } = SageMakerConfigSchema.safeParse(config);
+      if (error) {
+        logger.warn(`Error validating SageMaker config\n${z.prettifyError(error)}`);
+      }
+    } catch {
+      // Reading a config property can throw an exception containing credentials.
+      logger.warn('Error validating SageMaker config');
     }
 
     this.config = config ?? {};
