@@ -32,7 +32,6 @@ import {
 } from './claudeCodeAuth';
 import { AnthropicGenericProvider, hashAnthropicCacheValue } from './generic';
 import { parseStructuredClaudeOutput, resolveClaudeOutputConfig } from './outputConfig';
-import { getAnthropicProviderId } from './types';
 import {
   ANTHROPIC_MODELS,
   calculateAnthropicCost,
@@ -359,7 +358,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     modelName: string,
     options: Pick<ProviderOptions<AnthropicMessageOptions>, 'config' | 'id' | 'label' | 'env'> = {},
   ) {
-    super(modelName, options);
+    super(modelName, options, 'messages');
     if (
       (this.constructor as typeof AnthropicMessagesProvider).WARNS_ON_UNKNOWN_MODEL &&
       !AnthropicMessagesProvider.ANTHROPIC_MODELS_NAMES.includes(
@@ -623,10 +622,6 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         is_error: true,
       };
     }
-  }
-
-  id(): string {
-    return getAnthropicProviderId(this.modelName, 'messages');
   }
 
   toString(): string {

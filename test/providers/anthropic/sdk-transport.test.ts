@@ -15,11 +15,7 @@ import { mockProcessEnv } from '../../util/utils';
 
 const servers: Server[] = [];
 
-async function createMessagesServer(
-  status: 200 | 400 | 401,
-  errorPayload?: unknown,
-  text = 'pong',
-) {
+async function createMessagesServer(status: 200 | 400 | 401, reply?: unknown) {
   const requests: {
     method: string | undefined;
     url: string | undefined;
@@ -46,12 +42,12 @@ async function createMessagesServer(
             type: 'message',
             role: 'assistant',
             model: 'claude-sonnet-4-6',
-            content: [{ type: 'text', text }],
+            content: [{ type: 'text', text: reply ?? 'pong' }],
             stop_reason: 'end_turn',
             stop_sequence: null,
             usage: { input_tokens: 3, output_tokens: 1 },
           }
-        : (errorPayload ?? {
+        : (reply ?? {
             type: 'error',
             error: { type: 'authentication_error', message: 'bad key' },
           });
@@ -175,7 +171,7 @@ describe('Anthropic Messages SDK transport', () => {
   it('resolves native output settings and aliases per field through the SDK', async () => {
     const answer = { name: 'John' };
     const text = JSON.stringify(answer);
-    const { baseUrl, requests } = await createMessagesServer(200, undefined, text);
+    const { baseUrl, requests } = await createMessagesServer(200, text);
     const format = {
       type: 'json_schema' as const,
       schema: {
@@ -193,28 +189,29 @@ describe('Anthropic Messages SDK transport', () => {
         thinking: { type: 'disabled' },
       },
     });
-    const call = (config: Record<string, unknown>) =>
-      provider.callApi('Extract a name', {
+    const check = async (
+      config: Record<string, unknown>,
+      expected: unknown,
+      output: unknown = answer,
+    ) => {
+      const result = await provider.callApi('Extract a name', {
         prompt: { raw: 'Extract a name', label: 'test', config },
         vars: {},
       });
-    expect((await call({})).output).toEqual(answer);
-    expect(requests[0].body).toMatchObject({ output_config: { format, effort: 'medium' } });
-
-    expect((await call({ effort: 'high' })).output).toEqual(answer);
-    expect(requests[1].body).toMatchObject({ output_config: { format, effort: 'high' } });
-
-    expect((await call({ output_config: { effort: 'max' } })).output).toEqual(answer);
-    expect(requests[2].body).toMatchObject({ output_config: { format, effort: 'max' } });
-    expect(requests[2].body).not.toHaveProperty('thinking');
-
-    expect((await call({ output_config: { format: null } })).output).toBe(text);
-    expect(requests[3].body).toMatchObject({ output_config: { format: null, effort: 'medium' } });
-
-    expect(
-      (await call({ output_format: undefined, extra_body: { output_config: { format } } })).output,
-    ).toEqual(answer);
-    expect(requests[4].body).toHaveProperty('output_config', { format });
+      const body = requests.at(-1)?.body;
+      expect(body).toHaveProperty('output_config', expected);
+      expect(result.output).toEqual(output);
+      return body;
+    };
+    await check({}, { format, effort: 'medium' });
+    await check({ effort: 'high' }, { format, effort: 'high' });
+    const body = await check({ output_config: { effort: 'max' } }, { format, effort: 'max' });
+    expect(body).not.toHaveProperty('thinking');
+    await check({ output_config: { format: null } }, { format: null, effort: 'medium' }, text);
+    await check(
+      { output_format: undefined, extra_body: { output_config: { format } } },
+      { format },
+    );
   });
 
   it('sends a request and parses a response through the installed SDK', async () => {

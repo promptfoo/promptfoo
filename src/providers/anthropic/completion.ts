@@ -9,7 +9,7 @@ import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import { AnthropicGenericProvider, hashAnthropicCacheValue } from './generic';
-import { getAnthropicProviderId, legacyCompletionModels } from './types';
+import { legacyCompletionModels } from './types';
 import { formatLegacyCompletionPrompt } from './util';
 
 import type { ProviderResponse } from '../../types/index';
@@ -65,11 +65,7 @@ export class AnthropicCompletionProvider extends AnthropicGenericProvider {
       'config' | 'id' | 'label' | 'env'
     > = {},
   ) {
-    super(modelName, options);
-  }
-
-  id(): string {
-    return getAnthropicProviderId(this.modelName, 'completion');
+    super(modelName, options, 'completion');
   }
 
   async callApi(prompt: string): Promise<ProviderResponse> {

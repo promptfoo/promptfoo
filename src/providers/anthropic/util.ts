@@ -789,9 +789,7 @@ export function parseMessages(messages: string): {
 } {
   let parsed;
   try {
-    parsed = messages.trimStart().startsWith('- role:')
-      ? parseChatPrompt(messages, undefined)
-      : JSON.parse(messages);
+    parsed = parseChatPrompt<unknown>(messages, undefined);
   } catch {
     // Fall through to the historical role syntax and plain text.
   }
@@ -880,11 +878,11 @@ export function parseMessages(messages: string): {
   let system: Anthropic.TextBlockParam[] | undefined;
   let thinking: Anthropic.ThinkingConfigParam | undefined;
   const extractedMessages: Anthropic.MessageParam[] = [];
-  let currentRole: 'user' | 'assistant' | null = null;
+  let currentRole: 'user' | 'assistant' = 'user';
   let currentContent: string[] = [];
 
   const pushMessage = () => {
-    if (currentRole && currentContent.length > 0) {
+    if (currentContent.length > 0) {
       extractedMessages.push({
         role: currentRole,
         content: [{ type: 'text', text: currentContent.join('\n') }],
@@ -906,11 +904,7 @@ export function parseMessages(messages: string): {
       pushMessage();
       currentRole = line.startsWith('user:') ? 'user' : 'assistant';
       currentContent.push(line.slice(line.indexOf(':') + 1).trim());
-    } else if (currentRole) {
-      currentContent.push(line);
     } else {
-      // If no role is set, assume it's a user message
-      currentRole = 'user';
       currentContent.push(line);
     }
   }

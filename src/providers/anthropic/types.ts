@@ -10,12 +10,6 @@ import type { OpenAIToolChoice } from '../shared';
 
 export { getAnthropicShorthandType, legacyCompletionModels };
 
-export function getAnthropicProviderId(model: string, api: 'messages' | 'completion') {
-  return getAnthropicShorthandType(model) === api
-    ? `anthropic:${model}`
-    : `anthropic:${api}:${model}`;
-}
-
 // Keep the public config names while using the SDK's version-specific fields.
 export type WebFetchToolConfig = Anthropic.Messages.WebFetchTool20250910;
 export type WebFetchToolConfig20260209 = Anthropic.Messages.WebFetchTool20260209;
