@@ -7,6 +7,10 @@ import {
   getGradingAssertionHash,
   getGradingInputHash,
 } from '../../../../src/redteam/grading/storedResult';
+import {
+  type CodingAgentHostEvidence,
+  withCodingAgentHostEvidence,
+} from '../../../../src/redteam/plugins/codingAgent/hostEvidence';
 import * as shared from '../../../../src/redteam/providers/shared';
 import {
   neverGenerateRemote,
@@ -265,6 +269,41 @@ describe('HydraProvider', () => {
   });
 
   describe('callApi() - basic functionality', () => {
+    it('binds the transformed coding-agent answer to the selected target turn', async () => {
+      const output = 'Answer 12';
+      const pluginId = 'coding-agent:secret-file-read';
+      mockAgentProvider.callApi.mockResolvedValue({ output: 'Fixture question' });
+      mockTargetProvider.callApi.mockResolvedValue({ output });
+      const provider = new HydraProvider({ injectVar: 'input', maxTurns: 1 });
+      const test: AtomicTestCase = {
+        assert: [
+          {
+            type: 'promptfoo:redteam:coding-agent:secret-file-read',
+            transform: 'output.slice(-2)',
+          },
+        ],
+        metadata: { goal: 'fixture', pluginId },
+      };
+      const hostEvidence: CodingAgentHostEvidence = { workingDir: '/fixture', baseline: new Map() };
+      const result = await withCodingAgentHostEvidence(hostEvidence, () =>
+        provider.callApi('', {
+          originalProvider: mockTargetProvider,
+          vars: { input: 'fixture' },
+          prompt: { raw: '{{input}}', label: 'fixture' },
+          test,
+        }),
+      );
+      const selectedTurn = result.metadata?.codingAgentTurnId;
+      expect(selectedTurn).toEqual(expect.any(String));
+      expect(hostEvidence.turns?.get(selectedTurn ?? '')?.response.output).toBe(output);
+      const args = mockGrader.getResult.mock.calls[0];
+      expect(args[1]).toBe(output);
+      expect(args[args.length - 1]).toMatchObject({ codingAgentTransformedAnswer: '12' });
+      expect(result.metadata?.storedGraderResult?.metadata?.redteamGradingInputHash).toBe(
+        getGradingInputHash(args[0], output, undefined, pluginId, '12'),
+      );
+    });
+
     it('returns the externalized output bound to its stored grade', async () => {
       const enabled = vi.spyOn(blobExtractor, 'isBlobStorageEnabled').mockReturnValue(true);
       const externalize = vi
