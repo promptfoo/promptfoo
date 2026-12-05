@@ -157,10 +157,10 @@ vi.mock('../../src/redteam/remoteGeneration', async (importOriginal) => {
 describe('Provider Registry', () => {
   describe('Google Cloud OpenAI Responses', () => {
     it.each([
-      ...VERTEX_RESPONSES_SHORTHAND_IDS.map((id) => [id]),
-      ['vertex:gpt-6-luna', 'Google preview'],
-      ['vertex:responses:gpt-6-luna', 'Google preview'],
-    ])('uses Vertex Responses for %s and preserves its identity', async (id, alias?: string) => {
+      ...VERTEX_RESPONSES_SHORTHAND_IDS.map((id) => ({ id, alias: undefined })),
+      { id: 'vertex:gpt-6-luna', alias: 'Google preview' },
+      { id: 'vertex:responses:gpt-6-luna', alias: 'Google preview' },
+    ])('uses Vertex Responses for $id and preserves its identity', async ({ id, alias }) => {
       const provider = await loadApiProvider(id, {
         options: { id: alias, config: { projectId: 'test-project' } },
       });
