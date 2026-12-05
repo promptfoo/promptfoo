@@ -102,7 +102,9 @@ describe('hasWebSearchCapability', () => {
     ['anthropic:messages:claude-opus-4-6', undefined, false],
     ['custom:my-model', {}, false],
   ])('infers search on %s with config %j as %s', (id, config, expected) => {
-    expect(hasWebSearchCapability({ id: () => id, config, callApi: vi.fn() })).toBe(expected);
+    expect(
+      hasWebSearchCapability({ id: () => id, config, callApi: vi.fn<ApiProvider['callApi']>() }),
+    ).toBe(expected);
   });
 
   it.each([
@@ -195,7 +197,7 @@ describe('hasWebSearchCapability', () => {
     const provider = {
       id: () => 'anthropic:messages:claude-opus-5',
       config: { tools: [{ type, name: 'web_search' }] },
-      callApi: vi.fn(),
+      callApi: vi.fn<ApiProvider['callApi']>(),
     };
     expect(hasWebSearchCapability(provider)).toBe(expected);
   });
