@@ -27,7 +27,7 @@ The explicit Interactions selector also supports `gemini-3.6-flash`, `gemini-3.5
 
 ### Stored conversations
 
-On shorthand, independent Interactions requests send `store: false`. The explicit `:interactions:` selector uses Google's storage default when you omit `store`. Set `store: false` for independent evals on that selector. [Google's storage policy](https://aistudio.google.com/docs/interactions-overview#data-storage)
+On shorthand, independent Interactions requests send `store: false`. The explicit `:interactions:` selector uses Google's storage default when you omit `store`. Set `store: false` for independent evals on that selector. [Google's storage policy](https://aistudio.google.com/docs/interactions-overview#data-storage-retention)
 
 To continue a conversation, set `store: true` on the first request and pass the returned `metadata.interactionId` as `previousInteractionId` on the follow-up. Stored turns bypass promptfoo's local cache. Promptfoo reports an error before submission if a stored turn also requires GenerateContent.
 
