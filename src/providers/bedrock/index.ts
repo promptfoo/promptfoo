@@ -2892,7 +2892,6 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
 
       response = await bedrockInstance.invokeModel({
         modelId: this.modelName,
-        ...(ergoTier ? { serviceTier: ergoTier } : {}),
         ...(this.config.guardrailIdentifier
           ? { guardrailIdentifier: String(this.config.guardrailIdentifier) }
           : {}),
@@ -2902,6 +2901,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         ...(this.config.trace ? { trace: this.config.trace } : {}),
         accept: 'application/json',
         contentType: 'application/json',
+        ...(ergoTier ? { serviceTier: ergoTier } : {}),
         body: JSON.stringify(params),
       });
     } catch (err) {
@@ -3005,7 +3005,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
               )
             : tokenUsage.prompt;
       const serviceTier = ergo
-        ? (response.serviceTier ?? ergoTier)
+        ? (response.serviceTier ?? output.service_tier ?? ergoTier)
         : grok47
           ? (output.service_tier ?? grokTier)
           : undefined;

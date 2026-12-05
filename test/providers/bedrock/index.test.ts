@@ -4102,12 +4102,17 @@ describe('AwsBedrockCompletionProvider', () => {
   );
 
   it.each([
-    ['global.amazon.ergo-1.0', 0.01131],
-    ['us.amazon.ergo-1.0', 0.012441],
-    ['arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/team-eval', undefined],
+    ['global.amazon.ergo-1.0', 'default', 0.01131],
+    ['us.amazon.ergo-1.0', undefined, 0.012441],
+    ['global.amazon.ergo-1.0', 'priority', undefined],
+    [
+      'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/team-eval',
+      'flex',
+      undefined,
+    ],
   ] as const)(
-    'invokes Ergo with native token and service tier options for %s',
-    async (modelId, expectedCost) => {
+    'invokes Ergo with native options for %s and prices the reported tier %s',
+    async (modelId, servedTier, expectedCost) => {
       const config = {
         region: 'us-east-1',
         ...(modelId.startsWith('arn:') ? { inferenceModelType: 'ergo' } : {}),
@@ -4121,6 +4126,7 @@ describe('AwsBedrockCompletionProvider', () => {
       const provider = new AwsBedrockCompletionProvider(modelId, { config });
       const json = JSON.stringify({
         choices: [{ message: { content: 'READY', reasoning_content: 'Checking the result.' } }],
+        service_tier: servedTier,
         usage: {
           prompt_tokens: 10_000,
           completion_tokens: 1000,
