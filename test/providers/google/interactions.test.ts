@@ -596,6 +596,24 @@ describe('GoogleInteractionsProvider', () => {
     expect(body.generation_config?.tool_choice).not.toBe('none');
   });
 
+  it.each([
+    [{ tool_choice: 'none' }, {}, false],
+    [{}, { generationConfig: { toolChoice: 'none' } }, false],
+    [{ tool_choice: 'auto' }, { generation_config: { tool_choice: { mode: 'none' } } }, false],
+    [{ tool_choice: 'none' }, { generation_config: { tool_choice: 'auto' } }, true],
+  ])(
+    'uses the effective native tool choice for search grading (%j, %j)',
+    (generationConfig, passthrough, expected) => {
+      const provider = new GoogleInteractionsProvider('gemini-4-argon', {
+        config: {
+          generationConfig: { maxOutputTokens: 256, ...generationConfig },
+          passthrough: { tools: [{ type: 'google_search' }], ...passthrough },
+        },
+      });
+      expect(provider.hasWebSearchCapability()).toBe(expected);
+    },
+  );
+
   it.each(
     [
       { name: 'generationConfig', config: { generationConfig: { tool_choice: 'none' } } },
