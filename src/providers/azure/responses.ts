@@ -247,9 +247,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     const loadedTools = config.tools
       ? await maybeLoadToolsFromExternalFile(config.tools, context?.vars)
       : undefined;
-    const tools = Array.isArray(loadedTools)
-      ? loadedTools.map((tool) => flattenResponseTool(tool))
-      : loadedTools;
+    const tools = Array.isArray(loadedTools) ? loadedTools.map(flattenResponseTool) : loadedTools;
     const toolChoice =
       typeof config.tool_choice === 'object' &&
       config.tool_choice?.type === 'function' &&

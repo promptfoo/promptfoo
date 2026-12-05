@@ -67,14 +67,16 @@ function resolveTokenLimit(
   mode?: BedrockApiMode,
   modelId = '',
   config?: ProviderOptions['config'],
+  operation: 'edit' | 'switch' = 'edit',
 ) {
   const openAiField = mode ? undefined : getOpenAiTokenLimitField(modelId, config);
   if (!openAiField && modelId !== 'openai:chat' && /^openai:(?:ft:|[^:]+$)/.test(modelId)) {
     // The server selects the endpoint for these IDs. Preserve imported caps when editing
     // and use the portable max_tokens alias when switching from another model.
     const fields = OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS;
-    const editKey = fields.find((field) => config?.[field] !== undefined) ?? 'max_tokens';
-    return { key: 'max_tokens', editKey, fields, value: config?.[editKey] };
+    const source = fields.find((field) => config?.[field] !== undefined) ?? 'max_tokens';
+    const key = operation === 'switch' ? 'max_tokens' : source;
+    return { key, fields, value: config?.[source] };
   }
   const key =
     openAiField ??
@@ -94,7 +96,7 @@ function resolveTokenLimit(
   const source = fields.find((field) =>
     mode === 'converse' ? config?.[field] != null : config?.[field] !== undefined,
   );
-  return { key, editKey: key, fields, value: source === undefined ? undefined : config?.[source] };
+  return { key, fields, value: source === undefined ? undefined : config?.[source] };
 }
 
 const BEDROCK_API_HELP: Record<BedrockApiMode, string> = {
@@ -212,7 +214,7 @@ const FoundationModelConfiguration = ({
   const bedrockRoute = isBedrock ? getBedrockTextRoute(selectedTarget.id || 'bedrock:') : undefined;
   const [bedrockApiMode, setBedrockApiMode] = useState(bedrockRoute?.apiMode);
   const {
-    editKey: tokenLimitKey,
+    key: tokenLimitKey,
     fields: tokenLimitFields,
     value: tokenLimit,
   } = resolveTokenLimit(
@@ -301,6 +303,7 @@ const FoundationModelConfiguration = ({
       apiMode,
       getBedrockModelFromId(id),
       selectedTarget.config,
+      'switch',
     );
     const hasCompetingLimit = [...tokenLimitFields, ...destination.fields].some(
       (field) => field !== destination.key && selectedTarget.config?.[field] !== undefined,

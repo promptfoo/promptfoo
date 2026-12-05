@@ -18,7 +18,7 @@ import { mockProcessEnv } from '../../../util/utils';
 import type { AssertionParams } from '../../../../src/types/index';
 
 describe('OpenAI Responses results for migrated Chat defaults', () => {
-  const provider = new OpenAiResponsesProvider('gpt-4.1', {
+  const provider = new OpenAiResponsesProvider('gpt-5.5', {
     ...createApiKeyOptions(),
     preserveChatDefaults: true,
   });
@@ -71,6 +71,28 @@ describe('OpenAI Responses results for migrated Chat defaults', () => {
       latencyMs: 120,
       guardrails: { flagged: false },
     });
+  });
+
+  it('keeps hosted activity in raw and includes reasoning summaries when requested', async () => {
+    const data = createCompletedResponse('{"answer":42}', 10, 20);
+    const output = [
+      { type: 'reasoning', summary: [{ text: 'Computed answer' }] },
+      { type: 'web_search_call', action: { type: 'search', query: 'answer' } },
+      ...data.output,
+    ];
+    vi.mocked(cache.fetchWithCache).mockResolvedValue(createMockFetchResponse({ ...data, output }));
+    const call = (config: Record<string, unknown>) =>
+      provider.callApi('Answer in JSON', {
+        vars: {},
+        prompt: { raw: 'Answer in JSON', label: 'test', config },
+      });
+    const result = await call({
+      response_format: { type: 'json_schema', schema: { type: 'object' } },
+    });
+    expect(result).toMatchObject({ output: { answer: 42 }, raw: { output } });
+    expect((await call({ reasoning: { summary: 'auto' } })).output).toBe(
+      'Reasoning: Computed answer\n{"answer":42}',
+    );
   });
 
   it.each(['', 'Looking up results'])(

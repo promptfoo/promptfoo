@@ -1751,7 +1751,7 @@ function transcriptionModelsWithCost(
   return ids.map((id) => ({ id, cost: { ...cost } }));
 }
 
-export function flattenResponseTool<T>(
+function flattenTool<T>(
   tool: T,
   migratedKind?: 'definition' | 'choice',
 ): T | Record<string, unknown> {
@@ -1763,7 +1763,7 @@ export function flattenResponseTool<T>(
       return {
         ...rest,
         ...allowed,
-        tools: allowed.tools.map((choice) => flattenResponseTool(choice, 'choice')),
+        tools: allowed.tools.map((choice) => flattenTool(choice, 'choice')),
       };
     }
   }
@@ -1781,4 +1781,23 @@ export function flattenResponseTool<T>(
     flattened.strict ??= false;
   }
   return flattened;
+}
+
+export function flattenResponseTool<T>(tool: T) {
+  return flattenTool(tool);
+}
+
+export function getResponseToolFields(
+  fields: { tools?: unknown; tool_choice?: unknown },
+  fromChat = false,
+) {
+  const { tools, tool_choice } = fields;
+  return {
+    ...(Array.isArray(tools) && {
+      tools: tools.map((tool) => flattenTool(tool, fromChat ? 'definition' : undefined)),
+    }),
+    ...(tool_choice
+      ? { tool_choice: flattenTool(tool_choice, fromChat ? 'choice' : undefined) }
+      : {}),
+  };
 }

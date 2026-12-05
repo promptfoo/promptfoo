@@ -3,6 +3,7 @@ import { maybeLoadFromExternalFile, maybeLoadToolsFromExternalFile } from '../..
 import { renderVarsInObject } from '../../util/render';
 import { normalizeResponsesInput } from '../responses/input';
 import { parseChatPrompt, waitForPromiseWithAbort } from '../shared';
+import { OpenAiChatOnlyRequestError } from './routing';
 
 import type { VarValue } from '../../types/shared';
 
@@ -50,10 +51,21 @@ function isFileReference(value: unknown): value is string {
   return typeof value === 'string' && value.startsWith('file://');
 }
 
-export class OpenAiChatOnlyRequestError extends Error {
-  constructor() {
-    super('This request requires Chat Completions. Use openai:chat:<model>.');
+export function getResponsesTextFormat(
+  format: PreparedOpenAiResponseFormat | undefined,
+  fromChat = false,
+) {
+  if (format?.type !== 'json_schema') {
+    return { type: format?.type === 'json_object' ? 'json_object' : 'text' };
   }
+  const nested = format.json_schema;
+  return {
+    type: 'json_schema',
+    name: nested?.name || format.name || 'response_schema',
+    schema: format.schema || nested?.schema,
+    strict: fromChat && nested ? (nested.strict ?? false) : true,
+    ...(fromChat && nested?.description !== undefined && { description: nested.description }),
+  };
 }
 
 /** Translate tool history carried in a Chat message into individual Responses input items. */

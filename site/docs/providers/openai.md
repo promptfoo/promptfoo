@@ -1200,7 +1200,7 @@ For shorthand IDs moving from Chat to Responses, Promptfoo accepts plain text an
 
 On these IDs, settings such as local `mcp`, `functionToolCallbacks`, `functions`, `stop`, `seed`, or a legacy output limit below 16 tokens select Chat Completions. Promptfoo also checks the prompt before sending the request and uses Chat for named messages, legacy `role: function` replies, or Chat-specific prompt settings. To verify the endpoint, check `openai.api.type` in the [trace](/docs/tracing/#example-trace-output).
 
-Migrated shorthand IDs return function calls in Chat format for existing assertions. The provider's `raw` field contains the Responses object, so read `raw.output` items in transforms that previously read `raw.choices`. Use `openai:responses:<model>` for native [Responses tool output](#using-tools).
+On migrated shorthand IDs, assertions receive the assistant's answer and function calls in Chat format. Hosted tool activity is available in `raw.output`, alongside the full list of Responses items. Update transforms that read `raw.choices` to use `raw.output`. Use `openai:responses:<model>` for native [Responses tool output](#using-tools).
 
 Migrated shorthand IDs, built-in OpenAI graders, and the suggestions provider default to `store: false` for stateless requests. With `previous_response_id`, `passthrough.conversation`, or `background: true`, storage follows OpenAI's default (`true`, subject to account data controls). The explicit Responses route and shorthand IDs that already used Responses, such as `openai:gpt-6-sol`, also use OpenAI's default. Set `config.store` explicitly to choose [storage behavior](#responses-specific-configuration-options).
 

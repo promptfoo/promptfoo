@@ -81,9 +81,8 @@ import { OpenAiEmbeddingProvider } from './openai/embedding';
 import { OpenAiImageProvider } from './openai/image';
 import { OpenAiModerationProvider } from './openai/moderation';
 import { OpenAiRealtimeProvider } from './openai/realtime';
-import { OpenAiResponsesProvider } from './openai/responses';
+import { createOpenAiTextProvider, OpenAiResponsesProvider } from './openai/responses';
 import { shouldDefaultToOpenAiResponses } from './openai/routing';
-import { createOpenAiTextProvider } from './openai/text';
 import { OpenAiTtsProvider } from './openai/tts';
 import {
   assertOpenAiApiModel,

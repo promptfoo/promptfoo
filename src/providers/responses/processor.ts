@@ -220,7 +220,7 @@ export class ResponsesProcessor {
       throw new Error('Invalid response format: Missing output array');
     }
 
-    let result = '';
+    const chunks: string[] = [];
     const pendingToolOutputs: string[] = [];
     const toolCalls: ChatCompletionMessageToolCall[] = [];
     let refusal = '';
@@ -234,9 +234,17 @@ export class ResponsesProcessor {
         continue;
       }
 
-      const call = context.preserveChatDefaults && !context.multiAgent && asChatToolCall(item);
-      if (call) {
-        toolCalls.push(call);
+      // Chat consumers grade assistant output. Hosted activity stays in raw.
+      if (
+        context.preserveChatDefaults &&
+        !context.multiAgent &&
+        item.type !== 'message' &&
+        item.type !== 'reasoning'
+      ) {
+        const call = asChatToolCall(item);
+        if (call) {
+          toolCalls.push(call);
+        }
         continue;
       }
 
@@ -253,11 +261,7 @@ export class ResponsesProcessor {
         refusal = processed.content || '';
         isRefusal = true;
       } else if (processed.content) {
-        if (result) {
-          result += '\n' + processed.content;
-        } else {
-          result = processed.content;
-        }
+        chunks.push(processed.content);
       }
 
       // Collect annotations
@@ -267,7 +271,7 @@ export class ResponsesProcessor {
     }
 
     return {
-      result: result || pendingToolOutputs.join('\n'),
+      result: (chunks.length ? chunks : pendingToolOutputs).join('\n'),
       toolCalls,
       refusal,
       isRefusal,

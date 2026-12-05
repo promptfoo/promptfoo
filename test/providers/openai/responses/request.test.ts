@@ -10,7 +10,7 @@ import { createMockFetchResponse } from '../../mockProviderResponses';
 // module-under-test import below. See ./setup.ts for details.
 import './setup';
 
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as cache from '../../../../src/cache';
 import cliState from '../../../../src/cliState';
 import { loadApiProvider } from '../../../../src/providers';
@@ -90,24 +90,42 @@ function mockBackgroundCreateAndPoll(
 }
 
 describe('Responses requests through migrated OpenAI shorthand', () => {
+  const endpoint = 'https://api.openai.com/v1/responses';
+  const chatEndpoint = 'https://api.openai.com/v1/chat/completions';
+  const load = (config: Record<string, unknown> = {}, model = 'gpt-4.1') =>
+    loadApiProvider(`openai:${model}`, { options: { config: { apiKey: 'test-key', ...config } } });
+
+  function reply(text = 'responses') {
+    vi.mocked(cache.fetchWithCache).mockImplementation(async (url) =>
+      createMockFetchResponse(
+        String(url).endsWith('/responses')
+          ? createCompletedResponse(text, 10, 20)
+          : createChatCompletion('chat'),
+      ),
+    );
+  }
+
+  function requests() {
+    return vi.mocked(cache.fetchWithCache).mock.calls.map(([url, options]) => ({
+      url,
+      body: JSON.parse(options?.body as string),
+      authorization: new Headers(options?.headers).get('authorization'),
+    }));
+  }
+
+  beforeEach(() => reply());
+
   it('sends a YAML conversation, function tools, and a JSON schema to /responses', async () => {
     const schema = { type: 'object', properties: { result: { type: 'string' } } };
     const definition = { name: 'search', parameters: schema };
     const format = { name: 'answer', description: 'Search results', schema };
-    const provider = await loadApiProvider('openai:gpt-4.1', {
-      options: {
-        config: {
-          apiKey: 'test-key',
-          max_tokens: 256,
-          tools: [{ type: 'function', function: definition }],
-          tool_choice: { type: 'function', function: { name: 'search' } },
-          response_format: { type: 'json_schema', json_schema: format },
-        },
-      },
+    const provider = await load({
+      max_tokens: 256,
+      tools: [{ type: 'function', function: definition }],
+      tool_choice: { type: 'function', function: { name: 'search' } },
+      response_format: { type: 'json_schema', json_schema: format },
     });
-    vi.mocked(cache.fetchWithCache).mockResolvedValue(
-      createMockFetchResponse(createCompletedResponse('{"result":"done"}', 10, 20)),
-    );
+    reply('{"result":"done"}');
     const result = await provider.callApi(`
 - role: system
   content: Search this file
@@ -125,9 +143,9 @@ describe('Responses requests through migrated OpenAI shorthand', () => {
   tool_call_id: call_1
   content: done`);
     expect(result.output).toEqual({ result: 'done' });
-    const [url, options] = vi.mocked(cache.fetchWithCache).mock.calls[0];
-    expect(url).toBe('https://api.openai.com/v1/responses');
-    expect(JSON.parse(options?.body as string)).toEqual({
+    const [{ url, body }] = requests();
+    expect(url).toBe(endpoint);
+    expect(body).toEqual({
       model: 'gpt-4.1',
       store: false,
       temperature: 0,
@@ -209,22 +227,17 @@ describe('Responses requests through migrated OpenAI shorthand', () => {
     const selection = {
       tool_choice: { type: 'allowed_tools', allowed_tools: { mode: 'required', tools } },
     };
-    const provider = await loadApiProvider('openai:gpt-5.5', {
-      options: {
-        config: {
-          apiKey: 'test-key',
-          tools,
-          ...(source === 'config' ? selection : { passthrough: selection }),
-        },
+    const provider = await load(
+      {
+        tools,
+        ...(source === 'config' ? selection : { passthrough: selection }),
       },
-    });
-    vi.mocked(cache.fetchWithCache).mockResolvedValue(
-      createMockFetchResponse(createCompletedResponse('done', 10, 20)),
+      'gpt-5.5',
     );
     await provider.callApi('test');
-    const [url, options] = vi.mocked(cache.fetchWithCache).mock.calls[0];
-    expect(url).toBe('https://api.openai.com/v1/responses');
-    expect(JSON.parse(options?.body as string).tool_choice).toEqual({
+    const [{ url, body }] = requests();
+    expect(url).toBe(endpoint);
+    expect(body.tool_choice).toEqual({
       type: 'allowed_tools',
       mode: 'required',
       tools: [
@@ -239,12 +252,7 @@ describe('Responses requests through migrated OpenAI shorthand', () => {
     [{ stop: ['END'] }, { role: 'user', content: 'hello' }],
     [{ max_tokens: 5 }, { role: 'user', content: 'hello' }],
   ])('dispatches only the prompt requiring Chat to Chat (%j, %j)', async (config, message) => {
-    const provider = await loadApiProvider('openai:gpt-4.1', {
-      options: { config: { apiKey: 'test-key', temperature: 0.3 } },
-    });
-    vi.mocked(cache.fetchWithCache)
-      .mockResolvedValueOnce(createMockFetchResponse(createChatCompletion('chat')))
-      .mockResolvedValueOnce(createMockFetchResponse(createCompletedResponse('responses', 10, 20)));
+    const provider = await load({ temperature: 0.3 });
     const prompt = JSON.stringify([message]);
     const response = await provider.callApi(
       prompt,
@@ -256,12 +264,9 @@ describe('Responses requests through migrated OpenAI shorthand', () => {
     );
     expect(response.output).toBe('chat');
     expect((await provider.callApi('hello')).output).toBe('responses');
-    const calls = vi.mocked(cache.fetchWithCache).mock.calls;
-    expect(calls.map(([url]) => url)).toEqual([
-      'https://api.openai.com/v1/chat/completions',
-      'https://api.openai.com/v1/responses',
-    ]);
-    expect(JSON.parse(calls[0][1]?.body as string)).toMatchObject({
+    const calls = requests();
+    expect(calls.map(({ url }) => url)).toEqual([chatEndpoint, endpoint]);
+    expect(calls[0].body).toMatchObject({
       model: 'gpt-4.1',
       messages: [message],
       temperature: 0.3,
@@ -272,36 +277,20 @@ describe('Responses requests through migrated OpenAI shorthand', () => {
 
   it('uses Chat for a short inherited limit and honors an explicit Responses limit', async () => {
     setOpenAiEnv({ OPENAI_MAX_TOKENS: '1' });
-    const provider = await loadApiProvider('openai:gpt-4.1', {
-      options: { config: { apiKey: 'test-key' } },
-    });
-    vi.mocked(cache.fetchWithCache)
-      .mockResolvedValueOnce(createMockFetchResponse(createChatCompletion()))
-      .mockResolvedValueOnce(createMockFetchResponse(createCompletedResponse('test', 10, 20)));
+    const provider = await load();
     await provider.callApi('test');
     await provider.callApi('test', {
       vars: {},
       prompt: { raw: 'test', label: 'test', config: { max_output_tokens: 32 } },
     });
-    const [[chat, chatRequest], [responses, responsesRequest]] = vi.mocked(cache.fetchWithCache)
-      .mock.calls;
-    expect(chat).toBe('https://api.openai.com/v1/chat/completions');
-    expect(JSON.parse(chatRequest?.body as string).max_tokens).toBe(1);
-    expect(responses).toBe('https://api.openai.com/v1/responses');
-    expect(JSON.parse(responsesRequest?.body as string).max_output_tokens).toBe(32);
+    expect(requests()).toMatchObject([
+      { url: chatEndpoint, body: { max_tokens: 1 } },
+      { url: endpoint, body: { max_output_tokens: 32 } },
+    ]);
   });
 
   it('routes preloaded shorthand using each concurrent evaluation environment', async () => {
-    const provider = await loadApiProvider('openai:gpt-4.1', {
-      options: { config: { apiKey: 'test-key' } },
-    });
-    vi.mocked(cache.fetchWithCache).mockImplementation(async (url) =>
-      createMockFetchResponse(
-        String(url).endsWith('/responses')
-          ? createCompletedResponse('responses', 10, 20)
-          : createChatCompletion('chat'),
-      ),
-    );
+    const provider = await load();
     const call = () => provider.callApi('test');
     const results = await Promise.all([
       cliState.withEnv({ OPENAI_BASE_URL: 'https://gateway.example/v1' }, call),
@@ -309,12 +298,7 @@ describe('Responses requests through migrated OpenAI shorthand', () => {
       cliState.withEnv({ OPENAI_API_HOST: 'eu.api.openai.com' }, call),
     ]);
     expect(results.map(({ output }) => output)).toEqual(['chat', 'chat', 'responses']);
-    const requests = Object.fromEntries(
-      vi
-        .mocked(cache.fetchWithCache)
-        .mock.calls.map(([url, options]) => [url, JSON.parse(options?.body as string)]),
-    );
-    expect(requests).toMatchObject({
+    expect(Object.fromEntries(requests().map(({ url, body }) => [url, body]))).toMatchObject({
       'https://gateway.example/v1/chat/completions': { model: 'gpt-4.1' },
       'https://api.openai.com/v1/chat/completions': { presence_penalty: 0.3 },
       'https://eu.api.openai.com/v1/responses': { input: 'test' },
@@ -322,28 +306,17 @@ describe('Responses requests through migrated OpenAI shorthand', () => {
   });
 
   it('uses updated provider credentials and options on later Chat calls', async () => {
-    const provider = await loadApiProvider('openai:gpt-4.1');
-    vi.mocked(cache.fetchWithCache).mockResolvedValue(
-      createMockFetchResponse(createChatCompletion()),
-    );
+    const provider = await load();
     provider.config = { apiKey: 'first-key', stop: 'END' };
     await provider.callApi('test');
     provider.config.stop = 'DONE';
     await provider.callApi('test');
     provider.config = { apiKey: 'second-key', stop: 'FIN' };
     await provider.callApi('test');
-    const requests = vi
-      .mocked(cache.fetchWithCache)
-      .mock.calls.map(([url, options]) => [
-        url,
-        new Headers(options?.headers).get('authorization'),
-        JSON.parse(options?.body as string).stop,
-      ]);
-    const endpoint = 'https://api.openai.com/v1/chat/completions';
-    expect(requests).toEqual([
-      [endpoint, 'Bearer first-key', 'END'],
-      [endpoint, 'Bearer first-key', 'DONE'],
-      [endpoint, 'Bearer second-key', 'FIN'],
+    expect(requests()).toMatchObject([
+      { url: chatEndpoint, authorization: 'Bearer first-key', body: { stop: 'END' } },
+      { url: chatEndpoint, authorization: 'Bearer first-key', body: { stop: 'DONE' } },
+      { url: chatEndpoint, authorization: 'Bearer second-key', body: { stop: 'FIN' } },
     ]);
   });
 

@@ -61,12 +61,26 @@ function findOpenAiShorthandOutputLimit(config?: object) {
   return undefined;
 }
 
-export function getOpenAiShorthandOutputLimit(config?: object) {
-  return findOpenAiShorthandOutputLimit(config)?.value;
+export class OpenAiChatOnlyRequestError extends Error {
+  constructor() {
+    super('This request requires Chat Completions. Use openai:chat:<model>.');
+  }
+}
+
+export function resolveShorthandOutputLimit(
+  provider: object,
+  prompt: object | undefined,
+  fallback: number | undefined,
+) {
+  const limit = findOpenAiShorthandOutputLimit(prompt) ?? findOpenAiShorthandOutputLimit(provider);
+  if (!limit && isOpenAiShortOutputLimit(fallback)) {
+    throw new OpenAiChatOnlyRequestError();
+  }
+  return limit ? limit.value : fallback;
 }
 
 /** Responses requires at least 16 output tokens. Chat allows shorter answers. */
-export function isOpenAiShortOutputLimit(limit: unknown): boolean {
+function isOpenAiShortOutputLimit(limit: unknown): boolean {
   return typeof limit === 'number' && limit < 16;
 }
 
