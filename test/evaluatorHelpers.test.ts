@@ -427,6 +427,20 @@ describe('evaluatorHelpers', () => {
       expect(fs.readFileSync).not.toHaveBeenCalled();
     });
 
+    it('should not substitute placeholders inside a structured value the model produced', async () => {
+      const saved = markRuntimeVar({ result: '{{ secret }}' });
+
+      const renderedPrompt = await renderPrompt(
+        toPrompt('[{{ saved.result }}]'),
+        { saved, secret: 'DO-NOT-INLINE' },
+        {},
+      );
+
+      // The register carries model output: a placeholder in it is text the model
+      // wrote, not a reference for promptfoo to expand.
+      expect(renderedPrompt).toBe('[{{ secret }}]');
+    });
+
     it('should keep an own __proto__ key when rebuilding a nested variable', async () => {
       const vars = {
         payload: JSON.parse('{"__proto__": {"marker": true}, "report": "file://data/report.txt"}'),
@@ -983,6 +997,32 @@ describe('evaluatorHelpers', () => {
       const result = resolveVariables(variables);
 
       expect(result.reports).toEqual(Array(6).fill({ report: 'REPORT-BODY' }));
+    });
+
+    it('should keep a skipped payload opaque when it holds a known placeholder', () => {
+      const variables = {
+        secret: 'DO-NOT-INLINE',
+        payload: '{{ secret }}',
+        data: { attack: '{{ payload }}' },
+      };
+
+      const result = resolveVariables(variables, ['payload']);
+
+      // The leaf now holds the payload verbatim. `secret` is a real variable, but
+      // expanding it would reach inside the injected text and defeat the skip.
+      expect(result.data).toEqual({ attack: '{{ secret }}' });
+      expect(result.payload).toBe('{{ secret }}');
+    });
+
+    it('should leave a register the model produced untouched', () => {
+      const saved = markRuntimeVar({ result: '{{ secret }}' });
+      const variables = { secret: 'DO-NOT-INLINE', saved };
+
+      const result = resolveVariables(variables);
+
+      // Same object, tag included: a register is data, not a template.
+      expect(result.saved).toBe(saved);
+      expect((result.saved as Record<string, VarValue>).result).toBe('{{ secret }}');
     });
 
     it('should keep resolving siblings of a leaf that references a skipped var', () => {
