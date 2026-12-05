@@ -24,20 +24,7 @@ This assertion will use a language model to grade the output based on the specif
 
 ## How it works
 
-Under the hood, `llm-rubric` uses a model to evaluate the output based on the criteria you provide. By default, it uses different models depending on which API keys are available:
-
-- **OpenAI API key**: `gpt-5`
-- **Codex/ChatGPT login**: `openai:codex-sdk` when the Codex SDK package is installed, Codex is signed in, and no higher-priority API credentials are set
-- **Anthropic API key**: `claude-sonnet-5`
-- **Google AI Studio API key**: `gemini-2.5-pro` (GEMINI_API_KEY, GOOGLE_API_KEY, or PALM_API_KEY)
-- **Google Vertex credentials**: `gemini-2.5-pro` (service account credentials)
-- **Mistral API key**: `mistral-large-latest`
-- **GitHub token**: `openai/gpt-5`
-- **Azure credentials**: Your configured Azure GPT deployment
-
-You can override this by setting the `provider` option (see below).
-
-Codex/ChatGPT login fallback is text-only. Assertions that need embeddings or moderation still require an API-key-backed provider override.
+`llm-rubric` sends your criteria and the output to the selected text grader. Promptfoo chooses the default grader based on the available credentials. [Grader selection order and models](./index.md#overriding-the-llm-grader)
 
 When a judge needs to inspect files or use coding-agent tools as part of grading, use [`agent-rubric`](/docs/configuration/expected-outputs/model-graded/agent-rubric). Although an agent provider can also be supplied to `llm-rubric`, `agent-rubric` makes the capability intentional, validates that the grader is an agent runtime, and uses an agent-oriented safety prompt.
 
@@ -108,7 +95,7 @@ tests:
 
 ## Overriding the LLM grader
 
-By default, `llm-rubric` uses `gpt-5` for grading. You can override this in several ways:
+To use a particular judge across environments, pin the grader for a run, suite, test, or assertion.
 
 1. Using the `--grader` CLI option:
 
