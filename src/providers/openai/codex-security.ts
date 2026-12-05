@@ -4,6 +4,7 @@ import path from 'path';
 import dedent from 'dedent';
 import semverSatisfies from 'semver/functions/satisfies.js';
 import { z } from 'zod';
+import manifest from '../../../package.json' with { type: 'json' };
 import { resolveAgenticWorkingDir } from '../agentic-utils';
 import { providerRegistry } from '../providerRegistry';
 import {
@@ -39,7 +40,7 @@ export const CODEX_SECURITY_OPERATIONS = [
   'validation',
 ] as const;
 
-const CODEX_SECURITY_SDK_VERSION_RANGE = '>=0.2.0 <0.9.0';
+const CODEX_SECURITY_SDK_VERSION_RANGE = manifest.peerDependencies['@openai/codex-security'];
 
 const ReasoningEffortSchema = z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 
@@ -168,6 +169,19 @@ function parseConfig(
     throw configError(parsed.error);
   }
   return parsed.data;
+}
+
+async function ensureScanHelperDefault(sdk: CodexSecurityModule): Promise<void> {
+  if (!semverSatisfies(sdk.VERSION, '>=0.3.0')) {
+    return;
+  }
+  // tsx unwraps this SDK's marked CommonJS helper before the SDK reads its
+  // default export to finalize a scan. Drop this adapter when our minimum
+  // supported SDK exports the helper without the __esModule marker.
+  const helper = await importModule(path.join(await sdk.bundledPluginRoot(), 'mcp/helpers.mjs'));
+  if (helper.__esModule === true && !('default' in helper)) {
+    Object.defineProperty(helper, 'default', { value: helper });
+  }
 }
 
 async function loadCodexSecurity(): Promise<CodexSecurityModule> {
@@ -369,6 +383,9 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
       }
 
       const module = await loadCodexSecurity();
+      if (operation !== 'validation') {
+        await ensureScanHelperDefault(module);
+      }
       if (cleanupGeneration !== this.cleanupGeneration) {
         return { error: 'Codex Security operation was interrupted by cleanup.' };
       }
