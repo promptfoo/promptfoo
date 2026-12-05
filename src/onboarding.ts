@@ -52,7 +52,9 @@ gcloud auth application-default login
 export GOOGLE_CLOUD_PROJECT="your-project-id"
 \`\`\`
 
-If \`VERTEX_API_KEY\` or \`GOOGLE_API_KEY\` is set, this starter uses Vertex AI Express Mode. To use Application Default Credentials with a key in your environment, set \`expressMode: false\` under \`config\` for each target in \`providers\` and for the grader in \`defaultTest.options.provider\`. [Vertex AI setup](https://promptfoo.dev/docs/providers/vertex/)`,
+If \`VERTEX_API_KEY\` or \`GOOGLE_API_KEY\` is set, this starter uses Vertex AI Express Mode. To use Application Default Credentials with a key in your environment, set \`expressMode: false\` under \`config\` for each target in \`providers\` and for the grader in \`defaultTest.options.provider\`.
+
+Remove any models your account cannot access from \`providers\`. If your account lacks \`${GEMINI_GRADER_MODEL}\`, set \`defaultTest.options.provider.id\` to an available \`vertex:\` Gemini text model for grading. [Vertex AI setup](https://promptfoo.dev/docs/providers/vertex/)`,
   },
 ];
 
