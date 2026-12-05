@@ -1,8 +1,8 @@
 import { Buffer } from 'node:buffer';
 import { Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import logger from '../../logger';
-import { sleepWithAbort } from '../../util/time';
 import { encodePcmToWav } from '../pcm';
 import { AwsBedrockGenericProvider } from './base';
 import { novaParseMessages } from './util';
@@ -141,7 +141,7 @@ async function* encodeInputEvents(events: Readable, signal: AbortSignal) {
       }
       yield encode({ event: { audioInput: { ...audio, content } } });
       try {
-        await sleepWithAbort(30, signal);
+        await delay(30, undefined, { signal });
       } catch {
         break;
       }
