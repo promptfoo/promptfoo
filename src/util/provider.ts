@@ -1,5 +1,5 @@
 import { isApiProvider, isProviderOptions, type TestCase } from '../types';
-import { canonicalizeProviderId, normalizeProviderRef } from './providerRef';
+import { canonicalizeProviderId, configuredProviderIds, normalizeProviderRef } from './providerRef';
 import { sanitizeUrl } from './sanitizer';
 
 import type { ApiProvider } from '../types/providers';
@@ -74,44 +74,24 @@ export function sanitizeProviderIdForLog(providerId: string): string {
 
 /**
  * Checks if a provider reference matches a given provider.
- * Supports exact matching and wildcard patterns.
+ * Labels, configured IDs and runtime IDs support exact, wildcard and namespace matches.
  */
 export function doesProviderRefMatch(ref: string, provider: ApiProvider): boolean {
-  const label = provider.label;
-  const id = provider.id();
-
-  // Canonicalize the reference for file/exec providers
+  const prefix = ref.endsWith('*') ? ref.slice(0, -1) : `${ref}:`;
+  const matches = (value: string) => value === ref || value.startsWith(prefix);
+  if (typeof provider.label === 'string' && provider.label && matches(provider.label)) {
+    return true;
+  }
   const canonicalRef = canonicalizeProviderId(ref);
-  const canonicalId = canonicalizeProviderId(id);
-
-  // Exact label match
-  if (label && label === ref) {
-    return true;
-  }
-
-  // Exact ID match (raw and canonicalized)
-  if (id === ref || canonicalId === canonicalRef) {
-    return true;
-  }
-
-  // Wildcard match: 'openai:*' matches 'openai:gpt-4', etc.
-  if (ref.endsWith('*')) {
-    const prefix = ref.slice(0, -1);
-    if (label?.startsWith(prefix) || id.startsWith(prefix) || canonicalId.startsWith(prefix)) {
-      return true;
-    }
-  }
-
-  // Legacy prefix match: 'openai' matches 'openai:gpt-4'
-  if (
-    label?.startsWith(`${ref}:`) ||
-    id.startsWith(`${ref}:`) ||
-    canonicalId.startsWith(`${ref}:`)
-  ) {
-    return true;
-  }
-
-  return false;
+  const matchesId = (id: string) => {
+    const canonicalId = canonicalizeProviderId(id);
+    return matches(id) || canonicalId === canonicalRef || canonicalId.startsWith(prefix);
+  };
+  const id = provider.id();
+  const configuredId = configuredProviderIds.get(provider);
+  return (
+    matchesId(id) || (configuredId !== undefined && configuredId !== id && matchesId(configuredId))
+  );
 }
 
 /**

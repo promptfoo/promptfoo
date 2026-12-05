@@ -13,6 +13,7 @@ import {
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import {
+  configuredProviderIds,
   isProviderConfigFileReference,
   loadProviderConfigsFromFile,
   normalizeProviderRef,
@@ -292,6 +293,7 @@ async function createApiProvider(
       const ret = await cliState.withEnv(mergedEnv, () =>
         factory.create(renderedProviderPath, providerOptions, { ...context, env: mergedEnv }),
       );
+      configuredProviderIds.set(ret, renderedId ?? renderedProviderPath);
       ret.transform = options.transform;
       ret.delay = options.delay;
       ret.inputs = options.inputs;
