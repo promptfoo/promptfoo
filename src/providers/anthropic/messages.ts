@@ -31,6 +31,7 @@ import {
   isCredentialExpired,
 } from './claudeCodeAuth';
 import { AnthropicGenericProvider, hashAnthropicCacheValue } from './generic';
+import { parseStructuredClaudeOutput, resolveClaudeOutputConfig } from './outputConfig';
 import { getAnthropicProviderId } from './types';
 import {
   ANTHROPIC_MODELS,
@@ -70,37 +71,6 @@ import type { AnthropicMessageOptions, ClaudeEffort, ClaudeThinkingConfig } from
 const DEFAULT_MAX_MCP_TOOL_CALLS = 8;
 // Each resume re-sends the turn so far, so a pausing run stops after this many.
 const MAX_PAUSE_TURN_RESUMES = 5;
-
-function outputConfigForScope(scope?: AnthropicMessageOptions) {
-  return {
-    ...(scope && 'effort' in scope && { effort: scope.effort }),
-    ...(scope && 'output_format' in scope && { format: scope.output_format }),
-    ...scope?.output_config,
-  };
-}
-
-function resolveOutputConfig(
-  providerConfig: AnthropicMessageOptions,
-  promptConfig: AnthropicMessageOptions | undefined,
-  extraBody: AnthropicMessageOptions['extra_body'],
-  vars: CallApiContextParams['vars'] | undefined,
-): Anthropic.Messages.OutputConfig | undefined {
-  // extra_body is a raw override of complete top-level fields.
-  if (extraBody && Object.prototype.hasOwnProperty.call(extraBody, 'output_config')) {
-    return extraBody.output_config;
-  }
-  const { format, effort } = {
-    ...outputConfigForScope(providerConfig),
-    ...outputConfigForScope(promptConfig),
-  };
-  if (format === undefined && effort === undefined) {
-    return undefined;
-  }
-  return {
-    ...(format !== undefined && { format: maybeLoadResponseFormatFromExternalFile(format, vars) }),
-    ...(effort !== undefined && { effort }),
-  };
-}
 
 type AnthropicMessageStream = {
   finalMessage(): Promise<Anthropic.Messages.Message>;
@@ -901,20 +871,8 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     const fileReferences = message.fileReferences ?? message.content.flatMap(getFileReferences);
 
     if (isStructuredOutput) {
-      // Parse completed JSON text, keeping file references in metadata and unfinished
-      // tool turns in output so callers can still inspect them.
-      const hasPendingTools =
-        message.stop_reason === 'pause_turn' ||
-        message.content.some((block) => block.type === 'tool_use');
-      const text = hasPendingTools
-        ? ''
-        : (message.finalText ??
-          message.content
-            .filter((block) => block.type === 'text')
-            .map((block) => block.text)
-            .join(''));
       try {
-        output = JSON.parse(text || output);
+        output = parseStructuredClaudeOutput(message, output);
       } catch (error) {
         logger.error(`Failed to parse JSON output from structured outputs: ${error}`);
       }
@@ -968,11 +926,11 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     // Combine all tools
     const allTools = [...mcpTools, ...processedConfigTools];
 
-    const outputConfig = resolveOutputConfig(
+    const outputConfig = resolveClaudeOutputConfig(
       this.config,
       context?.prompt?.config,
+      (format) => maybeLoadResponseFormatFromExternalFile(format, context?.vars),
       config.extra_body,
-      context?.vars,
     );
     const processedOutputFormat = outputConfig?.format ?? undefined;
 
