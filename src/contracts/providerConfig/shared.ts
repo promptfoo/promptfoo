@@ -6,6 +6,13 @@ import { InputsInputSchema } from '../shared.js';
 export const JsonObjectInputSchema = z.record(z.string(), z.json());
 export const FileReferenceInputSchema = z.templateLiteral(['file://', z.string().regex(/[\s\S]+/)]);
 
+// The loader renders variables first. Any literal prefix before the expression
+// must still be able to form a file:// URL; only the runtime knows the final path.
+export const ToolReferenceInputSchema = z.union([
+  FileReferenceInputSchema,
+  z.string().regex(/^(?:f|fi|fil|file|file:|file:\/)?\{\{\s*[^\s}][\s\S]*?\}\}/),
+]);
+
 // Recognize references the loader can render before dispatch. Do not try to
 // evaluate Nunjucks expressions or their filters during authoring.
 export const envExpression = /\{\{(?=[^{}]*\benv(?:\.\w|\[['"]))[^{}]+\}\}/;
