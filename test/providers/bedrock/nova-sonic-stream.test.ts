@@ -113,6 +113,54 @@ describe('Nova Sonic request stream', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it.each([
+    ['Use short answers', undefined, 'Use short answers'],
+    [
+      [
+        { type: 'input_text', text: 'Be concise' },
+        { type: 'text', text: 'Use French' },
+      ],
+      undefined,
+      'Be concise\nUse French',
+    ],
+    ['Use short answers', 'Use full sentences', 'Use full sentences'],
+    ['Use short answers', '', ''],
+  ] as const)(
+    'sends the system instruction from %j with metadata override %j before chat history',
+    async (content, systemPrompt, expected) => {
+      let requestEvents: Promise<Event[]> | undefined;
+      const send = vi.fn(async (command: InvokeModelWithBidirectionalStreamCommand) => {
+        requestEvents = collect(command.input.body!);
+        return { body: [] };
+      });
+      Object.assign(provider, { bedrockClient: { send } });
+      const prompt = JSON.stringify([
+        { role: 'system', content },
+        { role: 'user', content: [{ type: 'input_text', text: 'Hello' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Hi' }] },
+        { role: 'user', content: [{ type: 'audio', text: 'YXVkaW8=' }] },
+      ]);
+      const call = provider.callApi(prompt, {
+        prompt: { raw: prompt, label: 'conversation' },
+        vars: {},
+        test: { metadata: { systemPrompt }, vars: {} },
+      });
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      await vi.runAllTimersAsync();
+      expect((await call).error).toBeUndefined();
+      const events = await requestEvents;
+      expect(
+        events?.flatMap(({ contentStart }) => (contentStart ? [contentStart.role] : [])),
+      ).toEqual(['SYSTEM', 'USER', 'ASSISTANT', 'USER']);
+      expect(events?.flatMap(({ textInput }) => (textInput ? [textInput.content] : []))).toEqual([
+        expected,
+        'Hello',
+        'Hi',
+      ]);
+      expect(events?.find(({ audioInput }) => audioInput)?.audioInput.content).toBe('YXVkaW8=');
+    },
+  );
+
   it('stops a paced upload and reports an early request rejection', async () => {
     const send = vi.fn(async (command: InvokeModelWithBidirectionalStreamCommand) => {
       for await (const event of command.input.body!) {

@@ -4,6 +4,7 @@ import { Readable } from 'node:stream';
 import logger from '../../logger';
 import { encodePcmToWav } from '../pcm';
 import { AwsBedrockGenericProvider } from './base';
+import { novaParseMessages } from './util';
 import type { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@smithy/types';
 import type { BedrockAmazonNovaSonicGenerationOptions } from '.';
@@ -510,31 +511,26 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
         },
       });
 
-      logger.debug('Sending system prompt');
-      await this.sendSystemPrompt(sessionId, context?.test?.metadata?.systemPrompt || '');
+      const conversation = prompt.trimStart().startsWith('[')
+        ? novaParseMessages(prompt)
+        : undefined;
+      const systemPrompt =
+        context?.test?.metadata?.systemPrompt ??
+        conversation?.system?.map((block) => block.text).join('\n') ??
+        '';
+      await this.sendSystemPrompt(sessionId, systemPrompt);
 
       logger.debug('Processing conversation history');
       let promptText = prompt;
-
-      try {
-        // Check if the prompt is a JSON string
-        const parsedPrompt = JSON.parse(prompt);
-
-        if (Array.isArray(parsedPrompt)) {
-          // Handle array of messages format
-          for (const [index, message] of parsedPrompt.entries()) {
-            if (message.role !== 'system' && index !== parsedPrompt.length - 1) {
-              await this.sendTextMessage(
-                sessionId,
-                message.role.toUpperCase(),
-                message.content[0].text,
-              );
-            }
-          }
-          promptText = parsedPrompt[parsedPrompt.length - 1].content[0].text;
+      const messages = conversation?.extractedMessages ?? [];
+      for (const [index, { role, content }] of messages.entries()) {
+        const block = typeof content === 'string' ? { text: content } : content[0];
+        const text = block && 'text' in block ? block.text : '';
+        if (index === messages.length - 1) {
+          promptText = text;
+        } else {
+          await this.sendTextMessage(sessionId, role.toUpperCase() as 'USER' | 'ASSISTANT', text);
         }
-      } catch (err) {
-        logger.error(`Error processing conversation history: ${err}`);
       }
 
       logger.debug('Sending audioInput start');
