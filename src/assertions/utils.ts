@@ -4,27 +4,45 @@ import path from 'path';
 import Clone from 'rfdc';
 import cliState from '../cliState';
 import { importModule } from '../esm';
-import { type Assertion, type TestCase } from '../types/index';
+import { type Assertion, isApiProvider, type TestCase } from '../types/index';
 import { loadYaml } from '../util/yamlLoad';
 
 const clone = Clone();
 
-// Provider instances own live SDK clients. Preserve them throughout the assertion tree.
-function cloneWithProviders<T extends { provider?: unknown; assert?: TestCase['assert'] }>(
+// Grading config accepts a provider directly or a map of roles (text, embedding, etc.).
+// Keep live clients shared and give each assertion its own copy of ordinary options.
+function cloneGradingProvider(provider: unknown) {
+  if (!provider || typeof provider !== 'object' || isApiProvider(provider)) {
+    return provider;
+  }
+  return Object.fromEntries(
+    Object.entries(provider).map(([key, value]) => [
+      key,
+      isApiProvider(value) ? value : clone(value),
+    ]),
+  );
+}
+
+function cloneAssertionTree<T extends { provider?: unknown; assert?: TestCase['assert'] }>(
   config: T,
 ): T {
-  const { provider: _provider, assert, ...fields } = config;
-  return {
-    ...config,
-    ...clone(fields),
-    ...(assert && { assert: assert.map(cloneWithProviders) }),
-  };
+  const copy = { ...config };
+  const { provider, assert, ...fields } = copy;
+  Object.assign(copy, clone(fields));
+  if (provider) {
+    copy.provider = cloneGradingProvider(provider);
+  }
+  if (assert) {
+    copy.assert = assert.map(cloneAssertionTree);
+  }
+  return copy;
 }
 
 export function getFinalTest(test: TestCase, assertion: Assertion) {
-  const { options, ...fields } = test;
+  const { options, provider, ...fields } = test;
   const ret = {
-    ...cloneWithProviders(fields),
+    ...cloneAssertionTree(fields),
+    ...('provider' in test && { provider }),
     options: {
       ...clone({ ...options, provider: undefined }),
       provider: assertion.provider || options?.provider,
