@@ -18,7 +18,7 @@ import {
   parseMessages,
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
-import { parseChatPrompt } from '../shared';
+import { parseChatPrompt, shouldBustProviderCache } from '../shared';
 import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
 import {
   calculateBedrockInvokeModelCost,
@@ -2833,13 +2833,9 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
     logger.debug('Calling Amazon Bedrock API', { params });
 
     // Include the empty header set too: older entries may have used any guardrail.
-    const { guardrailIdentifier, guardrailVersion, trace } = this.config;
-    const guardrailHeaders = {
-      ...(guardrailIdentifier ? { guardrailIdentifier: String(guardrailIdentifier) } : {}),
-      ...(guardrailVersion ? { guardrailVersion: String(guardrailVersion) } : {}),
-      ...(trace ? { trace } : {}),
-    };
-    const cache = await getCache();
+    const guardrailHeaders = this.getGuardrailSettings(mergedConfig);
+    const cache =
+      isCacheEnabled() && !shouldBustProviderCache(context) ? await getCache() : undefined;
     const region = this.getRegion();
     const cacheKey = `bedrock:${this.modelName}:${region}:${createBedrockCacheKeyHash({
       config: this.config,
@@ -2848,11 +2844,9 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       guardrailHeaders,
     })}`;
 
-    if (isCacheEnabled()) {
-      // Try to get the cached response
-      const cachedResponse = await cache.get(cacheKey);
-      if (cachedResponse) {
-        logger.debug(`Returning cached response for ${prompt}: ${cachedResponse}`);
+    const cachedResponse = await cache?.get(cacheKey);
+    if (cachedResponse) {
+      try {
         const output = JSON.parse(cachedResponse as string);
         return {
           output: model.output(mergedConfig, output),
@@ -2860,6 +2854,8 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
           cached: true,
           ...getInvokeGuardrailMetadata(output),
         };
+      } catch {
+        logger.warn('Ignoring unreadable Bedrock InvokeModel cache entry');
       }
     }
 
@@ -2893,16 +2889,9 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       };
     }
 
-    logger.debug(`Amazon Bedrock API response: ${response.body.transformToString()}`);
-    if (isCacheEnabled()) {
-      try {
-        await cache.set(cacheKey, new TextDecoder().decode(response.body));
-      } catch (err) {
-        logger.error(`Failed to cache response: ${String(err)}`);
-      }
-    }
     try {
-      const output = JSON.parse(new TextDecoder().decode(response.body));
+      const body = response.body.transformToString();
+      const output = JSON.parse(body);
 
       let tokenUsage: Partial<TokenUsage> = {};
       if (model.tokenUsage) {
@@ -2992,12 +2981,20 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
           : undefined,
       );
 
-      return {
+      const result = {
         output: model.output(mergedConfig, output),
         tokenUsage,
         cost,
         ...getInvokeGuardrailMetadata(output),
       };
+      if (cache && result.output != null) {
+        try {
+          await cache.set(cacheKey, body);
+        } catch (err) {
+          logger.error(`Failed to cache response: ${String(err)}`);
+        }
+      }
+      return result;
     } catch (err) {
       logger.error('Bedrock API response error', { error: String(err), response });
       return {

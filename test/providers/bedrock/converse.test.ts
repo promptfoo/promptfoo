@@ -3756,6 +3756,23 @@ Third line`;
       }
     }
 
+    it('applies a prompt guardrail and reports the streamed intervention', async () => {
+      const provider = new AwsBedrockConverseProvider('us.amazon.nova-pro-v1:0');
+      const guardrailConfig = { guardrailIdentifier: 'guard', guardrailVersion: '2' };
+      mockSend.mockResolvedValueOnce({
+        stream: createMockStream([{ messageStop: { stopReason: 'guardrail_intervened' } }]),
+      });
+      const result = await provider.callApiStreaming('Test', {
+        prompt: { raw: 'Test', label: 'Test', config: guardrailConfig },
+        vars: {},
+      });
+      const { ConverseStreamCommand } = await import('@aws-sdk/client-bedrock-runtime');
+      expect(ConverseStreamCommand).toHaveBeenCalledWith(
+        expect.objectContaining({ guardrailConfig }),
+      );
+      expect(result.guardrails).toEqual({ flagged: true, reason: 'guardrail_intervened' });
+    });
+
     it('should handle streaming text response', async () => {
       mockSend.mockReset();
       const provider = new AwsBedrockConverseProvider('anthropic.claude-3-5-sonnet-20241022-v2:0', {
