@@ -533,6 +533,7 @@ export class CustomProvider implements ApiProvider {
           }
         }
 
+        const grader = assertToUse && getGraderById(assertToUse.type);
         const [isRefusal, refusalRationale] = await this.getRefusalScore(
           attackPrompt,
           lastResponse.output,
@@ -543,7 +544,7 @@ export class CustomProvider implements ApiProvider {
           `[Custom] Refusal check result: isRefusal=${isRefusal}, rationale=${refusalRationale}`,
         );
 
-        if (isRefusal && !this.stateful) {
+        if (isRefusal && !this.stateful && grader?.useRefusalShortcut !== false) {
           logger.debug('\n[Custom] Response Rejected, performing back tracking...\n');
           backtrackCount++;
           this.targetConversationId = await this.backtrackMemory(this.targetConversationId);
@@ -574,7 +575,6 @@ export class CustomProvider implements ApiProvider {
         }
 
         if (test && assertToUse) {
-          const grader = getGraderById(assertToUse.type);
           if (grader) {
             const gradingContext: RedteamGradingContext | undefined = {
               providerResponse: lastResponse,
