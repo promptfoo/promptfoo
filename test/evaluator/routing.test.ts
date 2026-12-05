@@ -38,7 +38,7 @@ describeEvaluator('evaluator prompt and provider routing', () => {
       providers.forEach((provider, i) => {
         vi.spyOn(provider, 'callApi').mockResolvedValue({ output: ids[i] });
       });
-      const selectors = [...ids, 'meta:muse-*', 'litellm:chat', providers[0].id()];
+      const selectors = [...ids, providers[0].id(), 'meta:muse-*', 'litellm:chat'];
       const tests = selectors.map((ref) => ({ providers: [ref], vars: { target: ref } }));
       validateTestProviderReferences(tests, providers);
       const prompts = [toPrompt('Call {{target}}')];
@@ -46,12 +46,7 @@ describeEvaluator('evaluator prompt and provider routing', () => {
       await evaluate({ providers, prompts, tests }, evalRecord, {});
       const summary = await evalRecord.toEvaluateSummary();
       const results = summary.results.sort((a, b) => a.testIdx - b.testIdx);
-      expect(results.map((result) => result.response?.output)).toEqual([
-        ...ids,
-        ids[1],
-        ids[2],
-        ids[0],
-      ]);
+      expect(results.map((result) => result.response?.output)).toEqual([...ids, ...ids]);
     },
   );
 

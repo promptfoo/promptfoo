@@ -78,19 +78,13 @@ export function sanitizeProviderIdForLog(providerId: string): string {
  */
 export function doesProviderRefMatch(ref: string, provider: ApiProvider): boolean {
   const prefix = ref.endsWith('*') ? ref.slice(0, -1) : `${ref}:`;
-  const matches = (value: string) => value === ref || value.startsWith(prefix);
+  const matches = (value: string, target = ref) => value === target || value.startsWith(prefix);
   if (typeof provider.label === 'string' && provider.label && matches(provider.label)) {
     return true;
   }
   const canonicalRef = canonicalizeProviderId(ref);
-  const matchesId = (id: string) => {
-    const canonicalId = canonicalizeProviderId(id);
-    return matches(id) || canonicalId === canonicalRef || canonicalId.startsWith(prefix);
-  };
-  const id = provider.id();
-  const configuredId = configuredProviderIds.get(provider);
-  return (
-    matchesId(id) || (configuredId !== undefined && configuredId !== id && matchesId(configuredId))
+  return [provider.id(), configuredProviderIds.get(provider)].some(
+    (id) => id !== undefined && (matches(id) || matches(canonicalizeProviderId(id), canonicalRef)),
   );
 }
 
