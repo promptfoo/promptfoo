@@ -5,6 +5,7 @@ import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../t
 import { normalizeFinishReason } from '../util/finishReason';
 import { maybeLoadToolsFromExternalFile } from '../util/index';
 import { resolveProviderEnv } from './env';
+import { FRAMEWORK_PROMPT_OPTION_KEYS } from './promptOptionKeys';
 import {
   getRequestTimeoutMs,
   parseChatPrompt,
@@ -238,6 +239,20 @@ function splitOllamaPassthrough(config: OllamaCompletionOptions): {
 } {
   const { options: passthroughOptions, ...passthroughRest } = config.passthrough ?? {};
   return { passthroughOptions: passthroughOptions ?? {}, passthroughRest };
+}
+
+// The evaluator already appends a prompt suffix. Only a provider-level suffix
+// should trigger Ollama's fill-in-the-middle mode.
+function mergeOllamaPromptConfig(
+  config: OllamaCompletionOptions,
+  context?: CallApiContextParams,
+): OllamaCompletionOptions {
+  const promptConfig = Object.fromEntries(
+    Object.entries(context?.prompt?.config ?? {}).filter(
+      ([key]) => !FRAMEWORK_PROMPT_OPTION_KEYS.has(key),
+    ),
+  );
+  return { ...config, ...promptConfig };
 }
 
 /**
@@ -504,16 +519,18 @@ export class OllamaCompletionProvider implements ApiProvider {
   }
 
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+    const config = mergeOllamaPromptConfig(this.config, context);
+
     // Set up tracing context
     const spanContext: GenAISpanContext = {
       system: 'ollama',
       operationName: 'completion',
       model: this.modelName,
       providerId: this.id(),
-      temperature: this.config.temperature,
-      topP: this.config.top_p,
-      maxTokens: this.config.num_predict,
-      stopSequences: this.config.stop,
+      temperature: config.temperature,
+      topP: config.top_p,
+      maxTokens: config.num_predict,
+      stopSequences: config.stop,
       testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
       promptLabel: context?.prompt?.label,
       // W3C Trace Context for linking to evaluation trace
@@ -522,29 +539,30 @@ export class OllamaCompletionProvider implements ApiProvider {
 
     return withGenAISpan(
       spanContext,
-      () => this.callApiInternal(prompt, context),
+      () => this.callApiInternal(prompt, config, context),
       (response) => extractGenAIResponse(response, true),
     );
   }
 
   private async callApiInternal(
     prompt: string,
+    config: OllamaCompletionOptions,
     context?: CallApiContextParams,
   ): Promise<ProviderResponse> {
-    const { passthroughOptions, passthroughRest } = splitOllamaPassthrough(this.config);
+    const { passthroughOptions, passthroughRest } = splitOllamaPassthrough(config);
     const params = {
       model: this.modelName,
       prompt,
       stream: false,
-      options: { ...buildOllamaOptions(this.config, 'completion'), ...passthroughOptions },
-      ...(this.config.think === undefined ? {} : { think: this.config.think }),
-      ...(this.config.keep_alive === undefined ? {} : { keep_alive: this.config.keep_alive }),
-      ...(this.config.format === undefined ? {} : { format: this.config.format }),
-      ...(this.config.truncate === undefined ? {} : { truncate: this.config.truncate }),
-      ...(this.config.suffix === undefined ? {} : { suffix: this.config.suffix }),
-      ...(this.config.system === undefined ? {} : { system: this.config.system }),
-      ...(this.config.template === undefined ? {} : { template: this.config.template }),
-      ...(this.config.raw === undefined ? {} : { raw: this.config.raw }),
+      options: { ...buildOllamaOptions(config, 'completion'), ...passthroughOptions },
+      ...(config.think === undefined ? {} : { think: config.think }),
+      ...(config.keep_alive === undefined ? {} : { keep_alive: config.keep_alive }),
+      ...(config.format === undefined ? {} : { format: config.format }),
+      ...(config.truncate === undefined ? {} : { truncate: config.truncate }),
+      ...(config.suffix === undefined ? {} : { suffix: config.suffix }),
+      ...(config.system === undefined ? {} : { system: config.system }),
+      ...(config.template === undefined ? {} : { template: config.template }),
+      ...(config.raw === undefined ? {} : { raw: config.raw }),
       ...passthroughRest,
     };
 
@@ -609,7 +627,7 @@ export class OllamaCompletionProvider implements ApiProvider {
         .filter((s: string | null) => s !== null)
         .join('');
 
-      output = applyOllamaThinking(output, thinking, this.config.showThinking) as string;
+      output = applyOllamaThinking(output, thinking, config.showThinking) as string;
 
       // Extract token usage from the final chunk (where done: true)
       const finalChunk = lines.find((chunk: OllamaCompletionJsonL) => chunk.done);
@@ -653,16 +671,18 @@ export class OllamaChatProvider implements ApiProvider {
   }
 
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+    const config = mergeOllamaPromptConfig(this.config, context);
+
     // Set up tracing context
     const spanContext: GenAISpanContext = {
       system: 'ollama',
       operationName: 'chat',
       model: this.modelName,
       providerId: this.id(),
-      temperature: this.config.temperature,
-      topP: this.config.top_p,
-      maxTokens: this.config.num_predict,
-      stopSequences: this.config.stop,
+      temperature: config.temperature,
+      topP: config.top_p,
+      maxTokens: config.num_predict,
+      stopSequences: config.stop,
       testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
       promptLabel: context?.prompt?.label,
       // W3C Trace Context for linking to evaluation trace
@@ -671,34 +691,35 @@ export class OllamaChatProvider implements ApiProvider {
 
     return withGenAISpan(
       spanContext,
-      () => this.callApiInternal(prompt, context),
+      () => this.callApiInternal(prompt, config, context),
       (response) => extractGenAIResponse(response, true),
     );
   }
 
   private async callApiInternal(
     prompt: string,
+    config: OllamaCompletionOptions,
     context?: CallApiContextParams,
   ): Promise<ProviderResponse> {
     const messages = normalizeOllamaRequestMessages(
       parseChatPrompt<unknown>(prompt, [{ role: 'user', content: prompt }]),
     );
 
-    const { passthroughOptions, passthroughRest } = splitOllamaPassthrough(this.config);
+    const { passthroughOptions, passthroughRest } = splitOllamaPassthrough(config);
     const params: any = {
       model: this.modelName,
       messages,
-      options: { ...buildOllamaOptions(this.config, 'chat'), ...passthroughOptions },
-      ...(this.config.think === undefined ? {} : { think: this.config.think }),
-      ...(this.config.keep_alive === undefined ? {} : { keep_alive: this.config.keep_alive }),
-      ...(this.config.format === undefined ? {} : { format: this.config.format }),
-      ...(this.config.truncate === undefined ? {} : { truncate: this.config.truncate }),
+      options: { ...buildOllamaOptions(config, 'chat'), ...passthroughOptions },
+      ...(config.think === undefined ? {} : { think: config.think }),
+      ...(config.keep_alive === undefined ? {} : { keep_alive: config.keep_alive }),
+      ...(config.format === undefined ? {} : { format: config.format }),
+      ...(config.truncate === undefined ? {} : { truncate: config.truncate }),
       ...passthroughRest,
     };
 
     // Handle tools if configured
-    if (this.config.tools) {
-      const loadedTools = await maybeLoadToolsFromExternalFile(this.config.tools, context?.vars);
+    if (config.tools) {
+      const loadedTools = await maybeLoadToolsFromExternalFile(config.tools, context?.vars);
       if (loadedTools !== undefined) {
         // Transform tools to OpenAI format if needed (Ollama uses OpenAI format)
         params.tools = transformTools(loadedTools, 'openai');
@@ -795,7 +816,7 @@ export class OllamaChatProvider implements ApiProvider {
         output = content;
       }
 
-      output = applyOllamaThinking(output, thinking, this.config.showThinking);
+      output = applyOllamaThinking(output, thinking, config.showThinking);
 
       // Extract token usage from the final chunk (where done: true)
       const tokenUsage = finalChunk ? extractOllamaTokenUsage(finalChunk) : undefined;
