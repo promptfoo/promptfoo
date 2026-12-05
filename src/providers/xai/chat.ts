@@ -19,8 +19,8 @@ import type { OpenAiCompletionOptions } from '../openai/types';
  * xAI Agent Tools API - server-side tool types.
  *
  * Agent tools run through the Responses API. This chat-completions provider keeps
- * support for legacy `search_parameters`; new tool-enabled configs should use
- * `xai:responses:<model>` instead.
+ * support for legacy `search_parameters`. Current models use Responses by
+ * default via `xai:<model>`.
  *
  * See: https://docs.x.ai/developers/tools/overview
  */
@@ -758,7 +758,12 @@ export function getXAIRequestModel(modelName: string, config?: { passthrough?: o
   return typeof model === 'string' ? model : modelName;
 }
 
-type XAIRequestOption = 'reasoning' | 'reasoning_effort' | 'max_completion_tokens' | 'max_tokens';
+type XAIRequestOption =
+  | 'reasoning'
+  | 'reasoning_effort'
+  | 'max_completion_tokens'
+  | 'max_tokens'
+  | 'max_output_tokens';
 
 export function getXAIRequestOption(
   key: XAIRequestOption | readonly XAIRequestOption[],
@@ -790,9 +795,12 @@ export function getXAIRequestOption(
       );
       if (
         source &&
-        availableKeys.length === 2 &&
-        availableKeys.every((name) => source[name] != null) &&
-        source[availableKeys[0]] !== source[availableKeys[1]]
+        availableKeys.includes('max_tokens') &&
+        availableKeys.includes('max_completion_tokens') &&
+        !(availableKeys.includes('max_output_tokens') && source.max_output_tokens != null) &&
+        source.max_tokens != null &&
+        source.max_completion_tokens != null &&
+        source.max_tokens !== source.max_completion_tokens
       ) {
         throw new XAIRequestConfigError(
           'xAI Grok 4.7 received conflicting max_tokens and max_completion_tokens; use one spelling',
@@ -806,6 +814,17 @@ export function getXAIRequestOption(
     }
   }
   return undefined;
+}
+
+/** Keep the existing xai:<model> destination when switching protocols. */
+export function getXAIChatApiUrl(config?: Pick<XAIConfig, 'apiHost' | 'apiBaseUrl' | 'region'>) {
+  if (config?.apiHost) {
+    return `https://${config.apiHost}/v1`;
+  }
+  return (
+    config?.apiBaseUrl ??
+    (config?.region ? `https://${config.region}.api.x.ai/v1` : 'https://api.x.ai/v1')
+  );
 }
 
 class XAIProvider extends OpenAiChatCompletionProvider {
@@ -918,19 +937,20 @@ class XAIProvider extends OpenAiChatCompletionProvider {
     return result;
   }
 
-  constructor(modelName: string, providerOptions: XAIProviderOptions) {
-    // Extract the nested config
-    const xaiConfig = providerOptions.config?.config;
+  constructor(
+    modelName: string,
+    providerOptions: XAIProviderOptions,
+    private readonly explicitChat: boolean,
+  ) {
+    const { config: xaiConfig, ...outerConfig } = providerOptions.config ?? {};
 
     super(modelName, {
       ...providerOptions,
       config: {
-        ...providerOptions.config,
+        ...outerConfig,
         ...xaiConfig, // Merge the nested config into the main config
         apiKeyEnvar: 'XAI_API_KEY',
-        apiBaseUrl:
-          xaiConfig?.apiBaseUrl ??
-          (xaiConfig?.region ? `https://${xaiConfig.region}.api.x.ai/v1` : 'https://api.x.ai/v1'),
+        apiBaseUrl: getXAIChatApiUrl(xaiConfig),
       },
     });
 
@@ -939,7 +959,7 @@ class XAIProvider extends OpenAiChatCompletionProvider {
   }
 
   id(): string {
-    return `xai:${this.modelName}`;
+    return this.explicitChat ? `xai:chat:${this.modelName}` : `xai:${this.modelName}`;
   }
 
   toString(): string {
@@ -947,7 +967,7 @@ class XAIProvider extends OpenAiChatCompletionProvider {
   }
 
   toJSON() {
-    return serializeProvider(this, 'xai', () => this.apiKey);
+    return serializeProvider(this, this.explicitChat ? 'xai:chat' : 'xai', () => this.apiKey);
   }
 
   protected calculateResponseCost(
@@ -1040,9 +1060,10 @@ export function createXAIProvider(
   options: XAIProviderOptions = {},
 ): ApiProvider {
   const splits = providerPath.split(':');
-  const modelName = splits.slice(1).join(':');
+  const explicitChat = splits[1] === 'chat';
+  const modelName = splits.slice(explicitChat ? 2 : 1).join(':');
   invariant(modelName, 'Model name is required');
-  return new XAIProvider(modelName, options);
+  return new XAIProvider(modelName, options, explicitChat);
 }
 
 function modelsWithCost(models: { id: string; aliases?: string[] }[], cost: XAIModelCost) {

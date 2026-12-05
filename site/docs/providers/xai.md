@@ -31,7 +31,17 @@ To use xAI's API, set the `XAI_API_KEY` environment variable or specify via `api
 export XAI_API_KEY=your_api_key_here
 ```
 
-When xAI is the selected fallback provider family, Promptfoo can use xAI defaults for grading, suggestions, synthesis, and web search. These automatic defaults currently use `grok-4.3` on the global endpoint; select `grok-4.7`, `grok-4.6`, or `grok-4.5` explicitly where they are available. xAI does not currently expose a public embeddings or moderation API, so those defaults fall back to OpenAI when xAI is selected. Explicit provider IDs in your config still take precedence.
+When xAI is the selected fallback provider family, Promptfoo can use xAI defaults for grading, suggestions, synthesis, and web search. These automatic defaults use `grok-4.3` through the Responses API. Select `grok-4.7`, `grok-4.6`, or `grok-4.5` explicitly where they are available. xAI does not currently expose a public embeddings or moderation API, so those defaults fall back to OpenAI when xAI is selected. Explicit provider IDs in your config still take precedence.
+
+## Choosing a text API
+
+On xAI's global and regional endpoints, `xai:<model>` uses the Responses API for Grok 4.7, 4.6, 4.5, 4.3, 4.20, and Grok Build 0.1, including their catalog aliases. For example, `xai:grok-4.3` now sends text and vision requests to `/v1/responses`. See [xAI's migration guide](https://docs.x.ai/developers/model-capabilities/text/comparison).
+
+Use `xai:responses:grok-4.3` to select Responses explicitly or `xai:chat:grok-4.3` to select Chat Completions. The shorthand uses Chat for older families such as `grok-4-fast` and `grok-3`, unrecognized models, custom gateways, and Chat-specific settings such as `search_parameters`, `functions`, local MCP, and `functionToolCallbacks`. Configure the shorthand destination with `apiHost`, `apiBaseUrl`, or `region`. The explicit Responses provider also supports `XAI_API_BASE_URL`.
+
+Existing evals can use YAML and JSON messages, `reasoning_effort`, `max_tokens`, and `max_completion_tokens` with the shorthand. For new Responses configs, use `reasoning.effort` and `max_output_tokens`. Stateless shorthand requests send `store: false`. Set `store: true` to retrieve the response later.
+
+On Responses, `response.raw.output` contains the items returned by xAI. The shorthand returns function calls in Chat format for existing assertions. Use the explicit Chat ID if a transform reads `response.raw.choices`.
 
 ## Supported Models
 
@@ -51,8 +61,7 @@ xAI documents Grok 4.7 on its global and [US regional endpoints](https://docs.x.
 
 ### Grok 4.7 Models
 
-- `xai:grok-4.7` - Chat Completions; 500K context, text and image input, text output
-- `xai:responses:grok-4.7` - Responses API, including server-side tools and encrypted reasoning
+- `xai:grok-4.7` - Responses API with a 500K context, text and image input, text output, and server-side tools
 
 Use the exact `grok-4.7` model ID. [Grok 4.7 Fast](https://docs.x.ai/developers/grok-4-7#fast-variant) is available in Cursor and Grok Build, but not on the public xAI API.
 
@@ -131,11 +140,12 @@ providers:
   - id: xai:grok-4.7
     config:
       temperature: 0.7
-      reasoning_effort: 'xhigh' # low, medium, high (default), or xhigh
+      reasoning:
+        effort: 'xhigh' # low, medium, high (default), or xhigh
       apiKey: your_api_key_here # Alternative to XAI_API_KEY
 ```
 
-Both `xai:<model>` Chat Completions and `xai:responses:<model>` support xAI
+The Responses and Chat Completions providers support xAI
 [Priority Processing](https://docs.x.ai/developers/advanced-api-usage/priority-processing).
 Set `service_tier` to `priority` for higher scheduling priority or `default` for standard
 processing; omitting it also uses the default tier. Other OpenAI-compatible tier names are not
@@ -156,7 +166,7 @@ For Grok 4.7, cap output with `max_completion_tokens` for Chat Completions or `m
 **Grok Code Fast Models**: The `grok-code-fast-1` family are reasoning models optimized for agentic coding workflows. They support:
 
 - Function calling and tool usage
-- Web search via `search_parameters`
+- Web search via the `web_search` tool
 - Fast inference with built-in reasoning
 
 ### Grok 4.7 Specific Behavior
@@ -170,7 +180,7 @@ The Responses API returns encrypted reasoning even when `include` is omitted. Pr
 Grok 4.5 is an earlier model for coding, agentic tasks, and knowledge work:
 
 - **500K context window** with text and image input
-- **Configurable reasoning**: `reasoning_effort` accepts `low`, `medium`, or `high` (defaults to `high`); `none` is rejected
+- **Configurable reasoning**: `reasoning.effort` accepts `low`, `medium`, or `high` (defaults to `high`); `none` is rejected
 - **Long-context pricing**: requests with at least 200K input tokens use the higher catalog rate ($4/M input, $0.60/M cached input, and $12/M output instead of $2/M, $0.30/M, and $6/M); Promptfoo uses the exact billed ticks when xAI returns them
 - **Unsupported parameters**: `presence_penalty`, `frequency_penalty`, and `stop` are rejected, and Promptfoo strips them automatically
 - **Ignored parameters**: xAI silently ignores `logprobs` and `top_logprobs` on Grok 4.20 and newer models
@@ -181,16 +191,17 @@ providers:
   - id: xai:grok-4.5
     config:
       temperature: 0.7
-      reasoning_effort: medium
-      max_completion_tokens: 4096
+      reasoning:
+        effort: medium
+      max_output_tokens: 4096
 ```
 
 ### Grok 4.3 Specific Behavior
 
 Grok 4.3 is a general-purpose alternative for text workflows:
 
-- **Responses API recommended**: Use `xai:responses:grok-4.3` for server-side tools, multi-turn state, and newer xAI capabilities
-- **Configurable reasoning**: Set `reasoning_effort` to `none`, `low`, `medium`, or `high`
+- **Responses API**: `xai:grok-4.3` supports server-side tools and multi-turn state
+- **Configurable reasoning**: Set `reasoning.effort` to `none`, `low`, `medium`, or `high`
 - **Unsupported parameters**: Same restrictions as other Grok 4-family reasoning models (`presence_penalty`, `frequency_penalty`, and `stop`)
 
 ```yaml
@@ -198,7 +209,7 @@ providers:
   - id: xai:grok-4.3
     config:
       temperature: 0.7
-      max_completion_tokens: 4096
+      max_output_tokens: 4096
 ```
 
 **Grok-3 Models**: Promptfoo retains the legacy Grok 3 Mini reasoning-effort contract for backward compatibility. Use Grok 4.3 or Grok 4.7 for new configurations.
@@ -212,8 +223,9 @@ providers:
   - id: xai:grok-4.3
     config:
       temperature: 0.7
-      reasoning_effort: low
-      max_completion_tokens: 4096
+      reasoning:
+        effort: low
+      max_output_tokens: 4096
 ```
 
 ### Grok-4 Fast Specific Behavior
@@ -225,8 +237,9 @@ providers:
   - id: xai:grok-4.3
     config:
       temperature: 0.7
-      reasoning_effort: low
-      max_completion_tokens: 4096
+      reasoning:
+        effort: low
+      max_output_tokens: 4096
 ```
 
 ### Grok-4 Specific Behavior
@@ -238,8 +251,9 @@ providers:
   - id: xai:grok-4.3
     config:
       temperature: 0.7
-      reasoning_effort: low
-      max_completion_tokens: 4096
+      reasoning:
+        effort: low
+      max_output_tokens: 4096
 ```
 
 ### Grok Code Fast Specific Behavior
@@ -252,7 +266,7 @@ providers:
   - id: xai:grok-build-0.1
     config:
       temperature: 0.1 # Lower temperature often preferred for coding tasks
-      max_tokens: 4096
+      max_output_tokens: 4096
 ```
 
 ### Region Support
@@ -266,7 +280,7 @@ providers:
       region: eu-west-1 # Will use https://eu-west-1.api.x.ai/v1
 ```
 
-This is equivalent to setting `base_url="https://eu-west-1.api.x.ai/v1"` in the Python client. The same `region` option is also accepted by the xAI image, video, Responses, and realtime voice providers.
+This is equivalent to setting `base_url="https://eu-west-1.api.x.ai/v1"` in the Python client. The same `region` option is also accepted by the xAI image, video, and realtime voice providers.
 
 xAI's global endpoint automatically routes requests to models available to your team. Regional endpoints are useful for data-residency requirements, but model availability varies by region and account. The [US endpoint](https://docs.x.ai/developers/advanced-api-usage/regions) (`region: us`) currently serves only Grok 4.7 and 4.6, at a 10% token-price premium; `grok-4.3` and image, video, and voice APIs are unavailable there. Check the xAI Console or the model's documentation before selecting a regional endpoint.
 
@@ -288,7 +302,7 @@ Additional fields like `sources`, `from_date`, `to_date`, and `return_citations`
 
 ```yaml
 providers:
-  - id: xai:grok-3-beta
+  - id: xai:chat:grok-3-beta
     config:
       search_parameters:
         mode: auto
@@ -301,7 +315,7 @@ For a full list of options see the [xAI documentation](https://docs.x.ai/docs).
 
 ### Agent Tools API (Responses API)
 
-Use the `xai:responses:<model>` provider to access xAI's Agent Tools API, which enables autonomous server-side tool execution for web search, X search, code execution, collections search, and remote MCP tools.
+On current Grok models, add server-side tools to `xai:<model>` or `xai:responses:<model>`. The Agent Tools API supports web search, X search, code execution, collections search, and remote MCP tools.
 
 ```yaml
 providers:

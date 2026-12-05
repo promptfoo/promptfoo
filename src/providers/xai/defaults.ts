@@ -1,5 +1,5 @@
-import { createXAIProvider } from './chat';
 import { XAIResponsesProvider } from './responses';
+import { createXAITextProvider } from './text';
 
 import type { EnvOverrides } from '../../types/env';
 import type { DefaultProviders } from '../../types/index';
@@ -18,18 +18,10 @@ export function getXAIProviders(
   | 'synthesizeProvider'
   | 'webSearchProvider'
 > {
-  const gradingProvider = createXAIProvider(`xai:${DEFAULT_XAI_MODEL}`, { env });
-
-  // The outer `config` is `ProviderOptions.config`; the xAI chat provider then reads
-  // its model-specific options from the *nested* `config.config` (see XAIProvider's
-  // constructor in ./chat.ts), so the double nesting is intentional.
-  const gradingJsonProvider = createXAIProvider(`xai:${DEFAULT_XAI_MODEL}`, {
+  const gradingProvider = createXAITextProvider(DEFAULT_XAI_MODEL, { env });
+  const gradingJsonProvider = createXAITextProvider(DEFAULT_XAI_MODEL, {
     env,
-    config: {
-      config: {
-        response_format: { type: 'json_object' },
-      },
-    },
+    config: { response_format: { type: 'json_object' } },
   });
 
   return {
