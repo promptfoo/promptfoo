@@ -4646,6 +4646,46 @@ describe('AwsBedrockCompletionProvider', () => {
     expect(mockInvokeModel).not.toHaveBeenCalled();
   });
 
+  it('replays an InvokeModel response only with its guardrail settings and action', async () => {
+    const cache = new Map<string, string>();
+    mockCache.get = (key: string) => cache.get(key);
+    mockCache.set = (key: string, body: string) => cache.set(key, body);
+    vi.mocked(isCacheEnabled).mockReturnValue(true);
+
+    const guardrail = { guardrailIdentifier: 'guardrail-a', guardrailVersion: '1' };
+    for (const [settings, action] of [
+      [{}, undefined],
+      [guardrail, 'INTERVENED'],
+      [{ ...guardrail, guardrailIdentifier: 'guardrail-b' }, 'NONE'],
+      [{ ...guardrail, guardrailVersion: '2' }, 'INTERVENED'],
+      [{ ...guardrail, trace: 'ENABLED' }, 'NONE'],
+    ] as const) {
+      const provider = new AwsBedrockCompletionProvider('us.amazon.nova-pro-v1:0', {
+        config: settings,
+      });
+      const text = JSON.stringify(settings);
+      const response = JSON.stringify({
+        output: { message: { content: [{ text }] } },
+        'amazon-bedrock-guardrailAction': action,
+      });
+      mockInvokeModel.mockResolvedValueOnce({
+        body: Object.assign(new TextEncoder().encode(response), {
+          transformToString: () => response,
+        }),
+      });
+
+      const live = await provider.callApi('test prompt');
+      const replay = await provider.callApi('test prompt');
+      expect(mockInvokeModel).toHaveBeenLastCalledWith(expect.objectContaining(settings));
+      expect(live.output).toBe(text);
+      expect(live.cached).not.toBe(true);
+      expect(live.guardrails).toEqual(action ? { flagged: action === 'INTERVENED' } : undefined);
+      expect(replay).toMatchObject({ output: text, cached: true });
+      expect(replay.guardrails).toEqual(live.guardrails);
+    }
+    expect(mockInvokeModel).toHaveBeenCalledTimes(5);
+  });
+
   it('should hash prompt and secret values in the cache key', async () => {
     const modelName = 'us.anthropic.claude-3-7-sonnet-20250219-v1:0';
     const prompt = 'PFQA_BEDROCK_PROMPT_SENTINEL';

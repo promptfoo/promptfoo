@@ -101,16 +101,19 @@ export function createBedrockCacheKeyHash({
   config,
   params,
   region,
+  guardrailHeaders,
 }: {
   config: BedrockOptions;
   params: unknown;
   region: string;
+  guardrailHeaders?: Pick<BedrockOptions, 'guardrailIdentifier' | 'guardrailVersion' | 'trace'>;
 }) {
   const authFingerprint = hashBedrockCacheValue(createBedrockAuthCacheMetadata({ config }));
 
   return `${authFingerprint}:${hashBedrockCacheValue({
     params,
     region,
+    guardrailHeaders,
   })}`;
 }
 

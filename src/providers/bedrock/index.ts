@@ -2787,6 +2787,11 @@ export function getHandlerForModel(
   throw new Error(`Unknown Amazon Bedrock model: ${modelName}`);
 }
 
+function getInvokeGuardrailMetadata(response: Record<string, unknown>) {
+  const action = response?.['amazon-bedrock-guardrailAction'];
+  return action ? { guardrails: { flagged: action === 'INTERVENED' } } : {};
+}
+
 export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider implements ApiProvider {
   static AWS_BEDROCK_COMPLETION_MODELS = Object.keys(AWS_BEDROCK_MODELS);
 
@@ -2827,12 +2832,20 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
 
     logger.debug('Calling Amazon Bedrock API', { params });
 
+    // Include the empty header set too: older entries may have used any guardrail.
+    const { guardrailIdentifier, guardrailVersion, trace } = this.config;
+    const guardrailHeaders = {
+      ...(guardrailIdentifier ? { guardrailIdentifier: String(guardrailIdentifier) } : {}),
+      ...(guardrailVersion ? { guardrailVersion: String(guardrailVersion) } : {}),
+      ...(trace ? { trace } : {}),
+    };
     const cache = await getCache();
     const region = this.getRegion();
     const cacheKey = `bedrock:${this.modelName}:${region}:${createBedrockCacheKeyHash({
       config: this.config,
       params,
       region,
+      guardrailHeaders,
     })}`;
 
     if (isCacheEnabled()) {
@@ -2840,10 +2853,12 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       const cachedResponse = await cache.get(cacheKey);
       if (cachedResponse) {
         logger.debug(`Returning cached response for ${prompt}: ${cachedResponse}`);
+        const output = JSON.parse(cachedResponse as string);
         return {
-          output: model.output(mergedConfig, JSON.parse(cachedResponse as string)),
+          output: model.output(mergedConfig, output),
           tokenUsage: createEmptyTokenUsage(),
           cached: true,
+          ...getInvokeGuardrailMetadata(output),
         };
       }
     }
@@ -2867,13 +2882,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
 
       response = await bedrockInstance.invokeModel({
         modelId: this.modelName,
-        ...(this.config.guardrailIdentifier
-          ? { guardrailIdentifier: String(this.config.guardrailIdentifier) }
-          : {}),
-        ...(this.config.guardrailVersion
-          ? { guardrailVersion: String(this.config.guardrailVersion) }
-          : {}),
-        ...(this.config.trace ? { trace: this.config.trace } : {}),
+        ...guardrailHeaders,
         accept: 'application/json',
         contentType: 'application/json',
         body: JSON.stringify(params),
@@ -2987,13 +2996,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         output: model.output(mergedConfig, output),
         tokenUsage,
         cost,
-        ...(output['amazon-bedrock-guardrailAction']
-          ? {
-              guardrails: {
-                flagged: output['amazon-bedrock-guardrailAction'] === 'INTERVENED',
-              },
-            }
-          : {}),
+        ...getInvokeGuardrailMetadata(output),
       };
     } catch (err) {
       logger.error('Bedrock API response error', { error: String(err), response });
