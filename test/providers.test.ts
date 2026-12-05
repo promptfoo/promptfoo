@@ -33,7 +33,7 @@ vi.mock('../src/providers/openai/completion');
 vi.mock('../src/providers/openai/embedding');
 vi.mock('../src/providers/openai/moderation');
 vi.mock('../src/providers/openai/realtime');
-vi.mock('../src/providers/openai/responses');
+vi.mock('../src/providers/openai/responses', { spy: true });
 vi.mock('../src/providers/openai/tts');
 vi.mock('../src/providers/pythonCompletion');
 vi.mock('../src/providers/scriptCompletion');
