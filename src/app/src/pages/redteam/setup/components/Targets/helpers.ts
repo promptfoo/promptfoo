@@ -1,7 +1,9 @@
-import { VERTEX_RESPONSES_ID, VERTEX_RESPONSES_PREFIX } from '../constants';
+import { getVertexResponsesModel, vertexResponsesModelError } from '@promptfoo/contracts';
+
+export { getVertexResponsesModel, vertexResponsesModelError };
 
 export function isVertexResponsesId(id?: string): boolean {
-  return id === VERTEX_RESPONSES_ID || !!id?.startsWith(VERTEX_RESPONSES_PREFIX);
+  return getVertexResponsesModel(id) !== undefined;
 }
 
 type LocalOpenAiProviderType = 'llamafile' | 'vllm' | 'text-generation-webui';

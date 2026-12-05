@@ -7,6 +7,14 @@ no SDKs. JSON Schema export fails if a type cannot be represented.
 
 See [custom code providers](./customCode.md) for JavaScript, TypeScript, Python, Go, Ruby, and exec.
 
+## OpenAI Responses on Vertex AI
+
+Use `VertexResponsesProviderOptionsInputSchema` to validate a Google Cloud OpenAI target.
+It accepts supported shorthand IDs such as `vertex:gpt-6-luna`, an explicit
+`vertex:responses:<model>`, or `vertex:responses` with `config.model`.
+Zod checks that any repeated model name matches the selected ID. For project setup
+and the supported shorthand list, see the [Vertex preview guide](https://www.promptfoo.dev/docs/providers/vertex/#openai-models-private-preview).
+
 ## Gemini GenerateContent
 
 `GeminiProviderOptionsInputSchema` pairs configuration with these provider IDs:

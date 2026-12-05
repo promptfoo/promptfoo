@@ -2,6 +2,7 @@ import os from 'os';
 import path from 'path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { VERTEX_RESPONSES_SHORTHAND_IDS } from '../../src/contracts/providerConfig/vertexResponsesModel';
 import { loadApiProvider, loadApiProviders } from '../../src/providers';
 import { isFoundationModelProvider } from '../../src/providers/constants';
 import { GolangProvider } from '../../src/providers/golangCompletion';
@@ -155,13 +156,27 @@ vi.mock('../../src/redteam/remoteGeneration', async (importOriginal) => {
 
 describe('Provider Registry', () => {
   describe('Google Cloud OpenAI Responses', () => {
-    it('loads the explicit Vertex Responses route and preserves the model and label', async () => {
-      const provider = await loadApiProvider('vertex:responses:gpt-6-luna', {
-        options: { id: 'Google preview', config: { projectId: 'test-project' } },
+    it.each([
+      ...VERTEX_RESPONSES_SHORTHAND_IDS.map((id) => ({ id, alias: undefined })),
+      { id: 'vertex:gpt-6-luna', alias: 'Google preview' },
+      { id: 'vertex:responses:gpt-6-luna', alias: 'Google preview' },
+    ])('uses Vertex Responses for $id and preserves its identity', async ({ id, alias }) => {
+      const provider = await loadApiProvider(id, {
+        options: { id: alias, config: { projectId: 'test-project' } },
       });
       expect(provider.constructor.name).toBe('VertexResponsesProvider');
-      expect(provider.id()).toBe('Google preview');
-      expect(provider).toHaveProperty('modelName', 'gpt-6-luna');
+      expect(provider.id()).toBe(alias ?? id);
+      expect(provider).toHaveProperty('modelName', id.split(':').at(-1));
+    });
+
+    it.each([
+      'vertex:chat:gpt-6-luna',
+      'vertex:gpt-6-luna-preview',
+      'vertex:gpt-6-luna:v1',
+      'vertex:gpt-oss-120b',
+    ])('loads Vertex Chat for %s', async (id) => {
+      const provider = await loadApiProvider(id);
+      expect(provider.constructor.name).toBe('VertexChatProvider');
     });
 
     it('normalizes configured models to distinct runtime IDs and preserves labels', async () => {
@@ -184,6 +199,7 @@ describe('Provider Registry', () => {
       ['vertex:responses', { model: ' ' }],
       ['vertex:responses:', { model: 'a' }],
       ['vertex:responses:a', { model: 'b' }],
+      ['vertex:gpt-6-luna', { model: 'gpt-6-astra' }],
       ['vertex:responses:a', { passthrough: { model: 'b' } }],
       ['vertex:responses', { model: 'a', passthrough: { model: null } }],
     ] as const)('rejects an invalid or conflicting model for %s', async (id, config) => {
