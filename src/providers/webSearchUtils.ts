@@ -1,8 +1,5 @@
 import logger from '../logger';
-import { loadApiProvider } from '../providers/index';
-import { DEFAULT_AI_STUDIO_MODEL } from './google/ai.studio';
 import { hasGoogleSearchTool } from './google/util';
-import { DEFAULT_VERTEX_MODEL } from './google/vertex';
 import {
   hasAnthropicSearchTool,
   hasResponsesSearchTool,
@@ -29,7 +26,7 @@ export function hasWebSearchCapability(provider: ApiProvider | null | undefined)
   if (!provider) {
     return false;
   }
-  if (provider.hasWebSearchCapability) {
+  if (typeof provider.hasWebSearchCapability === 'function') {
     return provider.hasWebSearchCapability();
   }
 
@@ -68,35 +65,4 @@ export function hasWebSearchCapability(provider: ApiProvider | null | undefined)
     return isChatSearchModel(model, config?.passthrough);
   }
   return id.startsWith('openai:codex') && isCodexSearchEnabled(config);
-}
-
-export async function loadWebSearchProvider(preferAnthropic = false): Promise<ApiProvider | null> {
-  const anthropic = {
-    id: 'anthropic:messages:claude-opus-5-5',
-    tool: { type: 'web_search_20260209', name: 'web_search', max_uses: 5 },
-  };
-  const openai = { id: 'openai:responses:gpt-6-sol', tool: { type: 'web_search' } };
-  const candidates = [
-    ...(preferAnthropic ? [anthropic, openai] : [openai, anthropic]),
-    { id: 'perplexity:sonar-pro' },
-    { id: `google:${DEFAULT_AI_STUDIO_MODEL}`, tool: { googleSearch: {} } },
-    { id: `vertex:${DEFAULT_VERTEX_MODEL}`, tool: { googleSearch: {} } },
-    { id: 'xai:responses:grok-4.3', tool: { type: 'web_search' } },
-  ];
-
-  for (const { id, tool } of candidates) {
-    try {
-      const provider = tool
-        ? await loadApiProvider(id, { options: { config: { tools: [tool] } } })
-        : await loadApiProvider(id);
-      if (hasWebSearchCapability(provider)) {
-        logger.info(`Using ${getProviderId(provider) ?? id} as web search provider`);
-        return provider;
-      }
-      logger.debug(`Loaded provider ${id} does not support web search`);
-    } catch (err) {
-      logger.debug(`Failed to load ${id} provider: ${err}`);
-    }
-  }
-  return null;
 }

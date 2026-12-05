@@ -4,6 +4,7 @@ import { AzureEmbeddingProvider } from '../../src/providers/azure/embedding';
 import { AzureModerationProvider } from '../../src/providers/azure/moderation';
 import {
   getDefaultProviders,
+  getDefaultWebSearchProvider,
   setDefaultCompletionProviders,
   setDefaultEmbeddingProviders,
 } from '../../src/providers/defaults';
@@ -90,7 +91,11 @@ describe('Provider override tests', () => {
     mockProcessEnv({ AZURE_DEPLOYMENT_NAME: undefined });
     mockProcessEnv({ AZURE_OPENAI_DEPLOYMENT_NAME: undefined });
     mockProcessEnv({ AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME: undefined });
-    mockProcessEnv({ VOYAGE_API_KEY: undefined });
+    mockProcessEnv({
+      VOYAGE_API_KEY: undefined,
+      PERPLEXITY_API_KEY: undefined,
+      GOOGLE_GENERATIVE_AI_API_KEY: undefined,
+    });
   });
 
   afterEach(async () => {
@@ -117,6 +122,35 @@ describe('Provider override tests', () => {
       expect(providers.synthesizeProvider.id()).toBe(baseline.synthesizeProvider.id());
     },
   );
+
+  it.each([
+    [{ MISTRAL_API_KEY: 'fixture', XAI_API_KEY: 'fixture' }, 'xai:responses:grok-4.3'],
+    [
+      {
+        AZURE_API_KEY: 'fixture',
+        AZURE_DEPLOYMENT_NAME: 'chat',
+        AZURE_OPENAI_DEPLOYMENT_NAME: 'chat',
+        GEMINI_API_KEY: 'fixture',
+      },
+      'google:gemini-3.8-flash',
+    ],
+    [{ PERPLEXITY_API_KEY: 'fixture' }, 'sonar-pro'],
+    [{ MISTRAL_API_KEY: 'fixture' }, undefined],
+  ])('selects a credentialed search grader for %j', async (env, expected) => {
+    const grader = await getDefaultWebSearchProvider(env);
+    expect(grader?.id()).toBe(expected);
+    if (grader) {
+      expect(grader.hasWebSearchCapability?.()).toBe(true);
+    }
+  });
+
+  it('uses a search-capable completion override when the primary bundle lacks search', async () => {
+    const provider = { id: () => 'custom', callApi: vi.fn(), hasWebSearchCapability: () => true };
+    await setDefaultCompletionProviders(provider);
+    expect(
+      await getDefaultWebSearchProvider({ MISTRAL_API_KEY: 'fixture', XAI_API_KEY: 'fixture' }),
+    ).toBe(provider);
+  });
 
   it('should override all completion providers when setDefaultCompletionProviders is called', async () => {
     const mockProvider = new MockProvider('test-completion-provider');

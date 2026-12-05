@@ -673,7 +673,7 @@ export class AIStudioEmbeddingProvider
   }
 }
 
-export const DEFAULT_AI_STUDIO_MODEL = 'gemini-3.8-flash';
+const DEFAULT_AI_STUDIO_MODEL = 'gemini-3.8-flash';
 
 export function getGoogleAiStudioEmbeddingProvider(env?: EnvOverrides) {
   return new AIStudioEmbeddingProvider('gemini-embedding-001', { env });

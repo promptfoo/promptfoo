@@ -1556,7 +1556,7 @@ export class VertexEmbeddingProvider implements ApiEmbeddingProvider {
   }
 }
 
-export const DEFAULT_VERTEX_MODEL = 'gemini-3.8-flash';
+const DEFAULT_VERTEX_MODEL = 'gemini-3.8-flash';
 const DEFAULT_VERTEX_REGION = 'global';
 const DEFAULT_VERTEX_EMBEDDING_MODEL = 'gemini-embedding-001';
 
