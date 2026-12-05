@@ -81,7 +81,7 @@ import { OpenAiEmbeddingProvider } from './openai/embedding';
 import { OpenAiImageProvider } from './openai/image';
 import { OpenAiModerationProvider } from './openai/moderation';
 import { OpenAiRealtimeProvider } from './openai/realtime';
-import { OpenAiResponsesProvider } from './openai/responses';
+import { createOpenAiTextProvider, OpenAiResponsesProvider } from './openai/responses';
 import { shouldDefaultToOpenAiResponses } from './openai/routing';
 import { OpenAiTtsProvider } from './openai/tts';
 import {
@@ -1162,10 +1162,11 @@ export const providerMap: ProviderFactory[] = [
       providerOptions: ProviderOptions,
       context: LoadApiProviderContext,
     ) => {
-      // Load OpenAI module
-      const splits = providerPath.split(':');
-      const modelType = splits[1];
-      const modelName = splits.slice(2).join(':');
+      // A bare fine-tune ID contains colons as part of the model name.
+      const route = providerPath.slice('openai:'.length);
+      const isBareFineTune = route.startsWith('ft:');
+      const [modelType, ...modelParts] = isBareFineTune ? [route] : route.split(':');
+      const modelName = modelParts.join(':');
       if (modelType === 'chatkit') {
         throw new Error(
           'The openai:chatkit provider has been removed. Export your Agent Builder workflow and evaluate it with the OpenAI Agents SDK, a custom provider, or an HTTP endpoint. Migration guide: https://www.promptfoo.dev/docs/providers/openai-chatkit/',
@@ -1360,8 +1361,11 @@ export const providerMap: ProviderFactory[] = [
       if (OpenAiModerationProvider.MODERATION_MODEL_IDS.includes(modelType)) {
         return new OpenAiModerationProvider(modelType, providerOptions);
       }
-      if (OpenAiChatCompletionProvider.OPENAI_CHAT_MODEL_NAMES.includes(modelType)) {
-        return new OpenAiChatCompletionProvider(modelType, providerOptions);
+      if (
+        isBareFineTune ||
+        OpenAiChatCompletionProvider.OPENAI_CHAT_MODEL_NAMES.includes(modelType)
+      ) {
+        return createOpenAiTextProvider(modelType, providerOptions);
       }
       if (OpenAiCompletionProvider.OPENAI_COMPLETION_MODEL_NAMES.includes(modelType)) {
         return new OpenAiCompletionProvider(modelType, providerOptions);
@@ -1413,11 +1417,13 @@ export const providerMap: ProviderFactory[] = [
       if (modelType === 'video') {
         return new OpenAiVideoProvider(modelName || 'sora-2', providerOptions);
       }
-      // Assume user did not provide model type, and it's a chat model
+      const provider = createOpenAiTextProvider(modelType, providerOptions);
+      const endpoint =
+        provider instanceof OpenAiResponsesProvider ? 'Responses' : 'Chat Completions';
       logger.warn(
-        `Unknown OpenAI model type: ${modelType}. Treating it as a chat model. Use one of the following providers: openai:chat:<model name>, openai:completion:<model name>, openai:embeddings:<model name>, openai:image:<model name>, openai:video:<model name>, openai:tts:<model name>, openai:transcription:<model name>, openai:realtime:<model name>, openai:live:<model name>, openai:agents:<agent name>, openai:codex-sdk`,
+        `Unknown OpenAI model type: ${modelType}. Using the ${endpoint} API. Select an endpoint explicitly with openai:responses:<model>, openai:chat:<model>, or another provider listed at https://www.promptfoo.dev/docs/providers/openai/`,
       );
-      return new OpenAiChatCompletionProvider(modelType, providerOptions);
+      return provider;
     },
   },
   configuredProviderFactory('openrouter:', () => createOpenRouterProvider),

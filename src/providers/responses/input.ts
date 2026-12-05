@@ -38,6 +38,15 @@ function normalizeContentPart(part: unknown, role: unknown): unknown {
     return { ...candidate, type: role === 'assistant' ? 'output_text' : 'input_text' };
   }
 
+  if (
+    type === 'file' &&
+    candidate.file &&
+    typeof candidate.file === 'object' &&
+    !Array.isArray(candidate.file)
+  ) {
+    return { ...candidate.file, type: 'input_file' };
+  }
+
   if (type === 'image_url') {
     const nested =
       typeof candidate.image_url === 'object' ? (candidate.image_url as UnknownRecord) : undefined;

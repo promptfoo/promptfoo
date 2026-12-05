@@ -48,7 +48,7 @@ import { evaluate } from 'promptfoo';
 
 const evalRecord = await evaluate({
   prompts: ['What is 2+2?'],
-  providers: ['openai:chat:gpt-5.5', 'anthropic:messages:claude-opus-5'],
+  providers: ['openai:gpt-5.5', 'anthropic:messages:claude-opus-5'],
   tests: [
     {
       vars: { query: 'math question' },
@@ -109,7 +109,7 @@ async function loadApiProvider(
 
 **Parameters:**
 
-- `providerPath`: Provider identifier (e.g., `'openai:chat:gpt-5.5'`, `'anthropic:messages:claude-opus-5'`, or `'file://./custom-provider.js'`)
+- `providerPath`: Provider identifier (e.g., `'openai:gpt-5.5'`, `'anthropic:messages:claude-opus-5'`, or `'file://./custom-provider.js'`)
 - `context`: Optional context with environment overrides
 
 **Returns:** Configured `ApiProvider` instance ready to call
@@ -121,7 +121,7 @@ When calling a provider directly, use `await provider.cleanup?.()` in a `finally
 ```typescript
 import { loadApiProvider } from 'promptfoo';
 
-const openaiProvider = await loadApiProvider('openai:chat:gpt-5.5', {
+const openaiProvider = await loadApiProvider('openai:gpt-5.5', {
   env: { OPENAI_API_KEY: process.env.MY_SECRET_KEY },
 });
 
@@ -172,7 +172,7 @@ async function loadApiProviders(
 import { loadApiProviders } from 'promptfoo';
 
 const providers = await loadApiProviders([
-  'openai:chat:gpt-5.5',
+  'openai:gpt-5.5',
   'anthropic:messages:claude-opus-5',
   {
     id: 'custom-provider',
@@ -884,7 +884,7 @@ const generateTests = (questions) => {
 
 const evalRecord = await evaluate({
   prompts: ['Answer: {{ question }}'],
-  providers: ['openai:chat:gpt-5.5'],
+  providers: ['openai:gpt-5.5'],
   tests: generateTests([
     'What is the capital of France?',
     'What is 2+2?',
@@ -904,7 +904,7 @@ import { evaluate } from 'promptfoo';
 
 const evalRecord = await evaluate({
   prompts: ['Analyze: {{ text }}'],
-  providers: ['openai:chat:gpt-5.5'],
+  providers: ['openai:gpt-5.5'],
   tests: [
     {
       vars: { text: 'Sample text' },
@@ -937,10 +937,7 @@ Load providers and test in parallel:
 ```typescript
 import { assertions, loadApiProviders } from 'promptfoo';
 
-const providers = await loadApiProviders([
-  'openai:chat:gpt-5.5',
-  'anthropic:messages:claude-opus-5',
-]);
+const providers = await loadApiProviders(['openai:gpt-5.5', 'anthropic:messages:claude-opus-5']);
 
 const testCases = ['2+2=?', 'What is AI?'];
 
@@ -974,14 +971,14 @@ async function compareModels(oldVersion, newVersion, testSuite) {
   const oldEval = await cache.withCacheNamespace(`model-${oldVersion}`, () =>
     evaluate({
       ...testSuite,
-      providers: [`openai:chat:${oldVersion}`],
+      providers: [`openai:${oldVersion}`],
     }),
   );
 
   const newEval = await cache.withCacheNamespace(`model-${newVersion}`, () =>
     evaluate({
       ...testSuite,
-      providers: [`openai:chat:${newVersion}`],
+      providers: [`openai:${newVersion}`],
     }),
   );
 

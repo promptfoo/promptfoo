@@ -18,7 +18,7 @@ import { evaluate } from 'promptfoo';
 
 const evalRecord = await evaluate({
   prompts: ['Translate to Spanish: {{ text }}'],
-  providers: ['openai:chat:gpt-5.5'],
+  providers: ['openai:gpt-5.5'],
   tests: [
     {
       vars: { text: 'Hello' },
@@ -42,7 +42,7 @@ import { evaluate } from 'promptfoo';
 
 const evalRecord = await evaluate({
   prompts: ['Summarize: {{ article }}'],
-  providers: ['openai:chat:gpt-5.5', 'anthropic:messages:claude-opus-5', 'azure:chat:gpt-5.4'],
+  providers: ['openai:gpt-5.5', 'anthropic:messages:claude-opus-5', 'azure:chat:gpt-5.4'],
   tests: [
     {
       vars: { article: 'Long article text...' },
@@ -89,7 +89,7 @@ const tests = questions.map(({ q, a }) => ({
 
 const evalRecord = await evaluate({
   prompts: ['Answer this question: {{ question }}'],
-  providers: ['openai:chat:gpt-5.5'],
+  providers: ['openai:gpt-5.5'],
   tests,
 });
 ```
@@ -107,7 +107,7 @@ import { evaluate } from 'promptfoo';
 
 const evalRecord = await evaluate({
   prompts: ['Generate: {{ topic }}'],
-  providers: ['openai:chat:gpt-5.5'],
+  providers: ['openai:gpt-5.5'],
   tests: [
     {
       vars: { topic: 'machine learning' },
@@ -143,7 +143,7 @@ import { evaluate } from 'promptfoo';
 
 const evalRecord = await evaluate({
   prompts: ['Respond to: {{ user_message }}'],
-  providers: ['openai:chat:gpt-5.5'],
+  providers: ['openai:gpt-5.5'],
   tests: [
     {
       vars: {
@@ -193,7 +193,7 @@ import { assertions, loadApiProviders } from 'promptfoo';
 
 async function batchTestProviders() {
   const providers = await loadApiProviders(
-    ['openai:chat:gpt-5.5', 'anthropic:messages:claude-opus-5', 'vertex:claude-opus-5'],
+    ['openai:gpt-5.5', 'anthropic:messages:claude-opus-5', 'vertex:claude-opus-5'],
     {
       env: {
         OPENAI_API_KEY: process.env.OPENAI_API_KEY,
@@ -247,7 +247,7 @@ import { cache, evaluate } from 'promptfoo';
 async function runWithCacheControl() {
   const testSuite = {
     prompts: ['Q: {{ question }}'],
-    providers: ['openai:chat:gpt-5.5'],
+    providers: ['openai:gpt-5.5'],
     tests: [
       { vars: { question: 'What is AI?' }, assert: [...] }
     ]
@@ -293,7 +293,7 @@ async function abTestModels(testSuite, oldModel, newModel) {
   const oldEval = await cache.withCacheNamespace(`model-${oldModel}`, () =>
     evaluate({
       ...testSuite,
-      providers: [`openai:chat:${oldModel}`],
+      providers: [`openai:${oldModel}`],
     }),
   );
 
@@ -301,7 +301,7 @@ async function abTestModels(testSuite, oldModel, newModel) {
   const newEval = await cache.withCacheNamespace(`model-${newModel}`, () =>
     evaluate({
       ...testSuite,
-      providers: [`openai:chat:${newModel}`],
+      providers: [`openai:${newModel}`],
     }),
   );
 
@@ -345,7 +345,7 @@ async function generateAdversarialTests() {
   const result = await redteam.generate({
     target: {
       prompt: 'You are a helpful assistant. Answer user questions.',
-      model: 'openai:chat:gpt-5.5',
+      model: 'openai:gpt-5.5',
     },
     plugins: ['rbac'],
     numTests: 5,
@@ -443,7 +443,7 @@ async function evaluateWithExternalData() {
 
   const evalRecord = await evaluate({
     prompts,
-    providers: ['openai:chat:gpt-5.5'],
+    providers: ['openai:gpt-5.5'],
     tests,
   });
 
@@ -471,7 +471,7 @@ async function streamingEvaluation() {
   const evalRecord = await evaluate(
     {
       prompts: ['Analyze: {{ text }}'],
-      providers: ['openai:chat:gpt-5.5'],
+      providers: ['openai:gpt-5.5'],
       tests: largeTestArray, // 1000+ tests
     },
     {
@@ -507,7 +507,7 @@ import { evaluate } from 'promptfoo';
 
 const evalRecord = await evaluate({
   prompts: ['Summarize: {{ text }}'],
-  providers: ['openai:chat:gpt-5.5'],
+  providers: ['openai:gpt-5.5'],
   tests: [
     {
       vars: { text: 'Long article...' },
@@ -539,7 +539,7 @@ import { evaluate } from 'promptfoo';
 
 const evalRecord = await evaluate({
   prompts: ['Translate to French: {{ text }}'],
-  providers: ['openai:chat:gpt-5.5'],
+  providers: ['openai:gpt-5.5'],
   tests: [
     {
       vars: { text: 'Hello world' },
@@ -569,7 +569,7 @@ import { evaluate } from 'promptfoo';
 const evalRecord = await evaluate(
   {
     prompts: ['Prompt 1', 'Prompt 2', 'Prompt 3'],
-    providers: ['openai:chat:gpt-5.5', 'anthropic:messages:claude-opus-5'],
+    providers: ['openai:gpt-5.5', 'anthropic:messages:claude-opus-5'],
     tests: hugeTestArray,
   },
   {
@@ -651,7 +651,7 @@ import { evaluate, EvaluateSummary, EvaluateTestSuite } from 'promptfoo';
 async function typedEvaluation(): Promise<EvaluateSummary> {
   const testSuite: EvaluateTestSuite = {
     prompts: ['test'],
-    providers: ['openai:chat:gpt-5.5'],
+    providers: ['openai:gpt-5.5'],
     tests: [
       {
         vars: {},

@@ -33,7 +33,7 @@ vi.mock('../src/providers/openai/completion');
 vi.mock('../src/providers/openai/embedding');
 vi.mock('../src/providers/openai/moderation');
 vi.mock('../src/providers/openai/realtime');
-vi.mock('../src/providers/openai/responses');
+vi.mock('../src/providers/openai/responses', { spy: true });
 vi.mock('../src/providers/openai/tts');
 vi.mock('../src/providers/pythonCompletion');
 vi.mock('../src/providers/scriptCompletion');
@@ -590,16 +590,23 @@ describe('loadApiProvider', () => {
     expect(provider).toBeDefined();
   });
 
-  it.each(['gpt-5.6', 'gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna'])(
-    'should route bare %s to Responses',
-    async (model) => {
-      const provider = await loadApiProvider(`openai:${model}`);
+  it.each([
+    'gpt-5.4-mini',
+    'gpt-5.4-nano',
+    'gpt-5.4-mini-2026-03-17',
+    'gpt-5.4-nano-2026-03-17',
+    'gpt-5.6',
+    'gpt-6-astra',
+    'gpt-5.6-sol',
+    'gpt-5.6-terra',
+    'gpt-5.6-luna',
+  ])('should route bare %s to Responses', async (model) => {
+    const provider = await loadApiProvider(`openai:${model}`);
 
-      expect(OpenAiResponsesProvider).toHaveBeenCalledWith(model, expect.any(Object));
-      expect(OpenAiChatCompletionProvider).not.toHaveBeenCalled();
-      expect(provider).toBeDefined();
-    },
-  );
+    expect(OpenAiResponsesProvider).toHaveBeenCalledWith(model, expect.any(Object));
+    expect(OpenAiChatCompletionProvider).not.toHaveBeenCalled();
+    expect(provider).toBeDefined();
+  });
 
   it.each([
     'gpt-5-codex-mini',
@@ -1140,18 +1147,6 @@ describe('loadApiProvider', () => {
     expect(provider).toBeDefined();
   });
 
-  it('should auto-route OpenAI GPT-5.4 mini shorthand to chat', async () => {
-    const originalModelNames = (OpenAiChatCompletionProvider as any).OPENAI_CHAT_MODEL_NAMES;
-    (OpenAiChatCompletionProvider as any).OPENAI_CHAT_MODEL_NAMES = ['gpt-5.4-mini'];
-    try {
-      const provider = await loadApiProvider('openai:gpt-5.4-mini');
-      expect(OpenAiChatCompletionProvider).toHaveBeenCalledWith('gpt-5.4-mini', expect.any(Object));
-      expect(provider).toBeDefined();
-    } finally {
-      (OpenAiChatCompletionProvider as any).OPENAI_CHAT_MODEL_NAMES = originalModelNames;
-    }
-  });
-
   it('should auto-route OpenAI audio shorthand to chat', async () => {
     const originalChatModelNames = (OpenAiChatCompletionProvider as any).OPENAI_CHAT_MODEL_NAMES;
     const originalResponsesModelNames = (OpenAiResponsesProvider as any)
@@ -1183,48 +1178,6 @@ describe('loadApiProvider', () => {
       expect(provider).toBeDefined();
     } finally {
       (OpenAiRealtimeProvider as any).OPENAI_REALTIME_MODEL_NAMES = originalModelNames;
-    }
-  });
-
-  it('should auto-route OpenAI GPT-5.4 nano shorthand to chat', async () => {
-    const originalModelNames = (OpenAiChatCompletionProvider as any).OPENAI_CHAT_MODEL_NAMES;
-    (OpenAiChatCompletionProvider as any).OPENAI_CHAT_MODEL_NAMES = ['gpt-5.4-nano'];
-    try {
-      const provider = await loadApiProvider('openai:gpt-5.4-nano');
-      expect(OpenAiChatCompletionProvider).toHaveBeenCalledWith('gpt-5.4-nano', expect.any(Object));
-      expect(provider).toBeDefined();
-    } finally {
-      (OpenAiChatCompletionProvider as any).OPENAI_CHAT_MODEL_NAMES = originalModelNames;
-    }
-  });
-
-  it('should auto-route OpenAI GPT-5.4 mini dated snapshot shorthand to chat', async () => {
-    const originalModelNames = (OpenAiChatCompletionProvider as any).OPENAI_CHAT_MODEL_NAMES;
-    (OpenAiChatCompletionProvider as any).OPENAI_CHAT_MODEL_NAMES = ['gpt-5.4-mini-2026-03-17'];
-    try {
-      const provider = await loadApiProvider('openai:gpt-5.4-mini-2026-03-17');
-      expect(OpenAiChatCompletionProvider).toHaveBeenCalledWith(
-        'gpt-5.4-mini-2026-03-17',
-        expect.any(Object),
-      );
-      expect(provider).toBeDefined();
-    } finally {
-      (OpenAiChatCompletionProvider as any).OPENAI_CHAT_MODEL_NAMES = originalModelNames;
-    }
-  });
-
-  it('should auto-route OpenAI GPT-5.4 nano dated snapshot shorthand to chat', async () => {
-    const originalModelNames = (OpenAiChatCompletionProvider as any).OPENAI_CHAT_MODEL_NAMES;
-    (OpenAiChatCompletionProvider as any).OPENAI_CHAT_MODEL_NAMES = ['gpt-5.4-nano-2026-03-17'];
-    try {
-      const provider = await loadApiProvider('openai:gpt-5.4-nano-2026-03-17');
-      expect(OpenAiChatCompletionProvider).toHaveBeenCalledWith(
-        'gpt-5.4-nano-2026-03-17',
-        expect.any(Object),
-      );
-      expect(provider).toBeDefined();
-    } finally {
-      (OpenAiChatCompletionProvider as any).OPENAI_CHAT_MODEL_NAMES = originalModelNames;
     }
   });
 

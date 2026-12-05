@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import cliState from '../../../src/cliState';
+import { OpenAiChatCompletionProvider } from '../../../src/providers/openai/chat';
 import {
   DefaultEmbeddingProvider,
   DefaultGradingJsonProvider,
@@ -6,7 +8,9 @@ import {
   DefaultModerationProvider,
   DefaultSuggestionsProvider,
   DefaultWebSearchProvider,
+  getOpenAiProviders,
 } from '../../../src/providers/openai/defaults';
+import { OpenAiResponsesProvider } from '../../../src/providers/openai/responses';
 import { mockProcessEnv } from '../../util/utils';
 
 describe('OpenAI default providers', () => {
@@ -43,14 +47,36 @@ describe('OpenAI default providers', () => {
     });
   });
 
+  it('selects text helpers for the effective endpoint in each scope', () => {
+    const expectTextHelpers = (
+      providers: ReturnType<typeof getOpenAiProviders>,
+      providerClass: typeof OpenAiResponsesProvider | typeof OpenAiChatCompletionProvider,
+    ) => {
+      expect(providers.gradingProvider).toBeInstanceOf(providerClass);
+      expect(providers.gradingJsonProvider).toBeInstanceOf(providerClass);
+      expect(providers.suggestionsProvider).toBeInstanceOf(providerClass);
+    };
+
+    const gateway = { OPENAI_API_HOST: 'gateway.example.test' };
+    cliState.withEnv(gateway, () => {
+      expectTextHelpers(getOpenAiProviders(), OpenAiChatCompletionProvider);
+      expectTextHelpers(
+        getOpenAiProviders({ OPENAI_API_HOST: 'eu.api.openai.com' }),
+        OpenAiResponsesProvider,
+      );
+    });
+    expectTextHelpers(getOpenAiProviders(gateway), OpenAiChatCompletionProvider);
+    expectTextHelpers(getOpenAiProviders(), OpenAiResponsesProvider);
+  });
+
   describe('output limits from the environment', () => {
-    const chatDefaults = [
+    const textDefaults = [
       ['grading', DefaultGradingProvider],
       ['JSON grading', DefaultGradingJsonProvider],
       ['suggestions', DefaultSuggestionsProvider],
     ] as const;
 
-    it.each(chatDefaults)(
+    it.each(textDefaults)(
       'does not cap the %s provider with the limit for non-reasoning requests',
       async (_name, provider) => {
         // Users set OPENAI_MAX_TOKENS to bound their target's visible output. Applied to a
@@ -62,6 +88,7 @@ describe('OpenAI default providers', () => {
         try {
           const { body } = await provider.getOpenAiBody('Grade this output.');
 
+          expect(body).not.toHaveProperty('max_output_tokens');
           expect(body).not.toHaveProperty('max_completion_tokens');
           expect(body).not.toHaveProperty('max_tokens');
         } finally {
@@ -70,8 +97,8 @@ describe('OpenAI default providers', () => {
       },
     );
 
-    it.each(chatDefaults)(
-      'caps the %s provider with the limit for reasoning Chat requests',
+    it.each(textDefaults)(
+      'caps the %s provider with the limit for reasoning requests',
       async (_name, provider) => {
         const restore = mockProcessEnv({
           OPENAI_MAX_TOKENS: '256',
@@ -80,7 +107,8 @@ describe('OpenAI default providers', () => {
         try {
           const { body } = await provider.getOpenAiBody('Grade this output.');
 
-          expect(body.max_completion_tokens).toBe(4000);
+          expect(body.max_output_tokens).toBe(4000);
+          expect(body).not.toHaveProperty('max_completion_tokens');
           expect(body).not.toHaveProperty('max_tokens');
         } finally {
           restore();
@@ -112,7 +140,8 @@ describe('OpenAI default providers', () => {
     const { body: search } = await DefaultWebSearchProvider.getOpenAiBody('Find recent news.');
 
     expect(grading.model).toBe('gpt-6-sol');
-    expect(grading.response_format).toEqual({ type: 'json_object' });
+    expect(grading.text).toEqual({ format: { type: 'json_object' } });
+    expect(grading.store).toBe(false);
     expect(grading).not.toHaveProperty('temperature');
     expect(grading).not.toHaveProperty('max_tokens');
     expect(search.model).toBe('gpt-6-sol');

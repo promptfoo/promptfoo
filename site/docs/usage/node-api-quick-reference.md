@@ -49,7 +49,7 @@ Run evaluation tests.
 ```typescript
 await evaluate({
   prompts: ['What is 2+2?'],
-  providers: ['openai:chat:gpt-5.5'],
+  providers: ['openai:gpt-5.5'],
   tests: [
     {
       vars: {},
@@ -86,14 +86,14 @@ await assertions.runAssertion({
 Load a provider.
 
 ```typescript
-const provider = await loadApiProvider('openai:chat:gpt-5.5', {
+const provider = await loadApiProvider('openai:gpt-5.5', {
   env: { OPENAI_API_KEY: process.env.KEY },
 });
 ```
 
 **Supported providers:**
 
-- `openai:chat:gpt-5.5`, `openai:responses:gpt-5.5`
+- `openai:gpt-5.5` (Responses on OpenAI), `openai:responses:gpt-5.5`, `openai:chat:gpt-5.5`
 - `anthropic:messages:claude-opus-5`, `anthropic:messages:claude-sonnet-5`
 - `vertex:claude-opus-5`, `bedrock:*`, `azure:chat:gpt-5.4`
 - `file://./custom.js`
@@ -105,10 +105,7 @@ const provider = await loadApiProvider('openai:chat:gpt-5.5', {
 ### Task: Test Multiple Providers
 
 ```typescript
-const providers = await loadApiProviders([
-  'openai:chat:gpt-5.5',
-  'anthropic:messages:claude-opus-5',
-]);
+const providers = await loadApiProviders(['openai:gpt-5.5', 'anthropic:messages:claude-opus-5']);
 
 for (const p of providers) {
   const resp = await p.callApi('test');
@@ -292,11 +289,11 @@ const tests = dataArray.map((item) => ({
 
 ```typescript
 const v1Eval = await cache.withCacheNamespace('v1', () =>
-  evaluate({ ...suite, providers: ['openai:chat:gpt-5.4'] }),
+  evaluate({ ...suite, providers: ['openai:gpt-5.4'] }),
 );
 
 const v2Eval = await cache.withCacheNamespace('v2', () =>
-  evaluate({ ...suite, providers: ['openai:chat:gpt-5.5'] }),
+  evaluate({ ...suite, providers: ['openai:gpt-5.5'] }),
 );
 
 const v1 = await v1Eval.toEvaluateSummary();
@@ -318,7 +315,7 @@ await evaluate(testSuite, {
 
 ```typescript
 const providers = await loadApiProviders([
-  'openai:chat:gpt-5.5',
+  'openai:gpt-5.5',
   'anthropic:messages:claude-opus-5',
 ]);
 
@@ -365,7 +362,7 @@ ANTHROPIC_API_KEY=sk-ant-...
 
 ```typescript
 // Check provider is spelled correctly
-'openai:chat:gpt-5.5'; // ✓ Correct
+'openai:gpt-5.5'; // ✓ Correct
 'gpt-5.5'; // ✗ Missing provider prefix
 ```
 
@@ -376,7 +373,7 @@ ANTHROPIC_API_KEY=sk-ant-...
 process.env.OPENAI_API_KEY; // Must exist
 
 // Or pass via context
-await loadApiProvider('openai:chat:gpt-5.5', {
+await loadApiProvider('openai:gpt-5.5', {
   env: { OPENAI_API_KEY: key },
 });
 ```

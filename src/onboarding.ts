@@ -468,7 +468,8 @@ export async function createDummyFiles(
       });
     }
 
-    const weatherFunction = {
+    const weatherTool = {
+      type: 'function',
       name: 'get_current_weather',
       description: 'Get the current weather in a given location',
       parameters: {
@@ -491,7 +492,7 @@ export async function createDummyFiles(
           action === 'agent'
             ? gpt62Models.map((id) => ({
                 id,
-                config: { tools: [{ type: 'function', ...weatherFunction }] },
+                config: { tools: [weatherTool] },
               }))
             : gpt62Models,
       },
@@ -501,16 +502,8 @@ export async function createDummyFiles(
           action === 'agent'
             ? [
                 {
-                  id: 'openai:chat:gpt-6-sol',
-                  config: {
-                    reasoning_effort: 'none',
-                    tools: [
-                      {
-                        type: 'function',
-                        function: weatherFunction,
-                      },
-                    ],
-                  },
+                  id: 'openai:gpt-6-sol',
+                  config: { reasoning: { effort: 'none' }, tools: [weatherTool] },
                 },
               ]
             : defaultProviders,
