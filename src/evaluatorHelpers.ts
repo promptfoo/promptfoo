@@ -392,6 +392,10 @@ function isPlainContainer(value: VarValue): boolean {
  * Walks a nested object or array and resolves every `file://` string inside it
  * with the same rules as a top-level variable, so a structured variable renders
  * file content instead of the literal path (see #1613).
+ *
+ * Subtrees without a file reference are returned as-is rather than rebuilt, so
+ * large structured variables (conversation history, dataset rows) cost a walk
+ * but no allocation.
  */
 async function resolveNestedReferences(
   value: VarValue,
@@ -401,32 +405,42 @@ async function resolveNestedReferences(
   loadedMimeTypes: Map<string, string>,
 ): Promise<VarValue> {
   if (Array.isArray(value)) {
+    let changed = false;
     const resolved: VarValue[] = [];
     for (const [index, item] of value.entries()) {
-      resolved.push(
-        await resolveNestedReferences(
-          item,
-          `${varPath}[${index}]`,
-          basePrompt,
-          provider,
-          loadedMimeTypes,
-        ),
+      const next = await resolveNestedReferences(
+        item,
+        `${varPath}[${index}]`,
+        basePrompt,
+        provider,
+        loadedMimeTypes,
       );
+      changed = changed || next !== item;
+      resolved.push(next);
     }
-    return resolved;
+    return changed ? resolved : value;
   }
   if (isPlainContainer(value)) {
+    let changed = false;
     const resolved: Record<string, VarValue> = {};
     for (const [key, item] of Object.entries(value as Record<string, VarValue>)) {
-      resolved[key] = await resolveNestedReferences(
+      // Conversation history is runtime data and may contain untrusted model
+      // output, so it is passed through untouched (see `renderVarsInObject`).
+      if (key === '_conversation') {
+        resolved[key] = item;
+        continue;
+      }
+      const next = await resolveNestedReferences(
         item,
         `${varPath}.${key}`,
         basePrompt,
         provider,
         loadedMimeTypes,
       );
+      changed = changed || next !== item;
+      resolved[key] = next;
     }
-    return resolved;
+    return changed ? resolved : value;
   }
   if (typeof value === 'string' && value.startsWith('file://')) {
     // Reuse the top-level loader through a throwaway holder keyed by the nested

@@ -18,7 +18,7 @@ import { transform } from '../src/util/transform';
 import { createMockProvider } from './factories/provider';
 import { mockProcessEnv } from './util/utils';
 
-import type { Prompt, TestCase, TestSuite } from '../src/types/index';
+import type { Prompt, TestCase, TestSuite, VarValue } from '../src/types/index';
 
 // Use vi.hoisted to define mocks and helpers that need to be accessible in vi.mock factories
 const { actualPathResolve, dynamicModuleMocks, fsMocks, mockDynamicModule, mockPathResolve } =
@@ -353,6 +353,40 @@ describe('evaluatorHelpers', () => {
 
       expect(fs.readFileSync).toHaveBeenCalledTimes(2);
       expect(renderedPrompt).toBe('First: first document');
+    });
+
+    it('should leave nested variables untouched when they hold no file references', async () => {
+      const prompt = toPrompt('{{ reporting_period.previous.period }}');
+      const reportingPeriod = {
+        current: { period: '2023-12-31' },
+        previous: { period: '2024-02-15' },
+      };
+      const vars = { reporting_period: reportingPeriod };
+
+      const renderedPrompt = await renderPrompt(prompt, vars, {});
+
+      expect(renderedPrompt).toBe('2024-02-15');
+      // Same object, not a structural copy: large variables are not rebuilt on
+      // every render.
+      expect(vars.reporting_period).toBe(reportingPeriod);
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
+
+    it('should not load or rebuild conversation history nested in a variable', async () => {
+      const prompt = toPrompt('{{ history.summary }}');
+      const conversation = [{ role: 'assistant', content: 'file://data/ignored.txt' }];
+      const vars = {
+        history: { _conversation: conversation, summary: 'file://data/report.txt' },
+      };
+
+      vi.spyOn(fs, 'readFileSync').mockReturnValueOnce('loaded summary');
+
+      const renderedPrompt = await renderPrompt(prompt, vars, {});
+
+      expect(renderedPrompt).toBe('loaded summary');
+      expect((vars.history as Record<string, VarValue>)._conversation).toBe(conversation);
+      // Only the summary is read; the conversation entry is left alone.
+      expect(fs.readFileSync).toHaveBeenCalledTimes(1);
     });
 
     it('should load external js files in renderPrompt and execute the exported function', async () => {
