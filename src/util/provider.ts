@@ -1,5 +1,6 @@
 import { isApiProvider, isProviderOptions, type TestCase } from '../types';
-import { canonicalizeProviderId, normalizeProviderRef } from './providerRef';
+import { createReferenceMatcher } from './promptMatching';
+import { canonicalizeProviderId, configuredProviderIds, normalizeProviderRef } from './providerRef';
 import { sanitizeUrl } from './sanitizer';
 
 import type { ApiProvider } from '../types/providers';
@@ -74,44 +75,17 @@ export function sanitizeProviderIdForLog(providerId: string): string {
 
 /**
  * Checks if a provider reference matches a given provider.
- * Supports exact matching and wildcard patterns.
+ * Labels, configured IDs and runtime IDs support exact, wildcard and namespace matches.
  */
 export function doesProviderRefMatch(ref: string, provider: ApiProvider): boolean {
-  const label = provider.label;
-  const id = provider.id();
-
-  // Canonicalize the reference for file/exec providers
+  const matches = createReferenceMatcher(ref);
+  if (matches(provider.label || undefined)) {
+    return true;
+  }
   const canonicalRef = canonicalizeProviderId(ref);
-  const canonicalId = canonicalizeProviderId(id);
-
-  // Exact label match
-  if (label && label === ref) {
-    return true;
-  }
-
-  // Exact ID match (raw and canonicalized)
-  if (id === ref || canonicalId === canonicalRef) {
-    return true;
-  }
-
-  // Wildcard match: 'openai:*' matches 'openai:gpt-4', etc.
-  if (ref.endsWith('*')) {
-    const prefix = ref.slice(0, -1);
-    if (label?.startsWith(prefix) || id.startsWith(prefix) || canonicalId.startsWith(prefix)) {
-      return true;
-    }
-  }
-
-  // Legacy prefix match: 'openai' matches 'openai:gpt-4'
-  if (
-    label?.startsWith(`${ref}:`) ||
-    id.startsWith(`${ref}:`) ||
-    canonicalId.startsWith(`${ref}:`)
-  ) {
-    return true;
-  }
-
-  return false;
+  return [provider.id(), configuredProviderIds.get(provider)].some(
+    (id) => id !== undefined && (matches(id) || matches(canonicalizeProviderId(id), canonicalRef)),
+  );
 }
 
 /**
@@ -121,13 +95,10 @@ export function isProviderAllowed(
   provider: ApiProvider,
   allowedProviders: string[] | undefined,
 ): boolean {
-  if (!Array.isArray(allowedProviders)) {
-    return true; // No filter = all allowed
-  }
-  if (allowedProviders.length === 0) {
-    return false; // Empty array = none allowed
-  }
-  return allowedProviders.some((ref) => doesProviderRefMatch(ref, provider));
+  return (
+    !Array.isArray(allowedProviders) ||
+    allowedProviders.some((ref) => doesProviderRefMatch(ref, provider))
+  );
 }
 
 /**

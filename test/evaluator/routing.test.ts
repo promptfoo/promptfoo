@@ -9,9 +9,10 @@ import cliState from '../../src/cliState';
 import { evaluate } from '../../src/evaluator';
 import Eval from '../../src/models/eval';
 import { generateIdFromPrompt } from '../../src/models/prompt';
-import { loadApiProvider } from '../../src/providers';
+import { loadApiProvider, loadApiProviders } from '../../src/providers';
 import { WebSocketProvider } from '../../src/providers/websocket';
 import { type ApiProvider, type Prompt, type TestSuite } from '../../src/types/index';
+import { validateTestProviderReferences } from '../../src/util/validateTestProviderReferences';
 import { createPromptMetrics } from '../factories/eval';
 import {
   createMockProvider,
@@ -29,6 +30,28 @@ function duplicateProvider(id: string, output: string, label?: string): ApiProvi
 }
 
 describeEvaluator('evaluator prompt and provider routing', () => {
+  const ids = ['portkey:gpt-4o', 'meta:muse-spark-1.3', 'litellm:chat:gpt-5.4'];
+  it.each([
+    { form: 'string', declarations: ids },
+    { form: 'object', declarations: ids.map((id) => ({ id })) },
+    { form: 'map', declarations: ids.map((id) => ({ [id]: {} })) },
+  ])('routes configured IDs and patterns for $form declarations', async ({ declarations }) => {
+    const providers = await loadApiProviders(declarations);
+    for (const provider of providers) {
+      vi.spyOn(provider, 'callApi').mockResolvedValue({ output: 'ok' });
+    }
+    const runtimeIds = providers.map((provider) => provider.id());
+    const selectors = [...ids, runtimeIds[0], 'meta:muse-*', 'litellm:chat'];
+    const tests = selectors.map((ref) => ({ providers: [ref], vars: { ref } }));
+    validateTestProviderReferences(tests, providers);
+    const prompts = [toPrompt('Call {{ref}}')];
+    const evalRecord = await Eval.create({}, prompts, { id: randomUUID() });
+    await evaluate({ providers, prompts, tests }, evalRecord, {});
+    const { results } = await evalRecord.toEvaluateSummary();
+    results.sort((a, b) => a.testIdx - b.testIdx);
+    expect(results.map((result) => result.provider.id)).toEqual([...runtimeIds, ...runtimeIds]);
+  });
+
   it.each<{
     name: string;
     map: NonNullable<TestSuite['providerPromptMap']>;
