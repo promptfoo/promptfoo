@@ -1,8 +1,7 @@
 import logger from '../logger';
 import { DEFAULT_WEB_SEARCH_PROMPT } from '../prompts/grading';
-import { DEFAULT_ANTHROPIC_MODEL } from '../providers/anthropic/defaults';
-import { getDefaultProviders } from '../providers/defaults';
-import { hasWebSearchCapability, loadWebSearchProvider } from '../providers/webSearchUtils';
+import { getDefaultWebSearchProvider } from '../providers/defaults';
+import { hasWebSearchCapability } from '../providers/webSearchUtils';
 import { extractFirstJsonObject } from '../util/json';
 import { callProviderWithContext, getGradingProvider } from './providers';
 import { loadRubricPrompt, renderLlmRubricPrompt } from './rubric';
@@ -32,25 +31,21 @@ export async function matchesSearchRubric(
     );
   }
 
-  let searchProvider = grading.provider
+  const configured = grading.provider
     ? await getGradingProvider('text', grading.provider, null)
     : null;
-  if (!hasWebSearchCapability(searchProvider)) {
-    if (searchProvider) {
-      logger.warn(
-        '[search-rubric] Using the fallback search grader because the configured grader has no recognized web search capability. Check metadata.searchProvider for the selected grader.',
-      );
-    }
-    const { webSearchProvider, llmRubricProvider, gradingProvider } = await getDefaultProviders();
-    searchProvider =
-      [webSearchProvider, llmRubricProvider, gradingProvider].find(hasWebSearchCapability) ??
-      (await loadWebSearchProvider(true));
-  }
+  const searchProvider = hasWebSearchCapability(configured)
+    ? configured
+    : await getDefaultWebSearchProvider();
 
   if (!searchProvider) {
     throw new Error(
-      'search-rubric assertion requires a grading provider with web search capabilities. ' +
-        `Use --grader with a web search provider (e.g., anthropic:messages:${DEFAULT_ANTHROPIC_MODEL}, openai:responses:gpt-6-luna with web_search configured, perplexity:sonar) or configure one in defaultTest.options.provider`,
+      'search-rubric requires a search-enabled grader. Configure defaultTest.options.provider with a search tool or set credentials for a supported service. See https://www.promptfoo.dev/docs/configuration/expected-outputs/model-graded/search-rubric/#grading-providers',
+    );
+  }
+  if (configured && searchProvider !== configured) {
+    logger.warn(
+      '[search-rubric] Using the fallback search grader because the configured grader has no recognized web search capability. Check metadata.searchProvider for the selected grader.',
     );
   }
 

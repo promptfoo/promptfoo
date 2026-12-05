@@ -794,7 +794,7 @@ For a Claude `search-rubric` grader on Vertex, set `tools: [{ type: web_search_2
 
 ### Default Grading Provider
 
-When Google credentials are configured (and no OpenAI/Anthropic keys are present), Vertex AI becomes the default provider for:
+When Promptfoo reaches Vertex in default provider selection, it uses `VERTEX_API_KEY` for Express mode or Google Cloud Application Default Credentials. OpenAI, configured Azure text deployments, Anthropic, and AI Studio take priority. Vertex embeddings require Google Cloud credentials. An Express key enables the following text operations.
 
 - Model grading
 - Suggestions

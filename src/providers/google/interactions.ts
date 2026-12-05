@@ -434,17 +434,13 @@ function normalizeInteractionGenerationConfig(
 
 function getInteractionGenerationLayers(
   config: CompletionOptions | undefined,
-  allowSamplingControls = false,
   resetToolChoice = false,
 ): unknown[] {
   return [
     {
       ...(config?.maxOutputTokens !== undefined && { max_output_tokens: config.maxOutputTokens }),
-      ...(allowSamplingControls &&
-        config?.temperature !== undefined && {
-          temperature: config.temperature,
-        }),
-      ...(allowSamplingControls && config?.topP !== undefined && { top_p: config.topP }),
+      ...(config?.temperature !== undefined && { temperature: config.temperature }),
+      ...(config?.topP !== undefined && { top_p: config.topP }),
       ...(config?.stopSequences !== undefined && { stop_sequences: config.stopSequences }),
       ...(config?.seed !== undefined && { seed: config.seed }),
       ...(resetToolChoice && { tool_choice: 'auto' }),
@@ -1139,8 +1135,8 @@ export class GoogleInteractionsProvider implements ApiProvider {
         'AUTO';
     const normalizedGenerationConfig = normalizeInteractionGenerationLayers(
       [
-        ...getInteractionGenerationLayers(this.config, allowSamplingControls),
-        ...getInteractionGenerationLayers(promptConfig, allowSamplingControls, resetToolChoice),
+        ...getInteractionGenerationLayers(this.config),
+        ...getInteractionGenerationLayers(promptConfig, resetToolChoice),
       ],
       allowSamplingControls,
     );

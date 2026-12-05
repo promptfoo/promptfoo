@@ -1604,13 +1604,7 @@ export function normalizeGeminiAudio(output: Part[] | string | undefined) {
 }
 
 function normalizeBuiltInToolAliases(tool: Tool): Tool {
-  const { code_execution, google_search, google_search_retrieval, ...canonicalTool } =
-    tool as Tool & {
-      code_execution?: Tool['codeExecution'];
-      google_search?: Tool['googleSearch'];
-      google_search_retrieval?: Tool['googleSearchRetrieval'];
-    };
-  const normalizedTool: Tool = { ...canonicalTool };
+  const { code_execution, google_search, google_search_retrieval, ...normalizedTool } = tool;
   if (normalizedTool.codeExecution === undefined && code_execution !== undefined) {
     normalizedTool.codeExecution = code_execution;
   }

@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => {
   return {
     configuredProvider,
     loadApiProvider: vi.fn(),
-    getDefaultProviders: vi.fn(),
+    getDefaultWebSearchProvider: vi.fn(),
     webSearchProvider,
   };
 });
@@ -35,7 +35,7 @@ vi.mock('../../src/providers/index', () => ({
 }));
 
 vi.mock('../../src/providers/defaults', () => ({
-  getDefaultProviders: mocks.getDefaultProviders,
+  getDefaultWebSearchProvider: mocks.getDefaultWebSearchProvider,
 }));
 
 describe('matchesSearchRubric', () => {
@@ -51,11 +51,7 @@ describe('matchesSearchRubric', () => {
       }),
     ) as ApiProvider['callApi'];
     mocks.loadApiProvider.mockResolvedValue(mocks.configuredProvider);
-    mocks.getDefaultProviders.mockResolvedValue({
-      webSearchProvider: mocks.webSearchProvider,
-      llmRubricProvider: null,
-      gradingProvider: null,
-    });
+    mocks.getDefaultWebSearchProvider.mockResolvedValue(mocks.webSearchProvider);
   });
 
   it('resolves string grading providers before checking web search capability', async () => {
@@ -126,7 +122,7 @@ describe('matchesSearchRubric', () => {
       provider: 'openai:responses:gpt-5.5-2026-04-23',
     });
 
-    expect(mocks.getDefaultProviders).not.toHaveBeenCalled();
+    expect(mocks.getDefaultWebSearchProvider).not.toHaveBeenCalled();
     expect(mocks.webSearchProvider.callApi).toHaveBeenCalledTimes(1);
     expect(result.metadata).toEqual({
       searchProvider: 'openai:gpt-5.5-2026-04-23',
@@ -225,15 +221,10 @@ describe('matchesSearchRubric', () => {
 
   it('throws when no web search provider can be resolved', async () => {
     const { matchesSearchRubric } = await import('../../src/matchers/search');
-    mocks.getDefaultProviders.mockResolvedValue({
-      webSearchProvider: null,
-      llmRubricProvider: null,
-      gradingProvider: mocks.configuredProvider,
-    });
-    mocks.loadApiProvider.mockResolvedValue(null);
+    mocks.getDefaultWebSearchProvider.mockResolvedValue(undefined);
 
     await expect(matchesSearchRubric('Confirm current facts', 'output', {})).rejects.toThrow(
-      'anthropic:messages:claude-sonnet-5',
+      'search-rubric requires a search-enabled grader',
     );
   });
 });
