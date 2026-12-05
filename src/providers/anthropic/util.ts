@@ -720,7 +720,7 @@ export function getFileReferences(
   return [];
 }
 
-export function textFromClaudeBlocks(blocks: { type: string; text?: string }[]) {
+export function claudeTextFromBlocks(blocks: { type: string; text?: string }[]) {
   return blocks
     .filter((block) => block.type === 'text')
     .map((block) => block.text)
@@ -744,7 +744,7 @@ export function parseStructuredClaudeOutput(
   ) {
     return fallbackOutput;
   }
-  const text = message.finalText ?? textFromClaudeBlocks(message.content);
+  const text = message.finalText ?? claudeTextFromBlocks(message.content);
   return text ? JSON.parse(text) : fallbackOutput;
 }
 

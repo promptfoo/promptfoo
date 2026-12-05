@@ -36,6 +36,7 @@ import {
   ANTHROPIC_MODELS,
   calculateAnthropicCost,
   clampMaxTokensForThinkingBudget,
+  claudeTextFromBlocks,
   claudeThinkingConsumesTokens,
   getClaudeModelWarningName,
   getFileReferences,
@@ -55,7 +56,6 @@ import {
   parseStructuredClaudeOutput,
   processAnthropicTools,
   resolveClaudeSamplingParams,
-  textFromClaudeBlocks,
 } from './util';
 import type Anthropic from '@anthropic-ai/sdk';
 
@@ -285,7 +285,7 @@ function toCachedMessage(
   return {
     ...message,
     fileReferences: responses.flatMap((response) => response.content.flatMap(getFileReferences)),
-    finalText: textFromClaudeBlocks(responses[responses.length - 1].content),
+    finalText: claudeTextFromBlocks(responses[responses.length - 1].content),
     billedCalls: responses.map(({ stop_details, stop_reason, usage }) => ({
       stop_details,
       stop_reason,
