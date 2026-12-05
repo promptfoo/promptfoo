@@ -29,10 +29,7 @@ export const ERGO_EMPTY_LENGTH_ERROR =
 
 export function getErgoFinishFields(reason: string | undefined, hasAnswer: boolean) {
   const filtered = reason === 'content_filtered' || reason === 'guardrail_intervened';
-  return getFinishFields(
-    filtered ? 'content_filter' : reason,
-    hasAnswer ? undefined : ERGO_EMPTY_LENGTH_ERROR,
-  );
+  return getFinishFields(filtered ? 'content_filter' : reason, ERGO_EMPTY_LENGTH_ERROR, hasAnswer);
 }
 
 export function hasProxyEnv(): boolean {

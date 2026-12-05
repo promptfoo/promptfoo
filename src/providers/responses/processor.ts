@@ -152,10 +152,7 @@ export class ResponsesProcessor {
         ...(cost === undefined ? {} : { cost }),
         raw: data,
         metadata: extractMetadata(data, processedOutput),
-        ...getFinishFields(
-          reason,
-          processedOutput.result.trim() ? undefined : options.emptyLengthError,
-        ),
+        ...getFinishFields(reason, options.emptyLengthError, processedOutput.result),
       };
 
       // Add annotations if present (for deep research citations)
