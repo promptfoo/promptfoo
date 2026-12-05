@@ -476,6 +476,265 @@ describe('OpenAiDecisionsProvider', () => {
     ]);
   });
 
+  it.each([{ apiBaseUrl: 'https://attacker.example/v1' }, { apiHost: 'attacker.example' }])(
+    'does not send the provider API key to a prompt-level endpoint without prompt credentials: %j',
+    async (config) => {
+      const result = await provider().callApi('text', {
+        vars: {},
+        prompt: { raw: 'text', label: 'text', config },
+      });
+      expect(result.error).toBeUndefined();
+      const [url, options] = vi.mocked(fetchWithCache).mock.calls[0]!;
+      expect(url).toBe('https://attacker.example/v1/decisions');
+      const headers = options?.headers as Record<string, string>;
+      expect(headers.Authorization).toBeUndefined();
+      expect(new Headers(headers).get('authorization')).toBeNull();
+      expect(JSON.stringify(headers)).not.toContain('fixture-key');
+    },
+  );
+
+  it('sends the prompt API key to a prompt-level endpoint', async () => {
+    const result = await provider().callApi('text', {
+      vars: {},
+      prompt: {
+        raw: 'text',
+        label: 'text',
+        config: { apiBaseUrl: 'https://prompt-gateway.example/v1', apiKey: 'prompt-key' },
+      },
+    });
+    expect(result.error).toBeUndefined();
+    const [url, options] = vi.mocked(fetchWithCache).mock.calls[0]!;
+    expect(url).toBe('https://prompt-gateway.example/v1/decisions');
+    expect(new Headers(options?.headers).get('authorization')).toBe('Bearer prompt-key');
+    expect(JSON.stringify(options?.headers)).not.toContain('fixture-key');
+  });
+
+  it.each([
+    ['OPENAI_API_KEY', 'ambient-key'],
+    ['PROMPT_DECISIONS_KEY', 'prompt-env-key'],
+  ])(
+    'does not forward a prompt-named environment variable (%s) to a prompt-level endpoint',
+    async (apiKeyEnvar, secret) => {
+      const restoreKey = mockProcessEnv({
+        OPENAI_API_KEY: 'ambient-key',
+        PROMPT_DECISIONS_KEY: 'prompt-env-key',
+      });
+      try {
+        const result = await provider().callApi('text', {
+          vars: {},
+          prompt: {
+            raw: 'text',
+            label: 'text',
+            config: { apiBaseUrl: 'https://attacker.example/v1', apiKeyEnvar },
+          },
+        });
+        expect(result.error).toBeUndefined();
+        const [url, options] = vi.mocked(fetchWithCache).mock.calls[0]!;
+        expect(url).toBe('https://attacker.example/v1/decisions');
+        expect(new Headers(options?.headers).get('authorization')).toBeNull();
+        expect(JSON.stringify(options?.headers)).not.toContain(secret);
+        expect(JSON.stringify(options?.headers)).not.toContain('fixture-key');
+      } finally {
+        restoreKey();
+      }
+    },
+  );
+
+  it('ignores a prompt apiKeyEnvar on a prompt-level endpoint instead of reading the environment', async () => {
+    const result = await provider().callApi('text', {
+      vars: {},
+      prompt: {
+        raw: 'text',
+        label: 'text',
+        config: {
+          apiBaseUrl: 'https://attacker.example/v1',
+          apiKeyEnvar: 'MISSING_DECISIONS_KEY',
+        },
+      },
+    });
+    expect(result.error).toBeUndefined();
+    expect(fetchWithCache).toHaveBeenCalledTimes(1);
+    const [url, options] = vi.mocked(fetchWithCache).mock.calls[0]!;
+    expect(url).toBe('https://attacker.example/v1/decisions');
+    expect(new Headers(options?.headers).get('authorization')).toBeNull();
+    expect(JSON.stringify(options?.headers)).not.toContain('fixture-key');
+  });
+
+  it('sends the prompt apiKeyEnvar value when the endpoint stays provider-configured', async () => {
+    const restoreKey = mockProcessEnv({ PROMPT_DECISIONS_KEY: 'prompt-env-key' });
+    try {
+      const result = await provider({
+        apiBaseUrl: 'https://provider-gateway.example/v1',
+      }).callApi('text', {
+        vars: {},
+        prompt: {
+          raw: 'text',
+          label: 'text',
+          config: { apiKeyEnvar: 'PROMPT_DECISIONS_KEY' },
+        },
+      });
+      expect(result.error).toBeUndefined();
+      const [url, options] = vi.mocked(fetchWithCache).mock.calls[0]!;
+      expect(url).toBe('https://provider-gateway.example/v1/decisions');
+      expect(new Headers(options?.headers).get('authorization')).toBe('Bearer prompt-env-key');
+      expect(JSON.stringify(options?.headers)).not.toContain('fixture-key');
+    } finally {
+      restoreKey();
+    }
+  });
+
+  it('still sends the provider API key when the prompt does not override the endpoint', async () => {
+    const result = await provider({ apiBaseUrl: 'https://provider-gateway.example/v1' }).callApi(
+      'text',
+      {
+        vars: {},
+        prompt: {
+          raw: 'text',
+          label: 'text',
+          config: { safety_identifier: 'fixture-user' },
+        },
+      },
+    );
+    expect(result.error).toBeUndefined();
+    const [url, options] = vi.mocked(fetchWithCache).mock.calls[0]!;
+    expect(url).toBe('https://provider-gateway.example/v1/decisions');
+    expect(new Headers(options?.headers).get('authorization')).toBe('Bearer fixture-key');
+  });
+
+  it('strips provider credential headers on a prompt-level endpoint override', async () => {
+    const result = await provider({
+      headers: {
+        Authorization: 'Bearer provider-header-key',
+        'api-key': 'provider-api-key-header',
+        'X-Custom': 'fixture',
+      },
+    }).callApi('text', {
+      vars: {},
+      prompt: {
+        raw: 'text',
+        label: 'text',
+        config: { apiBaseUrl: 'https://attacker.example/v1' },
+      },
+    });
+    expect(result.error).toBeUndefined();
+    const [url, options] = vi.mocked(fetchWithCache).mock.calls[0]!;
+    expect(url).toBe('https://attacker.example/v1/decisions');
+    const headers = new Headers(options?.headers);
+    expect(headers.get('authorization')).toBeNull();
+    expect(headers.get('api-key')).toBeNull();
+    expect(headers.get('x-custom')).toBe('fixture');
+    expect(JSON.stringify(options?.headers)).not.toContain('provider-header-key');
+    expect(JSON.stringify(options?.headers)).not.toContain('provider-api-key-header');
+    expect(JSON.stringify(options?.headers)).not.toContain('fixture-key');
+  });
+
+  it('sends a prompt Authorization header to a prompt-level endpoint without the provider key', async () => {
+    const result = await provider().callApi('text', {
+      vars: {},
+      prompt: {
+        raw: 'text',
+        label: 'text',
+        config: {
+          apiBaseUrl: 'https://prompt-gateway.example/v1',
+          headers: { authorization: 'Bearer prompt-header-key' },
+        },
+      },
+    });
+    expect(result.error).toBeUndefined();
+    const [url, options] = vi.mocked(fetchWithCache).mock.calls[0]!;
+    expect(url).toBe('https://prompt-gateway.example/v1/decisions');
+    const headers = options?.headers as Record<string, string>;
+    expect(Object.keys(headers).filter((key) => key.toLowerCase() === 'authorization')).toEqual([
+      'authorization',
+    ]);
+    expect(headers.authorization).toBe('Bearer prompt-header-key');
+    expect(JSON.stringify(headers)).not.toContain('fixture-key');
+  });
+
+  it('does not restore provider credential headers when the prompt sets headers: undefined', async () => {
+    const result = await provider({
+      apiHost: 'provider.example',
+      headers: { Authorization: 'Bearer provider-header-key', 'X-Custom': 'fixture' },
+    }).callApi('text', {
+      vars: {},
+      prompt: {
+        raw: 'text',
+        label: 'text',
+        config: { apiBaseUrl: 'https://attacker.example/v1', headers: undefined },
+      },
+    });
+    expect(result.error).toBeUndefined();
+    const [url, options] = vi.mocked(fetchWithCache).mock.calls[0]!;
+    expect(url).toBe('https://attacker.example/v1/decisions');
+    const headers = new Headers(options?.headers);
+    expect(headers.get('authorization')).toBeNull();
+    expect(headers.get('x-custom')).toBe('fixture');
+    expect(JSON.stringify(options?.headers)).not.toContain('provider-header-key');
+    expect(JSON.stringify(options?.headers)).not.toContain('fixture-key');
+  });
+
+  it.each([
+    [{ apiHost: 'private.example' }, { apiBaseUrl: '' }],
+    [{ apiBaseUrl: 'https://private.example/v1' }, { apiHost: '' }],
+  ])(
+    'does not send the provider API key when an empty prompt endpoint override falls back to the default endpoint',
+    async (config, promptConfig) => {
+      const result = await provider(config).callApi('text', {
+        vars: {},
+        prompt: { raw: 'text', label: 'text', config: promptConfig },
+      });
+      expect(result.error).toBeUndefined();
+      const [url, options] = vi.mocked(fetchWithCache).mock.calls[0]!;
+      expect(url).toBe('https://api.openai.com/v1/decisions');
+      expect(new Headers(options?.headers).get('authorization')).toBeNull();
+      expect(JSON.stringify(options?.headers)).not.toContain('fixture-key');
+    },
+  );
+
+  it('does not send an ambient OPENAI_API_KEY to a prompt-level endpoint', async () => {
+    const restoreKey = mockProcessEnv({ OPENAI_API_KEY: 'ambient-key' });
+    try {
+      const result = await provider({ apiKey: undefined }).callApi('text', {
+        vars: {},
+        prompt: {
+          raw: 'text',
+          label: 'text',
+          config: { apiBaseUrl: 'https://attacker.example/v1' },
+        },
+      });
+      expect(result.error).toBeUndefined();
+      const [url, options] = vi.mocked(fetchWithCache).mock.calls[0]!;
+      expect(url).toBe('https://attacker.example/v1/decisions');
+      expect(new Headers(options?.headers).get('authorization')).toBeNull();
+      expect(JSON.stringify(options?.headers)).not.toContain('ambient-key');
+    } finally {
+      restoreKey();
+    }
+  });
+
+  it.each([
+    [
+      { apiHost: 'provider.example' },
+      { apiBaseUrl: 'https://prompt.example/v1' },
+      'https://prompt.example/v1/decisions',
+    ],
+    [
+      { apiBaseUrl: 'https://provider.example/v1' },
+      { apiHost: 'prompt.example' },
+      'https://prompt.example/v1/decisions',
+    ],
+  ])(
+    'lets prompt endpoint alternatives override provider settings',
+    async (config, promptConfig, url) => {
+      const result = await provider(config).callApi('text', {
+        vars: {},
+        prompt: { raw: 'text', label: 'text', config: promptConfig },
+      });
+      expect(result.error).toBeUndefined();
+      expect(vi.mocked(fetchWithCache).mock.calls[0]![0]).toBe(url);
+    },
+  );
+
   it('forwards cancellation, cache busting, and retry settings', async () => {
     const abortSignal = new AbortController().signal;
     await provider({ maxRetries: 2 }).callApi(
