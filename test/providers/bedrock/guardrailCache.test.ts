@@ -1,5 +1,4 @@
-import { BedrockRuntime } from '@aws-sdk/client-bedrock-runtime';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AwsBedrockConverseProvider } from '../../../src/providers/bedrock/converse';
 import { AwsBedrockCompletionProvider } from '../../../src/providers/bedrock/index';
 
@@ -11,15 +10,14 @@ vi.mock('../../../src/cache', async (importOriginal) => ({
   getCache: async () => cache,
   isCacheEnabled: () => true,
 }));
+vi.mock('../../../src/providers/bedrock/util', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/providers/bedrock/util')>()),
+  createBedrockRequestHandler: async () => ({ handle }),
+}));
 
 const credentials = { accessKeyId: 'fixture', secretAccessKey: 'fixture' };
 const guard = { guardrailIdentifier: 'a', guardrailVersion: '1' };
-const clients: BedrockRuntime[] = [];
-afterEach(() => {
-  clients.forEach((client) => client.destroy());
-  clients.length = 0;
-  cache.clear();
-});
+beforeEach(() => cache.clear());
 
 // Echo the guardrail fields that survived SDK serialization to identify each response.
 async function handle(request: { headers: Record<string, string>; body?: unknown }) {
@@ -52,13 +50,6 @@ describe.each([
     const provider = new Provider('us.amazon.nova-pro-v1:0', {
       config: { ...credentials, ...config },
     });
-    const client = new BedrockRuntime({
-      region: 'us-east-1',
-      credentials,
-      requestHandler: { handle },
-    });
-    clients.push(client);
-    provider.bedrock = client;
     return (overrides = {}, bustCache?: boolean) =>
       provider.callApi('hello', {
         vars: {},
@@ -69,19 +60,17 @@ describe.each([
 
   it('shares only matching wire settings across prompt and provider configurations', async () => {
     const prompt = fixture();
-    const cases: BedrockOptions[] = [
-      {},
-      guard,
-      { ...guard, guardrailIdentifier: 'b' },
-      { ...guard, guardrailVersion: '2' },
-      { ...guard, trace },
+    const cases: [BedrockOptions, boolean | undefined][] = [
+      [{}, undefined],
+      [guard, true],
+      [{ ...guard, guardrailIdentifier: 'b' }, api === 'InvokeModel' ? false : undefined],
+      [{ ...guard, guardrailVersion: '2' }, true],
+      [{ ...guard, trace }, true],
     ];
-    for (const expected of cases) {
+    for (const [expected, flagged] of cases) {
       const live = await prompt(expected);
       expect(live.cached).not.toBe(true);
       expect(JSON.parse(String(live.output))).toEqual(expected);
-      const id = expected.guardrailIdentifier;
-      const flagged = id === 'a' ? true : id && api === 'InvokeModel' ? false : undefined;
       expect(live.guardrails?.flagged).toBe(flagged);
 
       const provider = fixture(expected);
