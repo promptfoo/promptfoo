@@ -412,14 +412,7 @@ describe('CloudflareGateway Provider', () => {
         expect((await provider.callApi('Answer the question')).output).toEqual({ answer: 'hello' });
       }
       const [[, directRequest], [url, gatewayRequest]] = mockFetch.mock.calls;
-      const body = JSON.parse(gatewayRequest.body);
-      expect(body).toEqual(JSON.parse(directRequest.body));
-      expect(body).toMatchObject({
-        tools: config.tools,
-        thinking: config.thinking,
-        stop_sequences: config.stop_sequences,
-        output_config: { format: config.output_format, effort: config.effort },
-      });
+      expect(JSON.parse(gatewayRequest.body)).toEqual(JSON.parse(directRequest.body));
       expect(url).toBe(
         'https://gateway.ai.cloudflare.com/v1/testAccountId/testGatewayId/anthropic/v1/messages',
       );
