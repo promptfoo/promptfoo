@@ -1442,6 +1442,47 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     return { results, errors };
   }
 
+  private getBilling(
+    usage: ConverseCommandOutput['usage'],
+    serviceTier: BedrockConverseOptions['serviceTier'],
+  ) {
+    const {
+      inputTokens,
+      outputTokens,
+      cacheReadInputTokens = 0,
+      cacheWriteInputTokens = 0,
+    } = usage ?? {};
+    // Converse reports three disjoint input counts, each with its own billing rate.
+    // https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html#prompt-caching-converse
+    const prompt =
+      inputTokens === undefined
+        ? undefined
+        : inputTokens + cacheReadInputTokens + cacheWriteInputTokens;
+    const tokenUsage: TokenUsage = {
+      prompt,
+      completion: outputTokens,
+      total: usage?.totalTokens || (prompt ?? 0) + (outputTokens ?? 0),
+      numRequests: 1,
+    };
+    if (cacheReadInputTokens || cacheWriteInputTokens) {
+      tokenUsage.completionDetails = {
+        cacheReadInputTokens,
+        cacheCreationInputTokens: cacheWriteInputTokens,
+      };
+    }
+    const cost = calculateBedrockCost(
+      this.modelName,
+      inputTokens,
+      outputTokens,
+      cacheReadInputTokens,
+      cacheWriteInputTokens,
+      getBedrockRuntimeBillingRegion(this.getRegion(), this.config.endpoint),
+      serviceTier,
+      getOneHourCacheWriteTokens(usage?.cacheDetails),
+    );
+    return { tokenUsage, cost };
+  }
+
   /**
    * Parse the Converse API response into ProviderResponse format
    */
@@ -1458,32 +1499,9 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       : blocks;
     const showThinking = this.config.showThinking !== false;
 
-    // Extract token usage
-    const usage = response.usage;
-    const promptTokens = usage?.inputTokens;
-    const completionTokens = usage?.outputTokens;
-    const totalTokens = usage?.totalTokens;
-    const cacheReadTokens = usage?.cacheReadInputTokens;
-    const cacheWriteTokens = usage?.cacheWriteInputTokens;
-    const cacheWrite1hTokens = getOneHourCacheWriteTokens(usage?.cacheDetails);
-
-    const tokenUsage: Partial<TokenUsage> = {
-      prompt: promptTokens,
-      completion: completionTokens,
-      total: totalTokens || (promptTokens || 0) + (completionTokens || 0),
-      numRequests: 1,
-    };
-
-    // Calculate cost
-    const cost = calculateBedrockCost(
-      this.modelName,
-      promptTokens,
-      completionTokens,
-      cacheReadTokens,
-      cacheWriteTokens,
-      getBedrockRuntimeBillingRegion(this.getRegion(), this.config.endpoint),
+    const { tokenUsage, cost } = this.getBilling(
+      response.usage,
       response.serviceTier?.type ? { type: response.serviceTier.type } : this.config.serviceTier,
-      cacheWrite1hTokens,
     );
 
     // Build metadata
@@ -1500,6 +1518,8 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     }
 
     // Add cache token info
+    const cacheReadTokens = response.usage?.cacheReadInputTokens;
+    const cacheWriteTokens = response.usage?.cacheWriteInputTokens;
     if (cacheReadTokens !== undefined || cacheWriteTokens !== undefined) {
       metadata.cacheTokens = {
         read: cacheReadTokens,
@@ -1741,17 +1761,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       let reasoning = '';
       let stopReason: string | undefined;
       let billedTier = this.config.serviceTier;
-      let usage: {
-        inputTokens?: number;
-        outputTokens?: number;
-        totalTokens?: number;
-        cacheReadInputTokens?: number;
-        cacheWriteInputTokens?: number;
-        cacheDetails?: Array<{
-          ttl?: string;
-          inputTokens?: number;
-        }>;
-      } = {};
+      let usage: ConverseCommandOutput['usage'];
 
       // Track tool use blocks being streamed
       const toolUseBlocks = new Map<number, StreamingToolUseBlock>();
@@ -1843,23 +1853,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
         metadata.isModelError = true;
       }
 
-      const tokenUsage: Partial<TokenUsage> = {
-        prompt: usage.inputTokens,
-        completion: usage.outputTokens,
-        total: usage.totalTokens || (usage.inputTokens || 0) + (usage.outputTokens || 0),
-        numRequests: 1,
-      };
-
-      const cost = calculateBedrockCost(
-        this.modelName,
-        usage.inputTokens,
-        usage.outputTokens,
-        usage.cacheReadInputTokens,
-        usage.cacheWriteInputTokens,
-        getBedrockRuntimeBillingRegion(this.getRegion(), this.config.endpoint),
-        billedTier,
-        getOneHourCacheWriteTokens(usage.cacheDetails),
-      );
+      const { tokenUsage, cost } = this.getBilling(usage, billedTier);
 
       // Surface MCP failures via the response `error` field. If the model also
       // produced a malformed-output stop reason, that takes precedence since it

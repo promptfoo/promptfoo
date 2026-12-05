@@ -458,6 +458,36 @@ describe('AwsBedrockConverseProvider', () => {
   });
 
   describe('callApi', () => {
+    it.each(['callApi', 'callApiStreaming'] as const)(
+      'reports the complete Ergo prompt and bills cache reads and writes separately in %s',
+      async (method) => {
+        const provider = new AwsBedrockConverseProvider('global.amazon.ergo-1.0');
+        const usage = {
+          inputTokens: 600,
+          outputTokens: 300,
+          totalTokens: 3300,
+          cacheReadInputTokens: 1300,
+          cacheWriteInputTokens: 1100,
+        };
+        mockSend.mockResolvedValueOnce(
+          method === 'callApi'
+            ? createMockConverseResponse('ok', { usage })
+            : { stream: [{ metadata: { usage } }] },
+        );
+
+        const result = await provider[method]('Say ok');
+
+        expect(result.tokenUsage).toEqual({
+          prompt: 3000,
+          completion: 300,
+          total: 3300,
+          numRequests: 1,
+          completionDetails: { cacheReadInputTokens: 1300, cacheCreationInputTokens: 1100 },
+        });
+        expect(result.cost).toBeCloseTo(0.002914, 12);
+      },
+    );
+
     it.each([
       ['global.amazon.ergo-1.0', undefined],
       ['us.amazon.ergo-1.0', undefined],
