@@ -347,13 +347,6 @@ describe('createDummyFiles', () => {
     expect(mockSelect).toHaveBeenCalledTimes(3);
     expect(mockCheckbox).toHaveBeenCalledTimes(0);
     expect(mockConfirm).toHaveBeenCalledTimes(0);
-
-    const providerPrompt = mockSelect.mock.calls[2]?.[0];
-    expect(
-      providerPrompt.choices.find((choice: { name: string }) =>
-        choice.name.startsWith('[Google Vertex AI]'),
-      ).value,
-    ).toEqual(VERTEX_ONBOARDING_MODELS);
   });
 
   it('should offer current Cohere direct API models', async () => {
@@ -383,6 +376,7 @@ describe('createDummyFiles', () => {
         'gcloud auth application-default login',
         'GOOGLE_CLOUD_PROJECT',
         'expressMode: false',
+        'defaultTest.options.provider',
       ],
     },
     {

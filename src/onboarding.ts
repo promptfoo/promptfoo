@@ -30,7 +30,7 @@ const GEMINI_STARTER_MODELS = [
 
 const GEMINI_STARTERS = [
   {
-    service: 'Google AI Studio',
+    name: '[Google AI Studio] Gemini with a Gemini API key',
     prefix: 'google',
     provider: (model: string) => `google:${model}`,
     credentials: `Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/apikey) and set it in your shell.
@@ -42,7 +42,7 @@ export GEMINI_API_KEY="your-gemini-api-key"
 Promptfoo also accepts \`GOOGLE_API_KEY\`, which takes precedence when both variables are set. [Google AI Studio setup](https://promptfoo.dev/docs/providers/google/)`,
   },
   {
-    service: 'Google Vertex AI',
+    name: '[Google Vertex AI] Gemini with Google Cloud credentials or an Express Mode key',
     prefix: 'vertex',
     provider: (model: string) => ({ id: `vertex:${model}`, config: { region: 'global' } }),
     credentials: `Enable Vertex AI for your Google Cloud project and use the Google Cloud CLI to configure Application Default Credentials.
@@ -52,7 +52,7 @@ gcloud auth application-default login
 export GOOGLE_CLOUD_PROJECT="your-project-id"
 \`\`\`
 
-If \`VERTEX_API_KEY\` or \`GOOGLE_API_KEY\` is set, this starter uses Vertex AI Express Mode. To use Application Default Credentials with a key in your environment, set \`expressMode: false\` in each provider's \`config\`. [Vertex AI setup](https://promptfoo.dev/docs/providers/vertex/)`,
+If \`VERTEX_API_KEY\` or \`GOOGLE_API_KEY\` is set, this starter uses Vertex AI Express Mode. To use Application Default Credentials with a key in your environment, set \`expressMode: false\` under \`config\` for each target in \`providers\` and for the grader in \`defaultTest.options.provider\`. [Vertex AI setup](https://promptfoo.dev/docs/providers/vertex/)`,
   },
 ];
 
@@ -579,8 +579,8 @@ export async function createDummyFiles(
           'anthropic:messages:claude-haiku-4-5',
         ],
       },
-      ...GEMINI_STARTERS.map(({ service, provider }) => ({
-        name: `[${service}] Gemini 4 Argon, 4 Hydrogen, 3.8 Flash, ...`,
+      ...GEMINI_STARTERS.map(({ name, provider }) => ({
+        name,
         value: GEMINI_STARTER_MODELS.map((model) => provider(model)),
       })),
       {
@@ -733,12 +733,6 @@ export async function createDummyFiles(
     type: action,
     language,
   });
-
-  if (starter?.prefix === 'vertex') {
-    logger.info(
-      'Configure Google Cloud Application Default Credentials or a Vertex AI Express Mode key. See https://promptfoo.dev/docs/providers/vertex/',
-    );
-  }
 
   await writeFile({
     file: 'README.md',
