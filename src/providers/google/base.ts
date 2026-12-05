@@ -28,7 +28,7 @@ import { transformMCPToolsToGoogle } from '../mcp/transform';
 import { getRequestTimeoutMs } from '../shared';
 import { withGenAIToolSpan } from '../tracing';
 import { GoogleAuthManager } from './auth';
-import { PREFER_INTERACTIONS_MODELS } from './routing';
+import { canUseTextInteractions, PREFER_INTERACTIONS_MODELS } from './routing';
 import { getVertexModelDefaultRegion } from './shared';
 import { loadGoogleTools, resolveGoogleToolConfig, validateFunctionCall } from './util';
 
@@ -336,7 +336,7 @@ function restoreStreamedFunctionCallParts(
  * between the two services.
  */
 export abstract class GoogleGenericProvider implements ApiProvider {
-  protected readonly preferInteractions: boolean;
+  private readonly preferInteractions: boolean;
 
   protected async prepareTextInteraction(
     body: Record<string, unknown>,
@@ -344,36 +344,19 @@ export abstract class GoogleGenericProvider implements ApiProvider {
     nativeEndpoint: boolean,
     context?: CallApiContextParams,
   ) {
-    // GenerateContent exposes safety ratings that guardrails assertions inspect.
-    const test = context?.test as AtomicTestCase | undefined;
-    const needsRatings = test?.assert?.some((assertion) =>
-      (assertion.type === 'assert-set' ? assertion.assert : [assertion]).some(
-        ({ type }) => type === 'guardrails' || type === 'not-guardrails',
-      ),
-    );
+    const assertions = (context?.test as AtomicTestCase | undefined)?.assert;
     if (
       this.preferInteractions &&
       nativeEndpoint &&
-      !needsRatings &&
-      !config.streaming &&
-      !config.apiVersion &&
-      !config.service_tier &&
-      !config.modelArmor &&
-      !config.mcp?.enabled &&
-      !config.functionToolCallbacks &&
-      !Object.keys(config.headers ?? {}).length &&
-      !Object.keys(config.passthrough ?? {}).length
+      canUseTextInteractions(body, config, assertions)
     ) {
-      const { prepareTextInteraction } = await import('./interactions');
-      const interaction = prepareTextInteraction(
+      const { GoogleInteractionsProvider } = await import('./interactions');
+      return GoogleInteractionsProvider.fromGenerateContent(
         this.modelName,
         body,
         { ...config, vertexai: this.isVertexMode },
         this.isVertexMode ? this.getRegion() : undefined,
       );
-      if (interaction) {
-        return interaction;
-      }
     }
     if (
       config.previousInteractionId ||

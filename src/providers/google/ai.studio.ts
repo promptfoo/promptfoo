@@ -394,10 +394,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         : this.getApiEndpoint(
             config.streaming === true ? 'streamGenerateContent' : 'generateContent',
           );
-      const headers = await this.getAuthHeaders();
-      if (interaction) {
-        headers['Api-Revision'] = '2026-05-20';
-      }
+      const headers = { ...(await this.getAuthHeaders()), ...interaction?.headers };
       const authDiscriminator = interaction ? undefined : createAuthCacheDiscriminator(headers);
       const response = await fetchWithCache(
         endpoint,
@@ -413,24 +410,20 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         shouldBustProviderCache(context) || !!interaction?.stateful,
       );
       signal?.throwIfAborted();
+      // Cached headers retain the original response date for historical pricing.
+      responseTimestamp = Date.parse(response.headers?.date ?? '');
       if (interaction) {
         if (response.status >= 400) {
           return {
             error: `Gemini Interactions HTTP ${response.status}: ${JSON.stringify(response.data)}`,
           };
         }
-        const result = await interaction.read(
-          response.data,
-          response.headers,
-          Date.parse(response.headers?.date ?? ''),
-        );
+        const result = await interaction.read(response.data, response.headers, responseTimestamp);
         return withResponseCacheMetadata({ ...result, raw: response.data }, response.cached);
       }
       data = response.data as GeminiResponseData;
       cached = response.cached;
       responseHeaders = response.headers;
-      // Cached headers retain the original response date for historical pricing.
-      responseTimestamp = Date.parse(response.headers?.date ?? '');
     } catch (err) {
       signal?.throwIfAborted();
       return {

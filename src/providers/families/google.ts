@@ -169,21 +169,16 @@ export const googleProviderFactories: ProviderFactory[] = [
         });
       }
       const { VertexChatProvider, VertexEmbeddingProvider } = await import('../google/vertex');
-      if (firstPart === 'chat') {
-        return new VertexChatProvider(modelName, {
-          ...providerOptions,
-          id:
-            providerOptions.id ??
-            (PREFER_INTERACTIONS_MODELS.has(modelName) ? providerPath : undefined),
-        });
-      }
       if (firstPart === 'embedding' || firstPart === 'embeddings') {
         return new VertexEmbeddingProvider(splits.slice(2).join(':'), providerOptions);
       }
-      // Default to chat provider
+      const pinned = firstPart === 'chat';
+      const pinnedId =
+        pinned && PREFER_INTERACTIONS_MODELS.has(modelName) ? providerPath : undefined;
       return new VertexChatProvider(modelName, {
         ...providerOptions,
-        preferInteractions: true,
+        id: providerOptions.id ?? pinnedId,
+        preferInteractions: !pinned,
       });
     },
   },

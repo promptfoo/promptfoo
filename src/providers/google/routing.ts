@@ -1,3 +1,7 @@
+import { z } from 'zod';
+
+import type { GoogleProviderConfig } from './types';
+
 /** Text models enabled for per-request API selection on both Google services. */
 export const PREFER_INTERACTIONS_MODELS = new Set([
   'gemini-4-argon',
@@ -26,3 +30,62 @@ export const VERTEX_INTERACTIONS_MODELS = new Set([
   'gemini-omni-flash-preview',
   'gemini-omni-1.1-flash-preview',
 ]);
+
+// The rendered GenerateContent body contains optional keys set to undefined.
+// Reject other fields unless they can be represented losslessly in Interactions.
+const fields = <T extends z.ZodRawShape>(shape: T) => z.object(shape).catchall(z.undefined());
+const optionalValue = z.unknown().optional();
+const textPart = fields({ text: z.string() });
+const mimeType = z.string().regex(/^(image\/|audio\/|video\/|application\/pdf$)/);
+const part = z.union([
+  textPart,
+  fields({ inlineData: fields({ mimeType, data: z.string() }) }),
+  fields({ inline_data: fields({ mime_type: mimeType, data: z.string() }) }),
+]);
+const turn = fields({ role: z.enum(['user', 'model']), parts: z.array(part).nonempty() });
+const instruction = fields({ role: optionalValue, parts: z.array(textPart) }).optional();
+const thinking = fields({ thinkingLevel: optionalValue, thinking_level: optionalValue }).optional();
+const compatibleTextRequest = fields({
+  contents: z.array(turn).nonempty(),
+  systemInstruction: instruction,
+  system_instruction: instruction,
+  generationConfig: fields({
+    maxOutputTokens: optionalValue,
+    max_output_tokens: optionalValue,
+    thinkingConfig: thinking,
+    thinking_config: thinking,
+    stopSequences: optionalValue,
+    stop_sequences: optionalValue,
+    seed: optionalValue,
+  }),
+});
+
+type Assertion = { type: string; assert?: Assertion[] };
+
+function needsSafetyRatings(assertion: Assertion): boolean {
+  return (
+    assertion.type === 'guardrails' ||
+    assertion.type === 'not-guardrails' ||
+    (assertion.type === 'assert-set' && !!assertion.assert?.some(needsSafetyRatings))
+  );
+}
+
+export function canUseTextInteractions(
+  body: Record<string, unknown>,
+  config: GoogleProviderConfig,
+  assertions?: Assertion[],
+) {
+  // These settings affect the transport or response handling outside the rendered body.
+  return (
+    !config.streaming &&
+    !config.apiVersion &&
+    !config.service_tier &&
+    !config.modelArmor &&
+    !config.mcp?.enabled &&
+    !config.functionToolCallbacks &&
+    !Object.keys(config.headers ?? {}).length &&
+    !Object.keys(config.passthrough ?? {}).length &&
+    !assertions?.some(needsSafetyRatings) &&
+    compatibleTextRequest.safeParse(body).success
+  );
+}

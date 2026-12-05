@@ -671,20 +671,21 @@ export class VertexChatProvider extends GoogleGenericProvider {
   #interactionCacheNamespace = randomUUID();
   #lastExpressKey?: string;
 
-  /** Persist a stable identity only when Google exposes the account. */
-  private async getInteractionCacheScope() {
+  /** The cache lookup and the POST on a miss share the same connection. */
+  private async getGeminiConnection(signal?: AbortSignal) {
     if (this.isExpressMode()) {
       const apiKey = this.getApiKey();
       if (this.#lastExpressKey !== apiKey) {
         this.#interactionCacheNamespace = randomUUID();
         this.#lastExpressKey = apiKey;
       }
-      return this.#interactionCacheNamespace;
+      return { scope: this.#interactionCacheNamespace };
     }
-    try {
-      const client = await this.getClientWithCredentials();
-      const project = await this.getProjectId();
-      return {
+    const client = await waitForPromiseWithAbort(this.getClientWithCredentials(), signal);
+    const project = await waitForPromiseWithAbort(this.getProjectId(), signal);
+    return {
+      oauth: { client, project },
+      scope: {
         project,
         account:
           typeof client.email === 'string' && client.email.includes('@')
@@ -692,11 +693,8 @@ export class VertexChatProvider extends GoogleGenericProvider {
             : this.#interactionCacheNamespace,
         subject: client.subject,
         quotaProject: client.quotaProjectId,
-      };
-    } catch {
-      // Let the request path report project or client initialization errors.
-      return undefined;
-    }
+      },
+    };
   }
 
   async callGeminiApi(
@@ -868,15 +866,17 @@ export class VertexChatProvider extends GoogleGenericProvider {
       )
         ? await getCache()
         : undefined;
-    const scope =
+    // Skip caching when the account lookup fails. The request path retries authentication.
+    const connection =
       cache && interaction
-        ? await waitForPromiseWithAbort(this.getInteractionCacheScope(), signal)
+        ? await this.getGeminiConnection(signal).catch(() => undefined)
         : undefined;
+    signal?.throwIfAborted();
     const cacheKey =
-      cache && (!interaction || scope)
+      cache && (!interaction || connection)
         ? getVertexBodyCacheKey(
             `vertex:${this.modelName}`,
-            scope ? { cacheBody, scope } : cacheBody,
+            connection ? { cacheBody, scope: connection.scope } : cacheBody,
             apiHost,
           )
         : undefined;
@@ -904,10 +904,11 @@ export class VertexChatProvider extends GoogleGenericProvider {
         // 2. Promptfoo collects full responses for evaluation anyway
         // Set streaming: true to use streamGenerateContent if needed
         const endpoint = config.streaming === true ? 'streamGenerateContent' : 'generateContent';
-        const requestHeaders = { ...tierHeaders, ...(await this.getAuthHeaders()) };
-        if (interaction) {
-          requestHeaders['Api-Revision'] = '2026-05-20';
-        }
+        const requestHeaders = {
+          ...tierHeaders,
+          ...(await this.getAuthHeaders()),
+          ...interaction?.headers,
+        };
         const version = interaction ? 'v1beta1' : this.getApiVersion();
         const operation = interaction
           ? 'interactions'
@@ -917,8 +918,26 @@ export class VertexChatProvider extends GoogleGenericProvider {
           ([name]) => name.toLowerCase() === 'x-vertex-ai-llm-shared-request-type',
         )?.[1];
 
-        // Check if we should use express mode (API key without OAuth)
-        if (this.isExpressMode()) {
+        const { oauth } = connection ?? (await this.getGeminiConnection(signal));
+        if (oauth) {
+          // Standard mode: use OAuth and full endpoint
+          const { client, project } = oauth;
+          const url = `${baseUrl}/projects/${project}/locations/${region}/${operation}`;
+          signal?.throwIfAborted();
+          const res = await waitForPromiseWithAbort<{ data: GeminiApiResponse; headers: unknown }>(
+            client.request({
+              url,
+              method: 'POST',
+              data: requestBody,
+              headers: requestHeaders,
+              timeout: getRequestTimeoutMs(),
+              ...vertexRequestCancellation(client, signal),
+            }),
+            signal,
+          );
+          data = res.data;
+          responseHeaders = res.headers;
+        } else {
           // Express mode: use simplified endpoint with API key in header
           const url = `${baseUrl}/${operation}`;
           const timeout = AbortSignal.timeout(getRequestTimeoutMs());
@@ -941,25 +960,6 @@ export class VertexChatProvider extends GoogleGenericProvider {
           }
 
           data = (await res.json()) as GeminiApiResponse;
-          responseHeaders = res.headers;
-        } else {
-          // Standard mode: use OAuth and full endpoint
-          const client = await waitForPromiseWithAbort(this.getClientWithCredentials(), signal);
-          const projectId = await waitForPromiseWithAbort(this.getProjectId(), signal);
-          const url = `${baseUrl}/projects/${projectId}/locations/${region}/${operation}`;
-          signal?.throwIfAborted();
-          const res = await waitForPromiseWithAbort<{ data: GeminiApiResponse; headers: unknown }>(
-            client.request({
-              url,
-              method: 'POST',
-              data: requestBody,
-              headers: requestHeaders,
-              timeout: getRequestTimeoutMs(),
-              ...vertexRequestCancellation(client, signal),
-            }),
-            signal,
-          );
-          data = res.data;
           responseHeaders = res.headers;
         }
       } catch (err) {

@@ -27,6 +27,8 @@ import type {
 } from '../../types/index';
 import type { CompletionOptions, GoogleProviderConfig } from './types';
 
+const revisionHeader = { 'Api-Revision': '2026-05-20' };
+
 type InteractionContent = {
   type?: string;
   text?: string;
@@ -872,130 +874,6 @@ function mergeGoogleInteractionsRequestConfig(
   };
 }
 
-function hasOnlyFields(
-  value: unknown,
-  fields: readonly string[],
-): value is Record<string, unknown> {
-  return (
-    !!value &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    Object.entries(value).every(([key, entry]) => entry === undefined || fields.includes(key))
-  );
-}
-
-function isPlainText(part: unknown) {
-  return hasOnlyFields(part, ['text']) && typeof part.text === 'string';
-}
-
-function isInteractionPart(part: unknown) {
-  if (isPlainText(part)) {
-    return true;
-  }
-  // Preserve part-level metadata (e.g. video clipping or thought signatures)
-  // and file references on their original API.
-  for (const [field, mimeField] of [
-    ['inlineData', 'mimeType'],
-    ['inline_data', 'mime_type'],
-  ]) {
-    if (hasOnlyFields(part, [field])) {
-      const media = part[field];
-      if (hasOnlyFields(media, [mimeField, 'data']) && typeof media.data === 'string') {
-        return /^(image\/|video\/|audio\/|application\/pdf$)/.test(String(media[mimeField]));
-      }
-    }
-  }
-  return false;
-}
-
-function isInteractionTurn(turn: unknown) {
-  return (
-    hasOnlyFields(turn, ['role', 'parts']) &&
-    (turn.role === 'user' || turn.role === 'model') &&
-    Array.isArray(turn.parts) &&
-    turn.parts.length > 0 &&
-    turn.parts.every(isInteractionPart)
-  );
-}
-
-/**
- * Decide using the final, rendered GenerateContent payload so provider and
- * prompt settings, file inputs, and dynamically resolved tools all participate.
- * Keep unknown fields on GenerateContent to preserve their semantics.
- */
-export function prepareTextInteraction(
-  model: string,
-  request: Record<string, unknown>,
-  config: GoogleProviderConfig,
-  region?: string,
-) {
-  const system = request.systemInstruction ?? request.system_instruction;
-  const generation = request.generationConfig;
-  if (
-    !hasOnlyFields(request, [
-      'contents',
-      'systemInstruction',
-      'system_instruction',
-      'generationConfig',
-    ]) ||
-    !Array.isArray(request.contents) ||
-    !request.contents.length ||
-    !request.contents.every(isInteractionTurn) ||
-    (system !== undefined &&
-      (!hasOnlyFields(system, ['parts', 'role']) ||
-        !Array.isArray(system.parts) ||
-        !system.parts.every(isPlainText))) ||
-    !hasOnlyFields(generation, [
-      'maxOutputTokens',
-      'max_output_tokens',
-      'thinkingConfig',
-      'thinking_config',
-      'stopSequences',
-      'stop_sequences',
-      'seed',
-    ]) ||
-    [generation.thinkingConfig, generation.thinking_config].some(
-      (thinking) =>
-        thinking !== undefined && !hasOnlyFields(thinking, ['thinkingLevel', 'thinking_level']),
-    )
-  ) {
-    return undefined;
-  }
-  const { input, systemInstruction } = parseInteractionInput(request, true);
-  const generationConfig = normalizeInteractionGenerationConfig(generation).config;
-  const previousId = config.previousInteractionId;
-  const store = config.store ?? !!previousId;
-  return {
-    stateful: store || !!previousId,
-    body: {
-      model,
-      input,
-      ...(systemInstruction && { system_instruction: systemInstruction }),
-      // Keep the normalized request (and therefore its cache identity) independent
-      // of the order in which the author supplied generation settings.
-      generation_config: Object.fromEntries(
-        Object.entries(generationConfig).sort(([left], [right]) => left.localeCompare(right)),
-      ),
-      store,
-      ...(previousId && { previous_interaction_id: previousId }),
-    },
-    async read(raw: unknown, responseHeaders?: unknown, pricingTime?: number) {
-      if (!raw || typeof raw !== 'object') {
-        return { error: 'Empty or invalid Gemini interaction response', raw };
-      }
-      return GoogleInteractionsProvider.readResult(raw as InteractionResponse, {
-        effectiveModel: model,
-        config,
-        region,
-        cached: false,
-        responseHeaders,
-        pricingTime,
-        fromGenerateContent: true,
-      });
-    },
-  };
-}
-
 export class GoogleInteractionsProvider implements ApiProvider {
   modelName: string;
   config: GoogleProviderConfig;
@@ -1184,7 +1062,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
       endpoint = getVertexExpressInteractionsEndpoint(config, this.env);
       headers = {
         'Content-Type': 'application/json',
-        'Api-Revision': '2026-05-20',
+        ...revisionHeader,
         'x-goog-api-key': vertexApiKey,
         ...config.headers,
       };
@@ -1224,7 +1102,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
             : {};
         headers = {
           'Content-Type': 'application/json',
-          'Api-Revision': '2026-05-20',
+          ...revisionHeader,
           Authorization: authorization || `Bearer ${token}`,
           ...authHeaders,
           ...config.headers,
@@ -1245,7 +1123,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
       endpoint = getInteractionsEndpoint(config, this.env);
       headers = {
         'Content-Type': 'application/json',
-        'Api-Revision': '2026-05-20',
+        ...revisionHeader,
         'x-goog-api-key': apiKey,
         ...config.headers,
       };
@@ -1597,7 +1475,47 @@ export class GoogleInteractionsProvider implements ApiProvider {
     });
   }
 
-  static async readResult(
+  /** Prepare a request that passed canUseTextInteractions, retaining its caller's transport. */
+  static fromGenerateContent(
+    model: string,
+    request: Record<string, unknown>,
+    config: GoogleProviderConfig,
+    region?: string,
+  ) {
+    const { input, systemInstruction } = parseInteractionInput(request, true);
+    const generationConfig = normalizeInteractionGenerationConfig(request.generationConfig).config;
+    const previousId = config.previousInteractionId;
+    const store = config.store ?? !!previousId;
+    return {
+      headers: revisionHeader,
+      stateful: store || !!previousId,
+      body: {
+        model,
+        input,
+        ...(systemInstruction && { system_instruction: systemInstruction }),
+        // Keep the normalized request (and therefore its cache identity) independent
+        // of the order in which the author supplied generation settings.
+        generation_config: Object.fromEntries(
+          Object.entries(generationConfig).sort(([left], [right]) => left.localeCompare(right)),
+        ),
+        store,
+        ...(previousId && { previous_interaction_id: previousId }),
+      },
+      read(raw: unknown, responseHeaders?: unknown, pricingTime?: number) {
+        return GoogleInteractionsProvider.readResult(raw as InteractionResponse, {
+          effectiveModel: model,
+          config,
+          region,
+          cached: false,
+          responseHeaders,
+          pricingTime,
+          fromGenerateContent: true,
+        });
+      },
+    };
+  }
+
+  private static async readResult(
     data: InteractionResponse,
     options: {
       config: GoogleProviderConfig;
@@ -1618,6 +1536,9 @@ export class GoogleInteractionsProvider implements ApiProvider {
       };
     },
   ): Promise<ProviderResponse> {
+    if (!data || typeof data !== 'object') {
+      return { error: 'Empty or invalid Gemini interaction response', raw: data };
+    }
     const { config, effectiveModel, cached, isTranscriptionModel, videoRequest } = options;
     const catalogModelName = effectiveModel.replace(/^models\//, '');
     const hasCatalogModel = GOOGLE_MODELS.some((model) => model.id === catalogModelName);

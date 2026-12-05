@@ -64,7 +64,28 @@ describe('Google provider factories', () => {
         total_tokens: 15,
       },
     };
-    const config = { apiKey: 'key' };
+    const load = (id: string, config = {}, alias?: string) =>
+      loadApiProvider(id, { options: { id: alias, config: { apiKey: 'key', ...config } } });
+
+    function lastRequest(id = 'google') {
+      const calls = id.startsWith('vertex')
+        ? vi.mocked(fetchUtil.fetchWithProxy).mock.calls
+        : vi.mocked(cache.fetchWithCache).mock.calls;
+      const [url, options] = calls[calls.length - 1];
+      return { url, headers: options?.headers, body: JSON.parse(String(options?.body)) };
+    }
+
+    function enableCache() {
+      vi.spyOn(cache, 'isCacheEnabled').mockReturnValue(true);
+      vi.spyOn(cache, 'getCache').mockReturnValue(
+        new Map() as unknown as ReturnType<typeof cache.getCache>,
+      );
+    }
+
+    function context(config: object, raw = 'hello') {
+      return { vars: {}, prompt: { raw, label: 'test', config } };
+    }
+
     const messages = `- role: system
   content: Cite a page.
 - role: user
@@ -72,9 +93,20 @@ describe('Google provider factories', () => {
 - role: assistant
   content: Biology.
 - role: user
-  content: Which chapter?`;
+  parts:
+    - text: Which chapter?
+    - inlineData: { mimeType: application/pdf, data: YQ== }
+    - inlineData: { mimeType: image/png, data: Yg== }`;
 
     beforeEach(() => {
+      const respond = (url: unknown) =>
+        String(url).endsWith('/interactions') ? interaction : data;
+      vi.mocked(cache.fetchWithCache).mockImplementation(async (url) =>
+        createMockFetchResponse(respond(url)),
+      );
+      vi.mocked(fetchUtil.fetchWithProxy).mockImplementation(async (url) =>
+        Response.json(respond(url)),
+      );
       for (const name of [
         'GOOGLE_API_HOST',
         'GOOGLE_API_BASE_URL',
@@ -87,65 +119,59 @@ describe('Google provider factories', () => {
       }
     });
 
-    it.each(['google:gemini-3.8-flash', 'palm:gemini-4-argon', 'vertex:gemini-4-hydrogen'])(
-      'sends a stateless interaction through the native credentials for %s',
-      async (id) => {
-        vi.mocked(cache.fetchWithCache).mockResolvedValue(createMockFetchResponse(interaction));
-        vi.mocked(fetchUtil.fetchWithProxy).mockResolvedValue(Response.json(interaction));
-        const provider = await loadApiProvider(id, {
-          options: {
-            id: 'grader',
-            config: { ...config, systemInstruction: 'Be brief.', maxOutputTokens: 256 },
+    it.each([
+      'google:gemini-3.8-flash',
+      'palm:gemini-4-argon',
+      'vertex:gemini-4-hydrogen',
+      'google:interactions:gemini-3.8-flash',
+    ])('sends YAML conversations and inline media to Interactions for %s', async (id) => {
+      const config = { systemInstruction: 'Be brief.', maxOutputTokens: 256 };
+      const provider = await load(id, config, 'grader');
+      expect(provider.id()).toBe('grader');
+      const overrides = {
+        maxOutputTokens: 128,
+        generationConfig: { thinkingConfig: { thinkingLevel: 'LOW' } },
+      };
+      const result = await provider.callApi(messages, context(overrides, messages));
+      const { url, headers, body } = lastRequest(id);
+      expect(url).toBe(
+        id.startsWith('vertex:')
+          ? 'https://aiplatform.googleapis.com/v1beta1/interactions'
+          : 'https://generativelanguage.googleapis.com/v1beta/interactions',
+      );
+      expect(headers).toMatchObject({ 'x-goog-api-key': 'key' });
+      expect(body).toEqual({
+        model: id.split(':').at(-1),
+        input: [
+          { type: 'user_input', content: [{ type: 'text', text: 'What is the topic?' }] },
+          { type: 'model_output', content: [{ type: 'text', text: 'Biology.' }] },
+          {
+            type: 'user_input',
+            content: [
+              { type: 'text', text: 'Which chapter?' },
+              { type: 'document', mime_type: 'application/pdf', data: 'YQ==' },
+              { type: 'image', mime_type: 'image/png', data: 'Yg==' },
+            ],
           },
-        });
-        expect(provider.id()).toBe('grader');
-        const result = await provider.callApi(messages, {
-          vars: {},
-          prompt: {
-            raw: messages,
-            label: 'test',
-            config: {
-              maxOutputTokens: 128,
-              generationConfig: { thinkingConfig: { thinkingLevel: 'LOW' } },
-            },
-          },
-        });
-        const vertex = id.startsWith('vertex:');
-        const [url, options] = vertex
-          ? vi.mocked(fetchUtil.fetchWithProxy).mock.calls[0]
-          : vi.mocked(cache.fetchWithCache).mock.calls[0];
-        expect(url).toBe(
-          vertex
-            ? 'https://aiplatform.googleapis.com/v1beta1/interactions'
-            : 'https://generativelanguage.googleapis.com/v1beta/interactions',
-        );
-        expect(options?.headers).toMatchObject({ 'x-goog-api-key': 'key' });
-        expect(JSON.parse(String(options?.body))).toEqual({
-          model: id.split(':')[1],
-          input: [
-            { type: 'user_input', content: [{ type: 'text', text: 'What is the topic?' }] },
-            { type: 'model_output', content: [{ type: 'text', text: 'Biology.' }] },
-            { type: 'user_input', content: [{ type: 'text', text: 'Which chapter?' }] },
-          ],
-          store: false,
-          system_instruction: 'Be brief.\nCite a page.',
-          generation_config: { max_output_tokens: 128, thinking_level: 'low' },
-        });
-        expect(result).toMatchObject({
-          output: 'answer',
-          tokenUsage: { prompt: 10, completion: 3, total: 15, completionDetails: { reasoning: 2 } },
-          metadata: { thoughtSignatures: ['signature'] },
-        });
-        expect(result.cost).toBeGreaterThan(0);
-      },
-    );
+        ],
+        ...(id.includes(':interactions:')
+          ? { background: false, stream: false }
+          : { store: false }),
+        system_instruction: 'Be brief.\nCite a page.',
+        generation_config: { max_output_tokens: 128, thinking_level: 'low' },
+      });
+      expect(result).toMatchObject({
+        output: 'answer',
+        tokenUsage: { prompt: 10, completion: 3, total: 15, completionDetails: { reasoning: 2 } },
+        metadata: { thoughtSignatures: ['signature'] },
+      });
+      expect(result.cost).toBeGreaterThan(0);
+    });
 
     it('uses the same routing policy for built-in Gemini text providers', async () => {
       const env = { GOOGLE_API_KEY: 'key' };
       const studio = getGoogleAiStudioProviders(env);
       const vertex = getGoogleVertexProviders(env);
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(createMockFetchResponse(interaction));
-      vi.mocked(fetchUtil.fetchWithProxy).mockResolvedValueOnce(Response.json(interaction));
       expect((await studio.llmRubricProvider.callApi('hello')).output).toBe('answer');
       expect((await vertex.gradingProvider.callApi('hello')).output).toBe('answer');
       expect((await studio.gradingJsonProvider.callApi('hello')).output).toBe('hello');
@@ -154,97 +180,53 @@ describe('Google provider factories', () => {
       expect(vi.mocked(cache.fetchWithCache).mock.calls[1][0]).toMatch(/:generateContent$/);
     });
 
-    it.each(['google:gemini-3.8-flash', 'google:interactions:gemini-3.8-flash'])(
-      'preserves inline PDF and image inputs on %s',
-      async (id) => {
-        const provider = await loadApiProvider(id, { options: { config } });
-        await provider.callApi(`- role: system
-  parts:
-    - text: Compare the figures.
-- role: user
-  parts:
-    - inlineData:
-        mimeType: application/pdf
-        data: YQ==
-    - inlineData:
-        mimeType: image/png
-        data: Yg==`);
-        const body = JSON.parse(String(vi.mocked(cache.fetchWithCache).mock.calls[0][1]?.body));
-        expect(body.system_instruction).toBe('Compare the figures.');
-        expect(body.input).toEqual([
-          {
-            type: 'user_input',
-            content: [
-              { type: 'document', mime_type: 'application/pdf', data: 'YQ==' },
-              { type: 'image', mime_type: 'image/png', data: 'Yg==' },
-            ],
-          },
-        ]);
-        expect(body.store).toBe(id.includes(':interactions:') ? undefined : false);
-      },
-    );
-
     it.each(['google', 'palm', 'vertex'])(
       'pins GenerateContent for %s:chat: and preserves its ID',
       async (prefix) => {
         const id = prefix + ':chat:gemini-4-argon';
-        const provider = await loadApiProvider(id, { options: { config } });
+        const provider = await load(id);
         expect(provider.id()).toBe(id);
         expect(await provider.callApi('hello')).toMatchObject({ output: 'hello' });
-        const [url] =
-          prefix === 'vertex'
-            ? vi.mocked(fetchUtil.fetchWithProxy).mock.calls[0]
-            : vi.mocked(cache.fetchWithCache).mock.calls[0];
-        expect(url).toMatch(/\/models\/gemini-4-argon:generateContent$/);
+        expect(lastRequest(id).url).toMatch(/\/models\/gemini-4-argon:generateContent$/);
       },
     );
 
     it('chooses the API for each rendered prompt on a shared provider', async () => {
-      const provider = await loadApiProvider('google:gemini-4-argon', { options: { config } });
+      const provider = await load('google:gemini-4-argon');
       const tool = { functionDeclarations: [{ name: 'lookup', description: 'Fetch a record' }] };
-      for (const requestConfig of [
-        { streaming: true },
-        { tools: [tool] },
-        { responseSchema: { type: 'OBJECT' } },
-        { passthrough: { cachedContent: 'cache' } },
-        {},
-      ]) {
-        await provider.callApi('hello', {
-          vars: {},
-          prompt: { raw: 'hello', label: 'test', config: requestConfig },
-        });
+      const schema = { type: 'OBJECT' };
+      for (const [config, operation, fields] of [
+        [{ streaming: true }, ':streamGenerateContent', {}],
+        [{ tools: [tool] }, ':generateContent', { tools: [tool] }],
+        [
+          { responseSchema: schema },
+          ':generateContent',
+          { generationConfig: { response_schema: schema } },
+        ],
+        [
+          { passthrough: { cachedContent: 'cache' } },
+          ':generateContent',
+          { cachedContent: 'cache' },
+        ],
+        [{}, '/interactions', { store: false }],
+      ] as const) {
+        await provider.callApi('hello', context(config));
+        const { url, body } = lastRequest();
+        expect(String(url).endsWith(operation)).toBe(true);
+        expect(body).toMatchObject(fields);
       }
-      const calls = vi.mocked(cache.fetchWithCache).mock.calls;
-      expect(calls.map(([url]) => String(url).split('/').at(-1))).toEqual([
-        'gemini-4-argon:streamGenerateContent',
-        'gemini-4-argon:generateContent',
-        'gemini-4-argon:generateContent',
-        'gemini-4-argon:generateContent',
-        'interactions',
-      ]);
-      expect(JSON.parse(String(calls[1][1]?.body)).tools[0].functionDeclarations[0].name).toBe(
-        'lookup',
-      );
-      expect(JSON.parse(String(calls[2][1]?.body)).generationConfig.response_schema).toEqual({
-        type: 'OBJECT',
-      });
-      expect(JSON.parse(String(calls[3][1]?.body)).cachedContent).toBe('cache');
     });
 
     it('sends stateful follow-ups outside the local cache', async () => {
-      const provider = await loadApiProvider('google:gemini-3.8-flash', {
-        options: { config: { ...config, previousInteractionId: 'parent' } },
-      });
-      vi.mocked(cache.fetchWithCache).mockResolvedValue(createMockFetchResponse(interaction));
+      const provider = await load('google:gemini-3.8-flash', { previousInteractionId: 'parent' });
       expect(await provider.callApi('hello')).toMatchObject({
         metadata: { interactionId: 'i-123' },
       });
-      const [, options, , , bust] = vi.mocked(cache.fetchWithCache).mock.calls[0];
-      expect(JSON.parse(String(options?.body))).toMatchObject({
+      expect(lastRequest().body).toMatchObject({
         store: true,
         previous_interaction_id: 'parent',
       });
-      expect(bust).toBe(true);
+      expect(vi.mocked(cache.fetchWithCache).mock.calls[0][4]).toBe(true);
     });
 
     it.each([
@@ -253,9 +235,7 @@ describe('Google provider factories', () => {
       ['google:chat:gemini-3.8-flash', { previousInteractionId: 'parent' }],
       ['vertex:chat:gemini-4-argon', { store: true }],
     ] as const)('rejects incompatible stored turns before sending %s', async (id, overrides) => {
-      const provider = await loadApiProvider(id, {
-        options: { config: { ...config, ...overrides } },
-      });
+      const provider = await load(id, overrides);
       expect((await provider.callApi('hello')).error).toContain('require Interactions');
       expect(cache.fetchWithCache).not.toHaveBeenCalled();
       expect(fetchUtil.fetchWithProxy).not.toHaveBeenCalled();
@@ -264,7 +244,7 @@ describe('Google provider factories', () => {
     it.each([undefined, { total_input_tokens: 10 }, { total_output_tokens: 2 }])(
       'keeps truncated output and reports only known usage for %j',
       async (usage) => {
-        const provider = await loadApiProvider('google:gemini-4-argon', { options: { config } });
+        const provider = await load('google:gemini-4-argon');
         vi.mocked(cache.fetchWithCache).mockResolvedValue(
           createMockFetchResponse({ ...interaction, status: 'incomplete', usage }),
         );
@@ -278,25 +258,18 @@ describe('Google provider factories', () => {
     );
 
     it('preserves Vertex safety feedback for guardrails assertions in an assertion set', async () => {
-      const provider = await loadApiProvider('vertex:gemini-4-argon', { options: { config } });
+      const provider = await load('vertex:gemini-4-argon');
       vi.mocked(fetchUtil.fetchWithProxy).mockResolvedValue(
         Response.json({ promptFeedback: { blockReason: 'SAFETY' } }),
       );
       const test = { vars: {}, assert: [{ type: 'assert-set', assert: [{ type: 'guardrails' }] }] };
-      const result = await provider.callApi('hello', {
-        prompt: { raw: 'hello', label: 'test' },
-        vars: {},
-        test,
-      });
+      const result = await provider.callApi('hello', { ...context({}), test });
       expect(result.guardrails).toMatchObject({ flagged: true, flaggedInput: true });
       expect(vi.mocked(fetchUtil.fetchWithProxy).mock.calls[0][0]).toMatch(/:generateContent$/);
     });
 
     it('scopes cached Vertex interactions to the project and account', async () => {
-      vi.spyOn(cache, 'isCacheEnabled').mockReturnValue(true);
-      vi.spyOn(cache, 'getCache').mockReturnValue(
-        new Map() as unknown as ReturnType<typeof cache.getCache>,
-      );
+      enableCache();
       const request = vi.fn().mockResolvedValue({ data: interaction });
       const run = async (projectId: string, email: string) => {
         vi.mocked(googleUtil.getGoogleClient).mockResolvedValue({
@@ -313,22 +286,15 @@ describe('Google provider factories', () => {
       expect((await run('second', 'reader@example.com')).cached).toBe(false);
       expect((await run('first', 'editor@example.com')).cached).toBe(false);
       expect(request).toHaveBeenCalledTimes(3);
+      expect(googleUtil.getGoogleClient).toHaveBeenCalledTimes(4);
     });
 
     it('scopes Express replays to the provider instance and current configured key', async () => {
-      vi.spyOn(cache, 'isCacheEnabled').mockReturnValue(true);
-      vi.spyOn(cache, 'getCache').mockReturnValue(
-        new Map() as unknown as ReturnType<typeof cache.getCache>,
-      );
-      vi.mocked(fetchUtil.fetchWithProxy).mockImplementation(async () =>
-        Response.json(interaction),
-      );
-      const load = () =>
-        loadApiProvider('vertex:gemini-3.8-flash', { options: { config: { ...config } } });
-      const first = await load();
+      enableCache();
+      const first = await load('vertex:gemini-3.8-flash');
       expect((await first.callApi('hello')).cached).toBe(false);
       expect((await first.callApi('hello')).cached).toBe(true);
-      const second = await load();
+      const second = await load('vertex:gemini-3.8-flash');
       expect((await second.callApi('hello')).cached).toBe(false);
       (first as VertexChatProvider).config.apiKey = 'another';
       expect((await first.callApi('hello')).cached).toBe(false);
@@ -338,7 +304,7 @@ describe('Google provider factories', () => {
     it('preserves the GenerateContent route on a gateway', async () => {
       const provider = await loadApiProvider('google:gemini-3.8-flash', {
         env: { GOOGLE_API_HOST: 'gateway.example' },
-        options: { config },
+        options: { config: { apiKey: 'key' } },
       });
       expect(await provider.callApi('hello')).toMatchObject({ output: 'hello' });
       expect(vi.mocked(cache.fetchWithCache).mock.calls[0][0]).toBe(
@@ -351,7 +317,7 @@ describe('Google provider factories', () => {
       'google:gemini-3.8-flash',
       'vertex:gemini-4-hydrogen',
     ])('skips transport when %s is already aborted', async (id) => {
-      const provider = await loadApiProvider(id, { options: { config } });
+      const provider = await load(id);
       await expect(
         provider.callApi('hello', undefined, { abortSignal: AbortSignal.abort() }),
       ).rejects.toMatchObject({ name: 'AbortError' });
@@ -361,9 +327,7 @@ describe('Google provider factories', () => {
 
     it('halts explicit Interactions polling on cancellation', async () => {
       const controller = new AbortController();
-      const provider = await loadApiProvider('google:interactions:gemini-3.8-flash', {
-        options: { config },
-      });
+      const provider = await load('google:interactions:gemini-3.8-flash');
       vi.mocked(cache.fetchWithCache)
         .mockResolvedValueOnce(createMockFetchResponse({ id: 'active', status: 'in_progress' }))
         .mockImplementationOnce(async (_url, options) => {
@@ -378,9 +342,7 @@ describe('Google provider factories', () => {
     });
 
     it('reports an unsupported explicit stream before HTTP', async () => {
-      const provider = await loadApiProvider('google:interactions:gemini-3.8-flash', {
-        options: { config: { ...config, streaming: true } },
-      });
+      const provider = await load('google:interactions:gemini-3.8-flash', { streaming: true });
       expect((await provider.callApi('hello')).error).toMatch(/:chat:/);
       expect(cache.fetchWithCache).not.toHaveBeenCalled();
     });
