@@ -5,7 +5,7 @@ import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '
 import cliState from '../cliState';
 import { FILE_METADATA_KEY } from '../constants';
 import { getEnvBool, getEnvInt } from '../envars';
-import { collectFileMetadata, renderPrompt } from '../evaluatorHelpers';
+import { collectFileMetadata, markRuntimeVar, renderPrompt } from '../evaluatorHelpers';
 import logger from '../logger';
 import { type AgentWorkspace, createAgentWorkspaceForConfig } from '../providers/agentWorkspace';
 import { providerRegistry } from '../providers/providerRegistry';
@@ -1500,7 +1500,10 @@ export async function runEvalInternal(
 
           if (test.options?.storeOutputAs && ret.response?.output && registers) {
             // Save the output in a register for later use
-            registers[test.options.storeOutputAs] = ret.response.output;
+            // Model output: keep it opaque so a `file://` string inside a
+            // structured reply is not loaded as a variable source on the next
+            // render.
+            registers[test.options.storeOutputAs] = markRuntimeVar(ret.response.output);
           }
 
           return [ret];

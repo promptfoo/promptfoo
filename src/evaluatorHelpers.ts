@@ -240,6 +240,13 @@ async function loadVarValue(
   basePrompt: string,
   provider: ApiProvider | undefined,
   loadedMimeTypes: Map<string, string>,
+  /**
+   * Variables handed to `.js`/`.py` sources as their `otherVars`. Defaults to
+   * the output holder, which is the whole variable map for a top-level var. A
+   * nested source writes into a single-entry holder, so it needs the real map
+   * passed separately to keep `otherVars.role` working.
+   */
+  scriptVars: Record<string, VarValue> = vars,
 ): Promise<void> {
   if (typeof value === 'string' && value.startsWith('file://')) {
     const basePath = cliState.basePath || '';
@@ -250,7 +257,7 @@ async function loadVarValue(
     if (isJavascriptFile(filePath)) {
       const javascriptOutput = (await (
         await importModule(filePath)
-      )(varName, basePrompt, vars, provider)) as {
+      )(varName, basePrompt, scriptVars, provider)) as {
         output?: string;
         error?: string;
       };
@@ -267,7 +274,7 @@ async function loadVarValue(
       const pythonScriptOutput = (await runPython(filePath, 'get_var', [
         varName,
         basePrompt,
-        vars,
+        scriptVars,
       ])) as { output?: unknown; error?: string };
       if (pythonScriptOutput.error) {
         throw new Error(`Error running Python script ${filePath}: ${pythonScriptOutput.error}`);
@@ -358,7 +365,7 @@ async function loadVarValue(
       );
     }
 
-    const javascriptOutput = (await requiredModule(varName, basePrompt, vars, provider)) as {
+    const javascriptOutput = (await requiredModule(varName, basePrompt, scriptVars, provider)) as {
       output?: string;
       error?: string;
     };
@@ -370,6 +377,36 @@ async function loadVarValue(
     }
     vars[varName] = javascriptOutput.output;
   }
+}
+
+/**
+ * Marks a value that the model produced at runtime, such as a `storeOutputAs`
+ * register carrying a structured response. These values are merged into the
+ * next test's variables, but a `file://` string inside them is model output, not
+ * a source to load: expanding it would let a reply read local files into the
+ * following prompt.
+ */
+const RUNTIME_VAR = Symbol.for('promptfoo.runtimeVar');
+
+export function markRuntimeVar<T extends VarValue>(value: T): T {
+  // Frozen responses are skipped rather than throwing: the tag is a safety net,
+  // not something an eval should fail over.
+  if (value !== null && typeof value === 'object' && Object.isExtensible(value)) {
+    Object.defineProperty(value, RUNTIME_VAR, {
+      value: true,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+  return value;
+}
+
+function isRuntimeVar(value: VarValue): boolean {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    (value as { [RUNTIME_VAR]?: boolean })[RUNTIME_VAR] === true
+  );
 }
 
 /**
@@ -400,7 +437,7 @@ function containsFileReference(value: VarValue, seen = new WeakSet<object>()): b
   if (typeof value === 'string') {
     return value.startsWith('file://');
   }
-  if (!isPlainContainer(value)) {
+  if (!isPlainContainer(value) || isRuntimeVar(value)) {
     return false;
   }
   // Variables can be built programmatically, so a self-referencing object must
@@ -433,31 +470,51 @@ async function resolveNestedReferences(
   basePrompt: string,
   provider: ApiProvider | undefined,
   loadedMimeTypes: Map<string, string>,
+  vars: Record<string, VarValue>,
+  active: WeakSet<object> = new WeakSet(),
 ): Promise<VarValue> {
   if (Array.isArray(value)) {
+    const array = value as VarValue[] & object;
+    if (active.has(array)) {
+      // A self-referencing array must not be walked again.
+      return value;
+    }
+    active.add(array);
     let changed = false;
     const resolved: VarValue[] = [];
-    for (const [index, item] of value.entries()) {
+    for (const [index, item] of array.entries()) {
       const next = await resolveNestedReferences(
         item,
         `${varPath}[${index}]`,
         basePrompt,
         provider,
         loadedMimeTypes,
+        vars,
+        active,
       );
       changed = changed || next !== item;
       resolved.push(next);
     }
+    // Entries of `active` are the containers currently being walked, not every
+    // container seen: a value referenced twice is resolved both times.
+    active.delete(array);
     return changed ? resolved : value;
   }
   if (isPlainContainer(value)) {
+    const container = value as Record<string, VarValue> & object;
+    if (active.has(container) || isRuntimeVar(value)) {
+      return value;
+    }
+    active.add(container);
     let changed = false;
-    const resolved: Record<string, VarValue> = {};
-    for (const [key, item] of Object.entries(value as Record<string, VarValue>)) {
+    // `Object.fromEntries` defines own data properties, so a literal
+    // `__proto__` key in a JSON/YAML variable survives the rebuild.
+    const entries: [string, VarValue][] = [];
+    for (const [key, item] of Object.entries(container)) {
       // Conversation history is runtime data and may contain untrusted model
       // output, so it is passed through untouched (see `renderVarsInObject`).
       if (key === '_conversation') {
-        resolved[key] = item;
+        entries.push([key, item]);
         continue;
       }
       const next = await resolveNestedReferences(
@@ -466,17 +523,21 @@ async function resolveNestedReferences(
         basePrompt,
         provider,
         loadedMimeTypes,
+        vars,
+        active,
       );
       changed = changed || next !== item;
-      resolved[key] = next;
+      entries.push([key, next]);
     }
-    return changed ? resolved : value;
+    active.delete(container);
+    return changed ? Object.fromEntries(entries) : value;
   }
   if (typeof value === 'string' && value.startsWith('file://')) {
     // Reuse the top-level loader through a throwaway holder keyed by the nested
-    // path, so debug logs and `.js`/`.py` variable calls name the nested field.
+    // path, so debug logs name the nested field, while `.js`/`.py` sources still
+    // receive the full variable map as their `otherVars`.
     const holder: Record<string, VarValue> = { [varPath]: value };
-    await loadVarValue(holder, varPath, value, basePrompt, provider, loadedMimeTypes);
+    await loadVarValue(holder, varPath, value, basePrompt, provider, loadedMimeTypes, vars);
     return holder[varPath];
   }
   return value;
@@ -509,7 +570,14 @@ export async function renderPrompt(
 
   // Load files
   for (const [varName, value] of Object.entries(vars)) {
-    if (skipRenderVars?.includes(varName)) {
+    if (
+      // Conversation history and registers hold values the model produced, so
+      // they are data rather than variable sources. `_conversation` is reserved;
+      // registers are tagged by `markRuntimeVar`.
+      varName === '_conversation' ||
+      isRuntimeVar(value) ||
+      skipRenderVars?.includes(varName)
+    ) {
       continue;
     }
 
@@ -523,6 +591,7 @@ export async function renderPrompt(
           basePrompt,
           provider,
           loadedMimeTypes,
+          vars,
         );
       }
       continue;
