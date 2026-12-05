@@ -746,6 +746,10 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     return `[AWS Bedrock Converse Provider ${this.modelName}]`;
   }
 
+  private get isErgo(): boolean {
+    return isBedrockErgoModel(this.modelName, this.config.inferenceModelType);
+  }
+
   private async initializeMCP(): Promise<void> {
     if (!this.config.mcp) {
       return;
@@ -829,10 +833,6 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       cache: this.loadedFunctionCallbacks,
       logPrefix: '[Bedrock Converse]',
     });
-  }
-
-  private get isErgo(): boolean {
-    return isBedrockErgoModel(this.modelName, this.config.inferenceModelType);
   }
 
   /**
