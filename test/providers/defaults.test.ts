@@ -34,7 +34,6 @@ import {
   DefaultSuggestionsProvider as OpenAiSuggestionsProvider,
 } from '../../src/providers/openai/defaults';
 import { providerRegistry } from '../../src/providers/providerRegistry';
-import { createInputOutputUsage, createResponseMessage } from '../factories/literalFixtures';
 import { mockProcessEnv } from '../util/utils';
 import { createMockFetchResponse } from './mockProviderResponses';
 
@@ -436,13 +435,14 @@ describe('Provider override tests', () => {
 
     it('sends a stateless v1 grading request and exposes the verdict and usage', async () => {
       const verdict = { pass: true, score: 1, reason: 'Matches the rubric' };
+      const content = [{ type: 'output_text', text: JSON.stringify(verdict) }];
       const data = {
         status: 'completed',
         output: [
           { type: 'reasoning', summary: [{ text: '{"pass":false}' }] },
-          createResponseMessage(JSON.stringify(verdict)),
+          { type: 'message', role: 'assistant', content },
         ],
-        usage: { ...createInputOutputUsage(50, 15), total_tokens: 65 },
+        usage: { input_tokens: 50, output_tokens: 15, total_tokens: 65 },
       };
       using fetch = vi.spyOn(cache, 'fetchWithCache').mockResolvedValue({
         ...createMockFetchResponse(data),
