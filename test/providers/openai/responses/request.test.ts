@@ -252,7 +252,7 @@ describe('Responses requests through migrated OpenAI shorthand', () => {
     [{ stop: ['END'] }, { role: 'user', content: 'hello' }],
     [{ max_tokens: 5 }, { role: 'user', content: 'hello' }],
   ])('dispatches only the prompt requiring Chat to Chat (%j, %j)', async (config, message) => {
-    const provider = await load({ temperature: 0.3 });
+    const provider = await load({ temperature: 0.3, max_output_tokens: 345 });
     const prompt = JSON.stringify([message]);
     const response = await provider.callApi(
       prompt,
@@ -269,10 +269,28 @@ describe('Responses requests through migrated OpenAI shorthand', () => {
     expect(calls[0].body).toMatchObject({
       model: 'gpt-4.1',
       messages: [message],
+      max_tokens: 345,
       temperature: 0.3,
       logprobs: true,
       ...config,
     });
+  });
+
+  it('preserves the reasoning budget when provider settings or messages select Chat', async () => {
+    const options = { max_output_tokens: 345, reasoning: { effort: 'low' } };
+    const seeded = await load({ ...options, seed: 42 }, 'gpt-5.5');
+    const provider = await load(options, 'gpt-5.5');
+    const config = { max_tokens: 64, reasoning_effort: '{{ effort }}' };
+    const context = { vars: { effort: 'high' }, prompt: { raw: 'hello', label: 'hello', config } };
+
+    await seeded.callApi('hello');
+    await provider.callApi('[{"role":"user","name":"tester","content":"hello"}]', context);
+    await provider.callApi('hello', context);
+    expect(requests()).toMatchObject([
+      { url: chatEndpoint, body: { max_completion_tokens: 345, reasoning_effort: 'low' } },
+      { url: chatEndpoint, body: { max_completion_tokens: 64, reasoning_effort: 'high' } },
+      { url: endpoint, body: { max_output_tokens: 64, reasoning: { effort: 'high' } } },
+    ]);
   });
 
   it('uses Chat for a short inherited limit and honors an explicit Responses limit', async () => {

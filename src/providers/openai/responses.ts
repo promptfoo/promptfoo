@@ -59,6 +59,7 @@ import {
   applyGpt6RequestRules,
   getGpt6ResponsesReasoning,
   getGpt6Variant,
+  getShorthandReasoning,
   isGpt6Model,
 } from './gpt6';
 import {
@@ -796,7 +797,7 @@ export function createOpenAiTextProvider(
 ) {
   return canMigrateOpenAiTextToResponses(modelName, options)
     ? new OpenAiResponsesProvider(modelName, { ...options, preserveChatDefaults: true })
-    : new OpenAiChatCompletionProvider(modelName, options);
+    : new OpenAiChatCompletionProvider(modelName, { ...options, shorthand: true });
 }
 
 export class OpenAiResponsesProvider extends OpenAiGenericProvider {
@@ -1172,16 +1173,18 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       supportsVerbosity,
       supportsTemperature,
     } = this.getDeploymentCapabilities(config);
-    const gpt6Reasoning = isGPT6Model
-      ? getGpt6ResponsesReasoning(this.config, context?.prompt?.config, (value) =>
+    const resolveReasoning = isGPT6Model
+      ? getGpt6ResponsesReasoning
+      : this.preserveChatDefaults && isReasoningModel && isOpenAiFirstPartyApiUrl(this.getApiUrl())
+        ? getShorthandReasoning
+        : undefined;
+    const renderedReasoning = resolveReasoning
+      ? resolveReasoning(this.config, promptConfig, (value) =>
           renderVarsInObject(value, context?.vars ?? {}),
         )
-      : undefined;
-    const renderedReasoning = isGPT6Model
-      ? gpt6Reasoning
       : prepareOpenAiReasoning(config.reasoning, context?.vars);
     const renderedReasoningEffort =
-      isReasoningModel && !isGPT6Model
+      isReasoningModel && !resolveReasoning
         ? (renderVarsInObject(config.reasoning_effort, context?.vars ?? {}) as ReasoningEffort)
         : undefined;
     const effectiveReasoningEffort = renderedReasoning?.effort ?? renderedReasoningEffort;
@@ -1308,9 +1311,9 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     // Note: reasoning_effort is deprecated and has been moved to reasoning.effort
     // Merge with existing body.reasoning (from reasoning_effort) so that
     // config.reasoning extra fields (e.g. summary) don't silently drop effort.
-    if (isGPT6Model) {
-      if (gpt6Reasoning) {
-        body.reasoning = gpt6Reasoning;
+    if (resolveReasoning) {
+      if (renderedReasoning) {
+        body.reasoning = renderedReasoning;
       } else {
         delete body.reasoning;
       }
@@ -1351,7 +1354,11 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
   }
 
   protected createChatFallback(): OpenAiChatCompletionProvider {
-    const chat = new OpenAiChatCompletionProvider(this.modelName, { id: this.id(), env: this.env });
+    const chat = new OpenAiChatCompletionProvider(this.modelName, {
+      id: this.id(),
+      env: this.env,
+      shorthand: true,
+    });
     // Share in-place updates. The Chat adapter initializes MCP inside its first call.
     chat.config = this.config as OpenAiChatConfig;
     return chat;

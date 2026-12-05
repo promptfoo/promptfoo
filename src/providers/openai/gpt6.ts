@@ -129,7 +129,10 @@ function renderResponsesReasoning(
   return result;
 }
 
+type ReasoningSource = 'GPT-6 Responses' | 'OpenAI shorthand';
+
 function getResponsesReasoning(
+  source: ReasoningSource,
   config: ReasoningConfig | undefined,
   render: (value: unknown) => unknown,
   resolveEffort = true,
@@ -143,7 +146,7 @@ function getResponsesReasoning(
   );
   for (const value of [typed, passthrough]) {
     if (value != null && !getObject(value)) {
-      throw new Error('GPT-6 Responses reasoning must be an object or null. Use { effort: low }.');
+      throw new Error(`${source} reasoning must be an object or null. Use { effort: low }.`);
     }
   }
   const options = { ...getObject(passthrough), ...getObject(typed) };
@@ -151,20 +154,24 @@ function getResponsesReasoning(
     typedEffort,
     passthrough === null ? null : getObject(passthrough)?.effort,
   );
-  const effort =
-    nestedEffort === undefined && resolveEffort ? render(config?.reasoning_effort) : nestedEffort;
+  const flatEffort =
+    source === 'OpenAI shorthand' && config?.reasoning_effort === undefined
+      ? getObject(config?.passthrough)?.reasoning_effort
+      : config?.reasoning_effort;
+  const effort = nestedEffort === undefined && resolveEffort ? render(flatEffort) : nestedEffort;
   return { options, effort, clearOptions: typed === null || passthrough === null };
 }
 
-export function getGpt6ResponsesReasoning(
+function getScopedOpenAiReasoning(
+  source: ReasoningSource,
   providerConfig: ReasoningConfig,
   promptConfig: ReasoningConfig | undefined,
   render: (value: unknown) => unknown,
 ): Record<string, unknown> | undefined {
-  const prompt = getResponsesReasoning(promptConfig, render);
+  const prompt = getResponsesReasoning(source, promptConfig, render);
   const provider = prompt.clearOptions
     ? undefined
-    : getResponsesReasoning(providerConfig, render, prompt.effort === undefined);
+    : getResponsesReasoning(source, providerConfig, render, prompt.effort === undefined);
   const options = { ...provider?.options, ...prompt.options };
   const effort = firstDefined(prompt.effort, provider?.effort);
   if (effort === null) {
@@ -174,6 +181,9 @@ export function getGpt6ResponsesReasoning(
   }
   return Object.keys(options).length ? options : undefined;
 }
+
+export const getGpt6ResponsesReasoning = getScopedOpenAiReasoning.bind(null, 'GPT-6 Responses');
+export const getShorthandReasoning = getScopedOpenAiReasoning.bind(null, 'OpenAI shorthand');
 
 function normalizeReasoning(body: Record<string, unknown>): Gpt6Reasoning {
   if (body.reasoning_effort == null || body.reasoning_effort === '') {
