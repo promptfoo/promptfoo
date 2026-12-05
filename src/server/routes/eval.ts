@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { HUMAN_ASSERTION_TYPE } from '../../constants';
 import { getUserEmail, setUserEmail } from '../../globalConfig/accounts';
 import logger from '../../logger';
-import Eval, { EvalQueries } from '../../models/eval';
+import Eval, { EvalQueries, projectEvalResult } from '../../models/eval';
 import EvalResult from '../../models/evalResult';
 import { evaluateWithSource } from '../../node';
 import { EvalSchemas } from '../../types/api/eval';
@@ -24,6 +24,7 @@ import {
   sanitizeObject,
 } from '../../util/sanitizer';
 import { shouldShareResults } from '../../util/sharing';
+import { configRequiresTraceRedaction, sanitizeRedactionResult } from '../../util/verifierPrivacy';
 import { evalJobService } from '../services/evalJobService';
 import { setDownloadHeaders } from '../utils/downloadHelpers';
 import { replyValidationError, sendError } from '../utils/errors';
@@ -601,6 +602,12 @@ evalRouter.post('/replay', async (req: Request, res: Response): Promise<void> =>
       return;
     }
 
+    // Replay discards the suite's assertions and would return the unfiltered provider reply.
+    if (configRequiresTraceRedaction(eval_.config)) {
+      res.status(403).json({ error: 'Replay is disabled for evaluations with protected prompts' });
+      return;
+    }
+
     // Get the provider configuration from the eval
     const providers = eval_.config.providers;
     if (!providers) {
@@ -725,7 +732,7 @@ evalRouter.post(
       const { evalId, id } = paramsResult.data;
       // Double-cast needed: Zod's .passthrough() adds index signature that doesn't overlap with GradingResult
       const gradingResult = bodyResult.data as unknown as GradingResult;
-      const result = await EvalResult.findById(id);
+      let result = await EvalResult.findById(id);
       if (!result || result.evalId !== evalId) {
         res.status(404).json({ error: 'Result not found' });
         return;
@@ -736,6 +743,7 @@ evalRouter.post(
         res.status(404).json({ error: 'Eval not found' });
         return;
       }
+      result = projectEvalResult(result, eval_.config);
 
       // Capture the current state before we change it
       const hasExistingManualOverride = Boolean(
@@ -796,7 +804,9 @@ evalRouter.post(
       await result.save();
       await eval_.save();
 
-      res.json(EvalSchemas.SubmitRating.Response.parse(result));
+      res.json(
+        EvalSchemas.SubmitRating.Response.parse({ ...sanitizeRedactionResult(result), evalId }),
+      );
     } catch (error) {
       sendError(res, 500, 'Failed to submit rating', error);
     }
