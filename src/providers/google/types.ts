@@ -1,7 +1,8 @@
+import type Anthropic from '@anthropic-ai/sdk';
 import type { GoogleAuthOptions } from 'google-auth-library';
 
 import type { GoogleAiStudioConfigInput } from '../../contracts/providerConfig/google';
-import type { ClaudeEffort } from '../anthropic/types';
+import type { ClaudeOutputOptions } from '../anthropic/outputConfig';
 import type { MCPConfig } from '../mcp/types';
 
 /**
@@ -180,9 +181,10 @@ export interface GoogleSpeechConfig {
 
 export interface CompletionOptions
   extends Pick<
-    GoogleAiStudioConfigInput,
-    'temperature' | 'maxOutputTokens' | 'topP' | 'topK' | 'stopSequences'
-  > {
+      GoogleAiStudioConfigInput,
+      'temperature' | 'maxOutputTokens' | 'topP' | 'topK' | 'stopSequences'
+    >,
+    ClaudeOutputOptions {
   apiKey?: string;
   apiKeyRequired?: boolean;
   apiHost?: string;
@@ -235,9 +237,9 @@ export interface CompletionOptions
   max_tokens?: number; // Alternative format for Claude models
   top_p?: number; // Alternative format for Claude models
   top_k?: number; // Alternative format for Claude models
+  stop_sequences?: string[]; // Alternative format for Claude models
   thinking?: ClaudeThinkingConfig; // Extended thinking for Claude models
   showThinking?: boolean; // Whether to include thinking output for Claude models
-  effort?: ClaudeEffort; // Reasoning depth for Claude models
 
   // Imagen image generation options
   n?: number; // Number of images to generate
@@ -577,9 +579,12 @@ export interface ClaudeRequest {
   temperature?: number;
   top_p?: number;
   top_k?: number;
+  stop_sequences?: string[];
+  tools?: Anthropic.Messages.ToolUnion[];
+  tool_choice?: Anthropic.Messages.ToolChoice;
   system?: Array<{ type: string; text: string }>;
   thinking?: ClaudeThinkingConfig;
-  output_config?: { effort?: ClaudeEffort };
+  output_config?: Anthropic.Messages.OutputConfig;
   messages: ClaudeMessage[];
 }
 

@@ -17,14 +17,15 @@ import {
   clampMaxTokensForThinkingBudget,
   claudeThinkingConsumesTokens,
   getTokenUsage,
-  isClaudeThinkingEnabled,
   isSamplingParamsDeprecatedClaudeModel,
   normalizeClaudeThinkingConfig,
   outputFromMessage,
   parseMessages,
-  resolveClaudeSamplingParams,
+  parseStructuredClaudeOutput,
+  resolveClaudeMessageParams,
 } from '../anthropic/util';
 import { resolveProviderEnv } from '../env';
+import { hasAnthropicSearchTool } from '../nativeSearch';
 import {
   getRequestTimeoutMs,
   parseChatPrompt,
@@ -50,6 +51,7 @@ import {
   hasGoogleSearchTool,
   isNonCandidateStreamChunk,
   loadCredentials,
+  loadVertexClaudeOptions,
   mergeGoogleCompletionOptions,
   mergeGoogleRequestTools,
   mergeParts,
@@ -237,6 +239,31 @@ function getVertexApiHost(
   );
 }
 
+function mergeVertexClaudeConfig(
+  provider: GoogleProviderConfig,
+  prompt?: Partial<GoogleProviderConfig>,
+) {
+  const config = { ...provider, ...prompt };
+  // Resolve both spellings within the prompt before inheriting a provider default.
+  return {
+    ...config,
+    max_tokens:
+      prompt?.max_tokens || prompt?.maxOutputTokens || config.max_tokens || config.maxOutputTokens,
+    top_p: prompt?.top_p ?? prompt?.topP ?? config.top_p ?? config.topP,
+    top_k: prompt?.top_k ?? prompt?.topK ?? config.top_k ?? config.topK,
+    stop_sequences:
+      prompt?.stop_sequences ??
+      prompt?.stopSequences ??
+      config.stop_sequences ??
+      config.stopSequences,
+    anthropic_version:
+      prompt?.anthropicVersion ||
+      prompt?.anthropic_version ||
+      config.anthropicVersion ||
+      config.anthropic_version,
+  };
+}
+
 function getVertexBodyCacheKey(prefix: string, body: unknown, apiHost: string): string {
   const serialized = typeof body === 'string' ? body : JSON.stringify(body);
   return `${prefix}:${createHmac('sha256', 'promptfoo:vertex:cache-key:v1')
@@ -272,6 +299,10 @@ export class VertexChatProvider extends GoogleGenericProvider {
   }
 
   hasWebSearchCapability(): boolean {
+    if (this.modelName.includes('claude')) {
+      // Google-managed Claude supports the basic web search tool.
+      return hasAnthropicSearchTool(this.config, /^web_search_20250305$/);
+    }
     return this.modelName.includes('gemini') && hasGoogleSearchTool(this.config);
   }
 
@@ -364,16 +395,21 @@ export class VertexChatProvider extends GoogleGenericProvider {
           ? 'vertex:llama'
           : 'vertex:palm2';
 
-    const llama = system === 'vertex:llama' ? this.getLlamaSamplingOptions() : undefined;
+    const sampling =
+      system === 'vertex:anthropic'
+        ? mergeVertexClaudeConfig(this.config, context?.prompt?.config)
+        : system === 'vertex:llama'
+          ? this.getLlamaSamplingOptions()
+          : undefined;
     const spanContext: GenAISpanContext = {
       system,
       operationName: 'chat',
       model: this.modelName,
       providerId: this.id(),
-      temperature: llama?.temperature ?? this.config.temperature,
-      topP: llama?.top_p ?? this.config.topP,
-      topK: llama?.top_k,
-      maxTokens: llama?.max_tokens ?? (this.config.maxOutputTokens || this.config.max_tokens),
+      temperature: sampling?.temperature ?? this.config.temperature,
+      topP: sampling?.top_p ?? this.config.topP,
+      topK: sampling?.top_k,
+      maxTokens: sampling?.max_tokens ?? (this.config.maxOutputTokens || this.config.max_tokens),
       testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
       promptLabel: context?.prompt?.label,
       // W3C Trace Context for linking to evaluation trace
@@ -417,26 +453,19 @@ export class VertexChatProvider extends GoogleGenericProvider {
     const { system, extractedMessages, thinking } = parseMessages(normalizedPrompt);
 
     // Merge config.systemInstruction (if set) with the system instruction extracted from the prompt.
-    let mergedSystem = system;
     const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
-    const effectiveConfig = mergeGoogleCompletionOptions(this.config, promptConfig);
-    const promptBasePath = promptConfig?.basePath ?? this.config.basePath;
-    const parsedConfigInstruction = parseConfigSystemInstruction(
+    const effectiveConfig = mergeVertexClaudeConfig(this.config, promptConfig);
+    const basePath = (fromPrompt: boolean) =>
+      (fromPrompt ? promptConfig?.basePath : undefined) ?? this.config.basePath;
+    const instruction = parseConfigSystemInstruction(
       effectiveConfig.systemInstruction,
       context?.vars,
-      promptConfig?.systemInstruction === undefined ? this.config.basePath : promptBasePath,
+      basePath(promptConfig?.systemInstruction !== undefined),
     );
-    if (parsedConfigInstruction) {
-      const configSystemBlocks: Array<{ type: 'text'; text: string }> = [];
-      for (const part of parsedConfigInstruction.parts) {
-        if (part.text) {
-          configSystemBlocks.push({ type: 'text', text: part.text });
-        }
-      }
-      if (configSystemBlocks.length > 0) {
-        mergedSystem = [...configSystemBlocks, ...(mergedSystem || [])];
-      }
-    }
+    const configBlocks = instruction?.parts.flatMap(({ text }) =>
+      text ? [{ type: 'text' as const, text }] : [],
+    );
+    const mergedSystem = configBlocks?.length ? [...configBlocks, ...(system ?? [])] : system;
 
     const apiHost = this.getApiHost();
     const apiHostUrl = `https://${apiHost}`;
@@ -446,65 +475,54 @@ export class VertexChatProvider extends GoogleGenericProvider {
     const samplingParamsDeprecated = isSamplingParamsDeprecatedClaudeModel(this.modelName, {
       allowGenerationFallback,
     });
-    const requestedThinkingConfig: ClaudeThinkingConfig | undefined =
-      this.config.thinking || (thinking as ClaudeThinkingConfig | undefined);
-    const effort = this.config.effort;
-    const thinkingConfig: ClaudeThinkingConfig | undefined = normalizeClaudeThinkingConfig(
+    const { outputConfig, processedTools, requiredBetaFeatures } = await loadVertexClaudeOptions(
+      this.config,
+      promptConfig,
+      context?.vars,
+      (fromPrompt, load) => cliState.withBasePath(basePath(fromPrompt) ?? cliState.basePath, load),
+    );
+    const thinkingConfig = normalizeClaudeThinkingConfig(
       this.modelName,
-      requestedThinkingConfig,
-      effort,
+      effectiveConfig.thinking || (thinking as ClaudeThinkingConfig | undefined),
+      outputConfig?.effort,
       { allowGenerationFallback },
     );
     // Thinking shares the max_tokens budget with the answer, and Opus 5 thinks even with no
     // `thinking` field — so the 512 default would truncate ordinary replies.
     const thinkingConsumesTokens = claudeThinkingConsumesTokens(this.modelName, thinkingConfig);
 
-    let maxTokens = this.config.max_tokens || this.config.maxOutputTokens || 0;
-    if (!maxTokens) {
-      maxTokens = thinkingConsumesTokens ? 2048 : 512;
-    }
-    maxTokens = clampMaxTokensForThinkingBudget(maxTokens, thinkingConfig);
-
-    // Newer Claude models deprecate manual sampling controls at the model
-    // level — the underlying Anthropic API returns 400 for any request that
-    // pins `temperature`, `top_p`, or `top_k`. Vertex forwards the request body
-    // verbatim to rawPredict, so suppress all three here too.
-    const resolvedTemperature = samplingParamsDeprecated ? undefined : this.config.temperature;
-    const resolvedTopP = samplingParamsDeprecated
-      ? undefined
-      : (this.config.top_p ?? this.config.topP);
-    const resolvedTopK = samplingParamsDeprecated
-      ? undefined
-      : (this.config.top_k ?? this.config.topK);
-
-    // Vertex forwards the body verbatim, so apply the same combination rules the Anthropic
-    // API enforces (temperature vs top_p, and the limits extended thinking imposes).
-    const { sampling, warnings: samplingWarnings } = resolveClaudeSamplingParams(
-      { temperature: resolvedTemperature, top_p: resolvedTopP, top_k: resolvedTopK },
-      { thinkingEnabled: isClaudeThinkingEnabled(thinkingConfig), samplingParamsDeprecated },
+    const maxTokens = clampMaxTokensForThinkingBudget(
+      effectiveConfig.max_tokens || (thinkingConsumesTokens ? 2048 : 512),
+      thinkingConfig,
     );
-    for (const warning of samplingWarnings) {
+
+    const { params, warnings } = resolveClaudeMessageParams(effectiveConfig, {
+      modelName: this.modelName,
+      thinking: thinkingConfig,
+      toolChoice: processedTools.length ? effectiveConfig.tool_choice : undefined,
+      samplingParamsDeprecated,
+    });
+    for (const warning of warnings) {
       logger.warn(warning);
     }
-
     const body: ClaudeRequest = {
-      anthropic_version:
-        this.config.anthropicVersion || this.config.anthropic_version || 'vertex-2023-10-16',
+      anthropic_version: effectiveConfig.anthropic_version || 'vertex-2023-10-16',
       stream: false,
       max_tokens: maxTokens,
-      ...sampling,
+      ...params,
       ...(mergedSystem ? { system: mergedSystem } : {}),
       ...(thinkingConfig ? { thinking: thinkingConfig } : {}),
-      // Claude on Vertex accepts output_config.effort the same way the Anthropic API does;
-      // without this an `effort` in config was silently dropped and every request ran at the
-      // service default, quietly invalidating effort sweeps.
-      ...(effort ? { output_config: { effort } } : {}),
+      ...(processedTools.length ? { tools: processedTools } : {}),
+      ...(effectiveConfig.stop_sequences?.length
+        ? { stop_sequences: effectiveConfig.stop_sequences }
+        : {}),
+      ...(outputConfig && { output_config: outputConfig }),
       messages: extractedMessages as ClaudeRequest['messages'],
     };
 
     // Between-tool progress is visible even though it needs no up-front thinking budget.
     const showThinking =
-      this.config.showThinking ??
+      effectiveConfig.showThinking ??
       (thinkingConsumesTokens || thinkingConfig?.type === 'between_tools');
 
     const useCache = isCacheEnabled() && !shouldBustProviderCache(context);
@@ -512,7 +530,12 @@ export class VertexChatProvider extends GoogleGenericProvider {
     const cacheKey = cache
       ? getVertexBodyCacheKey(
           `vertex:claude:${this.modelName}:showThinking=${showThinking}`,
-          body,
+          {
+            body,
+            cost: effectiveConfig.cost,
+            inputCost: effectiveConfig.inputCost,
+            outputCost: effectiveConfig.outputCost,
+          },
           apiHost,
         )
       : undefined;
@@ -542,6 +565,9 @@ export class VertexChatProvider extends GoogleGenericProvider {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
+          ...(requiredBetaFeatures.length
+            ? { 'anthropic-beta': requiredBetaFeatures.join(',') }
+            : {}),
         },
         data: body,
         timeout: getRequestTimeoutMs(),
@@ -571,7 +597,14 @@ export class VertexChatProvider extends GoogleGenericProvider {
         };
       }
 
-      const output = outputFromMessage(data as any, showThinking);
+      let output = outputFromMessage(data as any, showThinking);
+      if (outputConfig?.format?.type === 'json_schema') {
+        try {
+          output = parseStructuredClaudeOutput(data, output);
+        } catch (err) {
+          logger.warn(`Failed to parse Vertex Claude structured output as JSON: ${String(err)}`);
+        }
+      }
       // Says why an empty completion is empty (e.g. `length` when thinking used up max_tokens).
       const finishReason = normalizeFinishReason(data.stop_reason);
 
@@ -593,8 +626,8 @@ export class VertexChatProvider extends GoogleGenericProvider {
       // over the global endpoint (see isClaudeRegionalPremiumModel).
       const pricingConfig =
         this.getRegion() === 'global'
-          ? this.config
-          : applyClaudeRegionalPremium(pricingModelName, this.config);
+          ? effectiveConfig
+          : applyClaudeRegionalPremium(pricingModelName, effectiveConfig);
       const effectivePricingConfig = applyVertexClaudeLongContextPricing(
         pricingModelName,
         pricingConfig,

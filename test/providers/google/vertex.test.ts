@@ -3842,6 +3842,19 @@ describe('VertexChatProvider.callLlamaApi', () => {
 
 describe('VertexChatProvider.callClaudeApi', () => {
   let provider: VertexChatProvider;
+  const reasoning = { type: 'thinking', thinking: 'reasoning', signature: 'sig' };
+  const cityFormat = {
+    type: 'json_schema' as const,
+    schema: {
+      type: 'object',
+      properties: { city: { type: 'string' } },
+      additionalProperties: false,
+    },
+  };
+  function callWithPrompt(config: Record<string, unknown>, vars: Record<string, string> = {}) {
+    const prompt = { raw: 'hello', label: 'test', config };
+    return provider.callApi(prompt.raw, { prompt, vars });
+  }
 
   beforeEach(() => {
     // Reset cache mocks to default state
@@ -3855,6 +3868,180 @@ describe('VertexChatProvider.callClaudeApi', () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('resolves Claude generation aliases and thinking output per prompt', async () => {
+    const request = mockVertexRequest({
+      content: [reasoning, { type: 'text', text: 'answer' }],
+    });
+    provider = new VertexChatProvider('claude-sonnet-4-6', {
+      config: {
+        anthropicVersion: 'provider-version',
+        max_tokens: 1111,
+        top_p: 0.5,
+        topK: 10,
+        stop_sequences: ['provider'],
+        effort: 'low',
+        thinking: { type: 'adaptive' },
+        showThinking: true,
+      },
+    });
+
+    const result = await callWithPrompt({
+      anthropic_version: 'vertex-2023-10-16',
+      maxOutputTokens: 2222,
+      topP: 0.8,
+      top_k: 5,
+      stopSequences: ['prompt'],
+      effort: 'high',
+      thinking: { type: 'disabled' },
+      showThinking: false,
+    });
+
+    expect(request.mock.calls[0][0].data).toMatchObject({
+      anthropic_version: 'vertex-2023-10-16',
+      max_tokens: 2222,
+      top_p: 0.8,
+      top_k: 5,
+      stop_sequences: ['prompt'],
+      output_config: { effort: 'high' },
+      thinking: { type: 'disabled' },
+    });
+    expect(result.output).toBe('answer');
+
+    const inherited = await provider.callApi('hello');
+    expect(request.mock.calls[1][0].data).toMatchObject({
+      max_tokens: 1111,
+      stop_sequences: ['provider'],
+      output_config: { effort: 'low' },
+      thinking: { type: 'adaptive' },
+    });
+    expect(inherited.output).toContain('reasoning');
+  });
+
+  it.each([
+    { scope: 'provider', override: {}, effort: 'low', thinking: { type: 'between_tools' } },
+    {
+      scope: 'prompt',
+      override: {
+        output_format: { type: 'json_schema', schema: 'file://{{ filename }}' },
+        output_config: { effort: 'max' },
+      },
+      effort: 'max',
+      thinking: undefined,
+    },
+  ])(
+    'loads the effective Claude schema from the $scope',
+    async ({ scope, override, effort, thinking }) => {
+      vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(cityFormat.schema));
+      const request = mockVertexRequest({
+        content: [
+          reasoning,
+          { type: 'text', text: '{"city":"Pa' },
+          { type: 'text', text: 'ris"}' },
+        ],
+        stop_reason: 'end_turn',
+      });
+      provider = new VertexChatProvider('claude-sonnet-5-5', {
+        config: {
+          basePath: path.resolve('provider'),
+          effort: 'medium',
+          output_format: 'file://unused.json',
+          output_config: {
+            effort: 'low',
+            format: { type: 'json_schema', schema: 'file://city.json' },
+          },
+          thinking: { type: 'disabled' },
+          showThinking: true,
+        },
+      });
+      const result = await callWithPrompt(
+        { basePath: path.resolve('prompt'), ...override },
+        { filename: 'city.json' },
+      );
+      expect(fs.readFileSync).toHaveBeenCalledWith(path.resolve(scope, 'city.json'), 'utf8');
+      expect(fs.readFileSync).not.toHaveBeenCalledWith(
+        path.resolve('provider', 'unused.json'),
+        'utf8',
+      );
+      const body = request.mock.calls[0][0].data;
+      expect(body.output_config).toEqual({ effort, format: cityFormat });
+      expect(body.thinking).toEqual(thinking);
+      expect(result.output).toEqual({ city: 'Paris' });
+    },
+  );
+
+  const nativeWeather = { name: 'weather', input_schema: { type: 'object', properties: {} } };
+  const toolCall = { type: 'tool_use', name: 'weather', id: 'tool-1', input: {} };
+  it.each([
+    ['max_tokens', { type: 'text', text: '{"city":' }, '{"city":'],
+    ['refusal', { type: 'text', text: '{"partial":true}' }, '{"partial":true}'],
+    ['tool_use', toolCall, JSON.stringify(toolCall)],
+  ])('preserves formatted output on %s with a schema', async (stopReason, block, expected) => {
+    mockVertexRequest({ content: [block], stop_reason: stopReason });
+    provider = new VertexChatProvider('claude-sonnet-4-6', {
+      config: { output_format: cityFormat },
+    });
+    expect((await provider.callApi('hello')).output).toBe(expected);
+  });
+
+  it('renders prompt tool files relative to their base path and returns a Claude tool call', async () => {
+    const tool = { ...nativeWeather, strict: true };
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify([tool]));
+    const request = mockVertexRequest({
+      content: [toolCall],
+      stop_reason: 'tool_use',
+    });
+    provider = new VertexChatProvider('claude-sonnet-4-6', {
+      config: { basePath: path.resolve('provider'), tool_choice: 'auto' },
+    });
+    const basePath = path.resolve('prompt');
+    const result = await callWithPrompt(
+      { tools: 'file://{{ toolFile }}', tool_choice: 'required', basePath },
+      { toolFile: 'weather.json' },
+    );
+
+    expect(fs.readFileSync).toHaveBeenCalledWith(path.resolve(basePath, 'weather.json'), 'utf8');
+    expect(request.mock.calls[0][0]).toMatchObject({
+      data: { tools: [tool], tool_choice: { type: 'any' } },
+      headers: { 'anthropic-beta': 'structured-outputs-2025-11-13' },
+    });
+    expect(result.output).toBe(JSON.stringify(toolCall));
+  });
+
+  const search = { type: 'web_search_20250305', name: 'web_search', max_uses: 2 };
+  const weather = { type: 'function', function: { name: 'weather' } };
+  it.each([
+    { first: 'function', tools: [weather, search], expected: [nativeWeather, search] },
+    { first: 'search', tools: [search, weather], expected: [search, nativeWeather] },
+  ])('applies model rules to mixed Claude tools with $first first', async ({ tools, expected }) => {
+    const request = mockVertexRequest({ content: [] });
+    provider = new VertexChatProvider('claude-sonnet-5-5');
+    await callWithPrompt({
+      tools,
+      tool_choice: { type: 'tool', name: 'weather' },
+      thinking: { type: 'disabled' },
+      temperature: 0.5,
+      effort: 'high',
+    });
+    const body = request.mock.calls[0][0].data;
+    expect(body).toMatchObject({
+      tools: expected,
+      thinking: { type: 'between_tools' },
+      output_config: { effort: 'high' },
+    });
+    expect(body).not.toHaveProperty('tool_choice');
+    expect(body).not.toHaveProperty('temperature');
+  });
+
+  it('keeps cached Claude estimates scoped to effective prompt prices', async () => {
+    mockVertexRequest({ content: [], usage: { input_tokens: 2, output_tokens: 1 } });
+    provider = new VertexChatProvider('claude-sonnet-4-6', { config: { cost: 0.01 } });
+    const standard = await provider.callApi('hello');
+    const custom = await callWithPrompt({ cost: 0 });
+    expect(standard.cost).toBeCloseTo(0.03);
+    expect(custom.cost).toBe(0);
+    expect(mockCacheGet.mock.calls[0][0]).not.toBe(mockCacheGet.mock.calls[1][0]);
   });
 
   it.each([
@@ -3905,59 +4092,27 @@ describe('VertexChatProvider.callClaudeApi', () => {
     expect(response.error).toBe(`No output found in Claude API response: ${JSON.stringify(data)}`);
   });
 
-  it('should accept anthropicVersion parameter', async () => {
-    provider = new VertexChatProvider('claude-3-5-sonnet-v2@20241022', {
-      config: {
-        anthropicVersion: 'vertex-2023-10-16',
-        maxOutputTokens: 500,
-      },
-    });
-
-    const mockResponse = {
-      data: {
-        id: 'test-id',
-        type: 'message',
-        role: 'assistant',
-        model: 'claude-3-5-sonnet-v2@20241022',
-        content: [{ type: 'text', text: 'Response from Claude' }],
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        usage: {
-          input_tokens: 20,
-          output_tokens: 30,
-          cache_creation_input_tokens: 0,
-          cache_read_input_tokens: 0,
-        },
-      },
-    };
-
-    const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-    vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-      client: {
-        request: mockRequest,
-      } as unknown as JSONClient,
-      projectId: 'test-project-id',
-    });
-
-    vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation(function (creds) {
-      if (typeof creds === 'object') {
-        return JSON.stringify(creds);
-      }
-      return creds;
-    });
-    vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
+  it.each([
+    {
+      name: 'camelCase',
+      config: { anthropicVersion: 'custom-version', maxOutputTokens: 500 },
+      expected: { anthropic_version: 'custom-version', max_tokens: 500 },
+    },
+    {
+      name: 'snake_case',
+      config: { anthropic_version: 'custom-version', max_tokens: 600 },
+      expected: { anthropic_version: 'custom-version', max_tokens: 600 },
+    },
+    {
+      name: 'both token limits',
+      config: { max_tokens: 700, maxOutputTokens: 500, top_p: 0.95, top_k: 40 },
+      expected: { max_tokens: 700, top_p: 0.95, top_k: 40 },
+    },
+  ])('resolves Claude provider options with $name', async ({ config, expected }) => {
+    const request = mockVertexRequest({ content: [{ type: 'text', text: 'ok' }] });
+    provider = new VertexChatProvider('claude-3-5-sonnet-v2@20241022', { config });
     await provider.callClaudeApi('test prompt');
-
-    expect(mockRequest).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          anthropic_version: 'vertex-2023-10-16',
-          max_tokens: 500,
-        }),
-      }),
-    );
+    expect(request.mock.calls[0][0].data).toMatchObject(expected);
   });
 
   it('hashes Claude request body cache keys without leaking prompts', async () => {
@@ -3991,61 +4146,6 @@ describe('VertexChatProvider.callClaudeApi', () => {
     expectHashedBodyCacheKeys(
       /^vertex:claude:claude-3-5-sonnet-v2@20241022:showThinking=false:[a-f0-9]{64}$/,
       [prompt, 'claude-secret-system-instruction'],
-    );
-  });
-
-  it('should accept anthropic_version parameter (alternative format)', async () => {
-    provider = new VertexChatProvider('claude-3-5-sonnet-v2@20241022', {
-      config: {
-        anthropic_version: 'vertex-2023-10-16-alt',
-        max_tokens: 600,
-      },
-    });
-
-    const mockResponse = {
-      data: {
-        id: 'test-id',
-        type: 'message',
-        role: 'assistant',
-        model: 'claude-3-5-sonnet-v2@20241022',
-        content: [{ type: 'text', text: 'Response from Claude' }],
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        usage: {
-          input_tokens: 20,
-          output_tokens: 30,
-          cache_creation_input_tokens: 0,
-          cache_read_input_tokens: 0,
-        },
-      },
-    };
-
-    const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-    vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-      client: {
-        request: mockRequest,
-      } as unknown as JSONClient,
-      projectId: 'test-project-id',
-    });
-
-    vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation(function (creds) {
-      if (typeof creds === 'object') {
-        return JSON.stringify(creds);
-      }
-      return creds;
-    });
-    vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-    await provider.callClaudeApi('test prompt');
-
-    expect(mockRequest).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          anthropic_version: 'vertex-2023-10-16-alt',
-          max_tokens: 600,
-        }),
-      }),
     );
   });
 
@@ -4900,65 +5000,6 @@ describe('VertexChatProvider.callClaudeApi', () => {
     // toEqual treats an omitted parameter and an undefined one alike, as JSON does.
     const { temperature, top_p, top_k } = mockRequest.mock.calls[0][0].data;
     expect({ temperature, top_p, top_k }).toEqual(expected);
-  });
-
-  it('should accept both max_tokens and maxOutputTokens parameters', async () => {
-    provider = new VertexChatProvider('claude-3-5-sonnet-v2@20241022', {
-      config: {
-        // When both are provided, max_tokens should take precedence
-        max_tokens: 700,
-        maxOutputTokens: 500,
-        top_p: 0.95,
-        top_k: 40,
-      },
-    });
-
-    const mockResponse = {
-      data: {
-        id: 'test-id',
-        type: 'message',
-        role: 'assistant',
-        model: 'claude-3-5-sonnet-v2@20241022',
-        content: [{ type: 'text', text: 'Response from Claude' }],
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        usage: {
-          input_tokens: 20,
-          output_tokens: 30,
-          cache_creation_input_tokens: 0,
-          cache_read_input_tokens: 0,
-        },
-      },
-    };
-
-    const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-    vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-      client: {
-        request: mockRequest,
-      } as unknown as JSONClient,
-      projectId: 'test-project-id',
-    });
-
-    vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation(function (creds) {
-      if (typeof creds === 'object') {
-        return JSON.stringify(creds);
-      }
-      return creds;
-    });
-    vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-    await provider.callClaudeApi('test prompt');
-
-    expect(mockRequest).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          max_tokens: 700,
-          top_p: 0.95,
-          top_k: 40,
-        }),
-      }),
-    );
   });
 
   describe('system message handling', () => {

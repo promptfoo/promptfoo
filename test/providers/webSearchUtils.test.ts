@@ -13,6 +13,8 @@ const createSearchConfig = <TType extends 'web_search_preview' | 'web_search'>(t
   tools: [{ type }],
 });
 
+const claudeSearch = { tools: [{ type: 'web_search_20250305' }] };
+
 describe('hasWebSearchCapability', () => {
   it('should return false for null provider', () => {
     expect(hasWebSearchCapability(null)).toBe(false);
@@ -45,6 +47,11 @@ describe('hasWebSearchCapability', () => {
       true,
     ],
     ['vertex:gemini-3.8-flash', { tools: [{ google_search: {} }] }, true],
+    ['vertex:claude-sonnet-4-6', claudeSearch, true],
+    ['vertex:chat:claude-sonnet-4-6', claudeSearch, true],
+    ['vertex:claude-sonnet-4-6', { tools: [{ type: 'web_search_20260209' }] }, false],
+    ['vertex:claude-sonnet-4-6', { ...claudeSearch, tool_choice: 'none' }, false],
+    ['vertex:claude-sonnet-4-6', { tools: [{ googleSearch: {} }] }, false],
     ['palm:gemini-3.8-flash', { passthrough: { tools: [{ googleSearch: {} }] } }, true],
     [
       'google:interactions:gemini-4-argon',
