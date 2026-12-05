@@ -1056,13 +1056,11 @@ export function calculateAnthropicCost(
   );
 }
 
-type ClaudeStop = {
+/** Describe a classifier refusal, including its optional stop_details. */
+export function getClaudeRefusalMetadata(data: {
   stop_reason: string | null;
   stop_details?: Anthropic.Messages.Message['stop_details'];
-};
-
-/** Describe a classifier refusal, including its optional stop_details. */
-export function getRefusalDetails(data: ClaudeStop): string | undefined {
+}) {
   if (data.stop_reason !== 'refusal') {
     return undefined;
   }
@@ -1074,15 +1072,11 @@ export function getRefusalDetails(data: ClaudeStop): string | undefined {
   if (details?.explanation) {
     parts.push(`explanation: ${details.explanation}`);
   }
-  return parts.join(' — ');
-}
-
-export function getClaudeRefusalMetadata(data: ClaudeStop) {
-  const reason = getRefusalDetails(data);
-  if (!reason) {
-    return undefined;
-  }
-  return { isRefusal: true, finishReason: 'content_filter', guardrails: { flagged: true, reason } };
+  return {
+    isRefusal: true,
+    finishReason: 'content_filter',
+    guardrails: { flagged: true, reason: parts.join(' — ') },
+  };
 }
 
 /**

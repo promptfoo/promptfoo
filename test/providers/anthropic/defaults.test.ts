@@ -73,17 +73,13 @@ describe('Anthropic Default Providers', () => {
     });
 
     it('passes grading context and options while keeping the forced tool configuration', async () => {
+      const grade = createPassingGrade(0.85, 'The output meets the criteria.');
       const mockApiResponse = {
         cached: true,
         cost: 0,
         metadata: { example: 'metadata' },
         tokenUsage: { total: 60, cached: 60 },
-        output: JSON.stringify({
-          type: 'tool_use',
-          id: 'test-id',
-          name: 'grade_output',
-          input: createPassingGrade(0.85, 'The output meets the criteria.'),
-        }),
+        output: JSON.stringify({ type: 'tool_use', name: 'grade_output', input: grade }),
       };
 
       const call = vi
@@ -102,14 +98,7 @@ describe('Anthropic Default Providers', () => {
       );
 
       expect(call).toHaveBeenCalledWith(prompt.raw, context, options);
-      expect(result).toEqual({
-        ...mockApiResponse,
-        output: {
-          pass: true,
-          score: 0.85,
-          reason: 'The output meets the criteria.',
-        },
-      });
+      expect(result).toEqual({ ...mockApiResponse, output: grade });
     });
 
     it.each([undefined, true])(
@@ -154,57 +143,25 @@ describe('Anthropic Default Providers', () => {
       expect(create).not.toHaveBeenCalled();
     });
 
-    it('propagates the upstream error and any usage', async () => {
-      const response = { error: 'Upstream HTTP 400', tokenUsage: { total: 60 } };
-      vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue(response);
-      await expect(provider.callApi('Grade this output')).resolves.toEqual(response);
-    });
-
     it.each([
-      { name: 'grade_output', isRefusal: true },
-      { name: 'another_tool', isRefusal: false },
-    ])(
-      'rejects an invalid verdict from $name with isRefusal=$isRefusal',
-      async ({ name, isRefusal }) => {
-        const response = {
-          output: JSON.stringify({
-            type: 'tool_use',
-            name,
-            input: createPassingGrade(1, 'Partial grade'),
-          }),
-          tokenUsage: { total: 60 },
-          isRefusal,
-        };
-        vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue(response);
-        await expect(provider.callApi('Grade this output')).resolves.toEqual({
-          ...response,
-          error: expect.any(String),
-        });
-      },
-    );
-
-    it('should handle non-string API response', async () => {
-      const mockApiResponse = {
-        output: { confession: 'I am not a string' },
-      };
-
-      vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue(mockApiResponse);
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Anthropic LLM rubric grader - malformed non-string output');
-    });
-
-    it('should handle malformed API response', async () => {
-      const mockApiResponse = {
-        output: 'Invalid JSON',
-      };
-
-      vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue(mockApiResponse);
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Anthropic LLM rubric grader - invalid JSON');
+      [{ error: 'Upstream HTTP 400' }, 'Upstream HTTP 400'],
+      [
+        { output: '{"type":"tool_use","name":"grade_output","input":{}}', isRefusal: true },
+        'refused to grade',
+      ],
+      [
+        { output: '{"type":"tool_use","name":"other","input":{}}' },
+        'expected a grade_output tool call',
+      ],
+      [{ output: {} }, 'malformed non-string output'],
+      [{ output: 'bad JSON' }, 'invalid JSON'],
+    ] as const)('keeps usage and reports the grading error for %o', async (payload, message) => {
+      const response = { ...payload, tokenUsage: { total: 60 } };
+      vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue(response);
+      await expect(provider.callApi('Grade this output')).resolves.toEqual({
+        ...response,
+        error: expect.stringContaining(message),
+      });
     });
 
     it('should handle API errors', async () => {
