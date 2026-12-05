@@ -206,7 +206,7 @@ To allow for compatibility with the OpenAI prompt template, the following format
 ]
 ```
 
-Plain text prompts preserve indentation, blank lines, and literal JSON. To supply a conversation, use a JSON message array or begin the prompt with a role prefix such as `user:` or `system:`.
+Plain text prompts preserve indentation, blank lines, and literal JSON. Supply conversations as a JSON message array, a YAML list starting with `- role:`, or lines prefixed with `system:`, `user:`, or `assistant:`. Text before the first prefixed line forms an opening user turn.
 
 Promptfoo extracts `system` messages into the API's system prompt and forwards `user` and
 `assistant` messages. Set `system_message` and `question` in your test's `vars`.

@@ -1043,7 +1043,7 @@ describe('Anthropic utilities', () => {
   describe('parseMessages', () => {
     it.each([
       '  def f():\r\n    return 1\r\n\r\nprint(f())\n',
-      'Explain this dialogue:\nuser: hello\nassistant: hi',
+      'A question about the user: what do they need?\n',
       '[1,2,3]',
       '[]',
       '[{"role":"reviewer","name":"Sam"}]',
@@ -1052,6 +1052,25 @@ describe('Anthropic utilities', () => {
     ])('preserves a literal prompt as one user message: %j', (prompt) => {
       expect(parseMessages(prompt)).toEqual({
         extractedMessages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+      });
+    });
+
+    it('recognizes an implicit opening user turn before a role marker', () => {
+      expect(parseMessages('Hello\n  assistant: Hi\nuser: Bye').extractedMessages).toEqual([
+        { role: 'user', content: [{ type: 'text', text: 'Hello' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Hi' }] },
+        { role: 'user', content: [{ type: 'text', text: 'Bye' }] },
+      ]);
+    });
+
+    it('extracts system and user turns from a YAML conversation', () => {
+      const prompt =
+        '- role: system\n  content: Helpful\n- role: user\n  content: |-\n    def f():\n        return 1';
+      expect(parseMessages(prompt)).toMatchObject({
+        system: [{ type: 'text', text: 'Helpful' }],
+        extractedMessages: [
+          { role: 'user', content: [{ type: 'text', text: 'def f():\n    return 1' }] },
+        ],
       });
     });
 

@@ -2,6 +2,7 @@ import { parseDataUrl } from '../../util/dataUrl';
 import {
   calculateCost as calculateCostBase,
   type ModelCost,
+  parseChatPrompt,
   parseToolCallArguments,
 } from '../shared';
 import type Anthropic from '@anthropic-ai/sdk';
@@ -788,9 +789,11 @@ export function parseMessages(messages: string): {
 } {
   let parsed;
   try {
-    parsed = JSON.parse(messages);
+    parsed = messages.trimStart().startsWith('- role:')
+      ? parseChatPrompt(messages, undefined)
+      : JSON.parse(messages);
   } catch {
-    // Not JSON, parse as plain text below.
+    // Fall through to the historical role syntax and plain text.
   }
   if (
     Array.isArray(parsed) &&
@@ -866,7 +869,7 @@ export function parseMessages(messages: string): {
       thinking: parsed.find((msg) => msg.thinking)?.thinking,
     };
   }
-  if (!/^\s*(?:system|user|assistant|thinking):/.test(messages)) {
+  if (!/^[^\S\n]*(?:system|user|assistant|thinking):/m.test(messages)) {
     return { extractedMessages: [{ role: 'user', content: [{ type: 'text', text: messages }] }] };
   }
 
