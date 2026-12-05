@@ -176,6 +176,16 @@ describe('aws bedrock provider factory routing', () => {
     expect(provider).toBeInstanceOf(AwsBedrockCompletionProvider);
   });
 
+  it('routes the short Haiku 4.5 ID to Mantle Messages', async () => {
+    const id = 'bedrock:anthropic.claude-haiku-4-5';
+    const provider = await bedrockFactory.create(id, { config: { region: 'eu-west-1' } }, ctx);
+    expect(provider).toBeInstanceOf(BedrockAnthropicMessagesProvider);
+    expect(provider.id()).toBe(id);
+    expect((provider as BedrockAnthropicMessagesProvider).getApiBaseUrl()).toBe(
+      'https://bedrock-mantle.eu-west-1.api.aws/anthropic',
+    );
+  });
+
   it.each(['anthropic.claude-opus-4-7', 'anthropic.claude-opus-4-8', 'anthropic.claude-opus-5'])(
     'keeps %s on IAM-native routes with Messages as an explicit opt-in',
     async (model) => {

@@ -936,8 +936,9 @@ providers:
 Messages uses Runtime for supported inference profiles. With a bare ID, promptfoo
 selects an in-region endpoint for the model, which can be Runtime or Mantle. Both accept a Bedrock API key or a temporary token
 generated from AWS credentials. Some models have different IDs on the two endpoints.
-For example, Haiku 4.5 uses the short `anthropic.claude-haiku-4-5` on Mantle and
-versioned profiles such as `global.anthropic.claude-haiku-4-5-20251001-v1:0` on Runtime.
+For Haiku 4.5, `bedrock:anthropic.claude-haiku-4-5` automatically selects Mantle Messages.
+To call Runtime InvokeModel, use a dated inference profile such as
+`bedrock:global.anthropic.claude-haiku-4-5-20251001-v1:0`. See the [Haiku 4.5 model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-4-5.html).
 
 #### Claude 5.5 routes and pricing
 

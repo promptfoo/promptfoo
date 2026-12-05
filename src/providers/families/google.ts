@@ -52,7 +52,7 @@ function validateGoogleModelRoute(
     !(allowNativeInteractions && serviceType === 'interactions')
   ) {
     throw new Error(
-      `Model "${modelName}" uses the standard Gemini Interactions API. Use google:${modelName} or vertex:${modelName}.`,
+      `Use google:${modelName} for Gemini Interactions or vertex:${modelName} for Vertex GenerateContent.`,
     );
   }
 }
@@ -117,8 +117,7 @@ export const googleProviderFactories: ProviderFactory[] = [
       ) {
         throw new Error(
           'The Vertex Interactions provider does not support gemini-robotics-er-2-preview. ' +
-            'For the documented Gemini API route, use google:interactions:gemini-robotics-er-2-preview ' +
-            'with vertexai: false and Gemini API credentials.',
+            'Use vertex:gemini-robotics-er-2-preview for global Vertex GenerateContent.',
         );
       }
       validateGoogleModelRoute(routedModelName, explicitServiceType);
@@ -137,10 +136,13 @@ export const googleProviderFactories: ProviderFactory[] = [
       if (
         modelName === 'gemini-omni-flash-preview' ||
         modelName === 'gemini-omni-1.1-flash-preview' ||
-        modelName === 'gemini-robotics-er-2-preview'
+        modelName === GEMINI_ROBOTICS_STANDARD_MODEL
       ) {
-        const { GoogleInteractionsProvider } = await import('../google/interactions');
-        return new GoogleInteractionsProvider(modelName, {
+        const Provider =
+          modelName === GEMINI_ROBOTICS_STANDARD_MODEL
+            ? (await import('../google/vertex')).VertexChatProvider
+            : (await import('../google/interactions')).GoogleInteractionsProvider;
+        return new Provider(modelName, {
           ...providerOptions,
           id:
             explicitServiceType === 'interactions'

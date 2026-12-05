@@ -46,6 +46,7 @@ export interface GoogleModel {
 // global-only availability or global as the broadly available endpoint:
 // https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/locations#generative_ai_models
 const VERTEX_GLOBAL_DEFAULT_MODELS = new Set([
+  'gemini-robotics-er-2-preview',
   'gemini-4-argon',
   'gemini-4-argon-cyber-permissive',
   'gemini-4-hydrogen',

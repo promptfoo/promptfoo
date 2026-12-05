@@ -128,6 +128,18 @@ describe('getBedrockTextRoute', () => {
     ['bedrock:mantle:xai.grok-4.3', 'chat', 'xai.grok-4.3'],
     ['bedrock:messages:us.anthropic.claude-fable-5-1', 'messages', 'us.anthropic.claude-fable-5-1'],
     ['bedrock:anthropic.claude-mythos-5', 'messages', 'anthropic.claude-mythos-5'],
+    ['bedrock:anthropic.claude-haiku-4-5', 'messages', 'anthropic.claude-haiku-4-5'],
+    ['bedrock:converse:anthropic.claude-haiku-4-5', 'converse', 'anthropic.claude-haiku-4-5'],
+    [
+      'bedrock:anthropic.claude-haiku-4-5-20251001-v1:0',
+      'invoke',
+      'anthropic.claude-haiku-4-5-20251001-v1:0',
+    ],
+    [
+      'bedrock:global.anthropic.claude-haiku-4-5-20251001-v1:0',
+      'invoke',
+      'global.anthropic.claude-haiku-4-5-20251001-v1:0',
+    ],
     ['bedrock:anthropic.claude-fable-5', 'invoke', 'anthropic.claude-fable-5'],
     // Invalid model/API combinations are still validated by the provider factory.
     ['bedrock:converse:anthropic.claude-mythos-5', 'converse', 'anthropic.claude-mythos-5'],

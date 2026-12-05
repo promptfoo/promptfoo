@@ -2996,8 +2996,7 @@ describe('Provider Registry', () => {
       ],
       [
         'vertex:chat:gemini-robotics-er-2-preview',
-        async () =>
-          (await import('../../src/providers/google/interactions')).GoogleInteractionsProvider,
+        async () => (await import('../../src/providers/google/vertex')).VertexChatProvider,
       ],
       // Bare vertex:<model> default route exercises the splits.slice(1) chat fallback
       // (distinct from the vertex:chat: branch, which slices from index 2).
@@ -3012,8 +3011,7 @@ describe('Provider Registry', () => {
       ],
       [
         'vertex:gemini-robotics-er-2-preview',
-        async () =>
-          (await import('../../src/providers/google/interactions')).GoogleInteractionsProvider,
+        async () => (await import('../../src/providers/google/vertex')).VertexChatProvider,
       ],
       [
         'vertex:embedding:gemini-embedding-001',
@@ -3355,7 +3353,7 @@ describe('Provider Registry', () => {
     });
 
     it.each(['vertex:gemini-robotics-er-2-preview', 'vertex:chat:gemini-robotics-er-2-preview'])(
-      'preserves Interactions option and context precedence for %s',
+      'preserves Vertex Robotics option and context precedence for %s',
       async (providerPath) => {
         const factory = (await getProviderFactories(providerPath)).find((f) =>
           f.test(providerPath),

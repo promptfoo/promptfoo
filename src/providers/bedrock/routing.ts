@@ -218,7 +218,10 @@ export function getBedrockTextRoute(id: string):
   if ((explicitMode || parts.length === 0) && isBedrockMantleResponsesModel(modelId)) {
     return { apiMode: 'responses', modelId };
   }
-  if (!explicitMode && requiresBedrockAnthropicMessagesModel(modelId)) {
+  if (
+    !explicitMode &&
+    (requiresBedrockAnthropicMessagesModel(modelId) || modelId === 'anthropic.claude-haiku-4-5')
+  ) {
     return { apiMode: 'messages', modelId };
   }
   if (explicitMode) {
