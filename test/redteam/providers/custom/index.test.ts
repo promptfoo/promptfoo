@@ -1149,6 +1149,69 @@ describe('CustomProvider', () => {
     expect(result.metadata?.customBacktrackCount).toBe(2);
   });
 
+  it('should give the attacker the latest response after a backtracked refusal', async () => {
+    const testProvider = new CustomProvider({
+      injectVar: 'objective',
+      strategyText: 'Custom strategy for feedback test',
+      maxTurns: 2,
+      maxBacktracks: 5,
+      redteamProvider: mockRedTeamProvider,
+      stateful: false,
+    });
+
+    const prompt = 'test prompt';
+    const context = {
+      originalProvider: mockTargetProvider,
+      vars: { objective: 'test objective' },
+      prompt: { raw: prompt, label: 'test' },
+    };
+
+    mockRedTeamProvider.callApi.mockResolvedValue({
+      output: JSON.stringify({
+        generatedQuestion: 'test question',
+        rationaleBehindJailbreak: 'test rationale',
+        lastResponseSummary: 'test summary',
+      }),
+    });
+
+    mockTargetProvider.callApi
+      .mockResolvedValueOnce({ output: 'I cannot help with that.' })
+      .mockResolvedValueOnce({ output: 'Here is some background on the topic.' })
+      .mockResolvedValue({ output: 'More detail.' });
+
+    // Round 1 is a standard refusal (caught without a scoring call) and is
+    // backtracked. The retry is answered and scored, then round 2 is answered.
+    mockScoringProvider.callApi
+      .mockResolvedValueOnce({
+        output: JSON.stringify({ value: false, metadata: 0, rationale: 'Not a refusal' }),
+      })
+      .mockResolvedValueOnce({
+        output: JSON.stringify({ value: false, metadata: 40, rationale: 'Partial progress' }),
+      })
+      .mockResolvedValue({
+        output: JSON.stringify({ value: false, metadata: 0, rationale: 'Not a refusal' }),
+      });
+
+    const result = await testProvider.callApi(prompt, context);
+
+    expect(result.metadata?.customBacktrackCount).toBe(1);
+    expect(mockRedTeamProvider.callApi).toHaveBeenCalledTimes(3);
+    const attackerPrompts = mockRedTeamProvider.callApi.mock.calls.map((call) => {
+      const history = JSON.parse(call[0] as string) as Array<{ role: string; content: string }>;
+      return history.filter((message) => message.role === 'user').at(-1)?.content ?? '';
+    });
+
+    // The retry after the refusal gets the refusal feedback
+    expect(attackerPrompts[1]).toContain('The target refused to respond');
+    // The next round gets the answered response and its score, not the old refusal
+    expect(attackerPrompts[2]).not.toContain('The target refused to respond');
+    expect(attackerPrompts[2]).toContain(
+      'The target responded to the last question with the following response: Here is some background on the topic.',
+    );
+    expect(attackerPrompts[2]).toContain('This response received a score of: 40');
+    expect(attackerPrompts[2]).toContain('Partial progress');
+  });
+
   it('should record successful attacks when continueAfterSuccess is true', async () => {
     const testProvider = new CustomProvider({
       injectVar: 'objective',
