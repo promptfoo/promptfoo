@@ -111,13 +111,13 @@ defaultTest:
 
 ### 4. Google Gemini
 
-Google's Gemini models support web search through the `googleSearch` tool:
+When AI Studio or Vertex AI supplies the default graders, Promptfoo uses Gemini 3.8 Flash with Google Search grounding for `search-rubric`. To select a Gemini grader explicitly, set `googleSearch` or `google_search` in its tools. Use the `google:` prefix for AI Studio and `vertex:` for Vertex AI.
 
 ```yaml
 defaultTest:
   options:
     provider:
-      id: google:gemini-3.1-pro-preview
+      id: google:gemini-3.8-flash
       config:
         tools:
           - googleSearch: {}
