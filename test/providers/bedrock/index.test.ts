@@ -4593,11 +4593,9 @@ describe('AwsBedrockCompletionProvider', () => {
 
   it('should pass merged prompt-level config to model.output on the live (non-cached) path', async () => {
     // Default beforeEach has caching disabled, so this exercises the live InvokeModel path.
-    // The live path both logs via body.transformToString() and decodes via TextDecoder, so the
-    // mock body must be a real byte view that also carries transformToString().
-    const liveBytes = new TextEncoder().encode(JSON.stringify({ completion: 'live' }));
-    (liveBytes as any).transformToString = () => JSON.stringify({ completion: 'live' });
-    mockInvokeModel.mockResolvedValueOnce({ body: liveBytes });
+    mockInvokeModel.mockResolvedValueOnce({
+      body: { transformToString: () => JSON.stringify({ completion: 'live' }) },
+    });
 
     const provider = new (class extends AwsBedrockCompletionProvider {
       constructor() {
@@ -4644,6 +4642,20 @@ describe('AwsBedrockCompletionProvider', () => {
     expect(mockCache.get).toHaveBeenCalled();
     // Verify invokeModel was not called because cache was used
     expect(mockInvokeModel).not.toHaveBeenCalled();
+  });
+
+  it('retrieves a fresh InvokeModel response after an unreadable cache entry or response', async () => {
+    vi.mocked(isCacheEnabled).mockReturnValue(true);
+    mockCache.get.mockResolvedValue('{');
+    mockInvokeModel.mockResolvedValueOnce({ body: { transformToString: () => '{' } });
+    const provider = new AwsBedrockCompletionProvider('us.amazon.nova-pro-v1:0');
+    expect((await provider.callApi('hello')).error).toContain('API response error');
+    expect(mockCache.set).not.toHaveBeenCalled();
+
+    const body = JSON.stringify({ output: { message: { content: [{ text: 'hello' }] } } });
+    mockInvokeModel.mockResolvedValueOnce({ body: { transformToString: () => body } });
+    expect((await provider.callApi('hello')).output).toBe('hello');
+    expect(mockCache.set).toHaveBeenCalledWith(expect.any(String), body);
   });
 
   it('should hash prompt and secret values in the cache key', async () => {
