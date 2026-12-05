@@ -125,14 +125,9 @@ export const awsProviderFactories: ProviderFactory[] = [
       // Mythos is available only through Bedrock's Anthropic-compatible Messages endpoint.
       // Fable and Opus also support that endpoint when explicitly selected, while their bare
       // forms continue through Bedrock Runtime below.
-      const anthropicModel =
-        modelType === 'messages'
-          ? modelName
-          : splits.length === 2
-            ? splits[1]
-            : isLegacyType
-              ? modelName
-              : undefined;
+      const bareOrLegacyModel =
+        splits.length === 2 || isLegacyType ? textRoute?.modelId : undefined;
+      const anthropicModel = modelType === 'messages' ? modelName : bareOrLegacyModel;
       if (anthropicModel && isRejectedPrefixedMythosId(anthropicModel)) {
         throw new Error(
           `Amazon Bedrock model "${anthropicModel}" is not a valid Mythos model ID. ` +
@@ -164,33 +159,10 @@ export const awsProviderFactories: ProviderFactory[] = [
         );
       }
 
-      // Explicit OpenAI-compatible Responses API route for Bedrock Mantle models.
-      if (modelType === 'responses') {
-        if (!modelName) {
-          throw new Error(
-            'Amazon Bedrock Responses providers require a model id. Use ' +
-              'bedrock:responses:<model-id>, for example ' +
-              'bedrock:responses:openai.gpt-oss-120b.',
-          );
-        }
-        const { createBedrockOpenAiResponsesProvider } = await import('../bedrock/openaiResponses');
-        return createBedrockOpenAiResponsesProvider(modelName, {
-          ...providerOptions,
-          id: providerOptions.id ?? providerPath,
-        });
-      }
-
-      // Check Grok IDs in the bare form and the legacy Converse/InvokeModel aliases.
-      const candidateResponsesModel =
-        modelType === 'converse' || modelType === 'completion'
-          ? modelName
-          : splits.length === 2
-            ? splits[1]
-            : undefined;
       // Prefixed Grok ids are never mantle ids — the mantle endpoint 404s on them. Most are
       // simply invalid, but supported Grok Runtime profiles use InvokeModel or Converse.
       // An explicit `bedrock:mantle:` request is rejected either way.
-      const routedGrokModel = modelType === 'mantle' ? modelName : candidateResponsesModel;
+      const routedGrokModel = modelType === 'mantle' ? modelName : bareOrLegacyModel;
       if (routedGrokModel && isRejectedPrefixedGrokId(routedGrokModel, modelType === 'mantle')) {
         throw new Error(
           `Amazon Bedrock model "${routedGrokModel}" is not a valid Grok mantle id. Use the bare ` +
@@ -199,8 +171,14 @@ export const awsProviderFactories: ProviderFactory[] = [
             `for Grok models Bedrock serves natively.`,
         );
       }
-      // Load the Responses stack only for routes selected by the shared routing helper.
       if (textRoute?.apiMode === 'responses') {
+        if (!textRoute.modelId) {
+          throw new Error(
+            'Amazon Bedrock Responses providers require a model id. Use ' +
+              'bedrock:responses:<model-id>, for example ' +
+              'bedrock:responses:openai.gpt-oss-120b.',
+          );
+        }
         const { createBedrockOpenAiResponsesProvider } = await import('../bedrock/openaiResponses');
         return createBedrockOpenAiResponsesProvider(textRoute.modelId, {
           ...providerOptions,
