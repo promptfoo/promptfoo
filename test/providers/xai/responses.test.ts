@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import logger from '../../../src/logger';
 import { XAIResponsesProvider } from '../../../src/providers/xai/responses';
+import { createXAITextProvider } from '../../../src/providers/xai/text';
 import { mockProcessEnv } from '../../util/utils';
 
 const mockMaybeLoadToolsFromExternalFile = vi.hoisted(() => vi.fn());
@@ -64,6 +65,167 @@ function createSSEStream(events: string) {
 }
 
 describe('XAIResponsesProvider', () => {
+  describe('current Grok shorthand', () => {
+    const create = (config = {}) =>
+      createXAITextProvider('grok-4.7', {
+        config: { apiKey: 'test-key', ...config },
+      });
+
+    it('translates a YAML conversation, tools, and scoped aliases while preserving callable output', async () => {
+      const schema = { type: 'object', properties: { id: { type: 'number' } } };
+      const provider = create({
+        region: 'us',
+        headers: { 'X-Request': 'test' },
+        tools: [{ type: 'function', function: { name: 'lookup', parameters: schema } }],
+        tool_choice: { type: 'function', function: { name: 'lookup' } },
+        max_tokens: 100,
+        reasoning_effort: 'low',
+      });
+      const headers = { 'x-ratelimit-remaining-requests': '42' };
+      const data = {
+        status: 'completed',
+        output: [{ type: 'function_call', name: 'lookup', call_id: 'call_1', arguments: '{}' }],
+        usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15, cost_in_usd_ticks: 100000 },
+      };
+      mockFetchWithCache.mockImplementationOnce(async (...args) => {
+        const response = {
+          data,
+          headers,
+          status: 200,
+          statusText: 'OK',
+          cached: false,
+          latencyMs: 40,
+        };
+        args[6](response);
+        return response;
+      });
+      const onResponseHeaders = vi.fn();
+      const signal = new AbortController().signal;
+      const prompt = '- role: user\n  content: [{type: text, text: hello}]';
+      const result = await provider.callApi(
+        prompt,
+        {
+          prompt: {
+            raw: prompt,
+            label: 'test',
+            config: { max_output_tokens: 200, reasoning: { effort: 'medium' } },
+          },
+          vars: { effort: 'xhigh' },
+          test: {
+            options: {
+              passthrough: { max_completion_tokens: 300, reasoning_effort: '{{effort}}' },
+            },
+          },
+        },
+        { abortSignal: signal, onResponseHeaders },
+      );
+      const [url, request] = mockFetchWithCache.mock.calls[0];
+      expect(url).toBe('https://us.api.x.ai/v1/responses');
+      expect(request.signal).toBe(signal);
+      expect(request.headers).toMatchObject({
+        Authorization: 'Bearer test-key',
+        'X-Request': 'test',
+      });
+      expect(JSON.parse(request.body)).toEqual({
+        model: 'grok-4.7',
+        store: false,
+        temperature: 0,
+        max_output_tokens: 300,
+        reasoning: { effort: 'xhigh' },
+        input: [{ role: 'user', content: [{ type: 'input_text', text: 'hello' }] }],
+        tools: [{ type: 'function', name: 'lookup', strict: false, parameters: schema }],
+        tool_choice: { type: 'function', name: 'lookup' },
+        text: { format: { type: 'text' } },
+      });
+      expect(onResponseHeaders).toHaveBeenCalledWith(headers);
+      expect(result).toMatchObject({
+        output: [{ type: 'function', id: 'call_1', function: { name: 'lookup', arguments: '{}' } }],
+        finishReason: 'tool_calls',
+        tokenUsage: { prompt: 10, completion: 5 },
+        cost: 0.00001,
+        metadata: { http: { headers } },
+        raw: data,
+      });
+    });
+
+    it('forwards native tools and linked response settings and parses structured answers', async () => {
+      const schema = { type: 'object', properties: { ok: { type: 'boolean' } } };
+      const provider = create({
+        tools: [{ type: 'web_search' }],
+        previous_response_id: 'resp_previous',
+        response_format: { type: 'json_schema', json_schema: { name: 'answer', schema } },
+      });
+      mockFetchWithCache.mockResolvedValueOnce({
+        status: 200,
+        data: {
+          status: 'completed',
+          output: [
+            { type: 'web_search_call', status: 'completed', id: 'search_1' },
+            { type: 'reasoning', summary: [{ text: 'working' }], encrypted_content: 'opaque' },
+            {
+              role: 'assistant',
+              type: 'message',
+              content: [{ type: 'output_text', text: '{"ok":true}' }],
+            },
+          ],
+        },
+      });
+      const result = await provider.callApi('hello');
+      expect(result).toMatchObject({ output: { ok: true }, finishReason: 'stop' });
+      const body = JSON.parse(mockFetchWithCache.mock.calls[0][1].body);
+      expect(body).toMatchObject({
+        input: 'hello',
+        previous_response_id: 'resp_previous',
+        tools: [{ type: 'web_search' }],
+        text: { format: { type: 'json_schema', name: 'answer', strict: false, schema } },
+      });
+      expect(body).not.toHaveProperty('store');
+      expect(body).not.toHaveProperty('max_output_tokens');
+    });
+
+    it.each([
+      ['[{"role":"user","name":"Alice","content":"hello"}]', {}],
+      ['hello', { seed: 5 }],
+      ['hello', { passthrough: { model: 'grok-2' } }],
+    ])(
+      'selects Chat just for a prompt that needs its protocol (%s, %j)',
+      async (prompt, config) => {
+        const provider = create();
+        mockFetchWithCache.mockResolvedValueOnce({
+          status: 200,
+          data: { choices: [{ message: { content: 'chat' } }] },
+        });
+        const result = await provider.callApi(prompt, {
+          vars: {},
+          prompt: { label: 'chat', raw: prompt, config },
+        });
+        expect(result.output).toBe('chat');
+        expect((await provider.callApi('another request')).output).toBe('hello');
+        expect(mockFetchWithCache.mock.calls.map(([url]) => url)).toEqual([
+          'https://api.x.ai/v1/chat/completions',
+          'https://api.x.ai/v1/responses',
+        ]);
+      },
+    );
+
+    it('rejects an invalid migrated effort without issuing a request', async () => {
+      const result = await create({ reasoning_effort: 'none' }).callApi('hello');
+      expect(result.error).toMatch(/grok-4.7 does not support reasoning.effort/);
+      expect(mockFetchWithCache).not.toHaveBeenCalled();
+    });
+
+    it('does not replay a failed Responses request through Chat', async () => {
+      mockFetchWithCache.mockResolvedValueOnce({
+        status: 400,
+        statusText: 'Bad Request',
+        data: { error: { message: 'bad input' } },
+      });
+      const result = await create().callApi('hello');
+      expect(result.error).toContain('bad input');
+      expect(result.metadata?.http?.status).toBe(400);
+      expect(mockFetchWithCache).toHaveBeenCalledOnce();
+    });
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     mockFetchWithCache.mockReset();
