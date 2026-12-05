@@ -163,5 +163,65 @@ describe('LlamaProvider', () => {
         error: `API response error: TypeError: Cannot read properties of null (reading 'content'): null`,
       });
     });
+
+    it('should strip trailing slashes from LLAMA_BASE_URL', async () => {
+      vi.mocked(fetchWithCache).mockResolvedValue(
+        createMockFetchResponse({ content: 'test response' }),
+      );
+
+      const provider = new LlamaProvider(modelName, {
+        config,
+        env: { LLAMA_BASE_URL: 'http://localhost:8080///' },
+      });
+      await provider.callApi(prompt);
+
+      expect(fetchWithCache).toHaveBeenCalledWith(
+        'http://localhost:8080/completion',
+        expect.any(Object),
+        getRequestTimeoutMs(),
+      );
+    });
+
+    it('should return an error on HTTP 503 with structured llama-server error', async () => {
+      vi.mocked(fetchWithCache).mockResolvedValue({
+        data: { error: { code: 503, message: 'Loading model', type: 'unavailable_error' } },
+        cached: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+      });
+
+      const provider = new LlamaProvider(modelName, { config });
+      const result = await provider.callApi(prompt);
+
+      expect(result.output).toBeUndefined();
+      expect(result.error).toBe('API error: 503 Service Unavailable: Loading model');
+    });
+
+    it('should return an error on HTTP 404 without error payload', async () => {
+      vi.mocked(fetchWithCache).mockResolvedValue({
+        data: 'File Not Found',
+        cached: false,
+        status: 404,
+        statusText: 'Not Found',
+      });
+
+      const provider = new LlamaProvider(modelName, { config });
+      const result = await provider.callApi(prompt);
+
+      expect(result.output).toBeUndefined();
+      expect(result.error).toBe('API error: 404 Not Found: File Not Found');
+    });
+
+    it('should return an error when response body contains an error field on HTTP 200', async () => {
+      vi.mocked(fetchWithCache).mockResolvedValue(
+        createMockFetchResponse({ error: 'Context size exceeded' }),
+      );
+
+      const provider = new LlamaProvider(modelName, { config });
+      const result = await provider.callApi(prompt);
+
+      expect(result.output).toBeUndefined();
+      expect(result.error).toBe('API error: Context size exceeded');
+    });
   });
 });
