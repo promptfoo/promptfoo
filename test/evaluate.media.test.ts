@@ -6,6 +6,8 @@ import { evaluate } from '../src/node/evaluate';
 import { setConfigDirectoryPath } from '../src/util/config/manage';
 import { createTempDir, removeTempDir } from './util/utils';
 
+vi.mock('../src/telemetry');
+
 it('keeps media inline without creating SQLite files for an in-memory evaluation', async () => {
   const dir = createTempDir();
   const data = Buffer.alloc(2048).toString('base64');
