@@ -119,6 +119,8 @@ tests:
 | `openai:*`         | Wildcard - any provider starting with `openai:`                       |
 | `openai`           | Legacy prefix - matches `openai:gpt-6-sol`, `openai:gpt-6-luna`, etc. |
 
+Filters match both the ID in your provider configuration and the ID reported by the loaded provider. For example, a test with `providers: ['meta:muse-spark-1.3']` selects the configured shorthand even when the adapter reports `meta:responses:muse-spark-1.3`.
+
 **Apply to all tests using `defaultTest`:**
 
 ```yaml
