@@ -10,7 +10,7 @@ import {
   parseScriptParts,
   ScriptCompletionProvider,
 } from '../../src/providers/scriptCompletion';
-import { mockProcessEnv } from '../util/utils';
+import { createDeferred, mockProcessEnv } from '../util/utils';
 import type { MockedFunction } from 'vitest';
 
 vi.mock('child_process', async (importOriginal) => {
@@ -189,6 +189,68 @@ describe('ScriptCompletionProvider', () => {
 
   it('should return the correct id', () => {
     expect(provider.id()).toBe('exec:node script.js');
+  });
+
+  it('never launches a child for an expired row', async () => {
+    const signal = AbortSignal.abort();
+    await expect(provider.callApi('test', undefined, { abortSignal: signal })).rejects.toBe(
+      signal.reason,
+    );
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, JSON.stringify({ output: 'cached result' })])(
+    'stops waiting for the cache when cancelled, even if it later returns %s',
+    async (cachedResult) => {
+      const lookup = createDeferred<string | undefined>();
+      const started = createDeferred<void>();
+      const cache = {
+        get: vi.fn(() => {
+          started.resolve();
+          return lookup.promise;
+        }),
+        set: vi.fn(),
+      };
+      vi.mocked(cacheModule.isCacheEnabled).mockReturnValue(true);
+      vi.mocked(cacheModule.getCache).mockResolvedValue(cache as never);
+      const controller = new AbortController();
+      const pending = provider.callApi('test', undefined, { abortSignal: controller.signal });
+
+      await started.promise;
+      controller.abort();
+      try {
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      } finally {
+        lookup.resolve(cachedResult);
+        await pending.catch(() => {});
+      }
+
+      expect(execFile).not.toHaveBeenCalled();
+      expect(cache.set).not.toHaveBeenCalled();
+    },
+  );
+
+  it('terminates the direct exec child when the row expires', async () => {
+    const actual = await vi.importActual<typeof import('child_process')>('child_process');
+    vi.mocked(execFile).mockImplementationOnce(actual.execFile);
+    const slow = new ScriptCompletionProvider(
+      `"${process.execPath}" -e "setTimeout(() => {}, 30000)" --`,
+    );
+    const controller = new AbortController();
+    const pending = slow.callApi('test', undefined, { abortSignal: controller.signal });
+    const child = vi.mocked(execFile).mock.results[0].value;
+    const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+    controller.abort();
+    try {
+      expect(child.killed).toBe(true);
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      await closed;
+    } finally {
+      if (!child.killed) {
+        child.kill('SIGKILL');
+      }
+      await Promise.allSettled([pending, closed]);
+    }
   });
 
   it('passes file defaults to the child without changing the host environment', async () => {
