@@ -773,6 +773,10 @@ Llama Guard settings apply only to older Llama models. Omit them for Llama 4. Go
 
 The Claude adapter sends non-streaming Messages requests to Vertex `rawPredict`. Use `systemInstruction` for a system message and `thinking` or `effort` where supported. The [Google-managed Claude model guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude) lists features, endpoints, and quotas for each model.
 
+Prompt-level `config` overrides provider defaults for generation settings such as `max_tokens` (`maxOutputTokens`), `effort`, `thinking`, and `stop_sequences` (`stopSequences`). To evaluate a tool call, set `tools` to a list of Anthropic tool definitions or OpenAI function definitions and use `tool_choice` to control selection. Promptfoo returns the Claude `tool_use` block as JSON text for assertions. See [Claude tool configuration](./anthropic.md#tool-calling).
+
+For a Claude `search-rubric` grader on Vertex, set `tools: [{ type: web_search_20250305, name: web_search }]` in the grader's config. Check model availability and your organization's policy in [Google's Claude web search guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/web-search).
+
 ## Advanced Usage
 
 ### Default Grading Provider

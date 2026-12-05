@@ -2,7 +2,10 @@ import { parseDataUrl } from '../../util/dataUrl';
 import {
   calculateCost as calculateCostBase,
   type ModelCost,
+  type OpenAITool,
   parseToolCallArguments,
+  transformToolChoice,
+  transformTools,
 } from '../shared';
 import type Anthropic from '@anthropic-ai/sdk';
 
@@ -586,6 +589,35 @@ export interface ClaudeSamplingParams {
   temperature?: number;
   top_p?: number;
   top_k?: number;
+}
+
+export function resolveClaudeToolChoice(
+  modelName: string,
+  thinking: { type: string } | undefined,
+  requestedChoice: unknown,
+): { toolChoice?: Anthropic.Messages.ToolChoice; warning?: string } {
+  if (!requestedChoice) {
+    return {};
+  }
+  const toolChoice = transformToolChoice(
+    requestedChoice,
+    'anthropic',
+  ) as Anthropic.Messages.ToolChoice;
+  if (toolChoice.type === 'any' || toolChoice.type === 'tool') {
+    if (isForcedToolChoiceUnsupportedClaudeModel(modelName)) {
+      const name = getClaudeModelWarningName(modelName) ?? 'this Claude model';
+      return {
+        warning: `tool_choice type '${toolChoice.type}' (forced tool use) is not supported on ${name} and will be omitted. Use 'auto' or 'none' instead.`,
+      };
+    }
+    // Earlier adaptive models accept a forced choice. Manual thinking rules it out.
+    if (thinking?.type === 'enabled') {
+      return {
+        warning: `tool_choice type '${toolChoice.type}' (forced tool use) is incompatible with extended thinking and will be omitted. Use 'auto' or remove tool_choice.`,
+      };
+    }
+  }
+  return { toolChoice };
 }
 
 /**
@@ -1221,7 +1253,7 @@ const SERVER_TOOL_SPECS = new Map<string, ServerToolSpec>([
  * Processes tools configuration to handle web fetch and web search tools
  */
 export function processAnthropicTools(
-  tools: (Anthropic.Messages.ToolUnion | AnthropicToolConfig)[] = [],
+  tools: (Anthropic.Messages.ToolUnion | AnthropicToolConfig | OpenAITool)[] = [],
 ): {
   processedTools: Anthropic.Messages.ToolUnion[];
   requiredBetaFeatures: string[];
@@ -1235,7 +1267,11 @@ export function processAnthropicTools(
     }
   };
 
-  for (const tool of tools) {
+  const nativeTools = transformTools(tools, 'anthropic') as (
+    | Anthropic.Messages.ToolUnion
+    | AnthropicToolConfig
+  )[];
+  for (const tool of nativeTools) {
     // Server tools are rebuilt from a spec so the SDK object carries only the fields we
     // support, in a stable order. Everything else (memory, standard Anthropic tools) is
     // passed through untouched.

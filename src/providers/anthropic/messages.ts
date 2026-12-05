@@ -23,7 +23,6 @@ import { hasAnthropicSearchTool } from '../declaredSearchTools';
 import { McpClientSession } from '../mcp/session';
 import { transformMCPToolsToAnthropic } from '../mcp/transform';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
-import { transformToolChoice, transformTools } from '../shared';
 import {
   CLAUDE_CODE_IDENTITY_PROMPT,
   CLAUDE_CODE_OAUTH_BETA_FEATURES,
@@ -46,7 +45,6 @@ import {
   isClaudeSonnet55Model,
   isClaudeThinkingEnabled,
   isDisabledThinkingRejectedAtEffort,
-  isForcedToolChoiceUnsupportedClaudeModel,
   isSamplingParamsDeprecatedClaudeModel,
   normalizeAnthropicModelName,
   normalizeClaudeThinkingConfig,
@@ -54,6 +52,7 @@ import {
   parseMessages,
   processAnthropicTools,
   resolveClaudeSamplingParams,
+  resolveClaudeToolChoice,
 } from './util';
 import type Anthropic from '@anthropic-ai/sdk';
 
@@ -931,12 +930,9 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       mcpTools = transformMCPToolsToAnthropic(this.mcpClient.getAllTools());
     }
 
-    // Load and process tools from config (handles both external files and inline tool definitions)
     const loadedTools = (await maybeLoadToolsFromExternalFile(config.tools, context?.vars)) || [];
-    // Transform tools to Anthropic format if needed
-    const configTools = transformTools(loadedTools, 'anthropic') as typeof loadedTools;
     const { processedTools: processedConfigTools, requiredBetaFeatures } =
-      processAnthropicTools(configTools);
+      processAnthropicTools(loadedTools);
 
     // Combine all tools
     const allTools = [...mcpTools, ...processedConfigTools];
@@ -967,28 +963,13 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       { samplingParamsDeprecated, alwaysOnAdaptiveThinking, modelWarningName },
     );
 
-    // Legacy budget-based thinking and the models flagged in CLAUDE_MODEL_FAMILIES
-    // (Fable/Mythos 5.1 and 5.2, Opus 5.5, Sonnet 5.5) reject forced tool use.
-    // Earlier adaptive models, including Fable 5, accept forced choices. Do not gate
-    // this on thinkingEnabled: doing so would silently change their tool-routing evals.
-    const modelRejectsForcedToolChoice = isForcedToolChoiceUnsupportedClaudeModel(this.modelName);
-    const forcedToolChoiceRejected =
-      resolvedThinking?.type === 'enabled' || modelRejectsForcedToolChoice;
-    let resolvedToolChoice: Anthropic.Messages.ToolChoice | undefined;
-    if (config.tool_choice) {
-      const transformed = transformToolChoice(
-        config.tool_choice,
-        'anthropic',
-      ) as Anthropic.Messages.ToolChoice;
-      if (forcedToolChoiceRejected && (transformed.type === 'any' || transformed.type === 'tool')) {
-        logger.warn(
-          modelRejectsForcedToolChoice
-            ? `tool_choice type '${transformed.type}' (forced tool use) is not supported on ${modelWarningName} and will be omitted. Use 'auto' or 'none' instead.`
-            : `tool_choice type '${transformed.type}' (forced tool use) is incompatible with extended thinking and will be omitted. Use 'auto' or remove tool_choice.`,
-        );
-      } else {
-        resolvedToolChoice = transformed;
-      }
+    const { toolChoice: resolvedToolChoice, warning: toolChoiceWarning } = resolveClaudeToolChoice(
+      this.modelName,
+      resolvedThinking,
+      config.tool_choice,
+    );
+    if (toolChoiceWarning) {
+      logger.warn(toolChoiceWarning);
     }
 
     const envTemperature = parseEnvFloat(

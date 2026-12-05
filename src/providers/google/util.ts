@@ -16,6 +16,7 @@ import { parseFileUrl } from '../../util/functions/loadFunction';
 import { renderVarsInObject } from '../../util/index';
 import { getAjv } from '../../util/json';
 import { getNunjucksEngine } from '../../util/templates';
+import { processAnthropicTools } from '../anthropic/util';
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
 import { encodePcmToWav } from '../pcm';
@@ -514,6 +515,11 @@ export function stripExecutableToolFileReferences(
 }
 
 /** Load and normalize configured tools using the shared file and variable handling. */
+export async function loadVertexClaudeTools(tools: unknown, vars?: Record<string, VarValue>) {
+  const loaded = (await maybeLoadToolsFromExternalFile(tools, vars)) || [];
+  return processAnthropicTools(loaded);
+}
+
 export async function loadGoogleTools(
   tools: unknown,
   vars?: Record<string, VarValue>,

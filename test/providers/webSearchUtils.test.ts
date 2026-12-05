@@ -61,6 +61,15 @@ describe('webSearchUtils', () => {
         true,
       ],
       ['vertex:gemini-3.8-flash', { tools: [{ google_search: {} }] }, true],
+      ['vertex:claude-sonnet-4-6', { tools: [{ type: 'web_search_20250305' }] }, true],
+      ['vertex:chat:claude-sonnet-4-6', { tools: [{ type: 'web_search_20250305' }] }, true],
+      ['vertex:claude-sonnet-4-6', { tools: [{ type: 'web_search_20260209' }] }, false],
+      [
+        'vertex:claude-sonnet-4-6',
+        { tools: [{ type: 'web_search_20250305' }], tool_choice: 'none' },
+        false,
+      ],
+      ['vertex:claude-sonnet-4-6', { tools: [{ googleSearch: {} }] }, false],
       ['palm:gemini-3.8-flash', { passthrough: { tools: [{ googleSearch: {} }] } }, true],
       [
         'google:interactions:gemini-4-argon',
