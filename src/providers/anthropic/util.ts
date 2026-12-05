@@ -1056,11 +1056,13 @@ export function calculateAnthropicCost(
   );
 }
 
-/**
- * Describe a classifier refusal, including its optional stop_details.
- * Returns a human-readable string if the response was refused, or undefined otherwise.
- */
-export function getRefusalDetails(data: Anthropic.Messages.Message): string | undefined {
+type ClaudeStop = {
+  stop_reason: string | null;
+  stop_details?: Anthropic.Messages.Message['stop_details'];
+};
+
+/** Describe a classifier refusal, including its optional stop_details. */
+export function getRefusalDetails(data: ClaudeStop): string | undefined {
   if (data.stop_reason !== 'refusal') {
     return undefined;
   }
@@ -1073,6 +1075,14 @@ export function getRefusalDetails(data: Anthropic.Messages.Message): string | un
     parts.push(`explanation: ${details.explanation}`);
   }
   return parts.join(' — ');
+}
+
+export function getClaudeRefusalMetadata(data: ClaudeStop) {
+  const reason = getRefusalDetails(data);
+  if (!reason) {
+    return undefined;
+  }
+  return { isRefusal: true, finishReason: 'content_filter', guardrails: { flagged: true, reason } };
 }
 
 /**

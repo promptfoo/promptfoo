@@ -257,7 +257,7 @@ An Anthropic safety-classifier refusal can arrive as a successful Messages respo
 }
 ```
 
-The stop reason establishes the refusal. Promptfoo appends the category and explanation from `stop_details` to `guardrails.reason` when available. API validation errors skip assertions.
+The stop reason establishes the refusal. Promptfoo appends the category and explanation from `stop_details` to `guardrails.reason` when available. The same fields apply to Claude Messages responses through Vertex AI `rawPredict` and Bedrock Runtime `InvokeModel`. API validation errors skip assertions.
 
 Streamed and cached responses carry the same refusal fields. To require the classifier signal, use [`not-guardrails`](/docs/configuration/expected-outputs/guardrails#inverse-assertion-not-guardrails). To accept either a classifier refusal or model-written refusal text, use [`is-refusal`](/docs/configuration/expected-outputs/deterministic#is-refusal).
 
