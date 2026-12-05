@@ -14,25 +14,29 @@ export function shouldDefaultToOpenAiResponses(modelName: string): boolean {
 }
 
 /** Settings that need the Chat adapter to retain their behavior. */
-const chatOnlyOptions = [
+export const sharedChatOnlyOptions = [
   'functions',
   'function_call',
   'functionToolCallbacks',
   'tool_resources',
   'showThinking',
   'seed',
-  'stop',
-  'frequency_penalty',
-  'presence_penalty',
   'audio',
   'modalities',
   'n',
   'logit_bias',
   'logprobs',
-  'web_search_options',
   'prediction',
   'stream_options',
   'messages',
+];
+
+const chatOnlyOptions = [
+  ...sharedChatOnlyOptions,
+  'stop',
+  'frequency_penalty',
+  'presence_penalty',
+  'web_search_options',
 ];
 
 // These fields have translations in provider config, but passthrough is the raw API body.

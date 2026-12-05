@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import logger from '../../../src/logger';
 import { XAIResponsesProvider } from '../../../src/providers/xai/responses';
+import { createXAITextProvider } from '../../../src/providers/xai/text';
 import { mockProcessEnv } from '../../util/utils';
 
 const mockMaybeLoadToolsFromExternalFile = vi.hoisted(() => vi.fn());
@@ -64,6 +65,203 @@ function createSSEStream(events: string) {
 }
 
 describe('XAIResponsesProvider', () => {
+  describe('current Grok shorthand', () => {
+    const create = (config = {}) =>
+      createXAITextProvider('grok-4.7', {
+        config: { apiKey: 'test-key', ...config },
+      });
+
+    it('translates function calls and their results for Responses', async () => {
+      const fn = { name: 'get_weather', arguments: '{"location":"Paris"}' };
+      const messages = [
+        { role: 'assistant', tool_calls: [{ type: 'function', id: 'weather', function: fn }] },
+        { role: 'tool', tool_call_id: 'weather', content: 'Sunny' },
+      ];
+      const { body } = await create().getOpenAiBody(JSON.stringify(messages));
+      expect(body.input).toEqual([
+        { type: 'function_call', call_id: 'weather', ...fn },
+        { type: 'function_call_output', call_id: 'weather', output: 'Sunny' },
+      ]);
+    });
+
+    it('provides the same invalid-call verdict for plain text as the Chat validator', () => {
+      const provider = create();
+      expect(() => provider.validateFunctionToolCall?.('hello')).toThrow(
+        expect.objectContaining({ name: 'InvalidToolCallError' }),
+      );
+    });
+
+    it.each([
+      ['grok-4.6', 2048],
+      ['grok-4.20-0309-non-reasoning', 1024],
+    ] as const)(
+      'preserves the effective Chat limit on %s when both caps are configured',
+      async (model, limit) => {
+        const provider = createXAITextProvider(model, {
+          config: { max_tokens: 1024, max_completion_tokens: 2048 },
+        });
+        const { body } = await provider.getOpenAiBody('hello');
+        expect(body.max_output_tokens).toBe(limit);
+      },
+    );
+
+    it('resolves test aliases over prompt and provider options', async () => {
+      const provider = create({ max_tokens: 100, reasoning_effort: 'low' });
+      const { body } = await provider.getOpenAiBody('hello', {
+        prompt: {
+          raw: 'hello',
+          label: 'test',
+          config: { max_output_tokens: 200, reasoning: { effort: 'medium' } },
+        },
+        vars: { effort: 'xhigh' },
+        test: {
+          options: { passthrough: { max_completion_tokens: 300, reasoning_effort: '{{effort}}' } },
+        },
+      });
+      expect(body).toMatchObject({ max_output_tokens: 300, reasoning: { effort: 'xhigh' } });
+    });
+
+    it('sends regional tool requests using the xAI key and reported price', async () => {
+      const provider = create({
+        region: 'us',
+        tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }],
+      });
+      const data = {
+        status: 'completed',
+        output: [{ type: 'function_call', name: 'lookup', call_id: 'call_1', arguments: '{}' }],
+        usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15, cost_in_usd_ticks: 100000 },
+      };
+      mockFetchWithCache.mockResolvedValueOnce({ status: 200, data });
+      const result = await provider.callApi('hello');
+      const [url, request] = mockFetchWithCache.mock.calls[0];
+      expect(url).toBe('https://us.api.x.ai/v1/responses');
+      expect(request.headers.Authorization).toBe('Bearer test-key');
+      expect(JSON.parse(request.body)).toMatchObject({
+        model: 'grok-4.7',
+        store: false,
+        tools: [{ type: 'function', name: 'lookup', strict: false }],
+      });
+      expect(result).toMatchObject({
+        output: [{ type: 'function', id: 'call_1', function: { name: 'lookup', arguments: '{}' } }],
+        finishReason: 'tool_calls',
+        cost: 0.00001,
+      });
+    });
+
+    it('reports zero incurred requests and cost for a cached grade', async () => {
+      mockFetchWithCache.mockResolvedValueOnce({
+        status: 200,
+        cached: true,
+        data: createMockResponseData(),
+      });
+      expect(await create().callApi('Grade this answer')).toMatchObject({
+        cached: true,
+        cost: 0,
+        tokenUsage: { cached: 15, numRequests: 0, incurredTokenUsage: {} },
+      });
+    });
+
+    it.each([
+      [{ passthrough: { conversation: 'conv_123' } }, false],
+      [{ background: true }, false],
+      [{ previous_response_id: 'resp_123' }, undefined],
+      [{ store: true }, true],
+    ] as const)('resolves storage for %o', async (config, expected) => {
+      const { body } = await create(config).getOpenAiBody('hello');
+      expect(body.store).toBe(expected);
+    });
+
+    it('uses xAI credentials and the original endpoint when synthesis replaces config', async () => {
+      mockProcessEnv({
+        XAI_API_KEY: 'xai',
+        OPENAI_API_KEY: 'openai',
+        OPENAI_BASE_URL: 'https://decoy.invalid',
+      });
+      const provider = create({ region: 'us' });
+      provider.config = {};
+      await provider.callApi('hello');
+      const [url, request] = mockFetchWithCache.mock.calls[0];
+      expect(url).toBe('https://us.api.x.ai/v1/responses');
+      expect(request.headers.Authorization).toBe('Bearer xai');
+    });
+
+    it.each([
+      ['[{"role":"user","name":"Alice","content":"hello"}]', {}],
+      [
+        JSON.stringify([
+          {
+            role: 'assistant',
+            tool_calls: [{ type: 'custom', id: 'c', custom: { name: 'echo', input: 'test' } }],
+          },
+        ]),
+        {},
+      ],
+      ['hello', { seed: 5 }],
+      ['hello', { passthrough: { model: 'grok-2' } }],
+    ])(
+      'selects Chat just for a prompt that needs its protocol (%s, %j)',
+      async (prompt, config) => {
+        const provider = create();
+        mockFetchWithCache.mockResolvedValueOnce({
+          status: 200,
+          data: { choices: [{ message: { content: 'chat' } }] },
+        });
+        const result = await provider.callApi(prompt, {
+          vars: {},
+          prompt: { label: 'chat', raw: prompt, config },
+        });
+        expect(result.output).toBe('chat');
+        expect((await provider.callApi('another request')).output).toBe('hello');
+        expect(mockFetchWithCache.mock.calls.map(([url]) => url)).toEqual([
+          'https://api.x.ai/v1/chat/completions',
+          'https://api.x.ai/v1/responses',
+        ]);
+      },
+    );
+
+    it.each([
+      ['grok-4.7', {}, '[{"role":"user","name":"Alice","content":"hello"}]'],
+      ['grok-4.3', { seed: 5 }, 'hello'],
+    ] as const)(
+      'keeps Responses options when %s switches to Chat',
+      async (model, settings, raw) => {
+        const provider = createXAITextProvider(model, {
+          config: {
+            apiKey: 'test-key',
+            max_output_tokens: 30,
+            reasoning: { effort: 'low' },
+            ...settings,
+          },
+        });
+        const prompt = { label: 'test', raw, config: { reasoning: { effort: 'high' } } };
+        await provider.callApi(raw, { vars: {}, prompt });
+        const [url, request] = mockFetchWithCache.mock.calls[0];
+        expect(url).toBe('https://api.x.ai/v1/chat/completions');
+        const body = JSON.parse(request.body);
+        expect(body).toMatchObject({ max_completion_tokens: 30, reasoning_effort: 'high' });
+        expect(body).not.toHaveProperty('max_output_tokens');
+        expect(body).not.toHaveProperty('reasoning');
+      },
+    );
+
+    it('rejects an invalid migrated effort without issuing a request', async () => {
+      const result = await create({ reasoning_effort: 'none' }).callApi('hello');
+      expect(result.error).toMatch(/grok-4.7 does not support reasoning.effort/);
+      expect(mockFetchWithCache).not.toHaveBeenCalled();
+    });
+
+    it('does not replay a failed Responses request through Chat', async () => {
+      mockFetchWithCache.mockResolvedValueOnce({
+        status: 400,
+        statusText: 'Bad Request',
+        data: { error: { message: 'bad input' } },
+      });
+      const result = await create().callApi('hello');
+      expect(result.error).toContain('bad input');
+      expect(result.metadata?.http?.status).toBe(400);
+      expect(mockFetchWithCache).toHaveBeenCalledOnce();
+    });
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     mockFetchWithCache.mockReset();

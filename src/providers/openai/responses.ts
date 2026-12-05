@@ -1143,6 +1143,10 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     };
   }
 
+  protected getShorthandOutputLimit(fallback: number | undefined, context?: CallApiContextParams) {
+    return resolveShorthandOutputLimit(this.config, context?.prompt?.config, fallback);
+  }
+
   protected prepareResponsesInput(prompt: string, promptConfig?: object) {
     if (
       this.preserveChatDefaults &&
@@ -1200,7 +1204,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       ? reasoningLimit
       : getOpenAIDefaultMaxTokens(config.omitDefaults);
     const maxOutputTokens = this.preserveChatDefaults
-      ? resolveShorthandOutputLimit(this.config, promptConfig, defaultLimit)
+      ? this.getShorthandOutputLimit(defaultLimit, context)
       : (config.max_output_tokens ?? defaultLimit);
     if (this.preserveChatDefaults && passthrough) {
       for (const field of OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS) {
