@@ -13,7 +13,7 @@ import { AI21ChatCompletionProvider } from './ai21';
 import { AlibabaChatCompletionProvider, AlibabaEmbeddingProvider } from './alibaba';
 import { AnthropicCompletionProvider } from './anthropic/completion';
 import { AnthropicMessagesProvider } from './anthropic/messages';
-import { ANTHROPIC_SHORTHAND_MODEL_IDS, looksLikeClaudeModelId } from './anthropic/util';
+import { getAnthropicShorthandType } from './anthropic/types';
 import { createAtlasCloudProvider } from './atlascloud';
 import { AzureAssistantProvider } from './azure/assistant';
 import { AzureChatCompletionProvider } from './azure/chat';
@@ -535,8 +535,8 @@ export const providerMap: ProviderFactory[] = [
   },
   {
     test: (providerPath: string) =>
-      providerPath.startsWith('anthropic:claude-agent-sdk') ||
-      providerPath.startsWith('anthropic:claude-code'),
+      providerPath.startsWith('anthropic:') &&
+      getAnthropicShorthandType(modelNameFromProviderPath(providerPath, 1)) === 'agent',
     create: async (
       _providerPath: string,
       providerOptions: ProviderOptions,
@@ -555,33 +555,16 @@ export const providerMap: ProviderFactory[] = [
       providerOptions: ProviderOptions,
       _context: LoadApiProviderContext,
     ) => {
-      const splits = providerPath.split(':');
-      const modelType = splits[1];
-      const modelName = modelNameFromProviderPath(providerPath, 2);
+      const modelType = providerPath.split(':')[1];
+      const explicit = modelType === 'messages' || modelType === 'completion';
+      const modelName = modelNameFromProviderPath(providerPath, explicit ? 2 : 1);
+      const api = explicit ? modelType : getAnthropicShorthandType(modelName);
 
-      if (modelType === 'messages') {
+      if (api === 'messages') {
         return new AnthropicMessagesProvider(modelName, providerOptions);
       }
-      if (modelType === 'completion') {
+      if (api === 'completion') {
         return new AnthropicCompletionProvider(modelName, providerOptions);
-      }
-      if (AnthropicCompletionProvider.ANTHROPIC_COMPLETION_MODELS.includes(modelType)) {
-        return new AnthropicCompletionProvider(
-          modelNameFromProviderPath(providerPath, 1),
-          providerOptions,
-        );
-      }
-
-      // The second part is a model name: route it to the Messages API. Catalogued ids
-      // always resolve; so does anything else shaped like a Claude id, so a model
-      // released after this build works without waiting for a catalog entry. The
-      // provider still logs `Using unknown Anthropic model`, and Anthropic returns
-      // not_found_error if the id is not real.
-      if (ANTHROPIC_SHORTHAND_MODEL_IDS.has(modelType) || looksLikeClaudeModelId(modelType)) {
-        return new AnthropicMessagesProvider(
-          modelNameFromProviderPath(providerPath, 1),
-          providerOptions,
-        );
       }
 
       throw new Error(

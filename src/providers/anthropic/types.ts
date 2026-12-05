@@ -1,8 +1,14 @@
+import {
+  type AnthropicMessagesConfigInput,
+  getAnthropicShorthandType,
+  legacyCompletionModels,
+} from '../../contracts/providerConfig/anthropic';
 import type Anthropic from '@anthropic-ai/sdk';
 
-import type { AnthropicMessagesConfigInput } from '../../contracts/providerConfig/anthropic';
 import type { MCPConfig } from '../mcp/types';
 import type { OpenAIToolChoice } from '../shared';
+
+export { getAnthropicShorthandType, legacyCompletionModels };
 
 // Keep the public config names while using the SDK's version-specific fields.
 export type WebFetchToolConfig = Anthropic.Messages.WebFetchTool20250910;
@@ -105,6 +111,7 @@ export interface AnthropicMessageOptions extends AnthropicBaseOptions {
    */
   max_tool_calls?: number;
   output_format?: OutputFormat | AnthropicMessagesConfigInput['output_format']; // Structured outputs - JSON schema for response format
+  output_config?: AnthropicMessagesConfigInput['output_config'];
 }
 
 export interface AnthropicCompletionOptions
