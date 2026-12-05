@@ -50,6 +50,10 @@ See the [Google Cloud OpenAI example](https://github.com/promptfoo/promptfoo/tre
 
 ### Gemini Models
 
+`vertex:gemini-3.8-flash`, `vertex:gemini-4-hydrogen`, and `vertex:gemini-4-argon` use Interactions for compatible text and inline media requests on the `global`, `us`, and `eu` endpoints where the model is available. Interactions in Express mode uses the `global` endpoint. Independent requests send `store: false`. Promptfoo uses the configured project and Google Cloud authentication. Model Armor, tools, streaming, single-region endpoints, and custom gateways select GenerateContent. See [Gemini text API selection](./google.md#choosing-a-gemini-text-api).
+
+Use `vertex:chat:<model>` to pin GenerateContent, or `vertex:interactions:<model>` to pin synchronous Interactions. The explicit Interactions selector also supports `gemini-3.7-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, and `gemini-3.1-flash-lite`. Set `store: false` for stateless requests on the explicit Interactions route. [Vertex Interactions reference](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/interactions)
+
 **Gemini 4:**
 
 - `vertex:gemini-4-argon` - Flagship reasoning model for complex coding, knowledge work, and agentic workflows ($2/1M input, $10/1M output on the global endpoint through November 30, 2026)

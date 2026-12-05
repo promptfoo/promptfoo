@@ -9,6 +9,25 @@ The `google` provider calls Gemini and hosted Gemma models through Google AI Stu
 
 If you are using Vertex AI instead of Google AI Studio, see the [`vertex` provider](/docs/providers/vertex).
 
+## Choosing a Gemini text API
+
+For `gemini-3.8-flash`, `gemini-4-hydrogen`, and `gemini-4-argon`, start with `google:<model>`. Promptfoo chooses the API for each rendered prompt. On Google's endpoint it uses Interactions for text conversations and inline images, audio, video, and PDFs. It supports system instructions, `maxOutputTokens`, stop sequences, and thinking levels. It sends `store: false` for independent evals. [Google's Interactions guide](https://aistudio.google.com/docs/interactions-overview)
+
+Requests with function tools, grounding, MCP, streaming, safety settings, guardrails assertions, structured output schemas, file references, custom headers, or custom endpoints use GenerateContent. If a request also sets `previousInteractionId` or `store: true`, Promptfoo reports the incompatible settings before sending it. To pin the API, use `google:chat:<model>` for GenerateContent or `google:interactions:<model>` for synchronous Interactions. The `palm:` prefix accepts the same selectors.
+
+```yaml
+providers:
+  - google:gemini-3.8-flash
+  - id: google:chat:gemini-3.8-flash
+    config:
+      streaming: true
+  - id: google:interactions:gemini-3.8-flash
+    config:
+      store: false
+```
+
+The explicit Interactions selector also supports `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, `gemini-3.1-flash-lite`, and `gemini-3-flash-preview`. Explicit Interactions uses Google's storage default when `store` is omitted. For a stored conversation set `store: true`, then pass the returned `metadata.interactionId` as `previousInteractionId` on a follow-up. [Google's storage policy](https://aistudio.google.com/docs/interactions-overview#data-storage)
+
 ## Authentication
 
 To use the Google AI Studio API, you need to authenticate using an API key. Follow these steps:
@@ -288,7 +307,7 @@ A model ID selects a provider route; it does not enable every operation offered 
 | `generateContent`                                             | Chat, multimodal input, structured output, thinking, tools, and [speech output](https://ai.google.dev/gemini-api/docs/generate-content/speech-generation) |
 | `embedContent`                                                | Text strings through `google:embedding:`; multimodal embedding inputs are not exposed                                                                     |
 | Live WebSocket API                                            | Finite text/audio eval sessions, transcripts, and function callbacks through `google:live:`                                                               |
-| Interactions API                                              | File transcription, Gemini 4 Argon and Hydrogen, Gemini Omni video, and Gemini Robotics ER                                                                |
+| Interactions API                                              | [Gemini text models](#choosing-a-gemini-text-api), file transcription, Gemini Omni video, and Gemini Robotics ER                                          |
 | [Decisions API](#gemini-decisions-api)                        | Yes/no probabilities, classifications, and ordered scores through `google:decisions:gemini-decision-1`                                                    |
 | Video generation                                              | Gemini Omni uses Interactions (`google:gemini-omni-1.1-flash`). For Veo, use the Vertex long-running prediction API (`vertex:video:`).                    |
 | Native Gemini images                                          | Model-specific image provider; the legacy `google:image:` prefix instead selects Imagen's prediction format                                               |
@@ -483,7 +502,7 @@ Gemini 4 models ignore `temperature`, `topP`, and `topK`, and the Gemini API rej
 
 `maxOutputTokens` limits thinking and the answer together, so a low limit can end a response with `MAX_TOKENS` before any answer text is produced. For Argon, Google recommends raising limits below 32,768 to at least 32,768 and a client timeout of at least 15 minutes for `HIGH` thinking, which you can set with `REQUEST_TIMEOUT_MS=900000`.
 
-Gemini 4 models support implicit caching only, so do not set `cachedContent`. They do not support the Live API or audio and image output. To call them through the Interactions API, use `google:interactions:gemini-4-argon` or `google:interactions:gemini-4-hydrogen`. Promptfoo sends synchronous Interactions requests, so background execution and long decoding beyond 65,536 output tokens are not available.
+Gemini 4 models support implicit caching only, so do not set `cachedContent`. They do not support the Live API or audio and image output. Promptfoo sends synchronous Interactions requests, so background execution and long decoding beyond 65,536 output tokens are not available. See [Gemini text API selection](#choosing-a-gemini-text-api).
 
 For Vertex AI, including the allowlisted Argon Cyber Permissive variant, see [Vertex Gemini models](/docs/providers/vertex#gemini-models).
 
