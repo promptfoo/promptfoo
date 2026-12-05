@@ -861,7 +861,8 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
   ): ProviderResponse {
     const finishReason = normalizeFinishReason(message.stop_reason);
     let output = outputFromMessage(message, config.showThinking ?? true);
-    const isStructuredOutput = processedOutputFormat?.type === 'json_schema';
+    const refusalDetails = getRefusalDetails(message);
+    const isStructuredOutput = processedOutputFormat?.type === 'json_schema' && !refusalDetails;
     const fileReferences = message.fileReferences ?? message.content.flatMap(getFileReferences);
 
     if (isStructuredOutput) {
@@ -884,7 +885,6 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       }
     }
 
-    const refusalDetails = getRefusalDetails(message);
     if (refusalDetails && !cached) {
       logger.warn(refusalDetails);
     }
@@ -894,7 +894,10 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       ...(fileReferences.length > 0 && { metadata: { fileReferences } }),
       tokenUsage: getTokenUsage(message, cached),
       ...(finishReason && { finishReason }),
-      ...(refusalDetails && { guardrails: { flagged: true, reason: refusalDetails } }),
+      ...(refusalDetails && {
+        isRefusal: true,
+        guardrails: { flagged: true, reason: refusalDetails },
+      }),
       cost: this.calculateMessageCosts(config, message.billedCalls ?? [message]),
       ...(cached && { cached: true }),
     };

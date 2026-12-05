@@ -1057,19 +1057,19 @@ export function calculateAnthropicCost(
 }
 
 /**
- * Extract refusal details from the Anthropic stop_details field.
+ * Describe a classifier refusal, including its optional stop_details.
  * Returns a human-readable string if the response was refused, or undefined otherwise.
  */
 export function getRefusalDetails(data: Anthropic.Messages.Message): string | undefined {
-  if (data.stop_reason !== 'refusal' || !data.stop_details) {
+  if (data.stop_reason !== 'refusal') {
     return undefined;
   }
   const details = data.stop_details;
   const parts: string[] = ['Content refused by Anthropic safety filters'];
-  if (details.category) {
+  if (details?.category) {
     parts.push(`category: ${details.category}`);
   }
-  if (details.explanation) {
+  if (details?.explanation) {
     parts.push(`explanation: ${details.explanation}`);
   }
   return parts.join(' — ');

@@ -72,8 +72,12 @@ describe('Anthropic Default Providers', () => {
       expect(provider.config.tool_choice).toEqual({ type: 'tool', name: 'grade_output' });
     });
 
-    it('should call API and parse the result correctly', async () => {
+    it('passes grading context and options while keeping the forced tool configuration', async () => {
       const mockApiResponse = {
+        cached: true,
+        cost: 0,
+        metadata: { example: 'metadata' },
+        tokenUsage: { total: 60, cached: 60 },
         output: JSON.stringify({
           type: 'tool_use',
           id: 'test-id',
@@ -82,11 +86,24 @@ describe('Anthropic Default Providers', () => {
         }),
       };
 
-      vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue(mockApiResponse);
+      const call = vi
+        .spyOn(AnthropicMessagesProvider.prototype, 'callApi')
+        .mockResolvedValue(mockApiResponse);
+      const prompt = { raw: 'Test prompt', label: 'Grader' };
+      const context = { vars: { name: 'example' }, testIdx: 1, prompt };
+      const options = { abortSignal: new AbortController().signal };
+      const result = await provider.callApi(
+        prompt.raw,
+        {
+          ...context,
+          prompt: { ...prompt, config: { tools: [], showThinking: true } },
+        },
+        options,
+      );
 
-      const result = await provider.callApi('Test prompt');
-
+      expect(call).toHaveBeenCalledWith(prompt.raw, context, options);
       expect(result).toEqual({
+        ...mockApiResponse,
         output: {
           pass: true,
           score: 0.85,
@@ -112,7 +129,12 @@ describe('Anthropic Default Providers', () => {
           usage: { input_tokens: 10, output_tokens: 20 },
         } as Anthropic.Messages.Message);
 
-        await expect(provider.callApi('Grade this output')).resolves.toEqual({ output: grade });
+        await expect(provider.callApi('Grade this output')).resolves.toMatchObject({
+          output: grade,
+          tokenUsage: { prompt: 10, completion: 20, total: 30 },
+          cost: expect.any(Number),
+          finishReason: 'tool_calls',
+        });
         expect(create).toHaveBeenCalledWith(
           expect.objectContaining({
             model: DEFAULT_ANTHROPIC_MODEL,
@@ -120,6 +142,44 @@ describe('Anthropic Default Providers', () => {
           }),
           expect.anything(),
         );
+      },
+    );
+
+    it('stops before dispatch when cancelled', async () => {
+      const create = vi.spyOn(provider.anthropic.messages, 'create');
+      const response = await provider.callApi('Grade this output', undefined, {
+        abortSignal: AbortSignal.abort(),
+      });
+      expect(response.error).toBe('Operation aborted');
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it('propagates the upstream error and any usage', async () => {
+      const response = { error: 'Upstream HTTP 400', tokenUsage: { total: 60 } };
+      vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue(response);
+      await expect(provider.callApi('Grade this output')).resolves.toEqual(response);
+    });
+
+    it.each([
+      { name: 'grade_output', isRefusal: true },
+      { name: 'another_tool', isRefusal: false },
+    ])(
+      'rejects an invalid verdict from $name with isRefusal=$isRefusal',
+      async ({ name, isRefusal }) => {
+        const response = {
+          output: JSON.stringify({
+            type: 'tool_use',
+            name,
+            input: createPassingGrade(1, 'Partial grade'),
+          }),
+          tokenUsage: { total: 60 },
+          isRefusal,
+        };
+        vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue(response);
+        await expect(provider.callApi('Grade this output')).resolves.toEqual({
+          ...response,
+          error: expect.any(String),
+        });
       },
     );
 

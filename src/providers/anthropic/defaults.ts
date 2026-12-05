@@ -3,7 +3,12 @@ import { getEnvString } from '../../envars';
 import { AnthropicMessagesProvider } from './messages';
 
 import type { EnvOverrides } from '../../types/env';
-import type { DefaultProviders, ProviderResponse } from '../../types/index';
+import type {
+  CallApiContextParams,
+  CallApiOptionsParams,
+  DefaultProviders,
+  ProviderResponse,
+} from '../../types/index';
 
 // Must support the rubric grader's forced tool_choice.
 export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5';
@@ -64,29 +69,44 @@ export class AnthropicLlmRubricProvider extends AnthropicMessagesProvider {
     });
   }
 
-  async callApi(prompt: string): Promise<ProviderResponse> {
-    const result = await super.callApi(prompt);
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    // Keep the grader's own tool and header configuration while linking its trace.
+    const graderContext = context && {
+      ...context,
+      prompt: { ...context.prompt, config: undefined },
+    };
+    const result = await super.callApi(prompt, graderContext, options);
+    if (result.error) {
+      return result;
+    }
+    if (result.isRefusal) {
+      return {
+        ...result,
+        error: result.guardrails?.reason ?? 'Anthropic refused to grade the output',
+      };
+    }
     if (typeof result.output !== 'string') {
       return {
+        ...result,
         error: `Anthropic LLM rubric grader - malformed non-string output\n\n${JSON.stringify(result.output)}`,
       };
     }
     try {
-      const functionCall = JSON.parse(result.output) as {
-        type: 'tool_use';
-        id: string;
-        name: 'grade_output';
-        input: {
-          pass: boolean;
-          score: number;
-          reason: string;
+      const call = JSON.parse(result.output);
+      if (call?.type !== 'tool_use' || call.name !== 'grade_output' || !call.input) {
+        return {
+          ...result,
+          error: 'Anthropic LLM rubric grader expected a grade_output tool call',
         };
-      };
-      return {
-        output: functionCall.input,
-      };
+      }
+      return { ...result, output: call.input };
     } catch (err) {
       return {
+        ...result,
         error: `Anthropic LLM rubric grader - invalid JSON: ${err}\n\n${result.output}`,
       };
     }
