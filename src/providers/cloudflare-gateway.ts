@@ -228,10 +228,10 @@ function buildGatewayUrl(
   return `${baseUrl}/${provider}`;
 }
 
-/**
- * Extract Cloudflare-specific config keys that shouldn't be passed to the underlying provider
- */
-function getPassthroughConfig<T extends CloudflareGatewaySettings>(config: T) {
+/** Keep model settings and send gateway authentication on the request headers. */
+function getPassthroughConfig<
+  T extends CloudflareGatewaySettings & { headers?: Record<string, string> },
+>(config: T, token: string | undefined) {
   const {
     accountId: _accountId,
     accountIdEnvar: _accountIdEnvar,
@@ -242,9 +242,14 @@ function getPassthroughConfig<T extends CloudflareGatewaySettings>(config: T) {
     resourceName: _resourceName,
     deploymentName: _deploymentName,
     apiVersion: _apiVersion,
+    headers: customHeaders,
     ...passthrough
   } = config;
-  return passthrough;
+  const headers = { ...customHeaders };
+  if (token) {
+    headers['cf-aig-authorization'] = `Bearer ${token}`;
+  }
+  return { ...passthrough, headers: Object.keys(headers).length ? headers : undefined };
 }
 
 /**
@@ -273,25 +278,16 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
       providerOptions.config,
       modelName,
     );
-    const passthrough = getPassthroughConfig(providerOptions.config ?? {});
-
-    const providerConfig = PROVIDER_CONFIGS[underlyingProvider];
-
-    // Build headers, adding cf-aig-authorization if token is provided
     const cfAigToken = getCfAigToken(providerOptions.config, providerOptions.env);
-    const headers: Record<string, string> = {
-      ...(providerOptions.config?.headers || {}),
+    const config: OpenAiCompletionOptions = {
+      ...getPassthroughConfig(providerOptions.config ?? {}, cfAigToken),
+      apiBaseUrl: gatewayUrl,
+      apiKeyEnvar:
+        providerOptions.config?.apiKeyEnvar || PROVIDER_CONFIGS[underlyingProvider]?.apiKeyEnvar,
     };
-    if (cfAigToken) {
-      headers['cf-aig-authorization'] = `Bearer ${cfAigToken}`;
-    }
-
-    // Build the final API base URL
-    let finalGatewayUrl = gatewayUrl;
 
     // For Azure OpenAI, use api-key header instead of Authorization header
     // Azure doesn't use Bearer auth, so we set the key via header and skip apiKeyEnvar
-    let apiKeyEnvar: string | undefined;
     if (underlyingProvider === 'azure-openai') {
       const azureApiKey =
         providerOptions.config?.apiKey ||
@@ -301,34 +297,18 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
         azureApiKey,
         'Azure OpenAI API key is required. Set the AZURE_OPENAI_API_KEY environment variable or add apiKey to the provider config.',
       );
-      headers['api-key'] = azureApiKey;
-      // Don't set apiKeyEnvar - Azure uses api-key header, not Authorization Bearer
-      apiKeyEnvar = undefined;
-
-      // Append the api-version query parameter
+      config.headers = { ...config.headers, 'api-key': azureApiKey };
+      config.apiKeyEnvar = undefined;
       const apiVersion = providerOptions.config?.apiVersion || '2024-12-01-preview';
-      finalGatewayUrl = `${gatewayUrl}?api-version=${apiVersion}`;
-    } else {
-      // For non-Azure providers, use standard Bearer auth
-      apiKeyEnvar = providerOptions.config?.apiKeyEnvar || providerConfig?.apiKeyEnvar;
+      config.apiBaseUrl = `${gatewayUrl}?api-version=${apiVersion}`;
     }
 
-    const config: OpenAiCompletionOptions = {
-      ...passthrough,
-      apiKeyEnvar,
-      apiBaseUrl: finalGatewayUrl,
-      headers: Object.keys(headers).length > 0 ? headers : undefined,
-    };
-
-    super(modelName, {
-      ...providerOptions,
-      config,
-    });
+    super(modelName, { ...providerOptions, config });
 
     this.underlyingProvider = underlyingProvider;
 
     logger.debug(`[CloudflareGateway] Configured ${underlyingProvider}:${modelName}`, {
-      gatewayUrl: finalGatewayUrl,
+      gatewayUrl: config.apiBaseUrl,
       hasApiKey: !!providerOptions.config?.apiKey,
       hasCfAigToken: !!cfAigToken,
     });
@@ -371,26 +351,14 @@ export class CloudflareGatewayAnthropicProvider extends AnthropicMessagesProvide
     const accountId = getAccountId(providerOptions.config, providerOptions.env);
     const gatewayId = getGatewayId(providerOptions.config, providerOptions.env);
     const gatewayUrl = buildGatewayUrl(accountId, gatewayId, 'anthropic');
-    const passthrough = getPassthroughConfig(providerOptions.config ?? {});
-
-    // Build headers, adding cf-aig-authorization if token is provided
     const cfAigToken = getCfAigToken(providerOptions.config, providerOptions.env);
-    const headers: Record<string, string> = {
-      ...(providerOptions.config?.headers || {}),
-    };
-    if (cfAigToken) {
-      headers['cf-aig-authorization'] = `Bearer ${cfAigToken}`;
-    }
-
-    const config: AnthropicMessageOptions = {
-      ...passthrough,
-      apiBaseUrl: gatewayUrl,
-      headers: Object.keys(headers).length > 0 ? headers : undefined,
-    };
 
     super(modelName, {
       ...providerOptions,
-      config,
+      config: {
+        ...getPassthroughConfig(providerOptions.config ?? {}, cfAigToken),
+        apiBaseUrl: gatewayUrl,
+      },
     });
 
     logger.debug(`[CloudflareGateway] Configured anthropic:${modelName}`, {
