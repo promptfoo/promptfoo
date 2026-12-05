@@ -138,7 +138,7 @@ Use Gemini 3.8 Flash or a supported Flash-Lite model for new configurations. Mig
 
 ### Gemini Robotics ER 2
 
-`vertex:gemini-robotics-er-2-preview` and `vertex:chat:gemini-robotics-er-2-preview` call Vertex GenerateContent and default to `global`. Set `config.region: global` if your environment selects a regional endpoint. See the [Vertex model card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/robotics-er-2).
+`vertex:gemini-robotics-er-2-preview` uses GenerateContent and defaults to the global endpoint. If your environment sets a region, set `config.region: global` on this provider. The explicit `vertex:chat:` form selects the same API. [Vertex model card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/robotics-er-2) · [Robotics on the Gemini Developer API](./google.md#gemini-robotics-er)
 
 ### Claude Models
 

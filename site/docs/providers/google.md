@@ -601,8 +601,10 @@ capabilities:
 | `google:gemini-robotics-er-2-preview`                | Interactions | Text   | Caching, batch, code execution, file search, Maps/Search grounding, JSON, URL context |
 | `google:live:gemini-robotics-er-2-streaming-preview` | Live         | Text   | Real-time streaming, function calling, Search grounding, thinking                     |
 
-Promptfoo automatically routes the standard ID to the Interactions API. Managed Interactions-native
-tools can be supplied through `passthrough.tools`:
+The standard `google:` ID uses the Gemini Developer API's Interactions endpoint.
+For a Google Cloud project, use `vertex:gemini-robotics-er-2-preview` with global GenerateContent. [Vertex Robotics setup](./vertex.md#gemini-robotics-er-2)
+
+Supply managed Interactions tools through `passthrough.tools`.
 
 ```yaml
 providers:

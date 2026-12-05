@@ -23,7 +23,7 @@ function isLiveOnlyModel(modelName: string): boolean {
 function validateGoogleModelRoute(
   modelName: string,
   serviceType?: string,
-  developerPrefix?: string,
+  prefix = 'vertex',
 ): void {
   if (serviceType === 'responses' || (serviceType === undefined && modelName === 'responses')) {
     throw new Error(
@@ -48,10 +48,10 @@ function validateGoogleModelRoute(
   if (
     modelName === GEMINI_ROBOTICS_STANDARD_MODEL &&
     serviceType !== undefined &&
-    serviceType !== (developerPrefix ? 'interactions' : 'chat')
+    serviceType !== (prefix === 'vertex' ? 'chat' : 'interactions')
   ) {
     throw new Error(
-      `Use ${developerPrefix ?? 'google'}:${modelName} for Gemini Interactions or vertex:${modelName} for global Vertex GenerateContent.`,
+      `Use ${prefix}:${modelName}. Vertex uses global GenerateContent and the Gemini Developer API uses Interactions.`,
     );
   }
 }
