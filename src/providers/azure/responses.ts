@@ -1,6 +1,8 @@
 import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
+import { formatRateLimitErrorMessage, HttpRateLimitError } from '../../util/fetch/errors';
+import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import {
   maybeLoadResponseFormatFromExternalFile,
   maybeLoadToolsFromExternalFile,
@@ -17,7 +19,9 @@ import {
 } from '../openai/gpt6';
 import { flattenResponseTool } from '../openai/util';
 import { ResponsesProcessor } from '../responses/index';
-import { getRequestTimeoutMs, LONG_RUNNING_MODEL_TIMEOUT_MS } from '../shared';
+import { normalizeResponsesInput } from '../responses/input';
+import { getRequestTimeoutMs, LONG_RUNNING_MODEL_TIMEOUT_MS, parseChatPrompt } from '../shared';
+import { buildChatSpanContext, withGenAISpan } from '../tracing';
 import { AzureGenericProvider } from './generic';
 import { calculateAzureCost } from './util';
 
@@ -32,14 +36,67 @@ import type { AzureProviderOptions, AzureResponsesOptions } from './types';
 // Azure Responses API uses the v1 preview API version
 const AZURE_RESPONSES_API_VERSION = 'preview';
 
+function parseResponsesInput(prompt: string, isDefaultTextProvider: boolean) {
+  let parsed: unknown;
+  if (isDefaultTextProvider) {
+    parsed = parseChatPrompt(prompt, prompt);
+  } else {
+    try {
+      parsed = JSON.parse(prompt);
+    } catch {
+      return prompt;
+    }
+  }
+  return Array.isArray(parsed) ? normalizeResponsesInput(parsed) : prompt;
+}
+
+function formatDefaultTextResult(result: ProviderResponse, format?: string): ProviderResponse {
+  const flaggedOutput = result.finishReason === 'content_filter';
+  // Azure can omit output entirely when its content filter blocks the response.
+  const items = (result.raw as { output?: unknown[] } | undefined)?.output;
+  if (flaggedOutput && !items?.length) {
+    result.output = '';
+    delete result.error;
+  }
+  if (result.error) {
+    return result;
+  }
+  result.guardrails = {
+    flagged: flaggedOutput || !!result.isRefusal,
+    flaggedInput: false,
+    flaggedOutput,
+  };
+  if (result.metadata?.responseStatus === 'completed') {
+    result.finishReason = 'stop';
+  }
+  if (
+    !flaggedOutput &&
+    !result.isRefusal &&
+    typeof result.output === 'string' &&
+    (format === 'json_schema' || format === 'json_object')
+  ) {
+    try {
+      result.output = JSON.parse(result.output);
+    } catch {
+      // Preserve partial or invalid JSON for the grader to inspect.
+    }
+  }
+  return result;
+}
+
 export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesOptions> {
   declare config: AzureResponsesOptions;
 
   private functionCallbackHandler = new FunctionCallbackHandler();
   private processor: ResponsesProcessor;
+  private readonly isDefaultTextProvider: boolean;
 
-  constructor(deploymentName: string, options: AzureProviderOptions<AzureResponsesOptions> = {}) {
+  constructor(
+    deploymentName: string,
+    options: AzureProviderOptions<AzureResponsesOptions> & { isDefaultTextProvider?: boolean } = {},
+  ) {
     super(deploymentName, options);
+    this.isDefaultTextProvider = options.isDefaultTextProvider ?? false;
 
     // Initialize the shared response processor
     this.processor = new ResponsesProcessor({
@@ -139,17 +196,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
       ...context?.prompt?.config,
     };
 
-    let input;
-    try {
-      const parsedJson = JSON.parse(prompt);
-      if (Array.isArray(parsedJson)) {
-        input = parsedJson;
-      } else {
-        input = prompt;
-      }
-    } catch {
-      input = prompt;
-    }
+    const input = parseResponsesInput(prompt, this.isDefaultTextProvider);
 
     const passthroughModel = (config.passthrough as { model?: unknown } | undefined)?.model;
     const capabilityModelName = (
@@ -160,16 +207,20 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     const isReasoningModel = this.isReasoningModel(capabilityModelName);
     const isFixedReasoningModel = /^gpt-chat-latest(?:-|$)/.test(capabilityModelName);
     const isGPT6Model = isGpt6Model(capabilityModelName);
-    const maxOutputTokensDefault = config.omitDefaults
-      ? getEnvString('OPENAI_MAX_TOKENS') === undefined
-        ? undefined
-        : getEnvInt('OPENAI_MAX_TOKENS')
-      : getEnvInt('OPENAI_MAX_TOKENS', 1024);
-    const reasoningMaxOutputTokensDefault =
-      getEnvInt('OPENAI_MAX_COMPLETION_TOKENS') ?? getEnvInt('OPENAI_MAX_TOKENS');
+    // Built-in graders previously used Chat's 1,024-token cap, except on models
+    // configured to use the API's own reasoning budget.
+    const variant = getGpt6Variant(capabilityModelName);
+    const needsDefaultCap =
+      !isReasoningModel || (this.isDefaultTextProvider && (!variant || variant === 'astra'));
+    const legacyOutputLimit = this.isDefaultTextProvider
+      ? (config.max_completion_tokens ?? config.max_tokens)
+      : undefined;
     const maxOutputTokens =
       config.max_output_tokens ??
-      (isReasoningModel ? reasoningMaxOutputTokensDefault : maxOutputTokensDefault);
+      legacyOutputLimit ??
+      (isReasoningModel ? getEnvInt('OPENAI_MAX_COMPLETION_TOKENS') : undefined) ??
+      getEnvInt('OPENAI_MAX_TOKENS') ??
+      (!config.omitDefaults && needsDefaultCap ? 1024 : undefined);
 
     const temperatureDefault =
       config.omitDefaults || isGPT6Model
@@ -336,6 +387,35 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
 
     const body = await this.getAzureResponsesBody(prompt, context, callApiOptions);
 
+    const spanContext = buildChatSpanContext({
+      system: 'azure',
+      model: this.deploymentName,
+      providerId: this.id(),
+      // Azure Chat spans record request settings and token usage without message bodies.
+      prompt: '',
+      context,
+      request: {
+        maxTokens: body.max_output_tokens,
+        temperature: body.temperature,
+        topP: body.top_p,
+      },
+    });
+    return withGenAISpan(
+      { ...spanContext, openaiApiType: 'responses' },
+      () => this.fetchResponse(body, context, callApiOptions?.abortSignal),
+      (response) => ({
+        tokenUsage: response.tokenUsage,
+        finishReasons: response.finishReason ? [response.finishReason] : undefined,
+        cacheHit: response.cached,
+      }),
+    );
+  }
+
+  private async fetchResponse(
+    body: Record<string, any>,
+    context?: CallApiContextParams,
+    signal?: AbortSignal,
+  ): Promise<ProviderResponse> {
     // Calculate timeout for deep research models
     const isDeepResearchModel = this.deploymentName.includes('deep-research');
     let timeout = getRequestTimeoutMs();
@@ -348,14 +428,14 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     logger.debug('Calling Azure Responses API', { body });
 
     let data, status, statusText;
+    let latencyMs: number | undefined;
     let cached = false;
     try {
-      // Azure Responses API URL format - note NO deployment name in URL
-      const url = `${this.getApiBaseUrl()}/openai/v1/responses?api-version=${
-        this.config.apiVersion || AZURE_RESPONSES_API_VERSION
-      }`;
+      const version = this.config.apiVersion || AZURE_RESPONSES_API_VERSION;
+      const base = `${this.getApiBaseUrl()}/openai/v1/responses`;
+      const url = version === 'v1' ? base : `${base}?api-version=${version}`;
 
-      ({ data, cached, status, statusText } = await fetchWithCache(
+      ({ data, cached, status, statusText, latencyMs } = await fetchWithCache(
         url,
         {
           method: 'POST',
@@ -365,6 +445,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
             ...this.config.headers,
           },
           body: JSON.stringify(body),
+          ...(signal && { signal }),
         },
         timeout,
         'json',
@@ -372,6 +453,14 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
       ));
 
       if (status < 200 || status >= 300) {
+        const error = (data as { error?: { code?: string; message?: string } })?.error;
+        if (this.isDefaultTextProvider && status === 400 && error?.code === 'content_filter') {
+          return {
+            output: error.message || 'Content filtered by Azure',
+            finishReason: 'content_filter',
+            guardrails: { flagged: true, flaggedInput: true, flaggedOutput: false },
+          };
+        }
         return {
           error: `API error: ${status} ${statusText}\n${
             typeof data === 'string' ? data : JSON.stringify(data)
@@ -379,6 +468,18 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
         };
       }
     } catch (err) {
+      if (isCallerAbortError(err, signal)) {
+        throw err;
+      }
+      if (err instanceof HttpRateLimitError) {
+        return {
+          error: formatRateLimitErrorMessage(err),
+          metadata: {
+            rateLimitKind: err.kind,
+            http: { status: err.status, statusText: err.statusText, headers: err.headers ?? {} },
+          },
+        };
+      }
       logger.error(`API call error: ${String(err)}`);
       return {
         error: `API call error: ${String(err)}`,
@@ -399,8 +500,14 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
       data,
       { ...body, model, cost, inputCost, outputCost },
       cached,
-      { multiAgent: body.multi_agent?.enabled === true },
+      {
+        multiAgent: body.multi_agent?.enabled === true,
+        suppressReasoningOutput: this.isDefaultTextProvider,
+      },
     );
+    if (latencyMs !== undefined) {
+      result.latencyMs = latencyMs;
+    }
     const responseUsage = (data as any)?.usage;
     const cachedInputTokens =
       responseUsage?.prompt_tokens_details?.cached_tokens ??
@@ -408,6 +515,8 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     if (!cached && result.tokenUsage && cachedInputTokens !== undefined) {
       result.tokenUsage.cached = cachedInputTokens;
     }
-    return result;
+    return this.isDefaultTextProvider
+      ? formatDefaultTextResult(result, body.text?.format?.type)
+      : result;
   }
 }
