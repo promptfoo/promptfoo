@@ -587,16 +587,8 @@ providers:
   - id: bedrock:openai.gpt-oss-120b
     config:
       region: 'us-west-2'
-      temperature: 0.7
       max_output_tokens: 1024
-      reasoning_effort: 'medium'
-      store: false
-  - id: bedrock:openai.gpt-oss-20b
-    config:
-      region: 'us-west-2'
-      temperature: 0.7
-      max_output_tokens: 1024
-      reasoning_effort: 'low'
+      reasoning_effort: medium
       store: false
   - id: bedrock:qwen.qwen3-coder-480b-a35b-v1:0
     config:
@@ -1275,20 +1267,9 @@ GPT OSS accepts `low`, `medium`, and `high`. Frontier models vary in the efforts
 
 #### Reasoning Output and `showThinking` (GPT OSS only)
 
-When invoked through `InvokeModel`, the open-weight models prepend their chain-of-thought
-wrapped in `<reasoning>...</reasoning>` before the final answer. This differs from OpenAI's
-first-party API, which hides chain-of-thought.
-
-By default promptfoo returns this output **verbatim**, so the reasoning stays visible to your
-assertions and red-team graders — an eval framework should not hide model-returned content by
-default. Use `showThinking` to transform it:
-
-- **`showThinking: false`** — strip the reasoning block so `output` is the clean final answer,
-  matching the [`openai:` providers](/docs/providers/openai/) (which hide chain-of-thought).
-- **`showThinking: true`** — surface the reasoning in the `Thinking: <reasoning>\n\n<answer>`
-  format the OpenAI chat provider uses.
-
-The frontier models return clean output already, so this option does not apply to them.
+On Runtime InvokeModel, GPT OSS may prepend a `<reasoning>...</reasoning>` block to its answer.
+Promptfoo preserves the original text by default. Set `showThinking: false` to assert on the final
+answer, or `showThinking: true` to format the block as `Thinking: <reasoning>\n\n<answer>`.
 
 :::note Codex on Bedrock
 

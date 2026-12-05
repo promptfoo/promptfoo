@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: 'OpenAI GPT-OSS Models via AWS Bedrock'
+description: 'GPT OSS on Bedrock Runtime InvokeModel'
 
 prompts:
   - |

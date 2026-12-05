@@ -29,6 +29,7 @@ export const awsProviderFactories: ProviderFactory[] = [
       const modelType = splits[1];
       const modelName = splits.slice(2).join(':');
       const textRoute = getBedrockTextRoute(providerPath);
+      const httpOptions = { ...providerOptions, id: providerOptions.id ?? providerPath };
 
       if (modelType === 'runtime') {
         const api = splits[2];
@@ -51,14 +52,9 @@ export const awsProviderFactories: ProviderFactory[] = [
         );
         const Provider =
           api === 'chat' ? BedrockRuntimeChatProvider : BedrockRuntimeResponsesProvider;
-        return new Provider(runtimeModel, {
-          ...providerOptions,
-          id: providerOptions.id ?? providerPath,
-        });
+        return new Provider(runtimeModel, httpOptions);
       }
 
-      // Mythos 5 requires Mantle's Messages endpoint. Both 5.1 models support
-      // Runtime, including an explicit Messages route with US/global profiles.
       const isLegacyType = modelType === 'converse' || modelType === 'completion';
       const bareModelName = splits.slice(1).join(':');
       if (textRoute && (bareModelName === 'xai.grok-4.7' || modelName === 'xai.grok-4.7')) {
@@ -146,10 +142,7 @@ export const awsProviderFactories: ProviderFactory[] = [
           const { createBedrockAnthropicMessagesProvider } = await import(
             '../bedrock/anthropicMessages'
           );
-          return createBedrockAnthropicMessagesProvider(anthropicModel, {
-            ...providerOptions,
-            id: providerOptions.id ?? providerPath,
-          });
+          return createBedrockAnthropicMessagesProvider(anthropicModel, httpOptions);
         }
       }
       if (modelType === 'messages') {
@@ -180,20 +173,14 @@ export const awsProviderFactories: ProviderFactory[] = [
           );
         }
         const { createBedrockOpenAiResponsesProvider } = await import('../bedrock/openaiResponses');
-        return createBedrockOpenAiResponsesProvider(textRoute.modelId, {
-          ...providerOptions,
-          id: providerOptions.id ?? providerPath,
-        });
+        return createBedrockOpenAiResponsesProvider(textRoute.modelId, httpOptions);
       }
       // Handle the OpenAI-compatible Chat Completions API on the mantle endpoint
       // (`bedrock:mantle:<id>`). Mantle uses its own model namespace, independent of
       // whether Runtime also offers the model through another API.
       if (modelType === 'mantle') {
         const { createBedrockMantleChatProvider } = await import('../bedrock/mantleChat');
-        return createBedrockMantleChatProvider(modelName, {
-          ...providerOptions,
-          id: providerOptions.id ?? providerPath,
-        });
+        return createBedrockMantleChatProvider(modelName, httpOptions);
       }
 
       // Handle Converse API
