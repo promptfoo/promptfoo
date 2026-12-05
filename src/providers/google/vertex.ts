@@ -11,6 +11,7 @@ import {
 import { fetchWithProxy } from '../../util/fetch/index';
 import { normalizeFinishReason } from '../../util/finishReason';
 import { loadYaml } from '../../util/yamlLoad';
+import { parseStructuredClaudeOutput } from '../anthropic/outputConfig';
 import {
   applyClaudeRegionalPremium,
   calculateAnthropicCost,
@@ -52,7 +53,7 @@ import {
   hasGoogleSearchTool,
   isNonCandidateStreamChunk,
   loadCredentials,
-  loadVertexClaudeTools,
+  loadVertexClaudeOptions,
   mergeGoogleCompletionOptions,
   mergeGoogleRequestTools,
   mergeParts,
@@ -485,11 +486,20 @@ export class VertexChatProvider extends GoogleGenericProvider {
     });
     const requestedThinkingConfig: ClaudeThinkingConfig | undefined =
       effectiveConfig.thinking || (thinking as ClaudeThinkingConfig | undefined);
-    const effort = effectiveConfig.effort;
+    const { outputConfig, processedTools, requiredBetaFeatures } = await loadVertexClaudeOptions(
+      this.config,
+      promptConfig,
+      context?.vars,
+      (fromPrompt, load) =>
+        cliState.withBasePath(
+          (fromPrompt ? promptBasePath : this.config.basePath) ?? cliState.basePath,
+          load,
+        ),
+    );
     const thinkingConfig: ClaudeThinkingConfig | undefined = normalizeClaudeThinkingConfig(
       this.modelName,
       requestedThinkingConfig,
-      effort,
+      outputConfig?.effort,
       { allowGenerationFallback },
     );
     // Thinking shares the max_tokens budget with the answer, and Opus 5 thinks even with no
@@ -511,11 +521,6 @@ export class VertexChatProvider extends GoogleGenericProvider {
       logger.warn(warning);
     }
 
-    const toolsBasePath = promptConfig?.tools === undefined ? this.config.basePath : promptBasePath;
-    const { processedTools, requiredBetaFeatures } = await cliState.withBasePath(
-      toolsBasePath ?? cliState.basePath,
-      () => loadVertexClaudeTools(effectiveConfig.tools, context?.vars),
-    );
     const { toolChoice, warning: toolChoiceWarning } = resolveClaudeToolChoice(
       this.modelName,
       thinkingConfig,
@@ -536,10 +541,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
       ...(effectiveConfig.stop_sequences?.length
         ? { stop_sequences: effectiveConfig.stop_sequences }
         : {}),
-      // Claude on Vertex accepts output_config.effort the same way the Anthropic API does;
-      // without this an `effort` in config was silently dropped and every request ran at the
-      // service default, quietly invalidating effort sweeps.
-      ...(effort ? { output_config: { effort } } : {}),
+      ...(outputConfig && { output_config: outputConfig }),
       messages: extractedMessages as ClaudeRequest['messages'],
     };
 
@@ -620,7 +622,14 @@ export class VertexChatProvider extends GoogleGenericProvider {
         };
       }
 
-      const output = outputFromMessage(data as any, showThinking);
+      let output = outputFromMessage(data as any, showThinking);
+      if (outputConfig?.format?.type === 'json_schema') {
+        try {
+          output = parseStructuredClaudeOutput(data, output);
+        } catch (err) {
+          logger.warn(`Failed to parse Vertex Claude structured output as JSON: ${String(err)}`);
+        }
+      }
       // Says why an empty completion is empty (e.g. `length` when thinking used up max_tokens).
       const finishReason = normalizeFinishReason(data.stop_reason);
 

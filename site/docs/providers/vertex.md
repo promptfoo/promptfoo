@@ -775,6 +775,26 @@ The Claude adapter sends non-streaming Messages requests to Vertex `rawPredict`.
 
 Prompt-level `config` overrides provider defaults for generation settings such as `max_tokens` (`maxOutputTokens`), `effort`, `thinking`, and `stop_sequences` (`stopSequences`). To evaluate a tool call, set `tools` to a list of Anthropic tool definitions or OpenAI function definitions and use `tool_choice` to control selection. Promptfoo returns the Claude `tool_use` block as JSON text for assertions. See [Claude tool configuration](./anthropic.md#tool-calling).
 
+For a schema-constrained answer, set `output_config.format`. Promptfoo parses the final JSON answer for assertions, even when Claude includes thinking blocks. Use `output_config.effort` to set reasoning depth alongside the format. Within one config, these fields take precedence over their `output_format` and `effort` aliases. A prompt can override either field and inherit the other. See [structured outputs on Google-managed Claude](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/structured-outputs).
+
+```yaml
+providers:
+  - id: vertex:claude-sonnet-4-6
+    config:
+      output_config:
+        effort: medium
+        format:
+          type: json_schema
+          schema:
+            type: object
+            properties:
+              city: { type: string }
+            required: [city]
+            additionalProperties: false
+```
+
+To reuse a JSON schema from disk, set `schema: file://schema.json` relative to the config that declares the format.
+
 For a Claude `search-rubric` grader on Vertex, set `tools: [{ type: web_search_20250305, name: web_search }]` in the grader's config. Check model availability and your organization's policy in [Google's Claude web search guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/web-search).
 
 ## Advanced Usage

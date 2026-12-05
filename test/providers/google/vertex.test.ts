@@ -3917,6 +3917,88 @@ describe('VertexChatProvider.callClaudeApi', () => {
     expect(inherited.output).toContain('reasoning');
   });
 
+  it('resolves native and aliased Claude output settings across scopes before loading schemas', async () => {
+    const schema = {
+      type: 'object',
+      properties: { city: { type: 'string' } },
+      required: ['city'],
+      additionalProperties: false,
+    };
+    const format = { type: 'json_schema', schema };
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(schema));
+    const request = mockVertexRequest({
+      content: [
+        { type: 'thinking', thinking: 'reasoning', signature: 'sig' },
+        { type: 'text', text: '{"city":"Pa' },
+        { type: 'text', text: 'ris"}' },
+      ],
+      stop_reason: 'end_turn',
+    });
+    const providerPath = path.resolve('provider');
+    const promptPath = path.resolve('prompt');
+    provider = new VertexChatProvider('claude-sonnet-5-5', {
+      config: {
+        basePath: providerPath,
+        effort: 'medium',
+        output_format: 'file://unused.json',
+        output_config: {
+          effort: 'low',
+          format: { type: 'json_schema', schema: 'file://provider.json' },
+        },
+        thinking: { type: 'disabled' },
+        showThinking: true,
+      },
+    });
+    const inherited = await provider.callApi('hello', {
+      prompt: { raw: 'hello', label: 'baseline', config: { basePath: promptPath } },
+      vars: {},
+    });
+    expect(fs.readFileSync).toHaveBeenCalledWith(
+      path.resolve(providerPath, 'provider.json'),
+      'utf8',
+    );
+    expect(request.mock.calls[0][0].data).toMatchObject({
+      output_config: { effort: 'low', format },
+      thinking: { type: 'between_tools' },
+    });
+    expect(inherited.output).toEqual({ city: 'Paris' });
+
+    const override = await provider.callApi('hello', {
+      vars: { filename: 'prompt.json' },
+      prompt: {
+        raw: 'hello',
+        label: 'override',
+        config: {
+          basePath: promptPath,
+          output_format: { type: 'json_schema', schema: 'file://{{ filename }}' },
+          output_config: { effort: 'max' },
+        },
+      },
+    });
+    expect(fs.readFileSync).toHaveBeenCalledWith(path.resolve(promptPath, 'prompt.json'), 'utf8');
+    expect(fs.readFileSync).not.toHaveBeenCalledWith(
+      path.resolve(providerPath, 'unused.json'),
+      'utf8',
+    );
+    const body = request.mock.calls[1][0].data;
+    expect(body.output_config).toEqual({ effort: 'max', format });
+    expect(body).not.toHaveProperty('thinking');
+    expect(override.output).toEqual({ city: 'Paris' });
+  });
+
+  it.each([
+    { text: '{"city":', stopReason: 'max_tokens' },
+    { text: '{"partial":true}', stopReason: 'refusal' },
+  ])('keeps structured answer text on $stopReason', async ({ text, stopReason }) => {
+    mockVertexRequest({ content: [{ type: 'text', text }], stop_reason: stopReason });
+    provider = new VertexChatProvider('claude-sonnet-4-6', {
+      config: {
+        output_format: { type: 'json_schema', schema: { type: 'object', properties: {} } },
+      },
+    });
+    expect((await provider.callApi('hello')).output).toBe(text);
+  });
+
   it('renders prompt tool files relative to their base path and returns a Claude tool call', async () => {
     const tool = {
       name: 'weather',
