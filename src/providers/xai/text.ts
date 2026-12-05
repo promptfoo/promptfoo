@@ -4,23 +4,17 @@ import { OpenAiResponsesProvider } from '../openai/responses';
 import { OpenAiChatOnlyRequestError, sharedChatOnlyOptions } from '../openai/routing';
 import { validateFunctionCall } from '../openai/util';
 import { serializeProvider } from '../serialization';
-import {
-  getOpenAIChatOutputLimitFromEnv,
-  getOpenAICompletionTokenLimitFromEnv,
-  withResponseCacheMetadata,
-} from '../shared';
+import { withResponseCacheMetadata } from '../shared';
 import {
   assertXAIServiceTier,
   calculateXAIUsageCost,
   createXAIProvider,
-  GROK_REASONING_EFFORT_MODELS,
-  GROK_REASONING_MODELS,
   getXAIChatApiUrl,
+  getXAIOutputLimit,
+  getXAIReasoningOption,
   getXAIRequestModel,
-  getXAIRequestOption,
   normalizeXAIConfig,
   omitUnsupportedXAISampling,
-  usesXAIChatLimitAliases,
   XAI_CHAT_MODELS,
 } from './chat';
 import { resolveXAIReasoning } from './responses';
@@ -97,23 +91,7 @@ export class XAITextProvider extends OpenAiResponsesProvider {
     const config = { ...this.config, ...context?.prompt?.config };
     const model = getXAIRequestModel(this.modelName, config);
     const scopes = [context?.test?.options, context?.prompt?.config, this.config];
-    if (usesXAIChatLimitAliases(model, config)) {
-      return (
-        getXAIRequestOption(
-          ['max_output_tokens', 'max_completion_tokens', 'max_tokens'],
-          ...scopes,
-        ) ?? getOpenAIChatOutputLimitFromEnv()
-      );
-    }
-    // Older models selected a single Chat limit based on reasoning support.
-    const reasoning = GROK_REASONING_MODELS.includes(model);
-    const primary = reasoning ? 'max_completion_tokens' : 'max_tokens';
-    const fallback = reasoning ? 'max_tokens' : 'max_completion_tokens';
-    return (
-      getXAIRequestOption(['max_output_tokens', primary], ...scopes) ??
-      getXAIRequestOption(fallback, ...scopes) ??
-      (reasoning ? getOpenAICompletionTokenLimitFromEnv() : defaultLimit)
-    );
+    return getXAIOutputLimit(model, config, scopes, defaultLimit);
   }
 
   protected prepareResponsesInput(prompt: string) {
@@ -141,13 +119,11 @@ export class XAITextProvider extends OpenAiResponsesProvider {
 
     const model = getXAIRequestModel(this.modelName, config);
     const scopes = [context?.test?.options, context?.prompt?.config, this.config];
-    const effort = getXAIRequestOption(
-      GROK_REASONING_EFFORT_MODELS.includes(model)
-        ? ['reasoning', 'reasoning_effort']
-        : 'reasoning',
-      ...scopes,
+    const reasoning = resolveXAIReasoning(
+      model,
+      getXAIReasoningOption(model, scopes),
+      context?.vars,
     );
-    const reasoning = resolveXAIReasoning(model, effort, context?.vars);
 
     const request = await super.getOpenAiBody(prompt, context, options);
     const { body } = request;

@@ -197,6 +197,31 @@ describe('XAIResponsesProvider', () => {
       },
     );
 
+    it.each([
+      ['grok-4.7', {}, '[{"role":"user","name":"Alice","content":"hello"}]'],
+      ['grok-4.3', { seed: 5 }, 'hello'],
+    ] as const)(
+      'keeps Responses options when %s switches to Chat',
+      async (model, settings, raw) => {
+        const provider = createXAITextProvider(model, {
+          config: {
+            apiKey: 'test-key',
+            max_output_tokens: 30,
+            reasoning: { effort: 'low' },
+            ...settings,
+          },
+        });
+        const prompt = { label: 'test', raw, config: { reasoning: { effort: 'high' } } };
+        await provider.callApi(raw, { vars: {}, prompt });
+        const [url, request] = mockFetchWithCache.mock.calls[0];
+        expect(url).toBe('https://api.x.ai/v1/chat/completions');
+        const body = JSON.parse(request.body);
+        expect(body).toMatchObject({ max_completion_tokens: 30, reasoning_effort: 'high' });
+        expect(body).not.toHaveProperty('max_output_tokens');
+        expect(body).not.toHaveProperty('reasoning');
+      },
+    );
+
     it('rejects an invalid migrated effort without issuing a request', async () => {
       const result = await create({ reasoning_effort: 'none' }).callApi('hello');
       expect(result.error).toMatch(/grok-4.7 does not support reasoning.effort/);

@@ -8,6 +8,7 @@ import { serializeProvider } from '../serialization';
 import {
   clampCachedTokens,
   getOpenAIChatOutputLimitFromEnv,
+  getOpenAICompletionTokenLimitFromEnv,
   resolveDirectTestVariable,
   throwIfAborted,
 } from '../shared';
@@ -815,7 +816,39 @@ export function getXAIRequestModel(modelName: string, config?: { passthrough?: o
   return typeof model === 'string' ? model : modelName;
 }
 
-export function usesXAIChatLimitAliases(model: string, config: { passthrough?: object }): boolean {
+export function getXAIOutputLimit(
+  model: string,
+  config: { passthrough?: object },
+  scopes: (object | undefined)[],
+  defaultLimit?: number,
+) {
+  if (usesXAIChatLimitAliases(model, config)) {
+    return (
+      getXAIRequestOption(
+        ['max_output_tokens', 'max_completion_tokens', 'max_tokens'],
+        ...scopes,
+      ) ?? getOpenAIChatOutputLimitFromEnv()
+    );
+  }
+  // Older models selected a single Chat limit based on reasoning support.
+  const reasoning = GROK_REASONING_MODELS.includes(model);
+  const primary = reasoning ? 'max_completion_tokens' : 'max_tokens';
+  const fallback = reasoning ? 'max_tokens' : 'max_completion_tokens';
+  return (
+    getXAIRequestOption(['max_output_tokens', primary], ...scopes) ??
+    getXAIRequestOption(fallback, ...scopes) ??
+    (reasoning ? getOpenAICompletionTokenLimitFromEnv() : defaultLimit)
+  );
+}
+
+export function getXAIReasoningOption(model: string, scopes: (object | undefined)[]) {
+  return getXAIRequestOption(
+    GROK_REASONING_EFFORT_MODELS.includes(model) ? ['reasoning', 'reasoning_effort'] : 'reasoning',
+    ...scopes,
+  ) as { effort?: unknown } | undefined;
+}
+
+function usesXAIChatLimitAliases(model: string, config: { passthrough?: object }): boolean {
   return (
     model === 'grok-4.7' ||
     GROK_BUILD_CHAT_MODELS.has(model) ||
@@ -908,76 +941,60 @@ class XAIProvider extends OpenAiChatCompletionProvider {
   async getOpenAiBody(prompt: string, context?: any, callApiOptions?: any) {
     const config = { ...this.config, ...context?.prompt?.config };
     const model = getXAIRequestModel(this.modelName, config);
-    const usesGrok47 = model === 'grok-4.7';
-    const usesPassthroughReasoningModel =
-      typeof config.passthrough?.model === 'string' && GROK_REASONING_MODELS.includes(model);
-    const testOptions = context?.test?.options;
-    let effort: string | undefined;
-    if (usesGrok47) {
-      effort = resolveGrok47ReasoningEffort(
-        getXAIRequestOption('reasoning_effort', testOptions, context?.prompt?.config, this.config),
-        context?.vars,
-      );
-      validateXAIReasoningEffort(model, effort, 'reasoning_effort');
-    }
+    const scopes = [context?.test?.options, context?.prompt?.config, this.config];
+    const supportsEffort = GROK_REASONING_EFFORT_MODELS.includes(model);
+    const scopedEffort =
+      supportsEffort &&
+      (model === 'grok-4.7' ||
+        typeof config.passthrough?.model === 'string' ||
+        getXAIRequestOption('reasoning', ...scopes) !== undefined);
+    const configuredEffort = scopedEffort
+      ? getXAIReasoningOption(model, scopes)?.effort
+      : undefined;
+    const effort =
+      model === 'grok-4.7'
+        ? resolveGrok47ReasoningEffort(configuredEffort, context?.vars)
+        : renderVarsInObject(configuredEffort, context?.vars);
+
     const result = await super.getOpenAiBody(prompt, context, callApiOptions);
-
-    // Ensure we have a valid result
-    if (!result || !result.body) {
-      return result;
-    }
-
-    assertXAIServiceTier(result.body.service_tier);
-
-    if (usesGrok47) {
-      if (effort === undefined) {
-        delete result.body.reasoning_effort;
-      } else {
-        Object.assign(result.body, { reasoning_effort: effort });
-      }
-    } else if (usesPassthroughReasoningModel && GROK_REASONING_EFFORT_MODELS.includes(model)) {
-      const configuredEffort = getXAIRequestOption(
-        'reasoning_effort',
-        testOptions,
-        context?.prompt?.config,
-        this.config,
-      );
-      const resolvedEffort =
-        configuredEffort == null ? undefined : renderVarsInObject(configuredEffort, context?.vars);
-      if (resolvedEffort === undefined) {
-        delete result.body.reasoning_effort;
-      } else {
-        Object.assign(result.body, { reasoning_effort: resolvedEffort });
+    const { body } = result;
+    assertXAIServiceTier(body.service_tier);
+    if (scopedEffort) {
+      delete body.reasoning;
+      delete body.reasoning_effort;
+      if (effort != null) {
+        Object.assign(body, { reasoning_effort: effort });
       }
     }
-    if (usesXAIChatLimitAliases(model, config)) {
-      const tokenLimit =
-        getXAIRequestOption(
-          ['max_completion_tokens', 'max_tokens'],
-          testOptions,
-          context?.prompt?.config,
-          this.config,
-        ) ?? getOpenAIChatOutputLimitFromEnv();
-      delete result.body.max_tokens;
-      delete result.body.max_completion_tokens;
-      if (tokenLimit !== undefined) {
-        const key = GROK_BUILD_CHAT_MODELS.has(model) ? 'max_tokens' : 'max_completion_tokens';
-        Object.assign(result.body, { [key]: tokenLimit });
+    if (
+      usesXAIChatLimitAliases(model, config) ||
+      getXAIRequestOption('max_output_tokens', ...scopes) !== undefined
+    ) {
+      const limit = getXAIOutputLimit(model, config, scopes);
+      delete body.max_output_tokens;
+      delete body.max_tokens;
+      delete body.max_completion_tokens;
+      if (limit !== undefined) {
+        const key =
+          GROK_REASONING_MODELS.includes(model) && !GROK_BUILD_CHAT_MODELS.has(model)
+            ? 'max_completion_tokens'
+            : 'max_tokens';
+        Object.assign(body, { [key]: limit });
       }
     }
 
-    omitUnsupportedXAISampling(model, result.body);
-    validateXAIReasoningEffort(model, result.body.reasoning_effort, 'reasoning_effort');
+    omitUnsupportedXAISampling(model, body);
+    validateXAIReasoningEffort(model, body.reasoning_effort, 'reasoning_effort');
 
     // Filter reasoning_effort for models that don't support it
-    if (!GROK_REASONING_EFFORT_MODELS.includes(model) && result.body.reasoning_effort) {
-      delete result.body.reasoning_effort;
+    if (!supportsEffort && body.reasoning_effort) {
+      delete body.reasoning_effort;
     }
 
     // Handle search parameters (Live Search)
     const searchParams = config.search_parameters;
     if (searchParams) {
-      result.body.search_parameters = renderVarsInObject(searchParams, context?.vars);
+      body.search_parameters = renderVarsInObject(searchParams, context?.vars);
     }
 
     // Note: xAI Agent Tools (web_search, x_search, code_execution, etc.) require
