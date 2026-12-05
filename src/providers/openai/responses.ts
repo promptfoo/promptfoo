@@ -19,6 +19,7 @@ import { renderVarsInObject } from '../../util/index';
 import { isSecretField, sanitizeUrl } from '../../util/sanitizer';
 import { sleep } from '../../util/time';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
+import { hasResponsesSearchTool } from '../nativeSearch';
 import {
   calculateOpenRouterResponseCost,
   getOpenRouterBillingMetadata,
@@ -741,6 +742,14 @@ async function coalesceBackgroundResponse(
 }
 
 export class OpenAiResponsesProvider extends OpenAiGenericProvider {
+  getImageInputFormat(): 'responses' {
+    return 'responses';
+  }
+
+  hasWebSearchCapability(): boolean {
+    return hasResponsesSearchTool(this.config, this.getGenAISystem());
+  }
+
   private functionCallbackHandler = new FunctionCallbackHandler();
   private processor: ResponsesProcessor;
   private readonly backgroundCacheScope = `provider:${++nextBackgroundProviderScope}`;

@@ -115,7 +115,7 @@ describe('xAI Chat Provider', () => {
       expect(provider.config.max_tokens).toBe(100);
     });
 
-    it('stores originalConfig during initialization', () => {
+    it('keeps nested settings in the effective config', () => {
       const config = {
         config: {
           search_parameters: { mode: 'test' },
@@ -123,7 +123,7 @@ describe('xAI Chat Provider', () => {
         },
       };
       const provider = createXAIProvider('xai:grok-2', { config }) as any;
-      expect(provider.originalConfig).toEqual(config.config);
+      expect(provider.config).toMatchObject(config.config);
     });
   });
 
@@ -361,7 +361,7 @@ describe('xAI Chat Provider', () => {
         },
       }) as any;
 
-      expect(providerWithParams.originalConfig.search_parameters).toEqual(searchParams);
+      expect(providerWithParams.config.search_parameters).toEqual(searchParams);
     });
   });
 

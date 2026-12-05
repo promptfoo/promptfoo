@@ -809,10 +809,12 @@ export function getXAIRequestOption(
 }
 
 class XAIProvider extends OpenAiChatCompletionProvider {
-  private originalConfig?: XAIConfig;
-
   protected get apiKey(): string | undefined {
     return this.config?.apiKey;
+  }
+
+  hasWebSearchCapability(): boolean {
+    return (this.config as XAIConfig).search_parameters?.mode === 'on';
   }
 
   protected isReasoningModel(): boolean {
@@ -906,7 +908,7 @@ class XAIProvider extends OpenAiChatCompletionProvider {
     }
 
     // Handle search parameters (Live Search)
-    const searchParams = this.originalConfig?.search_parameters;
+    const searchParams = config.search_parameters;
     if (searchParams) {
       result.body.search_parameters = renderVarsInObject(searchParams, context?.vars);
     }
@@ -933,9 +935,6 @@ class XAIProvider extends OpenAiChatCompletionProvider {
           (xaiConfig?.region ? `https://${xaiConfig.region}.api.x.ai/v1` : 'https://api.x.ai/v1'),
       },
     });
-
-    // Store the original config for later use
-    this.originalConfig = xaiConfig;
   }
 
   id(): string {

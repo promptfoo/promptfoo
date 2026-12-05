@@ -1,8 +1,7 @@
 import logger from '../logger';
 import { DEFAULT_WEB_SEARCH_PROMPT } from '../prompts/grading';
-import { DEFAULT_ANTHROPIC_MODEL } from '../providers/anthropic/defaults';
-import { getDefaultProviders } from '../providers/defaults';
-import { hasWebSearchCapability, loadWebSearchProvider } from '../providers/webSearchUtils';
+import { getDefaultWebSearchProvider } from '../providers/defaults';
+import { hasWebSearchCapability } from '../providers/webSearchUtils';
 import { extractFirstJsonObject } from '../util/json';
 import { callProviderWithContext, getGradingProvider } from './providers';
 import { loadRubricPrompt, renderLlmRubricPrompt } from './rubric';
@@ -32,45 +31,21 @@ export async function matchesSearchRubric(
     );
   }
 
-  // Search rubric assertion is like llm-rubric but with web search capabilities
-  const defaultProviders = await getDefaultProviders();
-  const defaultSearchProviders = [
-    defaultProviders.webSearchProvider,
-    defaultProviders.llmRubricProvider,
-    defaultProviders.gradingProvider,
-  ];
-  const configuredProvider = grading.provider
+  const configured = grading.provider
     ? await getGradingProvider('text', grading.provider, null)
     : null;
+  const searchProvider = hasWebSearchCapability(configured)
+    ? configured
+    : await getDefaultWebSearchProvider();
 
-  let searchProvider =
-    configuredProvider || defaultSearchProviders.find((provider) => Boolean(provider));
-
-  // Prefer a known web-search default over a configured/default text grader that lacks search.
-  if (!hasWebSearchCapability(searchProvider)) {
-    const webSearchDefault = defaultSearchProviders.find((provider) =>
-      hasWebSearchCapability(provider),
-    );
-    if (webSearchDefault) {
-      searchProvider = webSearchDefault;
-    }
-  }
-
-  // Check if current provider has web search, if not try to load one
-  if (!hasWebSearchCapability(searchProvider)) {
-    // Try to load a provider with web search capabilities
-    // For search-rubric assertion, prefer Anthropic first (pass true)
-    const webSearchProvider = await loadWebSearchProvider(true);
-    if (webSearchProvider) {
-      searchProvider = webSearchProvider;
-    }
-  }
-
-  // Ensure we have a provider with web search capabilities
-  if (!searchProvider || !hasWebSearchCapability(searchProvider)) {
+  if (!searchProvider) {
     throw new Error(
-      'search-rubric assertion requires a grading provider with web search capabilities. ' +
-        `Use --grader with a web search provider (e.g., anthropic:messages:${DEFAULT_ANTHROPIC_MODEL}, openai:responses:gpt-6-luna with web_search configured, perplexity:sonar) or configure one in defaultTest.options.provider`,
+      'search-rubric requires a search-enabled grader. Configure defaultTest.options.provider with a search tool or set credentials for a supported service. See https://www.promptfoo.dev/docs/configuration/expected-outputs/model-graded/search-rubric/#grading-providers',
+    );
+  }
+  if (configured && searchProvider !== configured) {
+    logger.warn(
+      '[search-rubric] Using the fallback search grader because the configured grader has no recognized web search capability. Check metadata.searchProvider for the selected grader.',
     );
   }
 
