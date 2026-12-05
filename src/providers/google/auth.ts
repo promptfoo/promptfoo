@@ -9,7 +9,7 @@
  * 2. VERTEX_API_KEY (Vertex mode only)
  * 3. GOOGLE_API_KEY (primary - Python SDK alignment)
  * 4. GEMINI_API_KEY (secondary)
- * 5. PALM_API_KEY and GOOGLE_GENERATIVE_AI_API_KEY (AI Studio aliases)
+ * 5. PALM_API_KEY (legacy)
  */
 
 import { getEnvOverrides, getEnvString, getProviderEnvString } from '../../envars';
@@ -127,12 +127,7 @@ export interface ApiKeyResult {
   source: 'config' | 'VERTEX_API_KEY' | (typeof AI_STUDIO_API_KEYS)[number] | 'none';
 }
 
-export const AI_STUDIO_API_KEYS = [
-  'GOOGLE_API_KEY',
-  'GEMINI_API_KEY',
-  'PALM_API_KEY',
-  'GOOGLE_GENERATIVE_AI_API_KEY',
-] as const;
+export const AI_STUDIO_API_KEYS = ['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'PALM_API_KEY'] as const;
 
 /**
  * Centralized authentication manager for Google AI providers.
@@ -165,7 +160,6 @@ export class GoogleAuthManager {
    * 3. GOOGLE_API_KEY (primary - Python SDK alignment)
    * 4. GEMINI_API_KEY (secondary)
    * 5. PALM_API_KEY (legacy)
-   * 6. GOOGLE_GENERATIVE_AI_API_KEY
    *
    * @param config - Provider configuration
    * @param env - Environment overrides

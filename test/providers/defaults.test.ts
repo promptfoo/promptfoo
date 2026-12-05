@@ -84,7 +84,7 @@ describe('Provider override tests', () => {
     mockProcessEnv({ GEMINI_API_KEY: undefined });
     mockProcessEnv({ GOOGLE_API_KEY: undefined });
     mockProcessEnv({ PALM_API_KEY: undefined });
-    mockProcessEnv({ GOOGLE_GENERATIVE_AI_API_KEY: undefined, VERTEX_API_KEY: undefined });
+    mockProcessEnv({ VERTEX_API_KEY: undefined });
     mockProcessEnv({ AZURE_OPENAI_API_KEY: undefined });
     mockProcessEnv({ AZURE_API_KEY: undefined });
     mockProcessEnv({ AZURE_DEPLOYMENT_NAME: undefined });
@@ -618,9 +618,9 @@ describe('Provider override tests', () => {
   });
 
   describe('Google AI Studio provider selection', () => {
-    it('uses a scoped native Gemini alias for all AI Studio defaults', async () => {
+    it('uses a scoped Gemini alias for all AI Studio defaults', async () => {
       mockProcessEnv({ GOOGLE_API_KEY: 'ambient' });
-      const defaults = await getDefaultProviders({ GOOGLE_GENERATIVE_AI_API_KEY: 'scoped' });
+      const defaults = await getDefaultProviders({ GEMINI_API_KEY: 'scoped' });
       expect((defaults.gradingProvider as AIStudioChatProvider).getApiKey()).toBe('scoped');
       expect((defaults.embeddingProvider as AIStudioEmbeddingProvider).getApiKey()).toBe('scoped');
       expect(hasGoogleDefaultCredentials).not.toHaveBeenCalled();

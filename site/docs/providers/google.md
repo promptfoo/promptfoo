@@ -63,7 +63,7 @@ providers:
       apiKey: your_api_key_here
 ```
 
-Promptfoo detects `GOOGLE_API_KEY`, `GEMINI_API_KEY`, the legacy `PALM_API_KEY`, and `GOOGLE_GENERATIVE_AI_API_KEY` in that order within each environment scope. Use an environment variable to keep your key out of version control.
+For AI Studio text and embeddings, Promptfoo detects `GOOGLE_API_KEY`, `GEMINI_API_KEY`, and the legacy `PALM_API_KEY` in that order within each environment scope. Use an environment variable to keep your key out of version control.
 
 If you need to explicitly reference an environment variable in your config, use Nunjucks template syntax:
 
