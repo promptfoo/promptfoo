@@ -2,7 +2,6 @@ import { parseDataUrl } from '../../util/dataUrl';
 import {
   calculateCost as calculateCostBase,
   type ModelCost,
-  type OpenAITool,
   parseToolCallArguments,
   transformToolChoice,
   transformTools,
@@ -10,6 +9,7 @@ import {
 import type Anthropic from '@anthropic-ai/sdk';
 
 import type { TokenUsage } from '../../types/index';
+import type { OpenAITool } from '../shared';
 import type {
   AnthropicToolConfig,
   ClaudeEffort,
