@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCache } from '../../../src/cache';
+import { clearCache, enableCache } from '../../../src/cache';
 import {
   AnthropicLlmRubricProvider,
   DEFAULT_ANTHROPIC_MODEL,
@@ -64,94 +64,95 @@ describe('Anthropic Default Providers', () => {
     let provider: AnthropicLlmRubricProvider;
 
     beforeEach(() => {
-      provider = new AnthropicLlmRubricProvider('claude-3-5-sonnet-20241022');
+      provider = new AnthropicLlmRubricProvider(DEFAULT_ANTHROPIC_MODEL);
     });
 
-    it('should initialize with forced tool configuration', () => {
-      expect(provider.modelName).toBe('claude-3-5-sonnet-20241022');
-      expect(provider.config.tool_choice).toEqual({ type: 'tool', name: 'grade_output' });
-    });
-
-    it('should call API and parse the result correctly', async () => {
-      const mockApiResponse = {
-        output: JSON.stringify({
-          type: 'tool_use',
-          id: 'test-id',
-          name: 'grade_output',
-          input: createPassingGrade(0.85, 'The output meets the criteria.'),
-        }),
-      };
-
-      vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue(mockApiResponse);
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result).toEqual({
-        output: {
-          pass: true,
-          score: 0.85,
-          reason: 'The output meets the criteria.',
+    it('passes grading context and options without target prompt config', async () => {
+      const call = vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue({});
+      const prompt = { raw: 'Test prompt', label: 'Grader' };
+      const context = { vars: { name: 'example' }, testIdx: 1, prompt };
+      const options = { abortSignal: new AbortController().signal };
+      await provider.callApi(
+        prompt.raw,
+        {
+          ...context,
+          prompt: { ...prompt, config: { tools: [], showThinking: true } },
         },
+        options,
+      );
+
+      expect(call).toHaveBeenCalledWith(prompt.raw, context, options);
+    });
+
+    const grade = createPassingGrade(0.85, 'The output meets the criteria.');
+    const gradeCall = { type: 'tool_use', id: 'grade-id', name: 'grade_output', input: grade };
+    it('reads the grade from the native tool call alongside thinking and text', async () => {
+      const create = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
+        content: [
+          { type: 'thinking', thinking: 'Checking the criteria.', signature: 'signature' },
+          { type: 'redacted_thinking', data: 'redacted' },
+          { type: 'text', text: 'Here is the grade.' },
+          gradeCall,
+        ],
+        stop_reason: 'tool_use',
+        usage: { input_tokens: 10, output_tokens: 20 },
+      } as Anthropic.Messages.Message);
+
+      await expect(provider.callApi('Grade this output')).resolves.toMatchObject({
+        output: grade,
+        tokenUsage: { prompt: 10, completion: 20, total: 30 },
+        cost: expect.any(Number),
+        finishReason: 'tool_calls',
+      });
+      expect(create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: DEFAULT_ANTHROPIC_MODEL,
+          tool_choice: { type: 'tool', name: 'grade_output' },
+        }),
+        expect.anything(),
+      );
+    });
+
+    it.each([
+      [JSON.stringify(gradeCall), { output: grade }],
+      [JSON.stringify(grade), { error: expect.stringContaining('expected a grade_output') }],
+      ['bad JSON', { error: expect.stringContaining('invalid JSON') }],
+    ] as const)('validates legacy cached rubric output %s', async (serialized, expected) => {
+      enableCache();
+      vi.spyOn(provider as any, 'getCachedResponse').mockResolvedValue(serialized);
+      await expect(provider.callApi('Grade this output')).resolves.toMatchObject({
+        cached: true,
+        ...expected,
       });
     });
 
-    it.each([undefined, true])(
-      'should parse grades with thinking blocks when showThinking is %s',
-      async (showThinking) => {
-        const provider = new AnthropicLlmRubricProvider(DEFAULT_ANTHROPIC_MODEL, {
-          config: showThinking === undefined ? {} : { showThinking },
-        });
-        const grade = createPassingGrade(0.85, 'The output meets the criteria.');
-        const create = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-          content: [
-            { type: 'thinking', thinking: 'Checking the criteria.', signature: 'signature' },
-            { type: 'redacted_thinking', data: 'redacted' },
-            { type: 'tool_use', id: 'grade-id', name: 'grade_output', input: grade },
-          ],
-          stop_reason: 'tool_use',
+    it('stops before dispatch when cancelled', async () => {
+      const create = vi.spyOn(provider.anthropic.messages, 'create');
+      const response = await provider.callApi('Grade this output', undefined, {
+        abortSignal: AbortSignal.abort(),
+      });
+      expect(response.error).toBe('Operation aborted');
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['refusal', [gradeCall], 'Content refused'],
+      ['tool_use', [{ ...gradeCall, name: 'other' }], 'expected a grade_output'],
+      ['tool_use', [gradeCall, gradeCall], 'expected a grade_output'],
+      ['end_turn', [{ type: 'text', text: JSON.stringify(gradeCall) }], 'expected a grade_output'],
+    ])(
+      'reports a grading error and preserves usage for %s with %o',
+      async (stop_reason, content, error) => {
+        vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
+          stop_reason,
+          content,
           usage: { input_tokens: 10, output_tokens: 20 },
         } as Anthropic.Messages.Message);
-
-        await expect(provider.callApi('Grade this output')).resolves.toEqual({ output: grade });
-        expect(create).toHaveBeenCalledWith(
-          expect.objectContaining({
-            model: DEFAULT_ANTHROPIC_MODEL,
-            tool_choice: { type: 'tool', name: 'grade_output' },
-          }),
-          expect.anything(),
-        );
+        await expect(provider.callApi('Grade this output')).resolves.toMatchObject({
+          error: expect.stringContaining(error),
+          tokenUsage: { total: 30 },
+        });
       },
     );
-
-    it('should handle non-string API response', async () => {
-      const mockApiResponse = {
-        output: { confession: 'I am not a string' },
-      };
-
-      vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue(mockApiResponse);
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Anthropic LLM rubric grader - malformed non-string output');
-    });
-
-    it('should handle malformed API response', async () => {
-      const mockApiResponse = {
-        output: 'Invalid JSON',
-      };
-
-      vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue(mockApiResponse);
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Anthropic LLM rubric grader - invalid JSON');
-    });
-
-    it('should handle API errors', async () => {
-      const mockError = new Error('API Error');
-      vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockRejectedValue(mockError);
-
-      await expect(provider.callApi('Test prompt')).rejects.toThrow('API Error');
-    });
   });
 });
