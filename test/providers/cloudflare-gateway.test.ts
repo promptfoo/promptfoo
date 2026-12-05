@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCache, enableCache } from '../../src/cache';
+import { AnthropicMessagesProvider } from '../../src/providers/anthropic/messages';
 import {
   CloudflareGatewayAnthropicProvider,
   type CloudflareGatewayConfig,
@@ -10,14 +11,15 @@ import { loadApiProviders } from '../../src/providers/index';
 import { createChatCompletion } from '../factories/literalFixtures';
 import { mockProcessEnv } from '../util/utils';
 
+import type { AnthropicMessageOptions } from '../../src/providers/anthropic/types';
 import type { ProviderOptionsMap } from '../../src/types/index';
 
-const createAnthropicResponse = () => ({
+const createAnthropicResponse = (text = 'Test', model = 'claude-sonnet-4-20250514') => ({
   id: 'msg_123',
   type: 'message',
   role: 'assistant',
-  content: [{ type: 'text', text: 'Test' }],
-  model: 'claude-sonnet-4-20250514',
+  content: [{ type: 'text', text }],
+  model,
   stop_reason: 'end_turn',
   usage: { input_tokens: 5, output_tokens: 5 },
 });
@@ -381,25 +383,42 @@ describe('CloudflareGateway Provider', () => {
       expect(json.model).toBe('claude-sonnet-4-20250514');
     });
 
-    it('should construct correct gateway URL for Anthropic', async () => {
-      const provider = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-20250514', {
-        config: minimumConfig,
-      });
-
-      const responsePayload = createAnthropicResponse();
-      const mockResponse = {
-        ...defaultMockResponse,
-        text: vi.fn().mockResolvedValue(JSON.stringify(responsePayload)),
-        ok: true,
+    it('sends the same native Messages body and parses the same structured answer as direct Claude', async () => {
+      const model = 'claude-sonnet-5';
+      const schema = {
+        type: 'object' as const,
+        properties: { answer: { type: 'string' } },
+        required: ['answer'],
+        additionalProperties: false as const,
       };
-      mockFetch.mockResolvedValue(mockResponse);
-
-      await provider.callApi('Test prompt');
-
-      expect(mockFetch).toHaveBeenCalledWith(
-        'https://gateway.ai.cloudflare.com/v1/testAccountId/testGatewayId/anthropic/v1/messages',
-        expect.any(Object),
+      const config = {
+        apiKey: minimumConfig.apiKey,
+        apiBaseUrl: 'https://api.anthropic.com',
+        tools: [{ name: 'lookup', input_schema: schema }],
+        thinking: { type: 'adaptive' },
+        effort: 'low',
+        stop_sequences: ['END'],
+        output_format: { type: 'json_schema', schema },
+      } satisfies AnthropicMessageOptions;
+      const direct = new AnthropicMessagesProvider(model, { config });
+      const gateway = createCloudflareGatewayProvider(`cloudflare-gateway:anthropic:${model}`, {
+        config: { ...minimumConfig, ...config, cfAigToken: 'gateway-token' },
+      });
+      mockFetch.mockImplementation(async () =>
+        Response.json(createAnthropicResponse('{"answer":"hello"}', model)),
       );
+
+      for (const provider of [direct, gateway]) {
+        expect((await provider.callApi('Answer the question')).output).toEqual({ answer: 'hello' });
+      }
+      const [[, directRequest], [url, gatewayRequest]] = mockFetch.mock.calls;
+      expect(JSON.parse(gatewayRequest.body)).toEqual(JSON.parse(directRequest.body));
+      expect(url).toBe(
+        'https://gateway.ai.cloudflare.com/v1/testAccountId/testGatewayId/anthropic/v1/messages',
+      );
+      const headers = new Headers(gatewayRequest.headers);
+      expect(headers.get('cf-aig-authorization')).toBe('Bearer gateway-token');
+      expect(headers.get('x-api-key')).toBe(config.apiKey);
     });
 
     it('does not forward scoped Anthropic gateway credentials to Cloudflare', async () => {

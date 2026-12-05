@@ -14,7 +14,7 @@ description: Route AI requests through Cloudflare AI Gateway for caching, rate l
 - **Logging** - Monitor requests and responses
 - **Fallback** - Configure fallback providers for reliability
 
-The `cloudflare-gateway` provider routes promptfoo evals through Cloudflare AI Gateway using the chat protocols listed below. Cloudflare also offers an OpenAI-compatible account API for supported models.
+Promptfoo uses Claude Messages for the `anthropic` gateway route and OpenAI Chat Completions for the other supported routes. Cloudflare also offers an OpenAI-compatible account API for supported models.
 
 ## Provider Format
 
@@ -54,21 +54,14 @@ export GROQ_API_KEY=your_groq_key
 
 ### Using BYOK (Bring Your Own Keys)
 
-If you've configured [BYOK in Cloudflare](https://developers.cloudflare.com/ai-gateway/configuration/bring-your-own-keys/), you can omit provider API keys entirely. Cloudflare will use the keys stored in your gateway configuration.
+For an OpenAI key stored in Cloudflare, set `apiKeyRequired: false` and authenticate the gateway with `CF_AIG_TOKEN`. Promptfoo reads your account and gateway IDs from the environment. [Bring Your Own Keys](https://developers.cloudflare.com/ai-gateway/configuration/bring-your-own-keys/)
 
 ```yaml
 providers:
-  # No OPENAI_API_KEY needed - Cloudflare uses stored key
   - id: cloudflare-gateway:openai:gpt-5.2
     config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
-      cfAigToken: '{{env.CF_AIG_TOKEN}}'
+      apiKeyRequired: false
 ```
-
-:::note
-BYOK works best with OpenAI-compatible providers. Anthropic requires an API key because the SDK mandates it.
-:::
 
 ### Authenticated Gateways
 
@@ -129,6 +122,20 @@ AWS Bedrock request signing is not implemented by the `cloudflare-gateway` adapt
 | `gatewayIdEnvar`  | string | Custom environment variable for gateway ID (default: `CLOUDFLARE_GATEWAY_ID`) |
 | `cfAigToken`      | string | Optional gateway authentication token                                         |
 | `cfAigTokenEnvar` | string | Custom environment variable for gateway token (default: `CF_AIG_TOKEN`)       |
+
+### Claude Messages
+
+To route an existing Claude evaluation through Cloudflare, set the provider ID to `cloudflare-gateway:anthropic:<model>` and keep the model's `config`. Promptfoo uses the same Messages request body and response parser as direct Claude, including `tools`, `thinking`, `effort`, `stop_sequences`, and `output_format`. [Anthropic configuration](/docs/providers/anthropic)
+
+```yaml
+providers:
+  - id: cloudflare-gateway:anthropic:claude-sonnet-5
+    config:
+      thinking: { type: adaptive }
+      effort: low
+```
+
+Set `ANTHROPIC_API_KEY` for Claude and `CF_AIG_TOKEN` if the gateway requires authentication. Promptfoo sends the Claude key in `x-api-key` and the gateway token in `cf-aig-authorization`. [Runnable comparison](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-cloudflare/gateway)
 
 ### Azure OpenAI Configuration
 
@@ -196,20 +203,9 @@ prompts:
   - 'Explain {{topic}} in simple terms.'
 
 providers:
-  - id: cloudflare-gateway:openai:gpt-5.2
-    config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
-
-  - id: cloudflare-gateway:anthropic:claude-sonnet-5
-    config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
-
-  - id: cloudflare-gateway:groq:openai/gpt-oss-120b
-    config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
+  - cloudflare-gateway:openai:gpt-5.2
+  - cloudflare-gateway:anthropic:claude-sonnet-5
+  - cloudflare-gateway:groq:openai/gpt-oss-120b
 
 tests:
   - vars:
