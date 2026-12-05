@@ -245,7 +245,7 @@ export const VertexGeminiConfigInputSchema = GeminiSharedConfigInputSchema.exten
 });
 
 const Model =
-  'gemini-(?!(?:omni-flash-preview|decision-1|3\\.5-live-translate-preview|3\\.5-transcribe-live)$)(?!robotics-er-2-streaming-)(?![^:]*-image)(?!nano-banana-2\\.1$)[^:]+';
+  'gemini-(?!(?:omni-flash-preview|decision-1|robotics-er-2-preview|3\\.5-live-translate-preview|3\\.5-transcribe-live)$)(?!robotics-er-2-streaming-)(?![^:]*-image)(?!nano-banana-2\\.1$)[^:]+';
 const Options = z.strictObject({
   inputs: InputsInputSchema.optional(),
   label: z.string().optional(),
@@ -259,9 +259,7 @@ export const GoogleAiStudioProviderOptionsInputSchema = Options.extend({
   id: z
     .string()
     .regex(
-      new RegExp(
-        `^(?:google|palm):(?!gemini-(?:omni-1\\.1-flash|3\\.5-transcribe|robotics-er-2-preview)$)${Model}$`,
-      ),
+      new RegExp(`^(?:google|palm):(?!gemini-(?:omni-1\\.1-flash|3\\.5-transcribe)$)${Model}$`),
     ),
   config: GoogleAiStudioConfigInputSchema.optional(),
 });
@@ -269,7 +267,11 @@ export const VertexGeminiProviderOptionsInputSchema = Options.extend({
   // Vertex routes the Omni 1.1 preview to Interactions; AI Studio keeps it on GenerateContent.
   id: z
     .string()
-    .regex(new RegExp(`^vertex:(?:chat:)?(?!gemini-omni-1\\.1-flash-preview$)${Model}$`)),
+    .regex(
+      new RegExp(
+        `^vertex:(?:chat:)?(?!gemini-omni-1\\.1-flash-preview$)(?:${Model}|gemini-robotics-er-2-preview)$`,
+      ),
+    ),
   config: VertexGeminiConfigInputSchema.optional(),
 });
 export const GeminiProviderOptionsInputSchema = z.union([
