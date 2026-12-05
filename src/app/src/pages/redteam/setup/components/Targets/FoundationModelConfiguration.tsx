@@ -440,6 +440,11 @@ const FoundationModelConfiguration = ({
         placeholder: DEFAULT_AZURE_TARGET_ID,
         docUrl: 'https://www.promptfoo.dev/docs/providers/azure',
         envVar: 'AZURE_OPENAI_API_KEY',
+        modelHelp:
+          'Use azure:responses:<deployment> for Responses or azure:chat:<deployment> for Chat Completions. For a dated API version, set apiVersion in YAML.',
+        endpointPlaceholder: 'https://your-resource.openai.azure.com',
+        endpointHelp:
+          'Enter your Azure resource URL or set AZURE_API_HOST on the Promptfoo server.',
       },
       bedrock: {
         name: 'AWS Bedrock',
@@ -447,6 +452,10 @@ const FoundationModelConfiguration = ({
         placeholder: 'gpt-6.2-sol',
         docUrl: 'https://www.promptfoo.dev/docs/providers/aws-bedrock',
         envVar: 'AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY',
+        modelHelp: `Provider ID: ${selectedTarget.id || 'bedrock:<model>'}.`,
+        endpointPlaceholder: 'Use the provider-selected Bedrock endpoint',
+        endpointHelp:
+          'Optional override for a trusted proxy or custom endpoint supporting the selected API. Bedrock credentials are sent to this URL.',
       },
       openrouter: {
         name: 'OpenRouter',
@@ -457,15 +466,19 @@ const FoundationModelConfiguration = ({
       },
     };
 
-    return (
-      providerConfigs[type as keyof typeof providerConfigs] || {
-        name: type.charAt(0).toUpperCase() + type.slice(1),
-        defaultModel: `${type}:model`,
-        placeholder: `${type}:model-name`,
-        docUrl: 'https://www.promptfoo.dev/docs/providers',
-        envVar: `${type.toUpperCase()}_API_KEY`,
-      }
-    );
+    const providerConfig = providerConfigs[type as keyof typeof providerConfigs] || {
+      name: type.charAt(0).toUpperCase() + type.slice(1),
+      defaultModel: `${type}:model`,
+      placeholder: `${type}:model-name`,
+      docUrl: 'https://www.promptfoo.dev/docs/providers',
+      envVar: `${type.toUpperCase()}_API_KEY`,
+    };
+    return {
+      modelHelp: 'Specify the model to use.',
+      endpointPlaceholder: 'https://api.openai.com/v1',
+      endpointHelp: 'For proxies, local models (Ollama, LMStudio), or custom API endpoints',
+      ...providerConfig,
+    };
   };
 
   const providerInfo = getProviderInfo(providerType);
@@ -562,12 +575,7 @@ const FoundationModelConfiguration = ({
             </p>
           )}
           <p className="text-sm text-muted-foreground">
-            {isBedrock
-              ? `Provider ID: ${selectedTarget.id || 'bedrock:<model>'}. `
-              : providerType === 'azure'
-                ? 'Use azure:responses:<deployment> for Responses or azure:chat:<deployment> for Chat Completions. For a dated API version, set apiVersion in YAML. '
-                : 'Specify the model to use. '}
-            See{' '}
+            {providerInfo.modelHelp} See{' '}
             <a
               href={providerInfo.docUrl}
               target="_blank"
@@ -834,21 +842,9 @@ const FoundationModelConfiguration = ({
                   type="url"
                   value={selectedTarget.config?.apiBaseUrl ?? ''}
                   onChange={(e) => updateCustomTarget('apiBaseUrl', e.target.value || undefined)}
-                  placeholder={
-                    isBedrock
-                      ? 'Use the provider-selected Bedrock endpoint'
-                      : providerType === 'azure'
-                        ? 'https://your-resource.openai.azure.com'
-                        : 'https://api.openai.com/v1'
-                  }
+                  placeholder={providerInfo.endpointPlaceholder}
                 />
-                <p className="text-sm text-muted-foreground">
-                  {isBedrock
-                    ? 'Optional override for a trusted proxy or custom endpoint supporting the selected API. Bedrock credentials are sent to this URL.'
-                    : providerType === 'azure'
-                      ? 'Enter your Azure resource URL or set AZURE_API_HOST on the Promptfoo server.'
-                      : 'For proxies, local models (Ollama, LMStudio), or custom API endpoints'}
-                </p>
+                <p className="text-sm text-muted-foreground">{providerInfo.endpointHelp}</p>
               </div>
             )}
           </div>

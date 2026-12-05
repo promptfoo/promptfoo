@@ -21,6 +21,7 @@ import {
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { McpClientSession } from '../mcp/session';
 import { transformMCPToolsToOpenAi } from '../mcp/transform';
+import { getOpenAiRateLimitResponse } from '../openai/chat';
 import {
   applyGpt6RequestRules,
   getGpt6ChatReasoningEffort,
@@ -31,9 +32,8 @@ import {
 import { getOpenAICompletionTokenDetails } from '../openai/util';
 import { getRequestTimeoutMs, parseChatPrompt, transformTools } from '../shared';
 import { DEFAULT_AZURE_API_VERSION } from './defaults';
-import { formatRateLimitResponse } from './errors';
 import { AzureGenericProvider } from './generic';
-import { calculateAzureCost } from './util';
+import { calculateAzureCost, isAzureReasoningModel } from './util';
 
 import type {
   CallApiContextParams,
@@ -85,49 +85,8 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
     }
   }
 
-  /**
-   * Check if the current deployment is configured as a reasoning model.
-   * Reasoning models use max_completion_tokens instead of max_tokens,
-   * don't support temperature, and may support configurable reasoning effort.
-   */
   protected isReasoningModel(modelName = this.config.modelName ?? this.deploymentName): boolean {
-    // Check explicit config flags first
-    if (this.config.isReasoningModel || this.config.o1) {
-      return true;
-    }
-
-    // Auto-detect reasoning models by deployment name (case-insensitive)
-    // Supports both direct names (o1-preview) and prefixed names (prod-o1-mini)
-    const lowerName = modelName.toLowerCase();
-    return (
-      // OpenAI reasoning models
-      lowerName.startsWith('o1') ||
-      lowerName.includes('-o1') ||
-      lowerName.startsWith('o3') ||
-      lowerName.includes('-o3') ||
-      lowerName.startsWith('o4') ||
-      lowerName.includes('-o4') ||
-      // GPT-5 series (reasoning by default)
-      lowerName.startsWith('gpt-5') ||
-      lowerName.includes('-gpt-5') ||
-      lowerName === 'gpt-chat-latest' ||
-      lowerName.startsWith('gpt-chat-latest-') ||
-      isGpt6Model(lowerName) ||
-      // DeepSeek reasoning models
-      lowerName.includes('deepseek-r1') ||
-      lowerName.includes('deepseek_r1') ||
-      // Microsoft Phi reasoning models
-      lowerName.includes('phi-4-reasoning') ||
-      lowerName.includes('phi-4-mini-reasoning') ||
-      // Microsoft MAI reasoning models (MAI-Thinking-1, MAI-DS-R1 / DeepSeek-R1
-      // lineage). MAI-Code-* are fast coding models and use the standard chat
-      // surface, so they're intentionally excluded here.
-      lowerName.includes('mai-thinking') ||
-      lowerName.includes('mai-ds-r1') ||
-      lowerName.includes('mai-reasoning') ||
-      // xAI Grok reasoning models
-      (lowerName.includes('grok') && lowerName.includes('reasoning'))
-    );
+    return isAzureReasoningModel(modelName, this.config, 'chat');
   }
 
   /**
@@ -512,7 +471,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
         data = responseData;
       }
     } catch (err) {
-      const rateLimitResponse = formatRateLimitResponse(err);
+      const rateLimitResponse = getOpenAiRateLimitResponse(err);
       if (rateLimitResponse) {
         return rateLimitResponse;
       }

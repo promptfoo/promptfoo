@@ -503,8 +503,9 @@ export async function synthesize({
   // Determine which dimensions should be objectively answered with python. If so, generate the python.
   // Providers loaded specifically for synthesis may read maxTokens directly.
   // Keep automatic providers' shared settings (including storage and routing) intact.
+  const conversionConfig = { maxTokens: 3000, response_format: undefined };
   if (provider !== undefined) {
-    providerModel.config = { ...providerModel.config, maxTokens: 3000, response_format: undefined };
+    providerModel.config = { ...providerModel.config, ...conversionConfig };
   }
   const assertions = await Promise.all(
     questions.map(async (q) => {
@@ -513,7 +514,7 @@ export async function synthesize({
         prompt: {
           raw: pythonConvertPrompt,
           label: 'Convert assertion to Python',
-          config: { response_format: undefined, maxTokens: 3000 },
+          config: { ...conversionConfig },
         },
         vars: {},
       });

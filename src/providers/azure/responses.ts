@@ -9,6 +9,7 @@ import {
 import invariant from '../../util/invariant';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { hasUnpricedAzureResponsesToolUsage } from '../openai/billing';
+import { getOpenAiRateLimitResponse } from '../openai/chat';
 import {
   applyGpt6RequestRules,
   getGpt6ResponsesReasoning,
@@ -18,11 +19,15 @@ import {
 import { flattenResponseTool } from '../openai/util';
 import { ResponsesProcessor } from '../responses/index';
 import { normalizeResponsesInput } from '../responses/input';
-import { getRequestTimeoutMs, LONG_RUNNING_MODEL_TIMEOUT_MS, parseChatPrompt } from '../shared';
-import { buildChatSpanContext, withGenAISpan } from '../tracing';
-import { formatRateLimitResponse } from './errors';
+import {
+  getOpenAIChatOutputLimitFromEnv,
+  getRequestTimeoutMs,
+  LONG_RUNNING_MODEL_TIMEOUT_MS,
+  parseChatPrompt,
+} from '../shared';
+import { buildChatSpanContext, extractProviderResponseAttributes, withGenAISpan } from '../tracing';
 import { AzureGenericProvider } from './generic';
-import { calculateAzureCost } from './util';
+import { calculateAzureCost, isAzureReasoningModel } from './util';
 
 import type {
   CallApiContextParams,
@@ -35,18 +40,12 @@ import type { AzureProviderOptions, AzureResponsesOptions } from './types';
 // Azure Responses API uses the v1 preview API version
 const AZURE_RESPONSES_API_VERSION = 'preview';
 
-function parseResponsesInput(prompt: string, isDefaultTextProvider: boolean) {
-  let parsed: unknown;
-  if (isDefaultTextProvider) {
-    parsed = parseChatPrompt(prompt, prompt);
-  } else {
-    try {
-      parsed = JSON.parse(prompt);
-    } catch {
-      return prompt;
-    }
+function parseJsonOrText(value: string) {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
   }
-  return Array.isArray(parsed) ? normalizeResponsesInput(parsed) : prompt;
 }
 
 function formatAzureResult(
@@ -79,11 +78,7 @@ function formatAzureResult(
     typeof result.output === 'string' &&
     (format === 'json_schema' || format === 'json_object')
   ) {
-    try {
-      result.output = JSON.parse(result.output);
-    } catch {
-      // Preserve partial or invalid JSON for the grader to inspect.
-    }
+    result.output = parseJsonOrText(result.output);
   }
   return result;
 }
@@ -149,41 +144,8 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     });
   }
 
-  /**
-   * Check if the current deployment is a reasoning model.
-   * Reasoning models use max_completion_tokens instead of max_tokens,
-   * don't support temperature, and may support configurable reasoning effort.
-   */
   isReasoningModel(modelName = this.config.modelName ?? this.deploymentName): boolean {
-    // Check explicit config flags first (match chat.ts behavior)
-    if (this.config.isReasoningModel || this.config.o1) {
-      return true;
-    }
-
-    const lowerName = modelName.toLowerCase();
-    return (
-      // OpenAI reasoning models
-      lowerName.startsWith('o1') ||
-      lowerName.includes('-o1') ||
-      lowerName.startsWith('o3') ||
-      lowerName.includes('-o3') ||
-      lowerName.startsWith('o4') ||
-      lowerName.includes('-o4') ||
-      // GPT-5 series (reasoning by default)
-      lowerName.startsWith('gpt-5') ||
-      lowerName.includes('-gpt-5') ||
-      lowerName === 'gpt-chat-latest' ||
-      lowerName.startsWith('gpt-chat-latest-') ||
-      isGpt6Model(lowerName) ||
-      // DeepSeek reasoning models
-      lowerName.includes('deepseek-r1') ||
-      lowerName.includes('deepseek_r1') ||
-      // Microsoft Phi reasoning models
-      lowerName.includes('phi-4-reasoning') ||
-      lowerName.includes('phi-4-mini-reasoning') ||
-      // xAI Grok reasoning models
-      (lowerName.includes('grok') && lowerName.includes('reasoning'))
-    );
+    return isAzureReasoningModel(modelName, this.config, 'responses');
   }
 
   supportsTemperature(modelName = this.config.modelName ?? this.deploymentName): boolean {
@@ -200,7 +162,10 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
       ...context?.prompt?.config,
     };
 
-    const input = parseResponsesInput(prompt, this.isDefaultTextProvider);
+    const parsed = this.isDefaultTextProvider
+      ? parseChatPrompt(prompt, prompt)
+      : parseJsonOrText(prompt);
+    const input = Array.isArray(parsed) ? normalizeResponsesInput(parsed) : prompt;
 
     const passthroughModel = (config.passthrough as { model?: unknown } | undefined)?.model;
     const capabilityModelName = (
@@ -216,7 +181,6 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     const variant = getGpt6Variant(capabilityModelName);
     const useChatDefaults =
       this.isDefaultTextProvider && !config.omitDefaults && (!variant || variant === 'astra');
-    const needsDefaultCap = !isReasoningModel || useChatDefaults;
     const defaultEffort =
       useChatDefaults && !/^gpt-5-(?:chat|pro)(?:-|$)/.test(capabilityModelName)
         ? 'medium'
@@ -227,9 +191,8 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     const maxOutputTokens =
       config.max_output_tokens ??
       legacyOutputLimit ??
-      (isReasoningModel ? getEnvInt('OPENAI_MAX_COMPLETION_TOKENS') : undefined) ??
-      getEnvInt('OPENAI_MAX_TOKENS') ??
-      (!config.omitDefaults && needsDefaultCap ? 1024 : undefined);
+      (isReasoningModel ? getOpenAIChatOutputLimitFromEnv() : getEnvInt('OPENAI_MAX_TOKENS')) ??
+      (useChatDefaults || (!config.omitDefaults && !isReasoningModel) ? 1024 : undefined);
 
     const temperatureDefault =
       config.omitDefaults || isGPT6Model
@@ -417,11 +380,8 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     return withGenAISpan(
       { ...spanContext, openaiApiType: 'responses' },
       () => this.fetchResponse(body, context, callApiOptions?.abortSignal),
-      (response) => ({
-        tokenUsage: response.tokenUsage,
-        finishReasons: response.finishReason ? [response.finishReason] : undefined,
-        cacheHit: response.cached,
-      }),
+      ({ tokenUsage, finishReason, cached }) =>
+        extractProviderResponseAttributes({ tokenUsage, finishReason, cached }),
     );
   }
 
@@ -483,7 +443,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
       }
     } catch (err) {
       signal?.throwIfAborted();
-      const rateLimitResponse = formatRateLimitResponse(err);
+      const rateLimitResponse = getOpenAiRateLimitResponse(err);
       if (rateLimitResponse) {
         return rateLimitResponse;
       }
