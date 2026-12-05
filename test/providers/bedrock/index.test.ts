@@ -6,6 +6,7 @@ import { getCache, isCacheEnabled } from '../../../src/cache';
 import logger from '../../../src/logger';
 import {
   AwsBedrockGenericProvider,
+  type BedrockOptions,
   createBedrockCacheKeyHash,
 } from '../../../src/providers/bedrock/base';
 import {
@@ -174,7 +175,7 @@ const nodeHttpHandlerFactory = vi.hoisted(() => {
 });
 
 const credentialProviderSsoFactory = vi.hoisted(() => ({
-  fromSSO: vi.fn(() => 'sso-provider'),
+  fromSSO: vi.fn<() => unknown>(() => 'sso-provider'),
 }));
 
 vi.mock('@aws-sdk/client-bedrock-runtime', async (importOriginal) => {
@@ -197,12 +198,6 @@ const NodeHttpHandlerMock = vi.mocked(NodeHttpHandler);
 vi.mock('@aws-sdk/credential-provider-sso', () => ({
   fromSSO: credentialProviderSsoFactory.fromSSO,
 }));
-
-// Preserve proxy variables so they can be restored after each test. These are
-// set in the container environment and can influence proxy-related logic in the
-// provider implementation.
-const ORIGINAL_HTTP_PROXY = process.env.HTTP_PROXY;
-const ORIGINAL_HTTPS_PROXY = process.env.HTTPS_PROXY;
 
 vi.mock('proxy-agent', () => ({
   __esModule: true,
@@ -239,12 +234,12 @@ class TestBedrockProvider extends AwsBedrockGenericProvider {
 }
 
 describe('AwsBedrockGenericProvider', () => {
+  let restoreEnv: () => void;
   beforeEach(() => {
     vi.clearAllMocks();
     credentialProviderSsoFactory.fromSSO.mockReset();
     credentialProviderSsoFactory.fromSSO.mockReturnValue('sso-provider');
-    mockProcessEnv({ AWS_BEDROCK_MAX_RETRIES: undefined });
-    mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
+    restoreEnv = mockProcessEnv({}, { clearPrefixes: ['AWS_'] });
     // Ensure proxy environment variables do not force proxy-specific code paths
     // when running tests. The container sets HTTP_PROXY by default which causes
     // getBedrockInstance to require optional dependencies that are not
@@ -259,17 +254,7 @@ describe('AwsBedrockGenericProvider', () => {
 
   afterEach(() => {
     vi.clearAllMocks();
-    mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
-    if (ORIGINAL_HTTP_PROXY === undefined) {
-      mockProcessEnv({ HTTP_PROXY: undefined });
-    } else {
-      mockProcessEnv({ HTTP_PROXY: ORIGINAL_HTTP_PROXY });
-    }
-    if (ORIGINAL_HTTPS_PROXY === undefined) {
-      mockProcessEnv({ HTTPS_PROXY: undefined });
-    } else {
-      mockProcessEnv({ HTTPS_PROXY: ORIGINAL_HTTPS_PROXY });
-    }
+    restoreEnv();
   });
 
   it('should create Bedrock instance without proxy settings', async () => {
@@ -284,6 +269,7 @@ describe('AwsBedrockGenericProvider', () => {
     const requestHandler = NodeHttpHandlerMock.mock.results.at(-1)?.value;
     expect(BedrockRuntimeMock).toHaveBeenCalledWith({
       region: 'us-east-1',
+      profile: 'default',
       retryMode: 'adaptive',
       maxAttempts: 10,
       requestHandler,
@@ -330,6 +316,7 @@ describe('AwsBedrockGenericProvider', () => {
     const requestHandler = NodeHttpHandlerMock.mock.results.at(-1)?.value;
     expect(BedrockRuntimeMock).toHaveBeenCalledWith({
       region: 'us-east-1',
+      profile: 'default',
       retryMode: 'adaptive',
       maxAttempts: 10,
       requestHandler,
@@ -352,6 +339,7 @@ describe('AwsBedrockGenericProvider', () => {
     const requestHandler = NodeHttpHandlerMock.mock.results.at(-1)?.value;
     expect(BedrockRuntimeMock).toHaveBeenCalledWith({
       region: 'us-east-1',
+      profile: 'default',
       retryMode: 'adaptive',
       maxAttempts: 10,
       requestHandler,
@@ -4024,8 +4012,15 @@ describe('AwsBedrockCompletionProvider', () => {
   beforeEach(() => {
     vi.clearAllMocks();
 
-    BedrockRuntimeMock.mockImplementation(function () {
+    BedrockRuntimeMock.mockImplementation(function (config = {}) {
+      const credentials = config.credentials ?? {
+        accessKeyId: 'PFQA_BEDROCK_DEFAULT_ACCESS_KEY',
+        secretAccessKey: 'PFQA_BEDROCK_DEFAULT_SECRET_ACCESS_KEY',
+      };
       return {
+        config: {
+          credentials: typeof credentials === 'function' ? credentials : async () => credentials,
+        },
         invokeModel: mockInvokeModel.mockResolvedValue({
           body: {
             transformToString: () => JSON.stringify({ completion: 'test response' }),
@@ -4702,214 +4697,96 @@ describe('AwsBedrockCompletionProvider', () => {
     expect(otherCacheKey).not.toContain(otherApiKey);
   });
 
-  it('should separate cache keys across Bedrock auth configuration', () => {
-    const params = { prompt: 'PFQA_BEDROCK_PROMPT_SENTINEL' };
+  async function readCacheKey(
+    config: BedrockOptions,
+    Provider = AwsBedrockCompletionProvider,
+  ): Promise<string> {
+    const modelId = 'amazon.nova-lite-v1:0';
     const region = 'us-east-1';
-    const baseConfig = {
-      region,
-    } as BedrockClaudeMessagesCompletionOptions;
+    const provider = new Provider(modelId, { config: { region, ...config } });
+    mockCache.get.mockResolvedValueOnce(
+      JSON.stringify({ output: { message: { content: [{ text: 'cached' }] } } }),
+    );
+    vi.mocked(isCacheEnabled).mockReturnValue(true);
 
-    const cacheKeys = [
-      createBedrockCacheKeyHash({
-        config: {
-          ...baseConfig,
-          apiKey: 'PFQA_BEDROCK_API_KEY_A',
-        } as BedrockClaudeMessagesCompletionOptions,
-        params,
-        region,
-      }),
-      createBedrockCacheKeyHash({
-        config: {
-          ...baseConfig,
-          accessKeyId: 'PFQA_BEDROCK_ACCESS_KEY_A',
-          secretAccessKey: 'PFQA_BEDROCK_SECRET_ACCESS_KEY_A',
-        } as BedrockClaudeMessagesCompletionOptions,
-        params,
-        region,
-      }),
-      createBedrockCacheKeyHash({
-        config: {
-          ...baseConfig,
-          accessKeyId: 'PFQA_BEDROCK_ACCESS_KEY_A',
-          secretAccessKey: 'PFQA_BEDROCK_SECRET_ACCESS_KEY_A',
-          sessionToken: 'PFQA_BEDROCK_SESSION_TOKEN_A',
-        } as BedrockClaudeMessagesCompletionOptions,
-        params,
-        region,
-      }),
-      createBedrockCacheKeyHash({
-        config: {
-          ...baseConfig,
-          profile: 'promptfoo-profile-b',
-        } as BedrockClaudeMessagesCompletionOptions,
-        params,
-        region,
-      }),
-      createBedrockCacheKeyHash({
-        config: {
-          ...baseConfig,
-          endpoint: 'https://bedrock-runtime.us-west-2.amazonaws.com',
-        } as BedrockClaudeMessagesCompletionOptions,
-        params,
-        region,
-      }),
+    const response = await provider.callApi('PFQA_BEDROCK_PROMPT_SENTINEL');
+
+    expect(response).toMatchObject({ cached: true, output: 'cached' });
+    const key = mockCache.get.mock.calls.at(-1)[0];
+    const prefix = `bedrock:${modelId}:${region}:`;
+    expect(key.startsWith(prefix)).toBe(true);
+    expect(key.slice(prefix.length)).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
+    expect(key).not.toContain('PFQA_BEDROCK');
+    return key;
+  }
+
+  const credentials = {
+    accessKeyId: 'PFQA_BEDROCK_ACCESS_KEY_A',
+    secretAccessKey: 'PFQA_BEDROCK_SECRET_ACCESS_KEY_A',
+  };
+
+  it('should separate cache keys across resolved Bedrock credentials and endpoints', async () => {
+    credentialProviderSsoFactory.fromSSO.mockReturnValueOnce(async () => ({
+      accessKeyId: 'PFQA_BEDROCK_SSO_ACCESS_KEY',
+      secretAccessKey: 'PFQA_BEDROCK_SSO_SECRET_ACCESS_KEY',
+    }));
+    const keys = [
+      await readCacheKey({}),
+      await readCacheKey({ apiKey: 'PFQA_BEDROCK_API_KEY_A' }),
+      await readCacheKey(credentials),
+      await readCacheKey({ ...credentials, sessionToken: 'PFQA_BEDROCK_SESSION_TOKEN_A' }),
+      await readCacheKey({ profile: 'PFQA_BEDROCK_PROFILE' }),
+      await readCacheKey({ endpoint: 'https://bedrock-runtime.us-west-2.amazonaws.com' }),
     ];
-
-    expect(new Set(cacheKeys).size).toBe(cacheKeys.length);
-    for (const cacheKey of cacheKeys) {
-      expect(cacheKey).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
-      expect(cacheKey).not.toContain('PFQA_BEDROCK');
-      expect(cacheKey).not.toContain('promptfoo-profile');
-      expect(cacheKey).not.toContain('bedrock-runtime');
-    }
+    expect(new Set(keys).size).toBe(keys.length);
   });
 
-  it('should prefer explicit credentials over bearer auth in cache metadata', () => {
-    const restoreEnv = mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
-    try {
-      const params = { prompt: 'PFQA_BEDROCK_PROMPT_SENTINEL' };
-      const region = 'us-east-1';
-      const sharedBearerConfig = {
-        region,
-        apiKey: 'PFQA_BEDROCK_SHARED_BEARER',
-      } as BedrockClaudeMessagesCompletionOptions;
-
-      const explicitCredentialsA = createBedrockCacheKeyHash({
-        config: {
-          ...sharedBearerConfig,
-          accessKeyId: 'PFQA_BEDROCK_ACCESS_KEY_A',
-          secretAccessKey: 'PFQA_BEDROCK_SECRET_ACCESS_KEY_A',
-        } as BedrockClaudeMessagesCompletionOptions,
-        params,
-        region,
-      });
-      const explicitCredentialsB = createBedrockCacheKeyHash({
-        config: {
-          ...sharedBearerConfig,
-          accessKeyId: 'PFQA_BEDROCK_ACCESS_KEY_B',
-          secretAccessKey: 'PFQA_BEDROCK_SECRET_ACCESS_KEY_B',
-        } as BedrockClaudeMessagesCompletionOptions,
-        params,
-        region,
-      });
-
-      expect(explicitCredentialsA).not.toBe(explicitCredentialsB);
-      for (const cacheKey of [explicitCredentialsA, explicitCredentialsB]) {
-        expect(cacheKey).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
-        expect(cacheKey).not.toContain('PFQA_BEDROCK');
-      }
-    } finally {
-      restoreEnv();
-    }
+  it('should isolate explicit credentials with a shared bearer in cache metadata', async () => {
+    const apiKey = 'PFQA_BEDROCK_SHARED_BEARER';
+    const first = await readCacheKey({ apiKey, ...credentials });
+    const second = await readCacheKey({
+      apiKey,
+      accessKeyId: 'PFQA_BEDROCK_ACCESS_KEY_B',
+      secretAccessKey: 'PFQA_BEDROCK_SECRET_ACCESS_KEY_B',
+    });
+    expect(first).not.toBe(second);
   });
 
   it('should keep Bedrock auth cache metadata stable across module reloads', async () => {
-    const restoreEnv = mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
-    try {
-      const params = { prompt: 'PFQA_BEDROCK_PROMPT_SENTINEL' };
-      const region = 'us-east-1';
-      const config = {
-        region,
-        accessKeyId: 'PFQA_BEDROCK_RELOAD_ACCESS_KEY',
-        secretAccessKey: 'PFQA_BEDROCK_RELOAD_SECRET_KEY',
-      } as BedrockClaudeMessagesCompletionOptions;
-
-      async function getCacheKeyFromFreshModule() {
-        vi.resetModules();
-        const { createBedrockCacheKeyHash: createFreshBedrockCacheKeyHash } = await import(
-          '../../../src/providers/bedrock/base'
-        );
-        return createFreshBedrockCacheKeyHash({ config, params, region });
-      }
-
-      const firstCacheKey = await getCacheKeyFromFreshModule();
-      const secondCacheKey = await getCacheKeyFromFreshModule();
-
-      expect(firstCacheKey).toBe(secondCacheKey);
-      expect(firstCacheKey).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
-      expect(firstCacheKey).not.toContain('PFQA_BEDROCK');
-    } finally {
-      restoreEnv();
-    }
+    const first = await readCacheKey(credentials);
+    vi.resetModules();
+    const { AwsBedrockCompletionProvider: FreshProvider } = await import(
+      '../../../src/providers/bedrock/index'
+    );
+    expect(await readCacheKey(credentials, FreshProvider)).toBe(first);
   });
 
-  it('should ignore undefined auth config values in cache auth metadata', () => {
-    const restoreEnv = mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
-
-    try {
-      const params = { prompt: 'PFQA_BEDROCK_PROMPT_SENTINEL' };
-      const region = 'us-east-1';
-      const baseConfig = {
-        region,
-      } as BedrockClaudeMessagesCompletionOptions;
-
-      const defaultCacheKey = createBedrockCacheKeyHash({ config: baseConfig, params, region });
-      const undefinedBearerCacheKey = createBedrockCacheKeyHash({
-        config: {
-          ...baseConfig,
-          apiKey: undefined,
-        } as BedrockClaudeMessagesCompletionOptions,
-        params,
-        region,
-      });
-      const incompleteExplicitCacheKey = createBedrockCacheKeyHash({
-        config: {
-          ...baseConfig,
-          accessKeyId: 'PFQA_BEDROCK_ACCESS_KEY_ONLY',
-          secretAccessKey: undefined,
-        } as BedrockClaudeMessagesCompletionOptions,
-        params,
-        region,
-      });
-
-      expect(undefinedBearerCacheKey).toBe(defaultCacheKey);
-      expect(incompleteExplicitCacheKey).toBe(defaultCacheKey);
-    } finally {
-      restoreEnv();
-    }
+  it('should ignore undefined auth config values in cache auth metadata', async () => {
+    const defaultKey = await readCacheKey({});
+    expect(await readCacheKey({ apiKey: undefined })).toBe(defaultKey);
+    expect(await readCacheKey({ accessKeyId: credentials.accessKeyId })).toBe(defaultKey);
   });
 
-  it('should separate cache keys by effective bearer token env value', () => {
-    let restoreEnv = mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
-
-    try {
-      const params = { prompt: 'PFQA_BEDROCK_PROMPT_SENTINEL' };
-      const region = 'us-east-1';
-      const config = {
-        region,
-      } as BedrockClaudeMessagesCompletionOptions;
-
-      restoreEnv();
-      restoreEnv = mockProcessEnv({
-        AWS_BEARER_TOKEN_BEDROCK: 'PFQA_BEDROCK_ENV_BEARER_A',
-      });
-      const bearerACacheKey = createBedrockCacheKeyHash({ config, params, region });
-      restoreEnv();
-      restoreEnv = mockProcessEnv({
-        AWS_BEARER_TOKEN_BEDROCK: 'PFQA_BEDROCK_ENV_BEARER_B',
-      });
-      const bearerBCacheKey = createBedrockCacheKeyHash({ config, params, region });
-
-      expect(bearerACacheKey).not.toBe(bearerBCacheKey);
-      for (const cacheKey of [bearerACacheKey, bearerBCacheKey]) {
-        expect(cacheKey).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
-        expect(cacheKey).not.toContain('PFQA_BEDROCK_ENV_BEARER_A');
-        expect(cacheKey).not.toContain('PFQA_BEDROCK_ENV_BEARER_B');
+  it('should separate cache keys by effective bearer token env value', async () => {
+    async function keyWithBearer(token: string) {
+      const restoreEnv = mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: token });
+      try {
+        return await readCacheKey({});
+      } finally {
+        restoreEnv();
       }
-    } finally {
-      restoreEnv();
     }
+    const first = await keyWithBearer('PFQA_BEDROCK_ENV_BEARER_A');
+    const second = await keyWithBearer('PFQA_BEDROCK_ENV_BEARER_B');
+    expect(first).not.toBe(second);
   });
 
   it('should preserve non-auth request fields named like credentials in request hashes', () => {
     const region = 'us-east-1';
-    const config = {
-      region,
-      apiKey: 'PFQA_BEDROCK_AUTH_SECRET',
-    } as BedrockClaudeMessagesCompletionOptions;
+    const cacheIdentity = 'a'.repeat(64);
 
     const requestA = createBedrockCacheKeyHash({
-      config,
+      cacheIdentity,
       params: {
         prompt: 'Shared prompt',
         additionalModelRequestFields: {
@@ -4921,7 +4798,7 @@ describe('AwsBedrockCompletionProvider', () => {
       region,
     });
     const requestB = createBedrockCacheKeyHash({
-      config,
+      cacheIdentity,
       params: {
         prompt: 'Shared prompt',
         additionalModelRequestFields: {
