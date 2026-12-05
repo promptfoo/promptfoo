@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.127.1](https://github.com/promptfoo/promptfoo/compare/0.127.0...0.127.1) (2026-12-05)
+
+### Features
+
+- **providers:** export portable custom code schemas ([#12817](https://github.com/promptfoo/promptfoo/issues/12817)) ([e92d180](https://github.com/promptfoo/promptfoo/commit/e92d1806b87b06f227f343c57aeb91124cee2676))
+- **providers:** export portable WebSocket schemas ([#12816](https://github.com/promptfoo/promptfoo/issues/12816)) ([7e72669](https://github.com/promptfoo/promptfoo/commit/7e726695871ea3eac4430b7d4c6d48733bdc2079))
+
+### Bug Fixes
+
+- **cli:** restrict TargetLink redirects to the same origin ([#12789](https://github.com/promptfoo/promptfoo/issues/12789)) ([68ed6c1](https://github.com/promptfoo/promptfoo/commit/68ed6c1c243159a0c808ebb6bd18524325c9cee7))
+- **deps:** apply Python example update rules to Poetry ([#12820](https://github.com/promptfoo/promptfoo/issues/12820)) ([f132784](https://github.com/promptfoo/promptfoo/commit/f132784e55c3196477446520868f376a97845864))
+- **deps:** enforce remote schema file boundaries ([#12821](https://github.com/promptfoo/promptfoo/issues/12821)) ([5801294](https://github.com/promptfoo/promptfoo/commit/580129416b696e17900425b7a734a1154b3f8266))
+- **deps:** keep Agents examples compatible with published CLI ([#12815](https://github.com/promptfoo/promptfoo/issues/12815)) ([9a0da5f](https://github.com/promptfoo/promptfoo/commit/9a0da5f318eb449c814eca1b08601582d2b92059))
+- **deps:** keep webpack-dev-server on Express 4 ([#12783](https://github.com/promptfoo/promptfoo/issues/12783)) ([814e6b9](https://github.com/promptfoo/promptfoo/commit/814e6b96d627f611f957e8386f139d8cb87591a0))
+- **deps:** update anthropic packages ([#12810](https://github.com/promptfoo/promptfoo/issues/12810)) ([2661720](https://github.com/promptfoo/promptfoo/commit/26617207b5805606e9e14c7a0b7cbf9c31e131b8))
+- **deps:** update anthropic packages ([#12825](https://github.com/promptfoo/promptfoo/issues/12825)) ([1e7f578](https://github.com/promptfoo/promptfoo/commit/1e7f578f487c2d3ba10296c00fc0b0fcc8e262d4))
+- **deps:** update dependency opentelemetry-api to &gt;=1.46,&lt;1.47 ([#12819](https://github.com/promptfoo/promptfoo/issues/12819)) ([2311932](https://github.com/promptfoo/promptfoo/commit/23119322b273963e6ff015bc0193e23f6e5a9b3a))
+- **deps:** update mongoose to 9.12.2 ([#12811](https://github.com/promptfoo/promptfoo/issues/12811)) ([b1f554b](https://github.com/promptfoo/promptfoo/commit/b1f554b3e327053cc3bfe2e9c56a3309cb48066e))
+- **deps:** update openai packages ([#12814](https://github.com/promptfoo/promptfoo/issues/12814)) ([93b4fa0](https://github.com/promptfoo/promptfoo/commit/93b4fa0953d67c22fec2d6dd97cebead1f5b82f1))
+- **deps:** update OpenAI to 7.64.0 and Codex Security to 0.11.0 ([#12822](https://github.com/promptfoo/promptfoo/issues/12822)) ([8d906a9](https://github.com/promptfoo/promptfoo/commit/8d906a92366bec2f7ce09c4500718e858a196835))
+- **deps:** update socket.io-adapter to 2.5.9 ([#12796](https://github.com/promptfoo/promptfoo/issues/12796)) ([f328165](https://github.com/promptfoo/promptfoo/commit/f328165a1798f98726a0cc00b181fd028d73139f))
+- **examples:** isolate IPv4 client quotas in signature demos ([#12781](https://github.com/promptfoo/promptfoo/issues/12781)) ([8546eef](https://github.com/promptfoo/promptfoo/commit/8546eef850b13fa1d34dfa354dfb24547f7cb4db))
+- **examples:** update the Docker sandbox CA bundle floor ([#12743](https://github.com/promptfoo/promptfoo/issues/12743)) ([b7b0697](https://github.com/promptfoo/promptfoo/commit/b7b0697a696ef448baf316a776f2dd686df2b2db))
+- **redteam:** require patched PyJWT in CloudSwag demo ([#12779](https://github.com/promptfoo/promptfoo/issues/12779)) ([b345cb8](https://github.com/promptfoo/promptfoo/commit/b345cb8e60df6b09a32f171d50afa80eb3d49429))
+
 ## [0.127.0](https://github.com/promptfoo/promptfoo/compare/0.126.0...0.127.0) (2026-12-02)
 
 ### ⚠ BREAKING CHANGES
