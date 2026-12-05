@@ -67,9 +67,12 @@ function captureSignedRequests(api: string) {
   const signed: string[] = [];
   // Let the SDK resolve credentials and sign. Mark each response with its signing identity.
   const handle: NodeHttpHandler['handle'] = async (request) => {
-    const id = /^AWS4-HMAC-SHA256 Credential=TEST([AB])\//.exec(request.headers.authorization)?.[1];
+    const auth = request.headers.authorization ?? request.headers.Authorization;
+    const id =
+      /^AWS4-HMAC-SHA256 Credential=TEST([AB])\//.exec(auth)?.[1] ??
+      /^Bearer (token-[AB])$/.exec(auth)?.[1];
     if (!id) {
-      throw new Error('Expected a SigV4 request signed with a fixture access key');
+      throw new Error('Expected a request authenticated with fixture credentials');
     }
     signed.push(id);
     const headers: Record<string, string> = {};
@@ -144,4 +147,59 @@ describe.each(Object.entries(providers))('%s response cache', (api, createProvid
       expect(signed).toEqual(['A', 'B', 'B', 'A']);
     },
   );
+});
+
+describe.each(['InvokeModel', 'Converse'] as const)('%s scoped authentication', (api) => {
+  it('uses configured and provider-scoped bearer tokens without IAM credentials', async () => {
+    await writeFile(path.join(directory, 'credentials'), '');
+    const signed = captureSignedRequests(api);
+    const provider = providers[api]();
+    const call = () => withCacheEnabled(true, () => provider.callApi(directory));
+    provider.config.apiKey = 'token-A';
+    expect((await call()).output).toBe('token-A');
+    delete provider.config.apiKey;
+    provider.env = { AWS_BEARER_TOKEN_BEDROCK: 'token-B' };
+    expect((await call()).output).toBe('token-B');
+    provider.env = { AWS_BEARER_TOKEN_BEDROCK: 'token-A' };
+    expect(await call()).toMatchObject({ output: 'token-A', cached: true });
+    provider.env = {};
+    mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: 'token-A' });
+    expect((await provider.callApi('fresh prompt')).output).toBe('token-A');
+    expect(signed).toEqual(['token-A', 'token-B', 'token-A']);
+  });
+
+  it('uses a provider-scoped profile ahead of ambient credentials', async () => {
+    mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: 'token-A' });
+    const signed = captureSignedRequests(api);
+    const provider = providers[api]();
+    const call = () => withCacheEnabled(true, () => provider.callApi(directory));
+    provider.env = { AWS_PROFILE: 'B' };
+    expect((await call()).output).toBe('B');
+    provider.env = { AWS_PROFILE: 'A' };
+    expect((await call()).output).toBe('A');
+    provider.env = { AWS_PROFILE: 'B' };
+    expect(await call()).toMatchObject({ output: 'B', cached: true });
+    expect(signed).toEqual(['B', 'A']);
+  });
+
+  it('selects scoped IAM keys and isolates cache hits despite ambient bearer auth', async () => {
+    mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: 'token-B' });
+    const signed = captureSignedRequests(api);
+    const provider = providers[api]();
+    const call = () => withCacheEnabled(true, () => provider.callApi(directory));
+    const pair = (id: string) => ({
+      AWS_ACCESS_KEY_ID: 'TEST' + id,
+      AWS_SECRET_ACCESS_KEY: 'secret' + id,
+    });
+    provider.env = pair('A');
+    expect((await call()).output).toBe('A');
+    provider.env = pair('B');
+    expect((await call()).output).toBe('B');
+    provider.env = pair('A');
+    expect(await call()).toMatchObject({ output: 'A', cached: true });
+    provider.config.accessKeyId = 'TESTB';
+    provider.config.secretAccessKey = 'secretB';
+    expect((await call()).output).toBe('B');
+    expect(signed).toEqual(['A', 'B', 'B']);
+  });
 });

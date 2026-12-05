@@ -121,13 +121,6 @@ const createThinkTaggedCompletionResponse = () => ({
   ],
 });
 
-const createApiKeyRegionOptions = () => ({
-  config: {
-    region: 'us-east-1',
-    apiKey: 'test-api-key',
-  },
-});
-
 const createThinkingRegionConfig = () => ({
   region: 'us-east-1',
   thinking: { type: 'enabled' as const, budget_tokens: 5000 },
@@ -298,6 +291,7 @@ describe('AwsBedrockGenericProvider', () => {
       retryMode: 'adaptive',
       maxAttempts: 10,
       requestHandler,
+      authSchemePreference: ['sigv4'],
       credentials: {
         accessKeyId: 'test-access-key',
         secretAccessKey: 'test-secret-key',
@@ -345,94 +339,6 @@ describe('AwsBedrockGenericProvider', () => {
       maxAttempts: 10,
       requestHandler,
     });
-  });
-
-  it('should create Bedrock instance with custom request handler for API key authentication', async () => {
-    const mockHandler = {
-      handle: vi.fn(),
-    };
-    nodeHttpHandlerFactory.setHandlerFactory(function () {
-      return mockHandler;
-    });
-
-    const provider = new (class extends AwsBedrockGenericProvider {
-      constructor() {
-        super('test-model', createApiKeyRegionOptions());
-      }
-    })();
-
-    await provider.getBedrockInstance();
-
-    expect(NodeHttpHandlerMock).toHaveBeenCalled();
-    const requestHandler = NodeHttpHandlerMock.mock.results.at(-1)?.value;
-    expect(BedrockRuntimeMock).toHaveBeenCalledWith({
-      region: 'us-east-1',
-      retryMode: 'adaptive',
-      maxAttempts: 10,
-      requestHandler,
-    });
-  });
-
-  it('should create custom request handler when AWS_BEARER_TOKEN_BEDROCK env var is set', async () => {
-    mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: 'test-env-api-key' });
-    const mockHandler = {
-      handle: vi.fn(),
-    };
-    nodeHttpHandlerFactory.setHandlerFactory(function () {
-      return mockHandler;
-    });
-
-    const provider = new (class extends AwsBedrockGenericProvider {
-      constructor() {
-        super('test-model', { config: { region: 'us-east-1' } });
-      }
-    })();
-
-    await provider.getBedrockInstance();
-
-    expect(NodeHttpHandlerMock).toHaveBeenCalled();
-    const requestHandler = NodeHttpHandlerMock.mock.results.at(-1)?.value;
-    expect(BedrockRuntimeMock).toHaveBeenCalledWith({
-      region: 'us-east-1',
-      retryMode: 'adaptive',
-      maxAttempts: 10,
-      requestHandler,
-    });
-
-    mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
-  });
-
-  it('should add Authorization header with Bearer token to requests when using API key', async () => {
-    const mockOriginalHandle = vi.fn().mockResolvedValue('response');
-    const mockHandler = {
-      handle: mockOriginalHandle,
-    };
-    nodeHttpHandlerFactory.setHandlerFactory(function () {
-      return mockHandler;
-    });
-
-    const provider = new (class extends AwsBedrockGenericProvider {
-      constructor() {
-        super('test-model', createApiKeyRegionOptions());
-      }
-    })();
-
-    await provider.getBedrockInstance();
-
-    // Verify the handler was modified to add Bearer token
-    expect(mockHandler.handle).toBeDefined();
-
-    // Test that the modified handler adds the Authorization header
-    const mockRequest = {
-      headers: {},
-    };
-
-    await mockHandler.handle(mockRequest, {});
-
-    expect(mockRequest.headers).toEqual({
-      Authorization: 'Bearer test-api-key',
-    });
-    expect(mockOriginalHandle).toHaveBeenCalledWith(mockRequest, {});
   });
 
   describe('Custom endpoint support', () => {
