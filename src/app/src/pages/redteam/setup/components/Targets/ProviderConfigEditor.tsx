@@ -21,13 +21,10 @@ import {
   isBedrockAgentProviderId,
   isLocalOpenAiProviderType,
   isOpenAiChatProviderId,
+  isVertexResponsesId,
   withLocalProviderType,
 } from './helpers';
-import {
-  getProviderEditorKind,
-  getVertexResponsesModelIdError,
-  parseVertexResponsesId,
-} from './providerCatalog';
+import { getProviderEditorKind, getVertexResponsesModelIdError } from './providerCatalog';
 import VertexConfiguration from './VertexConfiguration';
 import WebSocketEndpointConfiguration from './WebSocketEndpointConfiguration';
 
@@ -458,7 +455,7 @@ function ProviderConfigEditor({
         errors.push('Max tokens must be greater than 0');
       }
       if (
-        parseVertexResponsesId(provider.id) &&
+        isVertexResponsesId(provider.id) &&
         provider.config?.max_output_tokens !== undefined &&
         provider.config.max_output_tokens <= 0
       ) {

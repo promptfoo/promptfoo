@@ -2,6 +2,7 @@ import os from 'os';
 import path from 'path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { VERTEX_RESPONSES_SHORTHAND_IDS } from '../../src/contracts/providerConfig/vertexResponsesModel';
 import { loadApiProvider, loadApiProviders } from '../../src/providers';
 import { isFoundationModelProvider } from '../../src/providers/constants';
 import { GolangProvider } from '../../src/providers/golangCompletion';
@@ -156,12 +157,7 @@ vi.mock('../../src/redteam/remoteGeneration', async (importOriginal) => {
 describe('Provider Registry', () => {
   describe('Google Cloud OpenAI Responses', () => {
     it.each([
-      ['vertex:gpt-6.2-astra'],
-      ['vertex:gpt-6.2-sol'],
-      ['vertex:gpt-6.1-sol'],
-      ['vertex:gpt-6.1-terra'],
-      ['vertex:gpt-6-luna'],
-      ['vertex:gpt-6-astra'],
+      ...VERTEX_RESPONSES_SHORTHAND_IDS.map((id) => [id]),
       ['vertex:gpt-6-luna', 'Google preview'],
       ['vertex:responses:gpt-6-luna', 'Google preview'],
     ])('uses Vertex Responses for %s and preserves its identity', async (id, alias?: string) => {

@@ -1,3 +1,11 @@
+import { getVertexResponsesModel, vertexResponsesModelError } from '@promptfoo/contracts';
+
+export { getVertexResponsesModel, vertexResponsesModelError };
+
+export function isVertexResponsesId(id?: string): boolean {
+  return getVertexResponsesModel(id) !== undefined;
+}
+
 type LocalOpenAiProviderType = 'llamafile' | 'vllm' | 'text-generation-webui';
 
 export function isOpenAiChatProviderId(providerId?: string): boolean {

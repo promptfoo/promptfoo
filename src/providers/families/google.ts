@@ -1,4 +1,4 @@
-import { parseVertexResponsesId } from '../../contracts/providerConfig/vertexResponsesModel';
+import { getVertexResponsesModel } from '../../contracts/providerConfig/vertexResponsesModel';
 
 import type { ProviderFactory } from '../registryTypes';
 
@@ -29,7 +29,7 @@ function validateGoogleModelRoute(
 ): void {
   if (serviceType === 'responses' || (serviceType === undefined && modelName === 'responses')) {
     throw new Error(
-      'OpenAI Responses on Google Cloud requires vertex:responses:<model> and Google OAuth credentials.',
+      'For OpenAI on Google Cloud, use a supported ID such as vertex:gpt-6-luna or vertex:responses:<model> with Google OAuth credentials.',
     );
   }
   if (modelName === GEMINI_DECISION_MODEL) {
@@ -67,18 +67,18 @@ export const googleProviderFactories: ProviderFactory[] = [
   {
     test: (providerPath: string) => providerPath.startsWith('vertex:'),
     create: async (providerPath, providerOptions, context) => {
-      const splits = providerPath.split(':');
-      const firstPart = splits[1];
-      const responses = parseVertexResponsesId(providerPath, providerOptions.config?.model);
-      if (responses) {
+      const openAiModel = getVertexResponsesModel(providerPath, providerOptions.config?.model);
+      if (openAiModel !== undefined) {
         const id = providerOptions.id ?? providerPath;
         const { VertexResponsesProvider } = await import('../google/responses');
-        return new VertexResponsesProvider(responses.model ?? '', {
+        return new VertexResponsesProvider(openAiModel, {
           ...providerOptions,
           // A bare route is not a unique runtime identity. Preserve explicit aliases.
           id: id === 'vertex:responses' ? undefined : id,
         });
       }
+      const splits = providerPath.split(':');
+      const firstPart = splits[1];
       if (firstPart === 'decisions') {
         throw new Error(
           `The Gemini Decisions API requires the native Gemini API. Use google:decisions:${GEMINI_DECISION_MODEL}.`,

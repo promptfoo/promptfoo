@@ -116,7 +116,7 @@ export {
   VertexResponsesProviderOptionsInputSchema,
 } from './providerConfig/vertexResponses.js';
 export {
-  parseVertexResponsesId,
+  getVertexResponsesModel,
   vertexResponsesModelError,
 } from './providerConfig/vertexResponsesModel.js';
 export * from './providerConfig/websocket.js';
