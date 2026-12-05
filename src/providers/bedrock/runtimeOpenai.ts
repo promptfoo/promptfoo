@@ -12,7 +12,8 @@ import {
   calculateBedrockInvokeModelCost,
   getBedrockRuntimeBillingRegion,
 } from './pricing';
-import { getBedrockRuntimeModelError } from './routing';
+import { assertBedrockModelRoute, isBedrockErgoProfile } from './routing';
+import { ERGO_EMPTY_LENGTH_ERROR, omitErgoUnsupportedFields } from './util';
 
 import type { ProviderOptions, ProviderResponse } from '../../types/providers';
 import type { OpenAiChatCompletionCostData } from '../openai/chat';
@@ -21,6 +22,7 @@ import type {
   OpenAiChatConfig,
   OpenAiResponsesConfig,
 } from '../openai/config';
+import type { ResponseProcessingOptions } from '../responses/types';
 import type { BedrockTokenProviderConfig } from './tokenProvider';
 
 type RuntimeOptions<Config> = Pick<
@@ -53,11 +55,30 @@ function capabilityName(model: string): string {
     .replace(/^(?:openai|xai)\./, '');
 }
 
-const REASONING_PROFILES_WITH_LEGACY_TOKEN_CAP = new Set(['zai.glm-5.3', 'moonshotai.kimi-k3']);
+const REASONING_PROFILES_WITH_LEGACY_TOKEN_CAP = new Set([
+  'amazon.ergo-1.0',
+  'zai.glm-5.3',
+  'moonshotai.kimi-k3',
+]);
 
 function flexibleReasoningModel(model: string): boolean {
   const name = capabilityName(model);
   return REASONING_PROFILES_WITH_LEGACY_TOKEN_CAP.has(name) || /^(?:grok-|gpt-oss-)/.test(name);
+}
+
+function runtimeResponseOptions(model: string, data: any): ResponseProcessingOptions {
+  if (!isBedrockErgoProfile(model)) {
+    return {};
+  }
+  // Keep citation offsets aligned with the answer and search activity in raw.output.
+  const searched =
+    Array.isArray(data.output) &&
+    data.output.some((item: { type: string }) => item?.type === 'web_search_call');
+  return {
+    emptyLengthError: ERGO_EMPTY_LENGTH_ERROR,
+    suppressWebSearchOutput: true,
+    ...((searched || data.status === 'incomplete') && { suppressReasoningOutput: true }),
+  };
 }
 
 function runtimeCost(
@@ -210,9 +231,9 @@ export class BedrockRuntimeChatProvider extends BedrockMantleChatProvider {
       );
     }
     const result = await super.getOpenAiBody(...args);
-    const modelError = getBedrockRuntimeModelError('runtime-chat', result.body.model);
-    if (modelError) {
-      throw new Error(modelError);
+    assertBedrockModelRoute('runtime-chat', result.body.model);
+    if (isBedrockErgoProfile(result.body.model)) {
+      omitErgoUnsupportedFields(result.body);
     }
     if (capabilityName(result.body.model).startsWith('grok-')) {
       delete result.body.presence_penalty;
@@ -267,6 +288,8 @@ export class BedrockRuntimeChatProvider extends BedrockMantleChatProvider {
     return body.stream && typeof data === 'string' ? collectBedrockChatStream(data) : data;
   }
 
+  protected getResponseProcessingOptions = runtimeResponseOptions;
+
   protected getChatResponseErrorAccounting(error: unknown, config: OpenAiBillingConfig) {
     if (!(error instanceof BedrockChatStreamError) || !error.response.usage) {
       return undefined;
@@ -313,6 +336,8 @@ export class BedrockRuntimeResponsesProvider extends BedrockOpenAiResponsesProvi
     return true;
   }
 
+  protected getResponseProcessingOptions = runtimeResponseOptions;
+
   protected normalizeCapabilityModelName(model: string): string {
     return capabilityName(model);
   }
@@ -341,9 +366,10 @@ export class BedrockRuntimeResponsesProvider extends BedrockOpenAiResponsesProvi
         'Bedrock Runtime Responses does not support background=true. Use a Mantle Responses provider for background inference.',
       );
     }
-    const modelError = getBedrockRuntimeModelError('runtime-responses', body.model);
-    if (modelError) {
-      throw new Error(modelError);
+    assertBedrockModelRoute('runtime-responses', body.model);
+    const topP = this.getConfiguredTopP(result.config);
+    if (flexibleReasoningModel(body.model) && topP !== undefined && body.top_p === undefined) {
+      body.top_p = topP;
     }
     const serverTools = new Set([
       'web_search',
@@ -353,6 +379,10 @@ export class BedrockRuntimeResponsesProvider extends BedrockOpenAiResponsesProvi
       'image_generation',
       'mcp',
     ]);
+    if (isBedrockErgoProfile(body.model)) {
+      omitErgoUnsupportedFields(body);
+      serverTools.delete('web_search');
+    }
     if (
       Array.isArray(body.tools) &&
       body.tools.some(
@@ -361,12 +391,8 @@ export class BedrockRuntimeResponsesProvider extends BedrockOpenAiResponsesProvi
       )
     ) {
       throw new Error(
-        'Bedrock Runtime Responses does not support server-side tools. Use client-side functions or a Mantle Responses provider.',
+        'This Bedrock Runtime Responses provider does not support the requested server-side tools. Check the supported tools for the selected model.',
       );
-    }
-    const topP = this.getConfiguredTopP(result.config);
-    if (flexibleReasoningModel(body.model) && topP !== undefined && body.top_p === undefined) {
-      body.top_p = topP;
     }
     return result;
   }
