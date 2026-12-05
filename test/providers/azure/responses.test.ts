@@ -977,6 +977,58 @@ describe('AzureResponsesProvider', () => {
       );
     });
 
+    it.each([
+      {
+        scenario: 'filtered input',
+        status: 400,
+        data: { error: { code: 'content_filter', message: 'Filtered input' } },
+        result: { output: 'Filtered input', finishReason: 'content_filter' },
+        flaggedInput: true,
+        flaggedOutput: false,
+      },
+      {
+        scenario: 'filtered output',
+        status: 200,
+        data: {
+          status: 'incomplete',
+          incomplete_details: { reason: 'content_filter' },
+          output: [],
+        },
+        result: { output: '', finishReason: 'content_filter' },
+        flaggedInput: false,
+        flaggedOutput: true,
+      },
+      {
+        scenario: 'refusal',
+        status: 200,
+        data: {
+          status: 'completed',
+          output: [
+            {
+              type: 'message',
+              role: 'assistant',
+              content: [{ type: 'refusal', refusal: 'Refused' }],
+            },
+          ],
+        },
+        result: { output: 'Refused', isRefusal: true },
+        flaggedInput: false,
+        flaggedOutput: false,
+      },
+    ])(
+      'exposes guardrails on $scenario',
+      async ({ status, data, flaggedInput, flaggedOutput, result }) => {
+        mockFetchWithCache.mockResolvedValue(createMockFetchResponse(data, { status }));
+        const provider = new AzureResponsesProvider('gpt-4.1-test');
+        const response = await provider.callApi('Hello');
+        expect(response.error).toBeUndefined();
+        expect(response).toMatchObject({
+          ...result,
+          guardrails: { flagged: true, flaggedInput, flaggedOutput },
+        });
+      },
+    );
+
     it('should handle API errors', async () => {
       mockFetchWithCache.mockResolvedValue({
         data: { error: { message: 'Invalid API key' } },

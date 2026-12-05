@@ -486,43 +486,6 @@ describe('Provider override tests', () => {
         tokenUsage: { prompt: 50, completion: 15, total: 65 },
       });
     });
-
-    it.each([
-      {
-        status: 400,
-        data: { error: { code: 'content_filter', message: 'Blocked input' } },
-        flaggedInput: true,
-        flaggedOutput: false,
-      },
-      {
-        status: 200,
-        data: {
-          status: 'incomplete',
-          incomplete_details: { reason: 'content_filter' },
-          output: [],
-        },
-        flaggedInput: false,
-        flaggedOutput: true,
-      },
-    ])(
-      'preserves the Azure content filter signal on HTTP $status',
-      async ({ status, data, flaggedInput, flaggedOutput }) => {
-        using fetch = vi.spyOn(cache, 'fetchWithCache').mockResolvedValue({
-          data,
-          status,
-          statusText: '',
-          cached: false,
-        });
-        const { gradingProvider } = await getDefaultProviders(env);
-        const result = await gradingProvider.callApi('Grade the answer');
-        expect(fetch).toHaveBeenCalledOnce();
-        expect(result.error).toBeUndefined();
-        expect(result).toMatchObject({
-          finishReason: 'content_filter',
-          guardrails: { flagged: true, flaggedInput, flaggedOutput },
-        });
-      },
-    );
   });
 
   describe('embeddings with Azure chat defaults', () => {

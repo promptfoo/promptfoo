@@ -49,7 +49,11 @@ function parseResponsesInput(prompt: string, isDefaultTextProvider: boolean) {
   return Array.isArray(parsed) ? normalizeResponsesInput(parsed) : prompt;
 }
 
-function formatDefaultTextResult(result: ProviderResponse, format?: string): ProviderResponse {
+function formatAzureResult(
+  result: ProviderResponse,
+  isDefaultTextProvider: boolean,
+  format?: string,
+): ProviderResponse {
   const flaggedOutput = result.finishReason === 'content_filter';
   // Azure can omit output entirely when its content filter blocks the response.
   const items = (result.raw as { output?: unknown[] } | undefined)?.output;
@@ -60,17 +64,18 @@ function formatDefaultTextResult(result: ProviderResponse, format?: string): Pro
   if (result.error) {
     return result;
   }
-  result.guardrails = {
-    flagged: flaggedOutput || !!result.isRefusal,
-    flaggedInput: false,
-    flaggedOutput,
-  };
+  const flagged = flaggedOutput || !!result.isRefusal;
+  if (flagged || isDefaultTextProvider) {
+    result.guardrails = { flagged, flaggedInput: false, flaggedOutput };
+  }
+  if (!isDefaultTextProvider) {
+    return result;
+  }
   if (result.metadata?.responseStatus === 'completed') {
     result.finishReason = 'stop';
   }
   if (
-    !flaggedOutput &&
-    !result.isRefusal &&
+    !flagged &&
     typeof result.output === 'string' &&
     (format === 'json_schema' || format === 'json_object')
   ) {
@@ -463,7 +468,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
 
       if (status < 200 || status >= 300) {
         const error = (data as { error?: { code?: string; message?: string } })?.error;
-        if (this.isDefaultTextProvider && status === 400 && error?.code === 'content_filter') {
+        if (status === 400 && error?.code === 'content_filter') {
           return {
             output: error.message || 'Content filtered by Azure',
             finishReason: 'content_filter',
@@ -517,8 +522,6 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     if (!cached && result.tokenUsage && cachedInputTokens !== undefined) {
       result.tokenUsage.cached = cachedInputTokens;
     }
-    return this.isDefaultTextProvider
-      ? formatDefaultTextResult(result, body.text?.format?.type)
-      : result;
+    return formatAzureResult(result, this.isDefaultTextProvider, body.text?.format?.type);
   }
 }
