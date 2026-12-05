@@ -21,10 +21,13 @@ import {
   isBedrockAgentProviderId,
   isLocalOpenAiProviderType,
   isOpenAiChatProviderId,
-  isVertexResponsesId,
   withLocalProviderType,
 } from './helpers';
-import { getProviderEditorKind, getVertexResponsesModelIdError } from './providerCatalog';
+import {
+  getProviderEditorKind,
+  getVertexResponsesModelIdError,
+  isVertexResponsesId,
+} from './providerCatalog';
 import VertexConfiguration from './VertexConfiguration';
 import WebSocketEndpointConfiguration from './WebSocketEndpointConfiguration';
 

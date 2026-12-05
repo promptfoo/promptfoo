@@ -9,9 +9,12 @@ import {
 } from '../constants';
 import { SetupSection } from '../SetupSection';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
-import { isVertexResponsesId } from './helpers';
 import ModelTokenLimitField from './ModelTokenLimitField';
-import { getVertexResponsesModelIdError } from './providerCatalog';
+import {
+  getVertexResponsesModel,
+  getVertexResponsesModelIdError,
+  isVertexResponsesId,
+} from './providerCatalog';
 
 import type { ProviderOptions } from '../../types';
 
@@ -103,26 +106,24 @@ export default function VertexConfiguration({
           </Label>
           <Input
             id="model-id"
-            value={
-              id === VERTEX_RESPONSES_ID
-                ? (config?.model ?? '')
-                : id.slice(VERTEX_RESPONSES_PREFIX.length)
-            }
+            value={getVertexResponsesModel(id, config) ?? ''}
             placeholder="gpt-6-luna"
             aria-invalid={Boolean(modelError)}
             aria-describedby={modelError ? 'vertex-model-error' : 'vertex-responses-model-help'}
             onChange={(event) => {
               const value = event.target.value.trim();
-              const model = value.startsWith(VERTEX_RESPONSES_PREFIX)
-                ? value.slice(VERTEX_RESPONSES_PREFIX.length)
-                : value;
+              const modelFromId = getVertexResponsesModel(value);
+              const model = modelFromId ?? value;
               if (id === VERTEX_RESPONSES_ID) {
                 updateCustomTarget('model', model);
               } else {
                 if (config?.model !== undefined) {
                   updateCustomTarget('model', undefined);
                 }
-                updateCustomTarget('id', VERTEX_RESPONSES_PREFIX + model);
+                updateCustomTarget(
+                  'id',
+                  modelFromId === undefined ? VERTEX_RESPONSES_PREFIX + model : value,
+                );
               }
             }}
           />

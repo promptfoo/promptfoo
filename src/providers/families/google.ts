@@ -1,3 +1,5 @@
+import { getVertexResponsesModelFromId } from '../../contracts/providerConfig/vertexResponsesModel';
+
 import type { ProviderFactory } from '../registryTypes';
 
 const GEMINI_DECISION_MODEL = 'gemini-decision-1';
@@ -67,14 +69,14 @@ export const googleProviderFactories: ProviderFactory[] = [
     create: async (providerPath, providerOptions, context) => {
       const splits = providerPath.split(':');
       const firstPart = splits[1];
-      if (firstPart === 'responses') {
-        const modelName =
-          splits.length === 2 ? providerOptions.config?.model : splits.slice(2).join(':');
+      const responsesModel = getVertexResponsesModelFromId(providerPath);
+      if (providerPath === 'vertex:responses' || responsesModel !== undefined) {
+        const id = providerOptions.id ?? providerPath;
         const { VertexResponsesProvider } = await import('../google/responses');
-        return new VertexResponsesProvider(modelName, {
+        return new VertexResponsesProvider(responsesModel ?? providerOptions.config?.model, {
           ...providerOptions,
           // A bare route is not a unique runtime identity. Preserve explicit aliases.
-          id: providerOptions.id === 'vertex:responses' ? undefined : providerOptions.id,
+          id: id === 'vertex:responses' ? undefined : id,
         });
       }
       if (firstPart === 'decisions') {

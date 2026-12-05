@@ -17,7 +17,9 @@ gcloud auth application-default login
 export GOOGLE_CLOUD_PROJECT=your-google-cloud-project
 ```
 
-In `promptfooconfig.yaml`, replace `gpt-6-luna` with the exact model ID enabled for your project. If onboarding supplied a different endpoint, add `config.apiBaseUrl` with its base URL before `/responses`. Google OAuth credentials are refreshed automatically; an OpenAI or Gemini API key is not used.
+In `promptfooconfig.yaml`, `vertex:gpt-6-luna` selects the Responses API automatically. Choose a model enabled for your project from the [supported shorthand IDs](https://www.promptfoo.dev/docs/providers/vertex/#openai-models-private-preview). For other OpenAI preview IDs, use `vertex:responses:<model>`.
+
+If onboarding supplied a different endpoint, add `config.apiBaseUrl` with its base URL before `/responses`. Google OAuth credentials are refreshed automatically.
 
 ## Run the eval
 
