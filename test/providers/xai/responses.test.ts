@@ -135,6 +135,29 @@ describe('XAIResponsesProvider', () => {
       });
     });
 
+    it('reports zero incurred requests and cost for a cached grade', async () => {
+      mockFetchWithCache.mockResolvedValueOnce({
+        status: 200,
+        cached: true,
+        data: createMockResponseData(),
+      });
+      expect(await create().callApi('Grade this answer')).toMatchObject({
+        cached: true,
+        cost: 0,
+        tokenUsage: { cached: 15, numRequests: 0, incurredTokenUsage: {} },
+      });
+    });
+
+    it.each([
+      [{ passthrough: { conversation: 'conv_123' } }, false],
+      [{ background: true }, false],
+      [{ previous_response_id: 'resp_123' }, undefined],
+      [{ store: true }, true],
+    ] as const)('resolves storage for %o', async (config, expected) => {
+      const { body } = await create(config).getOpenAiBody('hello');
+      expect(body.store).toBe(expected);
+    });
+
     it('uses xAI credentials and the original endpoint when synthesis replaces config', async () => {
       mockProcessEnv({
         XAI_API_KEY: 'xai',

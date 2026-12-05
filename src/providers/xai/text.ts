@@ -4,7 +4,11 @@ import { OpenAiResponsesProvider } from '../openai/responses';
 import { OpenAiChatOnlyRequestError, sharedChatOnlyOptions } from '../openai/routing';
 import { validateFunctionCall } from '../openai/util';
 import { serializeProvider } from '../serialization';
-import { getOpenAIChatOutputLimitFromEnv, getOpenAICompletionTokenLimitFromEnv } from '../shared';
+import {
+  getOpenAIChatOutputLimitFromEnv,
+  getOpenAICompletionTokenLimitFromEnv,
+  withResponseCacheMetadata,
+} from '../shared';
 import {
   assertXAIServiceTier,
   calculateXAIUsageCost,
@@ -147,6 +151,9 @@ export class XAITextProvider extends OpenAiResponsesProvider {
 
     const request = await super.getOpenAiBody(prompt, context, options);
     const { body } = request;
+    if (!body.previous_response_id) {
+      body.store ??= false;
+    }
     if (Array.isArray(body.tools) && body.tools.some((tool) => tool.type === 'custom')) {
       throw new OpenAiChatOnlyRequestError();
     }
@@ -163,8 +170,13 @@ export class XAITextProvider extends OpenAiResponsesProvider {
     config: OpenAiBillingConfig,
     cached: boolean,
   ) {
-    const cost = cached ? 0 : calculateXAIUsageCost(this.modelName, config, data, this.getApiUrl());
-    return { ...result, cost };
+    if (cached) {
+      return withResponseCacheMetadata({ ...result, cost: 0 }, true);
+    }
+    return {
+      ...result,
+      cost: calculateXAIUsageCost(this.modelName, config, data, this.getApiUrl()),
+    };
   }
 
   async callApi(prompt: string, context?: CallApiContextParams, options?: CallApiOptionsParams) {
