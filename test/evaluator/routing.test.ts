@@ -30,25 +30,23 @@ function duplicateProvider(id: string, output: string, label?: string): ApiProvi
 }
 
 describeEvaluator('evaluator prompt and provider routing', () => {
-  it.each(['string', 'object'])(
-    'selects configured %s IDs when adapters report different IDs',
-    async (form) => {
-      const ids = ['portkey:gpt-4o', 'meta:muse-spark-1.3', 'litellm:chat:gpt-5.4'];
-      const providers = await loadApiProviders(form === 'string' ? ids : ids.map((id) => ({ id })));
-      providers.forEach((provider, i) => {
-        vi.spyOn(provider, 'callApi').mockResolvedValue({ output: ids[i] });
-      });
-      const selectors = [...ids, providers[0].id(), 'meta:muse-*', 'litellm:chat'];
-      const tests = selectors.map((ref) => ({ providers: [ref], vars: { target: ref } }));
-      validateTestProviderReferences(tests, providers);
-      const prompts = [toPrompt('Call {{target}}')];
-      const evalRecord = await Eval.create({}, prompts, { id: randomUUID() });
-      await evaluate({ providers, prompts, tests }, evalRecord, {});
-      const summary = await evalRecord.toEvaluateSummary();
-      const results = summary.results.sort((a, b) => a.testIdx - b.testIdx);
-      expect(results.map((result) => result.response?.output)).toEqual([...ids, ...ids]);
-    },
-  );
+  it('routes configured IDs and patterns across string, object and map declarations', async () => {
+    const ids = ['portkey:gpt-4o', 'meta:muse-spark-1.3', 'litellm:chat:gpt-5.4'];
+    const providers = await loadApiProviders([ids[0], { id: ids[1] }, { [ids[2]]: {} }]);
+    for (const provider of providers) {
+      vi.spyOn(provider, 'callApi').mockResolvedValue({ output: 'ok' });
+    }
+    const runtimeIds = providers.map((provider) => provider.id());
+    const selectors = [...ids, runtimeIds[0], 'meta:muse-*', 'litellm:chat'];
+    const tests = selectors.map((ref) => ({ providers: [ref] }));
+    validateTestProviderReferences(tests, providers);
+    const prompts = [toPrompt('hello')];
+    const evalRecord = await Eval.create({}, prompts, { id: randomUUID() });
+    await evaluate({ providers, prompts, tests }, evalRecord, {});
+    const { results } = await evalRecord.toEvaluateSummary();
+    results.sort((a, b) => a.testIdx - b.testIdx);
+    expect(results.map((result) => result.provider.id)).toEqual([...runtimeIds, ...runtimeIds]);
+  });
 
   it.each<{
     name: string;

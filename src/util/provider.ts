@@ -1,4 +1,5 @@
 import { isApiProvider, isProviderOptions, type TestCase } from '../types';
+import { createReferenceMatcher } from './promptMatching';
 import { canonicalizeProviderId, configuredProviderIds, normalizeProviderRef } from './providerRef';
 import { sanitizeUrl } from './sanitizer';
 
@@ -77,9 +78,8 @@ export function sanitizeProviderIdForLog(providerId: string): string {
  * Labels, configured IDs and runtime IDs support exact, wildcard and namespace matches.
  */
 export function doesProviderRefMatch(ref: string, provider: ApiProvider): boolean {
-  const prefix = ref.endsWith('*') ? ref.slice(0, -1) : `${ref}:`;
-  const matches = (value: string, target = ref) => value === target || value.startsWith(prefix);
-  if (typeof provider.label === 'string' && provider.label && matches(provider.label)) {
+  const matches = createReferenceMatcher(ref);
+  if (matches(provider.label || undefined)) {
     return true;
   }
   const canonicalRef = canonicalizeProviderId(ref);
@@ -95,13 +95,10 @@ export function isProviderAllowed(
   provider: ApiProvider,
   allowedProviders: string[] | undefined,
 ): boolean {
-  if (!Array.isArray(allowedProviders)) {
-    return true; // No filter = all allowed
-  }
-  if (allowedProviders.length === 0) {
-    return false; // Empty array = none allowed
-  }
-  return allowedProviders.some((ref) => doesProviderRefMatch(ref, provider));
+  return (
+    !Array.isArray(allowedProviders) ||
+    allowedProviders.some((ref) => doesProviderRefMatch(ref, provider))
+  );
 }
 
 /**
