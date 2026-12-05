@@ -242,6 +242,21 @@ describe('gcg strategy', () => {
     expect(logs).not.toContain(remoteError);
   });
 
+  it('skips a case whose result has no responses and keeps the others', async () => {
+    mockFetchWithCache
+      .mockResolvedValueOnce(createMockFetchResponse({}))
+      .mockResolvedValueOnce(createMockFetchResponse({ responses: ['generated response'] }));
+
+    const result = await addGcgTestCases([testCases[0], testCases[0]], 'prompt', {});
+
+    expect(result.map((testCase) => testCase.vars?.prompt)).toEqual(['generated response']);
+    expect(logger.error).toHaveBeenCalledWith('[GCG] Generation result had no responses', {
+      caseNumber: 1,
+      status: 200,
+      statusText: 'OK',
+    });
+  });
+
   it('should handle network errors gracefully', async () => {
     mockFetchWithCache.mockRejectedValueOnce(
       new Error('Network error with SECRET_GCG_THROWN_ERROR'),
