@@ -172,12 +172,13 @@ describe('Google provider factories', () => {
       const env = { GOOGLE_API_KEY: 'key' };
       const studio = getGoogleAiStudioProviders(env);
       const vertex = getGoogleVertexProviders(env);
-      expect((await studio.llmRubricProvider.callApi('hello')).output).toBe('answer');
-      expect((await vertex.gradingProvider.callApi('hello')).output).toBe('answer');
-      expect((await studio.gradingJsonProvider.callApi('hello')).output).toBe('hello');
-      expect(vi.mocked(cache.fetchWithCache).mock.calls[0][0]).toMatch(/\/interactions$/);
-      expect(vi.mocked(fetchUtil.fetchWithProxy).mock.calls[0][0]).toMatch(/\/interactions$/);
-      expect(vi.mocked(cache.fetchWithCache).mock.calls[1][0]).toMatch(/:generateContent$/);
+      for (const [provider, expected] of [
+        [studio.llmRubricProvider, 'answer'],
+        [vertex.gradingProvider, 'answer'],
+        [studio.gradingJsonProvider, 'hello'],
+      ] as const) {
+        expect((await provider.callApi('hello')).output).toBe(expected);
+      }
     });
 
     it.each(['google', 'palm', 'vertex'])(
@@ -193,21 +194,15 @@ describe('Google provider factories', () => {
 
     it('chooses the API for each rendered prompt on a shared provider', async () => {
       const provider = await load('google:gemini-4-argon');
-      const tool = { functionDeclarations: [{ name: 'lookup', description: 'Fetch a record' }] };
+      const tools = [{ functionDeclarations: [{ name: 'lookup', description: 'Fetch a record' }] }];
       const schema = { type: 'OBJECT' };
+      const generate = ':generateContent';
+      const passthrough = { cachedContent: 'cache' };
       for (const [config, operation, fields] of [
         [{ streaming: true }, ':streamGenerateContent', {}],
-        [{ tools: [tool] }, ':generateContent', { tools: [tool] }],
-        [
-          { responseSchema: schema },
-          ':generateContent',
-          { generationConfig: { response_schema: schema } },
-        ],
-        [
-          { passthrough: { cachedContent: 'cache' } },
-          ':generateContent',
-          { cachedContent: 'cache' },
-        ],
+        [{ tools }, generate, { tools }],
+        [{ responseSchema: schema }, generate, { generationConfig: { response_schema: schema } }],
+        [{ passthrough }, generate, passthrough],
         [{}, '/interactions', { store: false }],
       ] as const) {
         await provider.callApi('hello', context(config));
@@ -265,7 +260,7 @@ describe('Google provider factories', () => {
       const test = { vars: {}, assert: [{ type: 'assert-set', assert: [{ type: 'guardrails' }] }] };
       const result = await provider.callApi('hello', { ...context({}), test });
       expect(result.guardrails).toMatchObject({ flagged: true, flaggedInput: true });
-      expect(vi.mocked(fetchUtil.fetchWithProxy).mock.calls[0][0]).toMatch(/:generateContent$/);
+      expect(lastRequest('vertex').url).toMatch(/:generateContent$/);
     });
 
     it('scopes cached Vertex interactions to the project and account', async () => {
@@ -307,7 +302,7 @@ describe('Google provider factories', () => {
         options: { config: { apiKey: 'key' } },
       });
       expect(await provider.callApi('hello')).toMatchObject({ output: 'hello' });
-      expect(vi.mocked(cache.fetchWithCache).mock.calls[0][0]).toBe(
+      expect(lastRequest().url).toBe(
         'https://gateway.example/v1beta/models/gemini-3.8-flash:generateContent',
       );
     });

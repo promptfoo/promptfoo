@@ -112,28 +112,21 @@ function parseInteractionInput(
   try {
     const parsedPrompt: unknown =
       typeof prompt === 'string' ? (yaml ?? JSON.parse(prompt)) : prompt;
-    const promptEnvelope =
+    const envelope =
       parsedPrompt && typeof parsedPrompt === 'object' && !Array.isArray(parsedPrompt)
-        ? (parsedPrompt as {
-            system_instruction?: unknown;
-            systemInstruction?: unknown;
-          })
+        ? (parsedPrompt as Record<string, unknown>)
         : undefined;
-    const envelopeSystemInstruction = getInteractionText(
-      promptEnvelope?.system_instruction ?? promptEnvelope?.systemInstruction,
+    const systemInstructions = getInteractionText(
+      envelope?.system_instruction ?? envelope?.systemInstruction,
     );
-    const parsed =
-      parsedPrompt &&
-      typeof parsedPrompt === 'object' &&
-      !Array.isArray(parsedPrompt) &&
-      Array.isArray((parsedPrompt as { contents?: unknown }).contents)
-        ? (parsedPrompt as { contents: unknown[] }).contents
-        : parsedPrompt && typeof parsedPrompt === 'object' && 'role' in parsedPrompt
-          ? [parsedPrompt]
-          : parsedPrompt;
-    if (Array.isArray(parsed)) {
-      const systemInstructions = [...envelopeSystemInstruction];
-      const input = parsed.flatMap((content): unknown[] => {
+    const turns = Array.isArray(envelope?.contents)
+      ? envelope.contents
+      : envelope && 'role' in envelope
+        ? [envelope]
+        : parsedPrompt;
+    let input: ParsedInteractionInput['input'] = envelope ?? prompt;
+    if (Array.isArray(turns)) {
+      input = turns.flatMap((content): unknown[] => {
         if (!content || typeof content !== 'object') {
           return [content];
         }
@@ -246,28 +239,10 @@ function parseInteractionInput(
           hasSystemInstruction: true,
         };
       }
-      return {
-        input,
-        ...(systemInstructions.length > 0
-          ? {
-              systemInstruction: systemInstructions.join('\n'),
-              hasSystemInstruction: true,
-            }
-          : {}),
-      };
     }
-    return {
-      input:
-        parsed && typeof parsed === 'object'
-          ? (parsed as unknown[] | Record<string, unknown>)
-          : prompt,
-      ...(envelopeSystemInstruction.length > 0
-        ? {
-            systemInstruction: envelopeSystemInstruction.join('\n'),
-            hasSystemInstruction: true,
-          }
-        : {}),
-    };
+    return systemInstructions.length
+      ? { input, systemInstruction: systemInstructions.join('\n'), hasSystemInstruction: true }
+      : { input };
   } catch {
     return { input: prompt };
   }
@@ -453,19 +428,13 @@ function normalizeInteractionGenerationLayers(
   layers: unknown[],
   allowSamplingControls = false,
 ): NormalizedInteractionGenerationConfig {
-  const hasLaterThinkingLevel = new Array<boolean>(layers.length);
-  let laterThinkingLevelFound = false;
-  for (let index = layers.length - 1; index >= 0; index--) {
-    hasLaterThinkingLevel[index] = laterThinkingLevelFound;
-    laterThinkingLevelFound ||= hasInteractionThinkingLevel(layers[index]);
-  }
-
+  const lastThinkingLayer = layers.map(hasInteractionThinkingLevel).lastIndexOf(true);
   const config: Record<string, unknown> = {};
   for (const [index, layer] of layers.entries()) {
     const normalizedLayer = normalizeInteractionGenerationConfig(
       layer,
       allowSamplingControls,
-      hasLaterThinkingLevel[index] ?? false,
+      index < lastThinkingLayer,
     );
     if (normalizedLayer.error) {
       return normalizedLayer;
@@ -579,7 +548,7 @@ function calculateExplicitInteractionCost(
   return charges.reduce((total, [tokens, rate]) => total + tokens * (rate ?? 0), 0);
 }
 
-function getInteractionModalityTokenCount(
+function countModalityTokens(
   details: Array<{ modality?: string; tokens?: number }> | undefined,
   modalities: string[],
 ): number {
@@ -588,14 +557,12 @@ function getInteractionModalityTokenCount(
     .reduce((total, detail) => total + Math.max(detail.tokens ?? 0, 0), 0);
 }
 
-function getModelOutputContent(data: InteractionResponse): InteractionContent[] {
-  const steps = data.steps || [];
-  const latestUserInput = steps.map((step) => step.type).lastIndexOf('user_input');
+function getModelOutputContent(steps: InteractionStep[]): InteractionContent[] {
   const latestToolStep = steps
     .map((step) => step.type?.endsWith('_call') || step.type?.endsWith('_result'))
     .lastIndexOf(true);
   return steps
-    .slice(Math.max(latestUserInput, latestToolStep) + 1)
+    .slice(latestToolStep + 1)
     .filter((step) => step.type === 'model_output')
     .flatMap((step) => step.content || []);
 }
@@ -700,7 +667,7 @@ function normalizeInteractionCitation(
 }
 
 function getInteractionGroundingMetadata(
-  data: InteractionResponse,
+  latestSteps: InteractionStep[],
   outputContent: InteractionContent[],
 ): Record<string, unknown> {
   const annotations = outputContent.flatMap((part) =>
@@ -715,9 +682,6 @@ function getInteractionGroundingMetadata(
     );
   });
 
-  const steps = data.steps || [];
-  const latestUserInput = steps.map((step) => step.type).lastIndexOf('user_input');
-  const latestSteps = steps.slice(latestUserInput + 1);
   const interactionToolCalls = latestSteps.filter((step) => step.type?.endsWith('_call'));
   const interactionToolResults = latestSteps.filter((step) => step.type?.endsWith('_result'));
 
@@ -1559,17 +1523,17 @@ export class GoogleInteractionsProvider implements ApiProvider {
       return { error: `Gemini interaction did not complete (status: ${data.status})`, raw: data };
     }
 
-    const latestUserInput = (data.steps || []).map((step) => step.type).lastIndexOf('user_input');
-    const latestOutputError = (data.steps || [])
-      .slice(latestUserInput + 1)
-      .filter((step) => step.type === 'model_output')
-      .find((step) => step.error?.message)?.error?.message;
+    const steps = data.steps ?? [];
+    const latestSteps = steps.slice(steps.map((step) => step.type).lastIndexOf('user_input') + 1);
+    const latestOutputError = latestSteps.find(
+      (step) => step.type === 'model_output' && step.error?.message,
+    )?.error?.message;
     if (latestOutputError) {
       return { error: `Gemini Interactions API error: ${latestOutputError}`, raw: data };
     }
 
-    const outputContent = getModelOutputContent(data);
-    const groundingMetadata = getInteractionGroundingMetadata(data, outputContent);
+    const outputContent = getModelOutputContent(latestSteps);
+    const groundingMetadata = getInteractionGroundingMetadata(latestSteps, outputContent);
     const lastTextIndex = outputContent.map((part) => part.type === 'text').lastIndexOf(true);
     const lastNonTextIndex = outputContent
       .slice(0, lastTextIndex)
@@ -1585,36 +1549,20 @@ export class GoogleInteractionsProvider implements ApiProvider {
     const promptTokens = (usage?.total_input_tokens ?? 0) + (usage?.total_tool_use_tokens ?? 0);
     const outputTokens = usage?.total_output_tokens ?? 0;
     const thoughtTokens = usage?.total_reasoning_tokens ?? usage?.total_thought_tokens ?? 0;
-    const audioInputTokens =
-      getInteractionModalityTokenCount(usage?.input_tokens_by_modality, ['audio']) +
-      getInteractionModalityTokenCount(usage?.tool_use_tokens_by_modality, ['audio']);
-    // Video *input* (e.g. a prior video being edited) is billed at the image rate,
-    // matching the standard Gemini path's IMAGE/VIDEO/DOCUMENT input grouping.
-    const imageInputTokens =
-      getInteractionModalityTokenCount(usage?.input_tokens_by_modality, [
-        'image',
-        'document',
-        'video',
-      ]) +
-      getInteractionModalityTokenCount(usage?.tool_use_tokens_by_modality, [
-        'image',
-        'document',
-        'video',
-      ]);
-    const cachedAudioTokens = getInteractionModalityTokenCount(usage?.cached_tokens_by_modality, [
-      'audio',
-    ]);
-    const cachedImageTokens = getInteractionModalityTokenCount(usage?.cached_tokens_by_modality, [
-      'image',
-      'document',
-      'video',
-    ]);
-    const audioOutputTokens = getInteractionModalityTokenCount(usage?.output_tokens_by_modality, [
-      'audio',
-    ]);
-    const videoTokens = getInteractionModalityTokenCount(usage?.output_tokens_by_modality, [
-      'video',
-    ]);
+    // Video and document inputs are billed at the image rate.
+    const imageModalities = ['image', 'document', 'video'];
+    const inputCount = (modalities: string[]) =>
+      countModalityTokens(usage?.input_tokens_by_modality, modalities) +
+      countModalityTokens(usage?.tool_use_tokens_by_modality, modalities);
+    const audioInputTokens = inputCount(['audio']);
+    const imageInputTokens = inputCount(imageModalities);
+    const cachedAudioTokens = countModalityTokens(usage?.cached_tokens_by_modality, ['audio']);
+    const cachedImageTokens = countModalityTokens(
+      usage?.cached_tokens_by_modality,
+      imageModalities,
+    );
+    const audioOutputTokens = countModalityTokens(usage?.output_tokens_by_modality, ['audio']);
+    const videoTokens = countModalityTokens(usage?.output_tokens_by_modality, ['video']);
     const { fromGenerateContent } = options;
     const tokenUsage = {
       prompt: fromGenerateContent && usage?.total_input_tokens == null ? undefined : promptTokens,
@@ -1675,11 +1623,9 @@ export class GoogleInteractionsProvider implements ApiProvider {
           }),
         };
       }
-      const signatures = (data.steps ?? [])
-        .slice(latestUserInput + 1)
-        .flatMap((step) =>
-          step.type === 'thought' && typeof step.signature === 'string' ? [step.signature] : [],
-        );
+      const signatures = latestSteps.flatMap((step) =>
+        step.type === 'thought' && typeof step.signature === 'string' ? [step.signature] : [],
+      );
       return {
         output: text,
         cached,

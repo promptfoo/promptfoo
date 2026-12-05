@@ -668,22 +668,21 @@ export class VertexChatProvider extends GoogleGenericProvider {
     return hasApiKey && !explicitlyDisabled && !hasOAuthConfig;
   }
 
-  #interactionCacheNamespace = randomUUID();
-  #lastExpressKey?: string;
+  readonly #interactionCacheNamespace = randomUUID();
 
   /** The cache lookup and the POST on a miss share the same connection. */
   private async getGeminiConnection(signal?: AbortSignal) {
+    const headers = await this.getAuthHeaders();
     if (this.isExpressMode()) {
-      const apiKey = this.getApiKey();
-      if (this.#lastExpressKey !== apiKey) {
-        this.#interactionCacheNamespace = randomUUID();
-        this.#lastExpressKey = apiKey;
-      }
-      return { scope: this.#interactionCacheNamespace };
+      const scope = createHmac('sha256', this.#interactionCacheNamespace)
+        .update(headers['x-goog-api-key'] ?? '')
+        .digest('hex');
+      return { headers, scope };
     }
     const client = await waitForPromiseWithAbort(this.getClientWithCredentials(), signal);
     const project = await waitForPromiseWithAbort(this.getProjectId(), signal);
     return {
+      headers,
       oauth: { client, project },
       scope: {
         project,
@@ -904,11 +903,8 @@ export class VertexChatProvider extends GoogleGenericProvider {
         // 2. Promptfoo collects full responses for evaluation anyway
         // Set streaming: true to use streamGenerateContent if needed
         const endpoint = config.streaming === true ? 'streamGenerateContent' : 'generateContent';
-        const requestHeaders = {
-          ...tierHeaders,
-          ...(await this.getAuthHeaders()),
-          ...interaction?.headers,
-        };
+        const { headers, oauth } = connection ?? (await this.getGeminiConnection(signal));
+        const requestHeaders = { ...tierHeaders, ...headers, ...interaction?.headers };
         const version = interaction ? 'v1beta1' : this.getApiVersion();
         const operation = interaction
           ? 'interactions'
@@ -918,12 +914,11 @@ export class VertexChatProvider extends GoogleGenericProvider {
           ([name]) => name.toLowerCase() === 'x-vertex-ai-llm-shared-request-type',
         )?.[1];
 
-        const { oauth } = connection ?? (await this.getGeminiConnection(signal));
+        signal?.throwIfAborted();
         if (oauth) {
           // Standard mode: use OAuth and full endpoint
           const { client, project } = oauth;
           const url = `${baseUrl}/projects/${project}/locations/${region}/${operation}`;
-          signal?.throwIfAborted();
           const res = await waitForPromiseWithAbort<{ data: GeminiApiResponse; headers: unknown }>(
             client.request({
               url,
@@ -941,7 +936,6 @@ export class VertexChatProvider extends GoogleGenericProvider {
           // Express mode: use simplified endpoint with API key in header
           const url = `${baseUrl}/${operation}`;
           const timeout = AbortSignal.timeout(getRequestTimeoutMs());
-          signal?.throwIfAborted();
 
           const res = await fetchWithProxy(url, {
             method: 'POST',
