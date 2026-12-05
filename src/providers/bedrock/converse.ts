@@ -45,7 +45,7 @@ import {
   isBedrockGrokRuntimeProfile,
 } from './pricing';
 import { isBedrockErgoModel } from './routing';
-import { omitErgoUnsupportedFields } from './util';
+import { getErgoFinishFields, omitErgoUnsupportedFields } from './util';
 import type {
   ContentBlock,
   ConverseCommandInput,
@@ -1497,6 +1497,12 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     const content = this.isErgo
       ? blocks.filter((block) => block.reasoningContent?.redactedContent === undefined)
       : blocks;
+    const finishFields =
+      this.isErgo &&
+      getErgoFinishFields(
+        response.stopReason,
+        content.some((block) => block.text?.trim() || block.toolUse),
+      );
     const showThinking = this.config.showThinking !== false;
 
     const { tokenUsage, cost } = this.getBilling(
@@ -1668,6 +1674,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       // take precedence since they're a model-level (not tool-level) failure.
       const error = malformedError ?? joinMcpErrors(mcpErrors);
       return {
+        ...finishFields,
         output: dispatchResults.join('\n'),
         tokenUsage,
         ...(cost === undefined ? {} : { cost }),
@@ -1682,6 +1689,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     const output = extractTextFromContentBlocks(content, showThinking);
 
     return {
+      ...finishFields,
       output,
       tokenUsage,
       ...(cost === undefined ? {} : { cost }),
@@ -1861,6 +1869,8 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       const error = malformedError ?? joinMcpErrors(mcpErrors);
 
       return {
+        ...(this.isErgo &&
+          getErgoFinishFields(stopReason, Boolean(output.trim() || toolUseBlocks.size))),
         output: finalOutput,
         tokenUsage,
         ...(cost === undefined ? {} : { cost }),

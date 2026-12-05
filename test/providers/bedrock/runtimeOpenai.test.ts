@@ -63,6 +63,50 @@ describe.each([
   ['chat', BedrockRuntimeChatProvider, chatReply, 'chat/completions'],
   ['responses', BedrockRuntimeResponsesProvider, responsesReply, 'responses'],
 ] as const)('Bedrock Runtime %s', (mode, Provider, reply, path) => {
+  it.each(['', 'Partial'])(
+    'handles token-limited output %j for an Ergo profile override',
+    async (text) => {
+      const data =
+        mode === 'chat'
+          ? {
+              ...reply,
+              choices: [
+                {
+                  finish_reason: 'length',
+                  message: { role: 'assistant', reasoning: 'Thinking', content: text },
+                },
+              ],
+            }
+          : {
+              ...reply,
+              status: 'incomplete',
+              incomplete_details: { reason: 'max_output_tokens' },
+              output: [
+                { type: 'reasoning', summary: [{ text: 'Thinking' }] },
+                { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] },
+              ],
+            };
+      vi.mocked(fetchWithCache).mockResolvedValue({
+        data,
+        status: 200,
+        statusText: 'OK',
+        cached: false,
+      });
+      const result = await new Provider('example.model', {
+        config: { apiKey: 'fixture', passthrough: { model: 'global.amazon.ergo-1.0' } },
+      }).callApi('hello');
+      expect(result.finishReason).toBe('length');
+      expect(result.tokenUsage?.completion).toBe(20);
+      expect(result.cost).toBeGreaterThan(0);
+      if (text) {
+        expect(result.error).toBeUndefined();
+        expect(result.output).toContain(text);
+      } else {
+        expect(result.error).toContain('token limit');
+      }
+    },
+  );
+
   it.each([
     'us.amazon.ergo-1.0',
     'global.amazon.ergo-1.0',
@@ -1026,6 +1070,51 @@ describe.each([
 });
 
 describe('Runtime Responses restrictions and state', () => {
+  it.each([false, true])(
+    'grades the cited Ergo answer and preserves the search trace (stream=%s)',
+    async (stream) => {
+      const annotations = [
+        {
+          type: 'url_citation',
+          start_index: 0,
+          end_index: 5,
+          title: 'Announcement',
+          url: 'https://aws.amazon.com',
+        },
+      ];
+      const output = [
+        { type: 'reasoning', summary: [{ text: 'Checking' }] },
+        {
+          type: 'web_search_call',
+          status: 'completed',
+          action: { type: 'search', queries: ['AWS announcement'] },
+        },
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'READY', annotations }],
+        },
+      ];
+      const response = { ...responsesReply, output };
+      vi.mocked(fetchWithCache).mockResolvedValue({
+        data: stream
+          ? `data: ${JSON.stringify({ type: 'response.completed', response })}\n\n`
+          : response,
+        status: 200,
+        statusText: 'OK',
+        cached: false,
+      });
+      const result = await new BedrockRuntimeResponsesProvider('global.amazon.ergo-1.0', {
+        config: { stream, apiKey: 'fixture', tools: [{ type: 'web_search' }] },
+      }).callApi('hello');
+      expect(result).toMatchObject({
+        output: 'READY',
+        raw: { output, annotations },
+        metadata: { annotations },
+      });
+    },
+  );
+
   it('allows Bedrock web search on the effective Ergo profile', async () => {
     const tools = [{ type: 'web_search' as const, external_web_access: false }];
     const provider = new BedrockRuntimeResponsesProvider('example.model', {

@@ -532,6 +532,44 @@ describe('AwsBedrockConverseProvider', () => {
       },
     );
 
+    it.each(['', 'Partial'])(
+      'handles token-limited Ergo Converse output %j in JSON and streams',
+      async (text) => {
+        const provider = new AwsBedrockConverseProvider('us.amazon.ergo-1.0', {
+          config: { region: 'us-east-1' },
+        });
+        const usage = { inputTokens: 80, outputTokens: 16, totalTokens: 96 };
+        const redacted = { reasoningContent: { redactedContent: new Uint8Array([1, 2, 3]) } };
+        const response = createMockConverseResponse(text, { stopReason: 'max_tokens', usage });
+        response.output!.message!.content!.unshift(redacted);
+        mockSend.mockResolvedValueOnce(response).mockResolvedValueOnce({
+          stream: [
+            { contentBlockDelta: { delta: redacted } },
+            { contentBlockDelta: { delta: { text } } },
+            { messageStop: { stopReason: 'max_tokens' } },
+            { metadata: { usage } },
+          ],
+        });
+        for (const result of [
+          await provider.callApi('hello'),
+          await provider.callApiStreaming('hello'),
+        ]) {
+          expect(result).toMatchObject({
+            output: text,
+            finishReason: 'length',
+            metadata: { stopReason: 'max_tokens' },
+            tokenUsage: { completion: 16 },
+          });
+          expect(result.cost).toBeGreaterThan(0);
+          if (text) {
+            expect(result.error).toBeUndefined();
+          } else {
+            expect(result.error).toContain('token limit');
+          }
+        }
+      },
+    );
+
     it.each(['callApi', 'callApiStreaming'] as const)(
       'uses prompt effort and omits environment sampling for Ergo %s',
       async (method) => {

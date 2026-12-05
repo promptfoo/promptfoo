@@ -18,6 +18,7 @@ import {
   parseMessages,
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
+import { getChatFinishFields } from '../finishReason';
 import { parseChatPrompt } from '../shared';
 import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
 import {
@@ -32,6 +33,7 @@ import {
   requiresBedrockAnthropicMessagesModel,
 } from './routing';
 import {
+  ERGO_EMPTY_LENGTH_ERROR,
   INFERENCE_PROFILE_PREFIX,
   novaOutputFromMessage,
   novaParseMessages,
@@ -2862,8 +2864,10 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       const cachedResponse = await cache.get(cacheKey);
       if (cachedResponse) {
         logger.debug(`Returning cached response for ${prompt}: ${cachedResponse}`);
+        const output = JSON.parse(cachedResponse as string);
         return {
-          output: model.output(mergedConfig, JSON.parse(cachedResponse as string)),
+          ...(ergo && getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)),
+          output: model.output(mergedConfig, output),
           tokenUsage: createEmptyTokenUsage(),
           cached: true,
         };
@@ -3018,6 +3022,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       );
 
       return {
+        ...(ergo && getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)),
         output: model.output(mergedConfig, output),
         tokenUsage,
         cost,

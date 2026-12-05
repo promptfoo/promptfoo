@@ -4167,6 +4167,38 @@ describe('AwsBedrockCompletionProvider', () => {
     },
   );
 
+  it.each(['', 'Partial'])(
+    'handles token-limited Ergo InvokeModel output %j on live and cached calls',
+    async (content) => {
+      const provider = new AwsBedrockCompletionProvider('us.amazon.ergo-1.0', {
+        config: { region: 'us-east-1' },
+      });
+      const json = JSON.stringify({
+        choices: [{ message: { content, reasoning_content: 'Thinking' }, finish_reason: 'length' }],
+        usage: { prompt_tokens: 80, completion_tokens: 16, total_tokens: 96 },
+      });
+      mockInvokeModel.mockResolvedValueOnce({
+        body: Object.assign(new TextEncoder().encode(json), { transformToString: () => json }),
+      });
+      const live = await provider.callApi('hello');
+      expect(live.tokenUsage?.completion).toBe(16);
+      expect(live.cost).toBeGreaterThan(0);
+      vi.mocked(isCacheEnabled).mockReturnValue(true);
+      mockCache.get.mockResolvedValueOnce(json);
+      const cached = await provider.callApi('hello');
+      expect(cached.cached).toBe(true);
+      for (const result of [live, cached]) {
+        expect(result.finishReason).toBe('length');
+        if (content) {
+          expect(result.output).toContain(content);
+          expect(result.error).toBeUndefined();
+        } else {
+          expect(result.error).toContain('token limit');
+        }
+      }
+    },
+  );
+
   it.each([
     ['us.xai.grok-4.7', 2.2, 6.6, 0.55],
     ['global.xai.grok-4.7', 2, 6, 0.5],

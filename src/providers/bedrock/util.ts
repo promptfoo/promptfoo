@@ -1,6 +1,7 @@
 import type { Agent } from 'http';
 
 import { getEnvString } from '../../envars';
+import { getFinishFields } from '../finishReason';
 import { getProviderProxyForUrl } from '../proxy';
 
 const REQUEST_TIMEOUT_MS = 300_000; // 5 minutes
@@ -21,6 +22,17 @@ export function omitErgoUnsupportedFields(fields: Record<string, unknown>) {
   delete fields.stop;
   delete fields.stopSequences;
   delete fields.stop_sequences;
+}
+
+export const ERGO_EMPTY_LENGTH_ERROR =
+  'Amazon Ergo-1.0 reached its token limit before returning an answer or tool call. Increase the output token budget or shorten the input.';
+
+export function getErgoFinishFields(reason: string | undefined, hasAnswer: boolean) {
+  const filtered = reason === 'content_filtered' || reason === 'guardrail_intervened';
+  return getFinishFields(
+    filtered ? 'content_filter' : reason,
+    hasAnswer ? undefined : ERGO_EMPTY_LENGTH_ERROR,
+  );
 }
 
 export function hasProxyEnv(): boolean {

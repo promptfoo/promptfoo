@@ -101,9 +101,16 @@ export const BedrockConverseConfigInputSchema = z.strictObject({
   additionalModelResponseFieldPaths: z.array(z.string()).optional(),
 });
 
+// Ergo requires a US or global inference profile. Application profile IDs are opaque.
+const ergoProfile =
+  /(?:arn:[^:]+:bedrock:[^:]+:[^:]*:inference-profile\/)?(?:us|global)\.amazon\.ergo-1\.0$/;
+const ergoModel =
+  /(?:arn:[^:]+:bedrock:[^:]*:[^:]*:(?:foundation-model|inference-profile)\/)?(?:[^:/]+\.)?amazon\.ergo-1\.0$/;
+
 export const BedrockConverseProviderOptionsInputSchema = z.strictObject({
   id: z
     .string()
+    .regex(new RegExp(`^bedrock:converse:(?:${ergoProfile.source}|(?!${ergoModel.source}))`))
     .regex(
       /^bedrock:converse:(?!openai\.(?![^:]*gpt-oss))(?!xai\.grok-)(?!anthropic\.claude-mythos-(?:5|preview)$)(?![^.]+\.anthropic\.claude-mythos-(?:5|preview)$)(?!(?!arn:|(?:us|global)\.xai\.grok-4\.[67]$).*\.xai\.)(?!(?:[^.]+\.)?amazon\.nova(?:-sonic-v1:0|-2-sonic-v1:0|-2-5-sonic)$).+$/,
     ),

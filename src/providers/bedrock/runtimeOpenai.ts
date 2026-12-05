@@ -13,7 +13,7 @@ import {
   getBedrockRuntimeBillingRegion,
 } from './pricing';
 import { assertBedrockModelRoute, isBedrockErgoProfile } from './routing';
-import { omitErgoUnsupportedFields } from './util';
+import { ERGO_EMPTY_LENGTH_ERROR, omitErgoUnsupportedFields } from './util';
 
 import type { ProviderOptions, ProviderResponse } from '../../types/providers';
 import type { OpenAiChatCompletionCostData } from '../openai/chat';
@@ -22,6 +22,7 @@ import type {
   OpenAiChatConfig,
   OpenAiResponsesConfig,
 } from '../openai/config';
+import type { ResponseProcessingOptions } from '../responses/types';
 import type { BedrockTokenProviderConfig } from './tokenProvider';
 
 type RuntimeOptions<Config> = Pick<
@@ -63,6 +64,21 @@ const REASONING_PROFILES_WITH_LEGACY_TOKEN_CAP = new Set([
 function flexibleReasoningModel(model: string): boolean {
   const name = capabilityName(model);
   return REASONING_PROFILES_WITH_LEGACY_TOKEN_CAP.has(name) || /^(?:grok-|gpt-oss-)/.test(name);
+}
+
+function runtimeResponseOptions(model: string, data: any): ResponseProcessingOptions {
+  if (!isBedrockErgoProfile(model)) {
+    return {};
+  }
+  // Keep citation offsets aligned with the answer and search activity in raw.output.
+  const searched =
+    Array.isArray(data.output) &&
+    data.output.some((item: { type: string }) => item?.type === 'web_search_call');
+  return {
+    emptyLengthError: ERGO_EMPTY_LENGTH_ERROR,
+    suppressWebSearchOutput: true,
+    ...((searched || data.status === 'incomplete') && { suppressReasoningOutput: true }),
+  };
 }
 
 function runtimeCost(
@@ -272,6 +288,8 @@ export class BedrockRuntimeChatProvider extends BedrockMantleChatProvider {
     return body.stream && typeof data === 'string' ? collectBedrockChatStream(data) : data;
   }
 
+  protected getResponseProcessingOptions = runtimeResponseOptions;
+
   protected getChatResponseErrorAccounting(error: unknown, config: OpenAiBillingConfig) {
     if (!(error instanceof BedrockChatStreamError) || !error.response.usage) {
       return undefined;
@@ -317,6 +335,8 @@ export class BedrockRuntimeResponsesProvider extends BedrockOpenAiResponsesProvi
   protected requiresResponsesStreamTerminalEvent(): boolean {
     return true;
   }
+
+  protected getResponseProcessingOptions = runtimeResponseOptions;
 
   protected normalizeCapabilityModelName(model: string): string {
     return capabilityName(model);
