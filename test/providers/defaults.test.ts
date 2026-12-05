@@ -12,7 +12,7 @@ import {
   AIStudioEmbeddingProvider,
 } from '../../src/providers/google/ai.studio';
 import { hasGoogleDefaultCredentials } from '../../src/providers/google/util';
-import { VertexEmbeddingProvider } from '../../src/providers/google/vertex';
+import { VertexChatProvider, VertexEmbeddingProvider } from '../../src/providers/google/vertex';
 import {
   DefaultEmbeddingProvider as MistralEmbeddingProvider,
   DefaultGradingJsonProvider as MistralGradingJsonProvider,
@@ -84,6 +84,7 @@ describe('Provider override tests', () => {
     mockProcessEnv({ GEMINI_API_KEY: undefined });
     mockProcessEnv({ GOOGLE_API_KEY: undefined });
     mockProcessEnv({ PALM_API_KEY: undefined });
+    mockProcessEnv({ VERTEX_API_KEY: undefined });
     mockProcessEnv({ AZURE_OPENAI_API_KEY: undefined });
     mockProcessEnv({ AZURE_API_KEY: undefined });
     mockProcessEnv({ AZURE_DEPLOYMENT_NAME: undefined });
@@ -528,71 +529,106 @@ describe('Provider override tests', () => {
     expect(providers.gradingProvider.id()).not.toBe('xai:grok-4.3');
   });
 
-  it('should not use Mistral providers when OpenAI credentials exist', async () => {
-    mockProcessEnv({ MISTRAL_API_KEY: 'test-key' });
-    mockProcessEnv({ OPENAI_API_KEY: 'test-key' });
+  describe('independent embedding credentials', () => {
+    it.each([
+      [
+        { OPENAI_API_KEY: 'text', MISTRAL_API_KEY: 'vectors' },
+        'openai:',
+        'openai:text-embedding-3-large',
+      ],
+      [{ ANTHROPIC_API_KEY: 'text', VOYAGE_API_KEY: 'vectors' }, 'anthropic:', 'voyage:voyage-3.5'],
+      [
+        { ANTHROPIC_API_KEY: 'text', GEMINI_API_KEY: 'vectors' },
+        'anthropic:',
+        'google:embedding:gemini-embedding-001',
+      ],
+      [
+        { ANTHROPIC_API_KEY: 'text', MISTRAL_API_KEY: 'vectors' },
+        'anthropic:',
+        'mistral:embedding:mistral-embed',
+      ],
+      [{ XAI_API_KEY: 'text', VOYAGE_API_KEY: 'vectors' }, 'xai:', 'voyage:voyage-3.5'],
+      [{ VOYAGE_API_KEY: 'vectors' }, 'openai:', 'voyage:voyage-3.5'],
+      [{ VERTEX_API_KEY: 'text', VOYAGE_API_KEY: 'vectors' }, 'vertex:', 'voyage:voyage-3.5'],
+    ] as const)('uses %s for text and embedding defaults', async (env, textPrefix, embeddingId) => {
+      const defaults = await getDefaultProviders(env, { needsEmbeddings: true });
+      expect(defaults.gradingProvider.id().startsWith(textPrefix)).toBe(true);
+      expect(defaults.embeddingProvider.id()).toBe(embeddingId);
+      expect(defaults.embeddingProvider).toHaveProperty('env', env);
+    });
 
-    const providers = await getDefaultProviders();
+    it('reuses an unsuccessful ADC lookup when selecting xAI text and fallback embeddings', async () => {
+      const defaults = await getDefaultProviders(
+        { XAI_API_KEY: 'text' },
+        { needsEmbeddings: true },
+      );
+      expect(defaults.gradingProvider.id()).toMatch(/^xai:/);
+      expect(defaults.embeddingProvider.id()).toBe('openai:text-embedding-3-large');
+      expect(hasGoogleDefaultCredentials).toHaveBeenCalledOnce();
+    });
 
-    expect(providers.embeddingProvider).not.toBe(MistralEmbeddingProvider);
-    expect(providers.gradingJsonProvider).not.toBe(MistralGradingJsonProvider);
-    expect(providers.gradingProvider).not.toBe(MistralGradingProvider);
-    expect(providers.suggestionsProvider).not.toBe(MistralSuggestionsProvider);
-    expect(providers.synthesizeProvider).not.toBe(MistralSynthesizeProvider);
-  });
+    it('supports an Azure embedding deployment with Claude text defaults', async () => {
+      const env = {
+        ANTHROPIC_API_KEY: 'text',
+        AZURE_OPENAI_API_KEY: 'vectors',
+        AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME: 'vector-model',
+      };
+      expect((await getDefaultProviders(env)).embeddingProvider).toBeInstanceOf(
+        AzureEmbeddingProvider,
+      );
+      expect(hasGoogleDefaultCredentials).not.toHaveBeenCalled();
+      const masked = await getDefaultProviders({
+        ...env,
+        AZURE_OPENAI_API_KEY: '',
+        VOYAGE_API_KEY: 'vectors',
+      });
+      expect(masked.embeddingProvider.id()).toBe('voyage:voyage-3.5');
+    });
 
-  it('should not use Mistral providers when Anthropic credentials exist', async () => {
-    mockProcessEnv({ MISTRAL_API_KEY: 'test-key' });
-    mockProcessEnv({ ANTHROPIC_API_KEY: 'test-key' });
+    it.each([{ ANTHROPIC_API_KEY: 'text' }, { VERTEX_API_KEY: 'text' }])(
+      'probes ADC only when embeddings are needed alongside %o',
+      async (env) => {
+        vi.mocked(hasGoogleDefaultCredentials).mockResolvedValue(true);
+        const text = await getDefaultProviders(env);
+        expect(hasGoogleDefaultCredentials).not.toHaveBeenCalled();
+        const defaults = await getDefaultProviders(env, { needsEmbeddings: true });
+        expect(hasGoogleDefaultCredentials).toHaveBeenCalledOnce();
+        expect(defaults.gradingProvider.id()).toBe(text.gradingProvider.id());
+        expect(defaults.embeddingProvider).toBeInstanceOf(VertexEmbeddingProvider);
+      },
+    );
 
-    const providers = await getDefaultProviders();
-
-    expect(providers.embeddingProvider).not.toBe(MistralEmbeddingProvider);
-    expect(providers.gradingJsonProvider).not.toBe(MistralGradingJsonProvider);
-    expect(providers.gradingProvider).not.toBe(MistralGradingProvider);
-    expect(providers.suggestionsProvider).not.toBe(MistralSuggestionsProvider);
-    expect(providers.synthesizeProvider).not.toBe(MistralSynthesizeProvider);
+    it('uses a Vertex Express key for text without ADC or AI Studio', async () => {
+      const defaults = await getDefaultProviders({ VERTEX_API_KEY: 'text' });
+      expect(defaults.gradingProvider).toBeInstanceOf(VertexChatProvider);
+      expect((defaults.gradingProvider as VertexChatProvider).getApiKey()).toBe('text');
+      expect(hasGoogleDefaultCredentials).not.toHaveBeenCalled();
+    });
   });
 
   describe('Google AI Studio provider selection', () => {
-    it('should use Google AI Studio providers when GEMINI_API_KEY is set', async () => {
-      mockProcessEnv({ GEMINI_API_KEY: 'test-key' });
-
-      const providers = await getDefaultProviders();
-
-      expect(providers.gradingProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.gradingJsonProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.llmRubricProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.suggestionsProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.synthesizeProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.embeddingProvider).toBeInstanceOf(VertexEmbeddingProvider); // Falls back to Vertex
+    it('uses a scoped Gemini alias for all AI Studio defaults', async () => {
+      mockProcessEnv({ GOOGLE_API_KEY: 'ambient' });
+      const defaults = await getDefaultProviders({ GEMINI_API_KEY: 'scoped' });
+      expect((defaults.gradingProvider as AIStudioChatProvider).getApiKey()).toBe('scoped');
+      expect((defaults.embeddingProvider as AIStudioEmbeddingProvider).getApiKey()).toBe('scoped');
+      expect(hasGoogleDefaultCredentials).not.toHaveBeenCalled();
     });
 
-    it('should use Google AI Studio providers when GOOGLE_API_KEY is set', async () => {
-      mockProcessEnv({ GOOGLE_API_KEY: 'test-key' });
+    it.each(['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'PALM_API_KEY'])(
+      'uses AI Studio providers with %s',
+      async (key) => {
+        mockProcessEnv({ [key]: 'test-key' });
+        const providers = await getDefaultProviders();
 
-      const providers = await getDefaultProviders();
-
-      expect(providers.gradingProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.gradingJsonProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.llmRubricProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.suggestionsProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.synthesizeProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.embeddingProvider).toBeInstanceOf(VertexEmbeddingProvider); // Falls back to Vertex
-    });
-
-    it('should use Google AI Studio providers when PALM_API_KEY is set', async () => {
-      mockProcessEnv({ PALM_API_KEY: 'test-key' });
-
-      const providers = await getDefaultProviders();
-
-      expect(providers.gradingProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.gradingJsonProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.llmRubricProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.suggestionsProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.synthesizeProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.embeddingProvider).toBeInstanceOf(VertexEmbeddingProvider); // Falls back to Vertex
-    });
+        expect(providers.gradingProvider).toBeInstanceOf(AIStudioChatProvider);
+        expect(providers.gradingJsonProvider).toBeInstanceOf(AIStudioChatProvider);
+        expect(providers.llmRubricProvider).toBeInstanceOf(AIStudioChatProvider);
+        expect(providers.suggestionsProvider).toBeInstanceOf(AIStudioChatProvider);
+        expect(providers.synthesizeProvider).toBeInstanceOf(AIStudioChatProvider);
+        expect(providers.embeddingProvider).toBeInstanceOf(AIStudioEmbeddingProvider);
+      },
+    );
 
     it('should use Google AI Studio providers when provided via env overrides', async () => {
       const envOverrides: EnvOverrides = {
@@ -606,7 +642,7 @@ describe('Provider override tests', () => {
       expect(providers.llmRubricProvider).toBeInstanceOf(AIStudioChatProvider);
       expect(providers.suggestionsProvider).toBeInstanceOf(AIStudioChatProvider);
       expect(providers.synthesizeProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.embeddingProvider).toBeInstanceOf(VertexEmbeddingProvider); // Falls back to Vertex
+      expect(providers.embeddingProvider).toBeInstanceOf(AIStudioEmbeddingProvider);
     });
 
     it('should not use Google AI Studio providers when OpenAI credentials exist', async () => {

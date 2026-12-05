@@ -31,7 +31,9 @@ To use xAI's API, set the `XAI_API_KEY` environment variable or specify via `api
 export XAI_API_KEY=your_api_key_here
 ```
 
-When xAI is the selected fallback provider family, Promptfoo can use xAI defaults for grading, suggestions, synthesis, and web search. These automatic defaults currently use `grok-4.3` on the global endpoint; select `grok-4.7`, `grok-4.6`, or `grok-4.5` explicitly where they are available. xAI does not currently expose a public embeddings or moderation API, so those defaults fall back to OpenAI when xAI is selected. Explicit provider IDs in your config still take precedence.
+When xAI supplies the default text providers, Promptfoo uses `grok-4.3` on the global endpoint for grading, suggestions, synthesis, and web search. You can select `grok-4.7`, `grok-4.6`, or `grok-4.5` explicitly where available.
+
+Similarity assertions use a separate embedding provider. Moderation defaults to OpenAI unless you configure Azure Content Safety. Explicit provider IDs take precedence. [Similarity defaults and overrides](/docs/configuration/expected-outputs/similar)
 
 ## Supported Models
 
@@ -553,7 +555,7 @@ tests:
 
 ### Embeddings
 
-xAI does not currently expose a public embeddings API. Use the [OpenAI provider](/docs/providers/openai) (or another embedding provider) for [similarity assertions](/docs/configuration/expected-outputs/similar).
+To use a specific embedding model alongside an xAI text model, set `defaultTest.options.provider.embedding`. [Overriding the similarity provider](/docs/configuration/expected-outputs/similar#overriding-the-provider)
 
 ### Image Generation
 

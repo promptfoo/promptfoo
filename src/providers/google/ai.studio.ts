@@ -675,9 +675,14 @@ export class AIStudioEmbeddingProvider
 
 export const DEFAULT_AI_STUDIO_MODEL = 'gemini-3.8-flash';
 
+export function getGoogleAiStudioEmbeddingProvider(env?: EnvOverrides) {
+  return new AIStudioEmbeddingProvider('gemini-embedding-001', { env });
+}
+
 export function getGoogleAiStudioProviders(env?: EnvOverrides) {
   const gradingProvider = new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, { env });
   return {
+    embeddingProvider: getGoogleAiStudioEmbeddingProvider(env),
     gradingJsonProvider: new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, {
       env,
       config: { generationConfig: { response_mime_type: 'application/json' } },
