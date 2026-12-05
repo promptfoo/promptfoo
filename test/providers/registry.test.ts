@@ -2996,8 +2996,7 @@ describe('Provider Registry', () => {
       ],
       [
         'vertex:chat:gemini-robotics-er-2-preview',
-        async () =>
-          (await import('../../src/providers/google/interactions')).GoogleInteractionsProvider,
+        async () => (await import('../../src/providers/google/vertex')).VertexChatProvider,
       ],
       // Bare vertex:<model> default route exercises the splits.slice(1) chat fallback
       // (distinct from the vertex:chat: branch, which slices from index 2).
@@ -3012,8 +3011,7 @@ describe('Provider Registry', () => {
       ],
       [
         'vertex:gemini-robotics-er-2-preview',
-        async () =>
-          (await import('../../src/providers/google/interactions')).GoogleInteractionsProvider,
+        async () => (await import('../../src/providers/google/vertex')).VertexChatProvider,
       ],
       [
         'vertex:embedding:gemini-embedding-001',
@@ -3116,21 +3114,23 @@ describe('Provider Registry', () => {
     );
 
     it.each([
-      'google:live:gemini-robotics-er-2-preview',
-      'google:video:gemini-robotics-er-2-preview',
-      'google:embedding:gemini-robotics-er-2-preview',
-      'google:embeddings:gemini-robotics-er-2-preview',
-      'vertex:live:gemini-robotics-er-2-preview',
-      'vertex:image:gemini-robotics-er-2-preview',
-      'vertex:video:gemini-robotics-er-2-preview',
-      'vertex:embedding:gemini-robotics-er-2-preview',
-      'vertex:embeddings:gemini-robotics-er-2-preview',
-    ])('rejects incompatible standard Robotics ER 2 route %s', async (providerPath) => {
+      'google:chat',
+      'palm:chat',
+      'google:live',
+      'google:video',
+      'google:embedding',
+      'google:embeddings',
+      'vertex:live',
+      'vertex:image',
+      'vertex:video',
+      'vertex:embedding',
+      'vertex:embeddings',
+    ])('suggests the same platform for unsupported Robotics ER 2 route %s', async (route) => {
+      const model = 'gemini-robotics-er-2-preview';
+      const providerPath = `${route}:${model}`;
       const factory = (await getProviderFactories(providerPath)).find((f) => f.test(providerPath));
-      expect(factory).toBeDefined();
-
       await expect(factory!.create(providerPath, bareOptions, bareContext)).rejects.toThrow(
-        'Use google:gemini-robotics-er-2-preview',
+        `Use ${route.split(':')[0]}:${model}`,
       );
     });
 
@@ -3152,18 +3152,6 @@ describe('Provider Registry', () => {
 
       await expect(factory!.create(providerPath, bareOptions, bareContext)).rejects.toThrow(
         'The promptfoo vertex: adapter does not implement Vertex image generation.',
-      );
-    });
-
-    it.each([
-      ['google:chat:gemini-robotics-er-2-preview', 'google:gemini-robotics-er-2-preview'],
-      ['palm:chat:gemini-robotics-er-2-preview', 'palm:gemini-robotics-er-2-preview'],
-    ])('rejects unsupported standard Robotics alias %s', async (providerPath, validRoute) => {
-      const factory = (await getProviderFactories(providerPath)).find((f) => f.test(providerPath));
-      expect(factory).toBeDefined();
-
-      await expect(factory!.create(providerPath, bareOptions, bareContext)).rejects.toThrow(
-        `Use ${validRoute}`,
       );
     });
 
@@ -3332,77 +3320,41 @@ describe('Provider Registry', () => {
       'vertex:chat:gemini-omni-flash-preview',
       'vertex:gemini-robotics-er-2-preview',
       'vertex:chat:gemini-robotics-er-2-preview',
-    ])('applies vertexai config and provider id for %s', async (providerPath) => {
+    ])('preserves Vertex options and context for %s', async (providerPath) => {
       const factory = (await getProviderFactories(providerPath)).find((f) => f.test(providerPath));
-      expect(factory).toBeDefined();
-      const provider = await factory!.create(providerPath, bareOptions, bareContext);
-      expect((provider as any).config?.vertexai).toBe(true);
-      expect(provider.id()).toBe(providerPath);
-
-      const expressOptions: ProviderOptions = {
-        config: { apiKey: 'vertex-express-key', expressMode: true },
+      const context = {
+        basePath: '/context-base',
+        env: { GOOGLE_CLOUD_PROJECT: 'context-project' },
       };
-      const expressProvider = await factory!.create(providerPath, expressOptions, {
-        ...bareContext,
-        options: expressOptions,
+      const inherited = await factory!.create(
+        providerPath,
+        { config: { region: 'us-central1' } },
+        context,
+      );
+      expect(inherited.id()).toBe(providerPath);
+      expect(inherited).toMatchObject({
+        env: context.env,
+        config: { basePath: context.basePath, region: 'us-central1', vertexai: true },
       });
-      expect((expressProvider as any).config).toMatchObject({
-        vertexai: true,
-        apiKey: 'vertex-express-key',
-        expressMode: true,
-      });
-      expect(expressProvider.id()).toBe(providerPath);
-    });
 
-    it.each(['vertex:gemini-robotics-er-2-preview', 'vertex:chat:gemini-robotics-er-2-preview'])(
-      'preserves Interactions option and context precedence for %s',
-      async (providerPath) => {
-        const factory = (await getProviderFactories(providerPath)).find((f) =>
-          f.test(providerPath),
-        );
-        expect(factory).toBeDefined();
-        const providerOptions: ProviderOptions = {
-          id: 'configured-id',
-          env: { GOOGLE_CLOUD_PROJECT: 'configured-project' },
-          config: {
-            basePath: '/configured-base',
-            region: 'us-west1',
-            vertexai: false,
-          },
-        };
-        const provider = await factory!.create(providerPath, providerOptions, {
-          basePath: '/context-base',
-          env: { GOOGLE_CLOUD_PROJECT: 'context-project' },
-          options: providerOptions,
-        });
-
-        expect((provider as any).config).toMatchObject({
+      const options = {
+        id: 'configured-id',
+        env: { GOOGLE_CLOUD_PROJECT: 'configured-project' },
+        config: {
+          apiKey: 'vertex-express-key',
+          expressMode: true,
           basePath: '/configured-base',
           region: 'us-west1',
-          vertexai: true,
-        });
-        expect((provider as any).env).toEqual(providerOptions.env);
-        expect(provider.id()).toBe(providerPath);
-
-        const contextOnlyProvider = await factory!.create(
-          providerPath,
-          { config: { region: 'us-central1' } },
-          {
-            basePath: '/context-base',
-            env: { GOOGLE_CLOUD_PROJECT: 'context-project' },
-          },
-        );
-        expect((contextOnlyProvider as any).config).toMatchObject({
-          basePath: '/context-base',
-          region: 'us-central1',
-          vertexai: true,
-        });
-        expect((contextOnlyProvider as any).env).toEqual({
-          GOOGLE_CLOUD_PROJECT: 'context-project',
-        });
-        expect(contextOnlyProvider.id()).toBe(providerPath);
-      },
-    );
+          vertexai: false,
+        },
+      };
+      const configured = await factory!.create(providerPath, options, context);
+      expect(configured.id()).toBe(providerPath);
+      expect(configured).toMatchObject({
+        env: options.env,
+        config: { ...options.config, vertexai: true },
+      });
+    });
 
     it('applies provider id but omits vertexai config for google:video routes', async () => {
       const providerPath = 'google:video:veo-3.1-generate-preview';
