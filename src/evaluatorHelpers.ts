@@ -396,19 +396,26 @@ function isPlainContainer(value: VarValue): boolean {
  * visited node, which is fine for a handful of variables but adds up when a
  * suite renders structured vars thousands of times.
  */
-function containsFileReference(value: VarValue): boolean {
+function containsFileReference(value: VarValue, seen = new WeakSet<object>()): boolean {
   if (typeof value === 'string') {
     return value.startsWith('file://');
   }
+  if (!isPlainContainer(value)) {
+    return false;
+  }
+  // Variables can be built programmatically, so a self-referencing object must
+  // not send this walk into infinite recursion.
+  const container = value as object;
+  if (seen.has(container)) {
+    return false;
+  }
+  seen.add(container);
   if (Array.isArray(value)) {
-    return value.some(containsFileReference);
+    return (value as VarValue[]).some((item) => containsFileReference(item, seen));
   }
-  if (isPlainContainer(value)) {
-    return Object.entries(value as Record<string, VarValue>).some(
-      ([key, item]) => key !== '_conversation' && containsFileReference(item),
-    );
-  }
-  return false;
+  return Object.entries(value as Record<string, VarValue>).some(
+    ([key, item]) => key !== '_conversation' && containsFileReference(item, seen),
+  );
 }
 
 /**

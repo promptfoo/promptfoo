@@ -372,6 +372,16 @@ describe('evaluatorHelpers', () => {
       expect(fs.readFileSync).not.toHaveBeenCalled();
     });
 
+    it('should not recurse forever on circular structured variables', async () => {
+      const circular: Record<string, VarValue> = { label: 'plain value' };
+      circular.self = circular;
+      const vars = { circular };
+
+      const renderedPrompt = await renderPrompt(toPrompt('{{ circular.label }}'), vars, {});
+
+      expect(renderedPrompt).toBe('plain value');
+    });
+
     it('should not load or rebuild conversation history nested in a variable', async () => {
       const prompt = toPrompt('{{ history.summary }}');
       const conversation = [{ role: 'assistant', content: 'file://data/ignored.txt' }];
