@@ -1861,6 +1861,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     const result = await this.processor.processResponseOutput(data, config, cached, {
       suppressReasoningOutput: Boolean(body.stream),
       multiAgent,
+      ...this.getResponseProcessingOptions(String(body.model), data),
     });
     const billedResult = this.applyBilling(result, data, config, cached);
 

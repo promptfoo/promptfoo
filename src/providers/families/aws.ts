@@ -1,7 +1,7 @@
 import { AwsBedrockConverseProvider } from '../bedrock/converse';
 import { AwsBedrockCompletionProvider, AwsBedrockEmbeddingProvider } from '../bedrock/index';
 import {
-  getBedrockRuntimeModelError,
+  assertBedrockModelRoute,
   getBedrockTextRoute,
   isBedrockAnthropicMessagesModel,
   isRejectedPrefixedGrokId,
@@ -29,32 +29,27 @@ export const awsProviderFactories: ProviderFactory[] = [
       const modelType = splits[1];
       const modelName = splits.slice(2).join(':');
       const textRoute = getBedrockTextRoute(providerPath);
-
       if (modelType === 'runtime') {
-        const api = splits[2];
-        const runtimeModel = splits.slice(3).join(':');
-        if (!runtimeModel || (api !== 'chat' && api !== 'responses')) {
+        if (!textRoute?.modelId) {
           throw new Error(
             'Use bedrock:runtime:chat:<model-id> or bedrock:runtime:responses:<model-id>.',
           );
         }
-        const effectiveModel = providerOptions.config?.passthrough?.model ?? runtimeModel;
-        const modelError = getBedrockRuntimeModelError(
-          api === 'chat' ? 'runtime-chat' : 'runtime-responses',
-          effectiveModel,
-        );
-        if (modelError) {
-          throw new Error(modelError);
-        }
+        const { apiMode, modelId } = textRoute;
+        assertBedrockModelRoute(apiMode, providerOptions.config?.passthrough?.model ?? modelId);
         const { BedrockRuntimeChatProvider, BedrockRuntimeResponsesProvider } = await import(
           '../bedrock/runtimeOpenai'
         );
         const Provider =
-          api === 'chat' ? BedrockRuntimeChatProvider : BedrockRuntimeResponsesProvider;
-        return new Provider(runtimeModel, {
+          apiMode === 'runtime-chat' ? BedrockRuntimeChatProvider : BedrockRuntimeResponsesProvider;
+        return new Provider(modelId, {
           ...providerOptions,
           id: providerOptions.id ?? providerPath,
         });
+      }
+
+      if (textRoute && !providerOptions.config?.apiBaseUrl) {
+        assertBedrockModelRoute(textRoute.apiMode, textRoute.modelId);
       }
 
       // Mythos 5 requires Mantle's Messages endpoint. Both 5.1 models support

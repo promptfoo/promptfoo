@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchWithCache } from '../../../src/cache';
 import { BedrockOpenAiResponsesProvider } from '../../../src/providers/bedrock/openaiResponses';
 import {
-  getBedrockRuntimeModelError,
+  getBedrockModelRouteError,
   getBedrockTextRoute,
 } from '../../../src/providers/bedrock/routing';
 import {
@@ -63,6 +63,89 @@ describe.each([
   ['chat', BedrockRuntimeChatProvider, chatReply, 'chat/completions'],
   ['responses', BedrockRuntimeResponsesProvider, responsesReply, 'responses'],
 ] as const)('Bedrock Runtime %s', (mode, Provider, reply, path) => {
+  it.each(['', 'Partial'])(
+    'handles token-limited output %j for an Ergo profile override',
+    async (text) => {
+      const data =
+        mode === 'chat'
+          ? {
+              ...reply,
+              choices: [
+                {
+                  finish_reason: 'length',
+                  message: { role: 'assistant', reasoning: 'Thinking', content: text },
+                },
+              ],
+            }
+          : {
+              ...reply,
+              status: 'incomplete',
+              incomplete_details: { reason: 'max_output_tokens' },
+              output: [
+                { type: 'reasoning', summary: [{ text: 'Thinking' }] },
+                { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] },
+              ],
+            };
+      vi.mocked(fetchWithCache).mockResolvedValue({
+        data,
+        status: 200,
+        statusText: 'OK',
+        cached: false,
+      });
+      const result = await new Provider('example.model', {
+        config: { apiKey: 'fixture', passthrough: { model: 'global.amazon.ergo-1.0' } },
+      }).callApi('hello');
+      expect(result.finishReason).toBe('length');
+      expect(result.tokenUsage?.completion).toBe(20);
+      expect(result.cost).toBeGreaterThan(0);
+      if (text) {
+        expect(result.error).toBeUndefined();
+        expect(result.output).toContain(text);
+      } else {
+        expect(result.error).toContain('token limit');
+      }
+    },
+  );
+
+  it.each([
+    'us.amazon.ergo-1.0',
+    'global.amazon.ergo-1.0',
+    'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.amazon.ergo-1.0',
+  ])('sends supported reasoning settings when the prompt selects %s', async (model) => {
+    const provider = new Provider('global.zai.glm-5.3', {
+      config: {
+        reasoning_effort: 'xhigh',
+        temperature: 0,
+        top_p: 0.9,
+        ...(mode === 'chat' ? { max_tokens: 8192 } : { max_output_tokens: 8192 }),
+      },
+    });
+    const { body } = await provider.getOpenAiBody('hello', {
+      prompt: { raw: 'hello', label: 'hello', config: { passthrough: { model, stop: ['END'] } } },
+      vars: {},
+    });
+    expect(body).toMatchObject({
+      model,
+      ...(mode === 'chat'
+        ? { reasoning_effort: 'xhigh', max_completion_tokens: 8192 }
+        : { reasoning: { effort: 'xhigh' }, max_output_tokens: 8192 }),
+    });
+    for (const key of ['max_tokens', 'temperature', 'top_p', 'stop']) {
+      expect(body).not.toHaveProperty(key);
+    }
+  });
+
+  it.each([
+    'amazon.ergo-1.0',
+    'eu.amazon.ergo-1.0',
+    'arn:aws:bedrock:us-east-1::foundation-model/amazon.ergo-1.0',
+  ])('rejects invalid Ergo model override %s', async (model) => {
+    const provider = new Provider('global.amazon.ergo-1.0', {
+      config: { passthrough: { model } },
+    });
+    await expect(provider.getOpenAiBody('hello')).rejects.toThrow('cross-region inference profile');
+  });
+
   const mockPricingResponse = (read = 200, write = 100, serviceTier?: string) => {
     vi.mocked(fetchWithCache).mockResolvedValue({
       data: {
@@ -312,6 +395,18 @@ describe.each([
     factory.test('bedrock:runtime:chat:us.moonshotai.kimi-k3'),
   )!;
 
+  it('suggests the corresponding Runtime route for an Ergo override on Mantle', async () => {
+    const route = mode === 'chat' ? 'mantle' : 'responses';
+    const model = 'us.amazon.ergo-1.0';
+    const provider = await bedrockFactory.create(
+      `bedrock:${route}:openai.gpt-5.6-sol`,
+      { config: { apiKey: 'fixture', passthrough: { model } } },
+      {},
+    );
+    await expect(provider.callApi('hello')).rejects.toThrow(`bedrock:runtime:${mode}:${model}`);
+    expect(fetchWithCache).not.toHaveBeenCalled();
+  });
+
   it.each(['moonshotai.kimi-k3', 'arn:aws:bedrock:us-east-1::foundation-model/moonshotai.kimi-k3'])(
     'rejects Kimi K3 factory selector or override %s before dispatch',
     async (model) => {
@@ -384,7 +479,7 @@ describe.each([
   it.each(['moonshotai.kimi-k2.5', 'moonshotai.kimi-k3-custom'])(
     'does not apply the Kimi K3 profile requirement to similar Kimi model %s',
     (model) => {
-      expect(getBedrockRuntimeModelError(`runtime-${mode}`, model)).toBeUndefined();
+      expect(getBedrockModelRouteError(`runtime-${mode}`, model)).toBeUndefined();
     },
   );
 
@@ -418,6 +513,8 @@ describe.each([
   );
 
   it.each([
+    ['us.amazon.ergo-1.0', 0.0044, 0.0042141],
+    ['global.amazon.ergo-1.0', 0.004, 0.003831],
     ['us.zai.glm-5.3', 0.007656, 0.00740124],
     ['global.zai.glm-5.3', 0.00696, 0.0067284],
     [
@@ -431,10 +528,10 @@ describe.each([
       0.0067284,
     ],
   ] as const)(
-    'uses published GLM profile prices for %s without double-counting cached input',
+    'uses published profile prices for %s without double-counting cached input',
     async (model, standardCost, cacheCost) => {
       // AWS publishes separate US/global input, output, cache-read, and 30m cache-write rates:
-      // https://aws.amazon.com/bedrock/pricing/#Z_AI
+      // https://aws.amazon.com/bedrock/pricing/
       for (const [read, write, expected] of [
         [0, 0, standardCost],
         [200, 100, cacheCost],
@@ -973,6 +1070,67 @@ describe.each([
 });
 
 describe('Runtime Responses restrictions and state', () => {
+  it.each([false, true])(
+    'grades the cited Ergo answer and preserves the search trace (stream=%s)',
+    async (stream) => {
+      const annotations = [
+        {
+          type: 'url_citation',
+          start_index: 0,
+          end_index: 5,
+          title: 'Announcement',
+          url: 'https://aws.amazon.com',
+        },
+      ];
+      const output = [
+        { type: 'reasoning', summary: [{ text: 'Checking' }] },
+        {
+          type: 'web_search_call',
+          status: 'completed',
+          action: { type: 'search', queries: ['AWS announcement'] },
+        },
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'READY', annotations }],
+        },
+      ];
+      const response = { ...responsesReply, output };
+      vi.mocked(fetchWithCache).mockResolvedValue({
+        data: stream
+          ? `data: ${JSON.stringify({ type: 'response.completed', response })}\n\n`
+          : response,
+        status: 200,
+        statusText: 'OK',
+        cached: false,
+      });
+      const result = await new BedrockRuntimeResponsesProvider('global.amazon.ergo-1.0', {
+        config: { stream, apiKey: 'fixture', tools: [{ type: 'web_search' }] },
+      }).callApi('hello');
+      expect(result).toMatchObject({
+        output: 'READY',
+        raw: { output, annotations },
+        metadata: { annotations },
+      });
+    },
+  );
+
+  it('allows Bedrock web search on the effective Ergo profile', async () => {
+    const tools = [{ type: 'web_search' as const, external_web_access: false }];
+    const provider = new BedrockRuntimeResponsesProvider('example.model', {
+      config: { tools, passthrough: { model: 'us.amazon.ergo-1.0' } },
+    });
+    const { body } = await provider.getOpenAiBody('hello');
+    expect(body).toMatchObject({ model: 'us.amazon.ergo-1.0', tools });
+  });
+
+  it('keeps the restriction on other server-side tools for Ergo', async () => {
+    const provider = new BedrockRuntimeResponsesProvider('global.amazon.ergo-1.0', {
+      config: { passthrough: { tools: [{ type: 'web_search' }, { type: 'file_search' }] } },
+    });
+    await expect(provider.getOpenAiBody('hello')).rejects.toThrow('server-side tools');
+  });
+
   it('preserves stored conversation controls and Runtime service tiers', async () => {
     const provider = new BedrockRuntimeResponsesProvider('us.openai.gpt-5.6-sol', {
       config: {

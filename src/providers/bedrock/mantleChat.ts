@@ -11,6 +11,7 @@ import {
   getBedrockMantleBillingModelName,
 } from './openaiModels';
 import {
+  assertBedrockModelRoute,
   isBedrockGrokModel,
   isBedrockOpenAiChatModel,
   isBedrockOpenAiResponsesModel,
@@ -146,6 +147,7 @@ export class BedrockMantleChatProvider extends OpenAiChatCompletionProvider {
     const model = result.body.model;
     const apiUrl = new URL(this.getApiUrl());
     if (isBedrockMantleEndpoint(apiUrl.href)) {
+      assertBedrockModelRoute('chat', model);
       const expectedPath = new URL(
         getBedrockMantleChatBaseUrl(DEFAULT_BEDROCK_MANTLE_CHAT_REGION, model),
       ).pathname;

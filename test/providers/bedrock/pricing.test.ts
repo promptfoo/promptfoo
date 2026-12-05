@@ -140,30 +140,43 @@ describe('Bedrock GovCloud OpenAI inference profiles', () => {
   );
 });
 
-describe('Grok 4.6 AWS profile pricing', () => {
+describe('Bedrock Runtime profile pricing', () => {
+  const usArn = 'arn:aws:bedrock:us-west-2:123456789012:inference-profile';
+  const globalErgo = (300_000 + 5_000 * 3 + 12_000 * 0.03 + 30_000 * 1.25) / 1e6;
+  const globalGrok = (300_000 * 2 + 5_000 * 6 + 12_000 * 0.5) / 1e6;
+
   it.each([
-    ['us.xai.grok-4.6', 2.2, 6.6, 0.55],
-    ['global.xai.grok-4.6', 2, 6, 0.5],
-    ['arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.xai.grok-4.6', 2.2, 6.6, 0.55],
-  ])('prices %s with its AWS cached-input rate', (model, input, output, cached) => {
-    const expected = (800 * input + 200 * cached + 500 * output) / 1e6;
-    expect(calculateBedrockCost(model, 800, 500, 200)).toBeCloseTo(expected, 12);
-    expect(calculateBedrockInvokeModelCost(model, 800, 500, 200)).toBeCloseTo(expected, 12);
+    ['global.amazon.ergo-1.0', 'default', 30_000, globalErgo],
+    ['global.amazon.ergo-1.0', 'flex', 30_000, globalErgo],
+    ['us.amazon.ergo-1.0', 'default', 30_000, globalErgo * 1.1],
+    ['us.amazon.ergo-1.0', 'flex', 30_000, globalErgo * 1.1],
+    [`${usArn}/us.amazon.ergo-1.0`, 'default', 30_000, globalErgo * 1.1],
+    [`${usArn}/us.amazon.ergo-1.0`, 'flex', 30_000, globalErgo * 1.1],
+    ['global.xai.grok-4.6', 'default', 0, globalGrok],
+    ['us.xai.grok-4.6', 'default', 0, globalGrok * 1.1],
+    [`${usArn}/us.xai.grok-4.6`, 'default', 0, globalGrok * 1.1],
+  ] as const)('bills %s cache usage at %s rates', (model, type, writes, expected) => {
+    const args = [model, 300_000, 5_000, 12_000, writes, 'us-west-2'] as const;
+    expect(calculateBedrockCost(...args, { type })).toBeCloseTo(expected, 12);
+    expect(calculateBedrockInvokeModelCost(...args, 0, { type })).toBeCloseTo(expected, 12);
   });
-  it.each(['xai.grok-4.6', 'us.xai.grok-4.6-future', 'global.xai.grok-4.5'])(
-    'does not infer an AWS price for %s',
-    (model) => {
-      expect(calculateBedrockInvokeModelCost(model, 800, 500, 200)).toBeUndefined();
-    },
-  );
-  it.each(['priority', 'flex', 'reserved'] as const)(
-    'leaves unpublished %s rates unknown',
-    (type) => {
-      expect(
-        calculateBedrockCost('us.xai.grok-4.6', 800, 500, 200, 0, 'us-east-1', { type }),
-      ).toBeUndefined();
-    },
-  );
+
+  it.each([
+    ['amazon.ergo-1.0', 'default'],
+    ['global.amazon.ergo-1.0-custom', 'default'],
+    ['global.amazon.ergo-1.0', 'priority'],
+    ['xai.grok-4.6', 'default'],
+    ['us.xai.grok-4.6-future', 'default'],
+    ['global.xai.grok-4.5', 'default'],
+    ['us.xai.grok-4.6', 'priority'],
+    ['us.xai.grok-4.6', 'flex'],
+    ['us.xai.grok-4.6', 'reserved'],
+  ] as const)('leaves %s unpriced at %s tier', (model, type) => {
+    const args = [model, 800, 500, 200, 0, 'us-east-1'] as const;
+    expect(calculateBedrockCost(...args, { type })).toBeUndefined();
+    expect(calculateBedrockInvokeModelCost(...args, 0, { type })).toBeUndefined();
+  });
+
   it('does not invent a cache-write price', () => {
     expect(calculateBedrockCost('global.xai.grok-4.6', 800, 500, 200, 100)).toBeUndefined();
   });

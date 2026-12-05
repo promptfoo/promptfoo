@@ -45,6 +45,7 @@ This directory contains several example configurations for different Bedrock mod
 - [`promptfooconfig.converse-images.yaml`](promptfooconfig.converse-images.yaml) - Image evaluation with Qwen3 VL through Converse
 - [`promptfooconfig.mistral.yaml`](promptfooconfig.mistral.yaml) - Mistral
 - [`promptfooconfig.openai-compatible.yaml`](promptfooconfig.openai-compatible.yaml) - OpenAI-compatible families: Z.AI GLM, MiniMax, Moonshot Kimi, NVIDIA Nemotron, Google Gemma, Writer Palmyra
+- [`promptfooconfig.ergo.yaml`](promptfooconfig.ergo.yaml) - Amazon Ergo-1.0 answers a Python question through InvokeModel, Converse, Runtime Chat Completions, and Runtime Responses
 - [`promptfooconfig.nova.yaml`](promptfooconfig.nova.yaml) - Amazon's Nova models
 - [`promptfooconfig.nova.tool.yaml`](promptfooconfig.nova.tool.yaml) - Nova with tool usage examples
 - [`promptfooconfig.nova.multimodal.yaml`](promptfooconfig.nova.multimodal.yaml) - Nova with multimodal capabilities
@@ -193,6 +194,7 @@ These examples use Converse for opaque Claude profiles, so no `inferenceModelTyp
 ### Supported Model Types
 
 - `claude` - Anthropic Claude models
+- `ergo` - Amazon Ergo-1.0
 - `nova` - Amazon Nova models
 - `llama` - Defaults to Llama 4
 - `llama2`, `llama3`, `llama3.1`, `llama3.2`, `llama3.3`, `llama4` - Specific Llama versions
