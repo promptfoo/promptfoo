@@ -7,6 +7,7 @@ import {
   collectFileMetadata,
   extractTextFromPDF,
   getExtensionHookName,
+  markRuntimeVar,
   renderPrompt,
   resolveVariables,
   runExtensionHook,
@@ -18,7 +19,7 @@ import { transform } from '../src/util/transform';
 import { createMockProvider } from './factories/provider';
 import { mockProcessEnv } from './util/utils';
 
-import type { Prompt, TestCase, TestSuite } from '../src/types/index';
+import type { Prompt, TestCase, TestSuite, VarValue } from '../src/types/index';
 
 // Use vi.hoisted to define mocks and helpers that need to be accessible in vi.mock factories
 const { actualPathResolve, dynamicModuleMocks, fsMocks, mockDynamicModule, mockPathResolve } =
@@ -322,6 +323,183 @@ describe('evaluatorHelpers', () => {
 
       expect(fs.readFileSync).toHaveBeenCalledWith(expect.stringContaining('test.txt'), 'utf8');
       expect(renderedPrompt).toBe('Test prompt with loaded from file');
+    });
+
+    it('should load file:// references nested inside a var object', async () => {
+      const prompt = toPrompt('Report: {{ reporting_period.previous.report }}');
+      const vars = {
+        reporting_period: {
+          current: { period: '2023-12-31' },
+          previous: { period: '2024-02-15', report: 'file://data/report.txt' },
+        },
+      };
+
+      vi.spyOn(fs, 'readFileSync').mockReturnValueOnce('loaded from nested file');
+
+      const renderedPrompt = await renderPrompt(prompt, vars, {});
+
+      expect(fs.readFileSync).toHaveBeenCalledWith(expect.stringContaining('report.txt'), 'utf8');
+      expect(renderedPrompt).toBe('Report: loaded from nested file');
+    });
+
+    it('should load file:// references nested inside a var array', async () => {
+      const prompt = toPrompt('First: {{ docs[0] }}');
+      const vars = { docs: ['file://data/a.txt', 'file://data/b.txt'] };
+
+      vi.spyOn(fs, 'readFileSync')
+        .mockReturnValueOnce('first document')
+        .mockReturnValueOnce('second document');
+
+      const renderedPrompt = await renderPrompt(prompt, vars, {});
+
+      expect(fs.readFileSync).toHaveBeenCalledTimes(2);
+      expect(renderedPrompt).toBe('First: first document');
+    });
+
+    it('should leave nested variables untouched when they hold no file references', async () => {
+      const prompt = toPrompt('{{ reporting_period.previous.period }}');
+      const reportingPeriod = {
+        current: { period: '2023-12-31' },
+        previous: { period: '2024-02-15' },
+      };
+      const vars = { reporting_period: reportingPeriod };
+
+      const renderedPrompt = await renderPrompt(prompt, vars, {});
+
+      expect(renderedPrompt).toBe('2024-02-15');
+      // Same object, not a structural copy: large variables are not rebuilt on
+      // every render.
+      expect(vars.reporting_period).toBe(reportingPeriod);
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
+
+    it('should not recurse forever on circular structured variables', async () => {
+      const circular: Record<string, VarValue> = { label: 'plain value' };
+      circular.self = circular;
+      const vars = { circular };
+
+      const renderedPrompt = await renderPrompt(toPrompt('{{ circular.label }}'), vars, {});
+
+      expect(renderedPrompt).toBe('plain value');
+    });
+
+    it('should terminate when a circular variable also holds a file reference', async () => {
+      const circular: Record<string, VarValue> = { report: 'file://data/report.txt' };
+      circular.self = circular;
+      const vars = { circular };
+
+      vi.spyOn(fs, 'readFileSync').mockReturnValueOnce('loaded report');
+
+      const renderedPrompt = await renderPrompt(toPrompt('{{ circular.report }}'), vars, {});
+
+      expect(renderedPrompt).toBe('loaded report');
+      expect(fs.readFileSync).toHaveBeenCalledTimes(1);
+    });
+
+    it('should not dereference a top-level _conversation var', async () => {
+      const vars = {
+        _conversation: [{ role: 'assistant', content: 'file://data/reply.txt' }],
+      };
+
+      const renderedPrompt = await renderPrompt(
+        toPrompt('{{ _conversation[0].content }}'),
+        vars,
+        {},
+      );
+
+      expect(renderedPrompt).toBe('file://data/reply.txt');
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
+
+    it('should not dereference structured values the model produced at runtime', async () => {
+      const saved = markRuntimeVar({
+        result: { report: 'file://data/secret.txt' },
+        summary: 'model summary',
+      });
+
+      const renderedPrompt = await renderPrompt(
+        toPrompt('{{ saved.summary }} {{ saved.result.report }}'),
+        { saved },
+        {},
+      );
+
+      expect(renderedPrompt).toBe('model summary file://data/secret.txt');
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
+
+    it('should keep an own __proto__ key when rebuilding a nested variable', async () => {
+      const vars = {
+        payload: JSON.parse('{"__proto__": {"marker": true}, "report": "file://data/report.txt"}'),
+      };
+
+      vi.spyOn(fs, 'readFileSync').mockReturnValueOnce('loaded report');
+
+      await renderPrompt(toPrompt('{{ payload.report }}'), vars, {});
+
+      const rebuilt = vars.payload as Record<string, VarValue>;
+      expect(Object.prototype.hasOwnProperty.call(rebuilt, '__proto__')).toBe(true);
+      expect(rebuilt.report).toBe('loaded report');
+      expect((rebuilt as { marker?: boolean }).marker).toBeUndefined();
+    });
+
+    it('should pass the full variable map to a .js source nested in a var', async () => {
+      const calls: unknown[][] = [];
+      mockDynamicModule('/vars/load_prompt.js', (...args: unknown[]) => {
+        calls.push(args);
+        const scriptVars = args[2] as Record<string, VarValue>;
+        return { output: `prompt for ${scriptVars.role}` };
+      });
+
+      const vars = {
+        role: 'sales',
+        context: { prompt: 'file:///vars/load_prompt.js' },
+      };
+
+      const renderedPrompt = await renderPrompt(toPrompt('{{ context.prompt }}'), vars, {});
+
+      expect(renderedPrompt).toBe('prompt for sales');
+      // The source is named by its dotted path, while the script still sees the
+      // sibling variables it documents as `otherVars`.
+      expect(calls[0][0]).toBe('context.prompt');
+    });
+
+    it('should expose already loaded nested siblings to a nested script', async () => {
+      const seen: unknown[] = [];
+      mockDynamicModule('/vars/derive.js', (...args: unknown[]) => {
+        const scriptVars = args[2] as Record<string, VarValue>;
+        seen.push((scriptVars.context as Record<string, VarValue>).text);
+        return { output: 'derived' };
+      });
+
+      const vars = {
+        context: { text: 'file://data/report.txt', derived: 'file:///vars/derive.js' },
+      };
+
+      vi.spyOn(fs, 'readFileSync').mockReturnValueOnce('report body');
+
+      const renderedPrompt = await renderPrompt(toPrompt('{{ context.derived }}'), vars, {});
+
+      expect(renderedPrompt).toBe('derived');
+      // A top-level sibling is loaded before the script runs, so a nested source
+      // must see the same value its flat equivalent would.
+      expect(seen).toEqual(['report body']);
+    });
+
+    it('should not load or rebuild conversation history nested in a variable', async () => {
+      const prompt = toPrompt('{{ history.summary }}');
+      const conversation = [{ role: 'assistant', content: 'file://data/ignored.txt' }];
+      const vars = {
+        history: { _conversation: conversation, summary: 'file://data/report.txt' },
+      };
+
+      vi.spyOn(fs, 'readFileSync').mockReturnValueOnce('loaded summary');
+
+      const renderedPrompt = await renderPrompt(prompt, vars, {});
+
+      expect(renderedPrompt).toBe('loaded summary');
+      expect((vars.history as Record<string, VarValue>)._conversation).toBe(conversation);
+      // Only the summary is read; the conversation entry is left alone.
+      expect(fs.readFileSync).toHaveBeenCalledTimes(1);
     });
 
     it('should load external js files in renderPrompt and execute the exported function', async () => {
