@@ -26,8 +26,8 @@ import {
   resolveClaudeSamplingParams,
   resolveClaudeToolChoice,
 } from '../anthropic/util';
-import { hasAnthropicSearchTool } from '../declaredSearchTools';
 import { resolveProviderEnv } from '../env';
+import { hasAnthropicSearchTool } from '../nativeSearch';
 import {
   getRequestTimeoutMs,
   parseChatPrompt,

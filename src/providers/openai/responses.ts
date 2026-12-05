@@ -19,6 +19,7 @@ import { renderVarsInObject } from '../../util/index';
 import { isSecretField, sanitizeUrl } from '../../util/sanitizer';
 import { sleep } from '../../util/time';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
+import { hasResponsesSearchTool } from '../nativeSearch';
 import {
   calculateOpenRouterResponseCost,
   getOpenRouterBillingMetadata,
@@ -55,7 +56,6 @@ import {
   prepareOpenAiResponseFormat,
   prepareOpenAiTools,
 } from './prepare';
-import { hasResponsesSearchTool } from './search';
 import {
   appendOpenAiApiPath,
   assertOpenAiApiModel,
@@ -747,7 +747,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
   }
 
   hasWebSearchCapability(): boolean {
-    return hasResponsesSearchTool(this.config);
+    return hasResponsesSearchTool(this.config, this.getGenAISystem());
   }
 
   private functionCallbackHandler = new FunctionCallbackHandler();

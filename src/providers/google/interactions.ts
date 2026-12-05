@@ -439,11 +439,14 @@ function getInteractionGenerationLayers(
 ): unknown[] {
   return [
     {
-      max_output_tokens: config?.maxOutputTokens,
-      temperature: allowSamplingControls ? config?.temperature : undefined,
-      top_p: allowSamplingControls ? config?.topP : undefined,
-      stop_sequences: config?.stopSequences,
-      seed: config?.seed,
+      ...(config?.maxOutputTokens !== undefined && { max_output_tokens: config.maxOutputTokens }),
+      ...(allowSamplingControls &&
+        config?.temperature !== undefined && {
+          temperature: config.temperature,
+        }),
+      ...(allowSamplingControls && config?.topP !== undefined && { top_p: config.topP }),
+      ...(config?.stopSequences !== undefined && { stop_sequences: config.stopSequences }),
+      ...(config?.seed !== undefined && { seed: config.seed }),
       ...(resetToolChoice && { tool_choice: 'auto' }),
       ...config?.generationConfig,
     },

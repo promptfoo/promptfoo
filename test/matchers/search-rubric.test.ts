@@ -126,6 +126,7 @@ describe('matchesSearchRubric', () => {
       provider: 'openai:responses:gpt-5.5-2026-04-23',
     });
 
+    expect(mocks.getDefaultProviders).not.toHaveBeenCalled();
     expect(mocks.webSearchProvider.callApi).toHaveBeenCalledTimes(1);
     expect(result.metadata).toEqual({
       searchProvider: 'openai:gpt-5.5-2026-04-23',

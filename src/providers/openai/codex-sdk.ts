@@ -32,6 +32,7 @@ import { resolveAgenticWorkingDir } from '../agentic-utils';
 import { AgenticRunQueue, createAbortError } from '../agenticRunQueue';
 import { assertIsolatedWorkingDir, clearRepositoryEnv } from '../agentWorkspace';
 import { resolveProviderApiKey } from '../credentials';
+import { isCodexSearchEnabled } from '../nativeSearch';
 import { providerRegistry } from '../providerRegistry';
 import { calculateOpenAIUsageCostFromTokenUsage } from './billing';
 import {
@@ -64,7 +65,6 @@ import {
   getCodexSkillMetadataFields,
   getCodexSkillRootPrefixes,
 } from './codexSkillMetadata';
-import { isCodexSearchEnabled } from './search';
 
 import type {
   ApiProvider,

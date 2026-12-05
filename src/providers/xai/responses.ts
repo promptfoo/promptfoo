@@ -7,9 +7,9 @@ import {
   renderVarsInObject,
 } from '../../util/index';
 import { resolveProviderApiKey } from '../credentials';
-import { hasXaiSearchTool } from '../declaredSearchTools';
 import { resolveProviderEnv } from '../env';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
+import { hasResponsesSearchTool } from '../nativeSearch';
 import { getOpenAiEffectiveServiceTier } from '../openai/util';
 import { ResponsesProcessor } from '../responses/index';
 import { normalizeResponsesInput } from '../responses/input';
@@ -220,7 +220,7 @@ export class XAIResponsesProvider implements ApiProvider {
   }
 
   hasWebSearchCapability(): boolean {
-    return hasXaiSearchTool(this.config);
+    return hasResponsesSearchTool(this.config, 'xai');
   }
 
   modelName: string;
