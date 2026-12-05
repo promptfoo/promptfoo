@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCache } from '../../../src/cache';
+import { clearCache, enableCache } from '../../../src/cache';
 import {
   AnthropicLlmRubricProvider,
   DEFAULT_ANTHROPIC_MODEL,
@@ -111,6 +111,19 @@ describe('Anthropic Default Providers', () => {
         }),
         expect.anything(),
       );
+    });
+
+    it.each([
+      [JSON.stringify(gradeCall), { output: grade }],
+      [JSON.stringify(grade), { error: expect.stringContaining('expected a grade_output') }],
+      ['bad JSON', { error: expect.stringContaining('invalid JSON') }],
+    ] as const)('validates legacy cached rubric output %s', async (serialized, expected) => {
+      enableCache();
+      vi.spyOn(provider as any, 'getCachedResponse').mockResolvedValue(serialized);
+      await expect(provider.callApi('Grade this output')).resolves.toMatchObject({
+        cached: true,
+        ...expected,
+      });
     });
 
     it('stops before dispatch when cancelled', async () => {

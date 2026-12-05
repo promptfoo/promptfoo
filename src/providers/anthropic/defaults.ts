@@ -27,7 +27,8 @@ type AnthropicProviders = Pick<
 // response caches to be collected after the invocation, without credential fingerprints.
 const scopedProviders = new WeakMap<object, { env: EnvOverrides; providers: AnthropicProviders }>();
 
-// LLM Rubric Provider
+const missingGrade = 'Anthropic LLM rubric grader expected a grade_output tool call';
+
 export class AnthropicLlmRubricProvider extends AnthropicMessagesProvider {
   constructor(
     modelName: string,
@@ -78,7 +79,37 @@ export class AnthropicLlmRubricProvider extends AnthropicMessagesProvider {
       ...context,
       prompt: { ...context.prompt, config: undefined },
     };
-    return super.callApi(prompt, graderContext, options);
+    const result = await super.callApi(prompt, graderContext, options);
+    if (result.error) {
+      return result;
+    }
+    if (result.isRefusal) {
+      return {
+        ...result,
+        error: result.guardrails?.reason ?? 'Anthropic refused to grade the output',
+      };
+    }
+    let call = result.output;
+    if (typeof call === 'string') {
+      // Legacy cache entries contain serialized output instead of a Messages envelope.
+      try {
+        call = JSON.parse(call);
+      } catch (error) {
+        return {
+          ...result,
+          error: `Anthropic LLM rubric grader - invalid JSON: ${error}\n\n${call}`,
+        };
+      }
+    } else if (call?.type !== 'tool_use') {
+      return {
+        ...result,
+        error: `Anthropic LLM rubric grader - malformed non-string output\n\n${JSON.stringify(call)}`,
+      };
+    }
+    if (call?.type !== 'tool_use' || call.name !== 'grade_output' || !call.input) {
+      return { ...result, error: missingGrade };
+    }
+    return { ...result, output: call.input };
   }
 
   protected override buildMessageResponse(
@@ -86,18 +117,13 @@ export class AnthropicLlmRubricProvider extends AnthropicMessagesProvider {
   ): ProviderResponse {
     const result = super.buildMessageResponse(...args);
     if (result.isRefusal) {
-      return {
-        ...result,
-        error: result.guardrails?.reason ?? 'Anthropic refused to grade the output',
-      };
+      return result;
     }
-
     const [message] = args;
     const calls = message.content.filter((block) => block.type === 'tool_use');
-    if (calls.length !== 1 || calls[0].name !== 'grade_output' || !calls[0].input) {
-      return { ...result, error: 'Anthropic LLM rubric grader expected a grade_output tool call' };
-    }
-    return { ...result, output: calls[0].input };
+    return calls.length === 1
+      ? { ...result, output: calls[0] }
+      : { ...result, error: missingGrade };
   }
 }
 
