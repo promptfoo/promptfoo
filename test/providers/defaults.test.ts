@@ -625,44 +625,21 @@ describe('Provider override tests', () => {
       expect((defaults.embeddingProvider as AIStudioEmbeddingProvider).getApiKey()).toBe('scoped');
       expect(hasGoogleDefaultCredentials).not.toHaveBeenCalled();
     });
-    it('should use Google AI Studio providers when GEMINI_API_KEY is set', async () => {
-      mockProcessEnv({ GEMINI_API_KEY: 'test-key' });
 
-      const providers = await getDefaultProviders();
+    it.each(['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'PALM_API_KEY'])(
+      'uses AI Studio providers with %s',
+      async (key) => {
+        mockProcessEnv({ [key]: 'test-key' });
+        const providers = await getDefaultProviders();
 
-      expect(providers.gradingProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.gradingJsonProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.llmRubricProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.suggestionsProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.synthesizeProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.embeddingProvider).toBeInstanceOf(AIStudioEmbeddingProvider);
-    });
-
-    it('should use Google AI Studio providers when GOOGLE_API_KEY is set', async () => {
-      mockProcessEnv({ GOOGLE_API_KEY: 'test-key' });
-
-      const providers = await getDefaultProviders();
-
-      expect(providers.gradingProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.gradingJsonProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.llmRubricProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.suggestionsProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.synthesizeProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.embeddingProvider).toBeInstanceOf(AIStudioEmbeddingProvider);
-    });
-
-    it('should use Google AI Studio providers when PALM_API_KEY is set', async () => {
-      mockProcessEnv({ PALM_API_KEY: 'test-key' });
-
-      const providers = await getDefaultProviders();
-
-      expect(providers.gradingProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.gradingJsonProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.llmRubricProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.suggestionsProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.synthesizeProvider).toBeInstanceOf(AIStudioChatProvider);
-      expect(providers.embeddingProvider).toBeInstanceOf(AIStudioEmbeddingProvider);
-    });
+        expect(providers.gradingProvider).toBeInstanceOf(AIStudioChatProvider);
+        expect(providers.gradingJsonProvider).toBeInstanceOf(AIStudioChatProvider);
+        expect(providers.llmRubricProvider).toBeInstanceOf(AIStudioChatProvider);
+        expect(providers.suggestionsProvider).toBeInstanceOf(AIStudioChatProvider);
+        expect(providers.synthesizeProvider).toBeInstanceOf(AIStudioChatProvider);
+        expect(providers.embeddingProvider).toBeInstanceOf(AIStudioEmbeddingProvider);
+      },
+    );
 
     it('should use Google AI Studio providers when provided via env overrides', async () => {
       const envOverrides: EnvOverrides = {
