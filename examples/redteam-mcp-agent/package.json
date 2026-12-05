@@ -16,7 +16,7 @@
     "@hono/node-server": "2.1.11",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "dotenv": "^17.2.3",
-    "openai": "^7.63.0",
+    "openai": "^7.64.0",
     "zod": "^4.3.6"
   }
 }
