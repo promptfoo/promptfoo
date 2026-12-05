@@ -444,7 +444,7 @@ export const OpenAiResponsesConfigInputSchema = ConversationFields.extend({
         .union([z.enum(['soonest', '2h', '8h']), Template])
         .optional()
         .describe(
-          'Discounted 2h and 8h windows require non-streaming Standard background requests',
+          'OpenAI 2h and 8h windows require Standard processing, background: true and streaming disabled on the resolved request',
         ),
       continuation_id: z
         .string()

@@ -446,6 +446,13 @@ describe('OpenAI portable configuration contracts', () => {
   }
 
   const validateOptions = new Ajv({ strict: true }).compile(OpenAiProviderOptionsInputJsonSchema);
+  it('accepts window defaults whose request flags can come from a prompt or test', () => {
+    const config = { background_options: { completion_window: '8h' } };
+    const options = { id: 'openai:responses', config };
+    expect(OpenAiResponsesConfigInputSchema.parse(config)).toEqual(config);
+    expect(OpenAiProviderOptionsInputSchema.parse(options)).toEqual(options);
+    expect(validateOptions(options)).toBe(true);
+  });
   it.each([
     'openai:chat',
     'openai:chat:model',

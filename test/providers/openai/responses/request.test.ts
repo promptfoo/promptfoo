@@ -2978,7 +2978,13 @@ describe('OpenAiResponsesProvider request building', () => {
     );
   });
 
-  it('should consume a completed streamed background response', async () => {
+  it.each([
+    {},
+    { background_options: { completion_window: 'soonest' } },
+    ...['gateway.example', 'notapi.openai.com', 'api.openai.com.gateway.example'].map(
+      (apiHost) => ({ apiHost, background_options: { completion_window: '8h' as const } }),
+    ),
+  ] as const)('streams a background response (%j)', async (config) => {
     vi.mocked(fetchWithRetries).mockResolvedValueOnce(
       new Response(
         `data: ${JSON.stringify({
@@ -3000,7 +3006,7 @@ describe('OpenAiResponsesProvider request building', () => {
       ),
     );
     const provider = new OpenAiResponsesProvider('gpt-4.1', {
-      config: { apiKey: 'test-key', background: true, stream: true, maxRetries: 0 },
+      config: { apiKey: 'test-key', background: true, stream: true, maxRetries: 0, ...config },
     });
 
     const result = await provider.callApi('Stream the background task');
@@ -3011,9 +3017,14 @@ describe('OpenAiResponsesProvider request building', () => {
     expect(fetchWithRetries).toHaveBeenCalledWith(
       expect.stringContaining('/responses'),
       expect.objectContaining({ method: 'POST', body: expect.stringContaining('"stream":true') }),
-      expect.any(Number),
+      600_000,
       0,
     );
+    if ('background_options' in config) {
+      expect(
+        JSON.parse(vi.mocked(fetchWithRetries).mock.calls[0][1]?.body as string),
+      ).toMatchObject({ background_options: config.background_options });
+    }
   });
 
   it('should cancel a streamed background request when the eval is aborted', async () => {
@@ -3626,10 +3637,72 @@ describe('OpenAiResponsesProvider request building', () => {
     expect(gpt56Body.prompt_cache_options).toEqual({ mode: 'explicit', ttl: '12h' });
   });
 
+  it.each([
+    ['2h', {}],
+    ['8h', { background: false }],
+    ['2h', { background: true, stream: true }],
+    ...[true, 'true', 'false', 0, null].map(
+      (stream) => ['8h', { background: true, passthrough: { stream } }] as const,
+    ),
+    ['2h', { background: true, passthrough: { background: 'true' } }],
+    ['8h', { background: true, passthrough: { background: false } }],
+    ['soonest', { passthrough: { background_options: { completion_window: '8h' } } }],
+  ] as const)(
+    'rejects incompatible OpenAI windows before dispatch (%s, %j)',
+    async (window, config) => {
+      const provider = new OpenAiResponsesProvider('gpt-6.2-sol', {
+        config: { apiKey: 'test-key', background_options: { completion_window: '{{ window }}' } },
+      });
+      await expect(
+        provider.callApi('Review', {
+          prompt: { raw: 'Review', label: 'Review', config },
+          vars: { window },
+        }),
+      ).rejects.toThrow(/completion_window.*background: true.*stream/);
+      expect(cache.fetchWithCache).not.toHaveBeenCalled();
+      expect(fetchWithRetries).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    'eu.api.openai.com',
+    'mtls.api.openai.com',
+    'mtls-eu.api.openai.com.',
+    'westus.privatelink.api.openai.com',
+    'privatelink.enterprise.unified-1.api.openai.com',
+  ])('checks discounted windows on %s before dispatch', async (apiHost) => {
+    const provider = new OpenAiResponsesProvider('gpt-6.2-sol', {
+      config: { apiKey: 'test-key', apiHost, background_options: { completion_window: '2h' } },
+    });
+    await expect(provider.callApi('Review')).rejects.toThrow(/completion_window.*background: true/);
+    expect(cache.fetchWithCache).not.toHaveBeenCalled();
+  });
+
+  it('dispatches a discounted window with explicit passthrough flags', async () => {
+    vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(
+      createMockFetchResponse(createCompletedResponse('Ready', 10, 20)),
+    );
+    const background_options = { completion_window: '8h' } as const;
+    const provider = new OpenAiResponsesProvider('gpt-6.2-sol', {
+      config: {
+        apiKey: 'test-key',
+        background_options,
+        stream: true,
+        passthrough: { background: true, stream: false },
+      },
+    });
+    await expect(provider.callApi('Review')).resolves.toMatchObject({ output: 'Ready' });
+    const [, request] = vi.mocked(cache.fetchWithCache).mock.calls[0];
+    expect(JSON.parse(request?.body as string)).toMatchObject({
+      background_options,
+      background: true,
+      stream: false,
+    });
+  });
+
   it('renders the same background options for a workflow and its linked follow-up', async () => {
     const provider = new OpenAiResponsesProvider('gpt-6.2-sol', {
       config: {
-        background: true,
         background_options: {
           completion_window: '{{ window }}',
           continuation_id: '{{ workflow_id }}',
@@ -3637,7 +3710,11 @@ describe('OpenAiResponsesProvider request building', () => {
         previous_response_id: '{{ prior }}',
       },
     });
-    const prompt = { raw: 'Review document', label: 'Review document' };
+    const prompt = {
+      raw: 'Review document',
+      label: 'Review document',
+      config: { background: true },
+    };
     const vars = { window: '8h', workflow_id: 'review-17' };
     const initial = await provider.getOpenAiBody(prompt.raw, { prompt, vars });
     const followUp = await provider.getOpenAiBody('Summarize findings', {
