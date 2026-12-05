@@ -470,7 +470,7 @@ This approach:
 
 #### Option 4: Express Mode API Key (Quick Start) {#option-5-express-mode-api-key-quick-start}
 
-Vertex AI Express Mode provides simplified authentication using an API key. Just provide an API key and it works automatically.
+With `vertex:` Gemini IDs, Promptfoo selects Express Mode when it finds a `VERTEX_API_KEY` or `GOOGLE_API_KEY`. Use an Express Mode key issued for Vertex AI.
 
 1. Create an API key in the [Google Cloud Console](https://console.cloud.google.com/apis/credentials) or [Vertex AI Studio](https://console.cloud.google.com/vertex-ai)
 2. Set the environment variable:
@@ -602,6 +602,8 @@ providers:
 ## Quick Start
 
 ### 1. Basic Setup
+
+Run `promptfoo init` and choose **Google Vertex AI** for a Gemini comparison. The starter sets `region: global` on the targets and the rubric grader in `defaultTest.options.provider`. Keep the models enabled for your project.
 
 The examples below use standard Vertex AI authentication with ADC or a service account. Set `expressMode: false` in the provider config if an API key is also available. For API-key authentication, follow the [Express mode quickstart](#option-5-express-mode-api-key-quick-start) and its supported-model list.
 
