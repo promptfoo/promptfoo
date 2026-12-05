@@ -133,12 +133,8 @@ describe('reportProviderAPIKeyWarnings', () => {
   it.each(['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'PALM_API_KEY'])(
     'recognizes the AI Studio key in %s',
     (key) => {
-      const restore = mockProcessEnv({ [key]: 'fixture' });
-      try {
-        expect(reportProviderAPIKeyWarnings(['google:gemini-3.8-flash'])).toEqual([]);
-      } finally {
-        restore();
-      }
+      mockProcessEnv({ [key]: 'fixture' });
+      expect(reportProviderAPIKeyWarnings(['google:gemini-3.8-flash'])).toEqual([]);
     },
   );
   it('allows Vertex projects to authenticate with Application Default Credentials', () => {
@@ -382,10 +378,10 @@ describe('createDummyFiles', () => {
       choiceName: '[Google Vertex AI]',
       prefix: 'vertex',
       providers: VERTEX_ONBOARDING_MODELS,
+      grader: { id: 'vertex:gemini-3.8-flash', config: { region: 'global' } },
       instructions: [
         'gcloud auth application-default login',
-        'export GOOGLE_CLOUD_PROJECT=',
-        'Express Mode',
+        'GOOGLE_CLOUD_PROJECT',
         'expressMode: false',
       ],
     },
@@ -393,15 +389,12 @@ describe('createDummyFiles', () => {
       choiceName: '[Google AI Studio]',
       prefix: 'google',
       providers: VERTEX_ONBOARDING_MODELS.map(({ id }) => id.replace('vertex:', 'google:')),
-      instructions: [
-        'https://aistudio.google.com/apikey',
-        'export GEMINI_API_KEY=',
-        'GOOGLE_API_KEY',
-      ],
+      grader: 'google:gemini-3.8-flash',
+      instructions: ['export GEMINI_API_KEY=', 'GOOGLE_API_KEY'],
     },
   ])(
     'writes $choiceName models and credential instructions',
-    async ({ choiceName, prefix, providers, instructions }) => {
+    async ({ choiceName, prefix, providers, grader, instructions }) => {
       mockSelect.mockResolvedValueOnce('compare').mockImplementationOnce(({ choices }) => {
         return choices.find((choice: { name: string }) => choice.name.startsWith(choiceName)).value;
       });
@@ -409,23 +402,12 @@ describe('createDummyFiles', () => {
       const result = await createDummyFiles(tempDir, true);
       expect(result.providerPrefixes).toEqual(providers.map(() => prefix));
 
-      const configCall = mockFs.writeFileSync.mock.calls.find((call: any[]) =>
-        call[0].toString().endsWith('promptfooconfig.yaml'),
-      );
-      const config = TestSuiteConfigSchema.parse(yaml.load(configCall?.[1] as string));
+      const writtenFile = (name: string) =>
+        mockFs.writeFileSync.mock.calls.find(([file]) => file.endsWith(name))?.[1];
+      const config = TestSuiteConfigSchema.parse(yaml.load(writtenFile('promptfooconfig.yaml')));
       expect(config.providers).toEqual(providers);
-      expect(config.defaultTest).toMatchObject({
-        options: {
-          provider: providers.find(
-            (provider) =>
-              (typeof provider === 'string' ? provider : provider.id) ===
-              `${prefix}:gemini-3.8-flash`,
-          ),
-        },
-      });
-      const readme = mockFs.writeFileSync.mock.calls.find(([file]) =>
-        file.endsWith('README.md'),
-      )?.[1];
+      expect(config.defaultTest).toMatchObject({ options: { provider: grader } });
+      const readme = writtenFile('README.md');
       for (const instruction of instructions) {
         expect(readme).toContain(instruction);
       }

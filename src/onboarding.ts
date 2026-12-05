@@ -28,6 +28,34 @@ const GEMINI_STARTER_MODELS = [
   'gemini-3.1-pro-preview',
 ];
 
+const GEMINI_STARTERS = [
+  {
+    service: 'Google AI Studio',
+    prefix: 'google',
+    provider: (model: string) => `google:${model}`,
+    credentials: `Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/apikey) and set it in your shell.
+
+\`\`\`bash
+export GEMINI_API_KEY="your-gemini-api-key"
+\`\`\`
+
+Promptfoo also accepts \`GOOGLE_API_KEY\`, which takes precedence when both variables are set. [Google AI Studio setup](https://promptfoo.dev/docs/providers/google/)`,
+  },
+  {
+    service: 'Google Vertex AI',
+    prefix: 'vertex',
+    provider: (model: string) => ({ id: `vertex:${model}`, config: { region: 'global' } }),
+    credentials: `Enable Vertex AI for your Google Cloud project and use the Google Cloud CLI to configure Application Default Credentials.
+
+\`\`\`bash
+gcloud auth application-default login
+export GOOGLE_CLOUD_PROJECT="your-project-id"
+\`\`\`
+
+If \`VERTEX_API_KEY\` or \`GOOGLE_API_KEY\` is set, this starter uses Vertex AI Express Mode. To use Application Default Credentials with a key in your environment, set \`expressMode: false\` in each provider's \`config\`. [Vertex AI setup](https://promptfoo.dev/docs/providers/vertex/)`,
+  },
+];
+
 const CONFIG_TEMPLATE = `# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 
 # Learn more about building a configuration: https://promptfoo.dev/docs/configuration/guide
@@ -257,27 +285,7 @@ module.exports = function (varName, prompt, otherVars) {
 };
 `;
 
-function getCredentialInstructions(providerPrefix?: string): string {
-  if (providerPrefix === 'google') {
-    return `Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/apikey) and set it in your shell.
-
-\`\`\`bash
-export GEMINI_API_KEY="your-gemini-api-key"
-\`\`\`
-
-Promptfoo also accepts \`GOOGLE_API_KEY\`, which takes precedence when both variables are set. [Google AI Studio setup](https://promptfoo.dev/docs/providers/google/)`;
-  }
-  if (providerPrefix === 'vertex') {
-    return `Enable Vertex AI for your Google Cloud project and use the Google Cloud CLI to configure Application Default Credentials.
-
-\`\`\`bash
-gcloud auth application-default login
-export GOOGLE_CLOUD_PROJECT="your-project-id"
-\`\`\`
-
-If \`VERTEX_API_KEY\` or \`GOOGLE_API_KEY\` is set, this starter uses Vertex AI Express Mode. To use Application Default Credentials with a key in your environment, set \`expressMode: false\` in each provider's \`config\`. [Vertex AI setup](https://promptfoo.dev/docs/providers/vertex/)`;
-  }
-  return `Set your API key (if using a cloud provider):
+const DEFAULT_CREDENTIAL_INSTRUCTIONS = `Set your API key (if using a cloud provider):
 
 \`\`\`bash
 export OPENAI_API_KEY=sk-...
@@ -285,9 +293,8 @@ export OPENAI_API_KEY=sk-...
 # export ANTHROPIC_API_KEY=sk-ant-...
 # export GOOGLE_API_KEY=...
 \`\`\``;
-}
 
-function getDefaultReadme(action: string, providerPrefix?: string): string {
+function getDefaultReadme(action: string, credentials = DEFAULT_CREDENTIAL_INSTRUCTIONS): string {
   const useCase =
     action === 'rag'
       ? 'RAG evaluation'
@@ -299,7 +306,7 @@ function getDefaultReadme(action: string, providerPrefix?: string): string {
 
 ## Quick start
 
-1. ${getCredentialInstructions(providerPrefix)}
+1. ${credentials}
 
 2. Edit \`promptfooconfig.yaml\` to customize prompts, providers, and test cases.
 
@@ -355,12 +362,8 @@ export function reportProviderAPIKeyWarnings(
     Please set this environment variable like: export ${key}=<my-api-key>
   `,
     );
-  if (
-    ids.some((id) => id.startsWith('google:')) &&
-    !getEnvString('GOOGLE_API_KEY') &&
-    !getEnvString('GEMINI_API_KEY') &&
-    !getEnvString('PALM_API_KEY')
-  ) {
+  const googleKeys = ['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'PALM_API_KEY'] as const;
+  if (ids.some((id) => id.startsWith('google:')) && !googleKeys.some((key) => getEnvString(key))) {
     warnings.push(
       'Set GEMINI_API_KEY or GOOGLE_API_KEY to a Gemini API key from Google AI Studio.',
     );
@@ -576,17 +579,10 @@ export async function createDummyFiles(
           'anthropic:messages:claude-haiku-4-5',
         ],
       },
-      {
-        name: '[Google AI Studio] Gemini 4 Argon, 4 Hydrogen, 3.8 Flash, ...',
-        value: GEMINI_STARTER_MODELS.map((id) => `google:${id}`),
-      },
-      {
-        name: '[Google Vertex AI] Gemini 4 Argon, 4 Hydrogen, 3.8 Flash, ...',
-        value: GEMINI_STARTER_MODELS.map((id) => ({
-          id: `vertex:${id}`,
-          config: { region: 'global' },
-        })),
-      },
+      ...GEMINI_STARTERS.map(({ service, provider }) => ({
+        name: `[${service}] Gemini 4 Argon, 4 Hydrogen, 3.8 Flash, ...`,
+        value: GEMINI_STARTER_MODELS.map((model) => provider(model)),
+      })),
       {
         name: '[HuggingFace] Llama, Phi, Gemma, ...',
         value: [
@@ -725,24 +721,20 @@ export async function createDummyFiles(
     providers = defaultProviders;
   }
 
-  const nunjucks = getNunjucksEngine();
-  const config = nunjucks.renderString(CONFIG_TEMPLATE, {
-    prompts,
-    providers,
-    // Grade the Gemini starter with the same service and credentials as its targets.
-    grader: providers.find((provider) => {
-      const id = typeof provider === 'string' ? provider : provider.id;
-      return id === `google:${GEMINI_GRADER_MODEL}` || id === `vertex:${GEMINI_GRADER_MODEL}`;
-    }),
-    type: action,
-    language,
-  });
-
   const providerPrefixes = providers.map((provider) => {
     const providerId = typeof provider === 'string' ? provider : provider.id;
     return providerId?.split(':')[0] ?? 'unknown';
   });
-  if (providerPrefixes.includes('vertex')) {
+  const starter = GEMINI_STARTERS.find(({ prefix }) => prefix === providerPrefixes[0]);
+  const config = getNunjucksEngine().renderString(CONFIG_TEMPLATE, {
+    prompts,
+    providers,
+    grader: starter?.provider(GEMINI_GRADER_MODEL),
+    type: action,
+    language,
+  });
+
+  if (starter?.prefix === 'vertex') {
     logger.info(
       'Configure Google Cloud Application Default Credentials or a Vertex AI Express Mode key. See https://promptfoo.dev/docs/providers/vertex/',
     );
@@ -750,7 +742,7 @@ export async function createDummyFiles(
 
   await writeFile({
     file: 'README.md',
-    contents: getDefaultReadme(action, providerPrefixes[0]),
+    contents: getDefaultReadme(action, starter?.credentials),
     required: false,
   });
 
