@@ -164,7 +164,7 @@ describe('Provider Registry', () => {
       ['vertex:gpt-6-astra'],
       ['vertex:gpt-6-luna', 'Google preview'],
       ['vertex:responses:gpt-6-luna', 'Google preview'],
-    ])('uses Vertex Responses for %s and preserves its identity', async (id, alias) => {
+    ])('uses Vertex Responses for %s and preserves its identity', async (id, alias?: string) => {
       const provider = await loadApiProvider(id, {
         options: { id: alias, config: { projectId: 'test-project' } },
       });
