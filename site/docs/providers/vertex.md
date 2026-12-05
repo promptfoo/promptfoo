@@ -29,6 +29,7 @@ providers:
   - id: vertex:gpt-6-luna
     config:
       projectId: your-google-cloud-project
+      region: global
       max_output_tokens: 1024
       reasoning:
         effort: low
@@ -45,7 +46,7 @@ Use [Responses API options](./openai.md#responses-api) such as `max_output_token
 
 To validate the shape of a serializable provider configuration, use `VertexResponsesProviderOptionsInputSchema` or `VertexResponsesProviderOptionsInputJsonSchema` from `promptfoo/contracts`. Both support shorthand and explicit Responses IDs. Only Zod and the runtime can compare model names for equality.
 
-See the [Google Cloud OpenAI example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-cloud-openai).
+Run `npx promptfoo@latest init --example google-cloud-openai` to start with a project-scoped eval. [Google Cloud OpenAI example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-cloud-openai).
 
 ### Gemini Models
 
@@ -1422,6 +1423,7 @@ Feature support depends on the model. Gemini uses `generateContent` / `streamGen
 
 | Feature                  | Supported | Notes                                                                                     |
 | ------------------------ | --------- | ----------------------------------------------------------------------------------------- |
+| OpenAI Responses         | ✅        | `vertex:gpt-6-luna` with [preview access](#openai-models-private-preview)                 |
 | Chat completions         | ✅        | Gemini, Claude, and Llama; model-specific request formats                                 |
 | Embeddings               | ✅        | Text embeddings via `vertex:embedding:`                                                   |
 | Function calling / Tools | ✅        | Including MCP tools                                                                       |
