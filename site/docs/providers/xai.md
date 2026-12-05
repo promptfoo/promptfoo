@@ -35,7 +35,9 @@ When xAI supplies the default text providers, Promptfoo uses `grok-4.3` on the g
 
 Similarity assertions use a separate embedding provider. Moderation defaults to OpenAI unless you configure Azure Content Safety. Explicit provider IDs take precedence. [Similarity defaults and overrides](/docs/configuration/expected-outputs/similar)
 
-## Choosing a text API
+## Supported Models
+
+### Choosing a text API
 
 On xAI's global and regional endpoints, `xai:<model>` uses the Responses API for Grok 4.7, 4.6, 4.5, 4.3, 4.20, and Grok Build 0.1, including their catalog aliases. For example, `xai:grok-4.3` now sends text and vision requests to `/v1/responses`. See [xAI's migration guide](https://docs.x.ai/developers/model-capabilities/text/comparison).
 
@@ -44,8 +46,6 @@ Use `xai:responses:grok-4.3` to select Responses explicitly or `xai:chat:grok-4.
 Existing evals can use YAML and JSON messages, `reasoning_effort`, `max_tokens`, and `max_completion_tokens` with the shorthand. For new Responses configs, use `reasoning.effort` and `max_output_tokens`. Stateless shorthand requests send `store: false`. Set `store: true` to retrieve the response later.
 
 On Responses, `response.raw.output` contains the items returned by xAI. The shorthand returns function calls in Chat format for existing assertions. Use the explicit Chat ID if a transform reads `response.raw.choices`.
-
-## Supported Models
 
 The xAI provider includes support for the following model formats. [xAI recommends `grok-4.7`](https://docs.x.ai/developers/grok-4-7) for coding, agentic tasks, and knowledge work; consult the [public model catalog](https://docs.x.ai/developers/models) for current availability.
 
