@@ -9,7 +9,12 @@ import {
 } from '../../src/assertions/contains';
 import { createMockProvider, createProviderResponse } from '../factories/provider';
 
-import type { AssertionParams, AssertionValue, AtomicTestCase } from '../../src/types/index';
+import type {
+  AssertionParams,
+  AssertionType,
+  AssertionValue,
+  AtomicTestCase,
+} from '../../src/types/index';
 
 const mockProvider = createMockProvider({
   id: 'mock',
@@ -283,7 +288,7 @@ describe('handleContainsAny', () => {
     });
   });
 
-  it('should handle empty quoted strings', () => {
+  it('should reject empty quoted strings', () => {
     const params: AssertionParams = {
       ...defaultParams,
       assertion: { type: 'contains-any', value: '"",' },
@@ -291,13 +296,9 @@ describe('handleContainsAny', () => {
       outputString: '',
     };
 
-    const result = handleContainsAny(params);
-    expect(result).toEqual({
-      pass: true,
-      score: 1,
-      reason: 'Assertion passed',
-      assertion: params.assertion,
-    });
+    expect(() => handleContainsAny(params)).toThrow(
+      '"contains-any" assertion type must not have an empty value',
+    );
   });
 
   it('should not create false-positive empty token from tab after quoted field', () => {
@@ -367,7 +368,7 @@ describe('handleContainsAny', () => {
     });
   });
 
-  it('should handle null value after regex match', () => {
+  it('should reject an empty string after regex match', () => {
     const params: AssertionParams = {
       ...defaultParams,
       assertion: { type: 'contains-any', value: '""' },
@@ -375,13 +376,9 @@ describe('handleContainsAny', () => {
       outputString: 'test',
     };
 
-    const result = handleContainsAny(params);
-    expect(result).toEqual({
-      pass: true,
-      score: 1,
-      reason: 'Assertion passed',
-      assertion: params.assertion,
-    });
+    expect(() => handleContainsAny(params)).toThrow(
+      '"contains-any" assertion type must not have an empty value',
+    );
   });
 
   it('should handle regex match with no groups', () => {
@@ -502,6 +499,19 @@ describe('handleContainsAny', () => {
 });
 
 describe('handleIContainsAny', () => {
+  it('should reject a quoted empty string in a comma-separated list', () => {
+    const params: AssertionParams = {
+      ...defaultParams,
+      assertion: { type: 'icontains-any', value: '"",WORLD' },
+      renderedValue: '"",WORLD' as AssertionValue,
+      outputString: '',
+    };
+
+    expect(() => handleIContainsAny(params)).toThrow(
+      '"icontains-any" assertion type must not have an empty value',
+    );
+  });
+
   it('should handle escaped quotes with commas case-insensitively', () => {
     const params: AssertionParams = {
       ...defaultParams,
@@ -565,12 +575,6 @@ describe('handleIContainsAny', () => {
       outputString: '',
       pass: false,
       reason: 'Expected output to contain one of "WORLD"',
-    },
-    {
-      name: 'should preserve quoted empty strings in comma-separated list',
-      value: '"",WORLD',
-      outputString: '',
-      pass: true,
     },
     {
       name: 'should handle string value with spaces',
@@ -758,7 +762,7 @@ describe('handleIContainsAll', () => {
     expect(result.pass).toBe(true);
   });
 
-  it('should handle empty string value', () => {
+  it('should reject empty string value', () => {
     const params: AssertionParams = {
       ...defaultParams,
       assertion: { type: 'icontains-all', value: '""' },
@@ -766,8 +770,9 @@ describe('handleIContainsAll', () => {
       outputString: 'hello',
     };
 
-    const result = handleIContainsAll(params);
-    expect(result.pass).toBe(true);
+    expect(() => handleIContainsAll(params)).toThrow(
+      '"icontains-all" assertion type must not have an empty value',
+    );
   });
 
   it('should pass when output contains all expected strings case-insensitively', () => {
@@ -877,4 +882,48 @@ it.each(
   visits.length = 0;
   expect(handler({ ...params, inverse: true }).reason).toBe('Assertion passed');
   expect(visits).toEqual(['first', 'last']);
+});
+
+describe('empty values in list assertions', () => {
+  const handlerByType: Array<[AssertionType, (params: AssertionParams) => unknown]> = [
+    ['contains-any', handleContainsAny],
+    ['not-contains-any', handleContainsAny],
+    ['icontains-any', handleIContainsAny],
+    ['not-icontains-any', handleIContainsAny],
+    ['contains-all', handleContainsAll],
+    ['not-contains-all', handleContainsAll],
+    ['icontains-all', handleIContainsAll],
+    ['not-icontains-all', handleIContainsAll],
+  ];
+
+  for (const [type, handler] of handlerByType) {
+    const baseType = type.replace(/^not-/, '');
+    const inverse = type.startsWith('not-');
+
+    it(`${type} rejects an empty-string value`, () => {
+      const params: AssertionParams = {
+        ...defaultParams,
+        assertion: { type, value: ['refund', ''] },
+        renderedValue: ['refund', ''],
+        outputString: 'refund',
+        inverse,
+      };
+
+      expect(() => handler(params)).toThrow(
+        `"${baseType}" assertion type must not have an empty value`,
+      );
+    });
+
+    it(`${type} still accepts whitespace-only and zero values`, () => {
+      const params: AssertionParams = {
+        ...defaultParams,
+        assertion: { type, value: [' ', 0] },
+        renderedValue: [' ', 0],
+        outputString: inverse ? 'nothing' : ' 0 ',
+        inverse,
+      };
+
+      expect(() => handler(params)).not.toThrow();
+    });
+  }
 });
