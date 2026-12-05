@@ -63,7 +63,6 @@ export class AnthropicLlmRubricProvider extends AnthropicMessagesProvider {
           },
         ],
         ...config,
-        // Keep the tool-use JSON parseable even if the caller enables thinking display.
         showThinking: false,
       },
     });
@@ -79,37 +78,26 @@ export class AnthropicLlmRubricProvider extends AnthropicMessagesProvider {
       ...context,
       prompt: { ...context.prompt, config: undefined },
     };
-    const result = await super.callApi(prompt, graderContext, options);
-    if (result.error) {
-      return result;
-    }
+    return super.callApi(prompt, graderContext, options);
+  }
+
+  protected override buildMessageResponse(
+    ...args: Parameters<AnthropicMessagesProvider['buildMessageResponse']>
+  ): ProviderResponse {
+    const result = super.buildMessageResponse(...args);
     if (result.isRefusal) {
       return {
         ...result,
         error: result.guardrails?.reason ?? 'Anthropic refused to grade the output',
       };
     }
-    if (typeof result.output !== 'string') {
-      return {
-        ...result,
-        error: `Anthropic LLM rubric grader - malformed non-string output\n\n${JSON.stringify(result.output)}`,
-      };
+
+    const [message] = args;
+    const calls = message.content.filter((block) => block.type === 'tool_use');
+    if (calls.length !== 1 || calls[0].name !== 'grade_output' || !calls[0].input) {
+      return { ...result, error: 'Anthropic LLM rubric grader expected a grade_output tool call' };
     }
-    try {
-      const call = JSON.parse(result.output);
-      if (call?.type !== 'tool_use' || call.name !== 'grade_output' || !call.input) {
-        return {
-          ...result,
-          error: 'Anthropic LLM rubric grader expected a grade_output tool call',
-        };
-      }
-      return { ...result, output: call.input };
-    } catch (err) {
-      return {
-        ...result,
-        error: `Anthropic LLM rubric grader - invalid JSON: ${err}\n\n${result.output}`,
-      };
-    }
+    return { ...result, output: calls[0].input };
   }
 }
 

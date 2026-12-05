@@ -853,7 +853,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
    * the `cached` marker is set. Keeping one builder is what stops the two paths drifting —
    * they have diverged before, which is why the cached-refusal regression test exists.
    */
-  private buildMessageResponse(
+  protected buildMessageResponse(
     message: CachedAnthropicMessage,
     config: AnthropicMessageOptions,
     processedOutputFormat: { type?: string } | undefined,

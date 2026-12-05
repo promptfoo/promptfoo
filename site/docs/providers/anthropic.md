@@ -1141,9 +1141,9 @@ See [Anthropic's guide](https://platform.claude.com/docs/en/build-with-claude/st
 
 ## Model-Graded Tests
 
-[Model-graded assertions](/docs/configuration/expected-outputs/model-graded/) such as `factuality` or `llm-rubric` will automatically use Anthropic as the grading provider if `ANTHROPIC_API_KEY` is set and `OPENAI_API_KEY` is not set.
+When Anthropic supplies the automatic text grader, Promptfoo uses `claude-sonnet-5`. Set `ANTHROPIC_API_KEY` and consult the selection order if you have credentials for multiple services. [Choosing a grader](/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader)
 
-If both API keys are present, OpenAI will be used by default. You can explicitly override the grading provider in your configuration.
+For `llm-rubric`, the automatic Anthropic grader asks Claude to return `pass`, `score`, and `reason` through a `grade_output` tool call. Promptfoo reads the grade from the tool arguments even when the response includes text or thinking blocks. A classifier refusal by the grader produces a grading error. To check a refusal by the model under test, use `is-refusal`. [Classifier refusals](#classifier-refusals)
 
 Claude Pro/Max subscribers without a separate Anthropic Console key can wire up `llm-rubric` through a local Claude Code session by pointing the grader at `anthropic:messages:<model>` with `apiKeyRequired: false`:
 
