@@ -75,6 +75,11 @@ export function resolveVariables(
   let resolved: boolean;
   const regex = /\{\{\s*(\w+)\s*\}\}/; // Matches {{variableName}}, {{ variableName }}, etc.
 
+  // Nested leaves that received the value of a skipped variable stop resolving,
+  // so an injected payload is not rendered again. Tracking them by leaf instead
+  // of freezing the whole container keeps sibling leaves resolving.
+  const frozenLeaves = new Set<string>();
+
   const isSkippedReference = (varName: string): boolean =>
     Boolean(skipResolveVars?.includes(varName) || varsResolvedFromSkipped?.has(varName));
 
@@ -97,43 +102,70 @@ export function resolveVariables(
     };
   };
 
-  const resolveValue = (value: VarValue, seen: WeakSet<object>): Resolution => {
+  // Whether a leaf still holds a placeholder that this function is allowed to
+  // substitute. A leaf whose remaining placeholders all point at skipped or
+  // unknown variables is finished.
+  const hasResolvablePlaceholder = (value: string): boolean => {
+    for (const match of value.matchAll(new RegExp(regex.source, 'g'))) {
+      const varName = match[1];
+      if (variables[varName] !== undefined && !isSkippedReference(varName)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const resolveValue = (value: VarValue, path: string, active: WeakSet<object>): Resolution => {
     if (typeof value === 'string') {
-      return resolveString(value);
+      if (frozenLeaves.has(path)) {
+        return { value, replaced: false, skippedReference: false };
+      }
+      const result = resolveString(value);
+      if (
+        result.replaced &&
+        result.skippedReference &&
+        !hasResolvablePlaceholder(result.value as string)
+      ) {
+        frozenLeaves.add(path);
+      }
+      return result;
     }
     if (!isPlainContainer(value)) {
       // Buffers, Dates and class instances are left untouched: only structures
       // built from JSON/YAML test cases are walked.
       return { value, replaced: false, skippedReference: false };
     }
-    // Variables can be built programmatically, so guard against self-referencing
-    // objects instead of recursing forever.
     const container = value as object;
-    if (seen.has(container)) {
+    // Variables can be built programmatically, so guard against self-referencing
+    // objects instead of recursing forever. Entries are removed on the way out,
+    // so a value shared by two siblings is resolved in both positions.
+    if (active.has(container)) {
       return { value, replaced: false, skippedReference: false };
     }
-    seen.add(container);
+    active.add(container);
 
     let replaced = false;
     let skippedReference = false;
-    const collect = (child: VarValue): VarValue => {
-      const result = resolveValue(child, seen);
+    const collect = (child: VarValue, childPath: string): VarValue => {
+      const result = resolveValue(child, childPath, active);
       replaced = replaced || result.replaced;
       skippedReference = skippedReference || result.skippedReference;
       return result.value;
     };
 
     const rebuilt: VarValue = Array.isArray(value)
-      ? (value as VarValue[]).map(collect)
+      ? (value as VarValue[]).map((child, index) => collect(child, `${path}[${index}]`))
       : Object.fromEntries(
-          Object.entries(value).map(([key, child]) => [
+          Object.entries(value as Record<string, VarValue>).map(([key, child]) => [
             key,
             // Conversation history is runtime data and may contain untrusted
             // model output, so it is passed through unrendered (see
             // `renderVarsInObject`).
-            key === '_conversation' ? child : collect(child),
+            key === '_conversation' ? child : collect(child, `${path}.${key}`),
           ]),
         );
+
+    active.delete(container);
 
     // Only rebuild when something inside changed, so untouched values keep
     // their identity.
@@ -156,12 +188,15 @@ export function resolveVariables(
       ) {
         continue;
       }
-      const result = resolveValue(variables[key], new WeakSet());
+      const original = variables[key];
+      const result = resolveValue(original, key, new WeakSet());
       if (!result.replaced) {
         continue;
       }
       variables[key] = result.value;
-      if (result.skippedReference) {
+      if (result.skippedReference && typeof original === 'string') {
+        // Only a top-level string is settled this way; containers keep their own
+        // per-leaf state and must stay walkable.
         varsResolvedFromSkipped?.add(key);
       }
       resolved = false; // Indicate that we've made a replacement and should check again

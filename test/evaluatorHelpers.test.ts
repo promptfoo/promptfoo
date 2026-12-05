@@ -976,6 +976,30 @@ describe('evaluatorHelpers', () => {
       });
     });
 
+    it('should resolve a value shared by several positions, not just the first', () => {
+      const shared = { report: '{{ body }}' };
+      const variables = { body: 'REPORT-BODY', reports: Array(6).fill(shared) };
+
+      const result = resolveVariables(variables);
+
+      expect(result.reports).toEqual(Array(6).fill({ report: 'REPORT-BODY' }));
+    });
+
+    it('should keep resolving siblings of a leaf that references a skipped var', () => {
+      const variables = {
+        payload: '{{ secret }}',
+        first: 'one',
+        second: 'two',
+        data: { attack: '{{ payload }}', text: '{{ first }} {{ second }}' },
+      };
+
+      const result = resolveVariables(variables, ['payload']);
+
+      // The injected leaf keeps the literal payload text; its sibling is still
+      // resolved instead of the whole container being frozen.
+      expect(result.data).toEqual({ attack: '{{ secret }}', text: 'one two' });
+    });
+
     it('should not recurse forever on self-referencing variables', () => {
       const cyclic: Record<string, VarValue> = { label: '{{ name }}' };
       cyclic.self = cyclic;
