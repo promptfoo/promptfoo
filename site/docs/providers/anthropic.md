@@ -173,7 +173,7 @@ Claude models are available across multiple platforms. Here's how the model name
 | tool_choice     | -                     | An object specifying the tool to call                                                                                                                                                 |
 | output_config   | -                     | Native Messages settings for `format` and `effort`                                                                                                                                    |
 | effort          | -                     | Output effort level: `low`, `medium`, `high`, `xhigh`, or `max`                                                                                                                       |
-| output_format   | -                     | JSON schema configuration for structured outputs                                                                                                                                      |
+| output_format   | -                     | Alias for `output_config.format`                                                                                                                                                      |
 | thinking        | -                     | Configuration for Claude's extended thinking (`enabled`, `adaptive`, `disabled`, or `between_tools`)                                                                                  |
 | showThinking    | -                     | Whether to include thinking content in the output (default: true)                                                                                                                     |
 | cache_control   | -                     | Auto-apply cache_control to the last cacheable block in the request                                                                                                                   |
@@ -206,7 +206,7 @@ To allow for compatibility with the OpenAI prompt template, the following format
 ]
 ```
 
-Plain text prompts preserve indentation, blank lines, and literal JSON. Supply conversations as a JSON message array, a YAML list starting with `- role:`, or lines prefixed with `system:`, `user:`, or `assistant:`. Text before the first prefixed line forms an opening user turn.
+Plain text prompts preserve indentation and blank lines. Data arrays such as `[1, 2, 3]` are sent verbatim as one user message. Supply conversations as a JSON message array, a YAML list starting with `- role:`, or lines prefixed with `system:`, `user:`, or `assistant:`. Text before the first prefixed line forms an opening user turn.
 
 Promptfoo extracts `system` messages into the API's system prompt and forwards `user` and
 `assistant` messages. Set `system_message` and `question` in your test's `vars`.
@@ -1062,9 +1062,11 @@ providers:
 
 ### Structured Outputs
 
-Use `output_config.format` to constrain responses to a JSON schema. Promptfoo parses the generated JSON into a structured value for assertions. [Anthropic structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
+Use `output_config.format` to constrain responses to a JSON schema. JavaScript assertions receive the completed answer as a parsed value, so you can read `output.name` directly. Pending tool calls and paused turns retain their formatted text. [Anthropic structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
 
 `output_format` and `effort` are aliases for `output_config.format` and `output_config.effort`. Within one config, the nested field takes precedence. Prompt settings override provider settings for each field independently. For example, a prompt can set `effort: high` and inherit the provider's schema. Set `output_config.format: null` on a prompt to clear an inherited format. An `extra_body.output_config` replaces the entire output configuration.
+
+For runnable configs, try [Claude structured outputs and strict tool calls](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/structured-outputs) or [one schema across multiple providers](https://github.com/promptfoo/promptfoo/tree/main/examples/config-structured-outputs).
 
 #### JSON Outputs
 
