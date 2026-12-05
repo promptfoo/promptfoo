@@ -293,17 +293,20 @@ describe('Responses requests through migrated OpenAI shorthand', () => {
     ]);
   });
 
-  it('uses Chat for a short inherited limit and honors an explicit Responses limit', async () => {
+  it('uses Chat for short requested limits and Responses once the limit reaches 16', async () => {
     setOpenAiEnv({ OPENAI_MAX_TOKENS: '1' });
     const provider = await load();
     await provider.callApi('test');
-    await provider.callApi('test', {
-      vars: {},
-      prompt: { raw: 'test', label: 'test', config: { max_output_tokens: 32 } },
-    });
+    for (const limit of [15, 16]) {
+      await provider.callApi('test', {
+        vars: {},
+        prompt: { raw: 'test', label: 'test', config: { max_output_tokens: limit } },
+      });
+    }
     expect(requests()).toMatchObject([
       { url: chatEndpoint, body: { max_tokens: 1 } },
-      { url: endpoint, body: { max_output_tokens: 32 } },
+      { url: chatEndpoint, body: { max_tokens: 15 } },
+      { url: endpoint, body: { max_output_tokens: 16 } },
     ]);
   });
 

@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { maybeLoadFromExternalFile, maybeLoadToolsFromExternalFile } from '../../util/file';
 import { renderVarsInObject } from '../../util/render';
-import { normalizeResponsesInput } from '../responses/input';
-import { parseChatPrompt, waitForPromiseWithAbort } from '../shared';
+import { parseResponsesPrompt } from '../responses/input';
+import { waitForPromiseWithAbort } from '../shared';
 import { OpenAiChatOnlyRequestError } from './routing';
 
 import type { VarValue } from '../../types/shared';
@@ -49,23 +49,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 function isFileReference(value: unknown): value is string {
   return typeof value === 'string' && value.startsWith('file://');
-}
-
-export function getResponsesTextFormat(
-  format: PreparedOpenAiResponseFormat | undefined,
-  fromChat = false,
-) {
-  if (format?.type !== 'json_schema') {
-    return { type: format?.type === 'json_object' ? 'json_object' : 'text' };
-  }
-  const nested = format.json_schema;
-  return {
-    type: 'json_schema',
-    name: nested?.name || format.name || 'response_schema',
-    schema: format.schema || nested?.schema,
-    strict: fromChat && nested ? (nested.strict ?? false) : true,
-    ...(fromChat && nested?.description !== undefined && { description: nested.description }),
-  };
 }
 
 /** Translate tool history carried in a Chat message into individual Responses input items. */
@@ -117,21 +100,8 @@ function expandChatToolHistory(message: unknown, customCalls: Set<string>): unkn
 }
 
 export function prepareOpenAiResponsesInput(prompt: string, preserveChatDefaults: boolean) {
-  let parsed: unknown;
-  if (preserveChatDefaults) {
-    parsed = parseChatPrompt(prompt, prompt);
-  } else {
-    try {
-      parsed = JSON.parse(prompt);
-    } catch {
-      return prompt;
-    }
-  }
-  if (!Array.isArray(parsed)) {
-    return prompt;
-  }
-  const input = normalizeResponsesInput(parsed);
-  if (!preserveChatDefaults) {
+  const input = parseResponsesPrompt(prompt, preserveChatDefaults);
+  if (!preserveChatDefaults || typeof input === 'string') {
     return input;
   }
   const customCalls = new Set<string>();
@@ -169,6 +139,23 @@ export function prepareOpenAiResponseFormat(value: unknown, vars: Record<string,
     }
   }
   return ResponseFormat.parse(loaded);
+}
+
+export function getResponsesTextFormat(
+  format: PreparedOpenAiResponseFormat | undefined,
+  fromChat = false,
+) {
+  if (format?.type !== 'json_schema') {
+    return { type: format?.type === 'json_object' ? 'json_object' : 'text' };
+  }
+  const nested = format.json_schema;
+  return {
+    type: 'json_schema',
+    name: nested?.name || format.name || 'response_schema',
+    schema: format.schema || nested?.schema,
+    strict: fromChat && nested ? (nested.strict ?? false) : true,
+    ...(fromChat && nested?.description !== undefined && { description: nested.description }),
+  };
 }
 
 export function prepareOpenAiFunctions(value: unknown, vars: Record<string, VarValue> = {}) {

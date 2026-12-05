@@ -26,6 +26,8 @@ import {
   isOpenRouterEndpoint,
 } from '../openrouterBilling';
 import {
+  getOpenAIDefaultMaxTokens,
+  getOpenAIDefaultTemperature,
   getRequestTimeoutMs,
   parseChatPrompt,
   throwIfAborted,
@@ -510,10 +512,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       if (isReasoningModel) {
         outputLimit = config.max_completion_tokens ?? getEnvInt('OPENAI_MAX_COMPLETION_TOKENS');
       } else if (!isGPT5Model) {
-        outputLimit =
-          config.max_tokens ??
-          getEnvInt('OPENAI_MAX_TOKENS') ??
-          (config.omitDefaults ? undefined : 1024);
+        outputLimit = config.max_tokens ?? getOpenAIDefaultMaxTokens(config.omitDefaults);
       }
     }
     if (nativeShorthand) {
@@ -522,18 +521,13 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       }
     }
 
-    const temperatureDefault = config.omitDefaults
-      ? getEnvString('OPENAI_TEMPERATURE') === undefined
-        ? undefined
-        : getEnvFloat('OPENAI_TEMPERATURE')
-      : getEnvFloat('OPENAI_TEMPERATURE', 0);
     const supportsTemperature =
       isGPT6Model ||
       (usesConfiguredCapabilities
         ? this.supportsTemperature()
         : this.supportsTemperatureForCapabilityModel(capabilityModelName));
     const temperature = supportsTemperature
-      ? (config.temperature ?? temperatureDefault)
+      ? (config.temperature ?? getOpenAIDefaultTemperature(config.omitDefaults))
       : undefined;
     if (nativeShorthand && isReasoningModel) {
       const reasoning = getShorthandReasoning(this.config, promptConfig, (value) =>

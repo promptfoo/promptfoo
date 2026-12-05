@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import cliState from '../../../src/cliState';
 import { OpenAiChatCompletionProvider } from '../../../src/providers/openai/chat';
 import {
@@ -69,53 +69,28 @@ describe('OpenAI default providers', () => {
     expectTextHelpers(getOpenAiProviders(), OpenAiResponsesProvider);
   });
 
-  describe('output limits from the environment', () => {
-    const textDefaults = [
-      ['grading', DefaultGradingProvider],
-      ['JSON grading', DefaultGradingJsonProvider],
-      ['suggestions', DefaultSuggestionsProvider],
-    ] as const;
-
-    it.each(textDefaults)(
-      'does not cap the %s provider with the limit for non-reasoning requests',
-      async (_name, provider) => {
-        // Users set OPENAI_MAX_TOKENS to bound their target's visible output. Applied to a
-        // grader that reasons, it can use up the whole budget before any output is written.
-        const restore = mockProcessEnv({
+  it.each([undefined, 4000])(
+    'sets the reasoning helper limit from OPENAI_MAX_COMPLETION_TOKENS=%s',
+    async (expected) => {
+      // OPENAI_MAX_TOKENS bounds visible output; the grader also needs room to reason.
+      onTestFinished(
+        mockProcessEnv({
           OPENAI_MAX_TOKENS: '256',
-          OPENAI_MAX_COMPLETION_TOKENS: undefined,
-        });
-        try {
-          const { body } = await provider.getOpenAiBody('Grade this output.');
-
-          expect(body).not.toHaveProperty('max_output_tokens');
-          expect(body).not.toHaveProperty('max_completion_tokens');
-          expect(body).not.toHaveProperty('max_tokens');
-        } finally {
-          restore();
-        }
-      },
-    );
-
-    it.each(textDefaults)(
-      'caps the %s provider with the limit for reasoning requests',
-      async (_name, provider) => {
-        const restore = mockProcessEnv({
-          OPENAI_MAX_TOKENS: '256',
-          OPENAI_MAX_COMPLETION_TOKENS: '4000',
-        });
-        try {
-          const { body } = await provider.getOpenAiBody('Grade this output.');
-
-          expect(body.max_output_tokens).toBe(4000);
-          expect(body).not.toHaveProperty('max_completion_tokens');
-          expect(body).not.toHaveProperty('max_tokens');
-        } finally {
-          restore();
-        }
-      },
-    );
-  });
+          OPENAI_MAX_COMPLETION_TOKENS: expected?.toString(),
+        }),
+      );
+      for (const provider of [
+        DefaultGradingProvider,
+        DefaultGradingJsonProvider,
+        DefaultSuggestionsProvider,
+      ]) {
+        const { body } = await provider.getOpenAiBody('Grade this output.');
+        expect(body.max_output_tokens).toBe(expected);
+        expect(body).not.toHaveProperty('max_tokens');
+        expect(body).not.toHaveProperty('max_completion_tokens');
+      }
+    },
+  );
 
   describe('DefaultModerationProvider', () => {
     it('should use correct model version', () => {
