@@ -1,4 +1,8 @@
-import type { OpenAiSharedOptions } from './openai/types';
+type OpenRouterCostConfig = {
+  cost?: number;
+  inputCost?: number;
+  outputCost?: number;
+};
 
 type OpenRouterUsage = {
   prompt_tokens?: unknown;
@@ -27,7 +31,7 @@ function isNonNegativeFiniteNumber(value: unknown): value is number {
 
 export function calculateOpenRouterResponseCost(
   data: OpenRouterBillingData,
-  config: OpenAiSharedOptions,
+  config: OpenRouterCostConfig,
   api: 'chat' | 'responses' = 'chat',
 ): number | undefined {
   // Cache replay preserves logical cost; the evaluator tracks incurred spending separately.

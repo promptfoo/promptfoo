@@ -1,7 +1,7 @@
 import { getEnvString } from '../../envars';
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
-import { isGpt6Model } from './gpt6';
+import { isOpenAiGpt5Model, isOpenAiReasoningModel } from './routing';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -172,24 +172,11 @@ export class OpenAiGenericProvider implements ApiProvider {
   }
 
   protected isGPT5Model(modelName = this.getCapabilityModelName()): boolean {
-    const model = modelName.replace(/(^|\/)ft:/, '$1');
-    return model.startsWith('gpt-5') || model.includes('/gpt-5');
+    return isOpenAiGpt5Model(modelName);
   }
 
   protected isReasoningModel(modelName = this.getCapabilityModelName()): boolean {
-    const model = modelName.replace(/(^|\/)ft:/, '$1');
-    return (
-      model.startsWith('o1') ||
-      model.startsWith('o3') ||
-      model.startsWith('o4') ||
-      model.includes('/o1') ||
-      model.includes('/o3') ||
-      model.includes('/o4') ||
-      /(^|\/)gpt-daybreak-(?:blue|red)-latest$/.test(model) ||
-      model === 'gpt-rosalind-research' ||
-      this.isGPT5Model(model) ||
-      isGpt6Model(model)
-    );
+    return isOpenAiReasoningModel(modelName, (model) => this.isGPT5Model(model));
   }
 
   protected supportsTemperature(modelName = this.getCapabilityModelName()): boolean {

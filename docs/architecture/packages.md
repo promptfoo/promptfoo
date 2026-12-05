@@ -139,6 +139,12 @@ path from the allowlist. Avoid adding paths unless the dependency is
 intentionally browser-safe. Allowlist entries are exact files, not directory
 roots.
 
+`src/providers/constants.ts` is the allowed browser metadata surface for provider
+token fields, model families, and explicit endpoint classification. Its queries
+reuse the provider predicates without loading credentials, reading server
+environment state, or making requests. The target editor helpers own the import
+for both the Foundation and Vertex editors.
+
 ## Shared presentation helpers
 
 `src/presentation` contains table conversion, report metrics, and configuration
