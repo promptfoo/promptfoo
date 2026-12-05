@@ -33,12 +33,9 @@ export default function VertexConfiguration({
   const switchRoute = (nextId: string) => {
     const nextIsResponses = isVertexResponsesId(nextId);
     const { projectId, credentials, keyFilename, googleAuthOptions, scopes } = config ?? {};
-    const style = getGoogleLimitStyle(id);
     const tokenLimit = isResponses
       ? config?.max_output_tokens
-      : style
-        ? getGoogleTokenLimit(style, config)
-        : (config?.max_tokens ?? config?.maxOutputTokens);
+      : getGoogleTokenLimit(getGoogleLimitStyle(id), config);
     // Retain the Google OAuth identity, but don't copy keys, endpoints, or tools.
     const { apiKey: _apiKey, ...oauthOptions } = googleAuthOptions ?? {};
     updateCustomTarget('config', {

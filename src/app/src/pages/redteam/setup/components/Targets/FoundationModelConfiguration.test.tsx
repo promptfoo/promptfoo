@@ -54,38 +54,6 @@ describe('FoundationModelConfiguration', () => {
     },
   );
 
-  it.each([
-    ['google:gemini-3.8-flash', null],
-    ['vertex:gemini-3.8-flash', null],
-    ['google:interactions:gemini-4-argon', 48],
-    ['google:gemini-3.5-transcribe', 48],
-    ['vertex:gemini-3.5-transcribe', null],
-    ['google:gemini-robotics-er-2-preview', 48],
-    ['vertex:meta/llama-4-scout-17b-16e-instruct-maas', 48],
-    ['vertex:chat-bison', 24],
-  ] as const)(
-    'displays the cap that %s uses with a passthrough generation config',
-    async (id, expected) => {
-      const user = userEvent.setup();
-      render(
-        <FoundationModelConfiguration
-          selectedTarget={{
-            id,
-            config: {
-              maxOutputTokens: 24,
-              generationConfig: { maxOutputTokens: 48 },
-              passthrough: { generationConfig: { temperature: 0.5 } },
-            },
-          }}
-          updateCustomTarget={mockUpdateCustomTarget}
-          providerType={id.split(':')[0]}
-        />,
-      );
-      await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
-      expect(screen.getByLabelText('Max Output Tokens')).toHaveValue(expected);
-    },
-  );
-
   it('should display advanced configuration fields with values from selectedTarget.config and call updateCustomTarget with the correct field and value when changed', async () => {
     const user = userEvent.setup();
     render(

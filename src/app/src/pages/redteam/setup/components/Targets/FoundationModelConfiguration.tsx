@@ -70,10 +70,19 @@ function resolveTokenLimit(
   modelId = '',
   config?: ProviderOptions['config'],
 ) {
+  const googleStyle = mode ? undefined : getGoogleLimitStyle(modelId);
+  if (googleStyle) {
+    return {
+      googleStyle,
+      key: 'maxOutputTokens',
+      fields: ['maxOutputTokens', 'max_tokens', 'max_output_tokens'],
+      value: getGoogleTokenLimit(googleStyle, config),
+    };
+  }
+
   const openAiField = mode ? undefined : getOpenAiTokenLimitField(modelId, config);
   const key =
     openAiField ??
-    (!mode && getGoogleLimitStyle(modelId) ? 'maxOutputTokens' : undefined) ??
     (mode === 'responses' || mode === 'runtime-responses'
       ? 'max_output_tokens'
       : mode === 'runtime-chat' || (mode === 'invoke' && modelId.includes('openai.gpt-oss'))
@@ -83,11 +92,9 @@ function resolveTokenLimit(
   const fields =
     mode === 'converse'
       ? ['maxTokens', 'max_tokens']
-      : key === 'maxOutputTokens'
-        ? [key, 'max_tokens', 'max_output_tokens']
-        : openAiField || key === 'max_completion_tokens'
-          ? [key, 'max_tokens']
-          : [key];
+      : openAiField || key === 'max_completion_tokens'
+        ? [key, 'max_tokens']
+        : [key];
   // Match Converse's nullish fallback without changing explicit null on the other APIs.
   const source = fields.find((field) =>
     mode === 'converse' ? config?.[field] != null : config?.[field] !== undefined,
@@ -209,22 +216,11 @@ const FoundationModelConfiguration = ({
   const isBedrock = providerType === 'bedrock';
   const bedrockRoute = isBedrock ? getBedrockTextRoute(selectedTarget.id || 'bedrock:') : undefined;
   const [bedrockApiMode, setBedrockApiMode] = useState(bedrockRoute?.apiMode);
-  const {
-    key: tokenLimitKey,
-    fields: tokenLimitFields,
-    value: flatTokenLimit,
-  } = resolveTokenLimit(
+  const limit = resolveTokenLimit(
     bedrockApiMode,
     getBedrockModelFromId(selectedTarget.id),
     selectedTarget.config,
   );
-  const hasAlternateTokenLimit = tokenLimitFields.some(
-    (field) => field !== tokenLimitKey && selectedTarget.config?.[field] !== undefined,
-  );
-  const googleStyle = getGoogleLimitStyle(selectedTarget.id);
-  const tokenLimit = googleStyle
-    ? getGoogleTokenLimit(googleStyle, selectedTarget.config)
-    : flatTokenLimit;
   const lastEditedTarget = useRef<{ id: string; providerType: string } | undefined>(undefined);
   const isBedrockHttpApi =
     bedrockApiMode === 'responses' ||
@@ -290,22 +286,29 @@ const FoundationModelConfiguration = ({
     updateProviderId(providerId);
   };
 
-  const updateTokenLimit = (
-    key: string,
-    value: unknown,
-    nextStyle: typeof googleStyle,
-    fields = tokenLimitFields,
-  ) => {
+  const needsTokenMigration = (destination: typeof limit) =>
+    limit.key !== destination.key ||
+    limit.googleStyle !== destination.googleStyle ||
+    [...limit.fields, ...destination.fields].some(
+      (field) => field !== destination.key && selectedTarget.config?.[field] !== undefined,
+    );
+
+  const updateTokenLimit = (value: unknown, destination = limit) => {
+    if (!destination.googleStyle && !needsTokenMigration(destination)) {
+      updateCustomTarget(destination.key, value);
+      return;
+    }
+    const { key, fields, googleStyle } = destination;
     const config =
-      googleStyle && googleStyle !== nextStyle
-        ? withGoogleTokenLimit(googleStyle, selectedTarget.config, undefined)
+      limit.googleStyle && limit.googleStyle !== googleStyle
+        ? withGoogleTokenLimit(limit.googleStyle, selectedTarget.config, undefined)
         : { ...selectedTarget.config };
-    for (const field of [...tokenLimitFields, ...fields]) {
+    for (const field of [...limit.fields, ...fields]) {
       delete config[field];
     }
     updateCustomTarget(
       'config',
-      nextStyle ? withGoogleTokenLimit(nextStyle, config, value) : { ...config, [key]: value },
+      googleStyle ? withGoogleTokenLimit(googleStyle, config, value) : { ...config, [key]: value },
     );
   };
 
@@ -315,15 +318,9 @@ const FoundationModelConfiguration = ({
       getBedrockModelFromId(id),
       selectedTarget.config,
     );
-    const hasCompetingLimit = [...tokenLimitFields, ...destination.fields].some(
-      (field) => field !== destination.key && selectedTarget.config?.[field] !== undefined,
-    );
-    const nextStyle = getGoogleLimitStyle(id);
-    if (tokenLimitKey !== destination.key || hasCompetingLimit || nextStyle !== googleStyle) {
-      const value = nextStyle
-        ? (tokenLimit ?? getGoogleTokenLimit(nextStyle, selectedTarget.config))
-        : tokenLimit;
-      updateTokenLimit(destination.key, value, nextStyle, destination.fields);
+    if (needsTokenMigration(destination)) {
+      const value = destination.googleStyle ? (limit.value ?? destination.value) : limit.value;
+      updateTokenLimit(value, destination);
     }
     lastEditedTarget.current = { id, providerType };
     updateCustomTarget('id', id);
@@ -808,19 +805,13 @@ const FoundationModelConfiguration = ({
 
             <ModelTokenLimitField
               label={
-                googleStyle || tokenLimitKey === 'max_output_tokens'
+                limit.googleStyle || limit.key === 'max_output_tokens'
                   ? 'Max Output Tokens'
                   : 'Max Tokens'
               }
               min={isBedrock ? 0 : 1}
-              value={tokenLimit}
-              onChange={(value) => {
-                if (googleStyle || hasAlternateTokenLimit) {
-                  updateTokenLimit(tokenLimitKey, value, googleStyle);
-                } else {
-                  updateCustomTarget(tokenLimitKey, value);
-                }
-              }}
+              value={limit.value}
+              onChange={updateTokenLimit}
             />
 
             <div className="space-y-2">

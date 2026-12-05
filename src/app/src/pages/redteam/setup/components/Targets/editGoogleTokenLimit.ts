@@ -1,7 +1,4 @@
-import {
-  GoogleAiStudioProviderOptionsInputSchema,
-  VertexGeminiProviderOptionsInputSchema,
-} from '@promptfoo/contracts';
+import { GeminiProviderOptionsInputSchema } from '@promptfoo/contracts';
 
 import type { ProviderOptions } from '../../types';
 
@@ -26,11 +23,7 @@ export function getGoogleLimitStyle(id: string): LimitStyle | undefined {
     model === 'gemini-3.5-transcribe' ||
     model === 'gemini-robotics-er-2-preview'
   ) {
-    const schema =
-      provider === 'vertex'
-        ? VertexGeminiProviderOptionsInputSchema
-        : GoogleAiStudioProviderOptionsInputSchema;
-    return schema.shape.id.safeParse(`${provider}:${model}`).success
+    return GeminiProviderOptionsInputSchema.safeParse({ id: `${provider}:${model}` }).success
       ? 'generateContent'
       : 'interactions';
   }
@@ -50,6 +43,13 @@ function hasField(config: Config | undefined, key: string) {
   return config != null && Object.prototype.hasOwnProperty.call(config, key);
 }
 
+// Interactions normalizes aliases in insertion order. The last alias in a layer wins.
+function nativeLimitKey(config?: Config) {
+  return Object.keys(config ?? {})
+    .reverse()
+    .find((key) => key === 'maxOutputTokens' || key === 'max_output_tokens');
+}
+
 function withoutNativeLimit(config: Config) {
   const copy = { ...config };
   delete copy.maxOutputTokens;
@@ -57,7 +57,10 @@ function withoutNativeLimit(config: Config) {
   return copy;
 }
 
-export function getGoogleTokenLimit(style: LimitStyle, config?: Config) {
+export function getGoogleTokenLimit(style: LimitStyle | undefined, config?: Config) {
+  if (!style) {
+    return config?.max_tokens ?? config?.maxOutputTokens;
+  }
   const legacy = config?.max_output_tokens ?? config?.max_tokens;
   const topLevel = config?.maxOutputTokens;
   if (style === 'flat') {
@@ -70,21 +73,15 @@ export function getGoogleTokenLimit(style: LimitStyle, config?: Config) {
   // GenerateContent spreads the passthrough over the whole body. Interactions
   // merges the fields of each generation config individually.
   const replacesBase = style === 'generateContent' && hasField(overrides, 'generationConfig');
-  const topLevelKey = style === 'interactions' ? 'max_output_tokens' : 'maxOutputTokens';
-  const base = replacesBase
-    ? undefined
-    : {
-        ...(topLevel !== undefined && { [topLevelKey]: topLevel }),
-        ...config?.generationConfig,
-      };
-  // Interactions normalizes aliases in insertion order after spreading the
-  // nested config over the top-level option. Preserve that order in each layer.
+  const key = style === 'interactions' ? 'max_output_tokens' : 'maxOutputTokens';
+  const base = { ...(topLevel !== undefined && { [key]: topLevel }), ...config?.generationConfig };
+  const passthrough = [overrides?.generationConfig, overrides?.generation_config];
+  const layers = replacesBase ? passthrough : [base, ...passthrough];
   let limit = replacesBase ? undefined : legacy;
-  for (const layer of [base, overrides?.generationConfig, overrides?.generation_config]) {
-    for (const field of Object.keys(layer ?? {})) {
-      if (field === 'maxOutputTokens' || field === 'max_output_tokens') {
-        limit = layer[field];
-      }
+  for (const layer of layers) {
+    const field = nativeLimitKey(layer);
+    if (field) {
+      limit = layer[field];
     }
   }
   return limit;
@@ -97,11 +94,7 @@ export function withGoogleTokenLimit(style: LimitStyle, config: Config, value: u
   delete next.max_tokens;
   let destination = next;
   let key = 'maxOutputTokens';
-  if (
-    style !== 'flat' &&
-    (hasField(config.generationConfig, 'maxOutputTokens') ||
-      hasField(config.generationConfig, 'max_output_tokens'))
-  ) {
+  if (style !== 'flat' && nativeLimitKey(config.generationConfig)) {
     destination = withoutNativeLimit(config.generationConfig);
     next.generationConfig = destination;
   }

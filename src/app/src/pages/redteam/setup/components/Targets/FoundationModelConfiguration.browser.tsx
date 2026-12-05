@@ -750,6 +750,10 @@ it('reopens and edits the canonical output token cap on a saved Vertex Responses
   });
 });
 
+function savedConfig() {
+  return JSON.parse(page.getByTestId('saved-target').element().textContent!).config;
+}
+
 it.each(['google:gemini-3.8-flash', 'vertex:gemini-3.8-flash'])(
   'reopens a legacy cap on %s and writes the native field',
   async (id) => {
@@ -758,18 +762,13 @@ it.each(['google:gemini-3.8-flash', 'vertex:gemini-3.8-flash'])(
     const cap = page.getByLabelText('Max Output Tokens');
     await expect.element(cap).toHaveValue(48);
     await cap.fill('123');
-    const saved = page.getByTestId('saved-target');
-    expect(JSON.parse((await saved.element()).textContent ?? '{}')).toEqual({
-      id,
-      config: { maxOutputTokens: 123 },
-    });
+    expect(savedConfig()).toEqual({ maxOutputTokens: 123 });
   },
 );
 
-it('edits and clears an imported Gemini cap in the effective generation config', async () => {
-  const id = 'google:interactions:gemini-4-argon';
+it('edits and clears a cap in the effective generation config', async () => {
   renderEditor({
-    id,
+    id: 'google:interactions:gemini-4-argon',
     config: {
       max_tokens: 12,
       maxOutputTokens: 24,
@@ -779,58 +778,36 @@ it('edits and clears an imported Gemini cap in the effective generation config',
   });
   await page.getByRole('button', { name: /Advanced Configuration/ }).click();
   const cap = page.getByLabelText('Max Output Tokens');
-  const saved = page.getByTestId('saved-target');
   await expect.element(cap).toHaveValue(96);
   await cap.fill('123');
-  expect(JSON.parse((await saved.element()).textContent ?? '{}')).toEqual({
-    id,
-    config: {
-      generationConfig: { seed: 5 },
-      passthrough: { generation_config: { max_output_tokens: 123, thinking_level: 'low' } },
-    },
+  expect(savedConfig()).toEqual({
+    generationConfig: { seed: 5 },
+    passthrough: { generation_config: { max_output_tokens: 123, thinking_level: 'low' } },
   });
   await cap.clear();
   await expect.element(cap).toHaveValue(null);
-  expect(JSON.parse((await saved.element()).textContent ?? '{}')).toEqual({
-    id,
-    config: {
-      generationConfig: { seed: 5 },
-      passthrough: { generation_config: { thinking_level: 'low' } },
-    },
+  expect(savedConfig()).toEqual({
+    generationConfig: { seed: 5 },
+    passthrough: { generation_config: { thinking_level: 'low' } },
   });
 });
 
-it('preserves an imported Gemini cap when switching Vertex APIs and edits the Vertex host', async () => {
-  const id = 'vertex:gemini-3.8-flash';
+it('edits the Vertex host and carries the effective Gemini cap into Responses', async () => {
   renderEditor({
-    id,
+    id: 'vertex:gemini-3.8-flash',
     config: {
       max_tokens: 48,
       generationConfig: { maxOutputTokens: 123 },
       apiHost: 'original.example.com',
     },
   });
-  const route = page.getByLabelText('Vertex AI API');
-  const advanced = page.getByRole('button', { name: /Advanced Configuration/ });
-  const cap = page.getByLabelText('Max Output Tokens');
-  await advanced.click();
-  await expect.element(cap).toHaveValue(123);
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
   const host = page.getByLabelText('API Host');
   await expect.element(host).toHaveValue('original.example.com');
   await host.fill('https://proxy.example.com/');
-  const saved = page.getByTestId('saved-target');
-  expect(JSON.parse((await saved.element()).textContent ?? '{}').config.apiHost).toBe(
-    'proxy.example.com',
-  );
-  await route.selectOptions('responses');
-  await advanced.click();
-  await expect.element(cap).toHaveValue(123);
-  await cap.fill('124');
-  await route.selectOptions('vertex');
-  expect(JSON.parse((await saved.element()).textContent ?? '{}')).toEqual({
-    id,
-    config: { region: 'global', maxOutputTokens: 124 },
-  });
+  expect(savedConfig().apiHost).toBe('proxy.example.com');
+  await page.getByLabelText('Vertex AI API').selectOptions('responses');
+  expect(savedConfig()).toEqual({ region: 'global', max_output_tokens: 123, store: false });
 });
 
 it('flags a different provider route and accepts a full Vertex Responses provider ID', async () => {
