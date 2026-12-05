@@ -30,17 +30,21 @@ function duplicateProvider(id: string, output: string, label?: string): ApiProvi
 }
 
 describeEvaluator('evaluator prompt and provider routing', () => {
-  it('routes configured IDs and patterns across string, object and map declarations', async () => {
-    const ids = ['portkey:gpt-4o', 'meta:muse-spark-1.3', 'litellm:chat:gpt-5.4'];
-    const providers = await loadApiProviders([ids[0], { id: ids[1] }, { [ids[2]]: {} }]);
+  const ids = ['portkey:gpt-4o', 'meta:muse-spark-1.3', 'litellm:chat:gpt-5.4'];
+  it.each([
+    { form: 'string', declarations: ids },
+    { form: 'object', declarations: ids.map((id) => ({ id })) },
+    { form: 'map', declarations: ids.map((id) => ({ [id]: {} })) },
+  ])('routes configured IDs and patterns for $form declarations', async ({ declarations }) => {
+    const providers = await loadApiProviders(declarations);
     for (const provider of providers) {
       vi.spyOn(provider, 'callApi').mockResolvedValue({ output: 'ok' });
     }
     const runtimeIds = providers.map((provider) => provider.id());
     const selectors = [...ids, runtimeIds[0], 'meta:muse-*', 'litellm:chat'];
-    const tests = selectors.map((ref) => ({ providers: [ref] }));
+    const tests = selectors.map((ref) => ({ providers: [ref], vars: { ref } }));
     validateTestProviderReferences(tests, providers);
-    const prompts = [toPrompt('hello')];
+    const prompts = [toPrompt('Call {{ref}}')];
     const evalRecord = await Eval.create({}, prompts, { id: randomUUID() });
     await evaluate({ providers, prompts, tests }, evalRecord, {});
     const { results } = await evalRecord.toEvaluateSummary();
