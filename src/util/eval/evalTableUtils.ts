@@ -599,7 +599,7 @@ export function getEvalTablePromptStrippedPayload(
 }
 
 /**
- * Merges comparison tables with the main table for side-by-side CSV export.
+ * Merges comparison tables with the main table for the UI and exports.
  *
  * @param mainEvalId - The ID of the main evaluation
  * @param mainTable - The main evaluation table
@@ -611,6 +611,27 @@ export function mergeComparisonTables(
   mainTable: TablePageResult,
   comparisonData: Array<{ evalId: string; table: TablePageResult }>,
 ): TablePageResult {
+  const comparisons = comparisonData.map(({ evalId, table }) => ({
+    evalId,
+    prompts: table.head.prompts,
+    rowsByTestIdx: new Map(table.body.map((row) => [row.testIdx, row])),
+  }));
+  const sourceOutputs = (evalId: string, promptCount: number, row?: EvaluateTableRow) => {
+    const testCaseId = row?.test?.metadata?.testCaseId;
+    const outputs = new Array<EvaluateTableRow['outputs'][number]>(promptCount);
+    row?.outputs.forEach((output, sourcePromptIndex) => {
+      if (output && sourcePromptIndex < promptCount) {
+        outputs[sourcePromptIndex] = {
+          ...output,
+          sourceEvalId: evalId,
+          sourcePromptIndex,
+          sourceTestCaseId: typeof testCaseId === 'string' ? testCaseId : undefined,
+        };
+      }
+    });
+    // Materialize empty slots for CSV and JSON so later columns keep their positions.
+    return [...outputs];
+  };
   return {
     head: {
       prompts: [
@@ -620,8 +641,8 @@ export function mergeComparisonTables(
           label: `[${mainEvalId}] ${prompt.label || ''}`,
         })),
         // Comparison eval prompts with their eval ID prefixes
-        ...comparisonData.flatMap(({ evalId, table }) =>
-          table.head.prompts.map((prompt) => ({
+        ...comparisons.flatMap(({ evalId, prompts }) =>
+          prompts.map((prompt) => ({
             ...prompt,
             label: `[${evalId}] ${prompt.label || ''}`,
           })),
@@ -629,18 +650,15 @@ export function mergeComparisonTables(
       ],
       vars: mainTable.head.vars,
     },
-    body: mainTable.body.map((row) => {
-      const testIdx = row.testIdx;
-      // Find matching rows in comparison tables by test index
-      const matchingRows = comparisonData
-        .map(({ table }) => table.body.find((compRow) => compRow.testIdx === testIdx))
-        .filter((r): r is EvaluateTableRow => r !== undefined);
-
-      return {
-        ...row,
-        outputs: [...row.outputs, ...matchingRows.flatMap((r) => r.outputs)],
-      };
-    }),
+    body: mainTable.body.map((row) => ({
+      ...row,
+      outputs: [
+        ...sourceOutputs(mainEvalId, mainTable.head.prompts.length, row),
+        ...comparisons.flatMap(({ evalId, prompts, rowsByTestIdx }) =>
+          sourceOutputs(evalId, prompts.length, rowsByTestIdx.get(row.testIdx)),
+        ),
+      ],
+    })),
   };
 }
 
