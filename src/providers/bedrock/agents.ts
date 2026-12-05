@@ -433,9 +433,10 @@ export class AwsBedrockAgentsProvider extends AwsBedrockGenericProvider implemen
       }
     }
 
-    const { client, cacheIdentity } = await prepareClientForCache(
-      await this.getAgentRuntimeClient(),
-      isCacheEnabled() && this.allowSharedAgentRuntimeCache,
+    const runtimeClient = await this.getAgentRuntimeClient();
+    const { client, cache } = await prepareClientForCache(
+      runtimeClient,
+      isCacheEnabled() && this.allowSharedAgentRuntimeCache ? await getCache() : undefined,
     );
 
     // Generate session ID if not provided
@@ -481,7 +482,6 @@ export class AwsBedrockAgentsProvider extends AwsBedrockGenericProvider implemen
     logger.debug(`Invoking Bedrock agent ${this.config.agentId} with session ${sessionId}`);
 
     // Cache key based on agent ID and prompt (excluding volatile fields)
-    const cache = cacheIdentity ? await getCache() : undefined;
     const cacheKey = `bedrock-agent:v4:${this.config.agentId}:${this.config.agentAliasId}:${this.getRegion()}:${sha256(
       JSON.stringify({
         prompt,
@@ -497,7 +497,7 @@ export class AwsBedrockAgentsProvider extends AwsBedrockGenericProvider implemen
         sessionId: this.config.sessionId,
         sessionState: this.config.sessionState,
       }),
-    )}:${cacheIdentity}`;
+    )}`;
 
     // Check cache
     if (cache && isCacheEnabled()) {

@@ -1250,24 +1250,22 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       hasThinking: !!this.config.thinking,
     });
 
-    // Check cache
-    const cache =
+    const store =
       isCacheEnabled() && !shouldBustProviderCache(context) ? await getCache() : undefined;
     const region = this.getRegion();
     let prepared;
     try {
-      prepared = await prepareClientForCache(await this.getBedrockInstance(), Boolean(cache));
+      prepared = await prepareClientForCache(await this.getBedrockInstance(), store);
     } catch (err) {
       return converseError(err);
     }
-    const { client, cacheIdentity } = prepared;
-    let cacheKey: string | undefined;
-    if (cache && cacheIdentity) {
-      cacheKey = `bedrock:converse:${this.modelName}:${region}:${createBedrockCacheKeyHash({
-        cacheIdentity,
-        params: converseInput,
-        region,
-      })}`;
+    const { client, cache } = prepared;
+    const cacheKey = `bedrock:converse:${this.modelName}:${region}:${createBedrockCacheKeyHash({
+      params: converseInput,
+      region,
+    })}`;
+
+    if (cache) {
       const cachedResponse = await cache.get(cacheKey);
       if (cachedResponse) {
         logger.debug('Returning cached response');
@@ -1288,7 +1286,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     }
 
     // Cache the response
-    if (cache && cacheKey) {
+    if (cache && isCacheEnabled()) {
       try {
         await cache.set(cacheKey, JSON.stringify(response));
       } catch (err) {

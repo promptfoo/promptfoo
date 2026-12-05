@@ -5,13 +5,13 @@
  * This is extracted to avoid circular dependency issues.
  */
 
+import { createHmac } from 'node:crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 
 import { getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import telemetry from '../../telemetry';
-import { sha256 } from '../../util/createHash';
 import {
   createCacheableBedrockClient,
   fingerprintBedrockIdentity,
@@ -74,18 +74,10 @@ function readEnvironmentCredentials(): AwsCredentialIdentity | undefined {
   };
 }
 
-export function createBedrockCacheKeyHash({
-  cacheIdentity,
-  params,
-  region,
-  guardrailHeaders,
-}: {
-  cacheIdentity: string;
-  params: unknown;
-  region: string;
-  guardrailHeaders?: Pick<BedrockOptions, 'guardrailIdentifier' | 'guardrailVersion' | 'trace'>;
-}) {
-  return `${cacheIdentity}:${sha256(JSON.stringify({ params, region, guardrailHeaders }))}`;
+export function createBedrockCacheKeyHash(request: { params: unknown; region: string }) {
+  return createHmac('sha256', 'promptfoo:bedrock:cache-key:v1')
+    .update(JSON.stringify(request))
+    .digest('hex');
 }
 
 export abstract class AwsBedrockGenericProvider {
@@ -201,7 +193,7 @@ export abstract class AwsBedrockGenericProvider {
     const region = this.getRegion();
     const apiKey = this.getApiKey();
     const profile = process.env.AWS_PROFILE;
-    const cacheScope = fingerprintBedrockIdentity(
+    const authContext = fingerprintBedrockIdentity(
       region,
       endpoint,
       apiKey,
@@ -220,13 +212,13 @@ export abstract class AwsBedrockGenericProvider {
       process.env.AWS_ENDPOINT_URL_BEDROCK_AGENT_RUNTIME,
     );
     // Any SDK setting (including role, container and IMDS selectors) can
-    // invalidate a memoized client. Keep unrelated settings out of disk keys.
+    // invalidate a memoized client. Only auth settings identify cached responses.
     const awsSettings = Object.keys(process.env)
       .filter((name) => /^AWS_/i.test(name))
       .sort()
       .flatMap((name) => [name, process.env[name]]);
-    const clientScope = fingerprintBedrockIdentity(cacheScope, ...awsSettings);
-    return { cacheScope, clientScope, region, apiKey, profile, endpoint };
+    const clientScope = fingerprintBedrockIdentity(authContext, ...awsSettings);
+    return { authContext, clientScope, region, apiKey, profile, endpoint };
   }
 
   protected isCurrentClient(client: object): boolean {
@@ -237,7 +229,7 @@ export abstract class AwsBedrockGenericProvider {
     kind: ClientKind,
     makeClient: (options: ClientOptions) => Client,
   ): Promise<Client> {
-    const { cacheScope, clientScope, region, apiKey, profile, endpoint } = this.clientSettings();
+    const { authContext, clientScope, region, apiKey, profile, endpoint } = this.clientSettings();
     const environmentCredentials = profile || apiKey ? undefined : readEnvironmentCredentials();
     const configuredCredentials = await this.getCredentials();
     if (kind !== 'runtime' && (configuredCredentials || apiKey)) {
@@ -264,7 +256,7 @@ export abstract class AwsBedrockGenericProvider {
     };
     return createCacheableBedrockClient((auth) => makeClient({ ...options, ...auth }), {
       clientScope,
-      cacheScope,
+      authContext,
       apiKey: bearer,
     });
   }
@@ -274,9 +266,9 @@ export abstract class AwsBedrockGenericProvider {
       const { BedrockAgentRuntimeClient } = await import('@aws-sdk/client-bedrock-agent-runtime');
       return this.createClient(kind, (options) => new BedrockAgentRuntimeClient(options));
     } catch (err) {
+      logger.error('Error loading @aws-sdk/client-bedrock-agent-runtime', { error: err });
       throw new Error(
         'The @aws-sdk/client-bedrock-agent-runtime package is required. Please install it: npm install @aws-sdk/client-bedrock-agent-runtime',
-        { cause: err },
       );
     }
   }
@@ -284,9 +276,9 @@ export abstract class AwsBedrockGenericProvider {
   async getBedrockInstance() {
     if (!this.bedrock || !this.isCurrentClient(this.bedrock)) {
       const { BedrockRuntime } = await import('@aws-sdk/client-bedrock-runtime').catch((err) => {
+        logger.error('Error loading @aws-sdk/client-bedrock-runtime', { error: err });
         throw new Error(
           'The @aws-sdk/client-bedrock-runtime package is required as a peer dependency. Please install it in your project or globally.',
-          { cause: err },
         );
       });
       this.bedrock = await this.createClient('runtime', (options) => new BedrockRuntime(options));

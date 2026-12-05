@@ -2796,26 +2796,22 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
 
     // Include the empty header set too: older entries may have used any guardrail.
     const guardrailHeaders = this.getGuardrailSettings(mergedConfig);
-    const cache =
+    const store =
       isCacheEnabled() && !shouldBustProviderCache(context) ? await getCache() : undefined;
     const region = this.getRegion();
     let prepared;
     try {
-      prepared = await prepareClientForCache(await this.getBedrockInstance(), Boolean(cache));
+      prepared = await prepareClientForCache(await this.getBedrockInstance(), store);
     } catch (err) {
       return invokeModelError(err);
     }
-    const { client, cacheIdentity } = prepared;
-    let cacheKey: string | undefined;
-    if (cacheIdentity) {
-      cacheKey = `bedrock:${this.modelName}:${region}:${createBedrockCacheKeyHash({
-        cacheIdentity,
-        params: ergoTier ? { params, serviceTier: ergoTier } : params,
-        guardrailHeaders,
-        region,
-      })}`;
-    }
-    const cachedResponse = cacheKey && (await cache?.get(cacheKey));
+    const { client, cache } = prepared;
+    const cacheKey = `bedrock:${this.modelName}:${region}:${createBedrockCacheKeyHash({
+      params: { params, guardrailHeaders, serviceTier: ergoTier },
+      region,
+    })}`;
+
+    const cachedResponse = await cache?.get(cacheKey);
     if (cachedResponse) {
       try {
         const output = JSON.parse(cachedResponse as string);
@@ -2955,7 +2951,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         cost,
         ...getInvokeGuardrailMetadata(output),
       };
-      if (cache && cacheKey && result.output != null && !result.error) {
+      if (cache && isCacheEnabled() && result.output != null) {
         try {
           await cache.set(cacheKey, body);
         } catch (err) {

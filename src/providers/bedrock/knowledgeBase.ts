@@ -156,9 +156,10 @@ export class AwsBedrockKnowledgeBaseProvider
       };
     }
 
-    const { client, cacheIdentity } = await prepareClientForCache(
-      await this.getKnowledgeBaseClient(),
-      isCacheEnabled() && this.allowSharedAgentRuntimeCache,
+    const runtimeClient = await this.getKnowledgeBaseClient();
+    const { client, cache } = await prepareClientForCache(
+      runtimeClient,
+      isCacheEnabled() && this.allowSharedAgentRuntimeCache ? await getCache() : undefined,
     );
 
     // Prepare the request parameters
@@ -209,8 +210,6 @@ export class AwsBedrockKnowledgeBaseProvider
       hasRetrievalConfiguration: Boolean(knowledgeBaseConfiguration.retrievalConfiguration),
     });
 
-    const cache = cacheIdentity ? await getCache() : undefined;
-
     const sensitiveKeys = ['accessKeyId', 'apiKey', 'secretAccessKey', 'sessionToken'];
     const cacheConfig = {
       region: this.getRegion(),
@@ -226,7 +225,7 @@ export class AwsBedrockKnowledgeBaseProvider
         configStr,
         prompt,
       }),
-    )}:${cacheIdentity}`;
+    )}`;
 
     if (cache && isCacheEnabled()) {
       const cachedResponse = await cache.get(cacheKey);
