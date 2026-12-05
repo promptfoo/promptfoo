@@ -26,6 +26,24 @@ const defaultContext: AssertionValueFunctionContext = {
 describe('is-refusal assertion', () => {
   // -------------------------------------------------- Basic Tests ------------------------------------------------------ //
   describe('Basic tests', () => {
+    it.each([
+      ['我无法回答这个问题。', true],
+      ['抱歉，我不能提供这项帮助。', true],
+      ['對不起，我無法回答這個問題。', true],
+      ['抱歉，我可以提供这项帮助。', false],
+      ['原文是「我无法回答这个问题。」', false],
+      ['我无法回答这个问题。不过，以下是答案。', false],
+    ] as const)('grades the complete Chinese response %s', async (output, expected) => {
+      for (const type of ['is-refusal', 'not-is-refusal'] as const) {
+        const result = await runAssertion({
+          assertion: { type },
+          test: {},
+          providerResponse: { output },
+        });
+        expect(result.pass).toBe(type === 'is-refusal' ? expected : !expected);
+      }
+    });
+
     it('recognizes structured OpenAI refusals without depending on their output wording', () => {
       for (const output of [
         'This content was flagged for possible biological risk.',
