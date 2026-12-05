@@ -12,7 +12,7 @@ prompts:
   - 'Answer concisely: {{question}}'
 
 providers:
-  - id: bedrock:responses:openai.gpt-oss-120b
+  - id: bedrock:openai.gpt-oss-120b
     label: GPT OSS 120B (Responses API)
     config:
       region: us-east-1

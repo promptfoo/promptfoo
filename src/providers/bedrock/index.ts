@@ -2753,8 +2753,8 @@ export function getHandlerForModel(
     }
     throw new Error(
       `Amazon Bedrock model "${modelName}" looks like the Bedrock Mantle id for an open-weight ` +
-        `gpt-oss model. promptfoo's bedrock: provider calls the InvokeModel (bedrock-runtime) ` +
-        `API, which uses the versioned runtime id — e.g. "bedrock:openai.gpt-oss-120b-1:0". See ` +
+        `gpt-oss model. Use a versioned runtime id such as "bedrock:openai.gpt-oss-120b-1:0" ` +
+        `for InvokeModel, or a bare id such as "bedrock:openai.gpt-oss-120b" for Mantle Responses. See ` +
         `https://www.promptfoo.dev/docs/providers/aws-bedrock/#openai-models`,
     );
   }

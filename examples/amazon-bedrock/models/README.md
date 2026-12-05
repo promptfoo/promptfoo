@@ -239,7 +239,7 @@ We provide two inference profile examples:
 
 ## OpenAI Models Example
 
-The OpenAI example (`promptfooconfig.openai.yaml`) demonstrates OpenAI's GPT-OSS models available through AWS Bedrock:
+The OpenAI example (`promptfooconfig.openai.yaml`) calls Bedrock Runtime InvokeModel with versioned GPT OSS IDs.
 
 - **openai.gpt-oss-120b-1:0** - 120 billion parameter model with strong reasoning capabilities
 - **openai.gpt-oss-20b-1:0** - 20 billion parameter model, more cost-effective
@@ -250,9 +250,8 @@ The OpenAI example (`promptfooconfig.openai.yaml`) demonstrates OpenAI's GPT-OSS
 - **OpenAI API Format**: Uses familiar OpenAI parameters like `max_completion_tokens`
 - **Available in us-west-2**: Ensure you have model access in the correct region
 
-For the OpenAI-compatible Responses API variant, use
-`promptfooconfig.openai-responses.yaml`. It targets the shorter mantle model id
-`openai.gpt-oss-120b` through `bedrock:responses:`. Authenticate with either
+The `promptfooconfig.openai-responses.yaml` example uses `bedrock:openai.gpt-oss-120b`.
+This ID and `bedrock:openai.gpt-oss-20b` default to the Mantle Responses API. Authenticate with either
 `AWS_BEARER_TOKEN_BEDROCK` or standard AWS credentials (explicit keys, a named
 profile, or the default credential chain). With AWS credentials, Promptfoo generates
 short-lived bearer tokens for requests using the optional

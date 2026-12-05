@@ -3760,8 +3760,7 @@ describe('AWS_BEDROCK_MODELS mapping', () => {
     });
 
     it('should reject the bare Mantle gpt-oss id instead of sending it to InvokeModel', () => {
-      // `openai.gpt-oss-120b` (no version suffix) is the Bedrock Mantle id; the bedrock:
-      // provider uses the InvokeModel runtime API, so it must reject it with the runtime id.
+      // A direct InvokeModel request requires the versioned runtime ID.
       expect(() => getHandlerForModel('openai.gpt-oss-120b')).toThrow(/Mantle id/);
       expect(() => getHandlerForModel('openai.gpt-oss-120b')).toThrow(/openai\.gpt-oss-120b-1:0/);
       expect(() => getHandlerForModel('openai.gpt-oss-20b')).toThrow(/Mantle id/);

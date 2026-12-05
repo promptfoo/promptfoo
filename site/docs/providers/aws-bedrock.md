@@ -584,18 +584,20 @@ providers:
       apiKey: '{{env.AWS_BEARER_TOKEN_BEDROCK}}'
       reasoning_effort: 'medium'
       max_output_tokens: 2048
-  - id: bedrock:openai.gpt-oss-120b-1:0
+  - id: bedrock:openai.gpt-oss-120b
     config:
       region: 'us-west-2'
       temperature: 0.7
-      max_completion_tokens: 256
+      max_output_tokens: 1024
       reasoning_effort: 'medium'
-  - id: bedrock:openai.gpt-oss-20b-1:0
+      store: false
+  - id: bedrock:openai.gpt-oss-20b
     config:
       region: 'us-west-2'
       temperature: 0.7
-      max_completion_tokens: 256
+      max_output_tokens: 1024
       reasoning_effort: 'low'
+      store: false
   - id: bedrock:qwen.qwen3-coder-480b-a35b-v1:0
     config:
       region: 'us-west-2'
@@ -1240,13 +1242,28 @@ This selector calls the regional Mantle Responses API. For Chat Completions, use
 
 #### Open-weight models (GPT OSS)
 
-- **`openai.gpt-oss-120b-1:0`**: 120 billion parameter general-purpose model
-- **`openai.gpt-oss-20b-1:0`**: 20 billion parameter general-purpose model
-- **`openai.gpt-oss-safeguard-120b`**: 120 billion parameter safety model
-- **`openai.gpt-oss-safeguard-20b`**: 20 billion parameter safety model
+`bedrock:openai.gpt-oss-20b` and `bedrock:openai.gpt-oss-120b` use the Mantle Responses API
+(`/v1/responses`) by default. Authenticate with `AWS_BEARER_TOKEN_BEDROCK` or AWS credentials.
+Promptfoo defaults to `us-east-1` when you omit the region from the configuration and environment.
 
-The versioned open-weight ids above are served through Bedrock's native `InvokeModel` API and
-use the standard AWS SDK credential chain, with OpenAI-style request parameters:
+```yaml
+providers:
+  - id: bedrock:openai.gpt-oss-120b
+    config:
+      region: us-east-1
+      max_output_tokens: 1024
+      reasoning_effort: medium
+      temperature: 0.7
+      store: false
+```
+
+The Safeguard IDs `bedrock:openai.gpt-oss-safeguard-20b` and
+`bedrock:openai.gpt-oss-safeguard-120b` select Runtime InvokeModel. For all four models,
+you can select Mantle Responses explicitly with `bedrock:responses:<model-id>`, for example
+`bedrock:responses:openai.gpt-oss-safeguard-20b`. Use `bedrock:mantle:<model-id>` for Mantle Chat Completions.
+
+For Runtime InvokeModel on the base models, use `bedrock:openai.gpt-oss-20b-1:0` or
+`bedrock:openai.gpt-oss-120b-1:0` with the standard AWS SDK credential chain.
 
 ```yaml
 providers:
@@ -1262,23 +1279,6 @@ providers:
       reasoning_effort: medium # low | medium | high
       showThinking: false # strip the <reasoning> block from output (see below)
 ```
-
-AWS also exposes the base and Safeguard GPT OSS models through the OpenAI-compatible Responses API on the
-mantle endpoint. Select that API explicitly with `bedrock:responses:`; the mantle ids omit the
-`-1:0` suffix and use the bearer-token or AWS credential flow described above:
-
-```yaml
-providers:
-  - id: bedrock:responses:openai.gpt-oss-120b
-    config:
-      region: us-east-1
-      max_output_tokens: 1024
-      reasoning_effort: medium
-      temperature: 0.7
-      store: false
-```
-
-For Safeguard, use `bedrock:responses:openai.gpt-oss-safeguard-20b` or `bedrock:responses:openai.gpt-oss-safeguard-120b`. The same bare model IDs work with `bedrock:mantle:` for Chat Completions. Mantle uses `/v1` for all four GPT OSS models.
 
 #### Reasoning Effort
 

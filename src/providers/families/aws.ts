@@ -164,10 +164,7 @@ export const awsProviderFactories: ProviderFactory[] = [
         );
       }
 
-      // Explicit OpenAI-compatible Responses API route for Bedrock mantle models. Keep this
-      // separate from the legacy bare bedrock:<id> route so existing InvokeModel ids such as
-      // bedrock:openai.gpt-oss-120b-1:0 retain their current behavior, while the mantle id
-      // bedrock:responses:openai.gpt-oss-120b targets /v1/responses.
+      // Explicit OpenAI-compatible Responses API route for Bedrock Mantle models.
       if (modelType === 'responses') {
         if (!modelName) {
           throw new Error(
@@ -183,20 +180,7 @@ export const awsProviderFactories: ProviderFactory[] = [
         });
       }
 
-      // Preserve the established Mantle Responses route for bare frontier model IDs and
-      // their legacy Converse/InvokeModel aliases. Runtime inference profiles are distinct
-      // IDs; an explicit converse: profile reaches the native Converse handler below. Route
-      // bare aliases before the per-type handlers so
-      // `bedrock:openai.gpt-5.6-sol`, `bedrock:xai.grok-4.3`, and the explicit
-      // `bedrock:converse:`/`bedrock:completion:` forms all resolve correctly. Open-weight
-      // gpt-oss models fall through to InvokeModel/Converse below.
-      //
-      // Restrict Responses candidates to the bare id (`bedrock:openai.gpt-5.6-sol`, exactly two
-      // segments) and the explicit `converse:`/`completion:` aliases. Responses ids contain no
-      // colon, so the bare form is always two segments. This prevents sub-typed forms whose id
-      // merely contains the prefix
-      // (`bedrock:kb:...openai...`, `:embeddings:`, `:agents:`, `:video:`, inference-profile
-      // ARNs, ...) from being hijacked here instead of reaching their own handlers below.
+      // Check Grok IDs in the bare form and the legacy Converse/InvokeModel aliases.
       const candidateResponsesModel =
         modelType === 'converse' || modelType === 'completion'
           ? modelName
@@ -215,9 +199,7 @@ export const awsProviderFactories: ProviderFactory[] = [
             `for Grok models Bedrock serves natively.`,
         );
       }
-      // Gate the (heavy) openaiResponses import behind the lightweight routing predicate so
-      // ordinary bedrock: models do not load the Responses stack at construction. The predicate
-      // also excludes gpt-oss ids, which must fall through to InvokeModel below.
+      // Load the Responses stack only for routes selected by the shared routing helper.
       if (textRoute?.apiMode === 'responses') {
         const { createBedrockOpenAiResponsesProvider } = await import('../bedrock/openaiResponses');
         return createBedrockOpenAiResponsesProvider(textRoute.modelId, {
