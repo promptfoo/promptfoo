@@ -95,22 +95,19 @@ export const createPathFactory = (): MockModuleFactory => async () => {
   };
 };
 
-export const createBedrockCacheFactory =
-  (mockGet: Mock, mockSet: Mock, getMockIsCacheEnabled: () => Mock): MockModuleFactory =>
-  async (importOriginal) => {
-    return {
-      ...(await importOriginal()),
-
-      getCache: vi.fn().mockImplementation(function () {
-        return {
-          get: mockGet,
-          set: mockSet,
-        };
-      }),
-
-      isCacheEnabled: () => getMockIsCacheEnabled()(),
-    };
+export function createBedrockTestCache() {
+  const entries = new Map<string, string>();
+  return {
+    entries,
+    get: vi.fn(async (key: string) => entries.get(key)),
+    set: vi.fn(async (key: string, value: string) => entries.set(key, value)),
+    keysWithPrefix: (prefix: string) => [...entries.keys()].filter((key) => key.startsWith(prefix)),
   };
+}
+
+export const createBedrockCacheFactory =
+  (getCache: Mock, isCacheEnabled: Mock): MockModuleFactory =>
+  async (importOriginal) => ({ ...(await importOriginal()), getCache, isCacheEnabled });
 
 export const createEmptyGlobFactory = (): MockModuleFactory => async (importOriginal) => {
   return {

@@ -3,9 +3,8 @@ import { AwsBedrockAgentsProvider } from '../../../src/providers/bedrock/agents'
 import { sha256 } from '../../../src/util/createHash';
 import { escapeRegExp } from '../../../src/util/text';
 
-const { createNodeHttpHandlerFactory, createBedrockCacheFactory } = await vi.hoisted(
-  () => import('../../factories/moduleMocks'),
-);
+const { createNodeHttpHandlerFactory, createBedrockCacheFactory, createBedrockTestCache } =
+  await vi.hoisted(() => import('../../factories/moduleMocks'));
 
 const createAgentConfig = () => ({
   config: { agentId: 'agent-123', agentAliasId: 'alias-456', region: 'us-east-1' },
@@ -41,14 +40,11 @@ vi.mock('proxy-agent', () => ({
   default: vi.fn(function ProxyAgentMock() {}),
 }));
 
-const mockGet = vi.hoisted(() => vi.fn());
-const mockSet = vi.hoisted(() => vi.fn());
-const mockIsCacheEnabled = vi.fn().mockReturnValue(false);
+let cache: ReturnType<typeof createBedrockTestCache>;
+const mockGetCache = vi.hoisted(() => vi.fn());
+const mockIsCacheEnabled = vi.hoisted(() => vi.fn());
 
-vi.mock(
-  '../../../src/cache',
-  createBedrockCacheFactory(mockGet, mockSet, () => mockIsCacheEnabled),
-);
+vi.mock('../../../src/cache', createBedrockCacheFactory(mockGetCache, mockIsCacheEnabled));
 
 function buildAgentCacheKeyPattern({
   agentId,
@@ -124,8 +120,8 @@ describe('AwsBedrockAgentsProvider', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSend.mockReset();
-    mockGet.mockReset();
-    mockSet.mockReset();
+    cache = createBedrockTestCache();
+    mockGetCache.mockReturnValue(cache);
     mockIsCacheEnabled.mockReset().mockReturnValue(false);
     vi.unstubAllEnvs();
     vi.stubEnv('AWS_PROFILE', undefined);
@@ -225,7 +221,6 @@ describe('AwsBedrockAgentsProvider', () => {
       });
       const getClient = vi.spyOn(provider, 'getAgentRuntimeClient');
       mockIsCacheEnabled.mockReturnValue(true);
-      mockGet.mockResolvedValueOnce(JSON.stringify({ output: 'cached response' }));
 
       const result = await provider.callApi('Describe a quiet garden');
 
@@ -234,20 +229,20 @@ describe('AwsBedrockAgentsProvider', () => {
           'Invalid knowledgeBaseConfigurations[0].retrievalConfiguration.vectorSearchConfiguration.filter: use an AWS RetrievalFilter with one operator, such as equals, or andAll/orAll with at least two operands. Flat metadata maps are not supported.',
       });
       expect(getClient).not.toHaveBeenCalled();
-      expect(mockGet).not.toHaveBeenCalled();
+      expect(mockGetCache).not.toHaveBeenCalled();
       expect(mockSend).not.toHaveBeenCalled();
     },
   );
 
   it('does not replay legacy cached guardrail claims', async () => {
     mockIsCacheEnabled.mockReturnValue(true);
-    mockGet.mockImplementation(async (key: string) =>
-      key.startsWith('bedrock-agent:v4:')
-        ? null
-        : JSON.stringify({
+    cache.get.mockImplementation(async (key: string) =>
+      key.startsWith('bedrock-agent:') && !key.startsWith('bedrock-agent:v4:')
+        ? JSON.stringify({
             output: 'legacy response',
             metadata: { guardrails: { applied: true } },
-          }),
+          })
+        : cache.entries.get(key),
     );
     const provider = new AwsBedrockAgentsProvider('agent-123', createAgentConfig());
     mockSend.mockResolvedValueOnce(makeCompletionResponse('fresh response'));
@@ -262,7 +257,6 @@ describe('AwsBedrockAgentsProvider', () => {
 
   it('keeps explicitly credentialed agents out of the shared cache', async () => {
     mockIsCacheEnabled.mockReturnValue(true);
-    mockGet.mockResolvedValue(JSON.stringify({ output: 'other account' }));
     for (const owner of ['first', 'second']) {
       const provider = new AwsBedrockAgentsProvider('agent-123', {
         config: {
@@ -274,8 +268,7 @@ describe('AwsBedrockAgentsProvider', () => {
       mockSend.mockResolvedValueOnce(makeCompletionResponse(owner));
       expect((await provider.callApi('same prompt')).output).toBe(owner);
     }
-    expect(mockGet).not.toHaveBeenCalled();
-    expect(mockSet).not.toHaveBeenCalled();
+    expect(mockGetCache).not.toHaveBeenCalled();
   });
 
   it('keeps credentials selected during asynchronous client construction out of cache', async () => {
@@ -295,8 +288,7 @@ describe('AwsBedrockAgentsProvider', () => {
     mockSend.mockResolvedValueOnce(makeCompletionResponse('fresh'));
 
     expect((await provider.callApi('same prompt')).output).toBe('fresh');
-    expect(mockGet).not.toHaveBeenCalled();
-    expect(mockSet).not.toHaveBeenCalled();
+    expect(mockGetCache).not.toHaveBeenCalled();
   });
 
   it('should hash prompt and config values while reusing the same cache key', async () => {
@@ -327,20 +319,13 @@ describe('AwsBedrockAgentsProvider', () => {
       },
     });
 
-    mockGet.mockResolvedValueOnce(null).mockResolvedValueOnce(
-      JSON.stringify({
-        output: 'cached response',
-        metadata: { sessionId: 'cached-session-id' },
-      }),
-    );
     mockSend.mockResolvedValueOnce(makeCompletionResponse('fresh response'));
 
     const prompt = 'SECRET_PROMPT_VALUE';
     const firstResult = await provider.callApi(prompt);
     const secondResult = await provider.callApi(prompt);
 
-    const firstKey = mockGet.mock.calls[0][0];
-    const secondKey = mockGet.mock.calls[1][0];
+    const [firstKey] = cache.keysWithPrefix('bedrock-agent:');
 
     expect(firstKey).toMatch(
       buildAgentCacheKeyPattern({
@@ -370,8 +355,7 @@ describe('AwsBedrockAgentsProvider', () => {
     expect(firstKey).not.toContain(prompt);
     expect(firstKey).not.toContain('SECRET_FILTER_VALUE');
     expect(firstKey).not.toContain('SECRET_SESSION_ATTRIBUTE');
-    expect(secondKey).toBe(firstKey);
-    expect(mockSet).toHaveBeenCalledWith(firstKey, expect.any(String));
+    expect(cache.get).toHaveBeenCalledWith(firstKey);
     expect(mockSend).toHaveBeenCalledTimes(1);
     expect(firstResult).toEqual({
       output: 'fresh response',
@@ -379,13 +363,7 @@ describe('AwsBedrockAgentsProvider', () => {
         sessionId: 'agent-session-id',
       },
     });
-    expect(secondResult).toEqual({
-      output: 'cached response',
-      metadata: {
-        sessionId: 'cached-session-id',
-      },
-      cached: true,
-    });
+    expect(secondResult).toEqual({ ...firstResult, cached: true });
 
     mockIsCacheEnabled.mockReturnValue(false);
   });
@@ -418,16 +396,14 @@ describe('AwsBedrockAgentsProvider', () => {
       },
     });
 
-    mockGet.mockResolvedValue(null);
     mockSend.mockImplementation(async () => makeCompletionResponse('fresh response'));
 
     await firstProvider.callApi('same prompt');
     await secondProvider.callApi('same prompt');
 
-    const firstKey = mockGet.mock.calls[0][0];
-    const secondKey = mockGet.mock.calls[1][0];
-
-    expect(firstKey).not.toBe(secondKey);
+    const responseKeys = cache.keysWithPrefix('bedrock-agent:');
+    expect(responseKeys).toHaveLength(2);
+    const [firstKey, secondKey] = responseKeys;
     expect(firstKey).not.toContain('SECRET_TENANT_A');
     expect(secondKey).not.toContain('SECRET_TENANT_B');
 

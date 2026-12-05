@@ -27,6 +27,7 @@ import {
   parseValue,
 } from '../../../src/providers/bedrock/index';
 import { createChatMessage, createChatUsage } from '../../factories/literalFixtures';
+import { createBedrockTestCache } from '../../factories/moduleMocks';
 import { mockProcessEnv } from '../../util/utils';
 
 import type {
@@ -4007,10 +4008,18 @@ describe('AWS_BEDROCK_MODELS mapping', () => {
 describe('AwsBedrockCompletionProvider', () => {
   const mockInvokeModel = vi.fn();
   let originalModelHandler: IBedrockModel;
-  let mockCache: any;
+  let mockCache: ReturnType<typeof createBedrockTestCache>;
+
+  function invokeResponse(payload: unknown) {
+    const json = JSON.stringify(payload);
+    return {
+      body: Object.assign(new TextEncoder().encode(json), { transformToString: () => json }),
+    };
+  }
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockInvokeModel.mockReset().mockResolvedValue(invokeResponse({ completion: 'test response' }));
 
     BedrockRuntimeMock.mockImplementation(function (config = {}) {
       const credentials = config.credentials ?? {
@@ -4021,19 +4030,11 @@ describe('AwsBedrockCompletionProvider', () => {
         config: {
           credentials: typeof credentials === 'function' ? credentials : async () => credentials,
         },
-        invokeModel: mockInvokeModel.mockResolvedValue({
-          body: {
-            transformToString: () => JSON.stringify({ completion: 'test response' }),
-          },
-        }),
+        invokeModel: mockInvokeModel,
       };
     });
 
-    mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn().mockResolvedValue(null),
-    };
-
+    mockCache = createBedrockTestCache();
     vi.mocked(getCache).mockResolvedValue(mockCache as any);
     vi.mocked(isCacheEnabled).mockReturnValue(false);
 
@@ -4558,7 +4559,6 @@ describe('AwsBedrockCompletionProvider', () => {
 
   it('should pass merged prompt-level config to model.output (e.g. showThinking)', async () => {
     // Exercise the cached path, which reaches model.output with the effective config.
-    mockCache.get = vi.fn().mockResolvedValue(JSON.stringify({ completion: 'cached' }));
     vi.mocked(isCacheEnabled).mockImplementation(() => true);
 
     const provider = new (class extends AwsBedrockCompletionProvider {
@@ -4580,10 +4580,12 @@ describe('AwsBedrockCompletionProvider', () => {
     };
 
     await provider.callApi('test prompt', context as any);
+    const replay = await provider.callApi('test prompt', context as any);
+    expect(replay.cached).toBe(true);
 
     expect(
       AWS_BEDROCK_MODELS['us.anthropic.claude-3-7-sonnet-20250219-v1:0'].output,
-    ).toHaveBeenCalledWith(expect.objectContaining({ showThinking: true }), expect.anything());
+    ).toHaveBeenLastCalledWith(expect.objectContaining({ showThinking: true }), expect.anything());
   });
 
   it('should pass merged prompt-level config to model.output on the live (non-cached) path', async () => {
@@ -4619,9 +4621,6 @@ describe('AwsBedrockCompletionProvider', () => {
   });
 
   it('should set cached flag when returning cached response', async () => {
-    const mockCachedResponseData = { completion: 'cached response' };
-
-    mockCache.get = vi.fn().mockResolvedValue(JSON.stringify(mockCachedResponseData));
     vi.mocked(isCacheEnabled).mockReturnValue(true);
 
     const provider = new (class extends AwsBedrockCompletionProvider {
@@ -4632,24 +4631,33 @@ describe('AwsBedrockCompletionProvider', () => {
       }
     })();
 
+    await provider.callApi('test prompt');
     const result = await provider.callApi('test prompt');
-
     expect(result.cached).toBe(true);
     expect(result.output).toBe('processed output');
-    expect(mockCache.get).toHaveBeenCalled();
-    // Verify invokeModel was not called because cache was used
-    expect(mockInvokeModel).not.toHaveBeenCalled();
+    expect(mockInvokeModel).toHaveBeenCalledTimes(1);
   });
+
+  async function replayKey(provider: AwsBedrockCompletionProvider, prompt: string) {
+    vi.mocked(isCacheEnabled).mockReturnValue(true);
+    await provider.callApi(prompt);
+    const response = await provider.callApi(prompt);
+    expect(response.cached).toBe(true);
+
+    const key = mockCache.get.mock.lastCall![0];
+    const prefix = `bedrock:${provider.modelName}:${provider.getRegion()}:`;
+    expect(key.startsWith(prefix)).toBe(true);
+    expect(key.slice(prefix.length)).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
+    expect(key).not.toContain('PFQA_BEDROCK');
+    return key;
+  }
 
   it('should hash prompt and secret values in the cache key', async () => {
     const modelName = 'us.anthropic.claude-3-7-sonnet-20250219-v1:0';
     const prompt = 'PFQA_BEDROCK_PROMPT_SENTINEL';
     const apiKey = 'PFQA_BEDROCK_SECRET_SENTINEL';
     const otherApiKey = 'PFQA_BEDROCK_OTHER_SECRET_SENTINEL';
-    const cachedResponseData = { completion: 'cached response' };
 
-    mockCache.get = vi.fn().mockResolvedValue(JSON.stringify(cachedResponseData));
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
     vi.mocked(AWS_BEDROCK_MODELS[modelName].params).mockImplementation(
       async (config, promptText) => ({
         prompt: promptText,
@@ -4664,21 +4672,6 @@ describe('AwsBedrockCompletionProvider', () => {
       } as BedrockClaudeMessagesCompletionOptions,
     });
 
-    const result = await provider.callApi(prompt);
-
-    expect(result.cached).toBe(true);
-    expect(result.output).toBe('processed output');
-    expect(mockInvokeModel).not.toHaveBeenCalled();
-    expect(mockCache.get).toHaveBeenCalledTimes(1);
-
-    const cacheKey = mockCache.get.mock.calls[0][0] as string;
-    const cacheKeyPrefix = `bedrock:${modelName}:us-east-1:`;
-    expect(cacheKey.startsWith(cacheKeyPrefix)).toBe(true);
-    expect(cacheKey.slice(cacheKeyPrefix.length)).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
-    expect(cacheKey).not.toContain(prompt);
-    expect(cacheKey).not.toContain(apiKey);
-    expect(cacheKey).not.toContain(otherApiKey);
-
     const otherProvider = new AwsBedrockCompletionProvider(modelName, {
       config: {
         region: 'us-east-1',
@@ -4686,15 +4679,13 @@ describe('AwsBedrockCompletionProvider', () => {
       } as BedrockClaudeMessagesCompletionOptions,
     });
 
-    await otherProvider.callApi(prompt);
-
-    const otherCacheKey = mockCache.get.mock.calls[1][0] as string;
-    expect(otherCacheKey.startsWith(cacheKeyPrefix)).toBe(true);
-    expect(otherCacheKey.slice(cacheKeyPrefix.length)).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
-    expect(otherCacheKey).not.toBe(cacheKey);
-    expect(otherCacheKey).not.toContain(prompt);
-    expect(otherCacheKey).not.toContain(apiKey);
-    expect(otherCacheKey).not.toContain(otherApiKey);
+    const key = await replayKey(provider, prompt);
+    const otherKey = await replayKey(otherProvider, prompt);
+    expect(otherKey).not.toBe(key);
+    expect(mockInvokeModel).toHaveBeenCalledTimes(2);
+    for (const storedKey of mockCache.entries.keys()) {
+      expect(storedKey).not.toContain('PFQA_BEDROCK');
+    }
   });
 
   async function readCacheKey(
@@ -4704,20 +4695,10 @@ describe('AwsBedrockCompletionProvider', () => {
     const modelId = 'amazon.nova-lite-v1:0';
     const region = 'us-east-1';
     const provider = new Provider(modelId, { config: { region, ...config } });
-    mockCache.get.mockResolvedValueOnce(
-      JSON.stringify({ output: { message: { content: [{ text: 'cached' }] } } }),
+    mockInvokeModel.mockResolvedValue(
+      invokeResponse({ output: { message: { content: [{ text: 'response' }] } } }),
     );
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-
-    const response = await provider.callApi('PFQA_BEDROCK_PROMPT_SENTINEL');
-
-    expect(response).toMatchObject({ cached: true, output: 'cached' });
-    const key = mockCache.get.mock.calls.at(-1)[0];
-    const prefix = `bedrock:${modelId}:${region}:`;
-    expect(key.startsWith(prefix)).toBe(true);
-    expect(key.slice(prefix.length)).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
-    expect(key).not.toContain('PFQA_BEDROCK');
-    return key;
+    return replayKey(provider, 'PFQA_BEDROCK_PROMPT_SENTINEL');
   }
 
   const credentials = {
@@ -4783,10 +4764,8 @@ describe('AwsBedrockCompletionProvider', () => {
 
   it('should preserve non-auth request fields named like credentials in request hashes', () => {
     const region = 'us-east-1';
-    const cacheIdentity = 'a'.repeat(64);
 
     const requestA = createBedrockCacheKeyHash({
-      cacheIdentity,
       params: {
         prompt: 'Shared prompt',
         additionalModelRequestFields: {
@@ -4798,7 +4777,6 @@ describe('AwsBedrockCompletionProvider', () => {
       region,
     });
     const requestB = createBedrockCacheKeyHash({
-      cacheIdentity,
       params: {
         prompt: 'Shared prompt',
         additionalModelRequestFields: {
@@ -4811,8 +4789,8 @@ describe('AwsBedrockCompletionProvider', () => {
     });
 
     expect(requestA).not.toBe(requestB);
-    expect(requestA).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
-    expect(requestB).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
+    expect(requestA).toMatch(/^[a-f0-9]{64}$/);
+    expect(requestB).toMatch(/^[a-f0-9]{64}$/);
     expect(requestA).not.toContain('request-visible-api-key-a');
     expect(requestB).not.toContain('request-visible-api-key-b');
   });

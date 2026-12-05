@@ -2834,22 +2834,21 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
 
     logger.debug('Calling Amazon Bedrock API', { params });
 
-    const cache = await getCache();
+    const store = isCacheEnabled() ? await getCache() : undefined;
     const region = this.getRegion();
     let prepared;
     try {
-      prepared = await prepareClientForCache(await this.getBedrockInstance(), isCacheEnabled());
+      prepared = await prepareClientForCache(await this.getBedrockInstance(), store);
     } catch (err) {
       return invokeModelError(err);
     }
-    const { client, cacheIdentity } = prepared;
-    let cacheKey: string | undefined;
-    if (cacheIdentity) {
-      cacheKey = `bedrock:${this.modelName}:${region}:${createBedrockCacheKeyHash({
-        cacheIdentity,
-        params,
-        region,
-      })}`;
+    const { client, cache } = prepared;
+    const cacheKey = `bedrock:${this.modelName}:${region}:${createBedrockCacheKeyHash({
+      params,
+      region,
+    })}`;
+
+    if (cache) {
       const cachedResponse = await cache.get(cacheKey);
       if (cachedResponse) {
         logger.debug(`Returning cached response for ${prompt}: ${cachedResponse}`);
@@ -2881,7 +2880,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
     }
 
     logger.debug(`Amazon Bedrock API response: ${response.body.transformToString()}`);
-    if (cacheKey && isCacheEnabled()) {
+    if (cache && isCacheEnabled()) {
       try {
         await cache.set(cacheKey, new TextDecoder().decode(response.body));
       } catch (err) {
