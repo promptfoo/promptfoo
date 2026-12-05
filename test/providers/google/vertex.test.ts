@@ -4015,11 +4015,17 @@ describe('VertexChatProvider.callClaudeApi', () => {
     expect(result.output).toBe(JSON.stringify(content));
   });
 
-  it('converts OpenAI function declarations and applies Claude model rules on Vertex', async () => {
+  const search = { type: 'web_search_20250305', name: 'web_search', max_uses: 2 };
+  const weather = { type: 'function', function: { name: 'weather' } };
+  const nativeWeather = { name: 'weather', input_schema: { type: 'object', properties: {} } };
+  it.each([
+    { first: 'function', tools: [weather, search], expected: [nativeWeather, search] },
+    { first: 'search', tools: [search, weather], expected: [search, nativeWeather] },
+  ])('applies model rules to mixed Claude tools with $first first', async ({ tools, expected }) => {
     const request = mockVertexRequest({ content: [] });
     provider = new VertexChatProvider('claude-sonnet-5-5');
     await callWithPrompt({
-      tools: [{ type: 'function', function: { name: 'weather' } }],
+      tools,
       tool_choice: { type: 'tool', name: 'weather' },
       thinking: { type: 'disabled' },
       temperature: 0.5,
@@ -4027,7 +4033,7 @@ describe('VertexChatProvider.callClaudeApi', () => {
     });
     const body = request.mock.calls[0][0].data;
     expect(body).toMatchObject({
-      tools: [{ name: 'weather', input_schema: { type: 'object', properties: {} } }],
+      tools: expected,
       thinking: { type: 'between_tools' },
       output_config: { effort: 'high' },
     });

@@ -1273,11 +1273,12 @@ export function processAnthropicTools(
     }
   };
 
-  const nativeTools = transformTools(tools, 'anthropic') as (
-    | Anthropic.Messages.ToolUnion
-    | AnthropicToolConfig
-  )[];
-  for (const tool of nativeTools) {
+  for (const declaration of tools) {
+    // A list may mix OpenAI functions with Claude-native tools.
+    const [tool] = transformTools([declaration], 'anthropic') as (
+      | Anthropic.Messages.ToolUnion
+      | AnthropicToolConfig
+    )[];
     // Server tools are rebuilt from a spec so the SDK object carries only the fields we
     // support, in a stable order. Everything else (memory, standard Anthropic tools) is
     // passed through untouched.
