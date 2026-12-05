@@ -29,7 +29,7 @@ import {
   transformTools,
 } from '../shared';
 import { InvalidToolSchemaError } from '../toolSchemaError';
-import { loadCredentials } from './auth';
+import { AI_STUDIO_API_KEYS, loadCredentials } from './auth';
 import {
   GEMINI_4_MODELS,
   GEMINI_FLASH_MODELS,
@@ -290,12 +290,7 @@ export function getNativeGeminiApiKey(
   config: { apiKey?: string; apiKeyEnvar?: string },
   env?: Readonly<Record<string, string | undefined>>,
 ): string | undefined {
-  const key = resolveProviderApiKey(config, env, [
-    'GOOGLE_API_KEY',
-    'GEMINI_API_KEY',
-    'PALM_API_KEY',
-    'GOOGLE_GENERATIVE_AI_API_KEY',
-  ]);
+  const key = resolveProviderApiKey(config, env, AI_STUDIO_API_KEYS);
   return key ? getNunjucksEngine().renderString(key, {}) : undefined;
 }
 
