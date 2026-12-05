@@ -114,6 +114,24 @@ const NOVA_2_SONIC_REGIONS = ['us-east-1', 'us-west-2', 'eu-north-1', 'ap-northe
 const TOOL_EXECUTION_UNSUPPORTED_ERROR =
   'Tool execution is not supported by the Nova Sonic provider.';
 
+function serializeToolConfiguration(config: BedrockAmazonNovaSonicGenerationOptions['toolConfig']) {
+  if (!config?.tools) {
+    return config;
+  }
+  const tools = config.tools.map((tool) => {
+    const schema = tool.toolSpec?.inputSchema?.json;
+    if (typeof schema !== 'object') {
+      return tool;
+    }
+    // Sonic's promptStart event carries the JSON schema as a string.
+    return {
+      ...tool,
+      toolSpec: { ...tool.toolSpec, inputSchema: { json: JSON.stringify(schema) } },
+    };
+  });
+  return { ...config, tools };
+}
+
 export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiProvider {
   private sessions = new Map<string, SessionState>();
   private bedrockClient?: BedrockRuntimeClient;
@@ -455,6 +473,12 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
           body: session.input,
         }),
       );
+      // Observe rejection while pacing audio. Awaiting the original request below
+      // propagates the failure through the normal error and cleanup paths.
+      let requestFailed = false;
+      void Promise.resolve(request).catch(() => {
+        requestFailed = true;
+      });
 
       logger.debug('Sending sessionStart');
       // Initialize session
@@ -481,7 +505,7 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
             ...(this.config?.toolUseOutputConfiguration && {
               toolUseOutputConfiguration: this.config.toolUseOutputConfiguration,
             }),
-            ...(this.config?.toolConfig && { toolConfiguration: this.config?.toolConfig }),
+            toolConfiguration: serializeToolConfiguration(this.config.toolConfig),
           },
         },
       });
@@ -535,6 +559,9 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
       const chunks = promptText?.match(/.{1,1024}/g)?.map((chunk) => Buffer.from(chunk)) || [];
       logger.debug('audioInput in chunks: ' + chunks.length);
       for (const chunk of chunks) {
+        if (requestFailed) {
+          break;
+        }
         await this.sendEvent(sessionId, {
           event: {
             audioInput: {

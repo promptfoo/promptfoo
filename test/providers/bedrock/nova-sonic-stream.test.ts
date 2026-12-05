@@ -113,6 +113,30 @@ describe('Nova Sonic request stream', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('stops a paced upload and reports an early request rejection', async () => {
+    const send = vi.fn(async (command: InvokeModelWithBidirectionalStreamCommand) => {
+      for await (const event of command.input.body!) {
+        if (decode(event).audioInput) {
+          throw new Error('Bedrock rejected the upload');
+        }
+      }
+    });
+    Object.assign(provider, { bedrockClient: { send } });
+    const sendEvent = vi.spyOn(session, 'sendEvent');
+
+    const pending = provider.callApi(Buffer.alloc(4096).toString('base64'));
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    await vi.runAllTimersAsync();
+
+    expect(await pending).toMatchObject({
+      error: 'Bedrock rejected the upload',
+      tokenUsage: { numRequests: 1 },
+    });
+    expect(sendEvent.mock.calls.filter(([, { event }]) => event.audioInput)).toHaveLength(1);
+    expect(session.sessions.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each(['success', 'response error', 'request error', 'malformed response'])(
     'finishes the actual provider request after %s',
     async (outcome) => {

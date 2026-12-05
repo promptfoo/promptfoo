@@ -968,6 +968,13 @@ describe('NovaSonic Provider', () => {
                   },
                 },
               },
+              {
+                toolSpec: {
+                  name: 'get_time',
+                  description: 'Get the time',
+                  inputSchema: { json: '{"type":"object"}' },
+                },
+              },
             ],
           },
           toolUseOutputConfiguration: { mediaType: 'application/json' },
@@ -998,6 +1005,13 @@ describe('NovaSonic Provider', () => {
             {
               toolSpec: {
                 name: 'get_weather',
+                inputSchema: { json: '{"type":"object","properties":{},"required":[]}' },
+              },
+            },
+            {
+              toolSpec: {
+                name: 'get_time',
+                inputSchema: { json: '{"type":"object"}' },
               },
             },
           ],
