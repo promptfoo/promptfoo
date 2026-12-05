@@ -299,6 +299,12 @@ describe('Google Providers MCP Integration (GitHub #6902)', () => {
         ],
       });
     });
+
+    it('omits tools when MCP exposes none', async () => {
+      mcpMocks.mockGetAllTools.mockReturnValueOnce([]);
+      await provider.callApi('Test prompt without MCP tools');
+      expect(capturedRequestBody).not.toHaveProperty('tools');
+    });
   });
 
   describe('VertexChatProvider with MCP', () => {
