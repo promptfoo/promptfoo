@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { and, eq, isNotNull, or } from 'drizzle-orm';
-import { getDb } from '../database';
+import { getDb, getDbIfExists } from '../database';
 import { blobAssetsTable, blobReferencesTable, evalsTable } from '../database/tables';
 import logger from '../logger';
 import { FilesystemBlobStorageProvider } from './filesystemProvider';
@@ -171,7 +171,10 @@ export async function getShareAuthorizedBlob(
 
 /** Whether an eval can own stored media. */
 export async function isEvalPersisted(evalId: string): Promise<boolean> {
-  const db = await getDb();
+  const db = await getDbIfExists();
+  if (!db) {
+    return false;
+  }
   const row = await db
     .select({ id: evalsTable.id })
     .from(evalsTable)
