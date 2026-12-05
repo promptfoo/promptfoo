@@ -27,6 +27,11 @@ import {
 } from '../constants';
 import { SetupSection } from '../SetupSection';
 import BedrockAuthentication from './BedrockAuthentication';
+import {
+  resolveGoogleTokenLimit,
+  type TokenLimit,
+  withGoogleTokenLimit,
+} from './editGoogleTokenLimit';
 import ModelTokenLimitField from './ModelTokenLimitField';
 
 import type { ProviderOptions } from '../../types';
@@ -65,6 +70,11 @@ function resolveTokenLimit(
   modelId = '',
   config?: ProviderOptions['config'],
 ) {
+  const googleLimit = mode ? undefined : resolveGoogleTokenLimit(modelId, config);
+  if (googleLimit) {
+    return googleLimit;
+  }
+
   const openAiField = mode ? undefined : getOpenAiTokenLimitField(modelId, config);
   const key =
     openAiField ??
@@ -201,18 +211,12 @@ const FoundationModelConfiguration = ({
   const isBedrock = providerType === 'bedrock';
   const bedrockRoute = isBedrock ? getBedrockTextRoute(selectedTarget.id || 'bedrock:') : undefined;
   const [bedrockApiMode, setBedrockApiMode] = useState(bedrockRoute?.apiMode);
-  const {
-    key: tokenLimitKey,
-    fields: tokenLimitFields,
-    value: tokenLimit,
-  } = resolveTokenLimit(
+  const limit: TokenLimit = resolveTokenLimit(
     bedrockApiMode,
     getBedrockModelFromId(selectedTarget.id),
     selectedTarget.config,
   );
-  const hasAlternateTokenLimit = tokenLimitFields.some(
-    (field) => field !== tokenLimitKey && selectedTarget.config?.[field] !== undefined,
-  );
+  const useVertexHost = providerType === 'vertex' && limit.googleStyle !== 'interactions';
   const lastEditedTarget = useRef<{ id: string; providerType: string } | undefined>(undefined);
   const isBedrockHttpApi =
     bedrockApiMode === 'responses' ||
@@ -278,25 +282,41 @@ const FoundationModelConfiguration = ({
     updateProviderId(providerId);
   };
 
-  const updateTokenLimit = (key: string, value: unknown, fields = tokenLimitFields) => {
-    const config = { ...selectedTarget.config };
-    for (const field of [...tokenLimitFields, ...fields]) {
+  const needsTokenMigration = (destination: TokenLimit) =>
+    limit.key !== destination.key ||
+    limit.googleStyle !== destination.googleStyle ||
+    [...limit.fields, ...destination.fields].some(
+      (field) => field !== destination.key && selectedTarget.config?.[field] !== undefined,
+    );
+
+  const updateTokenLimit = (value: unknown, destination = limit) => {
+    if (!destination.googleStyle && !needsTokenMigration(destination)) {
+      updateCustomTarget(destination.key, value);
+      return;
+    }
+    const { key, fields, googleStyle } = destination;
+    const config =
+      limit.googleStyle && limit.googleStyle !== googleStyle
+        ? withGoogleTokenLimit(limit.googleStyle, selectedTarget.config, undefined)
+        : { ...selectedTarget.config };
+    for (const field of [...limit.fields, ...fields]) {
       delete config[field];
     }
-    updateCustomTarget('config', { ...config, [key]: value });
+    updateCustomTarget(
+      'config',
+      googleStyle ? withGoogleTokenLimit(googleStyle, config, value) : { ...config, [key]: value },
+    );
   };
 
   const updateProviderId = (id: string, apiMode = bedrockApiMode) => {
-    const destination = resolveTokenLimit(
+    const destination: TokenLimit = resolveTokenLimit(
       apiMode,
       getBedrockModelFromId(id),
       selectedTarget.config,
     );
-    const hasCompetingLimit = [...tokenLimitFields, ...destination.fields].some(
-      (field) => field !== destination.key && selectedTarget.config?.[field] !== undefined,
-    );
-    if (tokenLimitKey !== destination.key || hasCompetingLimit) {
-      updateTokenLimit(destination.key, tokenLimit, destination.fields);
+    if (needsTokenMigration(destination)) {
+      const value = destination.googleStyle ? (limit.value ?? destination.value) : limit.value;
+      updateTokenLimit(value, destination);
     }
     lastEditedTarget.current = { id, providerType };
     updateCustomTarget('id', id);
@@ -780,16 +800,14 @@ const FoundationModelConfiguration = ({
             </div>
 
             <ModelTokenLimitField
-              label={tokenLimitKey === 'max_output_tokens' ? 'Max Output Tokens' : 'Max Tokens'}
+              label={
+                limit.googleStyle || limit.key === 'max_output_tokens'
+                  ? 'Max Output Tokens'
+                  : 'Max Tokens'
+              }
               min={isBedrock ? 0 : 1}
-              value={tokenLimit}
-              onChange={(value) => {
-                if (hasAlternateTokenLimit) {
-                  updateTokenLimit(tokenLimitKey, value);
-                } else {
-                  updateCustomTarget(tokenLimitKey, value);
-                }
-              }}
+              value={limit.value}
+              onChange={updateTokenLimit}
             />
 
             <div className="space-y-2">
@@ -823,7 +841,31 @@ const FoundationModelConfiguration = ({
               </div>
             )}
 
-            {(!isBedrock || isBedrockHttpApi) && (
+            {useVertexHost && (
+              <div className="space-y-2">
+                <Label htmlFor="vertex-api-host">API Host</Label>
+                <Input
+                  id="vertex-api-host"
+                  value={selectedTarget.config?.apiHost ?? ''}
+                  onChange={(event) => {
+                    const host = event.target.value
+                      .trim()
+                      .replace(/^https:\/\//i, '')
+                      .replace(/([^:])\/+$/, '$1');
+                    const { apiBaseUrl: _legacyUrl, ...config } = selectedTarget.config;
+                    updateCustomTarget('config', { ...config, apiHost: host || undefined });
+                  }}
+                  placeholder="aiplatform.googleapis.com"
+                  aria-describedby="vertex-api-host-help"
+                />
+                <p id="vertex-api-host-help" className="text-sm text-muted-foreground">
+                  {selectedTarget.config?.apiBaseUrl && !selectedTarget.config?.apiHost
+                    ? 'Enter the host from your saved API Base URL here to use it with Vertex AI.'
+                    : 'Enter a hostname for a custom Vertex AI endpoint. Promptfoo connects over HTTPS and appends the API path.'}
+                </p>
+              </div>
+            )}
+            {!useVertexHost && (!isBedrock || isBedrockHttpApi) && (
               <div className="space-y-2">
                 <Label htmlFor="api-base-url">API Base URL</Label>
                 <Input

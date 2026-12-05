@@ -1,5 +1,5 @@
 {
-  "app -> contracts": 8,
+  "app -> contracts": 9,
   "app -> legacy-contracts": 103,
   "app -> legacy-runtime": 22,
   "app -> node": 21,

@@ -724,7 +724,7 @@ it('configures OpenAI Responses from the Vertex form without carrying over other
       region: 'global',
       ...googleAuth,
       projectId: 'another-preview-project',
-      max_tokens: 48,
+      maxOutputTokens: 48,
     },
   });
 });
@@ -748,6 +748,76 @@ it('reopens and edits the canonical output token cap on a saved Vertex Responses
     id: 'vertex:responses:gpt-6-luna',
     config: { max_output_tokens: 64, projectId: 'preview-project' },
   });
+});
+
+function savedConfig() {
+  return JSON.parse(page.getByTestId('saved-target').element().textContent!).config;
+}
+
+it.each(['google:gemini-3.8-flash', 'vertex:gemini-3.8-flash'])(
+  'reopens a legacy cap on %s and writes the native field',
+  async (id) => {
+    renderEditor({ id, config: { max_tokens: 48 } });
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    const cap = page.getByLabelText('Max Output Tokens');
+    await expect.element(cap).toHaveValue(48);
+    await cap.fill('123');
+    expect(savedConfig()).toEqual({ maxOutputTokens: 123 });
+  },
+);
+
+it('edits and clears a cap in the effective generation config', async () => {
+  renderEditor({
+    id: 'google:interactions:gemini-4-argon',
+    config: {
+      max_tokens: 12,
+      maxOutputTokens: 24,
+      generationConfig: { maxOutputTokens: 48, seed: 5 },
+      passthrough: { generation_config: { max_output_tokens: 96, thinking_level: 'low' } },
+    },
+  });
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  const cap = page.getByLabelText('Max Output Tokens');
+  await expect.element(cap).toHaveValue(96);
+  await cap.fill('123');
+  expect(savedConfig()).toEqual({
+    generationConfig: { seed: 5 },
+    passthrough: { generation_config: { max_output_tokens: 123, thinking_level: 'low' } },
+  });
+  await cap.clear();
+  await expect.element(cap).toHaveValue(null);
+  expect(savedConfig()).toEqual({
+    generationConfig: { seed: 5 },
+    passthrough: { generation_config: { thinking_level: 'low' } },
+  });
+});
+
+it('reopens and edits a Vertex Interactions base URL with a path', async () => {
+  const apiBaseUrl = 'https://gateway.example.com/project';
+  renderEditor({ id: 'vertex:interactions:gemini-omni-1.1-flash-preview', config: { apiBaseUrl } });
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  const endpoint = page.getByLabelText('API Base URL');
+  await expect.element(endpoint).toHaveValue(apiBaseUrl);
+  await endpoint.fill(`${apiBaseUrl}/v2`);
+  expect(savedConfig()).toEqual({ apiBaseUrl: `${apiBaseUrl}/v2` });
+});
+
+it('edits the Vertex host and carries the effective Gemini cap into Responses', async () => {
+  renderEditor({
+    id: 'vertex:gemini-3.8-flash',
+    config: {
+      max_tokens: 48,
+      generationConfig: { maxOutputTokens: 123 },
+      apiHost: 'original.example.com',
+    },
+  });
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  const host = page.getByLabelText('API Host');
+  await expect.element(host).toHaveValue('original.example.com');
+  await host.fill('https://proxy.example.com/');
+  expect(savedConfig().apiHost).toBe('proxy.example.com');
+  await page.getByLabelText('Vertex AI API').selectOptions('responses');
+  expect(savedConfig()).toEqual({ region: 'global', max_output_tokens: 123, store: false });
 });
 
 it('flags a different provider route and accepts a full Vertex Responses provider ID', async () => {
