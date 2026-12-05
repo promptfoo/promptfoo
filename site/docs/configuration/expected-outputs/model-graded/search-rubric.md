@@ -67,7 +67,7 @@ tests:
 
 ## Grading Providers
 
-The search-rubric assertion requires a grading provider with web search capabilities. Configure it in `defaultTest.options.provider`:
+Set `defaultTest.options.provider` to select a search-enabled grader. When Promptfoo uses a fallback because the configured grader lacks a recognized search tool, it logs a warning. Inspect `metadata.searchProvider` on the assertion result to see which provider returned the verdict.
 
 ### 1. Anthropic Claude
 
