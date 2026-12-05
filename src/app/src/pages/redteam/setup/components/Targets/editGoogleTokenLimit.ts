@@ -1,4 +1,5 @@
 import { GeminiProviderOptionsInputSchema } from '@promptfoo/contracts';
+import { isVertexResponsesId } from './helpers';
 
 import type { ProviderOptions } from '../../types';
 
@@ -7,7 +8,7 @@ type Config = ProviderOptions['config'];
 type LimitStyle = 'generateContent' | 'interactions' | 'llama' | 'flat';
 
 /** Identify where each Google text adapter reads the native maxOutputTokens field. */
-export function getGoogleLimitStyle(id: string): LimitStyle | undefined {
+function getGoogleLimitStyle(id: string): LimitStyle | undefined {
   const match = /^(google|palm|vertex):(?:(chat|interactions):)?([^:]+)$/.exec(id);
   if (!match) {
     return undefined;
@@ -57,10 +58,27 @@ function withoutNativeLimit(config: Config) {
   return copy;
 }
 
-export function getGoogleTokenLimit(style: LimitStyle | undefined, config?: Config) {
-  if (!style) {
-    return config?.max_tokens ?? config?.maxOutputTokens;
+export function resolveGoogleTokenLimit(id: string, config?: Config) {
+  if (isVertexResponsesId(id)) {
+    return {
+      key: 'max_output_tokens',
+      fields: ['max_output_tokens'],
+      value: config?.max_output_tokens,
+    };
   }
+  const googleStyle = getGoogleLimitStyle(id);
+  if (!googleStyle) {
+    return undefined;
+  }
+  return {
+    googleStyle,
+    key: 'maxOutputTokens',
+    fields: ['maxOutputTokens', 'max_tokens', 'max_output_tokens'],
+    value: getGoogleTokenLimit(googleStyle, config),
+  };
+}
+
+function getGoogleTokenLimit(style: LimitStyle, config?: Config) {
   const legacy = config?.max_output_tokens ?? config?.max_tokens;
   const topLevel = config?.maxOutputTokens;
   if (style === 'flat') {

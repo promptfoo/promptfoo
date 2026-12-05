@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { getGoogleLimitStyle, getGoogleTokenLimit } from './editGoogleTokenLimit';
+import { resolveGoogleTokenLimit } from './editGoogleTokenLimit';
 
 it.each([
   ['google:gemini-3.8-flash', undefined],
@@ -18,7 +18,7 @@ it.each([
       generationConfig: { maxOutputTokens: 48 },
       passthrough: { generationConfig: { temperature: 0.5 } },
     };
-    expect(getGoogleTokenLimit(getGoogleLimitStyle(id), config)).toBe(expected);
+    expect(resolveGoogleTokenLimit(id, config)?.value).toBe(expected);
   },
 );
 
@@ -36,5 +36,7 @@ it.each([
     96,
   ],
 ] as const)('reads the cap normalized by Interactions from %j', (config, expected) => {
-  expect(getGoogleTokenLimit('interactions', config)).toBe(expected);
+  expect(resolveGoogleTokenLimit('google:interactions:gemini-4-argon', config)?.value).toBe(
+    expected,
+  );
 });

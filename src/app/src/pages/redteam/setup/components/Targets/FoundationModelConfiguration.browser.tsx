@@ -792,6 +792,16 @@ it('edits and clears a cap in the effective generation config', async () => {
   });
 });
 
+it('reopens and edits a Vertex Interactions base URL with a path', async () => {
+  const apiBaseUrl = 'https://gateway.example.com/project';
+  renderEditor({ id: 'vertex:interactions:gemini-omni-1.1-flash-preview', config: { apiBaseUrl } });
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  const endpoint = page.getByLabelText('API Base URL');
+  await expect.element(endpoint).toHaveValue(apiBaseUrl);
+  await endpoint.fill(`${apiBaseUrl}/v2`);
+  expect(savedConfig()).toEqual({ apiBaseUrl: `${apiBaseUrl}/v2` });
+});
+
 it('edits the Vertex host and carries the effective Gemini cap into Responses', async () => {
   renderEditor({
     id: 'vertex:gemini-3.8-flash',

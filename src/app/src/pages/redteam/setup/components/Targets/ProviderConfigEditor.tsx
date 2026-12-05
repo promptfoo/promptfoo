@@ -15,13 +15,13 @@ import CodexSecurityConfiguration, {
 } from './CodexSecurityConfiguration';
 import CommonConfigurationOptions from './CommonConfigurationOptions';
 import CustomTargetConfiguration from './CustomTargetConfiguration';
+import { resolveGoogleTokenLimit } from './editGoogleTokenLimit';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
 import HttpEndpointConfiguration from './HttpEndpointConfiguration';
 import {
   isBedrockAgentProviderId,
   isLocalOpenAiProviderType,
   isOpenAiChatProviderId,
-  isVertexResponsesId,
   withLocalProviderType,
 } from './helpers';
 import { getProviderEditorKind, getVertexResponsesModelIdError } from './providerCatalog';
@@ -450,16 +450,14 @@ function ProviderConfigEditor({
       ) {
         errors.push('Temperature must be between 0 and 2');
       }
-      // Validate that max_tokens is positive if provided
-      if (provider.config?.max_tokens !== undefined && provider.config.max_tokens <= 0) {
-        errors.push('Max tokens must be greater than 0');
-      }
-      if (
-        isVertexResponsesId(provider.id) &&
-        provider.config?.max_output_tokens !== undefined &&
-        provider.config.max_output_tokens <= 0
-      ) {
-        errors.push('Max output tokens must be greater than 0');
+      const googleLimit = resolveGoogleTokenLimit(provider.id, provider.config);
+      const maxTokens = googleLimit ? googleLimit.value : provider.config?.max_tokens;
+      if (maxTokens != null && maxTokens <= 0) {
+        errors.push(
+          googleLimit
+            ? 'Max output tokens must be greater than 0'
+            : 'Max tokens must be greater than 0',
+        );
       }
       // Validate that top_p is between 0 and 1 if provided
       if (

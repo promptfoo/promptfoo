@@ -27,11 +27,7 @@ import {
 } from '../constants';
 import { SetupSection } from '../SetupSection';
 import BedrockAuthentication from './BedrockAuthentication';
-import {
-  getGoogleLimitStyle,
-  getGoogleTokenLimit,
-  withGoogleTokenLimit,
-} from './editGoogleTokenLimit';
+import { resolveGoogleTokenLimit, withGoogleTokenLimit } from './editGoogleTokenLimit';
 import ModelTokenLimitField from './ModelTokenLimitField';
 
 import type { ProviderOptions } from '../../types';
@@ -70,14 +66,9 @@ function resolveTokenLimit(
   modelId = '',
   config?: ProviderOptions['config'],
 ) {
-  const googleStyle = mode ? undefined : getGoogleLimitStyle(modelId);
-  if (googleStyle) {
-    return {
-      googleStyle,
-      key: 'maxOutputTokens',
-      fields: ['maxOutputTokens', 'max_tokens', 'max_output_tokens'],
-      value: getGoogleTokenLimit(googleStyle, config),
-    };
+  const googleLimit = mode ? undefined : resolveGoogleTokenLimit(modelId, config);
+  if (googleLimit) {
+    return googleLimit;
   }
 
   const openAiField = mode ? undefined : getOpenAiTokenLimitField(modelId, config);
@@ -221,6 +212,7 @@ const FoundationModelConfiguration = ({
     getBedrockModelFromId(selectedTarget.id),
     selectedTarget.config,
   );
+  const useVertexHost = providerType === 'vertex' && limit.googleStyle !== 'interactions';
   const lastEditedTarget = useRef<{ id: string; providerType: string } | undefined>(undefined);
   const isBedrockHttpApi =
     bedrockApiMode === 'responses' ||
@@ -845,7 +837,7 @@ const FoundationModelConfiguration = ({
               </div>
             )}
 
-            {providerType === 'vertex' && (
+            {useVertexHost && (
               <div className="space-y-2">
                 <Label htmlFor="vertex-api-host">API Host</Label>
                 <Input
@@ -869,7 +861,7 @@ const FoundationModelConfiguration = ({
                 </p>
               </div>
             )}
-            {providerType !== 'vertex' && (!isBedrock || isBedrockHttpApi) && (
+            {!useVertexHost && (!isBedrock || isBedrockHttpApi) && (
               <div className="space-y-2">
                 <Label htmlFor="api-base-url">API Base URL</Label>
                 <Input

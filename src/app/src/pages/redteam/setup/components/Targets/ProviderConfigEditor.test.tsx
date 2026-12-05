@@ -232,6 +232,23 @@ describe('ProviderConfigEditor', () => {
   );
 
   describe('validate method', () => {
+    it.each([
+      [{ maxOutputTokens: 0 }, false],
+      [{ max_tokens: 0, generationConfig: { maxOutputTokens: 32 } }, true],
+    ] as const)('validates the effective Gemini token limit in %j', (config, valid) => {
+      const validation = vi.fn();
+      renderWithProviders(
+        <ProviderConfigEditor
+          providerType="google"
+          provider={{ id: 'google:gemini-3.8-flash', config }}
+          setProvider={vi.fn()}
+          setError={vi.fn()}
+          onValidationRequest={validation}
+        />,
+      );
+      expect(validation.mock.lastCall![0]()).toBe(valid);
+    });
+
     it('should return true from validate() for a valid http provider', () => {
       const mockSetProvider = vi.fn();
       const mockSetError = vi.fn();
