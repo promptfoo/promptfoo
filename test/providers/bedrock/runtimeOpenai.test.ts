@@ -41,6 +41,15 @@ const responsesReply = {
   },
 };
 
+function mockReply(data: unknown) {
+  vi.mocked(fetchWithCache).mockResolvedValue({
+    data,
+    status: 200,
+    statusText: 'OK',
+    cached: false,
+  });
+}
+
 let restoreEnv: (() => void) | undefined;
 beforeEach(() => {
   vi.mocked(fetchWithCache).mockReset();
@@ -86,12 +95,7 @@ describe.each([
                 { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] },
               ],
             };
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data,
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      });
+      mockReply(data);
       const result = await new Provider('example.model', {
         config: { apiKey: 'fixture', passthrough: { model: 'global.amazon.ergo-1.0' } },
       }).callApi('hello');
@@ -147,24 +151,19 @@ describe.each([
   });
 
   const mockPricingResponse = (read = 200, write = 100, serviceTier?: string) => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: {
-        ...reply,
-        ...(serviceTier === undefined ? {} : { service_tier: serviceTier }),
-        usage: {
-          ...(mode === 'chat'
-            ? { prompt_tokens: 1000, completion_tokens: 1000 }
-            : { input_tokens: 1000, output_tokens: 1000 }),
-          total_tokens: 2000,
-          [mode === 'chat' ? 'prompt_tokens_details' : 'input_tokens_details']: {
-            cached_tokens: read,
-            cache_write_tokens: write,
-          },
+    mockReply({
+      ...reply,
+      ...(serviceTier === undefined ? {} : { service_tier: serviceTier }),
+      usage: {
+        ...(mode === 'chat'
+          ? { prompt_tokens: 1000, completion_tokens: 1000 }
+          : { input_tokens: 1000, output_tokens: 1000 }),
+        total_tokens: 2000,
+        [mode === 'chat' ? 'prompt_tokens_details' : 'input_tokens_details']: {
+          cached_tokens: read,
+          cache_write_tokens: write,
         },
       },
-      status: 200,
-      statusText: 'OK',
-      cached: false,
     });
   };
 
@@ -174,15 +173,10 @@ describe.each([
   ] as const)(
     'uses the GPT-6.2 Astra response timestamp %s for Runtime Ultrafast',
     async (date, expected) => {
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: {
-          ...reply,
-          [mode === 'chat' ? 'created' : 'created_at']: Date.parse(date) / 1000,
-          service_tier: 'ultrafast',
-        },
-        status: 200,
-        statusText: 'OK',
-        cached: false,
+      mockReply({
+        ...reply,
+        [mode === 'chat' ? 'created' : 'created_at']: Date.parse(date) / 1000,
+        service_tier: 'ultrafast',
       });
       const model = 'us.openai.gpt-6.2-astra';
       const result = await new Provider(model, {
@@ -227,23 +221,18 @@ describe.each([
           [272_000, short],
           [272_001, long],
         ]) {
-          vi.mocked(fetchWithCache).mockResolvedValue({
-            data: {
-              ...reply,
-              usage: {
-                ...(mode === 'chat'
-                  ? { prompt_tokens: input, completion_tokens: 1000 }
-                  : { input_tokens: input, output_tokens: 1000 }),
-                total_tokens: input + 1000,
-                [mode === 'chat' ? 'prompt_tokens_details' : 'input_tokens_details']: {
-                  cached_tokens: 500,
-                  cache_write_tokens: 250,
-                },
+          mockReply({
+            ...reply,
+            usage: {
+              ...(mode === 'chat'
+                ? { prompt_tokens: input, completion_tokens: 1000 }
+                : { input_tokens: input, output_tokens: 1000 }),
+              total_tokens: input + 1000,
+              [mode === 'chat' ? 'prompt_tokens_details' : 'input_tokens_details']: {
+                cached_tokens: 500,
+                cache_write_tokens: 250,
               },
             },
-            status: 200,
-            statusText: 'OK',
-            cached: false,
           });
           const result = await new Provider(model, {
             config: { apiKey: 'fixture', service_tier: 'ultrafast' },
@@ -341,19 +330,14 @@ describe.each([
     });
 
     it('leaves cost unknown when cache-write usage is missing', async () => {
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: {
-          ...reply,
-          usage: {
-            ...reply.usage,
-            [mode === 'chat' ? 'prompt_tokens_details' : 'input_tokens_details']: {
-              cached_tokens: 40,
-            },
+      mockReply({
+        ...reply,
+        usage: {
+          ...reply.usage,
+          [mode === 'chat' ? 'prompt_tokens_details' : 'input_tokens_details']: {
+            cached_tokens: 40,
           },
         },
-        status: 200,
-        statusText: 'OK',
-        cached: false,
       });
       const result = await new Provider('global.openai.gpt-6.1-sol', {
         config: { apiKey: 'fixture', service_tier: 'ultrafast' },
@@ -435,12 +419,7 @@ describe.each([
       mode === 'chat'
         ? { reasoning_effort: 'none', max_completion_tokens: 64 }
         : { reasoning: { effort: 'none' } };
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: reply,
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    mockReply(reply);
     for (const model of [
       `${prefix}.moonshotai.kimi-k3`,
       `arn:aws:bedrock:${region}:123456789012:inference-profile/${prefix}.moonshotai.kimi-k3`,
@@ -491,14 +470,9 @@ describe.each([
     'applies partial input overrides before unknown cache-write pricing (%j)',
     async ({ config, expected }) => {
       const detailKey = mode === 'chat' ? 'prompt_tokens_details' : 'input_tokens_details';
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: {
-          ...reply,
-          usage: { ...reply.usage, [detailKey]: { cached_tokens: 40, cache_write_tokens: 10 } },
-        },
-        status: 200,
-        statusText: 'OK',
-        cached: false,
+      mockReply({
+        ...reply,
+        usage: { ...reply.usage, [detailKey]: { cached_tokens: 40, cache_write_tokens: 10 } },
       });
       const result = await new Provider('us.xai.grok-4.6', {
         config: { apiKey: 'fixture', ...config },
@@ -594,20 +568,15 @@ describe.each([
         ['global', 1],
         ['us', 1.1],
       ] as const) {
-        vi.mocked(fetchWithCache).mockResolvedValue({
-          data: {
-            ...reply,
-            usage: {
-              ...(mode === 'chat'
-                ? { prompt_tokens: input, completion_tokens: 1000 }
-                : { input_tokens: input, output_tokens: 1000 }),
-              total_tokens: input + 1000,
-              [detailKey]: { cached_tokens: 40, cache_write_tokens: 10 },
-            },
+        mockReply({
+          ...reply,
+          usage: {
+            ...(mode === 'chat'
+              ? { prompt_tokens: input, completion_tokens: 1000 }
+              : { input_tokens: input, output_tokens: 1000 }),
+            total_tokens: input + 1000,
+            [detailKey]: { cached_tokens: 40, cache_write_tokens: 10 },
           },
-          status: 200,
-          statusText: 'OK',
-          cached: false,
         });
         const result = await new Provider(profile + '.openai.' + model, {
           config: { apiKey: 'fixture' },
@@ -642,12 +611,7 @@ describe.each([
   it.each(['us.openai.gpt-5.4', 'global.openai.gpt-5.5', 'future.unpriced-model'])(
     'keeps unpublished Bedrock rates unknown for %s',
     async (model) => {
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: reply,
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      });
+      mockReply(reply);
       const result = await new Provider(model, {
         config: { apiKey: 'fixture', inputCost: 0.01 },
       }).callApi('hello');
@@ -656,12 +620,7 @@ describe.each([
   );
 
   it('does not price an unsupported GPT6 service tier', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { ...reply, service_tier: 'priority' },
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    mockReply({ ...reply, service_tier: 'priority' });
     const result = await new Provider('us.openai.gpt-6-sol', {
       config: { apiKey: 'fixture' },
     }).callApi('hello');
@@ -669,12 +628,7 @@ describe.each([
   });
 
   it('forwards Bedrock guardrail headers without adding SDK wrappers to the body', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: reply,
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    mockReply(reply);
     const headers = {
       'X-Amzn-Bedrock-GuardrailIdentifier': 'guardrail-fixture',
       'X-Amzn-Bedrock-GuardrailVersion': '1',
@@ -699,17 +653,12 @@ describe.each([
     'preserves cache-write pricing uncertainty (tier: $tier, writes: $cacheWrite, manual: $manual)',
     async ({ tier, cacheWrite, manual, expected }) => {
       const detailKey = mode === 'chat' ? 'prompt_tokens_details' : 'input_tokens_details';
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: {
-          ...reply,
-          usage: {
-            ...reply.usage,
-            [detailKey]: { cached_tokens: 40, cache_write_tokens: cacheWrite },
-          },
+      mockReply({
+        ...reply,
+        usage: {
+          ...reply.usage,
+          [detailKey]: { cached_tokens: 40, cache_write_tokens: cacheWrite },
         },
-        status: 200,
-        statusText: 'OK',
-        cached: false,
       });
       const provider = new Provider('us.xai.grok-4.6', {
         config: {
@@ -890,12 +839,7 @@ describe.each([
   it.each(['global.xai.grok-4.6', 'global.moonshotai.kimi-k3'])(
     'keeps HTTP tier cost unknown without usage for %s',
     async (model) => {
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: { ...reply, usage: undefined, service_tier: 'priority' },
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      });
+      mockReply({ ...reply, usage: undefined, service_tier: 'priority' });
       const result = await new Provider(model, { config: { apiKey: 'fixture' } }).callApi('hello');
       expect(result.error).toBeUndefined();
       expect(result.output).toBe('READY');
@@ -930,12 +874,7 @@ describe.each([
   }
 
   it('pins the Runtime endpoint and preserves profile IDs and Bedrock authentication', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: reply,
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    mockReply(reply);
     const provider = new Provider('us.openai.gpt-5.6-sol', {
       config: {
         apiKey: 'bedrock-fixture',
@@ -989,12 +928,7 @@ describe.each([
   });
 
   it('distinguishes Runtime global and geographic GPT pricing', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: reply,
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    mockReply(reply);
     const global = await new Provider('global.openai.gpt-5.6-sol', {
       config: { region: 'us-east-1', apiKey: 'fixture' },
     }).callApi('hello');
@@ -1015,12 +949,7 @@ describe.each([
   ] as const)(
     'preserves catalog rates with partial overrides for %s %j',
     async (profile, costs, expected) => {
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: reply,
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      });
+      mockReply(reply);
       const provider = new Provider(`${profile}.openai.gpt-5.6-sol`, {
         config: { region: 'us-east-1', apiKey: 'fixture', ...costs },
       });
@@ -1029,23 +958,13 @@ describe.each([
   );
 
   it.each(['priority', 'flex', 'reserved'])('omits unpublished GPT %s prices', async (tier) => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { ...reply, service_tier: tier },
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    mockReply({ ...reply, service_tier: tier });
     const provider = new Provider('us.openai.gpt-5.6-sol', { config: { apiKey: 'fixture' } });
     expect((await provider.callApi('hello')).cost).toBeUndefined();
   });
 
   it('does not invent prices for unknown Runtime models and honors manual rates', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: reply,
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    mockReply(reply);
     const unknown = await new Provider('example.new-model', {
       config: { apiKey: 'fixture' },
     }).callApi('hello');
@@ -1096,17 +1015,16 @@ describe('Runtime Responses restrictions and state', () => {
         },
       ];
       const response = { ...responsesReply, output };
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: stream
-          ? `data: ${JSON.stringify({ type: 'response.completed', response })}\n\n`
-          : response,
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      });
-      const result = await new BedrockRuntimeResponsesProvider('global.amazon.ergo-1.0', {
-        config: { stream, apiKey: 'fixture', tools: [{ type: 'web_search' }] },
+      mockReply(
+        stream ? `data: ${JSON.stringify({ type: 'response.completed', response })}\n\n` : response,
+      );
+      const model = 'us.amazon.ergo-1.0';
+      const tools = [{ type: 'web_search' as const, external_web_access: false }];
+      const result = await new BedrockRuntimeResponsesProvider('example.model', {
+        config: { stream, apiKey: 'fixture', tools, passthrough: { model } },
       }).callApi('hello');
+      const body = JSON.parse(String(vi.mocked(fetchWithCache).mock.calls[0][1]?.body));
+      expect(body).toMatchObject({ model, tools });
       expect(result).toMatchObject({
         output: 'READY',
         raw: { output, annotations },
@@ -1114,15 +1032,6 @@ describe('Runtime Responses restrictions and state', () => {
       });
     },
   );
-
-  it('allows Bedrock web search on the effective Ergo profile', async () => {
-    const tools = [{ type: 'web_search' as const, external_web_access: false }];
-    const provider = new BedrockRuntimeResponsesProvider('example.model', {
-      config: { tools, passthrough: { model: 'us.amazon.ergo-1.0' } },
-    });
-    const { body } = await provider.getOpenAiBody('hello');
-    expect(body).toMatchObject({ model: 'us.amazon.ergo-1.0', tools });
-  });
 
   it('keeps the restriction on other server-side tools for Ergo', async () => {
     const provider = new BedrockRuntimeResponsesProvider('global.amazon.ergo-1.0', {
@@ -1276,8 +1185,8 @@ describe('Runtime Chat streaming', () => {
     async (kind) => {
       const toolResponse = kind === 'tool' || kind === 'mixed-complete';
       const callback = vi.fn(async () => 'TOOL_OK');
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: JSON.stringify(
+      mockReply(
+        JSON.stringify(
           kind === 'error'
             ? { error: { message: 'fixture service error' } }
             : {
@@ -1305,10 +1214,7 @@ describe('Runtime Chat streaming', () => {
                 ],
               },
         ),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      });
+      );
       const result = await new BedrockRuntimeChatProvider('us.xai.grok-4.6', {
         config: { apiKey: 'fixture', stream: true, functionToolCallbacks: { lookup: callback } },
       }).callApi('hello');
@@ -1325,17 +1231,14 @@ describe('Runtime Chat streaming', () => {
   );
 
   it('collects reasoning, text, usage and actual service tier before shared normalization', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: sse([
+    mockReply(
+      sse([
         { choices: [{ index: 0, delta: { reasoning_content: 'Consider.' } }] },
         { choices: [{ index: 0, delta: { content: 'REA' } }] },
         { choices: [{ index: 0, delta: { content: 'DY' }, finish_reason: 'stop' }] },
         { choices: [], usage: chatReply.usage, service_tier: 'default' },
       ]),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    );
     const provider = new BedrockRuntimeChatProvider('us.openai.gpt-5.6-sol', {
       config: { apiKey: 'fixture', stream: true, service_tier: 'priority' },
     });
@@ -1479,8 +1382,8 @@ describe('Runtime Chat streaming', () => {
     [1, 0],
   ])('accepts contiguous tool indexes received as %j', async (...indexes) => {
     const callback = vi.fn(async (args) => JSON.parse(args).index);
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: sse([
+    mockReply(
+      sse([
         {
           choices: [
             {
@@ -1498,10 +1401,7 @@ describe('Runtime Chat streaming', () => {
           ],
         },
       ]),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    );
     const provider = new BedrockRuntimeChatProvider('us.xai.grok-4.6', {
       config: { apiKey: 'fixture', stream: true, functionToolCallbacks: { lookup: callback } },
     });
@@ -1515,8 +1415,8 @@ describe('Runtime Chat streaming', () => {
     'accepts contiguous choice indexes received as $indexes',
     async ({ indexes }) => {
       const callback = vi.fn(async (args) => String(JSON.parse(args).index));
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: sse([
+      mockReply(
+        sse([
           {
             choices: indexes.map((index) => ({
               index,
@@ -1534,10 +1434,7 @@ describe('Runtime Chat streaming', () => {
             })),
           },
         ]),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      });
+      );
       const provider = new BedrockRuntimeChatProvider('us.xai.grok-4.6', {
         config: { apiKey: 'fixture', stream: true, functionToolCallbacks: { lookup: callback } },
       });
@@ -1557,15 +1454,12 @@ describe('Runtime Chat streaming', () => {
       type: 'function',
       function: { name: 'lookup', arguments: '{}' },
     };
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: sse([
+    mockReply(
+      sse([
         { choices: [{ index: 0, delta: { content: 'done' }, finish_reason: 'stop' }] },
         { choices: [{ index: 0, delta: { tool_calls: [tool] } }] },
       ]),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    );
     const provider = new BedrockRuntimeChatProvider('us.xai.grok-4.6', {
       config: { apiKey: 'fixture', stream: true, functionToolCallbacks: { lookup: callback } },
     });
@@ -1577,8 +1471,8 @@ describe('Runtime Chat streaming', () => {
   });
 
   it('joins fragmented client tool arguments', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: sse([
+    mockReply(
+      sse([
         {
           choices: [
             {
@@ -1606,10 +1500,7 @@ describe('Runtime Chat streaming', () => {
           ],
         },
       ]),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    );
     const provider = new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
       config: { apiKey: 'fixture', stream: true },
     });
@@ -1632,12 +1523,7 @@ describe('Runtime Chat streaming', () => {
     [sse([{ error: { message: 'Service failed' } }]), 'Service failed'],
     ['data: {broken}\n\ndata: [DONE]\n\n', 'SyntaxError'],
   ])('rejects failed or incomplete SSE without returning partial output', async (data, error) => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data,
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    mockReply(data);
     const provider = new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
       config: { apiKey: 'fixture', stream: true },
     });
@@ -1651,21 +1537,16 @@ it.each([true, false])(
   'preserves Runtime Responses parsing-error accounting only when reported (usage: %s)',
   async (reported) => {
     const callback = vi.fn();
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: {
-        ...responsesReply,
-        usage: reported ? responsesReply.usage : undefined,
-        output: [
-          {
-            type: 'message',
-            role: 'assistant',
-            content: { type: 'function_call', name: 'lookup', arguments: '{}' },
-          },
-        ],
-      },
-      status: 200,
-      statusText: 'OK',
-      cached: false,
+    mockReply({
+      ...responsesReply,
+      usage: reported ? responsesReply.usage : undefined,
+      output: [
+        {
+          type: 'message',
+          role: 'assistant',
+          content: { type: 'function_call', name: 'lookup', arguments: '{}' },
+        },
+      ],
     });
     const provider = new BedrockRuntimeResponsesProvider('us.xai.grok-4.6', {
       config: {
@@ -1725,12 +1606,9 @@ it('preserves streamed log probabilities for perplexity assertions', async () =>
       ],
     },
   ];
-  vi.mocked(fetchWithCache).mockResolvedValue({
-    data: chunks.map((part) => `data: ${JSON.stringify(part)}\n\n`).join('') + 'data: [DONE]\n\n',
-    status: 200,
-    statusText: 'OK',
-    cached: false,
-  });
+  mockReply(
+    chunks.map((part) => `data: ${JSON.stringify(part)}\n\n`).join('') + 'data: [DONE]\n\n',
+  );
   const provider = new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
     config: { apiKey: 'fixture', stream: true },
   });
@@ -1746,12 +1624,7 @@ it.each(['event: error\n', ''])(
       'data: {"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":"stop"}]}\n\n' +
       event +
       'data: {"type":"error","message":"late failure"}\n\ndata: [DONE]\n\n';
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data,
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    mockReply(data);
     const provider = new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
       config: { apiKey: 'fixture', stream: true },
     });
@@ -1803,12 +1676,9 @@ it('joins legacy function-call deltas before parsing the completed response', as
       ],
     },
   ];
-  vi.mocked(fetchWithCache).mockResolvedValue({
-    data: chunks.map((part) => `data: ${JSON.stringify(part)}\n\n`).join('') + 'data: [DONE]\n\n',
-    status: 200,
-    statusText: 'OK',
-    cached: false,
-  });
+  mockReply(
+    chunks.map((part) => `data: ${JSON.stringify(part)}\n\n`).join('') + 'data: [DONE]\n\n',
+  );
   const provider = new BedrockRuntimeChatProvider('openai.gpt-oss-120b-1:0', {
     config: { apiKey: 'fixture', stream: true },
   });
@@ -2133,12 +2003,7 @@ describe('Runtime Responses terminal stream policy', () => {
     },
   ])('rejects $name before output or callbacks', async ({ events, reported }) => {
     const callback = vi.fn().mockResolvedValue('TOOL_OK');
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: sse(events),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    mockReply(sse(events));
     const provider = new BedrockRuntimeResponsesProvider('us.xai.grok-4.6', {
       config: {
         apiKey: 'fixture',
@@ -2165,12 +2030,7 @@ describe('Runtime Responses terminal stream policy', () => {
   });
 
   it('enforces the policy when passthrough enables streaming', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: sse([delta]),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    mockReply(sse([delta]));
     const provider = new BedrockRuntimeResponsesProvider('us.xai.grok-4.6', {
       config: { apiKey: 'fixture', stream: false, passthrough: { stream: true } },
     });
@@ -2190,12 +2050,7 @@ describe('Runtime Responses terminal stream policy', () => {
           ? { error: { code: 'server_error', message: 'FIXTURE_FAILED' } }
           : {}),
       };
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: sse([{ type: `response.${status}`, response }]),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      });
+      mockReply(sse([{ type: `response.${status}`, response }]));
       const result = await new BedrockRuntimeResponsesProvider('us.xai.grok-4.6', {
         config: {
           apiKey: 'fixture',
@@ -2223,12 +2078,7 @@ describe('Runtime Responses terminal stream policy', () => {
     ['OpenAI', OpenAiResponsesProvider, 'gpt-4.1'],
     ['Mantle', BedrockOpenAiResponsesProvider, 'openai.gpt-5.6-sol'],
   ] as const)('keeps the existing %s delta fallback unchanged', async (_name, Provider, model) => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: sse([delta]),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
+    mockReply(sse([delta]));
     const result = await new Provider(model, {
       config: { apiKey: 'fixture', stream: true },
     }).callApi('hello');

@@ -2578,23 +2578,15 @@ export function getHandlerForModel(
     );
   }
 
-  // Check if it's an inference profile ARN
+  const defaultType = isBedrockErgoProfile(modelName) ? 'ergo' : undefined;
   if (modelName.includes('arn:') && modelName.includes('inference-profile')) {
-    // For inference profiles, use the model type from config to determine handler
-    const inferenceModelType = config?.inferenceModelType;
-
-    if (!inferenceModelType) {
-      if (isBedrockErgoProfile(modelName)) {
-        return BEDROCK_MODEL.OPENAI_COMPAT;
-      }
-      throw new Error(
-        'Inference profile requires inferenceModelType to be specified in config. ' +
-          'Options: claude, ergo, nova, nova2, llama (defaults to v4), llama2, llama3, llama3.1, llama3.2, llama3.3, llama4, mistral, cohere, ai21, titan, deepseek, openai, qwen, xai, zai, minimax, moonshot, nvidia, writer, gemma',
-      );
-    }
-
-    // Map model type to appropriate handler
+    const inferenceModelType = config?.inferenceModelType || defaultType;
     switch (inferenceModelType) {
+      case undefined:
+        throw new Error(
+          'Inference profile requires inferenceModelType to be specified in config. ' +
+            'Options: claude, ergo, nova, nova2, llama (defaults to v4), llama2, llama3, llama3.1, llama3.2, llama3.3, llama4, mistral, cohere, ai21, titan, deepseek, openai, qwen, xai, zai, minimax, moonshot, nvidia, writer, gemma',
+        );
       case 'claude':
         return BEDROCK_MODEL.CLAUDE_MESSAGES;
       case 'nova':
@@ -2751,6 +2743,29 @@ function getInvokeGuardrailMetadata(response: Record<string, unknown>) {
   return action ? { guardrails: { flagged: action === 'INTERVENED' } } : {};
 }
 
+function getBillableInvokeTokens(
+  model: IBedrockModel,
+  tokenUsage: TokenUsage,
+  usage: any,
+  openAiCache: boolean,
+) {
+  const details = usage?.prompt_tokens_details;
+  const cacheReadInputTokens =
+    tokenUsage.completionDetails?.cacheReadInputTokens ??
+    coerceStrToNum(openAiCache ? details?.cached_tokens : usage?.cache_read_input_tokens);
+  const cacheWriteInputTokens =
+    tokenUsage.completionDetails?.cacheCreationInputTokens ??
+    coerceStrToNum(openAiCache ? details?.cache_write_tokens : usage?.cache_creation_input_tokens);
+  // Billing needs uncached input. OpenAI reports a total, while Claude reports it separately.
+  let prompt = tokenUsage.prompt;
+  if (model === BEDROCK_MODEL.CLAUDE_MESSAGES) {
+    prompt = coerceStrToNum(usage?.input_tokens ?? usage?.prompt_tokens);
+  } else if (openAiCache && prompt !== undefined) {
+    prompt = Math.max(prompt - (cacheReadInputTokens ?? 0) - (cacheWriteInputTokens ?? 0), 0);
+  }
+  return { prompt, cacheReadInputTokens, cacheWriteInputTokens };
+}
+
 export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider implements ApiProvider {
   static AWS_BEDROCK_COMPLETION_MODELS = Object.keys(AWS_BEDROCK_MODELS);
 
@@ -2766,13 +2781,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
     // drives handler selection, request params, AND output parsing (e.g. showThinking).
     const mergedConfig: BedrockInvokeModelOptions = { ...this.config, ...context?.prompt.config };
 
-    let model = getHandlerForModel(this.modelName, mergedConfig);
-    if (!model) {
-      logger.warn(
-        `Unknown Amazon Bedrock model: ${this.modelName}. Assuming its API is Claude-like.`,
-      );
-      model = BEDROCK_MODEL.CLAUDE_MESSAGES;
-    }
+    const model = getHandlerForModel(this.modelName, mergedConfig);
     const params = await model.params(mergedConfig, prompt, stop, this.modelName, context?.vars);
 
     const ergo = isBedrockErgoModel(this.modelName, mergedConfig.inferenceModelType);
@@ -2780,8 +2789,8 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       omitErgoUnsupportedFields(params);
     }
     const ergoTier = ergo ? mergedConfig.service_tier : undefined;
-    const grok47 =
-      isBedrockGrokRuntimeProfile(this.modelName) && this.modelName.endsWith('grok-4.7');
+    const grok = isBedrockGrokRuntimeProfile(this.modelName);
+    const grok47 = grok && this.modelName.endsWith('grok-4.7');
     const grokTier = grok47 ? mergedConfig.service_tier : undefined;
     if (grokTier !== undefined) {
       if (grokTier !== 'default' && grokTier !== 'priority' && grokTier !== 'flex') {
@@ -2811,16 +2820,20 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       region,
     })}`;
 
+    const parseOutput = (output: any) => ({
+      ...(ergo && getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)),
+      ...getInvokeGuardrailMetadata(output),
+      output: model.output(mergedConfig, output),
+    });
+
     const cachedResponse = await cache?.get(cacheKey);
     if (cachedResponse) {
       try {
         const output = JSON.parse(cachedResponse as string);
         return {
-          ...(ergo && getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)),
-          output: model.output(mergedConfig, output),
+          ...parseOutput(output),
           tokenUsage: createEmptyTokenUsage(),
           cached: true,
-          ...getInvokeGuardrailMetadata(output),
         };
       } catch {
         logger.warn('Ignoring unreadable Bedrock InvokeModel cache entry');
@@ -2902,32 +2915,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         tokenUsage.numRequests = 1;
       }
 
-      // The cost calculator prices cache reads and writes separately. Claude returns
-      // the uncached count directly, while OpenAI-format prompt totals include both.
-      const usesOpenAiCacheCounts = ergo || isBedrockGrokRuntimeProfile(this.modelName);
-      const cacheReadInputTokens =
-        tokenUsage.completionDetails?.cacheReadInputTokens ??
-        coerceStrToNum(
-          usesOpenAiCacheCounts
-            ? output.usage?.prompt_tokens_details?.cached_tokens
-            : output.usage?.cache_read_input_tokens,
-        );
-      const cacheWriteInputTokens =
-        tokenUsage.completionDetails?.cacheCreationInputTokens ??
-        coerceStrToNum(
-          usesOpenAiCacheCounts
-            ? output.usage?.prompt_tokens_details?.cache_write_tokens
-            : output.usage?.cache_creation_input_tokens,
-        );
-      const billablePromptTokens =
-        model === BEDROCK_MODEL.CLAUDE_MESSAGES
-          ? coerceStrToNum(output.usage?.input_tokens ?? output.usage?.prompt_tokens)
-          : usesOpenAiCacheCounts && tokenUsage.prompt !== undefined
-            ? Math.max(
-                tokenUsage.prompt - (cacheReadInputTokens ?? 0) - (cacheWriteInputTokens ?? 0),
-                0,
-              )
-            : tokenUsage.prompt;
+      const billable = getBillableInvokeTokens(model, tokenUsage, output.usage, ergo || grok);
       const serviceTier = ergo
         ? (response.serviceTier ?? output.service_tier ?? ergoTier)
         : grok47
@@ -2935,21 +2923,19 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
           : undefined;
       const cost = calculateBedrockInvokeModelCost(
         this.modelName,
-        billablePromptTokens,
+        billable.prompt,
         tokenUsage.completion,
-        cacheReadInputTokens,
-        cacheWriteInputTokens,
+        billable.cacheReadInputTokens,
+        billable.cacheWriteInputTokens,
         getBedrockRuntimeBillingRegion(region, this.config.endpoint),
         coerceStrToNum(output.usage?.cache_creation?.ephemeral_1h_input_tokens),
         serviceTier ? { type: serviceTier } : undefined,
       );
 
       const result = {
-        ...(ergo && getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)),
-        output: model.output(mergedConfig, output),
+        ...parseOutput(output),
         tokenUsage,
         cost,
-        ...getInvokeGuardrailMetadata(output),
       };
       if (cache && isCacheEnabled() && result.output != null) {
         try {

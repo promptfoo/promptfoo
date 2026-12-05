@@ -61,7 +61,6 @@ import type {
   ContentBlock,
   ConverseCommandInput,
   ConverseCommandOutput,
-  ConverseStreamCommandInput,
   GuardrailConfiguration,
   GuardrailTrace,
   InferenceConfiguration,
@@ -928,22 +927,13 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       topP = sampling.top_p;
     }
 
-    // Only return config if at least one field is set
-    if (
-      maxTokens !== undefined ||
-      temperature !== undefined ||
-      topP !== undefined ||
-      stopSequences
-    ) {
-      return {
-        ...(maxTokens === undefined ? {} : { maxTokens }),
-        ...(temperature === undefined ? {} : { temperature }),
-        ...(topP === undefined ? {} : { topP }),
-        ...(stopSequences ? { stopSequences } : {}),
-      };
-    }
-
-    return undefined;
+    const config = {
+      ...(maxTokens === undefined ? {} : { maxTokens }),
+      ...(temperature === undefined ? {} : { temperature }),
+      ...(topP === undefined ? {} : { topP }),
+      ...(stopSequences ? { stopSequences } : {}),
+    };
+    return Object.keys(config).length ? config : undefined;
   }
 
   /**
@@ -1197,33 +1187,25 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     };
 
     // Wrap the API call in a span
-    return withGenAISpan(spanContext, () => this.callApiInternal(prompt, context), resultExtractor);
+    return withGenAISpan(
+      spanContext,
+      () => this.callApiInternal(prompt, inferenceConfig, context),
+      resultExtractor,
+    );
   }
 
-  /**
-   * Internal implementation of callApi without tracing wrapper.
-   */
-  private async callApiInternal(
+  private async buildConverseRequest(
     prompt: string,
+    inferenceConfig: InferenceConfiguration | undefined,
     context?: CallApiContextParams,
-  ): Promise<ProviderResponse> {
-    // Parse the prompt into messages
+  ) {
     const { messages, system } = parseConverseMessages(prompt);
-
-    // Build the request
-    const inferenceConfig = this.buildInferenceConfig();
-    const toolConfig = await this.buildToolConfig(
-      context?.vars,
-      context?.prompt?.config as Partial<BedrockConverseOptions> | undefined,
-    );
-    const toolsDisabled = this.isRequestToolsDisabled(context);
-    const guardrailConfig = this.buildGuardrailConfig(context?.prompt?.config);
+    const promptConfig = context?.prompt?.config as Partial<BedrockConverseOptions> | undefined;
+    const toolConfig = await this.buildToolConfig(context?.vars, promptConfig);
+    const guardrailConfig = this.buildGuardrailConfig(promptConfig);
     const additionalModelRequestFields = this.buildAdditionalModelRequestFields(
-      context?.prompt?.config?.reasoning_effort,
+      promptConfig?.reasoning_effort,
     );
-    const betweenToolsThinking =
-      (additionalModelRequestFields as { thinking?: { type?: string } } | undefined)?.thinking
-        ?.type === 'between_tools';
     const performanceConfig = this.buildPerformanceConfig();
     const serviceTier = this.buildServiceTier();
 
@@ -1235,18 +1217,35 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       ...(toolConfig ? { toolConfig } : {}),
       ...(guardrailConfig ? { guardrailConfig } : {}),
       ...(additionalModelRequestFields ? { additionalModelRequestFields } : {}),
-      ...(this.config.additionalModelResponseFieldPaths
-        ? { additionalModelResponseFieldPaths: this.config.additionalModelResponseFieldPaths }
-        : {}),
       ...(performanceConfig ? { performanceConfig } : {}),
       ...(serviceTier ? { serviceTier } : {}),
     };
+    return { converseInput, toolsDisabled: this.isRequestToolsDisabled(context) };
+  }
+
+  private async callApiInternal(
+    prompt: string,
+    inferenceConfig: InferenceConfiguration | undefined,
+    context?: CallApiContextParams,
+  ): Promise<ProviderResponse> {
+    const { converseInput, toolsDisabled } = await this.buildConverseRequest(
+      prompt,
+      inferenceConfig,
+      context,
+    );
+    if (this.config.additionalModelResponseFieldPaths) {
+      converseInput.additionalModelResponseFieldPaths =
+        this.config.additionalModelResponseFieldPaths;
+    }
+    const betweenToolsThinking =
+      (converseInput.additionalModelRequestFields as { thinking?: { type?: string } } | undefined)
+        ?.thinking?.type === 'between_tools';
 
     logger.debug('Calling AWS Bedrock Converse API', {
       modelId: this.modelName,
-      messageCount: messages.length,
-      hasSystem: !!system,
-      hasTools: !!toolConfig,
+      messageCount: converseInput.messages?.length,
+      hasSystem: !!converseInput.system,
+      hasTools: !!converseInput.toolConfig,
       hasThinking: !!this.config.thinking,
     });
 
@@ -1721,44 +1720,20 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       return initErrorResponse;
     }
 
-    // Parse the prompt into messages
-    const { messages, system } = parseConverseMessages(prompt);
-
-    // Build the request (same as non-streaming)
-    const inferenceConfig = this.buildInferenceConfig();
-    const toolConfig = await this.buildToolConfig(
-      context?.vars,
-      context?.prompt?.config as Partial<BedrockConverseOptions> | undefined,
+    const { converseInput, toolsDisabled } = await this.buildConverseRequest(
+      prompt,
+      this.buildInferenceConfig(),
+      context,
     );
-    const toolsDisabled = this.isRequestToolsDisabled(context);
-    const guardrailConfig = this.buildGuardrailConfig(context?.prompt?.config);
-    const additionalModelRequestFields = this.buildAdditionalModelRequestFields(
-      context?.prompt?.config?.reasoning_effort,
-    );
-    const performanceConfig = this.buildPerformanceConfig();
-    const serviceTier = this.buildServiceTier();
-
-    const converseStreamInput: ConverseStreamCommandInput = {
-      modelId: this.modelName,
-      messages,
-      ...(system ? { system } : {}),
-      ...(inferenceConfig ? { inferenceConfig } : {}),
-      ...(toolConfig ? { toolConfig } : {}),
-      ...(guardrailConfig ? { guardrailConfig } : {}),
-      ...(additionalModelRequestFields ? { additionalModelRequestFields } : {}),
-      ...(performanceConfig ? { performanceConfig } : {}),
-      ...(serviceTier ? { serviceTier } : {}),
-    };
-
     logger.debug('Calling AWS Bedrock ConverseStream API', {
       modelId: this.modelName,
-      messageCount: messages.length,
+      messageCount: converseInput.messages?.length,
     });
 
     try {
       const bedrockInstance = await this.getBedrockInstance();
       const { ConverseStreamCommand } = await import('@aws-sdk/client-bedrock-runtime');
-      const command = new ConverseStreamCommand(converseStreamInput);
+      const command = new ConverseStreamCommand(converseInput);
       const response = await bedrockInstance.send(command);
 
       // Collect the full response while also providing a stream
