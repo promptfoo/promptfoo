@@ -26,7 +26,7 @@ import {
 import {
   getProviderEditorKind,
   getVertexResponsesModelIdError,
-  isVertexResponsesId,
+  parseVertexResponsesId,
 } from './providerCatalog';
 import VertexConfiguration from './VertexConfiguration';
 import WebSocketEndpointConfiguration from './WebSocketEndpointConfiguration';
@@ -458,7 +458,7 @@ function ProviderConfigEditor({
         errors.push('Max tokens must be greater than 0');
       }
       if (
-        isVertexResponsesId(provider.id) &&
+        parseVertexResponsesId(provider.id) &&
         provider.config?.max_output_tokens !== undefined &&
         provider.config.max_output_tokens <= 0
       ) {

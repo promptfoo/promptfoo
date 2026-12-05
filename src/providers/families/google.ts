@@ -1,4 +1,4 @@
-import { getVertexResponsesModelFromId } from '../../contracts/providerConfig/vertexResponsesModel';
+import { parseVertexResponsesId } from '../../contracts/providerConfig/vertexResponsesModel';
 
 import type { ProviderFactory } from '../registryTypes';
 
@@ -69,11 +69,11 @@ export const googleProviderFactories: ProviderFactory[] = [
     create: async (providerPath, providerOptions, context) => {
       const splits = providerPath.split(':');
       const firstPart = splits[1];
-      const responsesModel = getVertexResponsesModelFromId(providerPath);
-      if (providerPath === 'vertex:responses' || responsesModel !== undefined) {
+      const responses = parseVertexResponsesId(providerPath, providerOptions.config?.model);
+      if (responses) {
         const id = providerOptions.id ?? providerPath;
         const { VertexResponsesProvider } = await import('../google/responses');
-        return new VertexResponsesProvider(responsesModel ?? providerOptions.config?.model, {
+        return new VertexResponsesProvider(responses.model ?? '', {
           ...providerOptions,
           // A bare route is not a unique runtime identity. Preserve explicit aliases.
           id: id === 'vertex:responses' ? undefined : id,

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { OpenAiResponsesConfigInputSchema } from './openai.js';
 import { JsonObjectInputSchema, ProviderOptionsInputFieldsSchema } from './shared.js';
 import {
-  getVertexResponsesModelFromId,
+  parseVertexResponsesId,
   VERTEX_RESPONSES_SHORTHAND_IDS,
   vertexResponsesModelError,
 } from './vertexResponsesModel.js';
@@ -101,7 +101,7 @@ export const VertexResponsesProviderOptionsInputSchema: z.ZodType<
   ])
   .superRefine(({ id, config }, ctx) => {
     // Draft-07 validates each shape but cannot compare arbitrary sibling values.
-    const selected = id === 'vertex:responses' ? config.model : getVertexResponsesModelFromId(id);
+    const selected = parseVertexResponsesId(id, config?.model)?.model;
     const message = vertexResponsesModelError(selected, config);
     if (message) {
       ctx.addIssue({ code: 'custom', path: ['config'], message });

@@ -1,10 +1,9 @@
-import { getVertexResponsesModelFromId, vertexResponsesModelError } from '@promptfoo/contracts';
+import { parseVertexResponsesId, vertexResponsesModelError } from '@promptfoo/contracts';
 import {
   DEFAULT_BEDROCK_TARGET_ID,
   DEFAULT_GOOGLE_TARGET_ID,
   DEFAULT_OPENAI_TARGET_ID,
   DEFAULT_VERTEX_TARGET_ID,
-  VERTEX_RESPONSES_ID,
 } from '../constants';
 import { DEFAULT_WEBSOCKET_TIMEOUT_MS, DEFAULT_WEBSOCKET_TRANSFORM_RESPONSE } from './consts';
 import { getLocalProviderConfig, getProviderType, isLocalOpenAiProviderType } from './helpers';
@@ -615,22 +614,14 @@ export function isModelProviderId(id: string): boolean {
   return providerCatalog.some((option) => option.tag === 'providers' && option.value === family);
 }
 
-export function isVertexResponsesId(id?: string): boolean {
-  return id === VERTEX_RESPONSES_ID || getVertexResponsesModelFromId(id ?? '') !== undefined;
-}
-
-export function getVertexResponsesModel(
-  id: string,
-  config?: ProviderOptions['config'],
-): string | undefined {
-  return id === VERTEX_RESPONSES_ID ? config?.model : getVertexResponsesModelFromId(id);
-}
+export { parseVertexResponsesId };
 
 export function getVertexResponsesModelIdError(target?: ProviderOptions | null): string | null {
-  if (!target || !isVertexResponsesId(target.id)) {
+  const responses = target && parseVertexResponsesId(target.id, target.config?.model);
+  if (!responses) {
     return null;
   }
-  const model = getVertexResponsesModel(target.id, target.config);
+  const { model } = responses;
   if (typeof model !== 'string' || !model.trim()) {
     return 'Model ID is required';
   }

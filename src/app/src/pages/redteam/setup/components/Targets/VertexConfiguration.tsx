@@ -10,11 +10,7 @@ import {
 import { SetupSection } from '../SetupSection';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
 import ModelTokenLimitField from './ModelTokenLimitField';
-import {
-  getVertexResponsesModel,
-  getVertexResponsesModelIdError,
-  isVertexResponsesId,
-} from './providerCatalog';
+import { getVertexResponsesModelIdError, parseVertexResponsesId } from './providerCatalog';
 
 import type { ProviderOptions } from '../../types';
 
@@ -28,12 +24,13 @@ export default function VertexConfiguration({
   updateCustomTarget,
 }: VertexConfigurationProps) {
   const { id, config } = selectedTarget;
-  const isResponses = isVertexResponsesId(id);
+  const responses = parseVertexResponsesId(id, config?.model);
+  const isResponses = !!responses;
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
   const modelError = getVertexResponsesModelIdError(selectedTarget);
 
   const switchRoute = (nextId: string) => {
-    const nextIsResponses = isVertexResponsesId(nextId);
+    const nextIsResponses = !!parseVertexResponsesId(nextId);
     const { projectId, credentials, keyFilename, googleAuthOptions, scopes } = config ?? {};
     const tokenLimit = isResponses ? config?.max_output_tokens : config?.max_tokens;
     // Retain the Google OAuth identity, but don't copy keys, endpoints, or tools.
@@ -85,7 +82,7 @@ export default function VertexConfiguration({
         beforeModel={apiSelector}
         onModelIdChange={(value) => {
           const nextId = value.trim();
-          if (!isVertexResponsesId(nextId)) {
+          if (!parseVertexResponsesId(nextId)) {
             return false;
           }
           switchRoute(nextId);
@@ -106,23 +103,22 @@ export default function VertexConfiguration({
           </Label>
           <Input
             id="model-id"
-            value={getVertexResponsesModel(id, config) ?? ''}
+            value={responses?.model ?? ''}
             placeholder="gpt-6-luna"
             aria-invalid={Boolean(modelError)}
             aria-describedby={modelError ? 'vertex-model-error' : 'vertex-responses-model-help'}
             onChange={(event) => {
               const value = event.target.value.trim();
-              const modelFromId = getVertexResponsesModel(value);
-              const model = modelFromId ?? value;
+              const modelFromId = parseVertexResponsesId(value)?.model;
               if (id === VERTEX_RESPONSES_ID) {
-                updateCustomTarget('model', model);
+                updateCustomTarget('model', modelFromId ?? value);
               } else {
                 if (config?.model !== undefined) {
                   updateCustomTarget('model', undefined);
                 }
                 updateCustomTarget(
                   'id',
-                  modelFromId === undefined ? VERTEX_RESPONSES_PREFIX + model : value,
+                  modelFromId === undefined ? VERTEX_RESPONSES_PREFIX + value : value,
                 );
               }
             }}

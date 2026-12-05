@@ -156,20 +156,21 @@ vi.mock('../../src/redteam/remoteGeneration', async (importOriginal) => {
 describe('Provider Registry', () => {
   describe('Google Cloud OpenAI Responses', () => {
     it.each([
-      'gpt-6.2-astra',
-      'gpt-6.2-sol',
-      'gpt-6.1-sol',
-      'gpt-6.1-terra',
-      'gpt-6-luna',
-      'gpt-6-astra',
-    ])('uses Vertex Responses for the %s shorthand and preserves its ID', async (model) => {
-      const id = `vertex:${model}`;
+      ['vertex:gpt-6.2-astra'],
+      ['vertex:gpt-6.2-sol'],
+      ['vertex:gpt-6.1-sol'],
+      ['vertex:gpt-6.1-terra'],
+      ['vertex:gpt-6-luna'],
+      ['vertex:gpt-6-astra'],
+      ['vertex:gpt-6-luna', 'Google preview'],
+      ['vertex:responses:gpt-6-luna', 'Google preview'],
+    ])('uses Vertex Responses for %s and preserves its identity', async (id, alias) => {
       const provider = await loadApiProvider(id, {
-        env: { GOOGLE_CLOUD_PROJECT: 'test-project' },
+        options: { id: alias, config: { projectId: 'test-project' } },
       });
       expect(provider.constructor.name).toBe('VertexResponsesProvider');
-      expect(provider.id()).toBe(id);
-      expect(provider).toHaveProperty('modelName', model);
+      expect(provider.id()).toBe(alias ?? id);
+      expect(provider).toHaveProperty('modelName', id.split(':').at(-1));
     });
 
     it.each([
@@ -181,18 +182,6 @@ describe('Provider Registry', () => {
       const provider = await loadApiProvider(id);
       expect(provider.constructor.name).toBe('VertexChatProvider');
     });
-
-    it.each(['vertex:responses:gpt-6-luna', 'vertex:gpt-6-luna'])(
-      'preserves the model and custom ID for %s',
-      async (id) => {
-        const provider = await loadApiProvider(id, {
-          options: { id: 'Google preview', config: { projectId: 'test-project' } },
-        });
-        expect(provider.constructor.name).toBe('VertexResponsesProvider');
-        expect(provider.id()).toBe('Google preview');
-        expect(provider).toHaveProperty('modelName', 'gpt-6-luna');
-      },
-    );
 
     it('normalizes configured models to distinct runtime IDs and preserves labels', async () => {
       const providers = await loadApiProviders(

@@ -8,13 +8,16 @@ export const VERTEX_RESPONSES_SHORTHAND_IDS = [
   'vertex:gpt-6-astra',
 ] as const;
 
-/** Extract the model from a Vertex Responses ID that includes it. */
-export function getVertexResponsesModelFromId(id: string): string | undefined {
+/** Resolve explicit and shorthand IDs, including bare routes awaiting config.model. */
+export function parseVertexResponsesId(id = '', configuredModel?: string) {
+  if (id === 'vertex:responses') {
+    return { model: configuredModel };
+  }
   if (id.startsWith('vertex:responses:')) {
-    return id.slice('vertex:responses:'.length);
+    return { model: id.slice('vertex:responses:'.length) };
   }
   if (VERTEX_RESPONSES_SHORTHAND_IDS.some((shorthand) => id === shorthand)) {
-    return id.slice('vertex:'.length);
+    return { model: id.slice('vertex:'.length) };
   }
   return undefined;
 }
