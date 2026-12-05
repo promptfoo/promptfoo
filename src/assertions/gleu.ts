@@ -10,7 +10,7 @@ function tokenizeForGleu(text: string): string[] {
     .split(/\s+/)
     .map((word) => {
       let end = word.length;
-      while (end > 0 && word[end - 1] === '.') {
+      while (end > 0 && '.。．'.includes(word[end - 1])) {
         end--;
       }
       return word.slice(0, end);

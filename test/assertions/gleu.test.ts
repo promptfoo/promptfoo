@@ -20,6 +20,14 @@ describe('GLEU score calculation', () => {
     expect(score).toBeGreaterThan(0.95);
   });
 
+  it.each(['。', '．', '.。．'])('normalizes trailing full stops %s in either text', (suffix) => {
+    const sentence = '北京今天下雨';
+    expect(calculateGleuScore(sentence + suffix, [sentence])).toBe(1);
+    expect(calculateGleuScore(sentence, [sentence + suffix])).toBe(1);
+    expect(calculateGleuScore(suffix, [suffix])).toBe(0);
+    expect(calculateGleuScore('北京。今天下雨', [sentence])).toBe(0);
+  });
+
   it('removes long trailing period runs without changing the score', () => {
     const trailingPeriods = '.'.repeat(50_000);
 
