@@ -909,6 +909,70 @@ describe('evaluatorHelpers', () => {
       expect(resolveVariables(variables)).toEqual(expected);
     });
 
+    it('should resolve placeholders nested inside object and array values', () => {
+      const variables = {
+        file_content: 'REPORT-BODY',
+        reporting_period: {
+          previous: { report: '{{ file_content }}' },
+          tags: ['quarterly', '{{file_content}}'],
+        },
+      };
+      expect(resolveVariables(variables)).toEqual({
+        file_content: 'REPORT-BODY',
+        reporting_period: {
+          previous: { report: 'REPORT-BODY' },
+          tags: ['quarterly', 'REPORT-BODY'],
+        },
+      });
+    });
+
+    it('should follow reference chains across nesting levels', () => {
+      const variables = {
+        period: '2024-02-15',
+        reporting_period: { previous: { period: '{{ outer }}' } },
+        outer: '{{ period }}',
+      };
+      expect(resolveVariables(variables)).toEqual({
+        period: '2024-02-15',
+        reporting_period: { previous: { period: '2024-02-15' } },
+        outer: '2024-02-15',
+      });
+    });
+
+    it('should leave nested placeholders that reference unknown variables untouched', () => {
+      const variables = {
+        reporting_period: { previous: { report: '{{ missing }}' } },
+      };
+      expect(resolveVariables(variables)).toEqual({
+        reporting_period: { previous: { report: '{{ missing }}' } },
+      });
+    });
+
+    it('should not render conversation history nested in a variable', () => {
+      const variables = {
+        name: 'John',
+        history: {
+          _conversation: [{ role: 'assistant', content: 'say {{ name }}' }],
+          summary: '{{ name }}',
+        },
+      };
+      expect(resolveVariables(variables)).toEqual({
+        name: 'John',
+        history: {
+          _conversation: [{ role: 'assistant', content: 'say {{ name }}' }],
+          summary: 'John',
+        },
+      });
+    });
+
+    it('should not recurse forever on self-referencing variables', () => {
+      const cyclic: Record<string, VarValue> = { label: '{{ name }}' };
+      cyclic.self = cyclic;
+      const variables = { name: 'John', cyclic };
+      const result = resolveVariables(variables);
+      expect(result.cyclic).toMatchObject({ label: 'John' });
+    });
+
     it.each(['ordinary text', '$$', '$&', '$`', "$'"])(
       'should insert %s literally into repeated placeholders',
       (price) => {
