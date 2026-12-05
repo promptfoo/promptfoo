@@ -72,6 +72,17 @@ describe('processCsvPrompts', () => {
     ]);
   });
 
+  it('should strip the UTF-8 BOM from a headerless single-column CSV', async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue('\uFEFFExplain photosynthesis\nExplain gravity');
+
+    const result = await processCsvPrompts('prompts.csv', {});
+
+    expect(result).toEqual([
+      { raw: 'Explain photosynthesis', label: 'Prompt 1 - Explain photosynthesis' },
+      { raw: 'Explain gravity', label: 'Prompt 2 - Explain gravity' },
+    ]);
+  });
+
   it('should process a two column CSV with prompt and label', async () => {
     const csvContent = dedent`
       prompt,label
