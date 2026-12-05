@@ -329,10 +329,6 @@ const config: Config = {
               to: 'https://www.promptfoo.dev/models/',
             },
             {
-              label: 'Language Model Security DB',
-              to: 'https://www.promptfoo.dev/lm-security-db/',
-            },
-            {
               label: 'Running Benchmarks',
               to: '/docs/guides/censored-vs-uncensored-ollama/',
             },
