@@ -63,7 +63,7 @@ providers:
       apiKey: your_api_key_here
 ```
 
-**Note:** Avoid hardcoding API keys in configuration files that might be committed to version control. Promptfoo reads the key from your environment automatically.
+**Note:** Avoid hardcoding API keys in configuration files that might be committed to version control. The API key is automatically detected from the `GOOGLE_API_KEY` environment variable, so you typically don't need to specify it in the config.
 
 If you need to explicitly reference an environment variable in your config, use Nunjucks template syntax:
 
