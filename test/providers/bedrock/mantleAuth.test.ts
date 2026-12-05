@@ -12,6 +12,7 @@ import {
   BedrockGptOssResponsesProvider,
   createBedrockOpenAiResponsesProvider,
 } from '../../../src/providers/bedrock/openaiResponses';
+import { loadApiProvider } from '../../../src/providers/index';
 import { mockProcessEnv } from '../../util/utils';
 
 import type { FetchOptions } from '../../../src/util/fetch/types';
@@ -269,12 +270,24 @@ describe('Bedrock Mantle request authentication', () => {
     },
   );
 
-  it('reports Bedrock GPT OSS Responses usage cost', async () => {
-    const result = await createBedrockOpenAiResponsesProvider('openai.gpt-oss-120b', {
-      config: { region: 'us-east-1' },
-    }).callApi('hello');
-    expect(result.cost).toBeGreaterThan(0);
-  });
+  it.each(['openai.gpt-oss-20b', 'openai.gpt-oss-120b'])(
+    'sends a bare %s request to Mantle Responses with the provider region and AWS credentials',
+    async (model) => {
+      const id = `bedrock:${model}`;
+      const provider = await loadApiProvider(id, {
+        env: { AWS_BEDROCK_REGION: 'us-east-1' },
+        options: { env: { AWS_REGION: 'us-west-2' } },
+      });
+      const result = await provider.callApi('hello');
+      expect(provider.id()).toBe(id);
+      expect(result.output).toBe('Paris');
+      expect(result.cost).toBeGreaterThan(0);
+      const [url, init] = vi.mocked(fetchWithCache).mock.calls[0];
+      expect(url).toBe('https://bedrock-mantle.us-west-2.api.aws/v1/responses');
+      expect(JSON.parse(init?.body as string).model).toBe(model);
+      expect(sentHeaders[0].get('authorization')).toBe('Bearer generated-token');
+    },
+  );
 
   it('honors explicit GPT OSS token pricing', async () => {
     const provider = createBedrockOpenAiResponsesProvider('openai.gpt-oss-120b', {
