@@ -971,7 +971,11 @@ export function prepareTextInteraction(
       model,
       input,
       ...(systemInstruction && { system_instruction: systemInstruction }),
-      generation_config: generationConfig,
+      // Keep the normalized request (and therefore its cache identity) independent
+      // of the order in which the author supplied generation settings.
+      generation_config: Object.fromEntries(
+        Object.entries(generationConfig).sort(([left], [right]) => left.localeCompare(right)),
+      ),
       store,
       ...(previousId && { previous_interaction_id: previousId }),
     },

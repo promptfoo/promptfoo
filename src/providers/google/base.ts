@@ -344,9 +344,6 @@ export abstract class GoogleGenericProvider implements ApiProvider {
     nativeEndpoint: boolean,
     context?: CallApiContextParams,
   ) {
-    if (!this.preferInteractions) {
-      return undefined;
-    }
     // GenerateContent exposes safety ratings that guardrails assertions inspect.
     const test = context?.test as AtomicTestCase | undefined;
     const needsRatings = test?.assert?.some((assertion) =>
@@ -355,6 +352,7 @@ export abstract class GoogleGenericProvider implements ApiProvider {
       ),
     );
     if (
+      this.preferInteractions &&
       nativeEndpoint &&
       !needsRatings &&
       !config.streaming &&
@@ -381,6 +379,7 @@ export abstract class GoogleGenericProvider implements ApiProvider {
       config.previousInteractionId ||
       config.store === true ||
       config.passthrough?.previous_interaction_id ||
+      config.passthrough?.previousInteractionId ||
       config.passthrough?.store === true
     ) {
       return {

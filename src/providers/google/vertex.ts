@@ -1,4 +1,4 @@
-import { createHmac } from 'crypto';
+import { createHmac, randomUUID } from 'crypto';
 
 import { getCache, isCacheEnabled } from '../../cache';
 import cliState from '../../cliState';
@@ -41,7 +41,6 @@ import {
   calculateGoogleCostFromUsage,
   collectGroundingMetadata,
   collectThoughtSignatures,
-  createAuthCacheDiscriminator,
   formatCandidateContents,
   geminiFormatAndSystemInstructions,
   getCandidate,
@@ -669,22 +668,35 @@ export class VertexChatProvider extends GoogleGenericProvider {
     return hasApiKey && !explicitlyDisabled && !hasOAuthConfig;
   }
 
-  /** Scope stateless Interactions replays to the caller's project and credentials. */
-  private async getInteractionCacheScope(): Promise<string | undefined> {
+  #interactionCacheNamespace = randomUUID();
+  #lastExpressKey?: string;
+
+  /** Persist a stable identity only when Google exposes the account. */
+  private async getInteractionCacheScope() {
     if (this.isExpressMode()) {
-      return createAuthCacheDiscriminator(await this.getAuthHeaders());
+      const apiKey = this.getApiKey();
+      if (this.#lastExpressKey !== apiKey) {
+        this.#interactionCacheNamespace = randomUUID();
+        this.#lastExpressKey = apiKey;
+      }
+      return this.#interactionCacheNamespace;
     }
     try {
       const client = await this.getClientWithCredentials();
       const project = await this.getProjectId();
-      const headers = await client.getRequestHeaders();
-      if (headers.has('authorization')) {
-        return `${project}:${createAuthCacheDiscriminator(Object.fromEntries(headers.entries()))}`;
-      }
+      return {
+        project,
+        account:
+          typeof client.email === 'string' && client.email.includes('@')
+            ? client.email
+            : this.#interactionCacheNamespace,
+        subject: client.subject,
+        quotaProject: client.quotaProjectId,
+      };
     } catch {
-      // An auth client may only expose request(). Let it authenticate the POST.
+      // Let the request path report project or client initialization errors.
+      return undefined;
     }
-    return undefined;
   }
 
   async callGeminiApi(

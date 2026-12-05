@@ -398,7 +398,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
       if (interaction) {
         headers['Api-Revision'] = '2026-05-20';
       }
-      const authDiscriminator = createAuthCacheDiscriminator(headers);
+      const authDiscriminator = interaction ? undefined : createAuthCacheDiscriminator(headers);
       const response = await fetchWithCache(
         endpoint,
         {

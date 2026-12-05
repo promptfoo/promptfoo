@@ -250,6 +250,8 @@ describe('Google provider factories', () => {
     it.each([
       ['google:gemini-3.8-flash', { previousInteractionId: 'parent', streaming: true }],
       ['vertex:gemini-4-argon', { store: true, responseSchema: { type: 'OBJECT' } }],
+      ['google:chat:gemini-3.8-flash', { previousInteractionId: 'parent' }],
+      ['vertex:chat:gemini-4-argon', { store: true }],
     ] as const)('rejects incompatible stored turns before sending %s', async (id, overrides) => {
       const provider = await loadApiProvider(id, {
         options: { config: { ...config, ...overrides } },
@@ -288,6 +290,49 @@ describe('Google provider factories', () => {
       });
       expect(result.guardrails).toMatchObject({ flagged: true, flaggedInput: true });
       expect(vi.mocked(fetchUtil.fetchWithProxy).mock.calls[0][0]).toMatch(/:generateContent$/);
+    });
+
+    it('scopes cached Vertex interactions to the project and account', async () => {
+      vi.spyOn(cache, 'isCacheEnabled').mockReturnValue(true);
+      vi.spyOn(cache, 'getCache').mockReturnValue(
+        new Map() as unknown as ReturnType<typeof cache.getCache>,
+      );
+      const request = vi.fn().mockResolvedValue({ data: interaction });
+      const run = async (projectId: string, email: string) => {
+        vi.mocked(googleUtil.getGoogleClient).mockResolvedValue({
+          client: { email, request },
+          projectId,
+        });
+        const provider = await loadApiProvider('vertex:gemini-3.8-flash', {
+          options: { config: { projectId, expressMode: false } },
+        });
+        return provider.callApi('hello');
+      };
+      expect((await run('first', 'reader@example.com')).cached).toBe(false);
+      expect((await run('first', 'reader@example.com')).cached).toBe(true);
+      expect((await run('second', 'reader@example.com')).cached).toBe(false);
+      expect((await run('first', 'editor@example.com')).cached).toBe(false);
+      expect(request).toHaveBeenCalledTimes(3);
+    });
+
+    it('scopes Express replays to the provider instance and current configured key', async () => {
+      vi.spyOn(cache, 'isCacheEnabled').mockReturnValue(true);
+      vi.spyOn(cache, 'getCache').mockReturnValue(
+        new Map() as unknown as ReturnType<typeof cache.getCache>,
+      );
+      vi.mocked(fetchUtil.fetchWithProxy).mockImplementation(async () =>
+        Response.json(interaction),
+      );
+      const load = () =>
+        loadApiProvider('vertex:gemini-3.8-flash', { options: { config: { ...config } } });
+      const first = await load();
+      expect((await first.callApi('hello')).cached).toBe(false);
+      expect((await first.callApi('hello')).cached).toBe(true);
+      const second = await load();
+      expect((await second.callApi('hello')).cached).toBe(false);
+      (first as VertexChatProvider).config.apiKey = 'another';
+      expect((await first.callApi('hello')).cached).toBe(false);
+      expect(fetchUtil.fetchWithProxy).toHaveBeenCalledTimes(3);
     });
 
     it('preserves the GenerateContent route on a gateway', async () => {
