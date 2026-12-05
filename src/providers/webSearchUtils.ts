@@ -8,7 +8,7 @@ import {
   hasResponsesSearchTool,
   isChatSearchModel,
   isCodexSearchEnabled,
-} from './searchCapabilities';
+} from './nativeSearch';
 
 import type { ApiProvider } from '../types/index';
 

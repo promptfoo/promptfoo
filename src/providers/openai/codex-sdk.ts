@@ -32,8 +32,8 @@ import { resolveAgenticWorkingDir } from '../agentic-utils';
 import { AgenticRunQueue, createAbortError } from '../agenticRunQueue';
 import { assertIsolatedWorkingDir, clearRepositoryEnv } from '../agentWorkspace';
 import { resolveProviderApiKey } from '../credentials';
+import { isCodexSearchEnabled } from '../nativeSearch';
 import { providerRegistry } from '../providerRegistry';
-import { isCodexSearchEnabled } from '../searchCapabilities';
 import { calculateOpenAIUsageCostFromTokenUsage } from './billing';
 import {
   cliState,

@@ -8,6 +8,7 @@ import {
 } from '../../util/index';
 import invariant from '../../util/invariant';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
+import { hasResponsesSearchTool } from '../nativeSearch';
 import { hasUnpricedAzureResponsesToolUsage } from '../openai/billing';
 import {
   applyGpt6RequestRules,
@@ -17,7 +18,6 @@ import {
 } from '../openai/gpt6';
 import { flattenResponseTool } from '../openai/util';
 import { ResponsesProcessor } from '../responses/index';
-import { hasResponsesSearchTool } from '../searchCapabilities';
 import { getRequestTimeoutMs, LONG_RUNNING_MODEL_TIMEOUT_MS } from '../shared';
 import { AzureGenericProvider } from './generic';
 import { calculateAzureCost } from './util';

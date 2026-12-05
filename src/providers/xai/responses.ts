@@ -9,11 +9,11 @@ import {
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
+import { hasResponsesSearchTool } from '../nativeSearch';
 import { getOpenAiEffectiveServiceTier } from '../openai/util';
 import { ResponsesProcessor } from '../responses/index';
 import { normalizeResponsesInput } from '../responses/input';
 import { readResponsesStream } from '../responses/stream';
-import { hasResponsesSearchTool } from '../searchCapabilities';
 import { getRequestTimeoutMs } from '../shared';
 import {
   assertXAIServiceTier,
