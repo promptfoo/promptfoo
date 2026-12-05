@@ -122,9 +122,14 @@ export class LlamaProvider implements ApiProvider {
 
     const errorMessage = extractLlamaErrorMessage(data);
     if (status < 200 || status >= 300) {
+      const rawData: unknown = data;
       const detail =
         errorMessage ??
-        (typeof data === 'string' ? data.trim() : data == null ? '' : JSON.stringify(data));
+        (typeof rawData === 'string'
+          ? rawData.trim()
+          : rawData == null
+            ? ''
+            : JSON.stringify(rawData));
       return {
         error: `API error: ${status} ${statusText}${detail ? `: ${detail}` : ''}`,
       };
