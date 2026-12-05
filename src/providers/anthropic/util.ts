@@ -782,27 +782,43 @@ function processAnthropicImageContent(content: any[]): any[] {
   });
 }
 
-export function parseMessages(messages: string): {
+const conversationRoles = new Set(['system', 'developer', 'user', 'assistant', 'tool']);
+
+function readConversation(prompt: string) {
+  const value = parseChatPrompt<unknown>(prompt, undefined);
+  if (!Array.isArray(value) || !value.some((turn) => turn?.role)) {
+    return undefined;
+  }
+  const valid = value.every((turn) => {
+    if (!turn?.role) {
+      return Boolean(turn?.thinking);
+    }
+    return (
+      conversationRoles.has(turn.role) &&
+      ('content' in turn || 'tool_calls' in turn || 'tool_call_id' in turn)
+    );
+  });
+  return valid ? value : undefined;
+}
+
+export function parseMessages(
+  messages: string,
+  options?: { strictYaml: boolean },
+): {
   system?: Anthropic.TextBlockParam[];
   extractedMessages: Anthropic.MessageParam[];
   thinking?: Anthropic.ThinkingConfigParam;
+  error?: string;
 } {
   let parsed;
   try {
-    parsed = parseChatPrompt<unknown>(messages, undefined);
-  } catch {
-    // Fall through to the historical role syntax and plain text.
+    parsed = readConversation(messages);
+  } catch (err) {
+    if (options?.strictYaml && messages.trimStart().startsWith('- role:')) {
+      return { error: (err as Error).message, extractedMessages: [] };
+    }
   }
-  if (
-    Array.isArray(parsed) &&
-    parsed.some((msg) => msg?.role) &&
-    parsed.every((msg) =>
-      msg?.role
-        ? ['system', 'developer', 'user', 'assistant', 'tool'].includes(msg.role) &&
-          ('content' in msg || 'tool_calls' in msg || 'tool_call_id' in msg)
-        : Boolean(msg?.thinking),
-    )
-  ) {
+  if (parsed) {
     const extractedMessages: Anthropic.MessageParam[] = [];
     const systemMessages = parsed.filter(
       (msg) => msg.role === 'system' || msg.role === 'developer',

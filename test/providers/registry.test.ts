@@ -1537,17 +1537,17 @@ describe('Provider Registry', () => {
     });
 
     it.each([
-      ['messages:my-gateway:rev1', 'messages:my-gateway:rev1'],
-      ['messages:claude-sonnet-5', 'claude-sonnet-5'],
-      ['messages:claude-2.1:v1', 'messages:claude-2.1:v1'],
-      ['messages:claude-code', 'messages:claude-code'],
-      ['messages:claude-agent-sdk:custom', 'messages:claude-agent-sdk:custom'],
-      ['messages:claude-code-next', 'messages:claude-code-next'],
-      ['completion:claude-future', 'completion:claude-future'],
-      ['completion:claude-2.0:v1', 'claude-2.0:v1'],
-    ])('reloads the same Anthropic adapter and model for %s', async (route, canonical) => {
+      { route: 'messages:my-gateway:rev1' },
+      { route: 'messages:claude-sonnet-5', shorthand: 'claude-sonnet-5' },
+      { route: 'messages:claude-2.1:v1' },
+      { route: 'messages:claude-code' },
+      { route: 'messages:claude-agent-sdk:custom' },
+      { route: 'messages:claude-code-next' },
+      { route: 'completion:claude-future' },
+      { route: 'completion:claude-2.0:v1', shorthand: 'claude-2.0:v1' },
+    ])('reloads the same Anthropic adapter and model for $route', async ({ route, shorthand }) => {
       const provider = await loadApiProvider(`anthropic:${route}`);
-      expect(provider.id()).toBe(`anthropic:${canonical}`);
+      expect(provider.id()).toBe(`anthropic:${shorthand ?? route}`);
       const reloaded = await loadApiProvider(provider.id());
       expect(reloaded.constructor).toBe(provider.constructor);
       expect(reloaded).toHaveProperty('modelName', route.slice(route.indexOf(':') + 1));
