@@ -1569,6 +1569,29 @@ describe('resolveConfigs', () => {
     expect(cliState.basePath).toBe(path.resolve(path.dirname('config.json')));
   });
 
+  it.each([
+    [undefined, undefined, 'configured.json'],
+    ['', undefined, 'configured.json'],
+    ['top-level.json', undefined, 'top-level.json'],
+    ['top-level.json', 'cli.json', 'cli.json'],
+  ])('resolves outputPath %j and CLI output %j to %s', async (outputPath, cli, expected) => {
+    vi.mocked(fs.existsSync).mockReturnValue(true);
+    vi.mocked(fs.readFileSync).mockReturnValue(
+      JSON.stringify({
+        prompts: ['Hello'],
+        providers: ['echo'],
+        outputPath,
+        commandLineOptions: { output: ['configured.json'] },
+      }),
+    );
+    vi.mocked(globSync).mockReturnValue(['config.json']);
+    const { config } = await resolveConfigs(
+      { config: ['config.json'], output: cli ? [cli] : undefined },
+      {},
+    );
+    expect(config.outputPath).toEqual([expected]);
+  });
+
   it('should include YAML location when an inline test references a missing prompt', async () => {
     const configText = [
       'providers:',
