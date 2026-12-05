@@ -501,13 +501,22 @@ export async function synthesize({
     progressBar.increment();
   }
   // Determine which dimensions should be objectively answered with python. If so, generate the python.
-  providerModel.config = {
-    maxTokens: 3000,
-  };
+  // Providers loaded specifically for synthesis may read maxTokens directly.
+  // Keep automatic providers' shared settings (including storage and routing) intact.
+  if (provider !== undefined) {
+    providerModel.config = { ...providerModel.config, maxTokens: 3000, response_format: undefined };
+  }
   const assertions = await Promise.all(
     questions.map(async (q) => {
       const pythonConvertPrompt = convertQuestionToPythonPrompt(prompts, q.question);
-      const resp = await providerModel.callApi(pythonConvertPrompt);
+      const resp = await providerModel.callApi(pythonConvertPrompt, {
+        prompt: {
+          raw: pythonConvertPrompt,
+          label: 'Convert assertion to Python',
+          config: { response_format: undefined, maxTokens: 3000 },
+        },
+        vars: {},
+      });
       const output: string = resp.output;
       if (progressBar) {
         progressBar.increment();
