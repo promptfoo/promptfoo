@@ -844,14 +844,14 @@ export function getXAIRequestOption(
     if (
       index === 0 &&
       raw &&
-      keys.some((name) => Object.hasOwn(raw, name)) &&
-      keys.some((name) => config && Object.hasOwn(config, name))
+      keys.some((name) => Object.prototype.hasOwnProperty.call(raw, name)) &&
+      keys.some((name) => config && Object.prototype.hasOwnProperty.call(config, name))
     ) {
       throw new XAIRequestConfigError(
         `xAI received ${keys.join('/')} in both test options and test passthrough; use one location`,
       );
     }
-    if (config && Object.hasOwn(config, 'passthrough')) {
+    if (config && Object.prototype.hasOwnProperty.call(config, 'passthrough')) {
       passthroughReplaced = true;
     }
     for (const source of [raw, config]) {
@@ -860,7 +860,7 @@ export function getXAIRequestOption(
       }
       const name = keys.find(
         (key) =>
-          Object.hasOwn(source, key) &&
+          Object.prototype.hasOwnProperty.call(source, key) &&
           (keys.length === 1 || keys[0] === 'reasoning' || source[key] != null),
       );
       if (!name) {
