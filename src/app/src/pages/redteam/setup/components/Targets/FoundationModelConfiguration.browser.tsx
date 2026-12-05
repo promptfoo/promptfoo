@@ -724,7 +724,7 @@ it('configures OpenAI Responses from the Vertex form without carrying over other
       region: 'global',
       ...googleAuth,
       projectId: 'another-preview-project',
-      max_tokens: 48,
+      maxOutputTokens: 48,
     },
   });
 });
@@ -747,6 +747,89 @@ it('reopens and edits the canonical output token cap on a saved Vertex Responses
   expect(JSON.parse((await saved.element()).textContent ?? '{}')).toEqual({
     id: 'vertex:responses:gpt-6-luna',
     config: { max_output_tokens: 64, projectId: 'preview-project' },
+  });
+});
+
+it.each(['google:gemini-3.8-flash', 'vertex:gemini-3.8-flash'])(
+  'reopens a legacy cap on %s and writes the native field',
+  async (id) => {
+    renderEditor({ id, config: { max_tokens: 48 } });
+    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    const cap = page.getByLabelText('Max Output Tokens');
+    await expect.element(cap).toHaveValue(48);
+    await cap.fill('123');
+    const saved = page.getByTestId('saved-target');
+    expect(JSON.parse((await saved.element()).textContent ?? '{}')).toEqual({
+      id,
+      config: { maxOutputTokens: 123 },
+    });
+  },
+);
+
+it('edits and clears an imported Gemini cap in the effective generation config', async () => {
+  const id = 'google:interactions:gemini-4-argon';
+  renderEditor({
+    id,
+    config: {
+      max_tokens: 12,
+      maxOutputTokens: 24,
+      generationConfig: { maxOutputTokens: 48, seed: 5 },
+      passthrough: { generation_config: { max_output_tokens: 96, thinking_level: 'low' } },
+    },
+  });
+  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  const cap = page.getByLabelText('Max Output Tokens');
+  const saved = page.getByTestId('saved-target');
+  await expect.element(cap).toHaveValue(96);
+  await cap.fill('123');
+  expect(JSON.parse((await saved.element()).textContent ?? '{}')).toEqual({
+    id,
+    config: {
+      generationConfig: { seed: 5 },
+      passthrough: { generation_config: { max_output_tokens: 123, thinking_level: 'low' } },
+    },
+  });
+  await cap.clear();
+  await expect.element(cap).toHaveValue(null);
+  expect(JSON.parse((await saved.element()).textContent ?? '{}')).toEqual({
+    id,
+    config: {
+      generationConfig: { seed: 5 },
+      passthrough: { generation_config: { thinking_level: 'low' } },
+    },
+  });
+});
+
+it('preserves an imported Gemini cap when switching Vertex APIs and edits the Vertex host', async () => {
+  const id = 'vertex:gemini-3.8-flash';
+  renderEditor({
+    id,
+    config: {
+      max_tokens: 48,
+      generationConfig: { maxOutputTokens: 123 },
+      apiHost: 'original.example.com',
+    },
+  });
+  const route = page.getByLabelText('Vertex AI API');
+  const advanced = page.getByRole('button', { name: /Advanced Configuration/ });
+  const cap = page.getByLabelText('Max Output Tokens');
+  await advanced.click();
+  await expect.element(cap).toHaveValue(123);
+  const host = page.getByLabelText('API Host');
+  await expect.element(host).toHaveValue('original.example.com');
+  await host.fill('https://proxy.example.com/');
+  const saved = page.getByTestId('saved-target');
+  expect(JSON.parse((await saved.element()).textContent ?? '{}').config.apiHost).toBe(
+    'proxy.example.com',
+  );
+  await route.selectOptions('responses');
+  await advanced.click();
+  await expect.element(cap).toHaveValue(123);
+  await cap.fill('124');
+  await route.selectOptions('vertex');
+  expect(JSON.parse((await saved.element()).textContent ?? '{}')).toEqual({
+    id,
+    config: { region: 'global', maxOutputTokens: 124 },
   });
 });
 

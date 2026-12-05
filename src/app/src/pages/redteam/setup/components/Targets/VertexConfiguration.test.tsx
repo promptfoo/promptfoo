@@ -85,7 +85,7 @@ describe('VertexConfiguration', () => {
     await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'vertex');
     expect(savedTarget()).toEqual({
       id: 'vertex:gemini-3.8-flash',
-      config: { ...shared, region: 'global', max_tokens: 48 },
+      config: { ...shared, region: 'global', maxOutputTokens: 48 },
     });
   });
 

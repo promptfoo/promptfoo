@@ -27,6 +27,7 @@ import {
 } from '../constants';
 import { SetupSection } from '../SetupSection';
 import BedrockAuthentication from './BedrockAuthentication';
+import { getGeminiTokenLimit, isGeminiTarget, withGeminiTokenLimit } from './editGeminiTokenLimit';
 import ModelTokenLimitField from './ModelTokenLimitField';
 
 import type { ProviderOptions } from '../../types';
@@ -68,6 +69,7 @@ function resolveTokenLimit(
   const openAiField = mode ? undefined : getOpenAiTokenLimitField(modelId, config);
   const key =
     openAiField ??
+    (isGeminiTarget(modelId) ? 'maxOutputTokens' : undefined) ??
     (mode === 'responses' || mode === 'runtime-responses'
       ? 'max_output_tokens'
       : mode === 'runtime-chat' || (mode === 'invoke' && modelId.includes('openai.gpt-oss'))
@@ -77,9 +79,11 @@ function resolveTokenLimit(
   const fields =
     mode === 'converse'
       ? ['maxTokens', 'max_tokens']
-      : openAiField || key === 'max_completion_tokens'
-        ? [key, 'max_tokens']
-        : [key];
+      : key === 'maxOutputTokens'
+        ? [key, 'max_tokens', 'max_output_tokens']
+        : openAiField || key === 'max_completion_tokens'
+          ? [key, 'max_tokens']
+          : [key];
   // Match Converse's nullish fallback without changing explicit null on the other APIs.
   const source = fields.find((field) =>
     mode === 'converse' ? config?.[field] != null : config?.[field] !== undefined,
@@ -204,7 +208,7 @@ const FoundationModelConfiguration = ({
   const {
     key: tokenLimitKey,
     fields: tokenLimitFields,
-    value: tokenLimit,
+    value: flatTokenLimit,
   } = resolveTokenLimit(
     bedrockApiMode,
     getBedrockModelFromId(selectedTarget.id),
@@ -213,6 +217,8 @@ const FoundationModelConfiguration = ({
   const hasAlternateTokenLimit = tokenLimitFields.some(
     (field) => field !== tokenLimitKey && selectedTarget.config?.[field] !== undefined,
   );
+  const isGemini = tokenLimitKey === 'maxOutputTokens';
+  const tokenLimit = isGemini ? getGeminiTokenLimit(selectedTarget.config) : flatTokenLimit;
   const lastEditedTarget = useRef<{ id: string; providerType: string } | undefined>(undefined);
   const isBedrockHttpApi =
     bedrockApiMode === 'responses' ||
@@ -279,11 +285,17 @@ const FoundationModelConfiguration = ({
   };
 
   const updateTokenLimit = (key: string, value: unknown, fields = tokenLimitFields) => {
-    const config = { ...selectedTarget.config };
+    const config =
+      isGemini && key !== 'maxOutputTokens'
+        ? withGeminiTokenLimit(selectedTarget.config, undefined)
+        : { ...selectedTarget.config };
     for (const field of [...tokenLimitFields, ...fields]) {
       delete config[field];
     }
-    updateCustomTarget('config', { ...config, [key]: value });
+    updateCustomTarget(
+      'config',
+      key === 'maxOutputTokens' ? withGeminiTokenLimit(config, value) : { ...config, [key]: value },
+    );
   };
 
   const updateProviderId = (id: string, apiMode = bedrockApiMode) => {
@@ -296,7 +308,11 @@ const FoundationModelConfiguration = ({
       (field) => field !== destination.key && selectedTarget.config?.[field] !== undefined,
     );
     if (tokenLimitKey !== destination.key || hasCompetingLimit) {
-      updateTokenLimit(destination.key, tokenLimit, destination.fields);
+      const value =
+        destination.key === 'maxOutputTokens'
+          ? (tokenLimit ?? getGeminiTokenLimit(selectedTarget.config))
+          : tokenLimit;
+      updateTokenLimit(destination.key, value, destination.fields);
     }
     lastEditedTarget.current = { id, providerType };
     updateCustomTarget('id', id);
@@ -780,11 +796,15 @@ const FoundationModelConfiguration = ({
             </div>
 
             <ModelTokenLimitField
-              label={tokenLimitKey === 'max_output_tokens' ? 'Max Output Tokens' : 'Max Tokens'}
+              label={
+                isGemini || tokenLimitKey === 'max_output_tokens'
+                  ? 'Max Output Tokens'
+                  : 'Max Tokens'
+              }
               min={isBedrock ? 0 : 1}
               value={tokenLimit}
               onChange={(value) => {
-                if (hasAlternateTokenLimit) {
+                if (isGemini || hasAlternateTokenLimit) {
                   updateTokenLimit(tokenLimitKey, value);
                 } else {
                   updateCustomTarget(tokenLimitKey, value);
@@ -823,7 +843,31 @@ const FoundationModelConfiguration = ({
               </div>
             )}
 
-            {(!isBedrock || isBedrockHttpApi) && (
+            {providerType === 'vertex' && (
+              <div className="space-y-2">
+                <Label htmlFor="vertex-api-host">API Host</Label>
+                <Input
+                  id="vertex-api-host"
+                  value={selectedTarget.config?.apiHost ?? ''}
+                  onChange={(event) => {
+                    const host = event.target.value
+                      .trim()
+                      .replace(/^https:\/\//i, '')
+                      .replace(/([^:])\/+$/, '$1');
+                    const { apiBaseUrl: _legacyUrl, ...config } = selectedTarget.config;
+                    updateCustomTarget('config', { ...config, apiHost: host || undefined });
+                  }}
+                  placeholder="aiplatform.googleapis.com"
+                  aria-describedby="vertex-api-host-help"
+                />
+                <p id="vertex-api-host-help" className="text-sm text-muted-foreground">
+                  {selectedTarget.config?.apiBaseUrl && !selectedTarget.config?.apiHost
+                    ? 'Enter the host from your saved API Base URL here to use it with Vertex AI.'
+                    : 'Enter a hostname for a custom Vertex AI endpoint. Promptfoo connects over HTTPS and appends the API path.'}
+                </p>
+              </div>
+            )}
+            {providerType !== 'vertex' && (!isBedrock || isBedrockHttpApi) && (
               <div className="space-y-2">
                 <Label htmlFor="api-base-url">API Base URL</Label>
                 <Input
