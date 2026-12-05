@@ -1,5 +1,4 @@
 import logger from '../../logger';
-import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import { preserveResponseHeadersObserverErrorResponse } from '../../util/fetch/responseHeadersObserver';
 import { renderVarsInObject } from '../../util/index';
 import invariant from '../../util/invariant';
@@ -9,7 +8,7 @@ import {
   clampCachedTokens,
   getOpenAIChatOutputLimitFromEnv,
   resolveDirectTestVariable,
-  throwIfAborted,
+  throwIfCallerAborted,
 } from '../shared';
 
 import type { ApiProvider, ProviderOptions } from '../../types/index';
@@ -758,6 +757,14 @@ export function getXAIRequestModel(modelName: string, config?: { passthrough?: o
   return typeof model === 'string' ? model : modelName;
 }
 
+export function usesXAIChatLimitAliases(model: string, config: { passthrough?: object }): boolean {
+  return (
+    model === 'grok-4.7' ||
+    GROK_BUILD_CHAT_MODELS.has(model) ||
+    (getXAIRequestModel('', config) === model && GROK_REASONING_MODELS.includes(model))
+  );
+}
+
 type XAIRequestOption =
   | 'reasoning'
   | 'reasoning_effort'
@@ -894,7 +901,7 @@ class XAIProvider extends OpenAiChatCompletionProvider {
         Object.assign(result.body, { reasoning_effort: resolvedEffort });
       }
     }
-    if (usesGrok47 || GROK_BUILD_CHAT_MODELS.has(model) || usesPassthroughReasoningModel) {
+    if (usesXAIChatLimitAliases(model, config)) {
       const tokenLimit =
         getXAIRequestOption(
           ['max_completion_tokens', 'max_tokens'],
@@ -1026,9 +1033,7 @@ class XAIProvider extends OpenAiChatCompletionProvider {
 
       return response;
     } catch (err) {
-      if (isCallerAbortError(err, callApiOptions?.abortSignal)) {
-        throwIfAborted(callApiOptions?.abortSignal);
-      }
+      throwIfCallerAborted(err, callApiOptions?.abortSignal);
       if (err instanceof XAIRequestConfigError) {
         return { error: `xAI request error: ${err.message}` };
       }

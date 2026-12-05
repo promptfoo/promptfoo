@@ -1,7 +1,6 @@
 import { type FetchWithCacheResult, fetchWithCache } from '../../cache';
 import logger from '../../logger';
 import { fetchWithProxy } from '../../util/fetch/index';
-import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import {
   isResponseHeadersObserverError,
   preserveResponseHeadersObserverError,
@@ -16,12 +15,12 @@ import { resolveProviderEnv } from '../env';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { getOpenAiRateLimitResponse } from '../openai/chat';
 import { prepareOpenAiResponseFormat, prepareOpenAiTools } from '../openai/prepare';
-import { getOpenAiEffectiveServiceTier } from '../openai/util';
+import { getOpenAiEffectiveServiceTier, validateFunctionCall } from '../openai/util';
 import { providerRegistry } from '../providerRegistry';
 import { ResponsesProcessor } from '../responses/index';
 import { getResponsesTokenUsage } from '../responses/processor';
-import { readResponsesStream } from '../responses/stream';
-import { getRequestTimeoutMs, throwIfAborted } from '../shared';
+import { getResponsesOutputText, readResponsesStream } from '../responses/stream';
+import { getRequestTimeoutMs, throwIfAborted, throwIfCallerAborted } from '../shared';
 import { buildChatSpanContext, extractProviderResponseAttributes, withGenAISpan } from '../tracing';
 import {
   assertXAIServiceTier,
@@ -40,7 +39,6 @@ import {
   type XAIServiceTier,
 } from './chat';
 import {
-  applyXAIShorthandOutput,
   applyXAIShorthandSettings,
   canUseXAIResponses,
   getXAIInput,
@@ -242,6 +240,10 @@ export class XAIResponsesProvider implements ApiProvider {
   private readonly shorthand: boolean;
   private readonly shorthandApiUrl?: string;
   private chatFallback?: ApiProvider;
+  readonly validateFunctionToolCall?: (
+    output: string | object,
+    vars?: CallApiContextParams['vars'],
+  ) => void;
 
   constructor(
     modelName: string,
@@ -259,6 +261,8 @@ export class XAIResponsesProvider implements ApiProvider {
     if (this.shorthand) {
       this.shorthandApiUrl = getXAIChatApiUrl(this.config).replace(/\/$/, '');
       this.id = () => options.id ?? `xai:${this.modelName}`;
+      this.validateFunctionToolCall = (output, vars) =>
+        validateFunctionCall(output, undefined, vars);
     }
 
     // Initialize the shared response processor
@@ -351,7 +355,7 @@ export class XAIResponsesProvider implements ApiProvider {
 
     if (
       this.shorthand &&
-      (callApiOptions?.includeLogProbs || !canUseXAIResponses(this.modelName, { config }))
+      (callApiOptions?.includeLogProbs || !canUseXAIResponses(this.modelName, config))
     ) {
       throw new XAIChatRequired();
     }
@@ -405,7 +409,7 @@ export class XAIResponsesProvider implements ApiProvider {
 
     assertXAIServiceTier(body.service_tier);
     if (this.shorthand) {
-      applyXAIShorthandSettings(body, this.config, context);
+      applyXAIShorthandSettings(body, this.config, context?.prompt?.config, context?.test?.options);
     }
     if (usesGrok47) {
       const reasoning = this.shorthand
@@ -477,9 +481,7 @@ export class XAIResponsesProvider implements ApiProvider {
           signal,
         );
       }
-      if (isCallerAbortError(error, signal)) {
-        throwIfAborted(signal);
-      }
+      throwIfCallerAborted(error, signal);
       if (error instanceof XAIRequestConfigError || this.shorthand) {
         return {
           error: `xAI request error: ${error instanceof Error ? error.message : String(error)}`,
@@ -629,11 +631,8 @@ export class XAIResponsesProvider implements ApiProvider {
         return result;
       }
     } catch (err) {
-      if (
-        !isResponseHeadersObserverError(onResponseHeaders, err) &&
-        isCallerAbortError(err, abortSignal)
-      ) {
-        throwIfAborted(abortSignal);
+      if (!isResponseHeadersObserverError(onResponseHeaders, err)) {
+        throwIfCallerAborted(err, abortSignal);
       }
       const rateLimit = getOpenAiRateLimitResponse(err, headers);
       if (rateLimit) {
@@ -673,6 +672,9 @@ export class XAIResponsesProvider implements ApiProvider {
       suppressReasoningOutput: this.shorthand || Boolean(body.stream),
     });
     if (this.shorthand) {
+      if (!messages.length && !result.isRefusal && !result.error) {
+        result.output = '';
+      }
       applyXAIShorthandOutput(result, data);
       result.raw = data;
       result.metadata = {
@@ -768,4 +770,57 @@ export function createXAIResponsesProvider(
     id: options.id,
     env: options.env,
   });
+}
+
+export function createXAITextProvider(
+  modelName: string,
+  options: ProviderOptions = {},
+): ApiProvider {
+  // XAI_API_BASE_URL is a setting of the explicit Responses provider. Preserve
+  // the original endpoint and credential namespace of shorthand IDs and graders.
+  const config = {
+    ...options.config,
+    apiKeyEnvar: 'XAI_API_KEY',
+    apiBaseUrl: getXAIChatApiUrl(options.config),
+  };
+  if (modelName && canUseXAIResponses(modelName, config)) {
+    return new XAIResponsesProvider(modelName, {
+      ...options,
+      config: { ...config, apiBaseUrl: config.apiBaseUrl.replace(/\/$/, '') },
+      preserveChatDefaults: true,
+    });
+  }
+  return createXAIProvider(`xai:${modelName}`, {
+    ...options,
+    config: { config: options.config },
+  });
+}
+
+/** Expose the function calls, finish reason, and guardrail flags that existing evals assert. */
+function applyXAIShorthandOutput(result: ProviderResponse, data: any) {
+  const filtered = result.finishReason === 'content_filter';
+  if (filtered) {
+    result.isRefusal = true;
+    result.output ||= 'Content filtered by provider';
+    delete result.error;
+  }
+  if (result.error) {
+    return;
+  }
+  result.guardrails = { flagged: !!result.isRefusal };
+  const output = Array.isArray(data.output) ? data.output : [];
+  const calls = output
+    .filter((item: any) => item?.type === 'function_call')
+    .map((item: any) => ({
+      type: 'function',
+      id: item.call_id,
+      function: { name: item.name, arguments: item.arguments },
+    }));
+  if (data.status === 'completed') {
+    result.finishReason = calls?.length ? 'tool_calls' : 'stop';
+  }
+  if (calls?.length && !result.isRefusal) {
+    const content = getResponsesOutputText(data);
+    result.output = content ? { role: 'assistant', content, tool_calls: calls } : calls;
+  }
 }

@@ -121,8 +121,7 @@ import { WebhookProvider } from './webhook';
 import { WebSocketProvider } from './websocket';
 import { createXAIProvider } from './xai/chat';
 import { createXAIImageProvider } from './xai/image';
-import { createXAIResponsesProvider } from './xai/responses';
-import { createXAITextProvider } from './xai/text';
+import { createXAIResponsesProvider, createXAITextProvider } from './xai/responses';
 import { createXAIVideoProvider } from './xai/video';
 import { createXAIVoiceProvider } from './xai/voice';
 

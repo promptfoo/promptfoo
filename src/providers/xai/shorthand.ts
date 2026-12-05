@@ -1,17 +1,20 @@
-import { getEnvFloat, getEnvInt } from '../../envars';
 import { flattenResponseTool } from '../openai/util';
 import { normalizeResponsesInput } from '../responses/input';
-import { getResponsesOutputText } from '../responses/stream';
-import { getOpenAIChatOutputLimitFromEnv, parseChatPrompt } from '../shared';
+import {
+  getOpenAIChatOutputLimitFromEnv,
+  getOpenAIChatSamplingFromEnv,
+  getOpenAICompletionTokenLimitFromEnv,
+  getOpenAITokenLimitFromEnv,
+  parseChatPrompt,
+} from '../shared';
 import {
   GROK_REASONING_EFFORT_MODELS,
   GROK_REASONING_MODELS,
   getXAIRequestModel,
   getXAIRequestOption,
+  usesXAIChatLimitAliases,
 } from './chat';
 import { isNativeXAIEndpoint, supportsXAIResponsesModel } from './routing';
-
-import type { CallApiContextParams, ProviderOptions, ProviderResponse } from '../../types/index';
 
 // Preserve the adapter that implements local callbacks, MCP and legacy search.
 const chatOptions = [
@@ -34,10 +37,7 @@ const chatOptions = [
   'organization',
 ];
 
-export function canUseXAIResponses(
-  modelName: string,
-  { config = {} }: Pick<ProviderOptions, 'config' | 'env'> = {},
-): boolean {
+export function canUseXAIResponses(modelName: string, config: Record<string, any>): boolean {
   return (
     supportsXAIResponsesModel(getXAIRequestModel(modelName, config)) &&
     isNativeXAIEndpoint(config.apiBaseUrl ?? 'https://api.x.ai/v1') &&
@@ -95,37 +95,53 @@ function normalizeScope(scope?: Record<string, any>) {
     : normalizeEffort(scope);
 }
 
-function getDefaultLimit(model: string, config: Record<string, any>) {
-  if (
-    model === 'grok-4.7' ||
-    model === 'grok-build-0.1' ||
-    model.startsWith('grok-code-fast') ||
-    (config.passthrough?.model && GROK_REASONING_MODELS.includes(model))
-  ) {
-    return getOpenAIChatOutputLimitFromEnv();
+function getOutputLimit(
+  model: string,
+  config: Record<string, any>,
+  scopes: (object | undefined)[],
+) {
+  if (usesXAIChatLimitAliases(model, config)) {
+    return (
+      getXAIRequestOption(
+        ['max_output_tokens', 'max_completion_tokens', 'max_tokens'],
+        ...scopes,
+      ) ?? getOpenAIChatOutputLimitFromEnv()
+    );
   }
-  return GROK_REASONING_MODELS.includes(model)
-    ? getEnvInt('OPENAI_MAX_COMPLETION_TOKENS')
-    : (getEnvInt('OPENAI_MAX_TOKENS') ?? (config.omitDefaults ? undefined : 1024));
+  // Older models selected a single Chat limit based on reasoning support.
+  const reasoning = GROK_REASONING_MODELS.includes(model);
+  const primary = reasoning ? 'max_completion_tokens' : 'max_tokens';
+  const fallback = reasoning ? 'max_tokens' : 'max_completion_tokens';
+  const configured =
+    getXAIRequestOption(['max_output_tokens', primary], ...scopes) ??
+    getXAIRequestOption(fallback, ...scopes);
+  if (configured != null) {
+    return configured;
+  }
+  return reasoning
+    ? getOpenAICompletionTokenLimitFromEnv()
+    : (getOpenAITokenLimitFromEnv() ?? (config.omitDefaults ? undefined : 1024));
 }
 
 /** Apply the Chat shorthand's existing defaults and resolve aliases across scoped overrides. */
 export function applyXAIShorthandSettings(
   body: Record<string, any>,
   providerConfig: Record<string, any>,
-  context?: CallApiContextParams,
+  promptConfig?: Record<string, any>,
+  testOptions?: object,
 ) {
-  const scopes = [context?.test?.options, context?.prompt?.config, providerConfig];
-  const config = { ...providerConfig, ...context?.prompt?.config };
+  const scopes = [testOptions, promptConfig, providerConfig];
+  const config = { ...providerConfig, ...promptConfig };
+  const sampling = getOpenAIChatSamplingFromEnv();
   if (!body.previous_response_id) {
     body.store ??= false;
   }
   body.temperature =
     config.passthrough?.temperature ??
     config.temperature ??
-    getEnvFloat('OPENAI_TEMPERATURE') ??
+    sampling.temperature ??
     (config.omitDefaults ? undefined : 0);
-  body.top_p ??= getEnvFloat('OPENAI_TOP_P');
+  body.top_p ??= sampling.top_p;
   for (const key of [
     'metadata',
     'safety_identifier',
@@ -137,9 +153,7 @@ export function applyXAIShorthandSettings(
       body[key] = config[key];
     }
   }
-  const limit =
-    getXAIRequestOption(['max_output_tokens', 'max_completion_tokens', 'max_tokens'], ...scopes) ??
-    getDefaultLimit(body.model, config);
+  const limit = getOutputLimit(body.model, config, scopes);
   if (limit === undefined) {
     delete body.max_output_tokens;
   } else {
@@ -164,34 +178,5 @@ export function applyXAIShorthandSettings(
   }
   if (body.tool_choice) {
     body.tool_choice = flattenResponseTool(body.tool_choice);
-  }
-}
-
-/** Expose the function calls, finish reason, and guardrail flags that existing evals assert. */
-export function applyXAIShorthandOutput(result: ProviderResponse, data: any) {
-  const filtered = result.finishReason === 'content_filter';
-  if (filtered) {
-    result.isRefusal = true;
-    result.output ||= 'Content filtered by provider';
-    delete result.error;
-  }
-  if (result.error) {
-    return;
-  }
-  result.guardrails = { flagged: !!result.isRefusal };
-  const output = Array.isArray(data.output) ? data.output : [];
-  const calls = output
-    .filter((item: any) => item?.type === 'function_call')
-    .map((item: any) => ({
-      type: 'function',
-      id: item.call_id,
-      function: { name: item.name, arguments: item.arguments },
-    }));
-  if (data.status === 'completed') {
-    result.finishReason = calls?.length ? 'tool_calls' : 'stop';
-  }
-  if (calls?.length && !result.isRefusal) {
-    const content = getResponsesOutputText(data);
-    result.output = content ? { role: 'assistant', content, tool_calls: calls } : calls;
   }
 }

@@ -1,5 +1,4 @@
-import { XAIResponsesProvider } from './responses';
-import { createXAITextProvider } from './text';
+import { createXAITextProvider, XAIResponsesProvider } from './responses';
 
 import type { EnvOverrides } from '../../types/env';
 import type { DefaultProviders } from '../../types/index';
@@ -32,6 +31,7 @@ export function getXAIProviders(
     webSearchProvider: new XAIResponsesProvider(DEFAULT_XAI_MODEL, {
       env,
       config: {
+        store: false,
         tools: [{ type: 'web_search' }],
       },
     }),

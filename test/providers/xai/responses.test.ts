@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import logger from '../../../src/logger';
-import { XAIResponsesProvider } from '../../../src/providers/xai/responses';
-import { createXAITextProvider } from '../../../src/providers/xai/text';
+import { createXAITextProvider, XAIResponsesProvider } from '../../../src/providers/xai/responses';
 import { mockProcessEnv } from '../../util/utils';
 
 const mockMaybeLoadToolsFromExternalFile = vi.hoisted(() => vi.fn());
@@ -70,6 +69,27 @@ describe('XAIResponsesProvider', () => {
       createXAITextProvider('grok-4.7', {
         config: { apiKey: 'test-key', ...config },
       });
+
+    it('provides the same invalid-call verdict for plain text as the Chat validator', () => {
+      const provider = create() as XAIResponsesProvider;
+      expect(() => provider.validateFunctionToolCall?.('hello')).toThrow(
+        expect.objectContaining({ name: 'InvalidToolCallError' }),
+      );
+    });
+
+    it.each([
+      ['grok-4.6', 2048],
+      ['grok-4.20-0309-non-reasoning', 1024],
+    ] as const)(
+      'preserves the effective Chat limit on %s when both caps are configured',
+      async (model, limit) => {
+        const provider = createXAITextProvider(model, {
+          config: { max_tokens: 1024, max_completion_tokens: 2048 },
+        }) as XAIResponsesProvider;
+        const { body } = await provider.getRequestBody('hello');
+        expect(body.max_output_tokens).toBe(limit);
+      },
+    );
 
     it('translates a YAML conversation, tools, and scoped aliases while preserving callable output', async () => {
       const schema = { type: 'object', properties: { id: { type: 'number' } } };
@@ -144,6 +164,23 @@ describe('XAIResponsesProvider', () => {
         tokenUsage: { prompt: 10, completion: 5 },
         cost: 0.00001,
         metadata: { http: { headers } },
+        raw: data,
+      });
+    });
+
+    it('keeps hosted activity in raw when a turn ends before the assistant answers', async () => {
+      const data = {
+        status: 'incomplete',
+        incomplete_details: { reason: 'max_output_tokens' },
+        output: [{ type: 'web_search_call', action: { type: 'search', query: 'hello' } }],
+        usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+      };
+      mockFetchWithCache.mockResolvedValueOnce({ status: 200, data });
+      const result = await create({ tools: [{ type: 'web_search' }] }).callApi('hello');
+      expect(result).toMatchObject({
+        output: '',
+        finishReason: 'length',
+        tokenUsage: { total: 15 },
         raw: data,
       });
     });

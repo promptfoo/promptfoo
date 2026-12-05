@@ -279,6 +279,7 @@ describe('Provider override tests', () => {
     expect(providers.suggestionsProvider.id()).toBe('xai:grok-4.3');
     expect(providers.synthesizeProvider.id()).toBe('xai:grok-4.3');
     expect(providers.webSearchProvider?.id()).toBe('xai:responses:grok-4.3');
+    expect(providers.webSearchProvider?.config?.store).toBe(false);
   });
 
   it('should use Codex SDK providers when ChatGPT/Codex credentials exist without API provider keys', async () => {

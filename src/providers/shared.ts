@@ -1,5 +1,5 @@
-import { getEnvBool, getEnvInt } from '../envars';
-import { getCallerAbortError } from '../util/fetch/requestSignal';
+import { getEnvBool, getEnvFloat, getEnvInt } from '../envars';
+import { getCallerAbortError, isCallerAbortError } from '../util/fetch/requestSignal';
 import { loadYaml } from '../util/yamlLoad';
 
 import type {
@@ -52,6 +52,12 @@ export function withResponseCacheMetadata<T extends ProviderResponse | ProviderE
 export function throwIfAborted(signal?: AbortSignal | null): void {
   if (signal?.aborted) {
     throw getCallerAbortError(signal);
+  }
+}
+
+export function throwIfCallerAborted(error: unknown, signal?: AbortSignal): void {
+  if (isCallerAbortError(error, signal)) {
+    throwIfAborted(signal);
   }
 }
 
@@ -110,7 +116,15 @@ export function resolveDirectTestVariable(value: unknown, vars?: Record<string, 
 
 /** Match OpenAI-compatible output-limit environment precedence. */
 export function getOpenAIChatOutputLimitFromEnv(): number | undefined {
-  return getOpenAICompletionTokenLimitFromEnv() ?? getEnvInt('OPENAI_MAX_TOKENS');
+  return getOpenAICompletionTokenLimitFromEnv() ?? getOpenAITokenLimitFromEnv();
+}
+
+export function getOpenAITokenLimitFromEnv(): number | undefined {
+  return getEnvInt('OPENAI_MAX_TOKENS');
+}
+
+export function getOpenAIChatSamplingFromEnv() {
+  return { temperature: getEnvFloat('OPENAI_TEMPERATURE'), top_p: getEnvFloat('OPENAI_TOP_P') };
 }
 
 export function getOpenAICompletionTokenLimitFromEnv(): number | undefined {
