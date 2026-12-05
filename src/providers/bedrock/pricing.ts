@@ -11,6 +11,7 @@ import {
 } from '../anthropic/util';
 import { calculateOpenAIUsageCost } from '../openai/billing';
 import { getBedrockGovCloudTextRates } from './openaiGovCloudPricing';
+import { isBedrockErgoProfile } from './routing';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
 export function getBedrockRuntimeBillingRegion(region: string, endpoint?: string): string {
@@ -540,6 +541,22 @@ export function calculateBedrockCost(
   }
 
   const normalizedModelId = modelId.toLowerCase();
+  if (isBedrockErgoProfile(normalizedModelId)) {
+    // Standard and Flex have the same rates, including 30-minute cache writes.
+    // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
+    if (
+      (serviceTier && serviceTier.type !== 'default' && serviceTier.type !== 'flex') ||
+      cacheWrite1hTokens !== 0 ||
+      [promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
+        (count) => !Number.isSafeInteger(count) || count < 0,
+      )
+    ) {
+      return undefined;
+    }
+    const multiplier = normalizedModelId.endsWith('us.amazon.ergo-1.0') ? 1.1 : 1;
+    const inputCost = promptTokens + cacheReadTokens * 0.03 + cacheWriteTokens * 1.25;
+    return ((inputCost + completionTokens * 3) * multiplier) / 1_000_000;
+  }
   // Every GPT-6 system profile goes to the shared Runtime billing table, which owns the
   // list of priced variants and returns no cost for the others.
   const gptProfile =
@@ -738,6 +755,7 @@ export function calculateBedrockInvokeModelCost(
     return undefined;
   }
   if (
+    !isBedrockErgoProfile(normalizedModelId) &&
     !isBedrockGrokRuntimeProfile(normalizedModelId) &&
     !isClaudeFableOrMythos5Model(normalizedModelId) &&
     !isClaudeHaiku55Model(normalizedModelId) &&

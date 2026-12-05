@@ -4102,6 +4102,63 @@ describe('AwsBedrockCompletionProvider', () => {
   );
 
   it.each([
+    ['global.amazon.ergo-1.0', 0.01131],
+    ['us.amazon.ergo-1.0', 0.012441],
+    ['arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/team-eval', undefined],
+  ] as const)(
+    'invokes Ergo with native token and service tier options for %s',
+    async (modelId, expectedCost) => {
+      const config = {
+        region: 'us-east-1',
+        ...(modelId.startsWith('arn:') ? { inferenceModelType: 'ergo' } : {}),
+        service_tier: 'flex',
+        max_tokens: 8192,
+        showThinking: false,
+      };
+      const provider = new AwsBedrockCompletionProvider(modelId, { config });
+      const json = JSON.stringify({
+        choices: [{ message: { content: 'READY', reasoning_content: 'Checking the result.' } }],
+        usage: {
+          prompt_tokens: 10_000,
+          completion_tokens: 1000,
+          total_tokens: 11_000,
+          prompt_tokens_details: { cached_tokens: 2000, cache_write_tokens: 1000 },
+          completion_tokens_details: { reasoning_tokens: 800 },
+        },
+      });
+      mockInvokeModel.mockResolvedValueOnce({
+        body: Object.assign(new TextEncoder().encode(json), { transformToString: () => json }),
+      });
+      const messages = [
+        { role: 'system', content: 'Reply with one word.' },
+        { role: 'user', content: 'Return READY.' },
+      ];
+
+      const response = await provider.callApi(JSON.stringify(messages));
+
+      expect(response.output).toBe('READY');
+      expect(response.tokenUsage).toMatchObject({
+        prompt: 10_000,
+        completion: 1000,
+        total: 11_000,
+        completionDetails: {
+          cacheReadInputTokens: 2000,
+          cacheCreationInputTokens: 1000,
+          reasoning: 800,
+        },
+      });
+      if (expectedCost === undefined) {
+        expect(response.cost).toBeUndefined();
+      } else {
+        expect(response.cost).toBeCloseTo(expectedCost, 12);
+      }
+      const request = mockInvokeModel.mock.calls[0][0];
+      expect(request).toMatchObject({ modelId, serviceTier: 'flex' });
+      expect(JSON.parse(request.body)).toEqual({ messages, max_tokens: 8192 });
+    },
+  );
+
+  it.each([
     ['us.xai.grok-4.7', 2.2, 6.6, 0.55],
     ['global.xai.grok-4.7', 2, 6, 0.5],
     ['us.xai.grok-4.6', 2.2, 6.6, 0.55],

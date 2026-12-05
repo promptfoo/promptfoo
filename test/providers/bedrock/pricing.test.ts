@@ -140,6 +140,36 @@ describe('Bedrock GovCloud OpenAI inference profiles', () => {
   );
 });
 
+describe('Ergo 1.0 AWS profile pricing', () => {
+  it.each([
+    ['global.amazon.ergo-1.0', 1, 0.03, 1.25, 3],
+    ['us.amazon.ergo-1.0', 1.1, 0.033, 1.375, 3.3],
+    [
+      'arn:aws:bedrock:us-west-2:123456789012:inference-profile/us.amazon.ergo-1.0',
+      1.1,
+      0.033,
+      1.375,
+      3.3,
+    ],
+  ])('bills Standard and Flex at the same rates for %s', (model, input, read, write, output) => {
+    const expected = (300_000 * input + 12_000 * read + 30_000 * write + 5_000 * output) / 1e6;
+    for (const type of ['default', 'flex'] as const) {
+      expect(
+        calculateBedrockCost(model, 300_000, 5_000, 12_000, 30_000, 'us-west-2', { type }),
+      ).toBeCloseTo(expected, 12);
+    }
+  });
+
+  it('leaves unsupported profile IDs and tiers unpriced', () => {
+    const profile = 'global.amazon.ergo-1.0';
+    expect(calculateBedrockCost('amazon.ergo-1.0', 100, 20)).toBeUndefined();
+    expect(calculateBedrockCost(`${profile}-custom`, 100, 20)).toBeUndefined();
+    expect(
+      calculateBedrockCost(profile, 100, 20, 0, 0, 'us-east-1', { type: 'priority' }),
+    ).toBeUndefined();
+  });
+});
+
 describe('Grok 4.6 AWS profile pricing', () => {
   it.each([
     ['us.xai.grok-4.6', 2.2, 6.6, 0.55],

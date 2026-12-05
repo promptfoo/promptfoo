@@ -12,7 +12,7 @@ import {
   calculateBedrockInvokeModelCost,
   getBedrockRuntimeBillingRegion,
 } from './pricing';
-import { getBedrockRuntimeModelError } from './routing';
+import { getBedrockRuntimeModelError, isBedrockErgoProfile } from './routing';
 
 import type { ProviderOptions, ProviderResponse } from '../../types/providers';
 import type { OpenAiChatCompletionCostData } from '../openai/chat';
@@ -53,7 +53,11 @@ function capabilityName(model: string): string {
     .replace(/^(?:openai|xai)\./, '');
 }
 
-const REASONING_PROFILES_WITH_LEGACY_TOKEN_CAP = new Set(['zai.glm-5.3', 'moonshotai.kimi-k3']);
+const REASONING_PROFILES_WITH_LEGACY_TOKEN_CAP = new Set([
+  'amazon.ergo-1.0',
+  'zai.glm-5.3',
+  'moonshotai.kimi-k3',
+]);
 
 function flexibleReasoningModel(model: string): boolean {
   const name = capabilityName(model);
@@ -353,6 +357,9 @@ export class BedrockRuntimeResponsesProvider extends BedrockOpenAiResponsesProvi
       'image_generation',
       'mcp',
     ]);
+    if (isBedrockErgoProfile(body.model)) {
+      serverTools.delete('web_search');
+    }
     if (
       Array.isArray(body.tools) &&
       body.tools.some(
@@ -361,7 +368,7 @@ export class BedrockRuntimeResponsesProvider extends BedrockOpenAiResponsesProvi
       )
     ) {
       throw new Error(
-        'Bedrock Runtime Responses does not support server-side tools. Use client-side functions or a Mantle Responses provider.',
+        'This Bedrock Runtime Responses provider does not support the requested server-side tools. Check the supported tools for the selected model.',
       );
     }
     const topP = this.getConfiguredTopP(result.config);

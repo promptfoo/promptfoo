@@ -63,6 +63,38 @@ describe.each([
   ['chat', BedrockRuntimeChatProvider, chatReply, 'chat/completions'],
   ['responses', BedrockRuntimeResponsesProvider, responsesReply, 'responses'],
 ] as const)('Bedrock Runtime %s', (mode, Provider, reply, path) => {
+  it.each([
+    'us.amazon.ergo-1.0',
+    'global.amazon.ergo-1.0',
+    'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.amazon.ergo-1.0',
+  ])('serializes the reasoning effort and output budget for %s', async (model) => {
+    const provider = new Provider(model, {
+      config: {
+        reasoning_effort: 'xhigh',
+        ...(mode === 'chat' ? { max_tokens: 8192 } : { max_output_tokens: 8192 }),
+      },
+    });
+    const { body } = await provider.getOpenAiBody('hello');
+    expect(body).toMatchObject({
+      model,
+      ...(mode === 'chat'
+        ? { reasoning_effort: 'xhigh', max_completion_tokens: 8192 }
+        : { reasoning: { effort: 'xhigh' }, max_output_tokens: 8192 }),
+    });
+    expect(body).not.toHaveProperty('max_tokens');
+  });
+
+  it.each([
+    'amazon.ergo-1.0',
+    'eu.amazon.ergo-1.0',
+    'arn:aws:bedrock:us-east-1::foundation-model/amazon.ergo-1.0',
+  ])('rejects invalid Ergo model override %s', async (model) => {
+    const provider = new Provider('global.amazon.ergo-1.0', {
+      config: { passthrough: { model } },
+    });
+    await expect(provider.getOpenAiBody('hello')).rejects.toThrow('cross-region inference profile');
+  });
+
   const mockPricingResponse = (read = 200, write = 100, serviceTier?: string) => {
     vi.mocked(fetchWithCache).mockResolvedValue({
       data: {
@@ -418,6 +450,8 @@ describe.each([
   );
 
   it.each([
+    ['us.amazon.ergo-1.0', 0.0044, 0.0042141],
+    ['global.amazon.ergo-1.0', 0.004, 0.003831],
     ['us.zai.glm-5.3', 0.007656, 0.00740124],
     ['global.zai.glm-5.3', 0.00696, 0.0067284],
     [
@@ -431,10 +465,10 @@ describe.each([
       0.0067284,
     ],
   ] as const)(
-    'uses published GLM profile prices for %s without double-counting cached input',
+    'uses published profile prices for %s without double-counting cached input',
     async (model, standardCost, cacheCost) => {
       // AWS publishes separate US/global input, output, cache-read, and 30m cache-write rates:
-      // https://aws.amazon.com/bedrock/pricing/#Z_AI
+      // https://aws.amazon.com/bedrock/pricing/
       for (const [read, write, expected] of [
         [0, 0, standardCost],
         [200, 100, cacheCost],
@@ -973,6 +1007,22 @@ describe.each([
 });
 
 describe('Runtime Responses restrictions and state', () => {
+  it('allows Bedrock web search on the effective Ergo profile', async () => {
+    const tools = [{ type: 'web_search' as const, external_web_access: false }];
+    const provider = new BedrockRuntimeResponsesProvider('example.model', {
+      config: { tools, passthrough: { model: 'us.amazon.ergo-1.0' } },
+    });
+    const { body } = await provider.getOpenAiBody('hello');
+    expect(body).toMatchObject({ model: 'us.amazon.ergo-1.0', tools });
+  });
+
+  it('keeps the restriction on other server-side tools for Ergo', async () => {
+    const provider = new BedrockRuntimeResponsesProvider('global.amazon.ergo-1.0', {
+      config: { passthrough: { tools: [{ type: 'web_search' }, { type: 'file_search' }] } },
+    });
+    await expect(provider.getOpenAiBody('hello')).rejects.toThrow('server-side tools');
+  });
+
   it('preserves stored conversation controls and Runtime service tiers', async () => {
     const provider = new BedrockRuntimeResponsesProvider('us.openai.gpt-5.6-sol', {
       config: {

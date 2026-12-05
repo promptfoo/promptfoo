@@ -525,6 +525,9 @@ describe('FoundationModelConfiguration', () => {
   });
 
   it.each([
+    ['bedrock:amazon.ergo-1.0', 'invoke'],
+    ['bedrock:converse:eu.amazon.ergo-1.0', 'converse'],
+    ['bedrock:mantle:us.amazon.ergo-1.0', 'chat'],
     ['bedrock:responses:global.anthropic.claude-sonnet-5', 'responses'],
     ['bedrock:responses:openai.gpt-oss-120b-1:0', 'responses'],
     ['bedrock:messages:openai.gpt-oss-120b', 'messages'],
@@ -1359,7 +1362,9 @@ describe('FoundationModelConfiguration', () => {
       'placeholder',
       'us.openai.gpt-5.6-sol',
     );
-    expect(screen.getByText(/Other models use their Runtime model IDs/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Enter a Runtime model ID or system inference profile/),
+    ).toBeInTheDocument();
   });
 
   it('accepts account-scoped system inference profiles in Runtime Responses', () => {
@@ -1378,6 +1383,8 @@ describe('FoundationModelConfiguration', () => {
       'placeholder',
       'us.openai.gpt-5.6-sol',
     );
-    expect(screen.getByText(/Other models use their Runtime model IDs/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Enter a Runtime model ID or system inference profile/),
+    ).toBeInTheDocument();
   });
 });

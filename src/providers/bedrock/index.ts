@@ -25,7 +25,11 @@ import {
   getBedrockRuntimeBillingRegion,
   isBedrockGrokRuntimeProfile,
 } from './pricing';
-import { requiresBedrockAnthropicMessagesModel } from './routing';
+import {
+  getBedrockErgoModelError,
+  isBedrockErgoProfile,
+  requiresBedrockAnthropicMessagesModel,
+} from './routing';
 import { INFERENCE_PROFILE_PREFIX, novaOutputFromMessage, novaParseMessages } from './util';
 
 import type {
@@ -85,6 +89,7 @@ function missingBedrockTokenUsage(): TokenUsage {
 
 export type BedrockModelFamily =
   | 'claude'
+  | 'ergo'
   | 'nova'
   | 'nova2'
   | 'llama'
@@ -118,6 +123,7 @@ export type BedrockModelFamily =
  */
 interface BedrockInvokeModelOptions extends BedrockOptions {
   inferenceModelType?: BedrockModelFamily;
+  service_tier?: BedrockOpenAICompatGenerationOptions['service_tier'];
 }
 
 export interface TextGenerationOptions {
@@ -2282,6 +2288,8 @@ ${prompt}
 export const AWS_BEDROCK_MODELS: Record<string, IBedrockModel> = {
   'ai21.jamba-1-5-large-v1:0': BEDROCK_MODEL.AI21,
   'ai21.jamba-1-5-mini-v1:0': BEDROCK_MODEL.AI21,
+  'global.amazon.ergo-1.0': BEDROCK_MODEL.OPENAI_COMPAT,
+  'us.amazon.ergo-1.0': BEDROCK_MODEL.OPENAI_COMPAT,
   'amazon.nova-lite-v1:0': BEDROCK_MODEL.AMAZON_NOVA,
   'amazon.nova-micro-v1:0': BEDROCK_MODEL.AMAZON_NOVA,
   'amazon.nova-pro-v1:0': BEDROCK_MODEL.AMAZON_NOVA,
@@ -2594,6 +2602,10 @@ const INFERENCE_PROFILE_ONLY_MODELS = new Set([
 
 /** Reject withdrawn models and IDs that require a cross-region inference profile. */
 export function assertBedrockModelIsAvailable(modelName: string): void {
+  const ergoError = getBedrockErgoModelError('invoke', modelName);
+  if (ergoError) {
+    throw new Error(ergoError);
+  }
   const modelId = getBedrockModelId(modelName);
   if (RETIRED_BEDROCK_MODELS.has(modelId.replace(INFERENCE_PROFILE_PREFIX, ''))) {
     throw new Error(`Unknown Amazon Bedrock model: ${modelName}`);
@@ -2629,9 +2641,12 @@ export function getHandlerForModel(
     const inferenceModelType = config?.inferenceModelType;
 
     if (!inferenceModelType) {
+      if (isBedrockErgoProfile(modelName)) {
+        return BEDROCK_MODEL.OPENAI_COMPAT;
+      }
       throw new Error(
         'Inference profile requires inferenceModelType to be specified in config. ' +
-          'Options: claude, nova, nova2, llama (defaults to v4), llama2, llama3, llama3.1, llama3.2, llama3.3, llama4, mistral, cohere, ai21, titan, deepseek, openai, qwen, xai, zai, minimax, moonshot, nvidia, writer, gemma',
+          'Options: claude, ergo, nova, nova2, llama (defaults to v4), llama2, llama3, llama3.1, llama3.2, llama3.3, llama4, mistral, cohere, ai21, titan, deepseek, openai, qwen, xai, zai, minimax, moonshot, nvidia, writer, gemma',
       );
     }
 
@@ -2675,6 +2690,7 @@ export function getHandlerForModel(
         return BEDROCK_MODEL.QWEN;
       case 'nova2':
         return BEDROCK_MODEL.AMAZON_NOVA_2;
+      case 'ergo':
       case 'xai':
       case 'zai':
       case 'minimax':
@@ -2800,7 +2816,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
 
     // Merge prompt-level config over provider config once so the same effective config
     // drives handler selection, request params, AND output parsing (e.g. showThinking).
-    const mergedConfig = { ...this.config, ...context?.prompt.config };
+    const mergedConfig: BedrockInvokeModelOptions = { ...this.config, ...context?.prompt.config };
 
     let model = getHandlerForModel(this.modelName, mergedConfig);
     if (!model) {
@@ -2811,11 +2827,14 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
     }
     const params = await model.params(mergedConfig, prompt, stop, this.modelName, context?.vars);
 
+    const ergo =
+      isBedrockErgoProfile(this.modelName) ||
+      (this.modelName.includes(':application-inference-profile/') &&
+        mergedConfig.inferenceModelType === 'ergo');
+    const ergoTier = ergo ? mergedConfig.service_tier : undefined;
     const grok47 =
       isBedrockGrokRuntimeProfile(this.modelName) && this.modelName.endsWith('grok-4.7');
-    const grokTier = grok47
-      ? (mergedConfig as BedrockOpenAICompatGenerationOptions).service_tier
-      : undefined;
+    const grokTier = grok47 ? mergedConfig.service_tier : undefined;
     if (grokTier !== undefined) {
       if (grokTier !== 'default' && grokTier !== 'priority' && grokTier !== 'flex') {
         throw new Error(
@@ -2831,7 +2850,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
     const region = this.getRegion();
     const cacheKey = `bedrock:${this.modelName}:${region}:${createBedrockCacheKeyHash({
       config: this.config,
-      params,
+      params: ergoTier ? { params, serviceTier: ergoTier } : params,
       region,
     })}`;
 
@@ -2867,6 +2886,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
 
       response = await bedrockInstance.invokeModel({
         modelId: this.modelName,
+        ...(ergoTier ? { serviceTier: ergoTier } : {}),
         ...(this.config.guardrailIdentifier
           ? { guardrailIdentifier: String(this.config.guardrailIdentifier) }
           : {}),
@@ -2952,35 +2972,46 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         tokenUsage.numRequests = 1;
       }
 
-      // Claude's displayed prompt count includes cache reads and writes. Billing
-      // needs the API's uncached input count because cache tokens are priced separately.
+      // The cost calculator prices cache reads and writes separately. Claude returns
+      // the uncached count directly, while OpenAI-format prompt totals include both.
+      const usesOpenAiCacheCounts = ergo || isBedrockGrokRuntimeProfile(this.modelName);
       const cacheReadInputTokens =
         tokenUsage.completionDetails?.cacheReadInputTokens ??
-        (isBedrockGrokRuntimeProfile(this.modelName)
-          ? coerceStrToNum(output.usage?.prompt_tokens_details?.cached_tokens)
-          : coerceStrToNum(output.usage?.cache_read_input_tokens));
+        coerceStrToNum(
+          usesOpenAiCacheCounts
+            ? output.usage?.prompt_tokens_details?.cached_tokens
+            : output.usage?.cache_read_input_tokens,
+        );
+      const cacheWriteInputTokens =
+        tokenUsage.completionDetails?.cacheCreationInputTokens ??
+        coerceStrToNum(
+          usesOpenAiCacheCounts
+            ? output.usage?.prompt_tokens_details?.cache_write_tokens
+            : output.usage?.cache_creation_input_tokens,
+        );
       const billablePromptTokens =
         model === BEDROCK_MODEL.CLAUDE_MESSAGES
           ? coerceStrToNum(output.usage?.input_tokens ?? output.usage?.prompt_tokens)
-          : isBedrockGrokRuntimeProfile(this.modelName) && tokenUsage.prompt !== undefined
-            ? Math.max(tokenUsage.prompt - (cacheReadInputTokens ?? 0), 0)
+          : usesOpenAiCacheCounts && tokenUsage.prompt !== undefined
+            ? Math.max(
+                tokenUsage.prompt - (cacheReadInputTokens ?? 0) - (cacheWriteInputTokens ?? 0),
+                0,
+              )
             : tokenUsage.prompt;
+      const serviceTier = ergo
+        ? (response.serviceTier ?? ergoTier)
+        : grok47
+          ? (output.service_tier ?? grokTier)
+          : undefined;
       const cost = calculateBedrockInvokeModelCost(
         this.modelName,
         billablePromptTokens,
         tokenUsage.completion,
         cacheReadInputTokens,
-        tokenUsage.completionDetails?.cacheCreationInputTokens ??
-          coerceStrToNum(
-            isBedrockGrokRuntimeProfile(this.modelName)
-              ? output.usage?.prompt_tokens_details?.cache_write_tokens
-              : output.usage?.cache_creation_input_tokens,
-          ),
+        cacheWriteInputTokens,
         getBedrockRuntimeBillingRegion(region, this.config.endpoint),
         coerceStrToNum(output.usage?.cache_creation?.ephemeral_1h_input_tokens),
-        grok47 && (output.service_tier ?? grokTier)
-          ? { type: output.service_tier ?? grokTier }
-          : undefined,
+        serviceTier ? { type: serviceTier } : undefined,
       );
 
       return {

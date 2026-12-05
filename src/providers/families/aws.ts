@@ -1,6 +1,7 @@
 import { AwsBedrockConverseProvider } from '../bedrock/converse';
 import { AwsBedrockCompletionProvider, AwsBedrockEmbeddingProvider } from '../bedrock/index';
 import {
+  getBedrockErgoModelError,
   getBedrockRuntimeModelError,
   getBedrockTextRoute,
   isBedrockAnthropicMessagesModel,
@@ -29,6 +30,12 @@ export const awsProviderFactories: ProviderFactory[] = [
       const modelType = splits[1];
       const modelName = splits.slice(2).join(':');
       const textRoute = getBedrockTextRoute(providerPath);
+      if (textRoute && modelType !== 'runtime' && !providerOptions.config?.apiBaseUrl) {
+        const error = getBedrockErgoModelError(textRoute.apiMode, textRoute.modelId);
+        if (error) {
+          throw new Error(error);
+        }
+      }
 
       if (modelType === 'runtime') {
         const api = splits[2];

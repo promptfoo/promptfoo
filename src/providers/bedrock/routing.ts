@@ -11,6 +11,34 @@ export type BedrockApiMode =
   | 'runtime-chat'
   | 'runtime-responses';
 
+const SYSTEM_PROFILE_ARN_PREFIX = /^arn:[^:]+:bedrock:[^:]+:[^:]*:inference-profile\//;
+const FOUNDATION_MODEL_ARN_PREFIX = /^arn:[^:]+:bedrock:[^:]*:[^:]*:foundation-model\//;
+
+export function isBedrockErgoProfile(modelName: string): boolean {
+  const id = modelName.replace(SYSTEM_PROFILE_ARN_PREFIX, '');
+  return id === 'us.amazon.ergo-1.0' || id === 'global.amazon.ergo-1.0';
+}
+
+export function getBedrockErgoModelError(
+  mode: BedrockApiMode,
+  modelName: string,
+): string | undefined {
+  const id = modelName
+    .replace(SYSTEM_PROFILE_ARN_PREFIX, '')
+    .replace(FOUNDATION_MODEL_ARN_PREFIX, '');
+  if (!/^(?:[^:/]+\.)?amazon\.ergo-1\.0$/.test(id)) {
+    return undefined;
+  }
+  if (mode === 'chat' || mode === 'responses' || mode === 'messages') {
+    const api = mode === 'chat' ? 'chat' : 'responses';
+    return `Ergo 1.0 requires Bedrock Runtime. Use bedrock:runtime:${api}:us.amazon.ergo-1.0 or bedrock:runtime:${api}:global.amazon.ergo-1.0.`;
+  }
+  if (!isBedrockErgoProfile(modelName)) {
+    return 'Ergo 1.0 requires a cross-region inference profile. Use us.amazon.ergo-1.0 or global.amazon.ergo-1.0.';
+  }
+  return undefined;
+}
+
 export function getBedrockRuntimeModelError(
   mode: 'runtime-chat' | 'runtime-responses',
   modelName: string,
@@ -24,14 +52,8 @@ export function getBedrockRuntimeModelError(
   ) {
     return 'GPT OSS does not support Bedrock Runtime Responses. Use Runtime Chat or Mantle Responses.';
   }
-  const foundationModel = modelName.replace(
-    /^arn:[^:]+:bedrock:[^:]+:[^:]*:foundation-model\//,
-    '',
-  );
-  const profileModel = foundationModel.replace(
-    /^arn:[^:]+:bedrock:[^:]+:[^:]*:inference-profile\//,
-    '',
-  );
+  const foundationModel = modelName.replace(FOUNDATION_MODEL_ARN_PREFIX, '');
+  const profileModel = foundationModel.replace(SYSTEM_PROFILE_ARN_PREFIX, '');
   const isFoundationModelArn = foundationModel !== modelName;
   if (
     /^(?:[^:/]+\.)?zai\.glm-5\.3$/.test(profileModel) &&
@@ -71,7 +93,7 @@ export function getBedrockRuntimeModelError(
   ) {
     return 'Closed OpenAI GPT models on Bedrock Runtime require a system inference profile, such as us.openai.gpt-5.6-sol or global.openai.gpt-5.6-sol.';
   }
-  return undefined;
+  return getBedrockErgoModelError(mode, modelName);
 }
 
 export function isRejectedPrefixedMythosId(modelName: string): boolean {
