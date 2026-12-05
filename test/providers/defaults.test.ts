@@ -529,34 +529,13 @@ describe('Provider override tests', () => {
     expect(providers.gradingProvider.id()).not.toBe('xai:grok-4.3');
   });
 
-  it('should not use Mistral providers when OpenAI credentials exist', async () => {
-    mockProcessEnv({ MISTRAL_API_KEY: 'test-key' });
-    mockProcessEnv({ OPENAI_API_KEY: 'test-key' });
-
-    const providers = await getDefaultProviders();
-
-    expect(providers.embeddingProvider).not.toBe(MistralEmbeddingProvider);
-    expect(providers.gradingJsonProvider).not.toBe(MistralGradingJsonProvider);
-    expect(providers.gradingProvider).not.toBe(MistralGradingProvider);
-    expect(providers.suggestionsProvider).not.toBe(MistralSuggestionsProvider);
-    expect(providers.synthesizeProvider).not.toBe(MistralSynthesizeProvider);
-  });
-
-  it('should not use Mistral providers when Anthropic credentials exist', async () => {
-    mockProcessEnv({ MISTRAL_API_KEY: 'test-key' });
-    mockProcessEnv({ ANTHROPIC_API_KEY: 'test-key' });
-
-    const providers = await getDefaultProviders();
-
-    expect(providers.embeddingProvider).not.toBe(MistralEmbeddingProvider);
-    expect(providers.gradingJsonProvider).not.toBe(MistralGradingJsonProvider);
-    expect(providers.gradingProvider).not.toBe(MistralGradingProvider);
-    expect(providers.suggestionsProvider).not.toBe(MistralSuggestionsProvider);
-    expect(providers.synthesizeProvider).not.toBe(MistralSynthesizeProvider);
-  });
-
   describe('independent embedding credentials', () => {
     it.each([
+      [
+        { OPENAI_API_KEY: 'text', MISTRAL_API_KEY: 'vectors' },
+        'openai:',
+        'openai:text-embedding-3-large',
+      ],
       [{ ANTHROPIC_API_KEY: 'text', VOYAGE_API_KEY: 'vectors' }, 'anthropic:', 'voyage:voyage-3.5'],
       [
         { ANTHROPIC_API_KEY: 'text', GEMINI_API_KEY: 'vectors' },
@@ -576,6 +555,16 @@ describe('Provider override tests', () => {
       expect(defaults.gradingProvider.id().startsWith(textPrefix)).toBe(true);
       expect(defaults.embeddingProvider.id()).toBe(embeddingId);
       expect(defaults.embeddingProvider).toHaveProperty('env', env);
+    });
+
+    it('reuses an unsuccessful ADC lookup when selecting xAI text and fallback embeddings', async () => {
+      const defaults = await getDefaultProviders(
+        { XAI_API_KEY: 'text' },
+        { needsEmbeddings: true },
+      );
+      expect(defaults.gradingProvider.id()).toMatch(/^xai:/);
+      expect(defaults.embeddingProvider.id()).toBe('openai:text-embedding-3-large');
+      expect(hasGoogleDefaultCredentials).toHaveBeenCalledOnce();
     });
 
     it('supports an Azure embedding deployment with Claude text defaults', async () => {
