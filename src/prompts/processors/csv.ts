@@ -93,8 +93,17 @@ export async function processCsvPrompts(
   }
 
   try {
+    let firstPrompt: string | undefined;
     const parseOptions: CsvParseOptionsWithColumns<Record<string, string>> = {
-      columns: true as const,
+      columns: (header: string[]) => {
+        if (header.length !== 1) {
+          return header;
+        }
+        if (header[0].toLowerCase() !== 'prompt') {
+          firstPrompt = header[0];
+        }
+        return ['prompt'];
+      },
       bom: true,
       delimiter,
       relax_quotes: !enforceStrict,
@@ -103,6 +112,9 @@ export async function processCsvPrompts(
     };
 
     const records = parse<Record<string, string>>(content, parseOptions);
+    if (firstPrompt) {
+      records.unshift({ prompt: firstPrompt });
+    }
     const promptRecords = records.filter((row) => row.prompt);
     return buildCsvPrompts(
       promptRecords.map((row) => ({ raw: row.prompt, label: row.label })),
