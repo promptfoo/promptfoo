@@ -21,9 +21,9 @@ prompts:
 providers:
   - anthropic:messages:claude-sonnet-5
   - openai:gpt-5
-// highlight-start
+# highlight-start
 tests: https://docs.google.com/spreadsheets/d/1eqFnv1vzkPvS7zG-mYsqNDwOzvSaiIAsKB3zKg9H18c/edit?usp=sharing
-// highlight-end
+# highlight-end
 ```
 
 The Google Sheet above is structured with columns that define the test cases. Here's a copy of the sheet:
@@ -76,9 +76,9 @@ providers:
   - ...
 tests:
   - ...
-// highlight-start
+# highlight-start
 outputPath: https://docs.google.com/spreadsheets/d/1eqFnv1vzkPvS7zG-mYsqNDwOzvSaiIAsKB3zKg9H18c/edit?usp=sharing
-// highlight-end
+# highlight-end
 ```
 
 ### Targeting Specific Sheets
