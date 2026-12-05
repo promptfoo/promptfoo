@@ -351,11 +351,13 @@ export interface BedrockAmazonNovaSonicGenerationOptions extends BedrockOptions 
         name: string;
         description?: string;
         inputSchema: {
-          json: {
-            type: 'object';
-            properties: Record<string, unknown>;
-            required: string[];
-          };
+          json:
+            | string
+            | {
+                type: 'object';
+                properties: Record<string, unknown>;
+                required: string[];
+              };
         };
       };
     }[];
