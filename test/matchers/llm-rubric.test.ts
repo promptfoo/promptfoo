@@ -7,8 +7,8 @@ import { importModule } from '../../src/esm';
 import { matchesLlmRubric } from '../../src/matchers/llmGrading';
 import { renderLlmRubricPrompt } from '../../src/matchers/rubric';
 import { tryParse } from '../../src/matchers/shared';
-import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { DefaultGradingProvider } from '../../src/providers/openai/defaults';
+import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
 import * as remoteGrading from '../../src/remoteGrading';
 import {
   accumulateAssertionTokenUsage,
@@ -1697,8 +1697,8 @@ describe('matchesLlmRubric', () => {
       },
     };
 
-    const mockCallApi = vi.spyOn(OpenAiChatCompletionProvider.prototype, 'callApi');
-    mockCallApi.mockImplementation(function (this: OpenAiChatCompletionProvider) {
+    const mockCallApi = vi.spyOn(OpenAiResponsesProvider.prototype, 'callApi');
+    mockCallApi.mockImplementation(function (this: OpenAiResponsesProvider) {
       expect(this.config.temperature).toBe(3.1415926);
       expect(this.getApiKey()).toBe('abc123');
       return Promise.resolve({

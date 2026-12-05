@@ -145,7 +145,7 @@ By default, `llm-rubric` uses `gpt-5` for grading. You can override this in seve
 
 ### Setting grader parameters (temperature, etc.)
 
-To pin `temperature`, `max_tokens`, or other provider-specific parameters on the grader, expand the `provider` shorthand into an object with `id` and `config`. This is the supported way to push grading toward reproducibility when swapping in a custom judge:
+The built-in OpenAI grader uses GPT-6 Sol through the Responses API with reasoning enabled. To set `temperature`, `max_output_tokens`, or other grader parameters, expand `provider` into an object with `id` and `config`. GPT-6 Sol accepts `temperature` when reasoning effort is `none`.
 
 ```yaml
 assert:
@@ -153,8 +153,9 @@ assert:
     value: Is not apologetic and provides a clear, concise answer
     // highlight-start
     provider:
-      id: openai:gpt-5-mini
+      id: openai:gpt-6-sol
       config:
+        reasoning: { effort: none }
         temperature: 0
     // highlight-end
 ```
@@ -163,12 +164,8 @@ The same shape works under `defaultTest.options.provider` and `test.options.prov
 
 Provider precedence is exact: `assertion.provider` overrides `test.options.provider`, which
 overrides `defaultTest.options.provider`. If your default grader is a full object with `config`, do
-not add a shorthand `provider: openai:chat:...` on the assertion unless you also repeat the full
+not add a shorthand `provider: openai:gpt-6-sol` on the assertion unless you also repeat the full
 object there.
-
-:::note
-The built-in OpenAI grader already defaults to `temperature=0`, so this override is only needed when you're pointing at a different model or provider whose default differs. GPT-5 series reasoning models ignore `temperature` and do not need it set.
-:::
 
 Custom `llm-rubric` providers can also return a `metadata` object in their `ProviderResponse`. promptfoo copies those keys onto the assertion's `GradingResult.metadata` alongside `renderedGradingPrompt`, which makes per-assertion fields such as upload IDs or trace IDs available in hooks like `afterEach`.
 

@@ -1,4 +1,4 @@
-import { getEnvBool, getEnvInt } from '../envars';
+import { getEnvBool, getEnvFloat, getEnvInt } from '../envars';
 import { getCallerAbortError } from '../util/fetch/requestSignal';
 import { loadYaml } from '../util/yamlLoad';
 
@@ -106,6 +106,14 @@ export function resolveDirectTestVariable(value: unknown, vars?: Record<string, 
   return variable && vars && Object.prototype.hasOwnProperty.call(vars, variable)
     ? vars[variable]
     : value;
+}
+
+export function getOpenAIDefaultMaxTokens(omitDefaults?: boolean) {
+  return getEnvInt('OPENAI_MAX_TOKENS') ?? (omitDefaults ? undefined : 1024);
+}
+
+export function getOpenAIDefaultTemperature(omitDefaults?: boolean) {
+  return getEnvFloat('OPENAI_TEMPERATURE') ?? (omitDefaults ? undefined : 0);
 }
 
 /** Match OpenAI-compatible output-limit environment precedence. */
