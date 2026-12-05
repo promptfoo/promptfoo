@@ -3505,45 +3505,36 @@ describe('AnthropicMessagesProvider', () => {
       expect(create).toHaveBeenCalledTimes(1);
     });
 
+    const clientTool = { type: 'tool_use', id: 'toolu_report', name: 'create_report', input: {} };
+    const serverTool = {
+      type: 'server_tool_use',
+      id: 'srvtoolu_report',
+      name: 'code_execution',
+      input: {},
+    };
+    const pendingText = '{"status":"pending"}';
+
     it.each([
-      {
-        stopReason: 'tool_use',
-        block: {
-          type: 'tool_use',
-          id: 'toolu_report',
-          name: 'create_report',
-          input: {},
-        },
-      },
-      {
-        stopReason: 'pause_turn',
-        block: {
-          type: 'server_tool_use',
-          id: 'srvtoolu_report',
-          name: 'code_execution',
-          input: {},
-        },
-      },
+      { stopReason: 'tool_use', block: clientTool, text: '' },
+      { stopReason: 'tool_use', block: clientTool, text: pendingText },
+      { stopReason: 'pause_turn', block: serverTool, text: '' },
+      { stopReason: 'pause_turn', block: serverTool, text: pendingText },
     ] as const)(
-      'should preserve pending $stopReason tool blocks with structured JSON text',
-      async ({ stopReason, block }) => {
+      'preserves pending $stopReason blocks with text "$text"',
+      async ({ stopReason, block, text }) => {
         const provider = createProvider('claude-sonnet-5', {
-          config: {
-            output_format: createStatusOutputFormat(),
-          },
+          config: { output_format: createStatusOutputFormat() },
         });
-        const text = '{"status":"pending"}';
         vi.spyOn(provider.anthropic.messages, 'create')
           .mockResolvedValueOnce({
-            content: [{ type: 'text', text, citations: null }, block],
+            content: text ? [{ type: 'text', text, citations: null }, block] : [block],
             stop_reason: stopReason,
             usage: { input_tokens: 10, output_tokens: 8 },
           } as Anthropic.Messages.Message)
           .mockRejectedValueOnce(new Error('Resume failed'));
 
         const result = await provider.callApi('Create a report');
-
-        expect(result.output).toBe(`${text}\n\n${JSON.stringify(block)}`);
+        expect(result.output).toBe([text, JSON.stringify(block)].filter(Boolean).join('\n\n'));
       },
     );
 

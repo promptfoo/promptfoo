@@ -52,18 +52,19 @@ export function parseStructuredClaudeOutput(
   },
   fallbackOutput: string,
 ) {
-  if (message.stop_reason === 'refusal') {
+  if (
+    message.stop_reason === 'refusal' ||
+    message.stop_reason === 'pause_turn' ||
+    message.stop_reason === 'tool_use' ||
+    message.content.some((block) => block.type === 'tool_use')
+  ) {
     return fallbackOutput;
   }
-  const hasPendingTools =
-    message.stop_reason === 'pause_turn' ||
-    message.content.some((block) => block.type === 'tool_use');
-  const text = hasPendingTools
-    ? ''
-    : (message.finalText ??
-      message.content
-        .filter((block) => block.type === 'text')
-        .map((block) => block.text)
-        .join(''));
-  return JSON.parse(text || fallbackOutput);
+  const text =
+    message.finalText ??
+    message.content
+      .filter((block) => block.type === 'text')
+      .map((block) => block.text)
+      .join('');
+  return text ? JSON.parse(text) : fallbackOutput;
 }
