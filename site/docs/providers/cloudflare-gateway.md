@@ -130,6 +130,8 @@ AWS Bedrock request signing is not implemented by the `cloudflare-gateway` adapt
 | `cfAigToken`      | string | Optional gateway authentication token                                         |
 | `cfAigTokenEnvar` | string | Custom environment variable for gateway token (default: `CF_AIG_TOKEN`)       |
 
+With `cloudflare-gateway:anthropic:<model>`, put Claude's `tools`, `thinking`, `effort`, `stop_sequences`, and `output_format` in `config` alongside your gateway settings. Promptfoo sends the same Messages request body as the direct Claude provider. [Anthropic configuration](/docs/providers/anthropic)
+
 ### Azure OpenAI Configuration
 
 Azure OpenAI requires additional configuration:
