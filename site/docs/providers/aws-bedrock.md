@@ -713,7 +713,7 @@ providers:
         maxReasoningEffort: medium
 ```
 
-On Converse, set `maxTokens` directly under `config` for `low` or `medium` effort. Promptfoo omits `temperature` and `topP` whenever reasoning is enabled, and omits `maxTokens` with `high` effort.
+On Converse, set `maxTokens`, `temperature`, and `topP` directly under `config` for `low` or `medium` effort. To set `topK`, use `config.additionalModelRequestFields.inferenceConfig.topK`. Promptfoo omits all four fields with `high` effort. [Nova 2 Converse examples](https://docs.aws.amazon.com/nova/latest/nova2-userguide/code-library.html)
 
 ### Amazon Nova Sonic Model
 

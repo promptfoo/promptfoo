@@ -1982,6 +1982,67 @@ Third line`;
       );
     });
 
+    it.each(['low', 'medium'] as const)(
+      'honors sampling settings while Nova 2 uses %s effort',
+      async (effort) => {
+        const inferenceConfig = { temperature: 0.3, topP: 0.9, maxTokens: 1024 };
+        const reasoningConfig = { type: 'enabled', maxReasoningEffort: effort } as const;
+        const provider = new AwsBedrockConverseProvider('us.amazon.nova-2-lite-v1:0', {
+          config: {
+            ...inferenceConfig,
+            reasoningConfig,
+            additionalModelRequestFields: {
+              reasoningConfig: { type: 'enabled', maxReasoningEffort: 'high' },
+              inferenceConfig: { topK: 32 },
+            },
+          },
+        });
+        mockSend.mockResolvedValueOnce(createMockConverseResponse('Test'));
+        await provider.callApi('Test');
+        const { ConverseCommand } = await import('@aws-sdk/client-bedrock-runtime');
+        expect(ConverseCommand).toHaveBeenCalledWith(
+          expect.objectContaining({
+            inferenceConfig,
+            additionalModelRequestFields: { inferenceConfig: { topK: 32 }, reasoningConfig },
+          }),
+        );
+      },
+    );
+
+    it.each([undefined, { stopSequences: ['END'] }])(
+      'applies high-effort Nova 2 constraints to additional fields while retaining %j',
+      async (remaining) => {
+        const reasoningConfig = { type: 'enabled', maxReasoningEffort: 'high' };
+        const additionalModelRequestFields = {
+          reasoningConfig,
+          topK: 64,
+          inferenceConfig: { topK: 32, ...remaining },
+        };
+        const provider = new AwsBedrockConverseProvider('us.amazon.nova-2-lite-v1:0', {
+          config: {
+            temperature: 0.3,
+            topP: 0.9,
+            maxTokens: 1024,
+            stop: ['END'],
+            additionalModelRequestFields,
+          },
+        });
+        mockSend.mockResolvedValueOnce(createMockConverseResponse('Test'));
+        await provider.callApi('Test');
+        const { ConverseCommand } = await import('@aws-sdk/client-bedrock-runtime');
+        expect(ConverseCommand).toHaveBeenCalledWith(
+          expect.objectContaining({
+            inferenceConfig: { stopSequences: ['END'] },
+            additionalModelRequestFields: {
+              reasoningConfig,
+              ...(remaining && { inferenceConfig: remaining }),
+            },
+          }),
+        );
+        expect(additionalModelRequestFields.inferenceConfig).toEqual({ topK: 32, ...remaining });
+      },
+    );
+
     it('should keep tracing inference params aligned with the actual request payload', async () => {
       let capturedSpanContext: Record<string, unknown> | undefined;
       const spanSpy = vi

@@ -96,8 +96,6 @@ export interface BedrockConverseOptions
   thinking?: ClaudeThinkingConfig;
 
   // Reasoning configuration (Amazon Nova 2 models)
-  // Note: When reasoning is enabled, temperature/topP/topK must NOT be set
-  // When maxReasoningEffort is 'high', maxTokens must also NOT be set
   reasoningConfig?: {
     type: 'enabled' | 'disabled';
     maxReasoningEffort?: 'low' | 'medium' | 'high';
@@ -678,6 +676,13 @@ function extractTextFromContentBlocks(
   return parts.join('\n\n');
 }
 
+function removeNovaHighEffortConflicts(params: Record<string, unknown>): void {
+  delete params.maxTokens;
+  delete params.temperature;
+  delete params.topP;
+  delete params.topK;
+}
+
 /**
  * AWS Bedrock Converse API Provider
  */
@@ -821,18 +826,15 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     });
   }
 
-  /**
-   * Build the inference configuration from options
-   *
-   * Handles Amazon Nova 2 reasoning constraints:
-   * - When reasoningConfig.type === 'enabled': temperature/topP must NOT be set
-   * - When maxReasoningEffort === 'high': maxTokens must also NOT be set
-   */
-  private buildInferenceConfig(): InferenceConfiguration | undefined {
-    // Check reasoning mode constraints for Nova 2 models
-    const reasoningEnabled = this.config.reasoningConfig?.type === 'enabled';
-    const isHighEffort = this.config.reasoningConfig?.maxReasoningEffort === 'high';
+  private hasHighEffortNovaReasoning(): boolean {
+    const reasoning =
+      this.config.reasoningConfig ??
+      (this.config.additionalModelRequestFields
+        ?.reasoningConfig as BedrockConverseOptions['reasoningConfig']);
+    return reasoning?.type === 'enabled' && reasoning.maxReasoningEffort === 'high';
+  }
 
+  private buildInferenceConfig(): InferenceConfiguration | undefined {
     // Get potential values
     const maxTokensValue =
       this.config.maxTokens ??
@@ -857,17 +859,15 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       }
     }
 
-    // Apply reasoning constraints:
-    // - maxTokens: only include if NOT (reasoning enabled AND high effort)
-    // - temperature/topP: only include if reasoning is NOT enabled
-    const maxTokens = reasoningEnabled && isHighEffort ? undefined : maxTokensValue;
+    const highEffort = this.hasHighEffortNovaReasoning();
+    const maxTokens = highEffort ? undefined : maxTokensValue;
     // Newer Claude models deprecate manual sampling controls at the model
     // level — a request that pins `temperature` or `topP` on Bedrock returns
     // ValidationException. Drop both regardless of where they came from (config
     // or AWS_BEDROCK_TEMPERATURE / AWS_BEDROCK_TOP_P).
     const samplingParamsDeprecated = isSamplingParamsDeprecatedClaudeModel(this.modelName);
-    let temperature = reasoningEnabled || samplingParamsDeprecated ? undefined : temperatureValue;
-    let topP = reasoningEnabled || samplingParamsDeprecated ? undefined : topPValue;
+    let temperature = highEffort || samplingParamsDeprecated ? undefined : temperatureValue;
+    let topP = highEffort || samplingParamsDeprecated ? undefined : topPValue;
     // Converse relays Claude's own rules as ValidationExceptions: no temperature with topP,
     // and with extended thinking no temperature and a topP of at least 0.95. Other model
     // families accept both, so only Claude models go through the shared resolver.
@@ -1055,6 +1055,19 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     // Add reasoning configuration for Amazon Nova 2 models
     if (this.config.reasoningConfig) {
       fields.reasoningConfig = this.config.reasoningConfig;
+    }
+    if (this.hasHighEffortNovaReasoning()) {
+      removeNovaHighEffortConflicts(fields);
+      // Nova-specific settings such as topK can also appear inside inferenceConfig.
+      if (fields.inferenceConfig && typeof fields.inferenceConfig === 'object') {
+        const inferenceConfig = { ...fields.inferenceConfig };
+        removeNovaHighEffortConflicts(inferenceConfig);
+        if (Object.keys(inferenceConfig).length) {
+          fields.inferenceConfig = inferenceConfig;
+        } else {
+          delete fields.inferenceConfig;
+        }
+      }
     }
 
     return Object.keys(fields).length > 0 ? (fields as DocumentType) : undefined;
