@@ -2,7 +2,7 @@ import fs from 'fs/promises';
 import path from 'path';
 
 import { ScanResult, VERSION } from '@openai/codex-security';
-import { inc, satisfies, validRange } from 'semver';
+import { satisfies, validRange } from 'semver';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { getDirectory, importModule, resolvePackageEntryPoint } from '../../src/esm';
@@ -317,7 +317,7 @@ describe('OpenAICodexSecurityProvider', () => {
       expect(mockRun).not.toHaveBeenCalled();
     });
 
-    it.each([...incompatibleSdkVersions, inc(VERSION, 'minor')!, '1.0.0'])(
+    it.each([...incompatibleSdkVersions, '0.12.0', '1.0.0'])(
       'rejects incompatible security SDK %s',
       async (version) => {
         vi.mocked(importModule).mockResolvedValue({
