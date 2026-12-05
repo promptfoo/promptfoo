@@ -1491,6 +1491,8 @@ signatureAuth:
   # keyPath: '/path/to/private.key'
 ```
 
+Use `pfxPassword: ''` for an archive with an empty password. If a saved config has an empty password field and the archive needs `PROMPTFOO_PFX_PASSWORD`, remove `pfxPassword` and `certificatePassword` from the config so the environment value is used.
+
 #### Full Configuration Example
 
 ```yaml
@@ -1797,7 +1799,7 @@ providers:
               }
             } catch {}
           }
-          return out.trim();
+          return out;
         }
 ```
 
