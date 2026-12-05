@@ -1,28 +1,23 @@
 import { normalizeFinishReason } from '../util/finishReason';
+import type OpenAI from 'openai';
 
-export function getFinishFields(reason?: string, emptyLengthError?: string) {
+export function getFinishFields(reason?: string, emptyLengthError?: string, answer?: unknown) {
   const finishReason = normalizeFinishReason(reason);
   if (finishReason === 'length' && emptyLengthError) {
-    return { finishReason, error: emptyLengthError };
+    const hasAnswer = typeof answer === 'string' ? answer.trim() : answer;
+    if (!hasAnswer) {
+      return { finishReason, error: emptyLengthError };
+    }
   }
   return finishReason ? { finishReason } : {};
 }
 
 export function getChatFinishFields(
-  choice?: {
-    finish_reason?: string;
-    message?: {
-      content?: string | null;
-      refusal?: string | null;
-      tool_calls?: unknown[];
-      function_call?: unknown;
-    };
-  },
+  choice?: OpenAI.ChatCompletion.Choice,
   emptyLengthError?: string,
 ) {
   const message = choice?.message;
-  const content = typeof message?.content === 'string' ? message.content.trim() : message?.content;
-  const hasAnswer =
-    content || message?.refusal || message?.tool_calls?.length || message?.function_call;
-  return getFinishFields(choice?.finish_reason, hasAnswer ? undefined : emptyLengthError);
+  const answer =
+    message?.tool_calls?.length || message?.function_call || message?.refusal || message?.content;
+  return getFinishFields(choice?.finish_reason, emptyLengthError, answer);
 }
