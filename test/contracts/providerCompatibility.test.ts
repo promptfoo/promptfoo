@@ -37,6 +37,17 @@ const nativeTools = [
   { type: 'custom', name: 'lookup', input_schema: { type: 'object' }, eager_input_streaming: true },
 ] satisfies Anthropic.Messages.ToolUnion[];
 
+const enabledThinking = {
+  type: 'enabled',
+  budget_tokens: 1024,
+  display: null,
+} satisfies Anthropic.Messages.ThinkingConfigParam;
+
+const adaptiveThinking = {
+  type: 'adaptive',
+  display: null,
+} satisfies Anthropic.Messages.ThinkingConfigParam;
+
 // Documented Azure structured-output/reasoning configuration, also used by provider tests.
 const azureConfig = {
   modelName: 'o3',
@@ -68,6 +79,34 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('portable inputs reach native request construction', () => {
+  it.each([
+    ['claude-sonnet-4-6', enabledThinking, enabledThinking],
+    ['claude-sonnet-4-6', adaptiveThinking, adaptiveThinking],
+    ['claude-opus-5', enabledThinking, adaptiveThinking],
+  ] as const)(
+    'preserves nullable thinking display on %s for %j',
+    async (model, thinking, expectedThinking) => {
+      const input = { apiKey: 'test-key', thinking };
+      const config = AnthropicMessagesConfigInputSchema.parse(input);
+      expectTypeOf(input).toExtend<AnthropicMessageOptions>();
+      expect(config).toEqual(input);
+      expect(validateAnthropic(input)).toBe(true);
+      const provider = new AnthropicMessagesProvider(model, { config });
+      const send = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
+        content: [{ type: 'text', text: 'ok' }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 },
+      } as Anthropic.Messages.Message);
+      const result = await provider.callApi('Hello');
+      expect(result.error).toBeUndefined();
+      expect(result.output).toBe('ok');
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ thinking: expectedThinking }),
+        expect.any(Object),
+      );
+    },
+  );
+
   it.each(nativeTools)('preserves a native SDK tool: %j', async (tool) => {
     const config = { apiKey: 'test-key', tools: [tool] };
     expectTypeOf(config).toExtend<AnthropicMessageOptions>();
