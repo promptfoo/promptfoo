@@ -298,6 +298,25 @@ export interface AzureImageOptions extends AzureCompletionOptions {
   apiPath?: string;
 }
 
+/**
+ * Options for Microsoft MAI-Transcribe models on the Azure Speech transcription API.
+ * `passthrough` fields are merged into the request's transcription definition.
+ *
+ * @see https://learn.microsoft.com/azure/ai-services/speech-service/mai-transcribe
+ */
+export interface AzureTranscriptionOptions extends AzureCompletionOptions {
+  /** One locale hint such as `en`. Omit to let the model detect the language. */
+  locales?: string[];
+  /** Keyword-biasing terms, sent as `phraseList.phrases`. */
+  phraseList?: string[];
+  /** Label each output line with the speaker. */
+  diarization?: boolean;
+  /** Timing detail returned in `metadata.phrases`. */
+  timestamps?: 'none' | 'segment' | 'word';
+  /** `clean` removes filler words; `verbatim` (the service default) keeps them. */
+  transcribeStyle?: 'clean' | 'verbatim';
+}
+
 // =============================================================================
 // Azure Video Generation Types (Sora)
 // =============================================================================

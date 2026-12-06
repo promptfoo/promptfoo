@@ -24,6 +24,7 @@ import { AzureImageProvider } from './azure/image';
 import { AzureModerationProvider } from './azure/moderation';
 import { AzureRealtimeProvider } from './azure/realtime';
 import { AzureResponsesProvider } from './azure/responses';
+import { AzureTranscriptionProvider } from './azure/transcription';
 import { AzureVideoProvider } from './azure/video';
 import { getBedrockTextRoute } from './bedrock/routing';
 import { BrowserProvider } from './browser';
@@ -665,6 +666,16 @@ export const providerMap: ProviderFactory[] = [
         requirePathSegment('image', 'a deployment name', 'deployment');
         return new AzureImageProvider(deploymentName, providerOptions);
       }
+      if (modelType === 'transcription') {
+        // MAI-Transcribe runs on Azure Speech, not Azure OpenAI.
+        if (providerPath.startsWith('azureopenai:')) {
+          throw new Error(
+            'azureopenai:transcription is not supported. MAI-Transcribe models run on Azure Speech — use azure:transcription:<model> instead.',
+          );
+        }
+        requirePathSegment('transcription', 'a model name', 'model');
+        return new AzureTranscriptionProvider(deploymentName, providerOptions);
+      }
       if (modelType === 'embedding' || modelType === 'embeddings') {
         return new AzureEmbeddingProvider(
           deploymentName || 'text-embedding-ada-002',
@@ -703,7 +714,7 @@ export const providerMap: ProviderFactory[] = [
         return new AzureVideoProvider(deploymentName || 'sora', providerOptions);
       }
       throw new Error(
-        `Unknown Azure model type: ${modelType}. Use one of the following providers: azure:chat:<model name>, azure:assistant:<assistant id>, azure:completion:<model name>, azure:image:<deployment name>, azure:moderation:<model name>, azure:realtime:<deployment name>, azure:responses:<model name>, azure:video:<deployment name>`,
+        `Unknown Azure model type: ${modelType}. Use one of the following providers: azure:chat:<model name>, azure:assistant:<assistant id>, azure:completion:<model name>, azure:image:<deployment name>, azure:moderation:<model name>, azure:realtime:<deployment name>, azure:responses:<model name>, azure:transcription:<model name>, azure:video:<deployment name>`,
       );
     },
   },
