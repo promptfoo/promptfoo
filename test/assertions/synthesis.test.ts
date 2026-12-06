@@ -1,3 +1,4 @@
+import { SingleBar } from 'cli-progress';
 import dedent from 'dedent';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -17,6 +18,27 @@ vi.mock('../../src/providers', () => ({
 describe('synthesize', () => {
   afterEach(() => {
     vi.mocked(loadApiProvider).mockReset();
+    vi.restoreAllMocks();
+  });
+
+  it.each(['questions', 'assertions'])('stops progress when generating %s fails', async (stage) => {
+    const start = vi.spyOn(SingleBar.prototype, 'start').mockImplementation(() => {});
+    const stop = vi.spyOn(SingleBar.prototype, 'stop').mockImplementation(() => {});
+    const callApi = vi.fn<ApiProvider['callApi']>();
+    if (stage === 'assertions') {
+      callApi.mockResolvedValueOnce({
+        output: { questions: [{ label: 'Metric', question: 'Ok?' }] },
+      });
+    }
+    callApi.mockRejectedValue(new Error('generation failed'));
+    vi.mocked(loadApiProvider).mockResolvedValue(createMockProvider({ callApi }));
+
+    await expect(
+      synthesize({ provider: 'mock-provider', prompts: ['Answer'], tests: [], numQuestions: 1 }),
+    ).rejects.toThrow('generation failed');
+
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(stop).toHaveBeenCalledTimes(1);
   });
 
   it('should generate assertions based on config prompts and existing assertions', async () => {

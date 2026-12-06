@@ -1,5 +1,6 @@
+import { SingleBar } from 'cli-progress';
 import dedent from 'dedent';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../src/providers/index';
 import {
   extractPersonas,
@@ -16,6 +17,36 @@ vi.mock('../../src/providers', () => ({
 }));
 
 describe('synthesize', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(['personas', 'test cases'])('stops progress when generating %s fails', async (stage) => {
+    const start = vi.spyOn(SingleBar.prototype, 'start').mockImplementation(() => {});
+    const stop = vi.spyOn(SingleBar.prototype, 'stop').mockImplementation(() => {});
+    const callApi = vi.fn<ApiProvider['callApi']>();
+    if (stage === 'test cases') {
+      callApi.mockResolvedValueOnce({ output: '{"personas":["Customer"]}' });
+    }
+    callApi.mockRejectedValue(new Error('generation failed'));
+    vi.mocked(loadApiProvider).mockResolvedValue(
+      createMockProvider({ id: 'mock-provider', callApi }),
+    );
+
+    await expect(
+      synthesize({
+        provider: 'mock-provider',
+        prompts: ['Answer {{question}}'],
+        tests: [],
+        numPersonas: 1,
+        numTestCasesPerPersona: 1,
+      }),
+    ).rejects.toThrow('generation failed');
+
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
   it('should generate test cases based on prompts and personas', async () => {
     let i = 0;
     const mockProvider = createMockProvider({
