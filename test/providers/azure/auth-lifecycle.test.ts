@@ -55,6 +55,8 @@ function concurrent(provider: AzureChatCompletionProvider) {
 beforeEach(async () => {
   http.mockImplementation(async () => Response.json({ choices: [{ message: { content: 'ok' } }] }));
   vi.useFakeTimers({ toFake: ['Date'] });
+  mcp.initialize.mockReset();
+  mcp.cleanup.mockReset();
   getToken.mockReset().mockImplementation(async () => token('initial'));
   for (const constructor of [AzureCliCredential, ClientSecretCredential]) {
     vi.mocked(constructor)

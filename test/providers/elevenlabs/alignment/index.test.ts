@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 import { ElevenLabsAlignmentProvider } from '../../../../src/providers/elevenlabs/alignment';
 import { mockHttp } from '../../mockHttp';
@@ -24,7 +26,7 @@ const alignment = {
 describe('forced alignment', () => {
   it('uploads the audio and requested transcript and exposes word and character alignments', async () => {
     http.mockResolvedValueOnce(Response.json(alignment));
-    const file = audioFile();
+    const file = audioFile().split(path.sep).join('/');
     const p = provider();
     expect(p.id()).toBe(id);
     const result = await p.callApi(
