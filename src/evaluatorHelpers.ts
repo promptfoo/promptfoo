@@ -51,6 +51,22 @@ export async function extractTextFromPDF(pdfPath: string): Promise<string> {
   }
 }
 
+/** Outcome of resolving one value, used to drive the fixed-point loop below. */
+type Resolution = {
+  value: VarValue;
+  replaced: boolean;
+  skippedReference: boolean;
+};
+
+/**
+ * Resolves `{{ variableName }}` placeholders.
+ *
+ * Top-level string variables and placeholders nested inside object/array values
+ * follow the same rules: only plain `{{ name }}` references are substituted, one
+ * per pass, and a reference to a `skipResolveVars` entry marks the holder so the
+ * final Nunjucks render leaves it alone. References to unknown variables stay
+ * literal for Nunjucks to handle.
+ */
 export function resolveVariables(
   variables: Record<string, VarValue>,
   skipResolveVars?: string[],
@@ -59,33 +75,89 @@ export function resolveVariables(
   let resolved: boolean;
   const regex = /\{\{\s*(\w+)\s*\}\}/; // Matches {{variableName}}, {{ variableName }}, etc.
 
+  const isSkippedReference = (varName: string): boolean =>
+    Boolean(skipResolveVars?.includes(varName) || varsResolvedFromSkipped?.has(varName));
+
+  const resolveString = (value: string): Resolution => {
+    const match = regex.exec(value);
+    if (!match) {
+      return { value, replaced: false, skippedReference: false };
+    }
+    const [placeholder, varName] = match;
+    if (variables[varName] === undefined) {
+      // Do nothing - final nunjucks render will fail if necessary.
+      // logger.warn(`Variable "${varName}" not found for substitution.`);
+      return { value, replaced: false, skippedReference: false };
+    }
+    // A replacer function keeps `$&`, `$'` and `` $` `` in the value literal.
+    return {
+      value: value.replace(placeholder, () => variables[varName] as string),
+      replaced: true,
+      skippedReference: isSkippedReference(varName),
+    };
+  };
+
+  const resolveValue = (value: VarValue, seen: WeakSet<object>): Resolution => {
+    if (typeof value === 'string') {
+      return resolveString(value);
+    }
+    if (!isPlainContainer(value)) {
+      // Buffers, Dates and class instances are left untouched: only structures
+      // built from JSON/YAML test cases are walked.
+      return { value, replaced: false, skippedReference: false };
+    }
+    // Variables can be built programmatically, so guard against self-referencing
+    // objects instead of recursing forever.
+    const container = value as object;
+    if (seen.has(container)) {
+      return { value, replaced: false, skippedReference: false };
+    }
+    seen.add(container);
+
+    let replaced = false;
+    let skippedReference = false;
+    const collect = (child: VarValue): VarValue => {
+      const result = resolveValue(child, seen);
+      replaced = replaced || result.replaced;
+      skippedReference = skippedReference || result.skippedReference;
+      return result.value;
+    };
+
+    const rebuilt: VarValue = Array.isArray(value)
+      ? (value as VarValue[]).map(collect)
+      : Object.fromEntries(
+          Object.entries(value).map(([key, child]) => [
+            key,
+            // Conversation history is runtime data and may contain untrusted
+            // model output, so it is passed through unrendered (see
+            // `renderVarsInObject`).
+            key === '_conversation' ? child : collect(child),
+          ]),
+        );
+
+    // Only rebuild when something inside changed, so untouched values keep
+    // their identity.
+    return replaced
+      ? { value: rebuilt, replaced, skippedReference }
+      : { value, replaced, skippedReference };
+  };
+
   let iterations = 0;
   do {
     resolved = true;
     for (const key of Object.keys(variables)) {
-      if (
-        skipResolveVars?.includes(key) ||
-        varsResolvedFromSkipped?.has(key) ||
-        typeof variables[key] !== 'string'
-      ) {
+      if (skipResolveVars?.includes(key) || varsResolvedFromSkipped?.has(key)) {
         continue;
       }
-      const value = variables[key] as string;
-      const match = regex.exec(value);
-      if (match) {
-        const [placeholder, varName] = match;
-        if (variables[varName] === undefined) {
-          // Do nothing - final nunjucks render will fail if necessary.
-          // logger.warn(`Variable "${varName}" not found for substitution.`);
-        } else {
-          // A replacer function keeps `$&`, `$'` and `` $` `` in the value literal.
-          variables[key] = value.replace(placeholder, () => variables[varName] as string);
-          if (skipResolveVars?.includes(varName) || varsResolvedFromSkipped?.has(varName)) {
-            varsResolvedFromSkipped?.add(key);
-          }
-          resolved = false; // Indicate that we've made a replacement and should check again
-        }
+      const result = resolveValue(variables[key], new WeakSet());
+      if (!result.replaced) {
+        continue;
       }
+      variables[key] = result.value;
+      if (result.skippedReference) {
+        varsResolvedFromSkipped?.add(key);
+      }
+      resolved = false; // Indicate that we've made a replacement and should check again
     }
     iterations++;
   } while (!resolved && iterations < 5);
