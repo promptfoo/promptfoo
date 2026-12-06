@@ -233,6 +233,9 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
 
       // Every filter must match, including separate filters for the same key.
       for (const { key, values } of parsedFilters) {
+        if (!Object.hasOwn(test.metadata, key)) {
+          return false;
+        }
         const testValue = test.metadata[key];
         const matches = values.some((value) => {
           if (Array.isArray(testValue)) {

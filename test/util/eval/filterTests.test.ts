@@ -113,6 +113,16 @@ describe('filterTests', () => {
       expect(result.map((t: TestCase) => t.vars?.var1)).toEqual(['test1', 'test3']);
     });
 
+    it('should only match an own metadata property named constructor', async () => {
+      const match = { metadata: { constructor: 'ObjectWorks' } };
+      const suite = {
+        ...mockTestSuite,
+        tests: [{ metadata: { team: 'qa' } }, match, { metadata: { constructor: 'Acme' } }],
+      };
+
+      expect(await filterTests(suite, { metadata: 'constructor=Object' })).toEqual([match]);
+    });
+
     it('should throw error if metadata filter format is invalid', async () => {
       await expect(filterTests(mockTestSuite, { metadata: 'invalid' })).rejects.toThrow(
         '--filter-metadata must be specified in key=value format',
