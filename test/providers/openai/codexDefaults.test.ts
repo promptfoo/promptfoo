@@ -204,6 +204,20 @@ describe('default provider eviction', () => {
     expect(registered(bundle)).toEqual([false, false, false]);
   });
 
+  it('leaves no shutdown timer when an evicted call finishes after cache cleanup', async () => {
+    const held = holdReply('grade');
+    const pending = get().gradingProvider.callApi('grade');
+    await held.started;
+    try {
+      fill();
+      clearCodexDefaultProvidersForTesting();
+    } finally {
+      held.resolve();
+    }
+    expect((await pending).output).toBe('grade');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('waits for an in-progress shutdown before starting a turn through a retained reference', async () => {
     const closing = holdCodexDestruction();
     const bundle = get();
