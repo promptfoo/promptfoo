@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { clearWrapperDirCache, getWrapperDir, importModule, isCjsInEsmError } from '../src/esm';
 import logger from '../src/logger';
+import { parsePackageProvider } from '../src/providers/packageParser';
 import { createTempDir, removeTempDir } from './util/utils';
 
 let dir: string;
@@ -31,6 +32,29 @@ it('locates each installed language wrapper', () => {
   ] as const) {
     expect(fs.existsSync(path.join(getWrapperDir(language), 'wrapper.' + extension))).toBe(true);
   }
+});
+
+it.each([
+  ['import-only', { '.': { import: './entry.mjs' } }],
+  ['default', { '.': { default: './entry.mjs' } }],
+  ['shorthand', { '.': './entry.mjs' }],
+  ['string', './entry.mjs'],
+  ['main', undefined],
+] as const)('loads a scoped package provider via its %s entry', async (name, exports) => {
+  const pkg = '@fixture/' + name;
+  const root = 'node_modules/' + pkg + '/';
+  write(root + 'package.json', JSON.stringify({ name: pkg, main: './legacy.cjs', exports }));
+  write(root + 'entry.mjs', "export class Provider { id() { return 'esm'; } }");
+  write(root + 'legacy.cjs', "exports.Provider = class { id() { return 'cjs'; } }");
+
+  const provider = await parsePackageProvider('package:' + pkg + ':Provider', dir, {});
+  expect(provider.id()).toBe(name === 'main' ? 'cjs' : 'esm');
+});
+
+it('reports the missing package and the directory searched for the provider', async () => {
+  await expect(parsePackageProvider('package:@fixture/missing:Provider', dir, {})).rejects.toThrow(
+    "Package not found: @fixture/missing. Make sure it's installed in " + dir,
+  );
 });
 
 const extensions = ['cjs', 'cts', 'js', 'mjs', 'mts', 'ts'];
