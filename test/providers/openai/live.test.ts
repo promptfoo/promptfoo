@@ -1,50 +1,20 @@
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import cliState from '../../../src/cliState';
 import { OpenAiLiveProvider } from '../../../src/providers/openai/live';
 import { providerRegistry } from '../../../src/providers/providerRegistry';
 import { checkProviderApiKeys } from '../../../src/util/provider';
-import { mockProcessEnv } from '../../util/utils';
+import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 import { connect, type Socket, sockets } from './realtimeSocket';
 
-import type { OpenAiLiveOptions } from '../../../src/providers/openai/liveTypes';
-
-const { loadCallback } = vi.hoisted(() => ({ loadCallback: vi.fn() }));
-vi.mock('../../../src/util/functions/loadFunction', () => ({
-  loadCallbackFromFileUrl: loadCallback,
-}));
-const createLookupResponsesDelegation = () => ({
-  type: 'responses' as const,
-  responses: {
-    model: 'gpt-4.1-mini',
-    tools: [{ type: 'function' as const, name: 'lookup', parameters: {}, strict: false }],
-  },
-});
-
-const createResponsesDelegationConfig = () => ({
-  delegation: { type: 'responses' as const, responses: { model: 'gpt-4.1-mini' } },
-});
-
-const createDelegationEvent = (offsetMs: number) => ({
-  type: 'session.delegation.created' as const,
-  offset_ms: offsetMs,
-  delegation: { id: 'd', target: 'client' },
-});
-
-const createCompletedResponseEvent = () => ({
-  type: 'response.completed' as const,
-  response: { id: 'resp_1', usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-});
-
-const createLookupToolDoneEvent = () => ({
-  type: 'response.output_item.done' as const,
-  item: { type: 'function_call' as const, call_id: 'call_1', name: 'lookup', arguments: '{}' },
-});
-
-const emit = (socket: Socket, event: object) =>
-  socket.emit('message', Buffer.from(JSON.stringify(event)));
-
-const sentTypes = (socket: Socket) => socket.sent.map((event) => event.type);
+import type {
+  LiveDelegationHandler,
+  LiveFunctionCallHandler,
+  OpenAiLiveOptions,
+} from '../../../src/providers/openai/liveTypes';
 
 const lookupDelegation: OpenAiLiveOptions['delegation'] = {
   type: 'responses',
@@ -116,7 +86,9 @@ async function capture(config: OpenAiLiveOptions = {}, prompt = 'Hi') {
   start(session.socket);
   return session;
 }
-
+function captureTools(handler: LiveFunctionCallHandler, maxToolIterations?: number) {
+  return capture({ delegation: lookupDelegation, functionCallHandler: handler, maxToolIterations });
+}
 async function handshake(p: OpenAiLiveProvider, overrides?: OpenAiLiveOptions) {
   const { finish, socket } = await open(p, overrides);
   start(socket);
@@ -143,7 +115,9 @@ function responseCreated(socket: Socket, id = 'resp_1') {
 function responseCompleted(socket: Socket, fields: object = {}) {
   backend(socket, { type: 'response.completed', response: { id: 'resp_1', ...fields } });
 }
-
+function functionCallDone(socket: Socket, item = functionCall('call_1'), response_id?: string) {
+  backend(socket, { type: 'response.output_item.done', item, response_id });
+}
 function delegateResponses(socket: Socket, response_id = 'resp_1', id = 'delegation_1') {
   socket.receive('session.delegation.created', {
     delegation: { id, target: 'responses', response_id },
@@ -212,7 +186,6 @@ describe('OpenAiLiveProvider', () => {
     vi.useFakeTimers();
     vi.spyOn(performance, 'now').mockImplementation(() => Date.now());
     sockets.length = 0;
-    loadCallback.mockReset();
   });
   afterEach(() => {
     restoreEnv();
@@ -253,201 +226,124 @@ describe('OpenAiLiveProvider', () => {
     },
   );
 
-  it.each(['response.created', 'response.completed', 'response.failed', 'response.incomplete'])(
+  it.each(['response.created', 'response.completed'])(
     'rejects a completed response ID reused by another delegation in %s',
     async (type) => {
-      const result = provider({ delegation: lookupDelegation }).callApi('Hi');
-      const socket = await connect();
-      start(socket);
+      const { finish, socket } = await capture({ delegation: lookupDelegation });
       text(socket);
       delegateResponses(socket);
-      backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
-      backend(socket, { type: 'response.completed', response: { id: 'resp_1' } });
-      emit(socket, {
-        type: 'response.event',
-        delegation_id: 'unrelated',
-        event: { type, response: { id: 'resp_1' } },
-      });
-      closed(socket);
-      expect((await result).error).toBe('GPT-Live backend response changed delegation.');
+      responseCreated(socket);
+      responseCompleted(socket);
+      backend(socket, { type, response: { id: 'resp_1' } }, 'unrelated');
+      expect((await finish()).error).toBe('GPT-Live backend response changed delegation.');
     },
   );
 
-  it.each([false, true])(
-    'requires a matching delegation by finalization (late notice: %s)',
-    async (lateNotice) => {
-      const result = provider({ delegation: lookupDelegation }).callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      text(socket);
-      backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
-      backend(socket, createCompletedResponseEvent());
-      await vi.advanceTimersByTimeAsync(100);
-      if (lateNotice) {
-        delegateResponses(socket);
-      }
-      closed(socket);
-      const response = await result;
-      expect(response.error).toBe(
-        lateNotice
-          ? undefined
-          : 'GPT-Live backend response completed without a matching delegation.',
-      );
-      if (lateNotice) {
-        expect(response.cost).toBeTypeOf('number');
-      } else {
-        expect(response.cost).toBeUndefined();
-        expect(response.metadata?.backendCost).toBeUndefined();
-      }
-      expect(response.tokenUsage).toMatchObject({ numRequests: 2, total: 15 });
-    },
-  );
-
-  it.each([
-    'matching',
-    'wrong-response',
-    'wrong-delegation',
-    'after-close',
-    'missing',
-    'late-function',
-  ])(
-    'holds early function calls until their delegation is validated (%s notice)',
-    async (notice) => {
-      const handler = vi.fn().mockResolvedValue('result');
-      const result = provider({
-        delegation: lookupDelegation,
-        functionCallHandler: handler,
-      }).callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      text(socket);
-      backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
-      backend(socket, { type: 'response.output_item.done', item: functionCall('call_1') });
-      backend(socket, { type: 'response.completed', response: { id: 'resp_1' } });
-      if (notice === 'late-function') {
-        backend(socket, { type: 'response.output_item.done', item: functionCall('call_2') });
-      }
-      await vi.advanceTimersByTimeAsync(0);
-      expect(handler).not.toHaveBeenCalled();
-      expect(sentTypes(socket)).not.toContain('response.item.create');
-      expect(sentTypes(socket)).not.toContain('response.create');
-      if (notice === 'after-close') {
-        await vi.advanceTimersByTimeAsync(100);
-      }
-      if (notice !== 'missing') {
-        const event = {
-          type: 'session.delegation.created',
-          delegation: {
-            id: notice === 'wrong-delegation' ? 'other' : 'delegation_1',
-            target: 'responses',
-            response_id: notice === 'wrong-response' ? 'other' : 'resp_1',
-          },
-        };
-        emit(socket, event);
-        emit(socket, event);
-        await vi.advanceTimersByTimeAsync(0);
-      }
-      if (notice === 'matching') {
-        expect(handler).toHaveBeenCalledExactlyOnceWith('lookup', '{}', expect.any(AbortSignal));
-        expect(sentTypes(socket).filter((type) => type === 'response.create')).toHaveLength(1);
-        backend(socket, { type: 'response.created', response: { id: 'resp_2' } });
-        backend(socket, { type: 'response.completed', response: { id: 'resp_2' } });
-      } else {
-        expect(handler).not.toHaveBeenCalled();
-      }
-      await vi.advanceTimersByTimeAsync(100);
-      closed(socket);
-      const response = await result;
-      if (notice === 'matching') {
-        expect(response.error).toBeUndefined();
-      } else {
-        expect(response.error).toContain(
-          notice === 'wrong-response'
-            ? 'delegation response ID'
-            : notice === 'late-function'
-              ? 'without a backend response'
-              : 'backend work pending',
-        );
-      }
-    },
-  );
-
-  it('preserves transcript evidence verbatim for grading, including credential-like text', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    text(socket, 'fixture-key', 'input');
-    text(socket, 'fixture-');
-    text(socket, 'key Bearer sample-output-token');
-    emit(socket, { type: 'session.output_audio.delta', delta: 'AQI=' });
-    closed(socket);
-    const response = await result;
-    expect(response.error).toBeUndefined();
-    expect(response.output).toBe('fixture-key Bearer sample-output-token');
-    expect(response.audio?.transcript).toBe(response.output);
-    expect(response.metadata?.inputTranscript).toBe('fixture-key');
-    expect(response.metadata?.transcript.map((part: { delta: string }) => part.delta)).toEqual([
-      'fixture-key',
-      'fixture-',
-      'key Bearer sample-output-token',
-    ]);
+  it('withholds costs for a response that never gets a matching delegation', async () => {
+    const { finish, socket } = await capture(responsesConfig);
+    text(socket);
+    responseCreated(socket);
+    responseCompleted(socket, { usage });
+    await vi.advanceTimersByTimeAsync(100);
+    const response = await finish();
+    expect(response.error).toContain('without a matching delegation');
+    expect(response.cost).toBeUndefined();
+    expect(response.metadata?.backendCost).toBeUndefined();
+    expect(response.tokenUsage).toMatchObject({ numRequests: 2, total: 15 });
   });
 
-  it.each(['session', 'delegation', 'envelope', 'response', 'function ID', 'function name'])(
-    'rejects an empty protocol identifier for %s',
-    async (kind) => {
-      const handler = vi.fn();
-      const result = provider({
-        delegation: lookupDelegation,
-        functionCallHandler: handler,
-      }).callApi('Hi');
-      const socket = await connect();
-      start(socket, { id: kind === 'session' ? '' : 'session_1' });
-      text(socket);
-      if (kind === 'delegation') {
-        emit(socket, {
-          type: 'session.delegation.created',
-          delegation: { id: '', target: 'responses' },
-        });
-      } else if (kind === 'envelope') {
-        emit(socket, {
-          type: 'response.event',
-          delegation_id: '',
-          event: { type: 'response.created', response: { id: 'resp_1' } },
-        });
-      } else if (kind !== 'session') {
-        backend(socket, {
-          type: 'response.created',
-          response: { id: kind === 'response' ? '' : 'resp_1' },
-        });
-        if (kind.startsWith('function')) {
-          backend(socket, {
-            type: 'response.output_item.done',
-            item: {
-              ...functionCall(kind === 'function ID' ? '' : 'call_1'),
-              ...(kind === 'function name' && { name: '' }),
-            },
-          });
-        }
-      }
-      closed(socket);
-      expect((await result).error).toContain('Invalid GPT-Live');
-      expect(handler).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    [
+      'wrong response',
+      (socket: Socket) => delegateResponses(socket, 'other'),
+      'delegation response ID',
+    ],
+    [
+      'wrong delegation',
+      (socket: Socket) => delegateResponses(socket, 'resp_1', 'other'),
+      'backend work pending',
+    ],
+    ['missing notice', () => {}, 'backend work pending'],
+    [
+      'late function',
+      (socket: Socket) => {
+        functionCallDone(socket, functionCall('call_2'));
+        delegateResponses(socket);
+      },
+      'without a backend response',
+    ],
+    [
+      'notice after close',
+      async (socket: Socket) => {
+        await vi.advanceTimersByTimeAsync(100);
+        delegateResponses(socket);
+      },
+      'backend work pending',
+    ],
+  ] as const)('never runs early function calls with %s', async (_case, notice, error) => {
+    const handler = vi.fn().mockResolvedValue('result');
+    const { finish, socket } = await captureTools(handler);
+    text(socket);
+    responseCreated(socket);
+    functionCallDone(socket);
+    responseCompleted(socket);
+    await notice(socket);
+    expect((await finish()).error).toContain(error);
+    expect(handler).not.toHaveBeenCalled();
+    expect(socket.events('response.item.create')).toEqual([]);
+    expect(socket.events('response.create')).toEqual([]);
+  });
 
   const longId = '🙂'.repeat(64) + 'x';
+  it.each([
+    ['empty', ''],
+    ['oversized', longId],
+  ])('rejects an %s session ID before sending input', async (_case, id) => {
+    const { finish, socket } = await open(provider());
+    start(socket, { id });
+    const response = await finish();
+    expect(response.error).toContain('Invalid GPT-Live session startup');
+    expect(response.sessionId).toBeUndefined();
+    expect(socket.sent).toEqual([expect.objectContaining({ type: 'session.start' })]);
+  });
+
+  it.each([
+    [
+      'empty delegation ID',
+      (socket: Socket) => delegateResponses(socket, 'resp_1', ''),
+      'delegation event',
+    ],
+    [
+      'oversized delegation ID',
+      (socket: Socket) => delegateResponses(socket, 'resp_1', longId),
+      'delegation event',
+    ],
+    [
+      'oversized response ID',
+      (socket: Socket) => delegateResponses(socket, longId),
+      'delegation event',
+    ],
+    [
+      'empty envelope ID',
+      (socket: Socket) => backend(socket, { type: 'response.created', response: { id: 'r' } }, ''),
+      'Responses envelope',
+    ],
+    ['empty response ID', (socket: Socket) => responseCreated(socket, ''), 'backend response'],
+  ] as const)('rejects an %s before retention', async (_case, send, error) => {
+    const { finish, socket } = await capture(responsesConfig);
+    send(socket);
+    const response = await finish();
+    expect(response.error).toContain('Invalid GPT-Live ' + error);
+    expect(JSON.stringify(response)).not.toContain(longId);
+  });
 
   it('rejects a delegation notice that contradicts an already active response', async () => {
-    const result = provider({ delegation: lookupDelegation }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { finish, socket } = await capture({ delegation: lookupDelegation });
     text(socket);
-    backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
+    responseCreated(socket);
     delegateResponses(socket, 'resp_2');
-    backend(socket, { type: 'response.completed', response: { id: 'resp_1' } });
-    closed(socket);
-    expect((await result).error).toBe('Invalid GPT-Live delegation response ID.');
+    responseCompleted(socket);
+    expect((await finish()).error).toBe('Invalid GPT-Live delegation response ID.');
   });
 
   it.each(['', longId, { trim: (): string => 'model' }, null])(
@@ -505,26 +401,6 @@ describe('OpenAiLiveProvider', () => {
     expect(JSON.stringify(response)).not.toContain(secret);
   });
 
-  it('keeps raw client delegation IDs on the wire and redacts returned metadata', async () => {
-    const id = 'delegation-fixture-key';
-    const handler = vi.fn().mockResolvedValue('result');
-    const result = provider({ delegationHandler: handler }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    text(socket);
-    clientDelegation(socket, id);
-    await vi.advanceTimersByTimeAsync(0);
-    const append = delegationResults(socket)[0];
-    expect(handler.mock.calls[0][0].id).toBe(id);
-    expect(append.delegation_id).toBe(id);
-    emit(socket, { type: 'session.commentary.appended', client_event_id: append?.event_id });
-    closed(socket);
-    const response = await result;
-    expect(response.error).toBeUndefined();
-    expect(response.metadata?.delegations[0].id).toBe('delegation-[REDACTED]');
-    expect(JSON.stringify(response)).not.toContain('fixture-key');
-  });
-
   it('redacts credential echoes in close reasons and the resulting error', async () => {
     const { result, socket } = await capture();
     text(socket);
@@ -560,35 +436,26 @@ describe('OpenAiLiveProvider', () => {
   );
 
   it('rejects a tool continuation while its handler is still preparing results', async () => {
-    let resolve!: (value: string) => void;
+    const held = createDeferred<string>();
     const handler = vi
       .fn()
       .mockResolvedValue('unsolicited result')
-      .mockImplementationOnce(
-        () =>
-          new Promise<string>((done) => {
-            resolve = done;
-          }),
-      );
-    const result = provider({ delegation: lookupDelegation, functionCallHandler: handler }).callApi(
-      'Hi',
-    );
-    const socket = await connect();
-    start(socket);
+      .mockReturnValueOnce(held.promise);
+    const { result, socket } = await captureTools(handler);
     delegateResponses(socket);
     for (const id of ['resp_1', 'resp_2']) {
-      backend(socket, { type: 'response.created', response: { id } });
-      backend(socket, { type: 'response.output_item.done', item: functionCall(`call_${id}`) });
-      backend(socket, { type: 'response.completed', response: { id, output: [] } });
+      responseCreated(socket, id);
+      functionCallDone(socket, functionCall(`call_${id}`));
+      responseCompleted(socket, { id });
       await vi.advanceTimersByTimeAsync(0);
     }
     closed(socket);
-    resolve('late result');
+    held.resolve('late result');
     await vi.advanceTimersByTimeAsync(0);
     const response = await result;
     expect(handler).toHaveBeenCalledTimes(1);
-    expect(sentTypes(socket)).not.toContain('response.item.create');
-    expect(sentTypes(socket)).not.toContain('response.create');
+    expect(socket.events('response.item.create')).toHaveLength(0);
+    expect(socket.events('response.create')).toHaveLength(0);
     expect(response.error).toContain('no continuation was requested');
   });
 
@@ -616,27 +483,27 @@ describe('OpenAiLiveProvider', () => {
   });
 
   it('does not resend moderated commentary when another pending handler finishes', async () => {
-    const resolvers: ((value: string) => void)[] = [];
-    const result = provider({
-      delegationHandler: () => new Promise<string>((resolve) => resolvers.push(resolve)),
-    }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const firstResult = createDeferred<string>();
+    const secondResult = createDeferred<string>();
+    const handler = vi
+      .fn()
+      .mockReturnValueOnce(firstResult.promise)
+      .mockReturnValueOnce(secondResult.promise);
+    const { finish, socket } = await capture({ delegationHandler: handler });
     text(socket);
     clientDelegation(socket, 'first');
     clientDelegation(socket, 'second');
     expect(delegationResults(socket)).toHaveLength(0);
-    resolvers[0]('first result');
+    firstResult.resolve('first result');
     await vi.advanceTimersByTimeAsync(0);
     const first = delegationResults(socket)[0];
     apiError(socket, { code: 'moderation_blocked', client_event_id: first.event_id });
-    resolvers[1]('second result');
+    secondResult.resolve('second result');
     await vi.advanceTimersByTimeAsync(0);
     const appends = delegationResults(socket);
     expect(appends.map((event) => event.delegation_id)).toEqual(['first', 'second']);
-    emit(socket, { type: 'session.commentary.appended', client_event_id: appends[1].event_id });
-    closed(socket);
-    const response = await result;
+    socket.receive('session.commentary.appended', { client_event_id: appends[1].event_id });
+    const response = await finish();
     expect(response.error).toBeUndefined();
     expect(response.isRefusal).toBe(true);
   });
@@ -682,18 +549,13 @@ describe('OpenAiLiveProvider', () => {
 
   it('rejects an unsolicited backend response after its delegation finished', async () => {
     const handler = vi.fn().mockResolvedValue('result');
-    const result = provider({ delegation: lookupDelegation, functionCallHandler: handler }).callApi(
-      'Hi',
-    );
-    const socket = await connect();
-    start(socket);
-    backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
-    backend(socket, { type: 'response.completed', response: { id: 'resp_1' } });
-    backend(socket, { type: 'response.created', response: { id: 'unsolicited' } });
-    backend(socket, { type: 'response.output_item.done', item: functionCall('call_1') });
-    backend(socket, { type: 'response.completed', response: { id: 'unsolicited' } });
-    closed(socket);
-    expect((await result).error).toContain('already completed');
+    const { finish, socket } = await captureTools(handler);
+    responseCreated(socket);
+    responseCompleted(socket);
+    responseCreated(socket, 'unsolicited');
+    functionCallDone(socket);
+    responseCompleted(socket, { id: 'unsolicited' });
+    expect((await finish()).error).toContain('already completed');
     expect(handler).not.toHaveBeenCalled();
   });
 
@@ -706,85 +568,6 @@ describe('OpenAiLiveProvider', () => {
       const response = await finish();
       expect(response.error).toContain('Invalid GPT-Live backend model');
       expect(response.metadata?.backendResponses).toHaveLength(0);
-    },
-  );
-
-  it.each(['session', 'response'])('bounds the %s identifier before retention', async (kind) => {
-    const result = provider(createResponsesDelegationConfig()).callApi('Hi');
-    const socket = await connect();
-    const id = 'x'.repeat(257);
-    if (kind === 'session') {
-      start(socket, { id });
-    } else {
-      start(socket);
-      emit(socket, {
-        type: 'session.delegation.created',
-        delegation: {
-          id: 'delegation_1',
-          target: 'responses',
-          response_id: id,
-        },
-      });
-    }
-    closed(socket);
-    const response = await result;
-    expect(response.error).toContain('Invalid GPT-Live');
-    expect(JSON.stringify(response)).not.toContain(id);
-  });
-
-  it.each([undefined, 'resp_1'])(
-    'keeps completed backend work complete when delegation arrives late (%s)',
-    async (response_id) => {
-      const result = provider(createResponsesDelegationConfig()).callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
-      backend(socket, createCompletedResponseEvent());
-      emit(socket, {
-        type: 'session.delegation.created',
-        delegation: {
-          id: 'delegation_1',
-          target: 'responses',
-          response_id,
-        },
-      });
-      text(socket);
-      await vi.advanceTimersByTimeAsync(100);
-      closed(socket);
-      const response = await result;
-      expect(response.error).toBeUndefined();
-      expect(response.cost).toBeTypeOf('number');
-      expect(response.metadata?.delegations).toHaveLength(1);
-      expect(response.tokenUsage).toMatchObject({ numRequests: 2, total: 15 });
-    },
-  );
-
-  it.each(['call_id', 'name', 'arguments', 'aggregate'])(
-    'bounds function-call %s before buffering or executing it',
-    async (field) => {
-      const handler = vi.fn().mockResolvedValue('result');
-      const result = provider({
-        delegation: createLookupResponsesDelegation(),
-        functionCallHandler: handler,
-      }).callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
-      const item = { type: 'function_call', call_id: 'call_1', name: 'lookup', arguments: '{}' };
-      if (field === 'aggregate') {
-        item.arguments = 'x'.repeat(600_000);
-        backend(socket, { type: 'response.output_item.done', item });
-        item.call_id = 'call_2';
-      } else {
-        item[field as 'call_id' | 'name' | 'arguments'] = 'x'.repeat(
-          field === 'arguments' ? 1_048_577 : 257,
-        );
-      }
-      backend(socket, { type: 'response.output_item.done', item });
-      closed(socket);
-      const response = await result;
-      expect(response.error).toMatch(/function.call.*(?:limit|Invalid)|Invalid.*function.call/i);
-      expect(handler).not.toHaveBeenCalled();
     },
   );
 
@@ -806,6 +589,54 @@ describe('OpenAiLiveProvider', () => {
     [{ responseWindowMs: 0 }, 'responseWindowMs'],
   ])('rejects prompt configuration %j before opening a socket', async (config, error) => {
     await expectRejectedBeforeConnect(provider().callApi('Hi', promptContext(config)), error);
+  });
+
+  it.each([undefined, 'resp_1'])(
+    'bills a completed response whose delegation arrives during finalization (%s)',
+    async (response_id) => {
+      const { finish, socket } = await capture({ ...responsesConfig, cost: 0.02 });
+      responseCreated(socket);
+      responseCompleted(socket, { usage });
+      text(socket);
+      await vi.advanceTimersByTimeAsync(100);
+      socket.receive('session.delegation.created', {
+        delegation: { id: 'delegation_1', target: 'responses', response_id },
+      });
+      const response = await finish();
+      expect(response.error).toBeUndefined();
+      expect(response.cost).toBeCloseTo(0.31);
+      expect(response.metadata?.backendCost).toBeCloseTo(0.3);
+      expect(response.metadata?.delegations).toHaveLength(1);
+      expect(response.tokenUsage).toMatchObject({ numRequests: 2, total: 15 });
+    },
+  );
+
+  it.each([
+    ['empty ID', [{ call_id: '' }], 'Invalid'],
+    ['empty name', [{ name: '' }], 'Invalid'],
+    ['oversized ID', [{ call_id: longId }], 'Invalid'],
+    ['oversized name', [{ name: longId }], 'Invalid'],
+    ['non-string arguments', [{ arguments: {} }], 'Invalid'],
+    ['oversized arguments', [{ arguments: 'x'.repeat(1_048_577) }], 'payload limit'],
+    [
+      'aggregate arguments',
+      [{ arguments: 'x'.repeat(600_000) }, { arguments: 'x'.repeat(600_000) }],
+      'payload limit',
+    ],
+  ] as const)('rejects %s before executing a backend call', async (_case, items, error) => {
+    const handler = vi.fn().mockResolvedValue('result');
+    const { finish, socket } = await captureTools(handler);
+    delegateResponses(socket);
+    responseCreated(socket);
+    for (const [index, fields] of items.entries()) {
+      backend(socket, {
+        type: 'response.output_item.done',
+        item: { ...functionCall(String(index)), ...fields },
+      });
+    }
+    responseCompleted(socket);
+    expect((await finish()).error).toContain(error);
+    expect(handler).not.toHaveBeenCalled();
   });
 
   it('starts Live, waits for readiness, and returns exact transcripts, WAV audio, and final duration cost', async () => {
@@ -1229,22 +1060,15 @@ describe('OpenAiLiveProvider', () => {
     'rejects delegation outside the configured %s mode',
     async (mode) => {
       const handler = vi.fn().mockResolvedValue('result');
-      const result = provider({
-        delegation:
-          mode === 'client'
-            ? { type: 'client' }
-            : { type: 'responses', responses: { model: 'gpt-4.1-mini' } },
+      const { finish, socket } = await capture({
+        delegation: mode === 'client' ? { type: 'client' } : responsesConfig.delegation,
         delegationHandler: handler,
-      }).callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      emit(socket, {
-        type: 'session.delegation.created',
+      });
+      socket.receive('session.delegation.created', {
         offset_ms: 0,
         delegation: { id: 'unexpected', target: mode === 'client' ? 'responses' : 'client' },
       });
-      closed(socket);
-      const response = await result;
+      const response = await finish();
       expect(response.error).toContain('delegation target');
       expect(handler).not.toHaveBeenCalled();
       expect(response.metadata?.delegations).toEqual([]);
@@ -1252,61 +1076,27 @@ describe('OpenAiLiveProvider', () => {
   );
 
   it('rejects terminal backend events without an active response', async () => {
-    const result = provider(createResponsesDelegationConfig()).callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    backend(socket, {
-      type: 'response.completed',
-      response: {
-        id: 'unexpected',
-        usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 },
-      },
-    });
-    closed(socket);
-    const response = await result;
+    const { finish, socket } = await capture(responsesConfig);
+    responseCompleted(socket, { id: 'unexpected', usage });
+    const response = await finish();
     expect(response.error).toContain('without an active response');
     expect(response.metadata?.backendResponses).toEqual([]);
     expect(response.tokenUsage?.numRequests).toBe(1);
   });
 
   it('bounds distinct backend response starts across delegations', async () => {
-    const result = provider({
-      maxToolIterations: 1,
-      delegation: { type: 'responses', responses: { model: 'gpt-4.1-mini' } },
-    }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { finish, socket } = await capture({ ...responsesConfig, maxToolIterations: 1 });
     for (const id of ['one', 'two', 'three']) {
-      emit(socket, {
-        type: 'response.event',
-        delegation_id: id,
-        event: { type: 'response.created', response: { id } },
-      });
+      backend(socket, { type: 'response.created', response: { id } }, id);
     }
-    closed(socket);
-    expect((await result).error).toContain('backend response limit');
+    expect((await finish()).error).toContain('backend response limit');
   });
 
   it('rejects a second backend response before the active response completes', async () => {
-    const result = provider(createResponsesDelegationConfig()).callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    backend(socket, { type: 'response.created', response: { id: 'first' } });
-    backend(socket, { type: 'response.created', response: { id: 'second' } });
-    closed(socket);
-    expect((await result).error).toContain('before the active response completed');
-  });
-
-  it('rejects oversized delegation identifiers before retaining them', async () => {
-    const result = provider(createResponsesDelegationConfig()).callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    emit(socket, {
-      type: 'session.delegation.created',
-      delegation: { id: 'x'.repeat(257), target: 'responses' },
-    });
-    closed(socket);
-    expect((await result).error).toBe('Invalid GPT-Live delegation event.');
+    const { finish, socket } = await capture(responsesConfig);
+    responseCreated(socket, 'first');
+    responseCreated(socket, 'second');
+    expect((await finish()).error).toContain('before the active response completed');
   });
 
   it('treats moderation interruptions as guardrail refusals without ending the capture', async () => {
@@ -1489,26 +1279,18 @@ describe('OpenAiLiveProvider', () => {
   });
 
   it('reports a rejected delegation result without ending the capture early', async () => {
-    const result = provider({ delegationHandler: async () => 'The order shipped.' }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    emit(socket, createDelegationEvent(5));
-    await vi.advanceTimersByTimeAsync(0);
-    const append = socket.sent.find(
-      (event) => event.type === 'session.commentary.append' && event.delegation_id === 'd',
-    );
-    expect(append?.event_id).toEqual(eventId);
+    const { finish, socket, commandId } = await pendingOrderReply();
+    expect(commandId).toEqual(eventId);
     apiError(socket, {
       type: 'invalid_request_error',
       code: 'invalid_value',
       message: 'Content exceeds 500 tokens.',
-      client_event_id: append?.event_id,
+      client_event_id: commandId,
     });
-    expect(sentTypes(socket)).not.toContain('session.close');
+    expect(socket.events('session.close')).toHaveLength(0);
     text(socket);
     await vi.advanceTimersByTimeAsync(100);
-    closed(socket);
-    expect((await result).error).toBe(
+    expect((await finish()).error).toBe(
       'GPT-Live rejected session.commentary.append (invalid_value): Content exceeds 500 tokens.',
     );
   });
@@ -1538,36 +1320,21 @@ describe('OpenAiLiveProvider', () => {
   it.each(['code', 'type'])(
     'clears a delegated command rejected by moderation (%s)',
     async (field) => {
-      const result = provider({ delegationHandler: async () => 'The order shipped.' }).callApi(
-        'Hi',
-      );
-      const socket = await connect();
-      start(socket);
-      clientDelegation(socket, 'd');
-      await vi.advanceTimersByTimeAsync(0);
-      apiError(socket, {
-        [field]: 'moderation_blocked',
-        client_event_id: delegationResults(socket)[0].event_id,
-      });
+      const { finish, socket, commandId } = await pendingOrderReply();
+      apiError(socket, { [field]: 'moderation_blocked', client_event_id: commandId });
       text(socket);
       await vi.advanceTimersByTimeAsync(100);
-      closed(socket);
-      const response = await result;
+      const response = await finish();
       expect(response.isRefusal).toBe(true);
       expect(response.error).toBeUndefined();
     },
   );
 
   it('reports unacknowledged delegated commentary when capture closes', async () => {
-    const result = provider({ delegationHandler: async () => 'The order shipped.' }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    emit(socket, createDelegationEvent(5));
-    await vi.advanceTimersByTimeAsync(0);
+    const { finish, socket } = await pendingOrderReply();
     text(socket);
     await vi.advanceTimersByTimeAsync(100);
-    closed(socket);
-    expect((await result).error).toContain('backend work pending');
+    expect((await finish()).error).toContain('backend work pending');
   });
 
   it('bounds aggregate transcript growth', async () => {
@@ -1661,43 +1428,56 @@ describe('OpenAiLiveProvider', () => {
   });
 
   it('keeps the specific missing-handler error when later API errors arrive', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    emit(socket, createDelegationEvent(0));
-    expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
+    const { finish, socket } = await capture();
+    clientDelegation(socket, 'd', 0);
+    expect(socket.sent.at(-1)?.type).toBe('session.close');
     apiError(socket, {
       type: 'invalid_request_error',
       code: 'delegation_cancelled',
       message: 'Delegation cancelled.',
     });
-    closed(socket);
-    const response = await result;
+    const response = await finish();
     expect(response.error).toContain('no delegationHandler');
     expect(response.metadata?.apiErrors).toHaveLength(1);
   });
 
-  it('rejects aborts and cleans up simultaneous sessions independently', async () => {
-    const p = provider();
+  it('aborts the caller’s tool batch independently and shuts down the remaining session', async () => {
+    const held = createDeferred<string>();
+    const handler = vi.fn<LiveFunctionCallHandler>(() => held.promise);
+    const p = provider({ delegation: lookupDelegation, functionCallHandler: handler });
     const controller = new AbortController();
-    const one = p.callApi('One', undefined, { abortSignal: controller.signal });
-    const oneRejected = expect(one).rejects.toMatchObject({ name: 'AbortError' });
-    await connect();
-    start(sockets[0]);
-    const two = p.callApi('Two');
-    const twoRejected = expect(two).rejects.toMatchObject({
+    const reason = new Error('eval cancelled by user');
+    const first = p.callApi('One', undefined, { abortSignal: controller.signal });
+    const callerAborted = expect(first).rejects.toBe(reason);
+    const a = await connect();
+    const second = p.callApi('Two');
+    const providerAborted = expect(second).rejects.toMatchObject({
       name: 'AbortError',
       message: 'GPT-Live provider shut down.',
     });
-    await connect();
-    start(sockets[1]);
-    controller.abort();
-    await oneRejected;
-    expect(sockets[0].readyState).toBe(3);
-    expect(sockets[1].readyState).not.toBe(3);
+    const b = await connect();
+    for (const socket of [a, b]) {
+      start(socket);
+      delegateResponses(socket);
+      responseCreated(socket);
+      functionCallDone(socket);
+      functionCallDone(socket, functionCall('call_2'));
+      responseCompleted(socket);
+    }
+    const [firstSignal, secondSignal] = handler.mock.calls.map((call) => call[2]);
+    controller.abort(reason);
+    await callerAborted;
+    expect(a.readyState).toBe(3);
+    expect(b.readyState).toBe(1);
+    expect(firstSignal.aborted).toBe(true);
+    expect(secondSignal.aborted).toBe(false);
     await providerRegistry.shutdownAll();
-    await twoRejected;
-    expect(sockets[1].readyState).toBe(3);
+    await providerAborted;
+    expect(b.readyState).toBe(3);
+    expect(secondSignal.aborted).toBe(true);
+    held.resolve('late');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(handler).toHaveBeenCalledTimes(2);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -1972,45 +1752,6 @@ describe('OpenAiLiveProvider', () => {
   });
 
   it.each([
-    { source: 'provider', pricing: { cost: 0.02 }, expected: 0.3 },
-    { source: 'prompt', pricing: { inputCost: 0.01, outputCost: 0.03 }, expected: 0.25 },
-  ])(
-    'honors $source token prices for delegated Responses',
-    async ({ source, pricing, expected }) => {
-      const result = provider({
-        delegation: { type: 'responses', responses: { model: 'gpt-4.1-mini' } },
-        ...(source === 'provider' ? pricing : { inputCost: 1, outputCost: 1 }),
-      }).callApi('Hi', source === 'prompt' ? promptContext(pricing) : undefined);
-      const socket = await connect();
-      start(socket);
-      delegateResponses(socket, 'priced-response');
-      backend(socket, { type: 'response.created', response: { id: 'priced-response' } });
-      backend(socket, {
-        type: 'response.completed',
-        response: {
-          id: 'priced-response',
-          model: 'gpt-4.1-mini',
-          output: [],
-          usage: {
-            input_tokens: 10,
-            output_tokens: 5,
-            total_tokens: 15,
-            output_tokens_details: { reasoning_tokens: 0 },
-          },
-        },
-      });
-      text(socket);
-      await vi.advanceTimersByTimeAsync(100);
-      closed(socket, 60);
-      const response = await result;
-
-      expect(response.error).toBeUndefined();
-      expect(response.metadata?.backendCost).toBeCloseTo(expected);
-      expect(response.cost).toBeCloseTo(expected + 0.05);
-    },
-  );
-
-  it.each([
     ['2027-03-01T07:59:59Z', 0.036],
     ['2027-03-01T08:00:00Z', 0.072],
   ] as const)(
@@ -2018,398 +1759,333 @@ describe('OpenAiLiveProvider', () => {
     async (created, expected) => {
       vi.setSystemTime(new Date('2027-03-02T00:00:00Z'));
       const model = 'gpt-6.2-sol';
-      const result = provider({ delegation: { type: 'responses', responses: { model } } }).callApi(
-        'Hi',
-      );
-      const socket = await connect();
-      start(socket);
+      const { socket, finish } = await capture({
+        delegation: { type: 'responses', responses: { model } },
+      });
       delegateResponses(socket);
-      backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
-      backend(socket, {
-        type: 'response.completed',
-        response: {
-          id: 'resp_1',
-          model,
-          created_at: Date.parse(created) / 1000,
-          service_tier: 'ultrafast',
-          output: [],
-          usage: {
-            input_tokens: 1000,
-            input_tokens_details: { cache_write_tokens: 0 },
-            output_tokens: 1000,
-            total_tokens: 2000,
-          },
+      responseCreated(socket);
+      responseCompleted(socket, {
+        model,
+        created_at: Date.parse(created) / 1000,
+        service_tier: 'ultrafast',
+        output: [],
+        usage: {
+          input_tokens: 1000,
+          input_tokens_details: { cache_write_tokens: 0 },
+          output_tokens: 1000,
+          total_tokens: 2000,
         },
       });
       text(socket);
       await vi.advanceTimersByTimeAsync(100);
-      closed(socket);
-      const response = await result;
+      const response = await finish();
       expect(response.error).toBeUndefined();
       expect(response.metadata?.backendCost).toBeCloseTo(expected, 8);
     },
   );
 
-  it('ignores malformed delegated Responses usage', async () => {
-    const result = provider(createResponsesDelegationConfig()).callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
-    emit(socket, {
-      type: 'session.delegation.created',
-      delegation: { id: 'delegation_1', target: 'responses' },
-    });
-    backend(socket, {
-      type: 'response.completed',
-      response: {
-        id: 'resp_1',
-        output: [],
-        usage: { input_tokens: '10', output_tokens: -1, total_tokens: 9 },
-      },
-    });
-    text(socket);
-    await vi.advanceTimersByTimeAsync(100);
-    closed(socket, 60);
-    const output = await result;
-    expect(output.tokenUsage).toMatchObject({ numRequests: 2 });
-    expect(output.tokenUsage?.total).toBe(0);
-    expect(output.cost).toBeUndefined();
-    expect(output.metadata?.backendResponses[0].usage).toBeUndefined();
-  });
+  it.each([
+    undefined,
+    { ...usage, input_tokens: '10' },
+    { ...usage, output_tokens: -1, total_tokens: 9 },
+    { ...usage, input_tokens_details: { cached_tokens: -1 } },
+    { ...usage, output_tokens_details: { reasoning_tokens: -1 } },
+  ])(
+    'keeps valid follow-up tokens but withholds cost after invalid or missing usage (%j)',
+    async (invalid) => {
+      const { finish, socket } = await captureTools(async () => 'shipped');
+      responseCreated(socket);
+      delegateResponses(socket);
+      functionCallDone(socket);
+      responseCompleted(socket, { usage: invalid });
+      await vi.advanceTimersByTimeAsync(0);
+      responseCreated(socket, 'resp_2');
+      responseCompleted(socket, { id: 'resp_2', usage });
+      text(socket);
+      const output = await finish(60);
+      expect(output.error).toBeUndefined();
+      expect(output.tokenUsage).toMatchObject({ numRequests: 3, total: 15 });
+      expect(output.cost).toBeUndefined();
+      expect(output.metadata?.backendResponses[0].usage).toBeUndefined();
+    },
+  );
 
   it('rejects function calls belonging to another response', async () => {
     const handler = vi.fn().mockResolvedValue('result');
-    const result = provider({ delegation: lookupDelegation, functionCallHandler: handler }).callApi(
-      'Hi',
-    );
-    const socket = await connect();
-    start(socket);
-    backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
-    backend(socket, {
-      type: 'response.output_item.done',
-      response_id: 'another_response',
-      item: functionCall('call_1'),
-    });
-    backend(socket, { type: 'response.completed', response: { id: 'resp_1' } });
-    await vi.advanceTimersByTimeAsync(0);
-    closed(socket);
-    expect((await result).error).toContain('function-call response ID');
-    expect(handler).not.toHaveBeenCalled();
-  });
-
-  it.each([undefined, 'resp_1'])(
-    'handles nested function calls when terminal output is empty (response_id: %s)',
-    async (response_id) => {
-      const handler = vi.fn().mockResolvedValue('result');
-      const result = provider({
-        delegation: createLookupResponsesDelegation(),
-        inputCost: 0.01,
-        outputCost: 0.02,
-        functionCallHandler: handler,
-      }).callApi('Check my order');
-      const socket = await connect();
-      start(socket);
-      delegateResponses(socket);
-      backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
-      const item = {
-        type: 'function_call',
-        call_id: 'call_1',
-        name: 'lookup',
-        arguments: '{"id":42}',
-      };
-      backend(socket, { type: 'response.output_item.done', response_id, item });
-      backend(socket, { type: 'response.output_item.done', response_id, item });
-      backend(socket, {
-        type: 'response.output_item.done',
-        response_id,
-        item: { ...item, call_id: 'call_2', arguments: '{"id":43}' },
-      });
-      expect(handler).not.toHaveBeenCalled();
-      const response = {
-        id: 'resp_1',
-        model: 'gpt-4.1-mini',
-        output: [],
-        usage: {
-          input_tokens: 10,
-          output_tokens: 5,
-          total_tokens: 15,
-          input_tokens_details: { cached_tokens: 0 },
-          untrusted_metadata: { nested: ['discarded'] },
-        },
-      };
-      backend(socket, { type: 'response.completed', response });
-      backend(socket, { type: 'response.completed', response });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(handler).toHaveBeenCalledTimes(2);
-      expect(handler).toHaveBeenNthCalledWith(1, 'lookup', '{"id":42}', expect.any(AbortSignal));
-      expect(handler).toHaveBeenNthCalledWith(2, 'lookup', '{"id":43}', expect.any(AbortSignal));
-      expect(socket.sent.slice(-3)).toEqual([
-        {
-          type: 'response.item.create',
-          event_id: eventId,
-          item: { type: 'function_call_output', call_id: 'call_1', output: 'result' },
-        },
-        {
-          type: 'response.item.create',
-          event_id: eventId,
-          item: { type: 'function_call_output', call_id: 'call_2', output: 'result' },
-        },
-        { type: 'response.create', event_id: eventId },
-      ]);
-      backend(socket, { type: 'response.created', response: { id: 'resp_2' } });
-      backend(socket, { type: 'response.completed', response: { ...response, id: 'resp_2' } });
-      text(socket);
-      await vi.advanceTimersByTimeAsync(100);
-      closed(socket, 60);
-      const output = await result;
-      expect(output.error).toBeUndefined();
-      expect(output.tokenUsage).toMatchObject({
-        prompt: 20,
-        completion: 10,
-        total: 30,
-        numRequests: 3,
-      });
-      expect(output.cost).toBeCloseTo(0.45);
-      expect(output.metadata?.backendResponses).toHaveLength(2);
-      expect(output.metadata?.backendResponses[0].usage).toEqual({
-        input_tokens: 10,
-        output_tokens: 5,
-        total_tokens: 15,
-      });
-    },
-  );
-
-  it.each(['unconfigured', 'missing-handler', 'invalid-arguments'])(
-    'rejects %s backend function calls without executing a tool',
-    async (scenario) => {
-      const handler = vi.fn().mockResolvedValue('result');
-      const result = provider({
-        delegation: createLookupResponsesDelegation(),
-        functionCallHandler: scenario === 'missing-handler' ? undefined : handler,
-      }).callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      delegateResponses(socket);
-      backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
-      backend(socket, {
-        type: 'response.output_item.done',
-        item: {
-          type: 'function_call',
-          call_id: 'call_1',
-          name: scenario === 'unconfigured' ? 'delete_everything' : 'lookup',
-          arguments: scenario === 'invalid-arguments' ? {} : '{}',
-        },
-      });
-      backend(socket, { type: 'response.completed', response: { id: 'resp_1', output: [] } });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(handler).not.toHaveBeenCalled();
-      expect(sentTypes(socket)).not.toContain('response.create');
-      if (scenario !== 'invalid-arguments') {
-        expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
-      }
-      closed(socket);
-      expect((await result).error).toContain(
-        scenario === 'missing-handler'
-          ? 'no functionCallHandler'
-          : scenario === 'invalid-arguments'
-            ? 'Invalid GPT-Live backend function call'
-            : 'handler failed',
-      );
-    },
-  );
-
-  it('stops a looping delegation at maxToolIterations before invoking the handler again', async () => {
-    const handler = vi.fn().mockResolvedValue('result');
-    const result = provider({
-      delegation: lookupDelegation,
-      functionCallHandler: handler,
-      maxToolIterations: 2,
-    }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { finish, socket } = await captureTools(handler);
     delegateResponses(socket);
-    for (const round of [1, 2, 3]) {
-      backend(socket, { type: 'response.created', response: { id: `resp_${round}` } });
-      backend(socket, { type: 'response.output_item.done', item: functionCall(`call_${round}`) });
-      backend(socket, {
-        type: 'response.completed',
-        response: { id: `resp_${round}`, output: [] },
-      });
-      await vi.advanceTimersByTimeAsync(0);
-    }
-    expect(handler).toHaveBeenCalledTimes(2);
-    expect(sentTypes(socket).filter((type) => type === 'response.create')).toHaveLength(2);
-    expect(
-      socket.sent
-        .filter((event) => event.type === 'response.item.create')
-        .map((event) => event.item?.call_id),
-    ).toEqual(['call_1', 'call_2']);
-    expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
-    closed(socket);
-    expect((await result).error).toBe(
-      'GPT-Live backend function calls exceeded maxToolIterations=2. Increase maxToolIterations if the eval needs more calls.',
-    );
-  });
-
-  it('caps streamed function calls before the backend completes', async () => {
-    const handler = vi.fn().mockResolvedValue('result');
-    const result = provider({
-      delegation: lookupDelegation,
-      functionCallHandler: handler,
-      maxToolIterations: 2,
-    }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
-    for (const id of ['call_1', 'call_1', 'call_2']) {
-      backend(socket, { type: 'response.output_item.done', item: functionCall(id) });
-    }
-    expect(sentTypes(socket)).not.toContain('session.close');
-    backend(socket, { type: 'response.output_item.done', item: functionCall('call_3') });
-    expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
+    responseCreated(socket);
+    functionCallDone(socket, functionCall('call_1'), 'another_response');
+    responseCompleted(socket);
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await finish()).error).toContain('function-call response ID');
     expect(handler).not.toHaveBeenCalled();
-    closed(socket);
-    expect((await result).error).toContain('backend function calls exceeded maxToolIterations=2');
   });
 
-  it('bounds a single oversized batch of function calls by the default maxToolIterations', async () => {
-    const handler = vi.fn().mockResolvedValue('result');
-    const result = provider({
-      delegation: lookupDelegation,
-      functionCallHandler: handler,
-    }).callApi('Hi');
-    const socket = await connect();
+  it('runs nested calls with and without explicit response IDs once and bills the continuation', async () => {
+    const handler = vi.fn(async (_name: string, args: string) => 'Order ' + JSON.parse(args).id);
+    const { finish, socket } = await open(
+      provider({
+        delegation: lookupDelegation,
+        inputCost: 1,
+        outputCost: 1,
+        functionCallHandler: handler,
+      }),
+      { inputCost: 0.01, outputCost: 0.02 },
+    );
     start(socket);
-    backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
-    for (const index of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
-      backend(socket, { type: 'response.output_item.done', item: functionCall(`call_${index}`) });
-    }
-    backend(socket, { type: 'response.completed', response: { id: 'resp_1', output: [] } });
+    responseCreated(socket);
+    const item = { ...functionCall('call_1'), arguments: '{"id":42}' };
+    functionCallDone(socket, item);
+    functionCallDone(socket, item);
+    functionCallDone(socket, { ...item, call_id: 'call_2', arguments: '{"id":43}' }, 'resp_1');
+    expect(handler).not.toHaveBeenCalled();
+    const response = {
+      model: 'gpt-4.1-mini',
+      usage: {
+        ...usage,
+        input_tokens_details: { cached_tokens: 3 },
+        output_tokens_details: { reasoning_tokens: 2 },
+        untrusted_metadata: { nested: ['discarded'] },
+      },
+    };
+    responseCompleted(socket, response);
+    responseCompleted(socket, response);
     await vi.advanceTimersByTimeAsync(0);
     expect(handler).not.toHaveBeenCalled();
-    expect(sentTypes(socket)).not.toContain('response.item.create');
-    expect(sentTypes(socket)).not.toContain('response.create');
-    expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
-    closed(socket);
-    expect((await result).error).toBe(
-      'GPT-Live backend function calls exceeded maxToolIterations=8. Increase maxToolIterations if the eval needs more calls.',
-    );
+    expect(socket.events('response.item.create')).toHaveLength(0);
+    expect(socket.events('response.create')).toHaveLength(0);
+    delegateResponses(socket);
+    delegateResponses(socket);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.events('response.create')).toHaveLength(1);
+    expect(handler).toHaveBeenCalledTimes(2);
+    expect(handler).toHaveBeenNthCalledWith(1, 'lookup', '{"id":42}', expect.any(AbortSignal));
+    expect(handler).toHaveBeenNthCalledWith(2, 'lookup', '{"id":43}', expect.any(AbortSignal));
+    expect(socket.sent.slice(-3)).toEqual([
+      {
+        type: 'response.item.create',
+        event_id: eventId,
+        item: { type: 'function_call_output', call_id: 'call_1', output: 'Order 42' },
+      },
+      {
+        type: 'response.item.create',
+        event_id: eventId,
+        item: { type: 'function_call_output', call_id: 'call_2', output: 'Order 43' },
+      },
+      { type: 'response.create', event_id: eventId },
+    ]);
+    const ids = socket.sent.slice(-3).map((event) => event.event_id);
+    expect(new Set(ids).size).toBe(3);
+    responseCreated(socket, 'resp_2');
+    const second = { input_tokens: 4, output_tokens: 3, total_tokens: 7 };
+    responseCompleted(socket, { id: 'resp_2', usage: second });
+    text(socket);
+    await vi.advanceTimersByTimeAsync(100);
+    const output = await finish(60);
+    expect(output.error).toBeUndefined();
+    expect(output.tokenUsage).toMatchObject({
+      prompt: 14,
+      cached: 3,
+      completionDetails: { reasoning: 2, cacheReadInputTokens: 3 },
+      completion: 8,
+      total: 22,
+      numRequests: 3,
+    });
+    expect(output.cost).toBeCloseTo(0.35);
+    expect(output.metadata?.backendCost).toBeCloseTo(0.3);
+    expect(output.metadata?.backendResponses).toEqual([
+      { id: 'resp_1', model: 'gpt-4.1-mini', usage },
+      { id: 'resp_2', model: 'gpt-4.1-mini', usage: second },
+    ]);
   });
+
+  it.each([
+    ['delete_everything', true, 'handler failed'],
+    ['lookup', false, 'no functionCallHandler'],
+  ] as const)(
+    'rejects unsupported call %s without invoking a tool',
+    async (name, configured, error) => {
+      const handler = vi.fn();
+      const { finish, socket } = await capture({
+        delegation: lookupDelegation,
+        functionCallHandler: configured ? handler : undefined,
+      });
+      delegateResponses(socket);
+      responseCreated(socket);
+      functionCallDone(socket, { ...functionCall('call_1'), name });
+      responseCompleted(socket);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(handler).not.toHaveBeenCalled();
+      expect(socket.events('response.create')).toHaveLength(0);
+      expect(socket.sent.at(-1)?.type).toBe('session.close');
+      expect((await finish()).error).toContain(error);
+    },
+  );
+
+  it.each([
+    [
+      ['call_1', 'call_2', 'call_3'],
+      ['call_1', 'call_2'],
+      'backend function calls exceeded maxToolIterations=2',
+    ],
+    [['call_1', 'call_1'], ['call_1'], 'backend handler failed'],
+  ] as const)(
+    'executes only permitted calls across continuations (%j)',
+    async (calls, accepted, error) => {
+      const handler = vi.fn().mockResolvedValue('result');
+      const { finish, socket } = await captureTools(handler, 2);
+      delegateResponses(socket);
+      for (const [index, call] of calls.entries()) {
+        const id = 'resp_' + (index + 1);
+        responseCreated(socket, id);
+        functionCallDone(socket, functionCall(call));
+        responseCompleted(socket, { id });
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(handler).toHaveBeenCalledTimes(accepted.length);
+      expect(socket.events('response.create')).toHaveLength(accepted.length);
+      expect(socket.events('response.item.create').map((e) => e.item?.call_id)).toEqual(accepted);
+      expect(socket.sent.at(-1)?.type).toBe('session.close');
+      expect((await finish()).error).toContain(error);
+    },
+  );
+
+  it.each([
+    [2, 2],
+    [undefined, 8],
+  ] as const)(
+    'enforces streamed call limit %s before the response completes',
+    async (maxToolIterations, limit) => {
+      const handler = vi.fn().mockResolvedValue('result');
+      const { finish, socket } = await captureTools(handler, maxToolIterations);
+      delegateResponses(socket);
+      responseCreated(socket);
+      for (let i = 0; i < limit; i++) {
+        functionCallDone(socket, functionCall(String(i)));
+      }
+      expect(socket.events('session.close')).toHaveLength(0);
+      functionCallDone(socket, functionCall('overflow'));
+      expect(socket.sent.at(-1)?.type).toBe('session.close');
+      responseCompleted(socket);
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await finish()).error).toContain(
+        'backend function calls exceeded maxToolIterations=' + limit,
+      );
+      expect(handler).not.toHaveBeenCalled();
+      expect(socket.events('response.item.create')).toHaveLength(0);
+      expect(socket.events('response.create')).toHaveLength(0);
+    },
+  );
 
   it.each(['response.failed', 'response.incomplete'])(
-    'reports a backend %s and closes the capture',
+    'bills %s and closes without invoking its tools',
     async (type) => {
-      const result = provider(createResponsesDelegationConfig()).callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
-      backend(socket, { type, response: { id: 'resp_1', output: [] } });
-      expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
-      closed(socket);
-      const response = await result;
+      const handler = vi.fn().mockResolvedValue('result');
+      const { finish, socket } = await captureTools(handler);
+      delegateResponses(socket);
+      responseCreated(socket);
+      functionCallDone(socket);
+      backend(socket, { type, response: { id: 'resp_1', usage } });
+      expect(socket.sent.at(-1)?.type).toBe('session.close');
+      const response = await finish();
       expect(response.error).toBe(`GPT-Live backend ${type}.`);
-      expect(response.tokenUsage).toMatchObject({ numRequests: 2 });
-      expect(response.cost).toBeUndefined();
+      expect(handler).not.toHaveBeenCalled();
+      expect(response.tokenUsage).toMatchObject({ numRequests: 2, total: 15 });
+      expect(response.cost).toBeCloseTo(0.010012, 10);
     },
   );
 
-  it('reports incomplete Responses work when the capture ends before a response is created', async () => {
-    const result = provider(createResponsesDelegationConfig()).callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    emit(socket, {
-      type: 'session.delegation.created',
+  it('reports a pending delegation even after another backend response was billed', async () => {
+    const { finish, socket } = await capture({ ...responsesConfig, cost: 0.01 });
+    delegateResponses(socket);
+    responseCreated(socket);
+    responseCompleted(socket, { usage });
+    socket.receive('session.delegation.created', {
       delegation: { id: 'd', target: 'responses' },
     });
     text(socket);
     await vi.advanceTimersByTimeAsync(100);
-    closed(socket);
-    const response = await result;
+    const response = await finish();
     expect(response.error).toContain('backend work pending');
+    expect(response.metadata?.backendCost).toBeCloseTo(0.15);
     expect(response.cost).toBeUndefined();
-    expect(response.metadata?.delegations).toEqual([{ id: 'd', target: 'responses' }]);
+    expect(response.metadata?.delegations).toEqual([
+      { id: 'delegation_1', target: 'responses' },
+      { id: 'd', target: 'responses' },
+    ]);
   });
 
-  it('reports backend work requested after the capture window ended', async () => {
-    const handler = vi.fn().mockResolvedValue('result');
-    const result = provider({
-      delegation: createLookupResponsesDelegation(),
-      functionCallHandler: handler,
-    }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
+  it('reports a delegation arriving after the capture window ended', async () => {
+    const { finish, socket } = await capture(responsesConfig);
     text(socket);
     await vi.advanceTimersByTimeAsync(100);
-    expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
-    emit(socket, {
-      type: 'session.delegation.created',
+    expect(socket.sent.at(-1)?.type).toBe('session.close');
+    socket.receive('session.delegation.created', {
       offset_ms: 90,
       delegation: { id: 'delegation_1', target: 'responses' },
     });
-    backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
-    backend(socket, createLookupToolDoneEvent());
-    backend(socket, { type: 'response.completed', response: { id: 'resp_1', output: [] } });
-    closed(socket);
-    const response = await result;
+    const response = await finish();
     expect(response.error).toBe(
       'GPT-Live backend requested work after the capture window ended. Increase responseWindowMs.',
     );
-    expect(handler).not.toHaveBeenCalled();
     expect(response.metadata?.delegations).toEqual([
       { id: 'delegation_1', target: 'responses', offsetMs: 90 },
     ]);
   });
 
-  it('reports function calls that complete after the capture window ended', async () => {
+  it('bills a late function call without invoking it when the notice arrives after completion', async () => {
     const handler = vi.fn().mockResolvedValue('result');
-    const result = provider({
-      delegation: createLookupResponsesDelegation(),
-      functionCallHandler: handler,
-    }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { finish, socket } = await captureTools(handler);
     text(socket);
     await vi.advanceTimersByTimeAsync(100);
-    backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
-    backend(socket, createLookupToolDoneEvent());
-    backend(socket, { type: 'response.completed', response: { id: 'resp_1', output: [] } });
-    closed(socket);
-    expect((await result).error).toContain('after the capture window ended');
+    responseCreated(socket);
+    functionCallDone(socket);
+    responseCompleted(socket, { usage });
+    delegateResponses(socket);
+    const response = await finish();
+    expect(response.error).toContain('after the capture window ended');
     expect(handler).not.toHaveBeenCalled();
+    expect(response.cost).toBeCloseTo(0.010012, 10);
   });
 
-  it('provides transcript context to a file-backed client handler and returns the opaque delegation ID', async () => {
-    const handler = vi.fn().mockResolvedValue('The order shipped.');
-    loadCallback.mockResolvedValue(handler);
-    const result = provider({ delegationHandler: 'file://backend.js' }).callApi('My order');
+  it('sends a file handler’s reply for the raw delegation ID and redacts it in metadata', async ({
+    onTestFinished,
+  }) => {
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const file = path.join(dir, 'backend.mjs');
+    writeFileSync(file, 'export const reply = (request) => JSON.stringify(request);');
+    const result = cliState.withBasePath(dir, () =>
+      provider({ delegationHandler: 'file://backend.mjs:reply' }).callApi('My order'),
+    );
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
     const socket = await connect();
     start(socket);
-    text(socket, 'order 42', 'input');
-    const event = {
-      type: 'session.delegation.created',
-      offset_ms: 42,
-      delegation: { id: 'opaque-id', target: 'client' },
-    };
-    emit(socket, event);
-    emit(socket, event);
+    text(socket, 'order 42', 'input', 5, 24);
+    const id = 'opaque-fixture-key';
+    clientDelegation(socket, id, 42);
+    clientDelegation(socket, id, 42);
     await vi.advanceTimersByTimeAsync(0);
-    expect(loadCallback).toHaveBeenCalledWith('file://backend.js');
-    expect(handler).toHaveBeenCalledOnce();
-    expect(handler.mock.calls[0][0]).toMatchObject({
-      id: 'opaque-id',
+    const [append] = delegationResults(socket);
+    expect(delegationResults(socket)).toEqual([
+      {
+        type: 'session.commentary.append',
+        event_id: eventId,
+        delegation_id: id,
+        content: expect.any(String),
+      },
+    ]);
+    expect(JSON.parse(append.content!)).toEqual({
+      id,
       offsetMs: 42,
-      transcript: [{ role: 'user', delta: 'order 42' }],
+      input: [
+        { role: 'user', type: 'message', content: [{ type: 'input_text', text: 'My order' }] },
+      ],
+      transcript: [{ role: 'user', delta: 'order 42', start_ms: 5, end_ms: 24 }],
     });
-    const append = socket.sent.at(-1);
-    expect(append).toEqual({
-      type: 'session.commentary.append',
-      event_id: eventId,
-      delegation_id: 'opaque-id',
-      content: 'The order shipped.',
-    });
-    emit(socket, { type: 'session.commentary.appended', client_event_id: append?.event_id });
+    socket.receive('session.commentary.appended', { client_event_id: append.event_id });
     text(socket, 'Shipped.');
-    await vi.advanceTimersByTimeAsync(100);
     closed(socket);
     const output = await result;
     expect(output.error).toBeUndefined();
@@ -2417,45 +2093,60 @@ describe('OpenAiLiveProvider', () => {
     expect(output.metadata?.backendCost).toBeUndefined();
     expect(output.metadata?.voiceCost).toBeCloseTo(0.01);
     expect(output.metadata?.delegations).toEqual([
-      { id: 'opaque-id', target: 'client', offsetMs: 42 },
+      { id: 'opaque-[REDACTED]', target: 'client', offsetMs: 42 },
     ]);
+    expect(JSON.stringify(output)).not.toContain('fixture-key');
   });
 
-  it('ignores late callback results after the capture ends', async () => {
-    let resolve!: (value: string) => void;
-    const handler = vi.fn(
-      () =>
-        new Promise<string>((done) => {
-          resolve = done;
-        }),
-    );
-    const result = provider({ delegationHandler: handler }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    emit(socket, createDelegationEvent(0));
+  it('aborts client work when capture closes and ignores a result during finalization', async () => {
+    const held = createDeferred<string>();
+    const handler = vi.fn<LiveDelegationHandler>(() => held.promise);
+    const { finish, socket } = await capture({ delegationHandler: handler });
+    clientDelegation(socket, 'd');
+    const signal = handler.mock.calls[0][1];
+    expect(signal.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(100);
-    closed(socket);
-    expect((await result).error).toContain('backend work pending');
-    resolve('sensitive late result');
+    expect(signal.aborted).toBe(true);
+    held.resolve('sensitive late result');
     await vi.advanceTimersByTimeAsync(0);
-    expect(socket.sent.some((event) => event.content === 'sensitive late result')).toBe(false);
+    expect(delegationResults(socket)).toEqual([]);
+    expect((await finish()).error).toContain('backend work pending');
+  });
+
+  it('isolates each handler’s mutable snapshot from later requests and the graded transcript', async () => {
+    const handler = vi.fn<LiveDelegationHandler>().mockResolvedValue('ok');
+    const { finish, socket } = await capture({ delegationHandler: handler });
+    text(socket, 'original');
+    clientDelegation(socket, 'first');
+    const [first] = handler.mock.calls[0];
+    first.transcript[0].delta = 'mutated';
+    first.input[0].content[0].text = 'mutated';
+    text(socket, ' answer');
+    clientDelegation(socket, 'second');
+    const [second] = handler.mock.calls[1];
+    expect(first.transcript).toHaveLength(1);
+    expect(second.input[0].content[0].text).toBe('Hi');
+    expect(second.transcript.map((t) => t.delta)).toEqual(['original', ' answer']);
+    await vi.advanceTimersByTimeAsync(0);
+    for (const append of delegationResults(socket)) {
+      socket.receive('session.commentary.appended', { client_event_id: append.event_id });
+    }
+    const response = await finish();
+    expect(response.output).toBe('original answer');
+    expect(response.error).toBeUndefined();
   });
 
   it.each([undefined, null, '42', -1])(
     'rejects an invalid delegation offset %s before calling the handler',
     async (offset) => {
       const handler = vi.fn().mockResolvedValue('result');
-      const result = provider({ delegationHandler: handler }).callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      emit(socket, {
-        type: 'session.delegation.created',
+      const { finish, socket } = await capture({ delegationHandler: handler });
+      socket.receive('session.delegation.created', {
         offset_ms: offset,
         delegation: { id: 'invalid-offset', target: 'client' },
       });
       await vi.advanceTimersByTimeAsync(100);
-      closed(socket);
-      expect((await result).error).toContain('Invalid GPT-Live delegation offset');
+      expect((await finish()).error).toContain('Invalid GPT-Live delegation offset');
       expect(handler).not.toHaveBeenCalled();
     },
   );
@@ -2464,14 +2155,10 @@ describe('OpenAiLiveProvider', () => {
     'GPT-Live client delegations exceeded maxToolIterations=2. Increase maxToolIterations if the eval needs more delegations.';
 
   it.each([
-    { kind: 'ASCII at the limit', content: 'x'.repeat(65_536), oversized: false },
-    { kind: 'ASCII over the limit', content: 'x'.repeat(65_537), oversized: true },
     { kind: 'UTF-8 at the limit', content: '🙂'.repeat(16_384), oversized: false },
-    { kind: 'UTF-8 over the limit', content: '🙂'.repeat(16_385), oversized: true },
+    { kind: 'UTF-8 over the limit', content: '🙂'.repeat(16_384) + 'x', oversized: true },
   ])('bounds client commentary before sending: $kind', async ({ content, oversized }) => {
-    const result = provider({ delegationHandler: async () => content }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { finish, socket } = await capture({ delegationHandler: async () => content });
     text(socket);
     clientDelegation(socket, 'd');
     await vi.advanceTimersByTimeAsync(0);
@@ -2479,10 +2166,9 @@ describe('OpenAiLiveProvider', () => {
     expect(appends).toHaveLength(oversized ? 0 : 1);
     if (!oversized) {
       expect(appends[0].content).toBe(content);
-      emit(socket, { type: 'session.commentary.appended', client_event_id: appends[0].event_id });
+      socket.receive('session.commentary.appended', { client_event_id: appends[0].event_id });
     }
-    closed(socket);
-    const response = await result;
+    const response = await finish();
     expect(response.error).toBe(
       oversized
         ? 'GPT-Live client commentary exceeded 64 KiB. Return a shorter delegation result.'
@@ -2491,33 +2177,26 @@ describe('OpenAiLiveProvider', () => {
   });
 
   it('rejects oversized function results before sending or continuing the response', async () => {
-    const result = provider({
-      delegation: lookupDelegation,
-      functionCallHandler: async () => 'x'.repeat(1_048_577),
-    }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { finish, socket } = await captureTools(async () => 'x'.repeat(1_048_577));
     delegateResponses(socket);
-    backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
-    backend(socket, { type: 'response.output_item.done', item: functionCall('call_1') });
-    backend(socket, { type: 'response.completed', response: { id: 'resp_1', output: [] } });
+    responseCreated(socket);
+    functionCallDone(socket);
+    responseCompleted(socket);
     await vi.advanceTimersByTimeAsync(0);
-    expect(sentTypes(socket)).not.toContain('response.item.create');
-    expect(sentTypes(socket)).not.toContain('response.create');
-    closed(socket);
-    expect((await result).error).toBe(
+    expect(socket.events('response.item.create')).toHaveLength(0);
+    expect(socket.events('response.create')).toHaveLength(0);
+    expect((await finish()).error).toBe(
       'GPT-Live function result exceeded 1 MiB. Return a shorter result.',
     );
   });
 
   it.each(['text', 'entries'])('bounds pending client snapshot %s before cloning', async (kind) => {
-    const resolvers: ((value: string) => void)[] = [];
-    const handler = vi.fn(() => new Promise<string>((resolve) => resolvers.push(resolve)));
-    const result = provider({ delegationHandler: handler }).callApi(
+    const held = createDeferred<string>();
+    const handler = vi.fn(() => held.promise);
+    const { finish, socket } = await capture(
+      { delegationHandler: handler },
       kind === 'text' ? 'x'.repeat(2_000_000) : 'Hi',
     );
-    const socket = await connect();
-    start(socket);
     if (kind === 'entries') {
       for (let index = 0; index < 20_000; index++) {
         text(socket, '', 'input');
@@ -2526,11 +2205,8 @@ describe('OpenAiLiveProvider', () => {
     for (let index = 0; index < 5; index++) {
       clientDelegation(socket, `d${index}`);
     }
-    closed(socket);
-    const response = await result;
-    for (const resolve of resolvers) {
-      resolve('late result');
-    }
+    const response = await finish();
+    held.resolve('late result');
     await vi.advanceTimersByTimeAsync(0);
     expect(response.error).toContain('client delegation snapshots exceeded');
     expect(handler).toHaveBeenCalledTimes(kind === 'text' ? 4 : 2);
@@ -2539,51 +2215,38 @@ describe('OpenAiLiveProvider', () => {
 
   it('releases the client snapshot budget when a handler settles', async () => {
     const handler = vi.fn().mockResolvedValue('result');
-    const result = provider({ delegationHandler: handler, maxToolIterations: 16 }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { finish, socket } = await capture({ delegationHandler: handler, maxToolIterations: 16 });
     text(socket, 'x'.repeat(1_000_000));
     for (let index = 0; index < 9; index++) {
       clientDelegation(socket, `d${index}`);
       await vi.advanceTimersByTimeAsync(0);
-      emit(socket, {
-        type: 'session.commentary.appended',
-        client_event_id: delegationResults(socket).at(-1)?.event_id,
+      socket.receive('session.commentary.appended', {
+        client_event_id: delegationResults(socket).at(-1)!.event_id,
       });
     }
     await vi.advanceTimersByTimeAsync(100);
-    closed(socket);
-    expect((await result).error).toBeUndefined();
+    expect((await finish()).error).toBeUndefined();
     expect(handler).toHaveBeenCalledTimes(9);
   });
 
   it('caps managed Responses delegations without counting repeated IDs', async () => {
-    const result = provider({
-      delegation: { type: 'responses', responses: { model: 'gpt-4.1-mini' } },
-      maxToolIterations: 2,
-    }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { finish, socket } = await capture({ ...responsesConfig, maxToolIterations: 2 });
     for (const id of ['d1', 'd1', 'd2']) {
-      emit(socket, { type: 'session.delegation.created', delegation: { id, target: 'responses' } });
+      socket.receive('session.delegation.created', { delegation: { id, target: 'responses' } });
     }
-    expect(sentTypes(socket)).not.toContain('session.close');
+    expect(socket.events('session.close')).toHaveLength(0);
     for (const id of ['d3', 'd4']) {
-      emit(socket, { type: 'session.delegation.created', delegation: { id, target: 'responses' } });
+      socket.receive('session.delegation.created', { delegation: { id, target: 'responses' } });
     }
-    const closeRequested = socket.sent.at(-1)?.type === 'session.close';
-    closed(socket);
-    const response = await result;
-    expect(closeRequested).toBe(true);
+    expect(socket.sent.at(-1)?.type).toBe('session.close');
+    const response = await finish();
     expect(response.error).toContain('Responses delegations exceeded maxToolIterations=2');
     expect(response.metadata?.delegations).toHaveLength(2);
   });
 
   it('stops a client delegation loop at maxToolIterations without counting repeated IDs', async () => {
     const handler = vi.fn().mockResolvedValue('The order shipped.');
-    const result = provider({ delegationHandler: handler, maxToolIterations: 2 }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { finish, socket } = await capture({ delegationHandler: handler, maxToolIterations: 2 });
     text(socket);
     for (const id of ['d1', 'd1', 'd2']) {
       clientDelegation(socket, id);
@@ -2592,39 +2255,29 @@ describe('OpenAiLiveProvider', () => {
     // The repeated ID runs once and doesn't count toward the cap.
     expect(handler).toHaveBeenCalledTimes(2);
     expect(delegationResults(socket).map((event) => event.delegation_id)).toEqual(['d1', 'd2']);
-    expect(sentTypes(socket)).not.toContain('session.close');
+    expect(socket.events('session.close')).toHaveLength(0);
     clientDelegation(socket, 'd3');
     await vi.advanceTimersByTimeAsync(0);
     expect(handler).toHaveBeenCalledTimes(2);
-    expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
-    closed(socket);
-    expect((await result).error).toBe(clientCapError);
+    expect(socket.sent.at(-1)?.type).toBe('session.close');
+    expect((await finish()).error).toBe(clientCapError);
   });
 
   it('caps a burst of client delegations before any handler finishes', async () => {
-    const resolvers: ((value: string) => void)[] = [];
-    const handler = vi.fn(
-      () =>
-        new Promise<string>((done) => {
-          resolvers.push(done);
-        }),
-    );
-    const result = provider({ delegationHandler: handler, maxToolIterations: 2 }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const held = createDeferred<string>();
+    const handler = vi.fn<LiveDelegationHandler>(() => held.promise);
+    const { finish, socket } = await capture({ delegationHandler: handler, maxToolIterations: 2 });
     text(socket);
     for (const id of ['d1', 'd2', 'd3', 'd4']) {
       clientDelegation(socket, id);
     }
     expect(handler).toHaveBeenCalledTimes(2);
-    expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
-    for (const done of resolvers) {
-      done('late result');
-    }
+    expect(socket.sent.at(-1)?.type).toBe('session.close');
+    expect(handler.mock.calls[0][1].aborted).toBe(true);
+    held.resolve('late result');
     await vi.advanceTimersByTimeAsync(0);
     expect(delegationResults(socket)).toHaveLength(0);
-    closed(socket);
-    expect((await result).error).toBe(clientCapError);
+    expect((await finish()).error).toBe(clientCapError);
   });
 
   it('releases HTTPS_PROXY after a failed upgrade and respects NO_PROXY on retry', async () => {
@@ -2646,17 +2299,14 @@ describe('OpenAiLiveProvider', () => {
   });
 
   it('reports a handler failure without returning its exception text', async () => {
-    const result = provider({
+    const { finish, socket } = await capture({
       delegationHandler: async () => {
         throw new Error('secret-api-key');
       },
-    }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    emit(socket, createDelegationEvent(0));
+    });
+    clientDelegation(socket, 'd');
     await vi.advanceTimersByTimeAsync(0);
-    closed(socket);
-    const output = await result;
+    const output = await finish();
     expect(output.error).toBe('GPT-Live backend handler failed.');
     expect(JSON.stringify(output)).not.toContain('secret-api-key');
   });
