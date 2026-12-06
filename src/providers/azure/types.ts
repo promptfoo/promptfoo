@@ -298,47 +298,23 @@ export interface AzureImageOptions extends AzureCompletionOptions {
   apiPath?: string;
 }
 
-// =============================================================================
-// Azure Speech Transcription Types (MAI-Transcribe)
-// =============================================================================
-
 /**
- * Options for Microsoft MAI-Transcribe models served by the Azure Speech
- * transcription API (`/speechtotext/transcriptions:transcribe`).
+ * Options for Microsoft MAI-Transcribe models on the Azure Speech transcription API.
+ * `passthrough` fields are merged into the request's transcription definition.
  *
  * @see https://learn.microsoft.com/azure/ai-services/speech-service/mai-transcribe
  */
-export interface AzureTranscriptionOptions
-  extends Pick<
-    AzureCompletionOptions,
-    | 'apiBaseUrl'
-    | 'apiHost'
-    | 'apiKey'
-    | 'apiKeyEnvar'
-    | 'azureAuthorityHost'
-    | 'azureClientId'
-    | 'azureClientSecret'
-    | 'azureTenantId'
-    | 'azureTokenScope'
-    | 'headers'
-  > {
-  /**
-   * Speech transcription API version. Defaults to `2025-10-15`; earlier versions
-   * ignore the MAI model selection and fall back to standard transcription.
-   */
-  apiVersion?: string;
+export interface AzureTranscriptionOptions extends AzureCompletionOptions {
   /** One locale hint such as `en`. Omit to let the model detect the language. */
   locales?: string[];
-  /** Keyword-biasing terms sent as `phraseList.phrases`. */
+  /** Keyword-biasing terms, sent as `phraseList.phrases`. */
   phraseList?: string[];
-  /** Enable speaker diarization. An object is sent as the `diarization` definition. */
-  diarization?: boolean | { enabled?: boolean; maxSpeakers?: number };
+  /** Label each output line with the speaker. */
+  diarization?: boolean;
   /** Timing detail returned in `metadata.phrases`. */
   timestamps?: 'none' | 'segment' | 'word';
   /** `clean` removes filler words; `verbatim` (the service default) keeps them. */
   transcribeStyle?: 'clean' | 'verbatim';
-  /** Additional transcription definition fields, merged into the request definition. */
-  passthrough?: Record<string, unknown>;
 }
 
 // =============================================================================

@@ -41,6 +41,7 @@ promptfoo view
 
 - `promptfooconfig.yaml` — generates images with `MAI-Image-2.5` (Preview) through the Microsoft `azure:image` provider, reporting per-image token usage and cost from the API's token counts
 - `promptfooconfig.vision-judge.yaml` — uses a vision LLM as a judge on the generated images (see below)
+- `promptfooconfig.transcribe.yaml` — transcribes `sample-audio.mp3` with `MAI-Transcribe-2.5` and `MAI-Transcribe-2` through `azure:transcription` (see below)
 - Shows how to wire reasoning/chat MAI models via `azure:chat` (these are deprecated/private-preview today — see [Notes](#notes))
 
 ## Providers
@@ -69,6 +70,16 @@ providers:
       max_completion_tokens: 2048
       # omitDefaults: true   # if the deployment rejects top_p / penalties
 ```
+
+### Speech transcription (`azure:transcription`)
+
+MAI-Transcribe models run on Azure Speech and need no deployment: any Foundry or Speech resource in a [supported region](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/regions?tabs=llmspeech#regions) works with the same `AZURE_API_HOST` and `AZURE_API_KEY`. The prompt is the path to an audio file:
+
+```bash
+promptfoo eval -c promptfooconfig.transcribe.yaml --no-cache
+```
+
+`sample-audio.mp3` is Neil Armstrong's public-domain Moon landing quote.
 
 ## LLM-as-judge on images (vision grading)
 

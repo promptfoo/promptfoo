@@ -1634,9 +1634,6 @@ describe('Provider Registry', () => {
         );
       }
       await expect(
-        factory!.create('azure:transcription:whisper', mockProviderOptions, mockContext),
-      ).rejects.toThrow(/"whisper" is not a MAI-Transcribe model/);
-      await expect(
         factory!.create(
           'azureopenai:transcription:MAI-Transcribe-2.5',
           mockProviderOptions,

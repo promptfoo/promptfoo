@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Compare Microsoft MAI-Transcribe models on Azure Speech
+
+prompts:
+  # The prompt is the path to an audio file, relative to where you run promptfoo.
+  - '{{audio_file}}'
+
+providers:
+  - id: azure:transcription:MAI-Transcribe-2.5
+    config:
+      phraseList: [mankind] # Keyword biasing
+      transcribeStyle: clean # Remove filler words
+  - id: azure:transcription:MAI-Transcribe-2
+
+tests:
+  - vars:
+      audio_file: sample-audio.mp3 # Neil Armstrong's first words on the Moon
+    assert:
+      - type: icontains
+        value: one small step
+      - type: icontains
+        value: giant leap for mankind

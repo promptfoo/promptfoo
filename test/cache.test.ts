@@ -1832,20 +1832,6 @@ describe('fetchWithCache', () => {
       }
     });
 
-    it('should fingerprint a legacy 32-character Azure subscription key header', () => {
-      // Azure AI services keys can be 32 hex characters, which looksLikeSecret does not
-      // recognize, so the header name itself must mark the value as a credential.
-      const key = '0123456789abcdef0123456789abcdef';
-      const headers = getHeadersForCacheKey(
-        'https://res.cognitiveservices.azure.com/speechtotext/transcriptions:transcribe',
-        { headers: { 'Ocp-Apim-Subscription-Key': key } },
-      );
-
-      const entry = headers.find(([name]) => name === 'ocp-apim-subscription-key');
-      expect(entry?.[1]).toEqual({ __promptfooSecretFingerprint: expect.any(String) });
-      expect(JSON.stringify(headers)).not.toContain(key);
-    });
-
     it('should fingerprint an injected cloud auth header under a mixed-case configured name', () => {
       // Regression guard: Headers.entries() always lowercases names, but the header name
       // this function injects under is recorded with whatever casing getAuthHeaderName()

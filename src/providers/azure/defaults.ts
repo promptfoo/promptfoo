@@ -13,15 +13,6 @@ export const DEFAULT_AZURE_API_VERSION = '2024-12-01-preview';
  */
 export const DEFAULT_AZURE_MAI_IMAGE_API_PATH = '/mai/v1/images/generations';
 
-/**
- * Azure Speech transcription route used by MAI-Transcribe models. Earlier API
- * versions accept the request but ignore `enhancedMode.model`.
- *
- * @see https://learn.microsoft.com/azure/ai-services/speech-service/mai-transcribe
- */
-export const AZURE_SPEECH_TRANSCRIBE_API_PATH = '/speechtotext/transcriptions:transcribe';
-export const DEFAULT_AZURE_SPEECH_TRANSCRIBE_API_VERSION = '2025-10-15';
-
 // =============================================================================
 // Video Generation Constants (Sora)
 // =============================================================================
