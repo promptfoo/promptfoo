@@ -3,16 +3,6 @@ export const createConfigItem = (id: string) => ({
   config: {},
 });
 
-export const createPassFailOptions = (numResults: number) => ({
-  numResults,
-  resultTypes: ['success' as const, 'failure' as const],
-});
-
-export const createMixedResultOptions = (numResults: number) => ({
-  numResults,
-  resultTypes: ['success' as const, 'error' as const, 'failure' as const],
-});
-
 export const createAccuracyFilter = () => ({
   logicOperator: 'and',
   type: 'metric',
