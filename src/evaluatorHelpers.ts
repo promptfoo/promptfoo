@@ -394,10 +394,50 @@ async function loadVarValue(
 const runtimeVars = new WeakSet<object>();
 
 export function markRuntimeVar<T extends VarValue>(value: T): T {
-  if (value !== null && typeof value === 'object') {
-    runtimeVars.add(value);
+  // Every container inside a register is model output too, so the tag covers the
+  // subtree: a transform can pick one out (`selected: vars.saved.result`) and
+  // hand it back as its own variable, and that child has to stay opaque on its
+  // own rather than only through its parent.
+  const pending: VarValue[] = [value];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (current === null || typeof current !== 'object' || runtimeVars.has(current)) {
+      continue;
+    }
+    runtimeVars.add(current);
+    if (!isPlainContainer(current)) {
+      continue;
+    }
+    const children = Array.isArray(current)
+      ? (current as VarValue[])
+      : Object.values(current as Record<string, VarValue>);
+    for (const child of children) {
+      if (child !== null && typeof child === 'object' && !runtimeVars.has(child)) {
+        pending.push(child);
+      }
+    }
   }
   return value;
+}
+
+/**
+ * Re-applies the register tag after a `transformVars` replaced the variable map.
+ *
+ * A `.py`/`.js` transform returns JSON, so the values it hands back are copies:
+ * object identity — the only thing the tag can key on — is gone, and a
+ * `file://` string inside a copied register was loaded as a source again. The
+ * register's name is what makes its value model output, so provenance follows
+ * the key across the copy.
+ */
+export function carryRuntimeVars(
+  from: Record<string, VarValue>,
+  to: Record<string, VarValue>,
+): void {
+  for (const key of Object.keys(from)) {
+    if (isRuntimeVar(from[key]) && Object.prototype.hasOwnProperty.call(to, key)) {
+      markRuntimeVar(to[key]);
+    }
+  }
 }
 
 function isRuntimeVar(value: VarValue): boolean {

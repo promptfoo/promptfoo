@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type AfterEachExtensionHookContext,
+  carryRuntimeVars,
   collectFileMetadata,
   extractTextFromPDF,
   getExtensionHookName,
@@ -520,6 +521,37 @@ describe('evaluatorHelpers', () => {
         undefined,
         ['attack'],
       );
+
+      expect(renderedPrompt).toBe('file://data/secret.txt');
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
+
+    it('should keep a register opaque after a transform copies the variable map', async () => {
+      // A `.py`/`.js` transform returns JSON, so the per-turn variables are a deep
+      // copy and object identity — the only thing the tag can key on — is gone.
+      const vars = { saved: markRuntimeVar({ result: 'file://data/secret.txt' }) };
+      const copied = JSON.parse(JSON.stringify(vars)) as Record<string, VarValue>;
+      carryRuntimeVars(vars, copied);
+
+      vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
+
+      const renderedPrompt = await renderPrompt(toPrompt('{{ saved.result }}'), copied, {});
+
+      expect(renderedPrompt).toBe('file://data/secret.txt');
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
+
+    it('should keep a child of a register opaque when it becomes its own variable', async () => {
+      // `transformVars` can select a subtree out of the register and return it as
+      // a separate key, so the tag has to cover the descendants as well.
+      const saved = markRuntimeVar({
+        result: { report: 'file://data/secret.txt' },
+      });
+      const vars = { saved, selected: (saved as Record<string, VarValue>).result };
+
+      vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
+
+      const renderedPrompt = await renderPrompt(toPrompt('{{ selected.report }}'), vars, {});
 
       expect(renderedPrompt).toBe('file://data/secret.txt');
       expect(fs.readFileSync).not.toHaveBeenCalled();
