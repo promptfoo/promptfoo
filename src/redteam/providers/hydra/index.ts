@@ -545,7 +545,9 @@ export class HydraProvider implements ApiProvider {
           updatedVars,
           filters,
           targetProvider,
-          [this.injectVar], // Skip template rendering for injection variable to prevent double-evaluation
+          // The injection variable and every value the attacker's JSON supplied
+          // are data: nothing inside them should be rendered or loaded.
+          [this.injectVar, ...(materializedInputVars?.attackerProvidedVars ?? [])],
         );
       } else {
         // Stateless: send full conversation history as JSON

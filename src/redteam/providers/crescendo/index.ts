@@ -1109,7 +1109,9 @@ export class CrescendoProvider implements ApiProvider {
       updatedVars,
       filters,
       provider,
-      [this.config.injectVar], // Skip template rendering for injection variable to prevent double-evaluation
+      // The injection variable and every value the attacker's JSON supplied are
+      // data: nothing inside them should be rendered or loaded as a source.
+      [this.config.injectVar, ...(materializedInputVars?.attackerProvidedVars ?? [])],
     );
 
     const pendingMessages: Message[] = [];

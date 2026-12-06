@@ -443,7 +443,9 @@ export async function runMetaAgentRedteam({
       updatedVars,
       filters,
       targetProvider,
-      [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
+      // The injection variable and every value the attacker's JSON supplied are
+      // data: nothing inside them should be rendered or loaded as a source.
+      [injectVar, ...(materializedInputVars?.attackerProvidedVars ?? [])],
     );
 
     logger.debug('[IterativeMeta] Calling target with agent-generated prompt', {

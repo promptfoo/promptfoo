@@ -550,7 +550,11 @@ async function resolveNestedReferences(
 ): Promise<VarValue> {
   if (Array.isArray(value)) {
     const array = value as VarValue[] & object;
-    if (active.has(array)) {
+    // The object branch guards registers; an array register has to be guarded
+    // too. `scanNestedReferences()` already reports its contents as no source,
+    // so without this the walk would read a model-controlled `file://` string
+    // whenever a sibling in the same variable forced the variable to be walked.
+    if (active.has(array) || isRuntimeVar(value)) {
       // A self-referencing array must not be walked again.
       return value;
     }

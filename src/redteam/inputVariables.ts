@@ -42,6 +42,13 @@ export type MaterializedInputMetadata = {
 export type MaterializedInputVariablesResult = {
   metadata?: Record<string, MaterializedInputMetadata>;
   vars: Record<string, string>;
+  /**
+   * Variables whose value came straight from the attacker's JSON because no
+   * materialized value covered them. They are data, not templates: an attacker
+   * can put a `file://` reference in one, and the evaluator would read that file
+   * into the target prompt.
+   */
+  attackerProvidedVars?: string[];
 };
 
 type DocxRenderPlan = {

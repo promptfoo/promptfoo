@@ -74,6 +74,40 @@ describe('remoteMaterialization', () => {
     });
   });
 
+  it('reports the vars that came straight from the attacker', () => {
+    // Callers skip template rendering and source loading for these names: the
+    // value is the attacker's own text, so expanding it or reading a `file://`
+    // string inside it would splice local data into the target prompt.
+    const inputs = {
+      document: {
+        description: 'Uploaded planning document',
+        type: 'docx',
+      },
+      question: {
+        description: 'Question to answer',
+        type: 'text',
+      },
+    } satisfies Inputs;
+
+    const result = buildRemoteMaterializedInputVariables(
+      {
+        materializedVars: {
+          document:
+            'data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,Zm9v',
+        },
+      },
+      {
+        document: 'fallback document',
+        question: 'fallback question',
+      },
+      inputs,
+    );
+
+    // `document` was replaced by the materializer, so only `question` is still
+    // the attacker's text.
+    expect(result.attackerProvidedVars).toEqual(['question']);
+  });
+
   it('falls back to parsed vars when the server only returns metadata', () => {
     const result = buildRemoteMaterializedInputVariables(
       {

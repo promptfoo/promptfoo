@@ -445,7 +445,11 @@ export async function runRedteamConversation({
       updatedVars,
       filters,
       targetProvider,
-      [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
+      // Skip template rendering for the injection variable to prevent
+      // double-evaluation, and for every value the attacker's JSON supplied:
+      // those are data, so a placeholder inside them must not be expanded and a
+      // `file://` string they contain must not be read off disk.
+      [injectVar, ...(materializedInputVars?.attackerProvidedVars ?? [])],
     );
 
     const iterationStart = Date.now();

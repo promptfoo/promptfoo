@@ -145,6 +145,10 @@ describe('evaluatorHelpers', () => {
    */
   beforeEach(() => {
     vi.clearAllMocks();
+    // `clearAllMocks()` only drops call history. A test that installs a default
+    // implementation — not just `mockReturnValueOnce` — would otherwise keep
+    // answering for every later test in this file, masking loader regressions.
+    vi.mocked(fs.readFileSync).mockReset();
     vi.mocked(runPython).mockReset();
     dynamicModuleMocks.clear();
     mockPathResolve.mockReset();
@@ -499,6 +503,46 @@ describe('evaluatorHelpers', () => {
 
       expect(renderedPrompt).toBe('file://data/secret.txt');
       expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
+
+    it('should not load a nested file reference inside a skipped variable', async () => {
+      // Red team providers put the values the attacker's JSON supplied into
+      // `skipRenderVars`, because those values are data. The walk has to honour
+      // that, or a reply shaped like this one reads the file into the prompt.
+      const vars = { attack: { message: { content: 'file://data/secret.txt' } } };
+
+      vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
+
+      const renderedPrompt = await renderPrompt(
+        toPrompt('{{ attack.message.content }}'),
+        vars,
+        {},
+        undefined,
+        ['attack'],
+      );
+
+      expect(renderedPrompt).toBe('file://data/secret.txt');
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
+
+    it('should leave a tagged array alone next to a file reference', async () => {
+      // `scanNestedReferences()` reports nothing for a tagged array, so the walk
+      // only runs because of the sibling. The array branch has to honour the tag
+      // on its own, exactly like the object branch.
+      const vars = {
+        bundle: {
+          saved: markRuntimeVar(['file://data/secret.txt']),
+          report: 'file://data/report.txt',
+        },
+      };
+
+      vi.spyOn(fs, 'readFileSync').mockReturnValue('report body');
+
+      const renderedPrompt = await renderPrompt(toPrompt('{{ bundle.report }}'), vars, {});
+
+      expect(renderedPrompt).toBe('report body');
+      expect(fs.readFileSync).toHaveBeenCalledTimes(1);
+      expect((vars.bundle as Record<string, VarValue>).saved).toEqual(['file://data/secret.txt']);
     });
 
     it('should expose later siblings to a nested script', async () => {
