@@ -126,10 +126,7 @@ const legacySleepPromiseFiles = new Set<string>([
   'smoke/resume.test.ts',
 ]);
 
-const legacyModuleScopePersistentMockFiles = new Set<string>([
-  'providers/google/live.test.ts',
-  'providers/index.test.ts',
-]);
+const legacyModuleScopePersistentMockFiles = new Set<string>(['providers/google/live.test.ts']);
 
 const hoistedMockPattern = /\bvi\.hoisted\s*\(/;
 const persistentMockMethods = [
