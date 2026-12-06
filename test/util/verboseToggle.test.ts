@@ -49,10 +49,10 @@ it('toggles the live log level once per key and releases both listeners on clean
   expect(getLogLevel()).toBe('info');
   stdin.write('v');
   expect(getLogLevel()).toBe('debug');
-  expect(stderr.read().toString()).toContain('DEBUG ON');
+  expect(stderr.read(stderr.readableLength).toString()).toContain('DEBUG ON');
   stdin.write('V');
   expect(getLogLevel()).toBe('info');
-  expect(stderr.read().toString()).toContain('DEBUG OFF');
+  expect(stderr.read(stderr.readableLength).toString()).toContain('DEBUG OFF');
   cleanup!();
   expect(stdin.setRawMode.mock.calls).toEqual([[true], [false]]);
   expect(stdin.listenerCount('data')).toBe(0);

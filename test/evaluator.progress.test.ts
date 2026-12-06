@@ -11,7 +11,7 @@ import type { RunEvalOptions } from '../src/types/index';
 let terminal: PassThrough;
 let manager: ProgressBarManager;
 let original: typeof globalLogCallback;
-const read = () => terminal.read()?.toString() ?? '';
+const read = () => terminal.read(terminal.readableLength)?.toString() ?? '';
 
 function row(label?: string): RunEvalOptions {
   return {
