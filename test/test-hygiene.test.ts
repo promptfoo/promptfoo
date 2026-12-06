@@ -161,8 +161,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'redteam/providers/iterativeImage.test.ts',
   'redteam/strategies/citation.test.ts',
   'redteam/strategies/gcg.test.ts',
-  'redteam/strategies/simpleAudio.test.ts',
-  'redteam/strategies/simpleVideo.test.ts',
   'sagemaker.test.ts',
   'node/testProvider.test.ts',
 ]);
