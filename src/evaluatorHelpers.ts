@@ -647,11 +647,18 @@ export function markRuntimeVar<T extends VarValue>(value: T): T {
   // hand it back as its own variable, and that child has to stay opaque on its
   // own rather than only through its parent.
   const pending: VarValue[] = [value];
+  // The tag itself cannot decide what to skip. Conversation history is marked
+  // again on every turn, and the entry appended since the last call is not
+  // tagged yet — skipping tagged containers would leave it exposed to both
+  // walkers. A call-local set keeps this walk bounded (cycles, shared children)
+  // without hiding descendants that arrived later.
+  const seen = new WeakSet<object>();
   while (pending.length > 0) {
     const current = pending.pop();
-    if (current === null || typeof current !== 'object' || runtimeVars.has(current)) {
+    if (current === null || typeof current !== 'object' || seen.has(current)) {
       continue;
     }
+    seen.add(current);
     runtimeVars.add(current);
     if (!isPlainContainer(current)) {
       continue;
@@ -660,7 +667,7 @@ export function markRuntimeVar<T extends VarValue>(value: T): T {
       ? (current as VarValue[])
       : Object.values(current as Record<string, VarValue>);
     for (const child of children) {
-      if (child !== null && typeof child === 'object' && !runtimeVars.has(child)) {
+      if (child !== null && typeof child === 'object') {
         pending.push(child);
       }
     }
@@ -718,6 +725,14 @@ export function copySettledLeaves(
   from: Record<string, VarValue> | VarValue,
   to: Record<string, VarValue> | VarValue | undefined,
 ): void {
+  copySettledLeavesFrom(from, to, new WeakMap<object, WeakSet<object>>());
+}
+
+function copySettledLeavesFrom(
+  from: Record<string, VarValue> | VarValue,
+  to: Record<string, VarValue> | VarValue | undefined,
+  visited: WeakMap<object, WeakSet<object>>,
+): void {
   if (
     from === null ||
     to === null ||
@@ -730,6 +745,22 @@ export function copySettledLeaves(
   }
   const source = from as object;
   const target = to as object;
+  // Without a transform the two sides are the same objects, and walking a
+  // `[v, v]` subtree would otherwise be repeated for every position — twice per
+  // level, so a compact input costs exponential work.
+  if (source === target) {
+    return;
+  }
+  let targets = visited.get(source);
+  if (!targets) {
+    targets = new WeakSet<object>();
+    visited.set(source, targets);
+  } else if (targets.has(target)) {
+    // A pair already walked; also stops a self-referencing copy.
+    return;
+  }
+  targets.add(target);
+
   const settled = settledLeaves.get(source);
   if (settled && settled.size > 0) {
     settledLeaves.set(target, new Set(settled));
@@ -741,15 +772,16 @@ export function copySettledLeaves(
     }
     const shared = Math.min(from.length, to.length);
     for (let index = 0; index < shared; index++) {
-      copySettledLeaves(from[index], to[index]);
+      copySettledLeavesFrom(from[index], to[index], visited);
     }
     return;
   }
   for (const key of Object.keys(from as Record<string, VarValue>)) {
     if (Object.prototype.hasOwnProperty.call(to, key)) {
-      copySettledLeaves(
+      copySettledLeavesFrom(
         (from as Record<string, VarValue>)[key],
         (to as Record<string, VarValue>)[key],
+        visited,
       );
     }
   }
@@ -903,6 +935,15 @@ type NestedWalk = {
   scriptVars: Record<string, VarValue>;
   /** Leaves a skipped payload already owns, relative to the walked root. */
   settled: ReadonlySet<string>;
+  /**
+   * Subtrees already resolved in this render.
+   *
+   * Variables can share one container at many positions — `[v, v]` built in code
+   * holds 13 objects but 4096 paths — and `active` only bounds a cycle, since a
+   * value referenced twice is walked twice. Without the memo each of those paths
+   * reloads the same file.
+   */
+  resolved: Map<object, VarValue>;
 };
 
 /**
@@ -957,6 +998,10 @@ async function resolveNestedReferences(
       // A self-referencing array must not be walked again.
       return value;
     }
+    const cachedArray = walk.resolved.get(array);
+    if (cachedArray !== undefined) {
+      return cachedArray;
+    }
     active.add(array);
     let changed = false;
     const resolved: VarValue[] = [];
@@ -979,12 +1024,18 @@ async function resolveNestedReferences(
     // Entries of `active` are the containers currently being walked, not every
     // container seen: a value referenced twice is resolved both times.
     active.delete(array);
-    return carrySettledLeaves(value, changed ? resolved : undefined);
+    const outcome = carrySettledLeaves(value, changed ? resolved : undefined);
+    walk.resolved.set(array, outcome);
+    return outcome;
   }
   if (isPlainContainer(value)) {
     const container = value as Record<string, VarValue> & object;
     if (active.has(container) || isRuntimeVarTagged(value)) {
       return value;
+    }
+    const cachedContainer = walk.resolved.get(container);
+    if (cachedContainer !== undefined) {
+      return cachedContainer;
     }
     active.add(container);
     let changed = false;
@@ -1015,7 +1066,9 @@ async function resolveNestedReferences(
       view.set(key, next);
     }
     active.delete(container);
-    return carrySettledLeaves(value, changed ? Object.fromEntries(entries) : undefined);
+    const outcome = carrySettledLeaves(value, changed ? Object.fromEntries(entries) : undefined);
+    walk.resolved.set(container, outcome);
+    return outcome;
   }
   if (typeof value === 'string' && value.startsWith('file://')) {
     // Reuse the top-level loader through a throwaway holder keyed by the nested
@@ -1058,6 +1111,9 @@ export async function renderPrompt(
 ): Promise<string> {
   const nunjucks = getNunjucksEngine(nunjucksFilters);
   const loadedMimeTypes = setLoadedFileMimeTypes(vars);
+  // Shared by every variable in this render, so a container reused across two
+  // variables is loaded once.
+  const resolvedSubtrees = new Map<object, VarValue>();
 
   let basePrompt = prompt.raw;
 
@@ -1089,7 +1145,14 @@ export async function renderPrompt(
         vars[varName] = await resolveNestedReferences(
           value,
           varName,
-          { basePrompt, provider, loadedMimeTypes, scriptVars, settled },
+          {
+            basePrompt,
+            provider,
+            loadedMimeTypes,
+            scriptVars,
+            settled,
+            resolved: resolvedSubtrees,
+          },
           [],
           undefined,
           nested.scripts
