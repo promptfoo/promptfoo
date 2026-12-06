@@ -147,7 +147,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'providers/index.test.ts',
   'providers/registry.test.ts',
   'providers/sagemaker.test.ts',
-  'providers/simulatedUser.test.ts',
   'providers/watsonx.test.ts',
   'redteam/plugins/codingAgent.test.ts',
   'redteam/plugins/intent.test.ts',

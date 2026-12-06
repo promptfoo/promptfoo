@@ -53,21 +53,6 @@ export const createWarningOrderedLoggerFactory = (): MockModuleFactory => () => 
   },
 });
 
-export const createDisabledCloudConfigFactory = (): MockModuleFactory => async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    CloudConfig: class {
-      isEnabled() {
-        return false;
-      }
-      getApiHost() {
-        return 'https://api.promptfoo.app';
-      }
-    },
-  };
-};
-
 export const createNodeHttpHandlerFactory = (): MockModuleFactory => () => ({
   __esModule: true,
   NodeHttpHandler: vi.fn().mockImplementation(function () {
