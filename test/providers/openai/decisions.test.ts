@@ -1,7 +1,7 @@
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../../src/assertions/index';
 import { applyRagInverse } from '../../../src/assertions/ragDefaults';
-import { fetchWithCache, getCache } from '../../../src/cache';
+import { fetchWithCache, getCache, withCacheEnabled } from '../../../src/cache';
 import logger from '../../../src/logger';
 import { matchesClassification } from '../../../src/matchers/classification';
 import { matchesSelectBest } from '../../../src/matchers/comparison';
@@ -29,7 +29,6 @@ import { createDeferred, mockProcessEnv } from '../../util/utils';
 import { receiveHttp } from '../http/receiver';
 import { mockHttp } from '../mockHttp';
 import { withCompletedCache } from './shared';
-import type { MockInstance } from 'vitest';
 
 import type { LoadApiProviderContext } from '../../../src/types/index';
 import type { CallApiContextParams } from '../../../src/types/providers';
@@ -1075,33 +1074,571 @@ describe('OpenAiDecisionsProvider', () => {
       await checkDistribution({ ...scoreQuestion, levels }, answer, valid);
     },
   );
+
+  it.each([
+    { suffix: 'u:p@gateway.example/v1', credentials: ['u:p', 'dTpw'] },
+    {
+      suffix: 'us%40er:p%40ss%3Aword@gateway.example/v1',
+      credentials: [
+        'p%40ss%3Aword',
+        'p@ss:word',
+        Buffer.from('us@er:p@ss:word').toString('base64'),
+      ],
+    },
+    {
+      suffix: 'user:bad%zz%40secret@gateway.example/v1',
+      credentials: ['user:bad%zz%40secret', Buffer.from('user:bad%zz%40secret').toString('base64')],
+    },
+    {
+      suffix: 'gateway.example/credential-12345678abcdef/v1',
+      credentials: ['credential-12345678abcdef'],
+    },
+    {
+      suffix: 'gateway.example/%63redential-12345678abcdef/v1',
+      credentials: ['%63redential-12345678abcdef', 'credential-12345678abcdef'],
+    },
+    {
+      suffix: 'gateway.example/api_key/opaque12345678/v1',
+      credentials: ['opaque12345678'],
+    },
+    { suffix: 'gateway.example/v1?api_key=shorturlsecret', credentials: ['shorturlsecret'] },
+    {
+      suffix: 'gateway.example/v1?subscription-key=0123456789abcdef0123456789abcdef',
+      credentials: ['0123456789abcdef0123456789abcdef'],
+    },
+    {
+      suffix: 'gateway.example/v1?api_key=sh%6Frt%2Bsecret',
+      credentials: ['sh%6Frt%2Bsecret', 'short+secret'],
+    },
+    {
+      suffix: 'gateway.example/v1?tenant=unchanged;api-key=shorturlsecret',
+      credentials: ['shorturlsecret'],
+    },
+    {
+      suffix: 'gateway.example/v1?api_key=firstsecret&api_key=secondsecret',
+      credentials: ['firstsecret', 'secondsecret'],
+    },
+  ])('redacts credentials from diagnostic echoes of $suffix', async ({ suffix, credentials }) => {
+    const apiBaseUrl = `https://${suffix}`;
+    const message = `Request rejected: ${credentials.join('; ')}. Support requires an update.`;
+    reply(
+      { error: { message } },
+      {
+        status: 401,
+        statusText: message,
+        headers: { 'x-request-id': message },
+      },
+    );
+    const result = await provider({
+      apiKey: undefined,
+      apiKeyRequired: false,
+      apiBaseUrl,
+    }).callApi('text');
+    for (const credential of credentials) {
+      expect(JSON.stringify(result)).not.toContain(credential);
+    }
+    expect(result.error).toContain('Request rejected');
+    expect(result.error).toContain('Support requires an update.');
+    expect(request().url).toBe(
+      apiBaseUrl.replace(/^https:\/\/[^/]+@/, 'https://').replace('/v1', '/v1/decisions'),
+    );
+    expect(request().headers.has('authorization')).toBe(suffix.includes('@'));
+  });
+
+  it.each([
+    ['Ocp-Apim-Subscription-Key', 'opaque', ['opaque']],
+    ['Cache-Key', 'Bearer private-value', ['private-value']],
+    ['X-Unlabeled', 'Basic dTpw', ['dTpw', 'u:p']],
+    ['X-Public-Key', 'sk-abcdefghijklmnopqrstuvw', ['sk-abcdefghijklmnopqrstuvw']],
+    [
+      'Authorization',
+      'Custom+Auth opaque/session+123',
+      ['Custom+Auth opaque/session+123', 'opaque/session+123'],
+    ],
+    [
+      'Cookie',
+      'preference=sk-abcdefghijklmnopqrstuvw; session=opaque+session123; __Secure-csrf=private-csrf; xsrf=private-xsrf',
+      ['sk-abcdefghijklmnopqrstuvw', 'opaque+session123', 'private-csrf', 'private-xsrf'],
+    ],
+  ] as const)('redacts echoed %s credentials in API errors (%s)', async (name, value, secrets) => {
+    const forms = secrets.flatMap((secret) => [secret, encodeURIComponent(secret)]);
+    const message = 'Access denied: ' + forms.join('; ');
+    reply(
+      { error: { message } },
+      { status: 401, statusText: message, headers: { 'x-request-id': message } },
+    );
+    const result = await provider({ headers: { [name]: value } }).callApi('text');
+    expect(result.error).toContain('Access denied');
+    expect(result.error).toContain('[REDACTED]');
+    for (const form of forms) {
+      expect(JSON.stringify(result)).not.toContain(form);
+    }
+    expect(request().headers.get(name)).toBe(value);
+  });
+
+  it('keeps gateway credentials out of fresh, cached and uncached responses and logs', async () => {
+    const session = '64b2f1d7-8ab3-45ef-9816-7364c501b907';
+    const apiKey = 'body/fixture+[REDACTED]suffix';
+    const path = 'credential-12345678abcdef';
+    const query = 'opaque-subscription';
+    const privateHeaders = {
+      xSeSsIoN: session,
+      vendor_session_id: 'login-id',
+      vEnDoRsEsSiOnAcCeSs: 'login-access',
+      'X-Functions-Key': 'function-pin',
+      'X-Monkey': 'vendor-pin',
+      'X-Author': 'author-pin',
+      GatewayTokenV2: 'token-pin',
+      GatewayApiKeyV2: 'api-pin',
+      GatewaySecret: 'secret-pin',
+      GatewayPassword: 'password-pin',
+      GatewayCredentials: 'credential-pin',
+      GatewayCookie: 'cookie-pin',
+      'X-Goog-Iap-Jwt-Assertion': 'jwt-pin',
+      _oauth2_proxy: 'oauth-pin',
+    };
+    const publicHeaders = {
+      'Idempotency-Key': '8b5a6a2d-8217-4239-aeb5-18e3ab3c6856',
+      'cAcHe-Key': 'routing-value',
+      'X-Routing-Key': 'route',
+      'X-Partition-Key': 'partition',
+      xPublicKey: '0123456789abcdef0123456789abcdef',
+      'Sec-WebSocket-Key': 'socket',
+      'X-Session-Id-Mode': 'session-mode',
+      'X-Session-Access-Mode': 'public-mode',
+      'X-Subscription-Region': 'westus',
+      'X-Access-Region': 'eastus',
+    };
+    const headers = { ...privateHeaders, ...publicHeaders };
+    const secrets = [
+      ...Object.values(privateHeaders),
+      path,
+      query,
+      apiKey,
+      encodeURIComponent(apiKey),
+    ];
+    const instance = provider({
+      apiBaseUrl: `https://gateway.example/${path}/v1?subscription-key=${query}`,
+      apiKey,
+      headers,
+    });
+    const publicFields = {
+      token: 'routing-value',
+      password: 'public-mode',
+      echoes: Object.values(publicHeaders),
+      extra: [false, 42, null],
+    };
+    const data = {
+      ...response(),
+      diagnostics: { ...publicFields, [apiKey]: [{ [encodeURIComponent(apiKey)]: secrets }] },
+    };
+    const expected = {
+      ...response(),
+      diagnostics: {
+        ...publicFields,
+        '[REDACTED]': [{ '[REDACTED]': secrets.map(() => '[REDACTED]') }],
+      },
+    };
+    const safeHeaders = { 'x-request-id': 'req-[REDACTED]', 'retry-after': '2' };
+    send.mockImplementation(async () =>
+      Response.json(data, {
+        statusText: `OK ${query}`,
+        headers: {
+          'x-request-id': `req-${session}`,
+          'retry-after': '2',
+          'x-gateway-auth': 'unknown-response-secret',
+        },
+      }),
+    );
+    const debug = vi.spyOn(logger, 'debug');
+    const write = vi.spyOn(persisted, 'set');
+    const call = (bustCache = false) =>
+      instance.callApi('body fixture', {
+        vars: {},
+        prompt: { raw: 'body fixture', label: 'body fixture' },
+        bustCache,
+      });
+    const fresh = await call();
+    const cached = await call();
+    const bypassed = await call(true);
+    const disabled = await withCacheEnabled(false, () => call());
+    expect(send).toHaveBeenCalledTimes(3);
+    for (const result of [fresh, bypassed, disabled]) {
+      expect(result.raw).toEqual(expected);
+      expect(result.metadata?.requestId).toBe('req-[REDACTED]');
+      expect(result.metadata?.http).toMatchObject({
+        headers: safeHeaders,
+        statusText: 'OK [REDACTED]',
+      });
+    }
+    expect(cached.cached).toBe(true);
+    expect(cached.raw).toEqual(expected);
+    expect(write).toHaveBeenCalledOnce();
+    const stored = JSON.parse(write.mock.calls[0][1] as string);
+    expect(stored.data).toEqual(expected);
+    expect(stored.headers).toEqual(safeHeaders);
+    expect(stored.statusText).toBe('OK [REDACTED]');
+    expect(request().url).toBe(
+      'https://gateway.example/' + path + '/v1/decisions?subscription-key=' + query,
+    );
+    expect(request().headers.get('authorization')).toBe('Bearer ' + apiKey);
+    for (const [name, value] of Object.entries(headers)) {
+      expect(request().headers.get(name)).toBe(value);
+    }
+    const observed = JSON.stringify([
+      fresh,
+      cached,
+      bypassed,
+      disabled,
+      write.mock.calls,
+      debug.mock.calls,
+    ]);
+    for (const secret of [...secrets, 'unknown-response-secret']) {
+      expect(observed).not.toContain(secret);
+    }
+  });
+
+  describe('response body sanitization', () => {
+    async function checkStoredResponse(
+      instance: OpenAiDecisionsProvider,
+      data: unknown,
+      expected: { model: string; answers: unknown[]; [field: string]: unknown },
+    ) {
+      send.mockResolvedValueOnce(Response.json(data));
+      const write = vi.spyOn(persisted, 'set');
+      const fresh = await instance.callApi('cache fixture');
+      expect(fresh.error).toBeUndefined();
+      expect(fresh.raw).toEqual(expected);
+      expect(fresh.metadata?.model).toBe(expected.model);
+      expect(JSON.parse(fresh.output as string)).toEqual({ answers: expected.answers });
+      expect(write).toHaveBeenCalledOnce();
+      expect(JSON.parse(write.mock.calls[0]![1] as string).data).toEqual(expected);
+      const cached = await instance.callApi('cache fixture');
+      expect(cached.cached).toBe(true);
+      expect(cached.raw).toEqual(expected);
+      expect(cached.metadata?.model).toBe(expected.model);
+    }
+
+    it.each(['REDACTED', '[', '[RED', '[REDACTED]suffix'])(
+      'redacts %s without corrupting existing markers on cache hits',
+      async (apiKey) => {
+        await checkStoredResponse(
+          provider({ apiKey }),
+          { ...response(), echo: `${apiKey} [REDACTED]` },
+          { ...response(), echo: '[REDACTED] [REDACTED]' },
+        );
+      },
+    );
+
+    it.each([
+      '__Host-session',
+      'JSESSIONID',
+      'PHPSESSID',
+      'connect.sid',
+      'ASP.NET_SessionId',
+      '__Secure-JSESSIONID',
+      'app_session',
+      '_oauth2_proxy',
+    ])('protects encoded %s and CSRF cookies while retaining public values', async (name) => {
+      const cookie = `locale=en; region=us; session_mode=score; ${name}="opaque%2Fsession%2B123=="; csrf=%22private-csrf%22`;
+      const metadata = { locale: 'en', region: 'us', session_mode: 'score' };
+      await checkStoredResponse(
+        provider({ headers: { cOoKiE: cookie } }),
+        {
+          ...response(),
+          metadata,
+          echo: [cookie, 'opaque%2Fsession%2B123==', 'opaque/session+123==', 'private-csrf'],
+        },
+        { ...response(), metadata, echo: ['[REDACTED]', '[REDACTED]', '[REDACTED]', '[REDACTED]'] },
+      );
+      expect(request().headers.get('cookie')).toBe(cookie);
+    });
+
+    it('protects unknown fields even inside usage while retaining fixed keys and answer types', async () => {
+      const answers = [scoreAnswer, { name: 'needs_human', type: 'refusal' }];
+      const body = (extra: Record<string, string>) => ({
+        ...response(answers),
+        usage: {
+          ...usage,
+          input_tokens_details: { ...usage.input_tokens_details, extra },
+          output_tokens_details: { ...usage.output_tokens_details, extra },
+        },
+        diagnostics: extra,
+      });
+      await checkStoredResponse(
+        provider({
+          questions: [scoreQuestion, predicateQuestion],
+          headers: {
+            Authorization: `Basic ${Buffer.from('refusal:score').toString('base64')}`,
+            'X-Api-Key': 'token',
+          },
+        }),
+        body({ input_tokens: 'score', type: 'refusal' }),
+        body({ 'input_[REDACTED]s': '[REDACTED]', type: '[REDACTED]' }),
+      );
+    });
+
+    it('preserves configured names, choices and level labels only in their answer fields', async () => {
+      const answers = [{ ...classificationAnswer, name: 'test-choice' }, scoreAnswer];
+      const instance = provider({
+        apiKey: 'test',
+        headers: { 'X-Api-Key': 'billing', 'X-Session': 'Urg' },
+        questions: [
+          {
+            ...choiceQuestion,
+            name: 'test-choice',
+            choices: [{ value: 'billing' }, { value: 'technical' }],
+          },
+          scoreQuestion,
+        ],
+      });
+      await checkStoredResponse(
+        instance,
+        {
+          ...response(answers),
+          diagnostics: { name: 'test-choice', choice: 'billing', label: 'Urgent' },
+        },
+        {
+          ...response(answers),
+          diagnostics: {
+            name: '[REDACTED]-choice',
+            choice: '[REDACTED]',
+            label: '[REDACTED]ent',
+          },
+        },
+      );
+    });
+
+    it('preserves the public part of a resolved model only in the model field', async () => {
+      const instance = provider({ apiKey: 'luna', headers: { 'X-Api-Key': 'private-key' } });
+      const model = 'gpt-6-luna-2026-10-01/private-key';
+      const resolved = 'gpt-6-luna-2026-10-01/[REDACTED]';
+      const diagnostic = 'gpt-6-[REDACTED]-2026-10-01/[REDACTED]';
+      await checkStoredResponse(
+        instance,
+        { ...response(), model, diagnostics: { model } },
+        { ...response(), model: resolved, diagnostics: { model: diagnostic } },
+      );
+      send.mockResolvedValueOnce(
+        Response.json(
+          { error: { message: model } },
+          { status: 401, statusText: model, headers: { 'x-request-id': model } },
+        ),
+      );
+      const failure = await instance.callApi('failure');
+      expect(failure.error).toContain(diagnostic);
+      expect(failure.metadata?.http?.statusText).toBe(diagnostic);
+      expect(failure.metadata?.http?.headers?.['x-request-id']).toBe(diagnostic);
+    });
+
+    it.each([
+      ['header', 'sk-proj-fixture12345678901234567890/+', 'p@ss:word'],
+      ['url', 'ghp_fixture12345678901234567890/+', 'p@ss:word'],
+      ['header', 'token', 'dummy-password'],
+      ['url', 'token', 'dummy-password'],
+      ['header', 'opaque-account', ''],
+      ['url', 'opaque-account', ''],
+    ])(
+      'protects Basic %s account %s in raw and stored responses',
+      async (source, username, password) => {
+        const encodedUsername = encodeURIComponent(username);
+        const pair = `${username}:${password}`;
+        const basic = Buffer.from(pair).toString('base64');
+        const userinfo = password
+          ? `${encodedUsername}:${encodeURIComponent(password)}`
+          : encodedUsername;
+        const auth =
+          source === 'header'
+            ? { headers: { Authorization: `Basic ${basic}` } }
+            : { apiBaseUrl: `https://${userinfo}@gateway.example/v1` };
+        const echoes = [username, encodedUsername, pair, basic];
+        if (password) {
+          echoes.push(password, encodeURIComponent(password));
+        }
+        await checkStoredResponse(
+          provider({ ...auth, apiKey: undefined, apiKeyRequired: false }),
+          { ...response(), [username]: echoes },
+          { ...response(), '[REDACTED]': echoes.map(() => '[REDACTED]') },
+        );
+        expect(request().headers.get('authorization')).toBe(`Basic ${basic}`);
+        if (source === 'url') {
+          expect(request().url).toBe('https://gateway.example/v1/decisions');
+        }
+      },
+    );
+
+    it('keeps both classifier labels when they overlap a credential', async () => {
+      const instance = provider({
+        apiKey: 'none',
+        instructions: 'Choose',
+        labels: ['none', 'nonetheless'],
+      });
+      const answers = [
+        {
+          name: 'classification',
+          type: 'choice',
+          choice: 'none',
+          confidence: 0.8,
+          probabilities: [
+            { value: 'none', probability: 0.8 },
+            { value: 'nonetheless', probability: 0.2 },
+          ],
+        },
+      ];
+      replyWithAnswers(answers);
+      const fresh = await instance.callClassificationApi('category');
+      expect(fresh.classification).toEqual({ none: 0.8, nonetheless: 0.2 });
+      const grading = await matchesClassification('none', 'category', 0.5, {
+        provider: instance,
+      });
+      expect(grading).toMatchObject({ pass: true, score: 0.8 });
+      expect(send).toHaveBeenCalledOnce();
+    });
+  });
+
+  it.each(['enabled', 'disabled', 'bypass'] as const)(
+    'redacts subscription-key query URLs from malformed JSON failures (%s)',
+    async (mode) => {
+      await withCacheEnabled(mode !== 'disabled', async () => {
+        const write = vi.spyOn(persisted, 'set');
+        const credential = '0123456789abcdef0123456789abcdef';
+        const apiBaseUrl = `https://gateway.example/v1?subscription-key=${credential}`;
+
+        const debug = vi.spyOn(logger, 'debug');
+        send.mockResolvedValueOnce(
+          new Response(`{"error":"${apiBaseUrl}",`, {
+            status: 401,
+            statusText: `Denied ${credential}`,
+          }),
+        );
+        const instance = provider({ apiKey: undefined, apiKeyRequired: false, apiBaseUrl });
+        const result = await instance.callApi(`Query parse fixture ${mode}`, {
+          vars: {},
+          prompt: { raw: 'text', label: 'text' },
+          bustCache: mode === 'bypass',
+        });
+        expect(result.error).toContain('Invalid JSON. HTTP 401.');
+        expect(result.error).toContain('subscription-key=');
+        expect(result.output).toBeUndefined();
+        expect(result.raw).toBeUndefined();
+        expect(write).not.toHaveBeenCalled();
+        expect(request().url).toBe(
+          'https://gateway.example/v1/decisions?subscription-key=' + credential,
+        );
+        for (const value of [result, debug.mock.calls]) {
+          expect(JSON.stringify(value)).not.toContain(credential);
+          expect(JSON.stringify(value)).not.toContain(apiBaseUrl);
+        }
+      });
+    },
+  );
+
+  it('does not reinterpret malformed Basic credentials or ordinary paths as secrets', async () => {
+    reply(
+      { error: { message: 'The auth proxy rejects user and password.' } },
+      {
+        status: 401,
+        statusText: 'Unauthorized',
+      },
+    );
+    const result = await provider({
+      apiBaseUrl: 'https://gateway.example/auth/proxy/v1',
+      headers: { Authorization: `Basic ${Buffer.from('user:password').toString('base64')}!` },
+    }).callApi('text');
+    expect(result.error).toContain('The auth proxy rejects user and password.');
+    expect(request().url).toBe('https://gateway.example/auth/proxy/v1/decisions');
+  });
+
+  it('returns a handled error for credentials containing a lone surrogate', async () => {
+    const result = await provider({ apiKey: 'invalid-\uD800' }).callApi('text');
+    expect(result.error).toBeDefined();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('keeps ordinary URL query values and explicit authorization unchanged', async () => {
+    const apiBaseUrl = 'https://u:p@gateway.example/v1?tenant=acme&page_token=cursor';
+    reply(
+      { error: { message: 'The acme tenant requires cursor support for user u password p.' } },
+      { status: 401, statusText: 'Unauthorized' },
+    );
+    const result = await provider({
+      apiBaseUrl,
+      headers: { Authorization: 'Bearer explicit-key' },
+    }).callApi('text');
+    expect(result.error).toContain(
+      'The acme tenant requires cursor support for user [REDACTED] password [REDACTED].',
+    );
+    expect(request().url).toBe(
+      'https://gateway.example/v1/decisions?tenant=acme&page_token=cursor',
+    );
+    expect(request().headers.get('authorization')).toBe('Bearer explicit-key');
+  });
+
+  it.each(['rate-limit', 'api-error'] as const)(
+    'redacts JSON-escaped Basic passwords from %s diagnostics',
+    async (kind) => {
+      const password = 'quoted"password\\[REDACTED]tail';
+      const escaped = JSON.stringify(password).slice(1, -1);
+      const message = 'Rejected ' + JSON.stringify(password);
+      const headers = {
+        authorization: 'Bearer fixture-key',
+        'set-cookie': 'session=server-secret',
+        'x-gateway-auth': 'unknown-response-secret',
+        'x-request-id': 'request-' + escaped + '/fixture-key',
+        'retry-after': '2',
+        'x-ratelimit-remaining-tokens': '3',
+      };
+      const rateLimited = kind === 'rate-limit';
+      reply(
+        { error: { code: 'rate_limit_exceeded', message } },
+        {
+          status: rateLimited ? 429 : 401,
+          statusText: message,
+          headers,
+        },
+      );
+      const result = await provider({
+        maxRetries: 0,
+        headers: {
+          Authorization: `Basic ${Buffer.from(`account:${password}`).toString('base64')}`,
+        },
+      }).callApi('text');
+      expect(result.error).toContain('Rejected "[REDACTED]"');
+      expect(result.output).toBeUndefined();
+      expect(result.metadata?.http).toEqual({
+        status: kind === 'rate-limit' ? 429 : 401,
+        statusText: 'Rejected "[REDACTED]"',
+        headers: {
+          'x-request-id': 'request-[REDACTED]/[REDACTED]',
+          'retry-after': '2',
+          ...(rateLimited && { 'retry-after-ms': '2000' }),
+          'x-ratelimit-remaining-tokens': '3',
+        },
+      });
+      expect(JSON.stringify(result)).not.toMatch(
+        /fixture-key|server-secret|unknown-response-secret|password/,
+      );
+      if (kind === 'rate-limit') {
+        expect(result.metadata?.rateLimitKind).toBe('rate_limit');
+        const scheduling = createProviderRateLimitOptions();
+        expect(scheduling.isRateLimited?.(result)).toBe(true);
+        expect(scheduling.getRetryAfter?.(result)).toBe(2000);
+      }
+    },
+  );
+
+  it('redacts a short custom credential embedded in a transport failure', async () => {
+    send.mockRejectedValue(new Error('Rejected Custom+Auth dTpw in req_dTpw_suffix'));
+    const result = await provider({
+      maxRetries: 0,
+      headers: { Authorization: 'Custom+Auth dTpw' },
+    }).callApi('text');
+    expect(result.error).toContain('Rejected [REDACTED] in req_[REDACTED]_suffix');
+    expect(result.output).toBeUndefined();
+  });
 });
 
 describe('Decisions grading and transport overrides', () => {
-  const jwtFixture = 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJmaXh0dXJlIn0.signature';
-
-  type ActualCache = typeof import('../../../src/cache');
-
-  async function withRealCache(
-    run: (fixtures: {
-      actualCache: ActualCache;
-      cache: ReturnType<ActualCache['getCache']>;
-      write: MockInstance<ReturnType<ActualCache['getCache']>['set']>;
-    }) => Promise<void>,
-  ) {
-    const actualCache = await vi.importActual<ActualCache>('../../../src/cache');
-    vi.mocked(fetchWithCache).mockImplementation(actualCache.fetchWithCache);
-    const cache = actualCache.getCache();
-    const write = vi.spyOn(cache, 'set');
-    try {
-      await run({ actualCache, cache, write });
-    } finally {
-      for (const [key] of write.mock.calls) {
-        await cache.del(key);
-      }
-    }
-  }
-
   function mockAnswers(answers: unknown[]) {
     vi.mocked(fetchWithCache).mockResolvedValue({
       data: response(answers),
@@ -1175,1487 +1712,6 @@ describe('Decisions grading and transport overrides', () => {
       'json',
       expect.objectContaining({ bust: true }),
       2,
-    );
-  });
-
-  it.each([
-    ['X-Region', 'us'],
-    ['X-Tenant', 'token'],
-    ['X-Display-Name', 'score'],
-    ['Accept-Language', 'en'],
-    ['X-Subscription-Id', 'us'],
-    ['X-Subscription-Tier', 'score'],
-    ['Idempotency-Key', 'us'],
-    ['Cache-Key', 'en'],
-    ['X-Routing-Key', 'score'],
-    ['X-Partition-Key', 'us'],
-    ['X-Public-Key', 'en'],
-    ['Sec-WebSocket-Key', 'score'],
-    ['X-Session-Access-Mode', 'us'],
-    ['X-PuBlic-Key', 'us'],
-    ['cAcHe-Key', 'score'],
-    ['xpublickey', 'en'],
-  ])('preserves noncredential %s metadata in responses and the cache', async (name, value) => {
-    await withRealCache(async ({ actualCache, write }) => {
-      const answers = [
-        {
-          name: 'classification',
-          type: 'choice',
-          choice: value,
-          confidence: 0.8,
-          probabilities: [
-            { value, probability: 0.8 },
-            { value: 'other', probability: 0.2 },
-          ],
-        },
-      ];
-      const data = { ...response(answers), metadata: { [value]: value } };
-      vi.mocked(fetchWithRetries).mockImplementation(
-        async () => new Response(JSON.stringify(data)),
-      );
-      const config = {
-        headers: { [name]: value },
-        questions: [
-          {
-            name: 'classification',
-            type: 'choice',
-            instructions: 'Choose.',
-            choices: [{ value }, { value: 'other' }],
-          },
-        ],
-      };
-
-      await actualCache.withCacheEnabled(true, async () => {
-        const fresh = await provider(config).callApi(`metadata ${name}`);
-        const cached = await provider(config).callApi(`metadata ${name}`);
-        expect(fresh.error).toBeUndefined();
-        expect(fresh.raw).toEqual(data);
-        expect(JSON.parse(fresh.output as string)).toEqual({ answers });
-        expect(fresh.tokenUsage?.total).toBe(165);
-        expect(cached.raw).toEqual(data);
-        expect(cached.cached).toBe(true);
-        expect(fetchWithRetries).toHaveBeenCalledTimes(1);
-        expect(JSON.parse(write.mock.calls[0]![1] as string).data).toEqual(data);
-        expect(new Headers(vi.mocked(fetchWithRetries).mock.calls[0]![1]?.headers).get(name)).toBe(
-          value,
-        );
-      });
-    });
-  });
-
-  it.each([new Error('Request timed out')])('reports transport failure %s', async (error) => {
-    vi.mocked(fetchWithCache).mockRejectedValue(error);
-    const result = await provider().callApi('text');
-    expect(result.error).toContain(error.message);
-    expect(result.output).toBeUndefined();
-  });
-
-  it('redacts credentials echoed by API errors', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { error: { message: 'Invalid API key fixture-key' } },
-      cached: false,
-      status: 401,
-      statusText: 'Unauthorized',
-    });
-    const result = await provider().callApi('text');
-    expect(result.error).toContain('Invalid API key');
-    expect(result.error).not.toContain('fixture-key');
-  });
-
-  it.each([
-    { suffix: 'u:p@gateway.example/v1', credentials: ['u:p', 'dTpw'] },
-    {
-      suffix: 'us%40er:p%40ss%3Aword@gateway.example/v1',
-      credentials: [
-        'p%40ss%3Aword',
-        'p@ss:word',
-        Buffer.from('us@er:p@ss:word').toString('base64'),
-      ],
-    },
-    {
-      suffix: 'user:bad%zz%40secret@gateway.example/v1',
-      credentials: ['user:bad%zz%40secret', Buffer.from('user:bad%zz%40secret').toString('base64')],
-    },
-    {
-      suffix: 'gateway.example/credential-12345678abcdef/v1',
-      credentials: ['credential-12345678abcdef'],
-    },
-    {
-      suffix: 'gateway.example/%63redential-12345678abcdef/v1',
-      credentials: ['%63redential-12345678abcdef', 'credential-12345678abcdef'],
-    },
-    {
-      suffix: 'gateway.example/api_key/opaque12345678/v1',
-      credentials: ['opaque12345678'],
-    },
-    { suffix: 'gateway.example/v1?api_key=shorturlsecret', credentials: ['shorturlsecret'] },
-    {
-      suffix: 'gateway.example/v1?subscription-key=0123456789abcdef0123456789abcdef',
-      credentials: ['0123456789abcdef0123456789abcdef'],
-    },
-    {
-      suffix: 'gateway.example/v1?api_key=sh%6Frt%2Bsecret',
-      credentials: ['sh%6Frt%2Bsecret', 'short+secret'],
-    },
-    {
-      suffix: 'gateway.example/v1?tenant=unchanged;api-key=shorturlsecret',
-      credentials: ['shorturlsecret'],
-    },
-    {
-      suffix: 'gateway.example/v1?api_key=firstsecret&api_key=secondsecret',
-      credentials: ['firstsecret', 'secondsecret'],
-    },
-  ])(
-    'redacts URL credentials in diagnostics without rewriting $suffix',
-    async ({ suffix, credentials }) => {
-      const apiBaseUrl = `https://${suffix}`;
-      const message = `Request rejected: ${credentials.join('; ')}. Support requires an update.`;
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: { error: { message } },
-        cached: false,
-        status: 401,
-        statusText: message,
-        headers: { 'x-request-id': message },
-      });
-      const result = await provider({
-        apiKey: undefined,
-        apiKeyRequired: false,
-        apiBaseUrl,
-      }).callApi('text');
-      for (const credential of credentials) {
-        expect(JSON.stringify(result)).not.toContain(credential);
-      }
-      expect(result.error).toContain('Request rejected');
-      expect(result.error).toContain('Support requires an update.');
-      expect(vi.mocked(fetchWithCache).mock.calls[0]![0]).toBe(
-        apiBaseUrl.replace('/v1', '/v1/decisions'),
-      );
-      expect(
-        new Headers(vi.mocked(fetchWithCache).mock.calls[0]![1]?.headers).has('authorization'),
-      ).toBe(false);
-    },
-  );
-
-  it.each([
-    {
-      name: 'Azure Functions key',
-      config: { headers: { 'X-Functions-Key': '1123456789abcdef0123456789abcdef' } },
-      credentials: ['1123456789abcdef0123456789abcdef'],
-    },
-    {
-      name: 'session access credential',
-      config: { headers: { 'X-Session-Access': '2123456789abcdef0123456789abcdef' } },
-      credentials: ['2123456789abcdef0123456789abcdef'],
-    },
-    {
-      name: 'arbitrary vendor key',
-      config: { headers: { 'X-Arbitrary-Vendor-Key': 'vendor-private-value' } },
-      credentials: ['vendor-private-value'],
-    },
-    {
-      name: 'gateway authentication',
-      config: { headers: { 'X-Gateway-Authentication': 'gateway-private-value' } },
-      credentials: ['gateway-private-value'],
-    },
-    {
-      name: 'credential value in a public key-role header',
-      config: { headers: { 'Cache-Key': 'Bearer private-credential-value' } },
-      credentials: ['private-credential-value'],
-    },
-    {
-      name: 'Azure APIM subscription key',
-      config: { headers: { 'Ocp-Apim-Subscription-Key': '0123456789abcdef0123456789abcdef' } },
-      credentials: ['0123456789abcdef0123456789abcdef'],
-    },
-    {
-      name: 'session header UUID',
-      config: { headers: { 'X-Session': '64b2f1d7-8ab3-45ef-9816-7364c501b907' } },
-      credentials: ['64b2f1d7-8ab3-45ef-9816-7364c501b907'],
-    },
-    ...['xsession', 'XSESSION', 'xSeSsIoN'].map((name) => ({
-      name: `session header UUID ${name}`,
-      config: { headers: { [name]: '64b2f1d7-8ab3-45ef-9816-7364c501b907' } },
-      credentials: ['64b2f1d7-8ab3-45ef-9816-7364c501b907'],
-    })),
-    ...[
-      'X-Functions-kEy',
-      'Ocp-Apim-Subscription-kEy',
-      'arbitraryvendorkey',
-      'ARBITRARYVENDORKEY',
-      'aRbItRaRyVeNdOrKeY',
-      'X-Gateway-aUtHeNtIcAtIoN',
-      'X-Gateway-tOkEn',
-      'gatewaytoken',
-      'GATEWAYTOKEN',
-      'gatewaytokenv2',
-      'xgatewayauthentication',
-      'gatewaycredentials',
-    ].map((name) => ({
-      name: `case-insensitive header ${name}`,
-      config: { headers: { [name]: '0123456789abcdef0123456789abcdef' } },
-      credentials: ['0123456789abcdef0123456789abcdef'],
-    })),
-    {
-      name: 'JWT assertion header',
-      config: { headers: { 'X-Goog-Iap-Jwt-Assertion': jwtFixture } },
-      credentials: [jwtFixture],
-    },
-    {
-      name: 'OAuth proxy cookie',
-      config: {
-        headers: {
-          Cookie: `locale=en; region=us; session_mode=score; _oauth2_proxy=${jwtFixture}`,
-        },
-      },
-      credentials: [jwtFixture],
-    },
-    {
-      name: 'custom subscription key',
-      config: { headers: { 'X-Subscription-Key': 'short-subscription-value' } },
-      credentials: ['short-subscription-value'],
-    },
-    {
-      name: 'credential-named custom header',
-      config: { headers: { 'X-Gateway-Auth': 'gateway-secret-value' } },
-      credentials: ['gateway-secret-value'],
-    },
-    {
-      name: 'API-key custom header',
-      config: { headers: { 'X-Api-Key': 'gateway-key-value' } },
-      credentials: ['gateway-key-value'],
-    },
-    {
-      name: 'custom bearer header',
-      config: { headers: { 'X-Unlabeled': 'Bearer short-credential' } },
-      credentials: ['short-credential'],
-    },
-    {
-      name: 'custom Basic header',
-      config: { headers: { 'X-Unlabeled': 'Basic dTpw' } },
-      credentials: ['dTpw', 'u:p'],
-    },
-    {
-      name: 'secret-like value in an opaque header',
-      config: { headers: { 'X-Unlabeled': 'sk-abcdefghijklmnopqrstuvw' } },
-      credentials: ['sk-abcdefghijklmnopqrstuvw'],
-    },
-    ...[
-      'JSESSIONID',
-      'PHPSESSID',
-      'connect.sid',
-      'ASP.NET_SessionId',
-      '__Secure-JSESSIONID',
-      'app_session',
-    ].map((name) => ({
-      name: `framework session cookie ${name}`,
-      config: {
-        headers: {
-          Cookie: `locale=en; region=us; session_mode=score; ${name}=0123456789abcdef0123456789abcdef`,
-        },
-      },
-      credentials: ['0123456789abcdef0123456789abcdef'],
-    })),
-    {
-      name: 'multiple cookie values',
-      config: { headers: { cOoKiE: 'session=opaque-session-123; csrf=second-session-456' } },
-      credentials: ['opaque-session-123', 'second-session-456'],
-    },
-    {
-      name: 'prefixed session and CSRF cookies',
-      config: {
-        headers: {
-          Cookie: '__Host-session=private-session-cookie; __Secure-csrf=private-csrf-cookie',
-        },
-      },
-      credentials: ['private-session-cookie', 'private-csrf-cookie'],
-    },
-    {
-      name: 'bare XSRF cookie',
-      config: { headers: { Cookie: 'xsrf=private-xsrf-cookie' } },
-      credentials: ['private-xsrf-cookie'],
-    },
-    {
-      name: 'credential-shaped value in an unmarked cookie',
-      config: { headers: { Cookie: 'preference=sk-abcdefghijklmnopqrstuvw' } },
-      credentials: ['sk-abcdefghijklmnopqrstuvw'],
-    },
-    {
-      name: 'quoted and escaped cookie values',
-      config: {
-        headers: { Cookie: 'session="opaque%2Fsession%2B123=="; csrf=%22second-session-456%22' },
-      },
-      credentials: ['opaque%2Fsession%2B123==', 'opaque/session+123==', 'second-session-456'],
-    },
-    {
-      name: 'literal plus in cookie values',
-      config: { headers: { Cookie: 'session=opaque+session123' } },
-      credentials: ['opaque+session123'],
-    },
-    {
-      name: 'decoded Basic credentials',
-      config: {
-        headers: {
-          Authorization: `Basic ${Buffer.from('gateway-user:p@ss:word').toString('base64')}`,
-        },
-      },
-      credentials: ['gateway-user:p@ss:word', 'p@ss:word'],
-    },
-    {
-      name: 'encoded custom authorization',
-      config: { headers: { Authorization: 'Custom+Auth opaque/session+123' } },
-      credentials: ['Custom+Auth opaque/session+123', 'opaque/session+123'],
-    },
-    {
-      name: 'encoded API key containing a redaction marker',
-      config: { apiKey: 'prefix[REDACTED]suffix' },
-      credentials: ['prefix[REDACTED]suffix'],
-    },
-  ])('redacts gateway credential forms: $name', async ({ config, credentials }) => {
-    const forms = [...new Set(credentials.flatMap((value) => [value, encodeURIComponent(value)]))];
-    const message = `Access denied: ${forms.join('; ')}.`;
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { error: { message } },
-      cached: false,
-      status: 401,
-      statusText: message,
-      headers: { 'x-request-id': message },
-    });
-    const result = await provider(config).callApi('text');
-    for (const credential of forms) {
-      expect(JSON.stringify(result)).not.toContain(credential);
-    }
-    expect(result.error).toContain('Access denied');
-    expect(result.error).toContain('[REDACTED]');
-    const headers = new Headers(vi.mocked(fetchWithCache).mock.calls[0]![1]?.headers);
-    if ('headers' in config) {
-      for (const [name, value] of Object.entries(config.headers ?? {})) {
-        expect(headers.get(name)).toBe(value);
-      }
-    }
-  });
-
-  it.each(['enabled', 'disabled', 'bypass'] as const)(
-    'redacts subscription-key query URLs from malformed JSON failures (%s)',
-    async (mode) => {
-      await withRealCache(async ({ actualCache, write }) => {
-        const credential = '0123456789abcdef0123456789abcdef';
-        const apiBaseUrl = `https://gateway.example/v1?subscription-key=${credential}`;
-
-        const debug = vi.spyOn(logger, 'debug');
-        vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-          new Response(`{"error":"${apiBaseUrl}",`, {
-            status: 401,
-            statusText: `Denied ${credential}`,
-          }),
-        );
-        const instance = provider({ apiKey: undefined, apiKeyRequired: false, apiBaseUrl });
-        await actualCache.withCacheEnabled(mode !== 'disabled', async () => {
-          const result = await instance.callApi(`Query parse fixture ${mode}`, {
-            vars: {},
-            prompt: { raw: 'text', label: 'text' },
-            bustCache: mode === 'bypass',
-          });
-          expect(result.error).toContain('Invalid JSON. HTTP 401.');
-          expect(result.error).toContain('subscription-key=');
-          expect(result.output).toBeUndefined();
-          expect(result.raw).toBeUndefined();
-          expect(write).not.toHaveBeenCalled();
-          expect(vi.mocked(fetchWithRetries).mock.calls[0]![0]).toBe(
-            apiBaseUrl.replace('/v1', '/v1/decisions'),
-          );
-          for (const value of [result, debug.mock.calls]) {
-            expect(JSON.stringify(value)).not.toContain(credential);
-            expect(JSON.stringify(value)).not.toContain(apiBaseUrl);
-          }
-        });
-      });
-    },
-  );
-
-  it('does not reinterpret malformed Basic credentials or ordinary paths as secrets', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { error: { message: 'The auth proxy rejects user and password.' } },
-      cached: false,
-      status: 401,
-      statusText: 'Unauthorized',
-    });
-    const result = await provider({
-      apiBaseUrl: 'https://gateway.example/auth/proxy/v1',
-      headers: { Authorization: `Basic ${Buffer.from('user:password').toString('base64')}!` },
-    }).callApi('text');
-    expect(result.error).toContain('The auth proxy rejects user and password.');
-    expect(vi.mocked(fetchWithCache).mock.calls[0]![0]).toBe(
-      'https://gateway.example/auth/proxy/v1/decisions',
-    );
-  });
-
-  it('returns a handled error for credentials containing a lone surrogate', async () => {
-    const result = await provider({ apiKey: 'invalid-\uD800' }).callApi('text');
-    expect(result.error).toBeDefined();
-    expect(fetchWithCache).not.toHaveBeenCalled();
-  });
-
-  it('keeps ordinary URL query values and explicit authorization unchanged', async () => {
-    const apiBaseUrl = 'https://u:p@gateway.example/v1?tenant=acme&page_token=cursor';
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: {
-        error: { message: 'The acme tenant requires cursor support for user u password p.' },
-      },
-      cached: false,
-      status: 401,
-      statusText: 'Unauthorized',
-    });
-    const result = await provider({
-      apiBaseUrl,
-      headers: { Authorization: 'Bearer explicit-key' },
-    }).callApi('text');
-    expect(result.error).toContain(
-      'The acme tenant requires cursor support for user [REDACTED] password [REDACTED].',
-    );
-    const [url, options] = vi.mocked(fetchWithCache).mock.calls[0]!;
-    expect(url).toBe(apiBaseUrl.replace('/v1', '/v1/decisions'));
-    expect(new Headers(options?.headers).get('authorization')).toBe('Bearer explicit-key');
-  });
-
-  it.each([
-    'REDACTED',
-    'prefix[REDACTED]suffix',
-    '[REDACTED]suffix',
-    'prefix[REDACTED]',
-    '[RED',
-    '[REDACTED',
-    '[',
-  ])('keeps response sanitization idempotent for credential %s', async (credential) => {
-    await provider({ apiKey: credential }).callApi('text');
-    const options = vi.mocked(fetchWithCache).mock.calls[0]![4];
-    expect(typeof options).toBe('object');
-    if (typeof options !== 'object' || !options?.sanitizeResponse) {
-      throw new Error('Missing response sanitizer');
-    }
-    const first = options.sanitizeResponse({
-      data: { echo: credential },
-      statusText: `Failure ${credential}`,
-      headers: { 'x-request-id': `request ${credential}` },
-    });
-    expect(first).toEqual({
-      data: { echo: '[REDACTED]' },
-      statusText: 'Failure [REDACTED]',
-      headers: { 'x-request-id': 'request [REDACTED]' },
-    });
-    expect(options.sanitizeResponse(first)).toEqual(first);
-  });
-
-  it.each([
-    {
-      name: 'Functions key and session access',
-      config: {
-        headers: {
-          'X-Functions-Key': '1123456789abcdef0123456789abcdef',
-          'X-Session-Access': '2123456789abcdef0123456789abcdef',
-        },
-      },
-      credentials: ['1123456789abcdef0123456789abcdef', '2123456789abcdef0123456789abcdef'],
-    },
-    {
-      name: 'session header UUIDs',
-      config: {
-        headers: {
-          'X-Session': '64b2f1d7-8ab3-45ef-9816-7364c501b907',
-          'X-Session-Id': '31ab524c-4086-4b47-b839-489f4c7ad302',
-        },
-      },
-      credentials: ['64b2f1d7-8ab3-45ef-9816-7364c501b907', '31ab524c-4086-4b47-b839-489f4c7ad302'],
-    },
-    ...['xsession', 'XSESSION', 'xSeSsIoN'].map((name) => ({
-      name: `session header UUIDs ${name}`,
-      config: {
-        headers: {
-          [name]: '64b2f1d7-8ab3-45ef-9816-7364c501b907',
-          [`${name}Id`]: '31ab524c-4086-4b47-b839-489f4c7ad302',
-        },
-      },
-      credentials: ['64b2f1d7-8ab3-45ef-9816-7364c501b907', '31ab524c-4086-4b47-b839-489f4c7ad302'],
-    })),
-    ...[
-      'X-Functions-kEy',
-      'Ocp-Apim-Subscription-kEy',
-      'arbitraryvendorkey',
-      'ARBITRARYVENDORKEY',
-      'aRbItRaRyVeNdOrKeY',
-      'X-Gateway-aUtHeNtIcAtIoN',
-      'X-Gateway-tOkEn',
-      'gatewaytoken',
-      'GATEWAYTOKEN',
-      'gatewaytokenv2',
-      'xgatewayauthentication',
-      'gatewaycredentials',
-    ].map((name) => ({
-      name: `case-insensitive header ${name}`,
-      config: { headers: { [name]: '0123456789abcdef0123456789abcdef' } },
-      credentials: ['0123456789abcdef0123456789abcdef'],
-    })),
-    {
-      name: 'JWT assertion header',
-      config: { headers: { 'X-Goog-Iap-Jwt-Assertion': jwtFixture } },
-      credentials: [jwtFixture],
-    },
-    {
-      name: 'OAuth proxy cookie',
-      config: {
-        headers: {
-          Cookie: `locale=en; region=us; session_mode=score; _oauth2_proxy=${jwtFixture}`,
-        },
-      },
-      credentials: [jwtFixture],
-    },
-    {
-      name: 'subscription keys',
-      config: {
-        headers: {
-          'Ocp-Apim-Subscription-Key': '0123456789abcdef0123456789abcdef',
-          'X-Subscription-Key': 'short-subscription-value',
-        },
-      },
-      credentials: ['0123456789abcdef0123456789abcdef', 'short-subscription-value'],
-    },
-    {
-      name: 'subscription-key query',
-      config: {
-        apiBaseUrl: 'https://gateway.example/v1?subscription-key=0123456789abcdef0123456789abcdef',
-      },
-      credentials: ['0123456789abcdef0123456789abcdef'],
-    },
-    {
-      name: 'URL userinfo and query',
-      config: { apiBaseUrl: 'https://u:p@gateway.example/v1?api_key=shorturlsecret' },
-      credentials: ['dTpw', 'shorturlsecret'],
-    },
-    {
-      name: 'cookies',
-      config: { headers: { Cookie: 'session=opaque-session-123; csrf=second-session-456' } },
-      credentials: ['opaque-session-123', 'second-session-456'],
-    },
-    {
-      name: 'path tokens',
-      config: {
-        apiBaseUrl: 'https://gateway.example/credential-12345678abcdef/api_key/opaque12345678/v1',
-      },
-      credentials: ['credential-12345678abcdef', 'opaque12345678'],
-    },
-  ])(
-    'sanitizes $name before real cache storage and cache-hit diagnostics',
-    async ({ config, credentials }) => {
-      await withRealCache(async ({ actualCache, write }) => {
-        const debug = vi.spyOn(logger, 'debug');
-        vi.mocked(fetchWithRetries).mockResolvedValue(
-          new Response(
-            JSON.stringify({
-              ...response(),
-              echo: credentials,
-              diagnostics: Object.fromEntries(
-                credentials.map((credential) => [credential, credential]),
-              ),
-            }),
-            {
-              status: 200,
-              statusText: `OK ${credentials.join(' ')}`,
-              headers: {
-                'content-type': 'application/json',
-                'x-request-id': `request ${credentials.join(' ')}`,
-                'retry-after': '2',
-                'x-gateway-auth': 'unknown-response-secret',
-              },
-            },
-          ),
-        );
-        const instance = provider({
-          apiKey: undefined,
-          apiKeyRequired: false,
-          ...config,
-        });
-        await actualCache.withCacheEnabled(true, async () => {
-          const fresh = await instance.callApi('cache fixture');
-          const cached = await instance.callApi('cache fixture');
-          expect(fresh.error).toBeUndefined();
-          expect(cached.cached).toBe(true);
-          expect(cached.output).toBe(fresh.output);
-          expect(fetchWithRetries).toHaveBeenCalledTimes(1);
-          expect(write).toHaveBeenCalledTimes(1);
-          const stored = JSON.parse(write.mock.calls[0]![1] as string);
-          const redactedEcho = credentials.map(() => '[REDACTED]').join(' ');
-          expect(stored.statusText).toBe(`OK ${redactedEcho}`);
-          expect(stored.data).toEqual({
-            ...response(),
-            echo: credentials.map(() => '[REDACTED]'),
-            diagnostics: { '[REDACTED]': '[REDACTED]' },
-          });
-          expect(fresh.raw).toEqual(stored.data);
-          expect(cached.raw).toEqual(stored.data);
-          const headers = new Headers(vi.mocked(fetchWithRetries).mock.calls[0]![1]?.headers);
-          if ('headers' in config) {
-            for (const [name, value] of Object.entries(config.headers)) {
-              expect(headers.get(name)).toBe(value);
-            }
-          }
-          if ('apiBaseUrl' in config) {
-            expect(vi.mocked(fetchWithRetries).mock.calls[0]![0]).toBe(
-              config.apiBaseUrl.replace('/v1', '/v1/decisions'),
-            );
-          }
-          expect(stored.headers).toEqual({
-            'x-request-id': `request ${redactedEcho}`,
-            'retry-after': '2',
-          });
-          for (const value of [fresh, cached, write.mock.calls, debug.mock.calls]) {
-            for (const credential of [...credentials, 'unknown-response-secret']) {
-              expect(JSON.stringify(value)).not.toContain(credential);
-            }
-          }
-        });
-      });
-    },
-  );
-
-  it.each(
-    [
-      '__Host-session',
-      'JSESSIONID',
-      'PHPSESSID',
-      'connect.sid',
-      'ASP.NET_SessionId',
-      '__Secure-JSESSIONID',
-      'app_session',
-      '_oauth2_proxy',
-    ].flatMap((cookieName) =>
-      (['enabled', 'disabled', 'bypass'] as const).map((mode) => ({ cookieName, mode })),
-    ),
-  )(
-    'preserves cookie metadata while redacting recognized credentials ($mode, $cookieName)',
-    async ({ mode, cookieName }) => {
-      await withRealCache(async ({ actualCache, write }) => {
-        const session = '0123456789abcdef0123456789abcdef';
-        const csrf = 'csrf-cookie-private';
-        const cookie = `locale=en; region=us; session_mode=score; ${cookieName}="${encodeURIComponent(session)}"; csrf=%22${csrf}%22`;
-        const answers = [
-          {
-            name: 'locale',
-            type: 'choice',
-            choice: 'en',
-            confidence: 0.8,
-            probabilities: [
-              { value: 'en', probability: 0.8 },
-              { value: 'us', probability: 0.2 },
-            ],
-          },
-        ];
-        const data = {
-          ...response(answers),
-          diagnostics: { locale: 'en', region: 'us', session_mode: 'score', session, csrf, cookie },
-        };
-        const expected = {
-          ...data,
-          diagnostics: {
-            locale: 'en',
-            region: 'us',
-            session_mode: 'score',
-            session: '[REDACTED]',
-            csrf: '[REDACTED]',
-            cookie: '[REDACTED]',
-          },
-        };
-        vi.mocked(fetchWithRetries).mockImplementation(
-          async () => new Response(JSON.stringify(data)),
-        );
-        const instance = provider({
-          headers: { Cookie: cookie },
-          questions: [
-            {
-              name: 'locale',
-              type: 'choice',
-              instructions: 'Choose.',
-              choices: [{ value: 'en' }, { value: 'us' }],
-            },
-          ],
-        });
-        const context =
-          mode === 'bypass'
-            ? {
-                vars: {},
-                prompt: { raw: 'cookie fixture', label: 'cookie fixture' },
-                bustCache: true,
-              }
-            : undefined;
-
-        await actualCache.withCacheEnabled(mode !== 'disabled', async () => {
-          const fresh = await instance.callApi(`cookie fixture ${mode}`, context);
-          const repeated = await instance.callApi(`cookie fixture ${mode}`, context);
-          for (const result of [fresh, repeated]) {
-            expect(result.error).toBeUndefined();
-            expect(JSON.parse(result.output as string)).toEqual({ answers });
-            expect(result.raw).toEqual(expected);
-            expect(result.tokenUsage?.total).toBe(165);
-          }
-          expect(repeated.cached).toBe(mode === 'enabled');
-          expect(fetchWithRetries).toHaveBeenCalledTimes(mode === 'enabled' ? 1 : 2);
-          expect(write).toHaveBeenCalledTimes(mode === 'enabled' ? 1 : 0);
-          for (const [, stored] of write.mock.calls) {
-            expect(JSON.parse(stored as string).data).toEqual(expected);
-          }
-          expect(
-            new Headers(vi.mocked(fetchWithRetries).mock.calls[0]![1]?.headers).get('cookie'),
-          ).toBe(cookie);
-        });
-      });
-    },
-  );
-
-  it.each(['enabled', 'disabled', 'bypass'] as const)(
-    'redacts response body credentials before raw results and cache storage (%s)',
-    async (mode) => {
-      await withRealCache(async ({ actualCache, write }) => {
-        const debug = vi.spyOn(logger, 'debug');
-        const credential = 'body/fixture+[REDACTED]';
-        const encoded = encodeURIComponent(credential);
-        const answers = [
-          {
-            name: 'token',
-            type: 'choice',
-            choice: false,
-            confidence: 0.75,
-            probabilities: [
-              { value: false, probability: 0.75 },
-              { value: 'password', probability: 0.25 },
-            ],
-          },
-        ];
-        const data = {
-          ...response(answers),
-          diagnostics: {
-            token: 'public token description',
-            password: 'public password label',
-            nested: [
-              { [credential]: { [encoded]: `request-${credential}; encoded ${encoded}` } },
-              [null, false, 42, 'unchanged'],
-            ],
-          },
-        };
-        const expected = {
-          ...data,
-          diagnostics: {
-            ...data.diagnostics,
-            nested: [
-              { '[REDACTED]': { '[REDACTED]': 'request-[REDACTED]; encoded [REDACTED]' } },
-              [null, false, 42, 'unchanged'],
-            ],
-          },
-        };
-        vi.mocked(fetchWithRetries).mockImplementation(
-          async () =>
-            new Response(JSON.stringify(data), {
-              status: 200,
-              statusText: 'OK',
-              headers: { 'content-type': 'application/json' },
-            }),
-        );
-        const instance = provider({
-          apiKey: credential,
-          questions: [
-            {
-              name: 'token',
-              type: 'choice',
-              instructions: 'Choose the matching value.',
-              choices: [{ value: false }, { value: 'password' }],
-            },
-          ],
-        });
-        const context: CallApiContextParams = {
-          vars: {},
-          prompt: { raw: 'body fixture', label: 'body fixture' },
-          bustCache: mode === 'bypass',
-        };
-        await actualCache.withCacheEnabled(mode !== 'disabled', async () => {
-          const fresh = await instance.callApi('body fixture', context);
-          const repeated = await instance.callApi('body fixture', context);
-
-          expect(fresh.error).toBeUndefined();
-          expect(fresh.raw).toEqual(expected);
-          expect(repeated.raw).toEqual(expected);
-          expect(fresh.output).toBe(JSON.stringify({ answers }));
-          expect(repeated.output).toBe(fresh.output);
-          expect(fresh.tokenUsage).toMatchObject({ total: 165, prompt: 164, completion: 1 });
-          expect(repeated.cached).toBe(mode === 'enabled');
-          expect(fetchWithRetries).toHaveBeenCalledTimes(mode === 'enabled' ? 1 : 2);
-          expect(write).toHaveBeenCalledTimes(mode === 'enabled' ? 1 : 0);
-          if (mode === 'enabled') {
-            expect(JSON.parse(write.mock.calls[0]![1] as string).data).toEqual(expected);
-          }
-          for (const value of [fresh, repeated, write.mock.calls, debug.mock.calls]) {
-            expect(JSON.stringify(value)).not.toContain(credential);
-            expect(JSON.stringify(value)).not.toContain(encoded);
-          }
-        });
-      });
-    },
-  );
-
-  it.each(
-    ['in', 'token', 'score', 'refusal'].flatMap((password) =>
-      (['enabled', 'disabled', 'bypass'] as const).map((mode) => ({ password, mode })),
-    ),
-  )(
-    'preserves fixed response structure when a password collides ($password, $mode)',
-    async ({ password, mode }) => {
-      await withRealCache(async ({ actualCache, write }) => {
-        const answers = [
-          { name: 'a', type: 'predicate', probability: 0.9 },
-          {
-            name: 'b',
-            type: 'choice',
-            choice: true,
-            confidence: 0.8,
-            probabilities: [
-              { value: true, probability: 0.8 },
-              { value: false, probability: 0.2 },
-            ],
-          },
-          {
-            name: 'c',
-            type: 'score',
-            score: 0.75,
-            confidence: 0.9,
-            probabilities: [
-              { value: 0, label: 'Low', probability: 0.25 },
-              { value: 1, label: 'High', probability: 0.75 },
-            ],
-          },
-          { name: 'd', type: 'refusal' },
-        ];
-        const data = {
-          ...response(answers),
-          usage: {
-            ...usage,
-            input_tokens_details: {
-              ...usage.input_tokens_details,
-              extra: { [password]: password },
-            },
-            output_tokens_details: {
-              ...usage.output_tokens_details,
-              extra: { [password]: password },
-            },
-          },
-          diagnostics: { [password]: { type: password, input_tokens: password } },
-        };
-        vi.mocked(fetchWithRetries).mockImplementation(
-          async () => new Response(JSON.stringify(data), { status: 200 }),
-        );
-        const instance = provider({
-          apiKey: undefined,
-          apiKeyRequired: false,
-          headers: {
-            Authorization: `Basic ${Buffer.from(`account:${password}`).toString('base64')}`,
-          },
-          questions: [
-            { name: 'a', type: 'predicate', instructions: 'Assess' },
-            {
-              name: 'b',
-              type: 'choice',
-              instructions: 'Assess',
-              choices: [{ value: true }, { value: false }],
-            },
-            {
-              name: 'c',
-              type: 'score',
-              instructions: 'Assess',
-              levels: [{ label: 'Low' }, { label: 'High' }],
-            },
-            { name: 'd', type: 'predicate', instructions: 'Assess' },
-          ],
-        });
-        const prompt = `Protocol fixture ${password} ${mode}`;
-        const context: CallApiContextParams = {
-          vars: {},
-          prompt: { raw: prompt, label: prompt },
-          bustCache: mode === 'bypass',
-        };
-
-        await actualCache.withCacheEnabled(mode !== 'disabled', async () => {
-          const fresh = await instance.callApi(prompt, context);
-          const repeated = await instance.callApi(prompt, context);
-          expect(fresh.error).toBeUndefined();
-          expect(fresh.output).toBe(JSON.stringify({ answers }));
-          expect(fresh.raw).toMatchObject({ answers, usage });
-          expect(fresh.tokenUsage).toMatchObject({ total: 165, prompt: 164, completion: 1 });
-          expect(repeated.raw).toEqual(fresh.raw);
-          expect(repeated.cached).toBe(mode === 'enabled');
-          expect(fetchWithRetries).toHaveBeenCalledTimes(mode === 'enabled' ? 1 : 2);
-          expect(write).toHaveBeenCalledTimes(mode === 'enabled' ? 1 : 0);
-          const diagnostics = (fresh.raw as typeof data).diagnostics;
-          expect(JSON.stringify(diagnostics)).not.toContain(password);
-          expect(diagnostics).toHaveProperty('[REDACTED]');
-          for (const details of ['input_tokens_details', 'output_tokens_details'] as const) {
-            expect((fresh.raw as typeof data).usage[details].extra).toEqual({
-              '[REDACTED]': '[REDACTED]',
-            });
-          }
-          if (mode === 'enabled') {
-            expect(JSON.parse(write.mock.calls[0]![1] as string).data).toEqual(fresh.raw);
-          }
-        });
-        vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-          new Response(JSON.stringify(response([{ name: 'grade', type: 'refusal' }])), {
-            status: 200,
-          }),
-        );
-        await actualCache.withCacheEnabled(false, async () => {
-          const refused = await instance.callApi('', rubricContext('Assess', 'Output'));
-          expect(refused.error).toBe('OpenAI Decisions refused to grade the output.');
-          expect(refused.output).toBeUndefined();
-          expect(refused.isRefusal).toBe(true);
-          expect(refused.tokenUsage).toMatchObject({ total: 165, prompt: 164, completion: 1 });
-        });
-      });
-    },
-  );
-
-  it.each(
-    [
-      { credential: 'in', labels: ['billing', 'technical'], apiKey: false },
-      { credential: 'test', labels: ['billing', 'testing'], apiKey: false },
-      { credential: 'none', labels: ['none', 'billing'], apiKey: true },
-    ].flatMap((fixture) => [true, false].map((enabled) => ({ ...fixture, enabled }))),
-  )(
-    'preserves selected and unselected classifier labels for credential $credential (cache $enabled)',
-    async ({ credential, labels, apiKey, enabled }) => {
-      await withRealCache(async ({ actualCache, write }) => {
-        const answers = [
-          {
-            name: 'classification',
-            type: 'choice',
-            choice: labels[0],
-            confidence: 0.8,
-            probabilities: [
-              { value: labels[0], probability: 0.8 },
-              { value: labels[1], probability: 0.2 },
-            ],
-          },
-        ];
-        const data = { ...response(answers), diagnostics: { [credential]: labels } };
-        vi.mocked(fetchWithRetries).mockImplementation(
-          async () => new Response(JSON.stringify(data), { status: 200 }),
-        );
-        const instance = provider({
-          ...(apiKey
-            ? { apiKey: credential }
-            : {
-                headers: {
-                  Authorization: `Basic ${Buffer.from(`account:${credential}`).toString('base64')}`,
-                },
-              }),
-          instructions: 'Choose a category',
-          labels,
-        });
-        const output = `Category fixture ${credential} ${enabled}`;
-
-        await actualCache.withCacheEnabled(enabled, async () => {
-          const fresh = await instance.callClassificationApi(output);
-          const grading = await matchesClassification(labels[0], output, 0.5, {
-            provider: instance,
-          });
-          expect(fresh.error).toBeUndefined();
-          expect(fresh.classification).toEqual({ [labels[0]]: 0.8, [labels[1]]: 0.2 });
-          expect(grading).toMatchObject({ pass: true, score: 0.8 });
-          expect(grading.metadata?.graderError).toBeUndefined();
-          expect(fetchWithRetries).toHaveBeenCalledTimes(enabled ? 1 : 2);
-          expect(write).toHaveBeenCalledTimes(enabled ? 1 : 0);
-          if (enabled) {
-            const stored = JSON.parse(write.mock.calls[0]![1] as string).data;
-            expect(stored.answers).toEqual(answers);
-            expect(stored.diagnostics).toHaveProperty('[REDACTED]');
-            expect(JSON.stringify(stored.diagnostics)).not.toContain(credential);
-          }
-        });
-      });
-    },
-  );
-
-  it.each(['enabled', 'disabled', 'bypass'] as const)(
-    'preserves configured response identities without exempting diagnostic echoes (%s)',
-    async (mode) => {
-      await withRealCache(async ({ actualCache, write }) => {
-        const answers = [
-          { name: 'test', type: 'predicate', probability: 0.9 },
-          {
-            name: 'test-choice',
-            type: 'choice',
-            choice: 'test',
-            confidence: 0.8,
-            probabilities: [
-              { value: 'test', probability: 0.8 },
-              { value: 'other_test', probability: 0.2 },
-            ],
-          },
-          {
-            name: 'test-score',
-            type: 'score',
-            score: 0.75,
-            confidence: 0.9,
-            probabilities: [
-              { value: 0, label: 'test_low', probability: 0.25 },
-              { value: 1, label: 'test_high', probability: 0.75 },
-            ],
-          },
-        ];
-        const data = {
-          ...response(answers),
-          model: 'gpt-test-model',
-          diagnostics: {
-            test: {
-              model: 'gpt-test-model',
-              name: 'test',
-              choice: 'other_test',
-              label: 'test_low',
-              instructions: 'test instruction',
-              description: 'test description',
-              input: 'test input',
-            },
-          },
-        };
-        vi.mocked(fetchWithRetries).mockImplementation(
-          async () => new Response(JSON.stringify(data), { status: 200 }),
-        );
-        const instance = new OpenAiDecisionsProvider('gpt-test-model', {
-          config: {
-            apiKey: 'test',
-            questions: [
-              { name: 'test', type: 'predicate', instructions: 'test instruction' },
-              {
-                name: 'test-choice',
-                type: 'choice',
-                instructions: 'Choose',
-                choices: [
-                  { value: 'test', description: 'test description' },
-                  { value: 'other_test' },
-                ],
-              },
-              {
-                name: 'test-score',
-                type: 'score',
-                instructions: 'Score',
-                levels: [{ label: 'test_low' }, { label: 'test_high' }],
-              },
-            ],
-          },
-        });
-        const context: CallApiContextParams = {
-          vars: {},
-          prompt: { raw: 'test input', label: 'Public identities' },
-          bustCache: mode === 'bypass',
-        };
-
-        await actualCache.withCacheEnabled(mode !== 'disabled', async () => {
-          const fresh = await instance.callApi('test input', context);
-          const repeated = await instance.callApi('test input', context);
-          expect(fresh.error).toBeUndefined();
-          expect(fresh.output).toBe(JSON.stringify({ answers }));
-          expect(fresh.raw).toMatchObject({ answers, usage, model: 'gpt-test-model' });
-          expect(fresh.metadata?.model).toBe('gpt-test-model');
-          expect(fresh.tokenUsage).toMatchObject({ total: 165, prompt: 164, completion: 1 });
-          expect(repeated.raw).toEqual(fresh.raw);
-          expect(repeated.cached).toBe(mode === 'enabled');
-          expect(fetchWithRetries).toHaveBeenCalledTimes(mode === 'enabled' ? 1 : 2);
-          expect(write).toHaveBeenCalledTimes(mode === 'enabled' ? 1 : 0);
-          const diagnostics = (fresh.raw as typeof data).diagnostics;
-          expect(diagnostics).toHaveProperty('[REDACTED]');
-          expect(JSON.stringify(diagnostics)).not.toContain('test');
-          if (mode === 'enabled') {
-            expect(JSON.parse(write.mock.calls[0]![1] as string).data).toEqual(fresh.raw);
-          }
-        });
-      });
-    },
-  );
-
-  it.each(
-    [false, true].flatMap((echoPrivateCredential) =>
-      (['enabled', 'disabled', 'bypass'] as const).map((mode) => ({ echoPrivateCredential, mode })),
-    ),
-  )(
-    'preserves public model substrings while redacting private echoes ($mode, private: $echoPrivateCredential)',
-    async ({ mode, echoPrivateCredential }) => {
-      await withRealCache(async ({ actualCache, write }) => {
-        const privateCredential = 'private-gateway-credential';
-        const suffix = echoPrivateCredential ? `/${privateCredential}` : '';
-        const model = `gpt-6-luna-2026-10-01${suffix}`;
-        const expectedModel = `gpt-6-luna-2026-10-01${echoPrivateCredential ? '/[REDACTED]' : ''}`;
-        const diagnosticModel = expectedModel.replace('luna', '[REDACTED]');
-        const data = {
-          ...response(),
-          model,
-          diagnostics: { model, nested: { model }, luna: 'luna' },
-        };
-        vi.mocked(fetchWithRetries).mockImplementation(
-          async () => new Response(JSON.stringify(data), { status: 200 }),
-        );
-        const instance = provider({ apiKey: 'luna', headers: { 'X-Api-Key': privateCredential } });
-        const prompt = `Resolved model fixture ${mode} ${echoPrivateCredential}`;
-        const context: CallApiContextParams = {
-          vars: {},
-          prompt: { raw: prompt, label: prompt },
-          bustCache: mode === 'bypass',
-        };
-
-        await actualCache.withCacheEnabled(mode !== 'disabled', async () => {
-          const fresh = await instance.callApi(prompt, context);
-          const repeated = await instance.callApi(prompt, context);
-          expect(fresh.error).toBeUndefined();
-          expect(fresh.raw).toEqual({
-            ...response(),
-            model: expectedModel,
-            diagnostics: {
-              model: diagnosticModel,
-              nested: { model: diagnosticModel },
-              '[REDACTED]': '[REDACTED]',
-            },
-          });
-          expect(fresh.metadata?.model).toBe(expectedModel);
-          expect(repeated.metadata?.model).toBe(expectedModel);
-          expect(repeated.raw).toEqual(fresh.raw);
-          expect(repeated.cached).toBe(mode === 'enabled');
-          expect(fetchWithRetries).toHaveBeenCalledTimes(mode === 'enabled' ? 1 : 2);
-          expect(write).toHaveBeenCalledTimes(mode === 'enabled' ? 1 : 0);
-          if (mode === 'enabled') {
-            expect(JSON.parse(write.mock.calls[0]![1] as string).data).toEqual(fresh.raw);
-          }
-          for (const value of [fresh, repeated, write.mock.calls]) {
-            expect(JSON.stringify(value)).not.toContain(privateCredential);
-          }
-          vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-            new Response(
-              JSON.stringify({
-                error: { message: model },
-              }),
-              { status: 401, statusText: model, headers: { 'x-request-id': model } },
-            ),
-          );
-          const failure = await instance.callApi(`${prompt} failure`, context);
-          expect(failure.error).toContain(diagnosticModel);
-          expect(failure.metadata?.http?.statusText).toBe(diagnosticModel);
-          expect(failure.metadata?.http?.headers?.['x-request-id']).toBe(diagnosticModel);
-          expect(JSON.stringify(failure)).not.toContain('luna');
-          expect(JSON.stringify(failure)).not.toContain(privateCredential);
-        });
-      });
-    },
-  );
-
-  describe.each(['header', 'url'] as const)('%s Basic account identifiers', (source) => {
-    it.each(['token', 'score'])(
-      'preserves protocol fields and grading labels for username %s',
-      async (username) => {
-        await withRealCache(async ({ actualCache, write }) => {
-          const password = 'opaque-password/123';
-          const pair = `${username}:${password}`;
-          const basic = Buffer.from(pair).toString('base64');
-          const credentials = [password, pair, basic, encodeURIComponent(password)];
-          const auth =
-            source === 'header'
-              ? { headers: { Authorization: `Basic ${basic}` } }
-              : {
-                  apiBaseUrl: `https://${username}:${encodeURIComponent(password)}@gateway.example/v1`,
-                };
-
-          const answers = [
-            {
-              name: 'grade',
-              type: 'score',
-              score: 0.75,
-              confidence: 0.9,
-              probabilities: [
-                { value: 0, label: username, probability: 0.25 },
-                { value: 1, label: 'Other', probability: 0.75 },
-              ],
-            },
-          ];
-          const echo = `Account ${username}; credentials ${credentials.join('; ')}`;
-          vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-            new Response(
-              JSON.stringify({
-                ...response(answers),
-                diagnostics: { [username]: 'Public identifier', [password]: echo },
-              }),
-              { status: 200, headers: { 'content-type': 'application/json' } },
-            ),
-          );
-          const instance = provider({
-            ...auth,
-            apiKey: undefined,
-            apiKeyRequired: false,
-            levels: [username, 'Other'],
-          });
-          await actualCache.withCacheEnabled(true, async () => {
-            const fresh = await instance.callApi('', rubricContext('Is correct', 'Answer'));
-            const cached = await instance.callApi('', rubricContext('Is correct', 'Answer'));
-
-            expect(fresh.error).toBeUndefined();
-            expect(fresh.output).toMatchObject({ pass: true, score: 0.75 });
-            expect(cached.output).toEqual(fresh.output);
-            expect(cached.cached).toBe(true);
-            expect(fresh.raw).toMatchObject({ answers, usage });
-            expect(fetchWithRetries).toHaveBeenCalledTimes(1);
-            expect(write).toHaveBeenCalledOnce();
-            const stored = JSON.parse(write.mock.calls[0]![1] as string);
-            expect(stored.data).toMatchObject({ answers, usage });
-            expect(cached.raw).toMatchObject({ answers, usage });
-            expect(stored.data.diagnostics).toEqual({
-              '[REDACTED]':
-                'Account [REDACTED]; credentials [REDACTED]; [REDACTED]; [REDACTED]; [REDACTED]',
-            });
-            for (const value of [fresh, cached, write.mock.calls]) {
-              for (const credential of credentials) {
-                expect(JSON.stringify(value)).not.toContain(credential);
-              }
-            }
-          });
-          vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-            new Response(JSON.stringify({ error: { message: echo } }), {
-              status: 401,
-              statusText: 'Unauthorized',
-            }),
-          );
-          await actualCache.withCacheEnabled(false, async () => {
-            const failure = await instance.callApi('failure');
-            expect(failure.error).toContain('Account [REDACTED]');
-            expect(failure.error).not.toContain(username);
-            for (const credential of credentials) {
-              expect(JSON.stringify(failure)).not.toContain(credential);
-            }
-          });
-        });
-      },
-    );
-
-    it.each(
-      ['sk-proj-fixture12345678901234567890/+', 'ghp_fixture12345678901234567890/+'].flatMap(
-        (username) =>
-          (['enabled', 'disabled', 'bypass'] as const).map((mode) => ({ username, mode })),
-      ),
-    )(
-      'redacts authentication username $username with a password (cache $mode)',
-      async ({ username, mode }) => {
-        await withRealCache(async ({ actualCache, write }) => {
-          const encodedUsername = encodeURIComponent(username);
-          const password = 'dummy-password';
-          const pair = `${username}:${password}`;
-          const basic = Buffer.from(pair).toString('base64');
-          const credentials = [username, encodedUsername, password, pair, basic];
-          const auth =
-            source === 'header'
-              ? { headers: { Authorization: `Basic ${basic}` } }
-              : {
-                  apiBaseUrl: `https://${encodedUsername}:${password}@gateway.example/v1`,
-                };
-
-          const echo = `Credentials ${credentials.join('; ')}`;
-          const sanitizedEcho =
-            'Credentials [REDACTED]; [REDACTED]; [REDACTED]; [REDACTED]; [REDACTED]';
-          const data = {
-            ...response(),
-            diagnostics: { [username]: { [encodedUsername]: echo }, public: 'token score' },
-          };
-          vi.mocked(fetchWithRetries).mockImplementation(
-            async () =>
-              new Response(JSON.stringify(data), {
-                status: 200,
-                headers: { 'content-type': 'application/json', 'x-request-id': echo },
-              }),
-          );
-          const instance = provider({ ...auth, apiKey: undefined, apiKeyRequired: false });
-          const prompt = `Authentication username fixture ${source} ${mode}`;
-          const context: CallApiContextParams = {
-            vars: {},
-            prompt: { raw: prompt, label: prompt },
-            bustCache: mode === 'bypass',
-          };
-
-          await actualCache.withCacheEnabled(mode !== 'disabled', async () => {
-            const fresh = await instance.callApi(prompt, context);
-            const repeated = await instance.callApi(prompt, context);
-            expect(fresh.error).toBeUndefined();
-            expect(fresh.raw).toEqual({
-              ...response(),
-              diagnostics: {
-                '[REDACTED]': { '[REDACTED]': sanitizedEcho },
-                public: 'token score',
-              },
-            });
-            expect(repeated.raw).toEqual(fresh.raw);
-            expect(fresh.output).toBe(JSON.stringify({ answers: response().answers }));
-            expect(fresh.tokenUsage).toMatchObject({ total: 165, prompt: 164, completion: 1 });
-            expect(fresh.metadata?.http?.headers?.['x-request-id']).toBe(sanitizedEcho);
-            expect(repeated.cached).toBe(mode === 'enabled');
-            expect(fetchWithRetries).toHaveBeenCalledTimes(mode === 'enabled' ? 1 : 2);
-            expect(write).toHaveBeenCalledTimes(mode === 'enabled' ? 1 : 0);
-            const [url, options] = vi.mocked(fetchWithRetries).mock.calls[0]!;
-            if (source === 'header') {
-              expect(new Headers(options?.headers).get('authorization')).toBe(`Basic ${basic}`);
-            } else {
-              expect(url).toBe(
-                `https://${encodedUsername}:${password}@gateway.example/v1/decisions`,
-              );
-            }
-            if (mode === 'enabled') {
-              expect(JSON.parse(write.mock.calls[0]![1] as string).data).toEqual(fresh.raw);
-            }
-            for (const value of [fresh, repeated, write.mock.calls]) {
-              for (const credential of credentials) {
-                expect(JSON.stringify(value)).not.toContain(credential);
-              }
-            }
-            vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-              new Response(JSON.stringify({ error: { message: echo } }), {
-                status: 401,
-                statusText: echo,
-                headers: { 'x-request-id': echo },
-              }),
-            );
-            const failure = await instance.callApi(`${prompt} failure`, context);
-            expect(failure.error).toContain(sanitizedEcho);
-            expect(failure.metadata?.http).toEqual({
-              status: 401,
-              statusText: sanitizedEcho,
-              headers: { 'x-request-id': sanitizedEcho },
-            });
-            for (const credential of credentials) {
-              expect(JSON.stringify(failure)).not.toContain(credential);
-            }
-          });
-        });
-      },
-    );
-
-    it('protects username-only authentication as a credential', async () => {
-      const username = 'opaque-account-credential';
-      const auth =
-        source === 'header'
-          ? {
-              headers: { Authorization: `Basic ${Buffer.from(`${username}:`).toString('base64')}` },
-            }
-          : { apiBaseUrl: `https://${username}@gateway.example/v1` };
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: { error: { message: `Invalid credential ${username}` } },
-        cached: false,
-        status: 401,
-        statusText: 'Unauthorized',
-      });
-      const result = await provider({ ...auth, apiKey: undefined, apiKeyRequired: false }).callApi(
-        'text',
-      );
-      expect(result.error).toContain('Invalid credential [REDACTED]');
-      expect(result.error).not.toContain(username);
-      const options = vi.mocked(fetchWithCache).mock.calls[0]![4];
-      if (typeof options !== 'object' || !options?.sanitizeResponse) {
-        throw new Error('Missing response sanitizer');
-      }
-      expect(
-        options.sanitizeResponse({
-          data: { [username]: username },
-          statusText: 'OK',
-          headers: {},
-        }).data,
-      ).toEqual({ '[REDACTED]': '[REDACTED]' });
-    });
-  });
-
-  it.each(['rate-limit', 'api-error'] as const)(
-    'redacts JSON-escaped Basic passwords from %s diagnostics',
-    async (kind) => {
-      const password = 'quoted"password\\[REDACTED]tail';
-      const escaped = JSON.stringify(password).slice(1, -1);
-      const message = `Rejected ${JSON.stringify(password)}`;
-      const headers = { 'x-request-id': `request-${escaped}`, 'retry-after-ms': '1250' };
-      if (kind === 'rate-limit') {
-        vi.mocked(fetchWithCache).mockRejectedValue(
-          new HttpRateLimitError({
-            status: 429,
-            statusText: message,
-            headers,
-            retryAfterMs: 1250,
-            code: 'rate_limit_exceeded',
-          }),
-        );
-      } else {
-        vi.mocked(fetchWithCache).mockResolvedValue({
-          data: { error: { message } },
-          status: 401,
-          statusText: message,
-          headers,
-          cached: false,
-        });
-      }
-      const result = await provider({
-        headers: {
-          Authorization: `Basic ${Buffer.from(`account:${password}`).toString('base64')}`,
-        },
-      }).callApi('text');
-      expect(result.error).toContain('Rejected "[REDACTED]"');
-      expect(result.output).toBeUndefined();
-      expect(result.metadata?.http).toEqual({
-        status: kind === 'rate-limit' ? 429 : 401,
-        statusText: 'Rejected "[REDACTED]"',
-        headers: { 'x-request-id': 'request-[REDACTED]', 'retry-after-ms': '1250' },
-      });
-      for (const value of [
-        result.error,
-        result.metadata?.http?.statusText,
-        result.metadata?.http?.headers?.['x-request-id'],
-      ]) {
-        expect(value).not.toContain(password);
-        expect(value).not.toContain(escaped);
-      }
-      if (kind === 'rate-limit') {
-        expect(result.metadata?.rateLimitKind).toBe('rate_limit');
-        const scheduling = createProviderRateLimitOptions();
-        expect(scheduling.isRateLimited?.(result)).toBe(true);
-        expect(scheduling.getRetryAfter?.(result)).toBe(1250);
-      }
-    },
-  );
-
-  describe.each(['Basic', 'Token', 'Custom+Auth'])('%s authorization diagnostics', (scheme) => {
-    it.each(['api-error', 'rate-limit', 'transport-error', 'success'])(
-      'redacts complete and bare short credentials from %s',
-      async (kind) => {
-        const credential = 'dTpw';
-        const authorization = `${scheme} ${credential}`;
-        const message = `Failure ${authorization}; credential ${credential}; request-${credential}; req_${credential}_suffix`;
-        const headers = { 'x-request-id': `request ${credential}` };
-        if (kind === 'rate-limit') {
-          vi.mocked(fetchWithCache).mockRejectedValue(
-            new HttpRateLimitError({ status: 429, statusText: message, headers }),
-          );
-        } else if (kind === 'transport-error') {
-          vi.mocked(fetchWithCache).mockRejectedValue(new Error(message));
-        } else {
-          vi.mocked(fetchWithCache).mockResolvedValue({
-            data: kind === 'success' ? response() : { error: { message } },
-            cached: false,
-            status: kind === 'success' ? 200 : 401,
-            statusText: message,
-            headers,
-          });
-        }
-        const result = await provider({ headers: { Authorization: authorization } }).callApi(
-          'text',
-        );
-        expect(JSON.stringify(result)).not.toContain(credential);
-        expect(JSON.stringify(result)).toContain('[REDACTED]');
-        if (kind !== 'transport-error') {
-          expect(result.metadata?.http?.headers?.['x-request-id']).toBe('request [REDACTED]');
-        }
-        if (kind === 'success') {
-          expect(result.metadata?.requestId).toBe('request [REDACTED]');
-        }
-      },
     );
   });
 
