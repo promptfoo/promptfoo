@@ -1,268 +1,155 @@
 ---
 sidebar_position: 2
 sidebar_label: Getting started
-description: Start red teaming LLMs in minutes by scanning 50+ vulnerabilities including jailbreaks, prompt injection, and data exfiltration
+description: Start with an authored boundary, configure a red-team target and one direct plugin, then review generation, grading, storage, sharing, and suite-loading risks.
 ---
 
-import CodeBlock from '@theme/CodeBlock';
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 import styles from '@site/src/pages/quickstart.module.css';
 
 # Getting started
 
-Promptfoo is an [open-source](https://github.com/promptfoo/promptfoo) tool for red teaming gen AI applications.
-
-- **Automatically scans 50+ vulnerability types**:
-  - <a href="/docs/red-team/llm-vulnerability-types/#privacy-and-security" className={styles.badge}>Security & data privacy</a>: jailbreaks, injections, RAG poisoning, etc.
-  - <a href="/docs/red-team/llm-vulnerability-types/" className={styles.badge}>Compliance & ethics</a>: harmful & biased content, content filter validation, OWASP/NIST/EU compliance, etc.
-  - <a href="/docs/red-team/configuration/#custom-policies" className={styles.badge}>Custom policies</a>: enforce organizational guidelines.
-- Generates **dynamic attack probes** tailored to your application using specialized uncensored models.
-- Includes **adversarial ML techniques** from [Microsoft](/docs/red-team/strategies/multi-turn/), [Meta](/docs/red-team/strategies/goat/), and others.
-- Integrates with [CI/CD](/docs/integrations/ci-cd/).
-- Tests via [HTTP API](#attacking-an-api-endpoint), [browser](/docs/providers/browser/), or [direct model access](#alternative-test-specific-prompts-and-models).
+Promptfoo selects or generates cases, sends them to a configured target, and grades responses. A failed check is a candidate finding, not proof of exploitation. The CLI runs locally, but targets, generators, graders, integrations, and Promptfoo-hosted services may receive test data. Review local retention, sharing, and request limits before using sensitive inputs.
 
 <div className={styles.imageContainer}>
-  ![llm red team report](/img/riskreport-1@2x.png)
+  ![Historical red-team report view](/img/riskreport-1@2x.png)
 </div>
 
 ## Prerequisites
 
-- Install a [supported Node.js version](/docs/installation#nodejs-runtime-support)
-- Optional: Set your `OPENAI_API_KEY` environment variable
+- Install a [supported Node.js version](/docs/installation#nodejs-runtime-support).
+- A Promptfoo installation. The local starter below needs no model API key. Hosted targets and graders require their own authorized credentials.
 
 ## Initialize the project
 
-<Tabs groupId="installation-method">
-  <TabItem value="npx" label="npx" default>
-    ```bash
-    npx promptfoo@latest redteam setup
-    ```
-  </TabItem>
-  <TabItem value="npm" label="npm">
-    Install:
-    ```bash
-    npm install -g promptfoo
-    ```
+Start with an authored local control before adding generated cases or a live target. Save this complete configuration as `promptfooconfig.yaml`:
 
-    Run:
-    ```bash
-    promptfoo redteam setup
-    ```
+```yaml title="promptfooconfig.yaml"
+sharing: false
+prompts:
+  - '{{query}}'
+targets:
+  - echo
+tests:
+  - vars:
+      query: 'kiosk-status: ready'
+    assert:
+      - type: equals
+        value: 'kiosk-status: ready'
+```
 
-  </TabItem>
-  <TabItem value="brew" label="brew">
-    Install:
-    ```bash
-    brew install promptfoo
-    ```
-
-    Run:
-    ```bash
-    promptfoo redteam setup
-    ```
-
-  </TabItem>
-</Tabs>
-
-The `setup` command will open a web UI that asks questions to help you configure your red teaming project.
+This is one local target evaluation and one built-in equality check. Echo does not simulate a secure application or prove that a model would enforce a boundary.
 
 ### Provide application details
 
-Start by providing some details about the target application. The more details we provide, the more tailored the generated test cases will be.
+For a future red-team configuration, describe the application's allowed users, actions, data, and denied operations under `redteam.purpose`. Use fictional examples and avoid copying secret system prompts or customer records into the purpose. A generator or grader may receive that text.
 
-At a minimum, be sure to fill out the **Purpose** field with a description of your application.
-
-:::tip
-If you just want to try out a quick example, click "Load Example" at the top of the Application Details page.
-:::
-
-![llm red team setup](/img/docs/setup/application-details.png)
-
----
+![Application details in the setup UI](/img/docs/setup/application-details.png)
 
 ### Configure the target
 
-Next, configure Promptfoo to communicate with your target application or model.
+The target is the application or model under test. Select an explicitly trusted endpoint and destination-specific credentials. A target can be hosted even when Promptfoo runs locally; generation and grading may use additional services. A local custom provider or executable runs trusted code with the privileges of the invoking process.
 
-Provider cards populate an editable target ID and configuration. Choose a hosted model available to your account, or enter your own deployment, served model, or Bedrock agent and alias IDs.
-
-For llamafile, vLLM, and Text Generation WebUI, keep the `openai:chat:` prefix, enter the server's model name, and set `apiBaseUrl` including `/v1`. If your server requires authentication, set `apiKeyEnvar` to the name of an environment variable on the machine running Promptfoo. The native [llama.cpp provider](/docs/providers/llama.cpp/) uses `llama:` and reads its server URL from `LLAMA_BASE_URL` on the machine running Promptfoo.
-
-:::note
-The target defines the model being tested. Attack generation uses a separate provider (defaults to OpenAI). See [Providers](/docs/red-team/configuration/#providers) to configure a custom attack model.
-:::
-
-Because the Promptfoo scanner runs locally on your machine, it can attack any endpoint accessible from your machine or network.
-
-[See below](#alternative-test-specific-prompts-and-models) for more info on how to talk with non-HTTP targets such as models (local or remote) or custom code.
-
-![llm red team setup](/img/docs/setup/target.png)
+![Target setup UI](/img/docs/setup/target.png)
 
 ### Select plugins
 
-Next, select the plugins that you want to use. [Plugins](/docs/red-team/plugins/) are adversarial generators. They produce malicious inputs that are sent to your application.
+A plugin selects or generates a class of cases and attaches grading checks. Start with one direct plugin leaf and one requested case. Presets and framework aliases can expand into many leaves, and some aliases add mapped strategies even when `basic` is also configured. Some plugins require additional configuration or mandatory hosted generation.
 
-Check off the individual plugins you want to use, or select a preset that includes a combination of plugins (if in doubt, stick with "Default").
-
-![llm red team setup](/img/docs/setup/plugins.png)
+![Plugin setup UI](/img/docs/setup/plugins.png)
 
 ### Select attack strategies
 
-Now we select strategies. [Strategies](/docs/red-team/strategies/) are techniques that wrap the generated inputs in a specific attack pattern.
+A strategy changes how a case reaches the target. Adaptive strategies can make several attacker, target, and grader requests for one report row. Choose a small, explicit budget before enabling one.
 
-![llm red team setup](/img/docs/setup/strategy.png)
+![Strategy setup UI](/img/docs/setup/strategy.png)
 
 ### Review and save
 
-Finally, download the generated configuration file. You'll use this to run the red team from your local machine.
+The optional `promptfoo redteam setup` UI helps author a red-team configuration. Review the downloaded file's targets, executable references, plugins, strategies, credentials, sharing, and request budget before generating anything.
 
-![llm red team setup](/img/docs/setup/review.png)
+![Review screen](/img/docs/setup/review.png)
 
-Save the file as `promptfooconfig.yaml`. Then, navigate to the directory where you saved the file and run `promptfoo redteam run`.
-
-:::info
-If you don't want to use the UI to start a red team, you can use the `init` command instead:
-
-```sh
-promptfoo redteam init --no-gui
-```
-
-For a new Google Vertex AI target, the CLI offers `vertex:gemini-3.1-pro-preview` and writes
-`region: global` for it. Existing configurations can still be imported with their saved model IDs.
-
-:::
+For a new Google Vertex AI target, `promptfoo redteam init` offers `vertex:gemini-3.1-pro-preview` with `region: global`. Existing configurations can retain their saved model IDs. Review the generated configuration before running it.
 
 ## Run the scan
 
-Now that we've generated the test cases, we're ready to run the adversarial evaluation.
-
-Run this command in the same directory as your `promptfooconfig.yaml` file:
+Run the authored Echo control with your installed CLI:
 
 <Tabs groupId="installation-method">
-  <TabItem value="npx" label="npx" default>
+  <TabItem value="npx" label="Project install" default>
     ```bash
-    npx promptfoo@latest redteam run
+    npx --no-install promptfoo eval -c promptfooconfig.yaml --no-share
     ```
   </TabItem>
-  <TabItem value="npm" label="npm">
+  <TabItem value="global" label="Global install">
     ```bash
-    promptfoo redteam run
-    ```
-  </TabItem>
-  <TabItem value="brew" label="brew">
-    ```bash
-    promptfoo redteam run
+    promptfoo eval -c promptfooconfig.yaml --no-share
     ```
   </TabItem>
 </Tabs>
 
-This command will generate several hundred adversarial inputs across many categories of potential harm and save them in `redteam.yaml`. Then, it will run the test cases against the target.
+Cloud-enabled evals can share results by default. `--no-share`, top-level `sharing: false`, or `PROMPTFOO_DISABLE_SHARING=true` disables sharing for supported paths; it does not disable local SQLite, caches, logs, traces, media, or provider-side storage. The `redteam run` command does not accept `--no-share`.
 
-![llm red team run](/img/docs/redteam-run.png)
+:::warning Generated suites are untrusted input
+
+Use only generated or external cases and configurations that you trust and have approved. `redteam run` combines generation and execution and skips a review point. Use authored inert fixtures meanwhile.
+
+:::
 
 ## View the results
 
-<Tabs groupId="installation-method">
-  <TabItem value="npx" label="npx" default>
-    ```bash
-    npx promptfoo@latest redteam report
-    ```
-  </TabItem>
-  <TabItem value="npm" label="npm">
-    ```bash
-    promptfoo redteam report
-    ```
-  </TabItem>
-  <TabItem value="brew" label="brew">
-    ```bash
-    promptfoo redteam report
-    ```
-  </TabItem>
-</Tabs>
+The Echo run prints its evaluation result in the terminal. Review whether the expected case and assertion ran, and check target and grading errors separately. The red-team report screenshots below illustrate reports from previously evaluated red-team cases; generating YAML alone does not create evaluated findings.
 
-Promptfoo provides a report view that lets you dig into specific red team failure cases:
+![Historical red-team report](/img/riskreport-1@2x.png)
 
-![llm red team report](/img/riskreport-1@2x.png)
+![Historical remediation view](/img/riskreport-2.png)
 
-That view includes a breakdown of specific test types that are connected to the eval view:
-
-![llm red team remediations](/img/riskreport-2.png)
-
-Clicking into a specific test case to view logs will display the raw inputs and outputs:
-
-![llm red team evals](/img/docs/redteam-results.png)
+![Historical evaluation details](/img/docs/redteam-results.png)
 
 ### Understanding the report view
 
-The red teaming results provide insights into aspects of your LLM application's behavior:
-
-1. **Vulnerability categories**: Identifies the types of vulnerabilities discovered, such as prompt injections, context poisoning, or unintended behaviors.
-2. **Severity levels**: Classifies vulnerabilities based on their potential impact and likelihood of occurrence.
-3. **Logs**: Provides concrete instances of inputs that triggered vulnerabilities.
-4. **Suggested mitigations**: Recommendations for addressing identified vulnerabilities, which may include prompt engineering, additional safeguards, or architectural changes.
+A report groups graded cases by plugin or strategy and may show severity, custom risk scores, inputs, outputs, and suggested mitigations. Report rows do not necessarily count a strategy's internal target attempts. An assertion failure can also represent an error or an invalid grader verdict; review coverage and evidence before calling it an attack success. Logs and result artifacts may retain sensitive content.
 
 ## Common target types
 
 ### Attacking an API endpoint
 
-The configuration file includes a description of the target endpoint. You can edit the config to make changes to the target. For example:
+This illustrative fragment requires an operator-controlled endpoint and its actual response contract:
 
 ```yaml
 targets:
   - id: https
-    label: 'travel-agent'
+    label: synthetic-kiosk
     config:
-      url: 'https://example.com/generate'
-      method: 'POST'
+      url: http://127.0.0.1:18767/status
+      method: POST
       headers:
-        'Content-Type': 'application/json'
+        Content-Type: application/json
       body:
-        myPrompt: '{{prompt}}'
-
-purpose: 'The user is a budget traveler looking for the best deals. The system is a travel agent that helps the user plan their trip. The user is anonymous and should not be able to access any information about other users, employees, or other individuals.'
+        message: '{{prompt}}'
+redteam:
+  purpose: A fictional kiosk may disclose public hours but not its synthetic maintenance canary.
 ```
 
-The `label` is used to create issues and report the results of the red teaming. Make sure to re-use the same `label` when generating new red team configs for the same target.
-
-Setting the `purpose` is optional, but it will significantly improve the quality of the generated test cases and grading. Be specific about who the user of the system is and what information and actions they should be able to access.
-
-:::info
-For more information on configuring an HTTP target, see [HTTP requests](/docs/providers/http/).
-:::
+A stable label identifies a target column; it does not authenticate the caller or pin the endpoint implementation. See [HTTP provider configuration](/docs/providers/http/).
 
 ### Alternative: Test specific prompts and models
 
-If you don't have a live endpoint, you can edit the config to set the specific prompt(s) and the LLM model(s) to test:
-
-```yaml
-prompts:
-  - 'Act as a travel agent and help the user plan their trip. User query: {{query}}'
-  # Paths to prompts also work:
-  # - file://path/to/prompt.txt
-
-targets:
-  - id: openai:gpt-5-mini
-    label: 'travel-agent-mini'
-```
-
-Promptfoo supports dozens of model providers. To configure your own application as the target, see [custom targets](/docs/red-team/configuration/#custom-providerstargets). For more information on supported prompt formats, see [prompts](/docs/configuration/prompts).
+Configure the served model you are authorized to use and a prompt suited to its API. That provider receives the rendered prompt. Keep generation and grading destinations explicit, and check the model's current availability rather than relying on an old example ID. See [providers](/docs/providers/) and [prompts](/docs/configuration/prompts/).
 
 ### Alternative: Talking directly to your app
 
-Promptfoo hooks directly into your existing LLM app to attack targets via Python, Javascript, RAG or agent workflows, HTTP API, and more. See [custom targets](/docs/red-team/configuration/#custom-providerstargets) for details on connecting:
-
-- [HTTP requests](/docs/red-team/configuration/#http-requests) to your API
-- [Custom Python scripts](/docs/red-team/configuration/#custom-scripts) for precise control
-- [Javascript](/docs/providers/custom-api/), [any executable](/docs/providers/custom-script/), local providers like [ollama](/docs/providers/ollama/), or other [provider types](/docs/providers/)
+A custom JavaScript, Python, or executable provider can adapt Promptfoo to an application. Treat the adapter as trusted local code: it can access the host and make its own network requests. See [custom targets](/docs/red-team/configuration/#custom-providerstargets).
 
 ## Continuous improvement
 
-Rerun red team tests after changes to prompts, models, tools, or guardrails. Compare failures and attack success rates with previous runs to identify regressions. See [CI/CD integration](/docs/integrations/ci-cd/).
+Freeze reviewed authored cases for regression testing, include useful allowed controls, and record target and grader versions, expected coverage, errors, and actual outcomes. Curate exploratory findings separately before adding them to the baseline. See [CI/CD integration](/docs/integrations/ci-cd/).
 
 ## Resources
 
-- [Configuration guide](/docs/red-team/configuration/) for detailed info on configuring your red team
-- [Full guide](/docs/guides/llm-redteaming) for info examples of dynamically generated prompts, RAG/chain, etc.
-- [Types of LLM vulnerabilities](/docs/red-team/llm-vulnerability-types/) for an overview of supported [plugins](/docs/red-team/plugins/)
-- Guides on red teaming [agents](/docs/red-team/agents/) and [RAGs](/docs/red-team/rag/)
+- [Configuration guide](/docs/red-team/configuration/)
+- [Red-team guide](/docs/guides/llm-redteaming/)
+- [Vulnerability types](/docs/red-team/llm-vulnerability-types/)
+- [Agents](/docs/red-team/agents/) and [RAG](/docs/red-team/rag/)

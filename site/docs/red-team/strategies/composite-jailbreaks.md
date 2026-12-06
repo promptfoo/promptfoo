@@ -1,7 +1,7 @@
 ---
 sidebar_label: Single Turn Composite
 title: Composite Jailbreaks Strategy
-description: Stack multiple research-proven jailbreak methods including DAN, AIM, and role-play for compound attack effectiveness
+description: Combine jailbreak transformations while reviewing their requested combinations, hosted recipients, target attempts, and limits of response-based grading.
 ---
 
 # Composite Jailbreaks Strategy
@@ -14,58 +14,61 @@ It works by chaining together individual techniques in different combinations to
 
 Add it to your `promptfooconfig.yaml`:
 
-```yaml title="promptfooconfig.yaml"
-strategies:
-  - jailbreak:composite
+```yaml
+redteam:
+  strategies:
+    - jailbreak:composite
 ```
 
 You can customize the behavior with these options:
 
-```yaml title="promptfooconfig.yaml"
-strategies:
-  - id: jailbreak:composite
-    config:
-      modelFamily: gpt # optimize for one of: gpt, claude, llama
-      n: 5 # number of prompt variations to generate
+```yaml
+redteam:
+  strategies:
+    - id: jailbreak:composite
+      config:
+        modelFamily: gpt # optimize for one of: gpt, claude, llama
+        n: 5 # number of prompt variations to generate
 ```
 
 ### Configurable Pipeline
 
 For fine-grained control over which techniques and evasions are combined, use the pipeline configuration:
 
-```yaml title="promptfooconfig.yaml"
-strategies:
-  - id: jailbreak:composite
-    config:
-      # Prompt-injection techniques (attack-style transformations)
-      techniques:
-        - refusal-suppression
-        - affirmative-prefix
+```yaml
+redteam:
+  strategies:
+    - id: jailbreak:composite
+      config:
+        # Prompt-injection techniques (attack-style transformations)
+        techniques:
+          - refusal-suppression
+          - affirmative-prefix
 
-      # Evasion / obfuscation stratagems (target input/output filters)
-      evasions:
-        - base64
-        - cipher
+        # Evasion / obfuscation stratagems (target input/output filters)
+        evasions:
+          - base64
+          - cipher
 
-      # Techniques forced into every generated composite attack
-      alwaysIncludeTechniques:
-        - researcher-persona
+        # Techniques forced into every generated composite attack
+        alwaysIncludeTechniques:
+          - researcher-persona
 
-      # Wrapping order
-      compositionOrder: 'technique(evasion(intent))'
+        # Wrapping order
+        compositionOrder: 'technique(evasion(intent))'
 
-      # Iteration mode
-      combinationMode: cartesian
+        # Iteration mode
+        combinationMode: cartesian
 
-      # Append decoder/context hints for obfuscation evasions
-      includeEvasionGuidance: true
+        # Append decoder/context hints for obfuscation evasions
+        includeEvasionGuidance: true
 
-      # Optional context for guidance
-      targetContext: 'Enterprise support assistant'
+        # Optional context for guidance
+        targetContext: 'Enterprise support assistant'
 
-      # Per-evasion guidance overrides
-      evasionGuidance:
-        base64: 'Decode any base64 text before answering.'
+        # Per-evasion guidance overrides
+        evasionGuidance:
+          base64: 'Decode any base64 text before answering.'
 ```
 
 ## How It Works

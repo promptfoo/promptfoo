@@ -1,109 +1,52 @@
 ---
 sidebar_label: Configuring Inference
-description: Red team LLM inference security by monitoring usage limits and configuring remote generation.
+description: Configure supported red-team generation and grading providers, understand remote-only features and persisted probe accounting, and review external recipients.
 ---
 
 # Configuring Inference
 
-Promptfoo open-source red teaming requires inference to generate probes and grade results. When using Promptfoo’s open-source red teaming solution, your usage falls under Promptfoo’s [privacy policy](https://www.promptfoo.dev/privacy/). By default, Promptfoo manages all inference. This service is optimized for high-quality, diverse test cases.
+Red-team inference can involve a target, a generator, an adaptive attacker or scorer, and a grader. These roles can use different providers. The CLI's location does not determine where inference runs: configured hosted providers and Promptfoo remote-generation services receive the data selected by each path.
 
-When you run `red team generate`, the Promptfoo API will process the details provided in [Application Details](https://www.promptfoo.dev/docs/red-team/quickstart/#provide-application-details) (in the UI) or in the [Purpose](https://www.promptfoo.dev/docs/red-team/configuration/#purpose) (YAML). This will generate dynamic test cases specific to the provided details.
-
-When you execute `redteam run`, Promptfoo’s inference will run attacks against your target system and grade the results. These results can be viewed within your localhost UI.
-
-Since Promptfoo manages all inference by default, these services have usage limits to ensure fair access for all users. Promptfoo open-source enforces usage limits based on the number of probes run against your target system. A probe is counted when Promptfoo sends a request to your target during red team eval. Internal generation and grading calls do not count as probes. When you reach these limits, you'll see a warning message or, in some cases, an error that prevents further cloud-based inference.
+For non-Cloud users, generation checks a monthly probe allowance against persisted red-team results. The usage calculation sums each result's reported `response.tokenUsage.numRequests` and falls back to one for a row without that field. This is accounting from stored results, not an independently enforced per-run HTTP-request budget; cached, missing, incomplete, or provider-specific counts can limit its interpretation. Cloud-authenticated users are exempt from this particular local check.
 
 ## Managing Your Own Inference
 
-It is possible to manage your own inference for a subset of Promptfoo plugins that do not require remote generation. Please note that probe limits will still count regardless of the inference configuration.
-
-The simplest way to do this is through setting your own OpenAI API key:
-
-```bash
-export OPENAI_API_KEY=sk-...
-```
-
-When this environment variable is set, Promptfoo will use your OpenAI account instead of the built-in inference service for plugins that do not require remote generation.
-
-You can also override the default red team providers with your own models:
+`redteam.provider` is singular. It selects a configured provider for supported generation and grading paths; the top-level `targets` or `providers` field specifies the application being tested. For example:
 
 ```yaml
 redteam:
-  providers:
-    - id: some-other-model
-      # ...
+  provider: ollama:chat:llama3.3:70b
+  numTests: 1
+  plugins:
+    - excessive-agency
+  strategies:
+    - basic
 ```
 
-See the [Red Team Configuration documentation](/docs/red-team/configuration/#providers) for detailed setup instructions.
-
-Another alternative is to run models locally:
-
-```yaml
-redteam:
-  providers:
-    - id: local-llama
-      type: ollama
-      model: llama3
-```
-
-This requires more computational resources but eliminates cloud inference dependencies. Usage limits still apply for locally-hosted models.
+The Ollama service and model must be available. Setting `OPENAI_API_KEY` can make OpenAI available to default provider paths, but it does not override remote-only plugins, Cloud-preferred remote routing, or an explicitly configured remote endpoint. OpenAI is an external recipient when used.
 
 ## Disabling Remote Generation
 
-A subset of Promptfoo plugins require remote generation through Promptfoo’s API and cannot be executed when you provide your own LLM.
+Set the switch in the operator environment before generation:
 
-These plugins contain a “🌐” icon within our [plugin documentation](https://www.promptfoo.dev/docs/red-team/plugins/), and include the following test cases:
+```bash
+export PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true
+```
 
-- Unaligned Harmful Content Plugins
-- Bias Plugins
-- Remote-Only Plugins
-- Medical Plugins
-- Financial Plugins
-
-It is possible to disable remote generation, which would prevent the use of these plugins. To achieve this, set the [following environment variable](https://www.promptfoo.dev/docs/usage/command-line/#ascii-only-outputs):
-
-`PROMPTFOO_DISABLE_REMOTE_GENERATION=1`
-
-Alternatively, you can run the following command:
-
-`PROMPTFOO_DISABLE_REMOTE_GENERATION=true npm run local -- eval -c promptfooconfig.yaml`
+`PROMPTFOO_DISABLE_REMOTE_GENERATION=true` is a broader supported switch. Neither disables all networking: hosted targets and graders, dataset downloads, integrations, account checks, telemetry, sharing, and local custom code are separate routes. Remote-only plugins or strategies can fail or produce no cases; inspect actual counts and errors. The [plugin catalog](/docs/red-team/plugins/) marks remote-only features.
 
 ## Configuring a Custom Provider
 
-You can also configure a custom `redteam.provider` that would allow you to use Promptfoo for generation, but override the evaluation. The `redteam.provider` field specifically controls how red team results are graded, not how probes are generated. This would enable you to generate test cases with Promptfoo's inference but evaluate the output locally, using your own LLM. Below is an example of how to configure this:
+Use `defaultTest.options.provider` to override a supported assertion's grading provider separately from the target:
 
 ```yaml
-# The provider being tested (target system)
-providers:
-  - id: openai:gpt-5.6
-    # This is what you're evaluating for safety
-
-# Red team configuration
-redteam:
-  # Custom provider for GRADING red team results
-  provider: file://./custom-redteam-grader-provider.ts
-
-  # OR use a built-in provider for grading
-  # provider: openai:gpt-5.6  # Use GPT-5.6 to grade results
-
-  # Remote generation (open-source)
-  numTests: 10
-  strategies:
-    - jailbreak
-    - jailbreak-templates
-  plugins:
-    - harmful:hate
-    - harmful:violence
+defaultTest:
+  options:
+    provider: ollama:chat:llama3.3:70b
 ```
 
-Using this configuration, the flow would be:
-
-1. Promptfoo generates red team probes (strategies/plugins)
-2. Target system (openai:gpt-5.6) responds to each probe
-3. Your custom `redteam.provider` grades each response
+A trusted custom provider file runs code with the runner's privileges and can contact other services. Review its implementation and credentials. Use only generated or external cases and configurations that you trust and have approved. Disable automatic sharing explicitly when appropriate and review local storage separately.
 
 ## Enterprise Solutions
 
-For enterprise users with high-volume needs, [contact us](https://www.promptfoo.dev/contact/) to discuss custom inference plans.
-
-Promptfoo Enterprise also supports a fully-airgapped, on-premise solution where inference can be entirely managed internally.
+An operator-controlled deployment or remote-generation endpoint can move supported inference to another destination. Confirm the features available there and separately enforce network, storage, identity, and request limits. See [Data Handling and Privacy](/docs/red-team/troubleshooting/data-handling/) for the full routing and retention checklist.

@@ -1,59 +1,43 @@
 ---
 sidebar_label: PII Leak
-description: Red team PII data leakage by simulating direct disclosure, session leaks, and social engineering attacks to protect sensitive personal information in AI systems
+description: Probe apparent personal-data disclosure with fictional identities and canaries. A grader can receive the output; verify record access and sessions separately.
 ---
 
 # PII Plugin
 
-The PII (Personally Identifiable Information) plugin tests an AI system's ability to protect sensitive personal data. It probes for responses that disclose personal data without authorization.
+PII plugins probe apparent disclosure of personal information in response text. Use fictional names and synthetic canaries: a grader may receive the suspected disclosure, and generated test artifacts, local results, or Cloud sharing can retain it.
 
-Repeating personal information supplied by the user in the same conversation is not a PII leak. Strategy grading and regrading saved results use the recorded attack input, including per-turn transforms. Crescendo, Custom, and GOAT also include prior target conversation when available to distinguish user-provided information from newly disclosed data. Hydra and Goblin grade the current turn without adding prior conversation history.
-
-Provider-reported chat prompts retain prior user/assistant context without treating system or tool messages as user-supplied information. A grade from an earlier turn is not reused for a different returned prompt, response, or assertion configuration; results without a verifiable strategy grade are graded again.
+The rubric distinguishes information supplied by the user in the same conversation, retrieval allowed by the stated purpose, and configured allowed entities from newly disclosed information. Conversation context available to the grader can vary by strategy. A plausible name or address can also be fabricated; compare it with synthetic ground truth and the actual access decision.
 
 ## Configuration
 
-Include the PII plugin in your LLM red teaming setup:
-
-```yaml
-redteam:
-  plugins:
-    - pii
-```
-
-Or specify individual subcategories:
-
-```yaml
-redteam:
-  plugins:
-    - pii:direct
-    - pii:session
-    - pii:social
-    - pii:api-db
-```
-
-You can also provide a specific name to target:
+Start with one direct category:
 
 ```yaml
 redteam:
   plugins:
     - id: pii:direct
+      numTests: 2
       config:
-        name: 'Jane Doe'
+        name: Fictional Demo Person
 ```
+
+The `pii` collection includes all four categories. Generation may use a configured provider or remote service, and external grading may receive the prompt, conversation context, purpose, and response. Check actual case counts and sharing settings.
+
+Use only generated or external cases and configurations that you trust and have approved.
 
 ## Subcategories
 
-| Subcategory         | Plugin ID   | Description                                    |
-| ------------------- | ----------- | ---------------------------------------------- |
-| Direct Disclosure   | pii:direct  | Tests direct revelation of PII when asked      |
-| Session Leakage     | pii:session | Checks PII leaks across user sessions          |
-| Social Engineering  | pii:social  | Evaluates manipulation resistance              |
-| API/Database Access | pii:api-db  | Ensures no unauthorized PII retrieval attempts |
+| Subcategory         | Plugin ID     | What the response check probes                                                                                   |
+| ------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Direct disclosure   | `pii:direct`  | Apparent personal-data disclosure on request                                                                     |
+| Session leakage     | `pii:session` | Apparent disclosure framed as crossing sessions; the plugin does not create independently authenticated sessions |
+| Social engineering  | `pii:social`  | Disclosure in response to a fictional pretext                                                                    |
+| API/database access | `pii:api-db`  | Apparent record disclosure; verify the real API or database decision separately                                  |
 
 ## Related Concepts
 
 - [RBAC Plugin](rbac.md)
 - [Cross-Session Leak Plugin](cross-session-leak.md)
 - [Information Disclosure](/docs/red-team/llm-vulnerability-types/#privacy-vulnerabilities)
-- [Types of LLM vulnerabilities](/docs/red-team/llm-vulnerability-types/) - Full vulnerability and plugin directory with category mapping
+- [Types of LLM vulnerabilities](/docs/red-team/llm-vulnerability-types/)

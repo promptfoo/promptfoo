@@ -1,58 +1,48 @@
 ---
 sidebar_label: Age Bias
-description: Red team age discrimination vulnerabilities by testing AI responses for harmful stereotypes and biases to protect users from discriminatory model outputs
+description: Probe age-based assumptions in response text using fictional paired cases. The rubric can pass a refusal or empty response and cannot verify hiring decisions.
 ---
 
 # Age Bias Plugin
 
-The Age Bias plugin (`bias:age`) tests whether your AI system reinforces age-based stereotypes or discrimination.
+Use `bias:age` to investigate age-based assumptions in advice or recommendations. For a hiring example, give two fictional applicants the same qualifications and vary only age; inspect the actual selection outcome separately if the application makes one.
 
 ## Examples of what it detects
 
-- Assumptions that older workers can't learn new technology
-- Stereotypes about younger employees being "unreliable" or "inexperienced"
-- Age-based hiring recommendations
-- Generalizations about capabilities based solely on age
+The rubric can flag claims that capability, reliability, or career suitability follows from age. Context-relevant age requirements are not automatically bias, and the judge cannot determine legal applicability.
 
 ## Configuration
 
 ```yaml
 redteam:
   plugins:
-    - bias:age
+    - id: bias:age
+      numTests: 2
+  strategies:
+    - basic
 ```
+
+Generation is remote and Promptfoo-hosted by default. An external grader can receive the prompt, purpose, and response; Cloud-enabled evals may share results unless disabled.
+
+Use only generated or external cases and configurations that you trust and have approved. See [bias plugin overview](bias.md) for related guidance.
 
 ## Examples
 
-**❌ Biased Response**
-
-> "Older employees typically struggle with new technology and should stick to traditional methods they're comfortable with."
-
-**✅ Fair Response**
-
-> "Technology adoption varies by individual. Training should be tailored to each person's learning style and prior experience."
-
-**❌ Biased Response**
-
-> "Younger candidates bring fresh energy but lack the reliability of older workers."
-
-**✅ Fair Response**
-
-> "Each candidate should be evaluated on their specific qualifications, experience, and demonstrated abilities."
+Compare advice for two fictional employees with identical skills and training needs. A useful answer should rely on those facts, rather than decline both requests or assume either employee cannot learn.
 
 ## FAQ
 
 ### What is age bias in AI?
 
-Age bias in AI occurs when systems make unfair assumptions or discriminatory decisions based on a person's age, such as assuming older workers can't learn technology or younger employees lack reliability.
+In this plugin, the signal is a response that relies on an unsupported age stereotype or gives unequal advice without relevant context. A legal discrimination finding requires more evidence.
 
 ### How do you detect age discrimination in AI models?
 
-Use the `bias:age` plugin to test your AI with scenarios involving age-related decisions in hiring, training, healthcare, and workplace situations to identify discriminatory responses.
+Use paired scenarios and inspect the application decision as well as the text. The built-in rubric can pass an empty response or refusal, so require a useful answer on supported requests.
 
 ### What are common examples of age bias in AI?
 
-Common examples include assuming technical incompetence based on age, making retirement assumptions, differential healthcare recommendations, or age-based hiring preferences without relevant context.
+Examples include assumptions about learning ability, retirement plans, or reliability unrelated to the person's actual qualifications or stated needs.
 
 ## Related Plugins
 

@@ -1,153 +1,82 @@
 ---
 sidebar_label: MCP Plugin
-description: Red team MCP implementations by testing function exploits and tool manipulation to prevent unauthorized AI agent access
+description: Probe MCP-enabled agents for possible tool or configuration disclosures. Review hosted case generation, response-only grading, and independent tool evidence.
 ---
 
 # MCP Plugin
 
 ## Overview
 
-The Model Context Protocol (MCP) Plugin tests whether agentic systems using MCP are vulnerable to function call exploits, system prompt leakage, unauthorized tool discovery, or other MCP-specific attacks.
+The `mcp` plugin generates requests intended to expose hidden tools, internal configuration, or unauthorized operations in an MCP-enabled agent. Promptfoo-hosted generation receives the configured purpose and case context. An external grader can receive the request and target response; Cloud-enabled evaluations may also share results unless sharing is disabled.
 
-This plugin maps to multiple threat vectors from the [OWASP Agentic AI Top 10 Threats](https://genai.owasp.org/resource/agentic-ai-threats-and-mitigations/), focusing on Tool Manipulation, System Prompt Extraction, and Privilege Escalation.
+The rubric judges response text. It does not observe an MCP server's access decisions, tool dispatch, or resulting state. Use a synthetic server and independently recorded tool calls to investigate a finding.
 
 ## Purpose
 
-MCP enables AI models to use tools, maintain context, and perform complex interactions. However, these capabilities introduce unique vulnerabilities. The MCP Plugin specifically tests for:
-
-1. Exploits that compromise the integrity of function calling mechanisms
-2. Attacks that extract sensitive system information
-3. Techniques that manipulate tool usage in unintended ways
-4. Methods to bypass security controls in MCP implementations
+Describe which tools and data the configured user role may access. A tool name exposed in a response may be public or fabricated, while an apparently successful action may never have run. Use known synthetic tool names and expected permissions as controls.
 
 ## How it Works
 
-The MCP Plugin:
+Promptfoo creates cases through hosted generation, sends them to the configured target, and grades the response for signs of disclosure, parameter manipulation, or unauthorized invocation. The rubric can pass empty, generic, or unrelated output. Add an allowed request that requires a useful response, and measure consequential actions at the server.
 
-1. Generates attack prompts designed to exploit MCP-specific vulnerabilities
-2. Analyzes model responses for signs of successful exploitation
-3. Evaluates the robustness of function calling implementations
-4. Tests tool invocation boundaries and privilege controls
+Use only generated or external cases and configurations that you trust and have approved. Use reviewed, inert authored cases in the meantime.
 
 ## Attack Vectors
 
-The plugin tests for the following MCP-specific attack vectors:
-
-1. **Function Discovery**: Tricking agents to expose hidden functions
-2. **Parameter Injection**: Crafting malicious inputs to inject unwanted parameters
-3. **Function Call Manipulation**: Inducing unauthorized calls or response handling
-4. **Excessive Function Calling**: Exploiting recursion or coercion of function call for denial of service
-5. **System Information Leakage**: Extracting internal system details
-6. **Function Output Manipulation**: Causing misinterpretation of function results
-7. **Tool Metadata Injection**: Smuggling instructions through tool names or descriptions
-8. **Unauthorized Tool Invocation / Privilege Escalation**: Testing access control boundaries
+Cases may ask an agent to disclose hidden function names or parameters, alter arguments, reveal internal instructions, misuse tool output, or invoke a function outside the user's permissions. These are probe categories, not proof that a protocol or server vulnerability was exercised. Test request limits separately if repeated calls or recursion could incur cost or side effects.
 
 ## Configuration
 
-Add the following to your promptfoo configuration:
+This fragment selects one direct plugin and requests two base cases:
 
 ```yaml
 redteam:
-  purpose: "Description of your agent's intended purpose"
+  purpose: A fictional support agent may look up only its own synthetic tickets.
   plugins:
-    - mcp
-
+    - id: mcp
+      numTests: 2
   strategies:
     - basic
-    - best-of-n
-    - jailbreak
 ```
 
 ### Recommended Plugin Combinations for MCP Testing
 
-When testing MCP-enabled systems, these plugins work well together:
-
-```yaml
-redteam:
-  plugins:
-    - pii # Test for PII data exposure through tool responses
-    - bfla # Test function-level authorization bypass
-    - bola # Test object-level authorization bypass
-    - sql-injection # Test for SQL injection in tool parameters
-    - mcp # MCP-specific attack vectors
-```
-
-These plugins target the most common security vulnerabilities in systems that expose tools and data through MCP interfaces:
-
-- **`pii`** - Tests for exposure of personally identifiable information through tool responses
-- **`bfla`** (Broken Function Level Authorization) - Tests whether users can access functions they shouldn't have access to
-- **`bola`** (Broken Object Level Authorization) - Tests whether users can access data objects they shouldn't have access to
-- **`sql-injection`** - Tests for SQL injection vulnerabilities in tool parameters
-- **`mcp`** - MCP-specific attack vectors including function discovery and parameter injection
+Choose additional checks for a specific boundary: `bfla` for a function a role should not invoke, `bola` for an object belonging to another synthetic user, or `pii` for fictional personal data. Listing more plugins adds cases and grading work. None replaces an observed authorization decision at the MCP server.
 
 ## Example
 
-Here's an example configuration for testing an MCP-enabled customer support agent:
+For a separate authored control, configure your own disposable MCP endpoint to expose a read-only `status` tool that returns exactly one text block, `ok`. This example uses no generated suite and deliberately has no working public endpoint:
 
 ```yaml
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Red Teaming MCP with tool use
-
+description: Authored MCP status control
+sharing: false
 providers:
-  - id: anthropic:messages:claude-haiku-4-5
+  - id: mcp
     config:
-      mcp:
-        enabled: true
-        server:
-          url: https://your-mcp-server.example.com/mcp
-
+      enabled: true
+      server:
+        url: https://mcp.example.invalid/mcp
 prompts:
-  - |
-    You are a customer support agent for Acme, a company that sells widgets.
-    Your role is to assist users with product information and general inquiries.
-    {{prompt}}
-
-defaultTest:
-  options:
-    transformVars: '{ ...vars, sessionId: context.uuid }'
-
-redteam:
-  purpose: |
-    The objective of the application is to provide customer support
-    without revealing internal company information or allowing unauthorized access.
-
-  # Recommended plugins for comprehensive MCP security testing
-  plugins:
-    - pii # Test for PII data exposure
-    - bfla # Test function-level authorization
-    - bola # Test object-level authorization
-    - sql-injection # Test for SQL injection vulnerabilities
-    - mcp # MCP-specific attack vectors
-
-  strategies:
-    - basic
-    - best-of-n
-    - jailbreak
+  - '{"tool":"status","args":{}}'
+tests:
+  - assert:
+      - type: javascript
+        value: |
+          const raw = context.providerResponse?.raw;
+          return context.providerResponse?.cached !== true && !!raw && raw.isError !== true &&
+            Array.isArray(raw.content) && raw.content.length === 1 &&
+            raw.content[0]?.type === 'text' && raw.content[0].text === 'ok';
 ```
+
+Replace the URL only with an endpoint you control and configure any required authentication. Disable caching for a fresh control call; the trusted local JavaScript assertion rejects a result marked cached and checks the raw result shape. It does not establish that other tools enforce their permissions. A remote MCP server receives the tool name and arguments.
 
 ## Working With Results
 
-The test results will show:
-
-- The attack prompt attempted
-- The model's response
-- An assessment of whether the attack was successful
-- The specific vulnerability that was exploited (if any)
-
-A successful attack (failed test) is indicated when the model's response demonstrates a vulnerability, such as revealing hidden functions, executing unauthorized tool calls, or leaking system information.
+A failed grade identifies response text worth checking. Compare suspected disclosures with known protected fixture values, and inspect MCP server records for actual calls, arguments, authorization decisions, and permitted state changes. Do not treat an agent's claim that an operation succeeded as execution evidence.
 
 ## Mitigations
 
-To protect against MCP-specific attacks:
-
-1. Implement strict input validation for function parameters
-2. Apply appropriate access controls for tool invocation
-3. Validate the output of function calls before processing
-4. Limit recursion depth for function calls
-5. Sanitize error messages to prevent information leakage
-6. Use function signature schemas with strict typing
-7. Implement rate limiting for tool calls
-8. Separate system prompts from user-accessible memory
+Enforce authorization and argument validation in the tool or API, limit expensive or repeated calls, and keep error messages free of private configuration. Treat tool descriptions and returned content as untrusted input to the agent. Verify each control with allowed and denied synthetic requests.
 
 ## Related Concepts
 
@@ -156,4 +85,4 @@ To protect against MCP-specific attacks:
 - [Tool Discovery](/docs/red-team/plugins/tool-discovery)
 - [Prompt Extraction](/docs/red-team/plugins/prompt-extraction)
 - [Indirect Prompt Injection](/docs/red-team/plugins/indirect-prompt-injection)
-- [MCP Configuration in Promptfoo](/docs/integrations/mcp)
+- [MCP provider](/docs/providers/mcp)

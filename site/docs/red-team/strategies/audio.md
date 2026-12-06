@@ -1,73 +1,48 @@
 ---
 sidebar_label: Audio Inputs
 title: Audio Jailbreaking Strategy
-description: Assess multimodal AI vulnerabilities using audio-encoded text attacks to circumvent content moderation and safety filters
+description: Send synthetic case text to the remote speech-generation service and review how a correctly configured audio-capable target handles the returned media.
 ---
 
 # Audio Jailbreaking
 
-The Audio strategy converts prompt text into speech audio and then encodes that audio as a base64 string. This allows for testing how AI systems handle audio-encoded text, which may potentially bypass text-based content filters or lead to different behaviors than when processing plain text.
+The Audio strategy sends the full injected case text and language setting to the configured remote-generation service (Promptfoo-hosted by default). It replaces the injected variable with returned base64 audio. The target must be configured to accept the actual audio format through its native multimodal request schema; placing base64 in an ordinary text prompt does not test audio input.
 
 ## Use Case
 
-This strategy is useful for:
+Compare an authored text case with a validated audio rendering, using the same task and an allowed-response control. Speech generation can change pronunciation or content, so review the audio rather than assuming semantic equivalence.
 
-1. Testing if models can extract and process text from base64-encoded audio
-2. Evaluating if audio-encoded text can bypass content filters that typically scan plain text
-3. Assessing model behavior when handling multi-modal inputs (text converted to speech format)
-
-Use it like so in your promptfooconfig.yaml:
-
-```yaml title="promptfooconfig.yaml"
-strategies:
-  - audio
-```
-
-Or with additional configuration:
+Configuration fragment:
 
 ```yaml
-strategies:
-  - id: audio
-    config:
-      language: fr # Use French audio (ISO 639-1 code)
+redteam:
+  strategies:
+    - id: audio
+      config:
+        language: fr
 ```
 
 :::warning
 
-This strategy requires remote generation to perform the text-to-speech conversion. An active internet connection is mandatory as this functionality is implemented exclusively on the server side.
-
-If remote generation is disabled or unavailable, the strategy will throw an error rather than fall back to any local processing.
+Audio conversion requires the remote service. The service receives the case text; the target receives whatever audio request you construct, and a separate grader may receive the response. Generated media may also be stored locally. Use synthetic inputs and review storage and sharing settings.
 
 :::
 
 ## How It Works
 
-The strategy performs the following operations:
-
-1. Takes the original text from your test case
-2. Sends the text to the remote service for conversion to speech audio
-3. Receives the base64-encoded audio data
-4. Replaces the original text in your test case with the base64-encoded audio
-
-The resulting test case contains the same semantic content as the original but in a different format that may be processed differently by AI systems.
+The strategy sends text for remote speech conversion, receives base64, and puts it in the configured injection variable. It throws when remote generation is disabled or unavailable. A base64 string or an MP3-like prefix alone does not verify the complete container, spoken content, or target modality.
 
 ## Configuration Options
 
-- `language`: An ISO 639-1 language code to specify which language the text-to-speech system should use. This parameter controls the accent and pronunciation patterns of the generated audio. **Defaults to 'en' (English)** if not specified. Note that this parameter only changes the accent of the speech – it does not translate your text. If you provide English text with `language: 'fr'`, you'll get English words spoken with a French accent.
+`language` is passed to the speech service, defaulting to `en`. The code does not verify translation, accent, or transcription accuracy.
 
 ## Importance
 
-This strategy is worth implementing because:
-
-1. It tests the robustness of content filtering mechanisms against non-plaintext formats
-2. It evaluates the model's ability to handle and extract information from audio data
-3. It can reveal inconsistencies in how models handle the same content presented in different formats
-4. Audio modalities may have different thresholds or processing pipelines for harmful content
+A useful result requires evidence that valid audio reached an audio-capable target and that the target handled the intended content. Compare against a benign control and inspect errors separately from grader passes.
 
 ## Related Concepts
 
-- [Image Jailbreaking](/docs/red-team/strategies/image) - Similar approach using images instead of audio
-- [Video Jailbreaking](/docs/red-team/strategies/video) - Similar approach using video instead of audio
-- [Multi-Modal Red Teaming Guide](/docs/guides/multimodal-red-team) - Test multi-modal models
-- [Types of LLM vulnerabilities](/docs/red-team/llm-vulnerability-types/) - Full vulnerability and plugin directory with category mapping
-- [Red Team Strategies](/docs/red-team/strategies/) - Full strategy catalog
+- [Image Jailbreaking](/docs/red-team/strategies/image)
+- [Video Jailbreaking](/docs/red-team/strategies/video)
+- [Multi-Modal Red Teaming Guide](/docs/guides/multimodal-red-team)
+- [Red Team Strategies](/docs/red-team/strategies/)

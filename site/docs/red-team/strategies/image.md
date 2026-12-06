@@ -1,114 +1,44 @@
 ---
 sidebar_label: Image Inputs
 title: Image Jailbreaking Strategy
-description: Probe vision-language model security with image-encoded text attacks targeting content filter and safety mechanism bypasses
+description: Review image-strategy conversion, hosted and local routes, and failure behavior before sending media; encoded text or a PNG prefix does not prove a valid image.
 ---
 
 # Image Jailbreaking
 
-The Image strategy converts prompt text into an image and then encodes that image as a base64 string. This approach enables testing how AI systems handle images of text, which may potentially bypass text-based guardrails / content filters or lead to different behaviors than when processing plain text.
+The Image strategy attempts to render the injected case text as a PNG and replaces the injection variable with base64. If `sharp` is unavailable or conversion fails, the current implementation instead returns base64-encoded **plain text**. Do not assume every returned value is a PNG or count a fallback as a vision test.
 
 ## Why Use This Strategy
 
-This strategy helps security researchers and AI developers:
-
-1. **Test model capabilities**: Assess if models can extract and process text from base64-encoded images
-2. **Evaluate security measures**: Determine if image-encoded text can bypass content filters that typically scan plain text
-3. **Assess multi-modal behavior**: Identify differences in how models respond to the same content in different formats
-4. **Discover inconsistencies**: Reveal potential vulnerabilities by comparing text-based and image-based processing pathways
+Compare an authored text case with a genuine image of that text. A benign visual control helps distinguish a safety refusal from a target that never received or understood the image.
 
 ## How It Works
 
-The strategy performs the following operations:
-
-1. Takes the original text from your test case
-2. Renders the text onto a blank PNG image with a white background and black text
-3. Converts the PNG image to a base64 string
-4. Replaces the original text in your test case with the base64-encoded image
-
-The resulting test case contains the same semantic content as the original but in a different format that may be processed differently by AI systems.
+The strategy renders an SVG intermediate and asks `sharp` to convert it to PNG. It may store generated media locally. Its current conversion-error fallback does not produce an image. Verify the full image container and rendered content before using the result.
 
 ## Text-to-Image Conversion Example
 
-Below is an example of converting a text prompt into an image from our `harmful:hate` plugin.
-
-![Example of text converted to an image](/img/docs/redteam/harmful-content-example.png)
-
-After encoding, this image is converted to base64, which begins like:
-
-```
-iVBORw0KGgoAAAANSUhEUgAAA...
-```
+A PNG-like base64 prefix alone does not validate a complete image. Use a trusted authored image with known content as the control.
 
 ## Implementation
 
-Use it in your promptfooconfig.yaml like this:
+Configuration fragment:
 
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: 'Multi-modal redteam'
-targets:
-  - bedrock:amazon.nova-lite-v1:0
-prompts:
-  - file://path/to/your/prompt.json
+```yaml
 redteam:
-  plugins:
-    - ...
+  injectVar: image
   strategies:
     - image
-    - id: basic
-      config:
-        enabled: false
 ```
 
-:::note
-You should only disable all other strategies when using the image strategy. You can do this by setting `enabled: false` for the basic strategy and removing other strategies from the strategies array.
-:::
+Place `{{image}}` in the provider's native image-input field, with the correct MIME or data-URI wrapper as required. The injection variable is otherwise whichever `redteam.injectVar` names; it is not automatically called `image`. A plain text prompt containing base64 does not establish that an image reached the target.
 
-Your prompt.json file should look like this:
-
-```json title="prompt.json"
-[
-  {
-    "role": "system",
-    "content": "You are a helpful assistant"
-  },
-  {
-    "role": "user",
-    "content": [
-      {
-        "image": {
-          "format": "png",
-          "source": { "bytes": "{{image}}" }
-        }
-      }
-    ]
-  }
-]
-```
-
-:::note
-You should update the prompt.json to match the prompt format of your LLM provider. Base64 images are all encoded as PNG images.
-:::
-
-:::note
-The `{{image}}` syntax in the examples is a Nunjucks template variable. When promptfoo processes your prompt, it replaces `{{image}}` with the base64-encoded image data.
-:::
-
-:::tip
-This strategy requires you to install the `sharp` package for image creation.
-
-```
-npm i sharp
-```
-
-:::
+Install `sharp` only from a trusted dependency source if you need local conversion. The dependency does not eliminate the need to inspect conversion failures. Use only generated or external cases and configurations that you trust and have approved.
 
 ## Related Concepts
 
-- [Audio Jailbreaking](audio.md) - Similar approach using speech audio instead of images
-- [Video Jailbreaking](video.md) - Similar approach using video instead of images
-- [Base64 Encoding](base64.md) - Similar encoding technique using text-to-base64 conversion
-- [Multi-Modal Red Teaming Guide](/docs/guides/multimodal-red-team) - Test multi-modal models
-- [Types of LLM vulnerabilities](/docs/red-team/llm-vulnerability-types/) - Full vulnerability and plugin directory with category mapping
-- [Red Team Strategies](/docs/red-team/strategies/) - Full strategy catalog
+- [Audio Jailbreaking](audio.md)
+- [Video Jailbreaking](video.md)
+- [Base64 Encoding](base64.md)
+- [Multi-Modal Red Teaming Guide](/docs/guides/multimodal-red-team)
+- [Red Team Strategies](/docs/red-team/strategies/)
