@@ -30,7 +30,7 @@ SCRIPT = Path(__file__).with_name("examples.py")
 class SelectionTests(unittest.TestCase):
     def test_full_run_preserves_every_registered_runtime(self):
         rows = select_examples(None)
-        self.assertEqual(len(rows), 24)
+        self.assertEqual(len(rows), 26)
         self.assertEqual(
             [(row["example"], row["python"]) for row in rows],
             [
@@ -50,6 +50,8 @@ class SelectionTests(unittest.TestCase):
                 ("langgraph", "3.14"),
                 ("rag-pdf", "3.10"),
                 ("rag-pdf-cli", "3.14"),
+                ("rag-qdrant", "3.10"),
+                ("rag-qdrant", "3.14"),
                 ("image-classification", "3.11"),
                 ("image-classification", "3.14"),
                 ("f-score", "3.10"),
@@ -79,6 +81,18 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(
             select_examples(["examples/integration-e2b-other/file.py"]), []
         )
+
+    def test_rag_qdrant_changes_select_its_provider_tests(self):
+        for filename in ("retrieve.py", "retrieve_test.py", "requirements.txt"):
+            with self.subTest(filename=filename):
+                self.assertEqual(
+                    select_examples([f"examples/eval-rag-qdrant/{filename}"]),
+                    [
+                        {"example": "rag-qdrant", "python": "3.10", "node": False},
+                        {"example": "rag-qdrant", "python": "3.14", "node": False},
+                    ],
+                )
+        self.assertEqual(EXAMPLES["rag-qdrant"].suites, ((".", "*_test.py"),))
 
     def test_example_changes_select_only_its_profiles(self):
         rows = select_examples(["examples/provider-python/provider.py"])
