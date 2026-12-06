@@ -14,6 +14,8 @@
  * - callApi(): The main API call implementation
  */
 
+import { randomUUID } from 'crypto';
+
 import logger from '../../logger';
 import {
   CallbackPathTraversalError,
@@ -337,6 +339,17 @@ function restoreStreamedFunctionCallParts(
  */
 export abstract class GoogleGenericProvider implements ApiProvider {
   private readonly preferInteractions: boolean;
+
+  #interactionScope?: { headers: string; id: string };
+
+  protected getInteractionCacheNamespace(headers?: Record<string, string>) {
+    // Compare auth only in memory. A key change starts a fresh cache namespace.
+    const credentials = JSON.stringify(headers ?? {});
+    if (this.#interactionScope?.headers !== credentials) {
+      this.#interactionScope = { headers: credentials, id: randomUUID() };
+    }
+    return this.#interactionScope.id;
+  }
 
   protected async prepareTextInteraction(
     body: Record<string, unknown>,

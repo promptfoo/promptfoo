@@ -1,3 +1,5 @@
+import { createHash } from 'crypto';
+
 import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
 import { getNunjucksEngine } from '../../util/templates';
@@ -396,18 +398,29 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           );
       const headers = { ...(await this.getAuthHeaders()), ...interaction?.headers };
       const authDiscriminator = interaction ? undefined : createAuthCacheDiscriminator(headers);
+      const requestBody = JSON.stringify(interaction?.body ?? body);
+      const bust = shouldBustProviderCache(context) || !!interaction?.stateful;
+      const cacheOptions =
+        interaction && !bust
+          ? {
+              cacheKey: createHash('sha256')
+                .update(this.getInteractionCacheNamespace(headers))
+                .update(requestBody)
+                .digest('hex'),
+            }
+          : bust;
       const response = await fetchWithCache(
         endpoint,
         {
           method: 'POST',
           headers,
           signal,
-          body: JSON.stringify(interaction?.body ?? body),
+          body: requestBody,
           ...(authDiscriminator && { _authHash: authDiscriminator }),
         } as RequestInit,
         getRequestTimeoutMs(),
         'json',
-        shouldBustProviderCache(context) || !!interaction?.stateful,
+        cacheOptions,
       );
       signal?.throwIfAborted();
       // Cached headers retain the original response date for historical pricing.

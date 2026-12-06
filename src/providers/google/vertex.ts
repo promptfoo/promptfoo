@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from 'crypto';
+import { createHmac } from 'crypto';
 
 import { getCache, isCacheEnabled } from '../../cache';
 import cliState from '../../cliState';
@@ -668,20 +668,11 @@ export class VertexChatProvider extends GoogleGenericProvider {
     return hasApiKey && !explicitlyDisabled && !hasOAuthConfig;
   }
 
-  #interactionCacheNamespace = randomUUID();
-  #lastExpressKey?: string;
-
   /** The cache lookup and the POST on a miss share the same connection. */
   private async getGeminiConnection(signal?: AbortSignal) {
     const headers = await this.getAuthHeaders();
     if (this.isExpressMode()) {
-      // Rotate the namespace on credential changes. Only the random ID enters the cache key.
-      const apiKey = headers['x-goog-api-key'];
-      if (this.#lastExpressKey !== apiKey) {
-        this.#interactionCacheNamespace = randomUUID();
-        this.#lastExpressKey = apiKey;
-      }
-      return { headers, scope: this.#interactionCacheNamespace };
+      return { headers, scope: this.getInteractionCacheNamespace(headers) };
     }
     const client = await waitForPromiseWithAbort(this.getClientWithCredentials(), signal);
     const project = await waitForPromiseWithAbort(this.getProjectId(), signal);
@@ -693,7 +684,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
         account:
           typeof client.email === 'string' && client.email.includes('@')
             ? client.email
-            : this.#interactionCacheNamespace,
+            : this.getInteractionCacheNamespace(),
         subject: client.subject,
         quotaProject: client.quotaProjectId,
       },
@@ -879,7 +870,20 @@ export class VertexChatProvider extends GoogleGenericProvider {
       cache && (!interaction || connection)
         ? getVertexBodyCacheKey(
             `vertex:${this.modelName}`,
-            connection ? { cacheBody, scope: connection.scope } : cacheBody,
+            connection
+              ? {
+                  cacheBody,
+                  scope: connection.scope,
+                  cost: config.cost,
+                  inputCost: config.inputCost,
+                  outputCost: config.outputCost,
+                  audioCost: config.audioCost,
+                  audioInputCost: config.audioInputCost,
+                  audioOutputCost: config.audioOutputCost,
+                  imageInputCost: config.imageInputCost,
+                  videoOutputCost: config.videoOutputCost,
+                }
+              : cacheBody,
             apiHost,
           )
         : undefined;

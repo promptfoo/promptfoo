@@ -283,6 +283,32 @@ describe('Google provider factories', () => {
       expect(googleUtil.getGoogleClient).toHaveBeenCalledTimes(4);
     });
 
+    it('scopes AI Studio cache keys to the instance, credentials and rendered request', async () => {
+      const first = await load('google:gemini-3.8-flash');
+      async function key(provider = first, prompt = 'hello') {
+        await provider.callApi(prompt);
+        const calls = vi.mocked(cache.fetchWithCache).mock.calls;
+        const options = calls[calls.length - 1][4];
+        return typeof options === 'object' ? options.cacheKey : undefined;
+      }
+      const original = await key();
+      expect(original).toBeDefined();
+      expect(await key()).toBe(original);
+      expect(await key(first, 'world')).not.toBe(original);
+      expect(await key(await load('google:gemini-3.8-flash'))).not.toBe(original);
+      (first as AIStudioChatProvider).config.apiKey = 'another';
+      expect(await key()).not.toBe(original);
+    });
+
+    it('replays the Vertex interaction price for the effective rates', async () => {
+      enableCache();
+      const provider = await load('vertex:gemini-3.8-flash');
+      const run = (cost: number) => provider.callApi('hello', context({ cost }));
+      expect(await run(1)).toMatchObject({ cost: 15, cached: false });
+      expect(await run(2)).toMatchObject({ cost: 30, cached: false });
+      expect(await run(1)).toMatchObject({ cost: 15, cached: true });
+    });
+
     it('scopes Express replays to the provider instance and current configured key', async () => {
       enableCache();
       const first = await load('vertex:gemini-3.8-flash');
