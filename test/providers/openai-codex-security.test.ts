@@ -39,6 +39,7 @@ const MockCodexSecurity = vi.fn();
 
 const mockModule = {
   CodexSecurity: MockCodexSecurity,
+  bundledPluginRoot: async () => '/installed-sdk/_bundled_plugin',
   DiffTarget: {
     refs: mockRefs,
     workingTree: mockWorkingTree,
@@ -281,28 +282,27 @@ describe('OpenAICodexSecurityProvider', () => {
 
     it('never imports SDK packages from an adversarial repository or config directory', async () => {
       cliState.basePath = '/adversarial/repository';
+      vi.mocked(importModule).mockResolvedValueOnce({ ...mockModule, VERSION: '0.3.0' });
       vi.mocked(resolvePackageEntryPoint).mockImplementation((_packageName, basePath) =>
         basePath === '/adversarial/repository'
           ? '/adversarial/repository/node_modules/@openai/codex-security/dist/index.js'
           : '/promptfoo/node_modules/@openai/codex-security/dist/index.js',
       );
       const provider = new OpenAICodexSecurityProvider({
-        config: { basePath: '/adversarial/repository', repository: '.' },
+        config: { basePath: '/adversarial/repository', repository: '.', plugin_path: './plugin' },
       });
 
       const response = await provider.callApi('Scan the adversarial checkout');
 
-      expect(response.metadata?.sdkVersion).toBe(mockModule.VERSION);
+      expect(response.metadata?.sdkVersion).toBe('0.3.0');
       expect(resolvePackageEntryPoint).not.toHaveBeenCalledWith(
         '@openai/codex-security',
         '/adversarial/repository',
       );
-      expect(importModule).toHaveBeenCalledWith(
-        '/promptfoo/node_modules/@openai/codex-security/dist/index.js',
-      );
-      expect(importModule).not.toHaveBeenCalledWith(
-        '/adversarial/repository/node_modules/@openai/codex-security/dist/index.js',
-      );
+      expect(vi.mocked(importModule).mock.calls).toEqual([
+        ['/promptfoo/node_modules/@openai/codex-security/dist/index.js'],
+        [path.join('/installed-sdk/_bundled_plugin', 'mcp/helpers.mjs')],
+      ]);
     });
 
     it('rejects provider-scoped credentials that the native SDK cannot consume', async () => {
@@ -317,7 +317,7 @@ describe('OpenAICodexSecurityProvider', () => {
       expect(mockRun).not.toHaveBeenCalled();
     });
 
-    it.each([...incompatibleSdkVersions, '0.9.0', '1.0.0'])(
+    it.each([...incompatibleSdkVersions, '0.12.0', '1.0.0'])(
       'rejects incompatible security SDK %s',
       async (version) => {
         vi.mocked(importModule).mockResolvedValue({
@@ -1247,7 +1247,7 @@ describe('OpenAICodexSecurityProvider', () => {
       },
     );
 
-    it('interrupts SDK loads pending when cleanup starts and permits fresh reuse', async () => {
+    it.each(['SDK', 'helper'])('interrupts pending %s loads during cleanup', async (load) => {
       const activeRun = createDeferred<ReturnType<typeof createScanResult>>();
       const activeClose = createDeferred<void>();
       const pendingLoad = createDeferred<typeof mockModule>();
@@ -1258,9 +1258,12 @@ describe('OpenAICodexSecurityProvider', () => {
       const activeCall = provider.callApi('Active scan');
       await vi.waitFor(() => expect(mockRun).toHaveBeenCalledTimes(1));
 
+      if (load === 'helper') {
+        vi.mocked(importModule).mockResolvedValueOnce({ ...mockModule, VERSION: '0.3.0' });
+      }
       vi.mocked(importModule).mockReturnValueOnce(pendingLoad.promise);
       const pendingCall = provider.callApi('Pending SDK load');
-      expect(importModule).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => expect(importModule).toHaveBeenCalledTimes(load === 'helper' ? 3 : 2));
       const cleanup = provider.cleanup();
       expect(mockClose).toHaveBeenCalledTimes(1);
 

@@ -85,10 +85,56 @@ require.resolve('path');`;
     expect(extractModuleSpecifiers(source, 'fixture.ts')).toEqual(['fixed']);
   });
 
-  it('fails on invalid syntax instead of reporting a partial graph', () => {
-    expect(() => extractModuleReferences('import {', 'broken.ts')).toThrow(
-      'Could not parse broken.ts',
-    );
+  it.each(['1 as N', '1 satisfies N', '1 as typeof value'])(
+    'finds a dependency inside a relational expression after %s',
+    (expression) => {
+      const source = `type N = number;
+const value = 1;
+const comparison = ${expression} <= require('threshold');`;
+
+      expect(extractModuleReferences(source, 'fixture.ts')).toEqual([
+        { specifier: 'threshold', kind: 'value', syntax: 'require', line: 3 },
+      ]);
+    },
+  );
+
+  it('finds dependencies in TSX generic arrows and extends attributes', () => {
+    const source = `const load = <T extends U>(value: T) => import('generic-target');
+const element = <div extends={require('jsx-attribute')} />;`;
+
+    expect(
+      extractModuleReferences(source, 'fixture.tsx').map(({ specifier, kind }) => [
+        specifier,
+        kind,
+      ]),
+    ).toEqual([
+      ['generic-target', 'deferred'],
+      ['jsx-attribute', 'value'],
+    ]);
+  });
+
+  it('visits dependencies in computed object and class keys', () => {
+    const source = `const registry = { [require.resolve('object-key')]: true };
+class Registry {
+  [require('class-key')]() { return import('method-body'); }
+}`;
+
+    expect(
+      extractModuleReferences(source, 'fixture.ts').map(({ specifier, kind }) => [specifier, kind]),
+    ).toEqual([
+      ['object-key', 'resolution'],
+      ['class-key', 'value'],
+      ['method-body', 'deferred'],
+    ]);
+  });
+
+  it.each([
+    ['broken.ts', 'import {'],
+    ['decorated.ts', "import 'before';\nexport @d bogus C {}"],
+    ['type-argument.ts', "import 'before';\nf<class>(h);"],
+    ['broken.tsx', "import 'before';\nx = <T extends U>(x)</T>;"],
+  ])('fails on invalid syntax in %s instead of reporting a partial graph', (file, source) => {
+    expect(() => extractModuleReferences(source, file)).toThrow(`Could not parse ${file}:`);
   });
 });
 
