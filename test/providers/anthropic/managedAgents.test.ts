@@ -134,6 +134,10 @@ describe('AnthropicManagedAgentsProvider', () => {
     expect(() => new AnthropicManagedAgentsProvider({ config: config as never })).toThrow(error);
   });
 
+  it('exposes no cleanup hook, which the provider registry calls without arguments', () => {
+    expect((setup().provider as { cleanup?: unknown }).cleanup).toBeUndefined();
+  });
+
   it('uses the agent id in its provider id', () => {
     expect(setup().provider.id()).toBe('anthropic:managed-agents:agent_existing');
     expect(setup({ agent: { name: 'n', model: 'm' }, environment_id: 'e' }).provider.id()).toBe(

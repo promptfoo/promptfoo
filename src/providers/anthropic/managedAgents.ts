@@ -381,7 +381,7 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
         toolCalls: state.toolCalls,
         stopReason: state.stopReason,
       });
-      await this.cleanup(resources, response);
+      await this.archiveResources(resources, response);
     }
     return response;
   }
@@ -433,7 +433,7 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
    * Archives the session, then any agent or environment the call created. Cleanup has its
    * own deadline, so it still runs after a timeout or cancellation.
    */
-  private async cleanup(resources: Resources, response: ProviderResponse): Promise<void> {
+  private async archiveResources(resources: Resources, response: ProviderResponse): Promise<void> {
     const { config } = this;
     const { beta } = this.anthropic;
     const metadata = response.metadata!;
