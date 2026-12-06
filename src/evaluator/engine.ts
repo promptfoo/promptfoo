@@ -13,7 +13,7 @@ import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '
 import cliState from '../cliState';
 import { DEFAULT_MAX_CONCURRENCY } from '../constants';
 import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars';
-import { runExtensionHook } from '../evaluatorHelpers';
+import { carryRuntimeVars, runExtensionHook, runtimeVarKeys } from '../evaluatorHelpers';
 import logger, { isDebugEnabled } from '../logger';
 import { selectMaxScore } from '../matchers/comparison';
 import { CIProgressReporter } from '../progress/ciProgressReporter';
@@ -1107,6 +1107,12 @@ async function applyInputTransform(
     return;
   }
 
+  // This transform runs before the eval state is cloned, and it hands back JSON,
+  // so a register it carries loses the identity-based tag. Read the names first:
+  // afterwards the replacement is untagged and there is nothing to compare
+  // against. Runs in place too — `vars.saved = { ...vars.saved }` is enough to
+  // make a model-written `file://` string look like a source again.
+  const registerKeys = runtimeVarKeys(testCase.vars);
   const transformedVars = await transform(
     inputTransform,
     testCase.vars,
@@ -1122,6 +1128,7 @@ async function applyInputTransform(
     'Transform function did not return a valid object',
   );
   testCase.vars = { ...testCase.vars, ...transformedVars };
+  carryRuntimeVars(registerKeys, testCase.vars);
 }
 
 async function buildRunEvalOptions({

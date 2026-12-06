@@ -1,6 +1,8 @@
 import { vi } from 'vitest';
 
 const exactTransformHandlers = new Map<string, (input: any) => any>([
+  // Mirrors what a `.py`/`.js` transform returns: a JSON copy of the map.
+  ['JSON.parse(JSON.stringify(vars))', (input) => JSON.parse(JSON.stringify(input))],
   ['output + " postprocessed"', (input) => input + ' postprocessed'],
   ['JSON.parse(output).value', parseJsonValueTransform],
   ['`Transformed: ${output}`', (input) => `Transformed: ${input}`],
