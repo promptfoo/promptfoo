@@ -152,7 +152,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'redteam/plugins/intent.test.ts',
   'redteam/providers/authoritativeMarkupInjection.test.ts',
   'redteam/providers/bestOfN.test.ts',
-  'redteam/providers/crescendo/index.test.ts',
   'redteam/providers/goat.test.ts',
   'redteam/providers/hydra/index.test.ts',
   'redteam/providers/indirectWebPwn.test.ts',
