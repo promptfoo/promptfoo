@@ -812,7 +812,13 @@ export function parseMessages(messages: string): {
   } catch {
     // Not JSON, parse as plain text below.
   }
-  if (Array.isArray(parsed) && parsed.every((msg) => msg != null)) {
+  // Treat a JSON array as a conversation only when every entry is a message (or a thinking
+  // config); any other array is prompt data and is sent verbatim below.
+  if (
+    Array.isArray(parsed) &&
+    parsed.some((msg) => msg?.role) &&
+    parsed.every((msg) => msg?.role || msg?.thinking)
+  ) {
     const extractedMessages: Anthropic.MessageParam[] = [];
     const systemMessages = parsed.filter(
       (msg) => msg.role === 'system' || msg.role === 'developer',
@@ -876,6 +882,10 @@ export function parseMessages(messages: string): {
         : undefined,
       thinking: parsed.find((msg) => msg.thinking)?.thinking,
     };
+  }
+  // Without role prefixes the prompt is a single user turn; keep its indentation and blank lines.
+  if (!/^\s*(?:system|user|assistant|thinking):/m.test(messages)) {
+    return { extractedMessages: [{ role: 'user', content: [{ type: 'text', text: messages }] }] };
   }
   const lines = messages
     .split('\n')
