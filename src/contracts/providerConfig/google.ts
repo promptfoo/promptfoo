@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { ProviderEnvOverridesSchema } from '../env.js';
 import { InputsInputSchema } from '../shared.js';
 import { McpClientConfigInputSchema } from './mcp.js';
-import { ToolReferenceInputSchema } from './shared.js';
+import { ToolFileReferenceInputSchema } from './shared.js';
 
 const JsonObject = z.record(z.string(), z.json());
 const ResponseSchema = z.union([z.string(), JsonObject]);
@@ -200,8 +200,8 @@ export const GeminiSharedConfigInputSchema = Sampling.extend({
       Tool,
       z.array(Tool),
       z.array(OpenAiFunctionTool),
-      ToolReferenceInputSchema,
-      z.array(ToolReferenceInputSchema),
+      ToolFileReferenceInputSchema,
+      z.array(ToolFileReferenceInputSchema),
     ])
     .optional(),
   functionToolCallbacks: z.record(z.string(), z.string()).optional(),

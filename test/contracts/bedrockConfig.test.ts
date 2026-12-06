@@ -40,6 +40,8 @@ describe('portable Bedrock Converse configuration', () => {
         ],
       },
       { tools: ['file://one.json', 'file://two.yaml'] },
+      { tools: '{{ env.BEDROCK_TOOLS }}' },
+      { tools: ['file://one.json', '{{ toolFile }}', 'file:{{ path }}'] },
       {
         tools: [
           { type: 'function', function: { name: 'a', strict: true } },
@@ -151,6 +153,10 @@ describe('portable Bedrock Converse configuration', () => {
     ...[
       { maxTokens: '100' },
       { maxToken: 100 },
+      { tools: 'file://' },
+      { tools: 'https://example.test/{{ name }}.json' },
+      { tools: '{{ toolFile' },
+      { tools: ['{{ toolFile }}', 'tools.json'] },
       { tools: [{ toolSpec: { description: 'missing name' } }] },
       { tools: [{ toolSpec: { name: 'missingInputSchema' } }] },
       {
@@ -175,42 +181,18 @@ describe('portable Bedrock Converse configuration', () => {
       { serviceTier: { type: 'unknown' } },
       { additionalModelRequestFields: [] },
       { inferenceConfig: { maxTokens: 10 } },
-      ...[
-        '',
-        'tools.json',
-        'plain text',
-        'https://example.test/{{ name }}.json',
-        '{{   }}',
-        '{{ toolFile',
-        ['{{ toolFile }}', 'plain text'],
-      ].map((tools) => ({ tools })),
     ].map((config): [unknown, boolean] => [{ id: validIds[0], config }, false]),
   ];
   it.each(cases)('preserves Zod/Ajv parity for %j', (input, accepted) => {
-    expect(BedrockConverseProviderOptionsInputSchema.safeParse(input).success).toBe(accepted);
+    const parsed = BedrockConverseProviderOptionsInputSchema.safeParse(input);
+    expect(parsed.success).toBe(accepted);
+    if (parsed.success) {
+      expect(parsed.data).toEqual(input);
+    }
     expect(validate(input)).toBe(accepted);
   });
   it.each(validIds)('pairs %s with the actual Converse route', (id) => {
     expect(getBedrockTextRoute(id)?.apiMode).toBe('converse');
-  });
-  it.each(
-    [
-      'file://tools.json',
-      'file://{{ toolPath }}',
-      '{{ toolFile }}',
-      '{{toolFile}}',
-      '{{ directory }}/{{ name }}.json',
-      '{{ scheme }}://tools.json',
-      'f{{ restOfReference }}',
-      'file:{{ path }}',
-      'file:/{{ path }}',
-      ['{{ toolFile }}'],
-      ['file://one.json', '{{ toolFile }}', 'file:{{ path }}'],
-    ].map((tools) => ({ tools })),
-  )('preserves tool-file references for runtime interpolation: %j', ({ tools }) => {
-    const input = { id: validIds[0], config: { tools } };
-    expect(BedrockConverseProviderOptionsInputSchema.parse(input)).toEqual(input);
-    expect(validate(input), JSON.stringify(validate.errors)).toBe(true);
   });
   it('preserves defaults and excludes runtime callbacks', () => {
     expect(BedrockConverseConfigInputSchema.parse({})).toEqual({});

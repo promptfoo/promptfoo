@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { ProviderEnvOverridesSchema } from '../env.js';
 import { InputsInputSchema } from '../shared.js';
 import { McpClientConfigInputSchema } from './mcp.js';
-import { ToolReferenceInputSchema } from './shared.js';
+import { ToolFileReferenceInputSchema } from './shared.js';
 
 const JsonObject = z.record(z.string(), z.json());
 const ToolInputSchema = z.object({ type: z.literal('object') }).catchall(z.json());
@@ -86,7 +86,7 @@ export const BedrockConverseConfigInputSchema = z.strictObject({
     .strictObject({ type: z.enum(['priority', 'default', 'flex', 'reserved']) })
     .optional(),
   tools: z
-    .union([z.array(Tool), ToolReferenceInputSchema, z.array(ToolReferenceInputSchema)])
+    .union([z.array(Tool), ToolFileReferenceInputSchema, z.array(ToolFileReferenceInputSchema)])
     .optional(),
   toolChoice: ToolChoice.optional(),
   tool_choice: OpenAiToolChoice.optional(),

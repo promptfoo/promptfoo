@@ -8,7 +8,7 @@ export const FileReferenceInputSchema = z.templateLiteral(['file://', z.string()
 
 // The loader renders variables first. Any literal prefix before the expression
 // must still be able to form a file:// URL; only the runtime knows the final path.
-export const ToolReferenceInputSchema = z.union([
+export const ToolFileReferenceInputSchema = z.union([
   FileReferenceInputSchema,
   z.string().regex(/^(?:f|fi|fil|file|file:|file:\/)?\{\{\s*[^\s}][\s\S]*?\}\}/),
 ]);
