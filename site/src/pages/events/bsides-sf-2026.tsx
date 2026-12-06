@@ -146,7 +146,7 @@ export default function BSidesSF2026(): React.ReactElement {
               <div className={styles.ctaCard}>
                 <h3 className={styles.ctaCardTitle}>Can't make it?</h3>
                 <p className={styles.ctaCardText}>
-                  Join our Discord community to connect with our team and our community.
+                  Connect with our team and community on Discord.
                 </p>
                 <a
                   href="https://discord.gg/gHPS9jjfbs"

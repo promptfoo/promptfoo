@@ -126,7 +126,7 @@ export const FEATURED_PODCASTS: Podcast[] = [
     source: 'CyberBytes with Steffen Foley',
     date: 'December 5, 2024',
     description:
-      "A deep dive into Ian's evolution from shipping Gen AI products as an engineer to launching a cybersecurity company, the fascinating origin of Promptfoo, and key insights on the latest AI security trends.",
+      "A discussion of Ian's evolution from shipping Gen AI products as an engineer to launching a cybersecurity company, the origin of Promptfoo, and key insights on the latest AI security trends.",
     link: 'https://open.spotify.com/episode/6bdzElwFgZoBHjRrYyqHoN',
   },
   {

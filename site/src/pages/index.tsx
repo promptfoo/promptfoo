@@ -318,10 +318,7 @@ function HomepageWalkthrough() {
             <li>Enforces custom company policies</li>
             <li>Learns from real-world usage and attack attempts</li>
           </ul>
-          <p>
-            Deploy in minutes on cloud or on-premises with seamless integration into any AI
-            workflow.
-          </p>
+          <p>Deploy in minutes on cloud or on-premises with integration into any AI workflow.</p>
           <p>
             <strong>
               <Link to="/guardrails">&raquo; Learn more about Guardrails</Link>
@@ -759,7 +756,7 @@ function PersonaSection() {
             'Tests understand your business logic, RAG, agents, integrations. Covers 50+ vulnerability types from injection to jailbreaks.',
         },
         {
-          title: 'Deep automation that actually scales',
+          title: 'Deep automation that scales',
           description:
             'No manual scenario writing required. Continuous testing in CI/CD. Scales from 1 to 100+ applications.',
         },
