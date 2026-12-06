@@ -1282,46 +1282,57 @@ describe('AzureChatCompletionProvider', () => {
   });
 
   describe('Function Tool Callbacks', () => {
-    it('should execute function callbacks and return the result', async () => {
-      const mockResponse = {
-        id: 'mock-id',
-        object: 'chat.completion',
-        created: Date.now(),
-        model: 'gpt-4',
-        choices: [
-          {
-            index: 0,
-            message: {
-              role: 'assistant',
-              content: null,
-              tool_calls: [createToolCall('addNumbers', '{"a": 5, "b": 6}')],
+    it.each([
+      { content: null, finishReason: 'tool_calls', expected: '11' },
+      { content: '', finishReason: 'tool_calls', expected: '11' },
+      { content: 'I will add the numbers.', finishReason: 'tool_calls', expected: '11' },
+      { content: 'Partial response', finishReason: 'length', expected: 'Partial response' },
+    ])(
+      'handles function callbacks with $content and finish reason $finishReason',
+      async ({ content, finishReason, expected }) => {
+        const mockResponse = {
+          id: 'mock-id',
+          object: 'chat.completion',
+          created: Date.now(),
+          model: 'gpt-4',
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant',
+                content,
+                tool_calls: [createToolCall('addNumbers', '{"a": 5, "b": 6}')],
+              },
+              finish_reason: finishReason,
             },
-            finish_reason: 'tool_calls',
-          },
-        ],
-        usage: createChatUsage(),
-      };
+          ],
+          usage: createChatUsage(),
+        };
 
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(createMockFetchResponse(mockResponse));
+        vi.mocked(fetchWithCache).mockResolvedValueOnce(createMockFetchResponse(mockResponse));
 
-      const providerWithCallbacks = new AzureChatCompletionProvider('test-deployment', {
-        config: {
-          apiKey: 'test-key',
-          apiHost: 'test.azure.com',
-          functionToolCallbacks: {
-            addNumbers: async (args: string) => {
-              const { a, b } = JSON.parse(args);
-              return JSON.stringify(a + b);
+        const addNumbers = vi.fn(async () => '11');
+        const providerWithCallbacks = new AzureChatCompletionProvider('test-deployment', {
+          config: {
+            apiKey: 'test-key',
+            apiHost: 'test.azure.com',
+            functionToolCallbacks: {
+              addNumbers,
             },
           },
-        },
-      });
+        });
 
-      const result = await providerWithCallbacks.callApi('Add 5 and 6');
+        const result = await providerWithCallbacks.callApi('Add 5 and 6');
 
-      expect(result.error).toBeUndefined();
-      expect(result.output).toBe('11');
-    });
+        expect(result.error).toBeUndefined();
+        expect(result.output).toBe(expected);
+        if (finishReason === 'tool_calls') {
+          expect(addNumbers).toHaveBeenCalledExactlyOnceWith('{"a": 5, "b": 6}', undefined);
+        } else {
+          expect(addNumbers).not.toHaveBeenCalled();
+        }
+      },
+    );
 
     it('should handle multiple function callbacks', async () => {
       const mockResponse = {
