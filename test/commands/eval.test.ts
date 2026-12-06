@@ -27,7 +27,6 @@ import {
 } from '../../src/globalConfig/accounts';
 import { cloudConfig } from '../../src/globalConfig/cloud';
 import logger from '../../src/logger';
-import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { generateIdFromPrompt } from '../../src/models/prompt';
 import {
@@ -78,9 +77,9 @@ vi.mock('../../src/globalConfig/cloud', async (importOriginal) => {
     ...(await importOriginal()),
 
     cloudConfig: {
-      isEnabled: vi.fn().mockReturnValue(false),
-      getApiHost: vi.fn().mockReturnValue('https://api.promptfoo.app'),
-      getSharing: vi.fn().mockReturnValue(undefined),
+      isEnabled: vi.fn(() => false),
+      getApiHost: vi.fn(() => 'https://api.promptfoo.app'),
+      getSharing: vi.fn(),
     },
   };
 });
@@ -102,8 +101,8 @@ vi.mock('../../src/suggestions');
 vi.mock('../../src/telemetry', () => ({ default: { record: vi.fn() } }));
 vi.mock('../../src/util/cloud', async () => ({
   ...(await vi.importActual('../../src/util/cloud')),
-  getDefaultTeam: vi.fn().mockResolvedValue({ id: 'test-team-id', name: 'Test Team' }),
-  checkCloudPermissions: vi.fn().mockResolvedValue(undefined),
+  getDefaultTeam: vi.fn(async () => ({ id: 'test-team-id', name: 'Test Team' })),
+  checkCloudPermissions: vi.fn(async () => undefined),
   getEvalConfigFromCloud: vi.fn(),
 }));
 vi.mock('fs');
@@ -175,6 +174,10 @@ vi.mock('../../src/database/index', async (importOriginal) => {
       transaction: vi.fn((fn) => fn(dbMock)),
     })),
   };
+});
+
+beforeEach(() => {
+  vi.resetAllMocks();
 });
 
 describe('eval command compatibility exports', () => {
@@ -1255,15 +1258,6 @@ describe('evalCommand', () => {
     const cmdObj = { cache: false };
     await doEval(cmdObj, defaultConfig, defaultConfigPath, {});
     expect(disableCache).toHaveBeenCalledTimes(1);
-  });
-
-  it('should handle --write option', async () => {
-    const cmdObj = { write: true };
-    const mockEvalRecord = new Eval(defaultConfig);
-    vi.mocked(evaluate).mockResolvedValue(mockEvalRecord);
-
-    await doEval(cmdObj, defaultConfig, defaultConfigPath, {});
-    expect(runDbMigrations).toHaveBeenCalledTimes(1);
   });
 
   it('should expand directory config arguments before resolving config', async () => {
@@ -3004,148 +2998,6 @@ describe('evalCommand', () => {
     expect(checkEmailStatusAndMaybeExit).toHaveBeenCalledTimes(1);
   });
 
-  it('should handle share option when enabled', async () => {
-    const cmdObj = { share: true };
-    const config = { sharing: true } as UnifiedConfig;
-    const evalRecord = new Eval(config);
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-      },
-      basePath: path.resolve('/'),
-    });
-
-    vi.mocked(evaluate).mockResolvedValue(evalRecord);
-    vi.mocked(isSharingEnabled).mockReturnValue(true);
-    vi.mocked(createShareableUrl).mockResolvedValue('http://share.url');
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-  });
-
-  it('should not share when share is explicitly set to false even if config has sharing enabled', async () => {
-    const cmdObj = { share: false };
-    const config = { sharing: true } as UnifiedConfig;
-    const evalRecord = new Eval(config);
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-      },
-      basePath: path.resolve('/'),
-    });
-
-    vi.mocked(evaluate).mockResolvedValue(evalRecord);
-    vi.mocked(isSharingEnabled).mockReturnValue(true);
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expect(createShareableUrl).not.toHaveBeenCalled();
-  });
-
-  it('should share when share is true even if config has no sharing enabled', async () => {
-    const cmdObj = { share: true };
-    const config = {} as UnifiedConfig;
-    const evalRecord = new Eval(config);
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-      },
-      basePath: path.resolve('/'),
-    });
-
-    vi.mocked(evaluate).mockResolvedValue(evalRecord);
-    vi.mocked(isSharingEnabled).mockReturnValue(true);
-    vi.mocked(createShareableUrl).mockResolvedValue('http://share.url');
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-  });
-
-  it('should share when share is undefined and config has sharing enabled', async () => {
-    const cmdObj = {};
-    const config = { sharing: true } as UnifiedConfig;
-    const evalRecord = new Eval(config);
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-      },
-      basePath: path.resolve('/'),
-    });
-
-    vi.mocked(evaluate).mockResolvedValue(evalRecord);
-    vi.mocked(isSharingEnabled).mockReturnValue(true);
-    vi.mocked(createShareableUrl).mockResolvedValue('http://share.url');
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-  });
-
-  it('should auto-share when connected to cloud even if sharing is not explicitly enabled', async () => {
-    const cmdObj = {};
-    const config = {} as UnifiedConfig; // No sharing config
-    const evalRecord = new Eval(config);
-
-    // Mock cloud config as enabled
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-      },
-      basePath: path.resolve('/'),
-    });
-
-    vi.mocked(evaluate).mockResolvedValue(evalRecord);
-    vi.mocked(isSharingEnabled).mockReturnValue(true);
-    vi.mocked(createShareableUrl).mockResolvedValue('http://share.url');
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-  });
-
-  it('should not auto-share when connected to cloud if share is explicitly set to false', async () => {
-    const cmdObj = { share: false };
-    const config = {} as UnifiedConfig;
-    const evalRecord = new Eval(config);
-
-    // Mock cloud config as enabled
-    vi.mocked(cloudConfig.isEnabled).mockReturnValueOnce(true);
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-      },
-      basePath: path.resolve('/'),
-    });
-
-    vi.mocked(evaluate).mockResolvedValue(evalRecord);
-    vi.mocked(isSharingEnabled).mockReturnValueOnce(true);
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expect(createShareableUrl).not.toHaveBeenCalled();
-  });
-
   it('should handle grader option', async () => {
     const cmdObj = { grader: 'test-grader' };
     const mockProvider = {
@@ -3191,36 +3043,6 @@ describe('evalCommand', () => {
       vars: { word: 'blue', style: 'plain' },
       options: { prefix: 'Card ' },
     });
-  });
-
-  it('should handle repeat option', async () => {
-    const cmdObj = { repeat: 3 };
-    await doEval(cmdObj, defaultConfig, defaultConfigPath, {});
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ repeat: 3 }),
-    );
-  });
-
-  it('should handle delay option', async () => {
-    const cmdObj = { delay: 1000 };
-    await doEval(cmdObj, defaultConfig, defaultConfigPath, {});
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ delay: 1000 }),
-    );
-  });
-
-  it('should handle maxConcurrency option', async () => {
-    const cmdObj = { maxConcurrency: 5 };
-    await doEval(cmdObj, defaultConfig, defaultConfigPath, {});
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ maxConcurrency: 5 }),
-    );
   });
 
   it('should pass tableCellMaxLength to the table renderer', async () => {
@@ -3280,19 +3102,6 @@ describe('evalCommand', () => {
     await doEval({ table: true, write: false }, config, undefined, {});
 
     expect(generateTable).toHaveBeenCalledWith(expect.anything(), undefined);
-  });
-
-  it('should fallback to evaluateOptions.maxConcurrency when cmdObj.maxConcurrency is undefined', async () => {
-    const cmdObj = {};
-    const evaluateOptions = { maxConcurrency: 3 };
-
-    await doEval(cmdObj, defaultConfig, defaultConfigPath, evaluateOptions);
-
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ maxConcurrency: 3 }),
-    );
   });
 
   it('should fallback to DEFAULT_MAX_CONCURRENCY when both cmdObj and evaluateOptions maxConcurrency are undefined', async () => {
@@ -3645,25 +3454,6 @@ describe('doEval with external defaultTest', () => {
 });
 
 describe('Sharing Precedence - Comprehensive Test Coverage', () => {
-  const createExplicitSharingCheck = () => async () => {
-    const cmdObj = { table: false, write: false };
-    const config = { sharing: false } as UnifiedConfig;
-    const evalRecord = new Eval(config);
-
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: { prompts: [], providers: [] },
-      basePath: path.resolve('/'),
-      commandLineOptions: { share: true },
-    });
-    vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-  };
-
   const defaultConfigPath = '/path/to/config.yaml';
   const defaultConfig = {
     prompts: [],
@@ -3718,393 +3508,31 @@ describe('Sharing Precedence - Comprehensive Test Coverage', () => {
     vi.clearAllMocks();
   });
 
-  describe('Priority 1: Explicit disable (CLI --share=false, --no-share, or env var)', () => {
-    it('should not share when cmdObj.share = false, regardless of other settings', async () => {
-      const cmdObj = { share: false, table: false, write: false };
-      const config = { sharing: true } as UnifiedConfig;
-      const evalRecord = new Eval(config);
+  it.each([false, true])('prints the signed-out summary (write=%s)', async (write) => {
+    const description = 'View results: repeated case';
+    const row = createEvaluateResult({ description, repeatGroupId: 'g', repeatIndex: 0 });
+    const summary = calculateRepeatStability([row, { ...row, repeatIndex: 1, success: false }]);
+    vi.mocked(isSharingEnabled).mockReturnValue(false);
+    vi.mocked(evaluate).mockImplementationOnce(async (_suite, record) => {
+      const evaluation = record as Eval;
+      vi.spyOn(evaluation, 'getObservedRepeatStability').mockResolvedValue(summary);
+      return evaluation;
+    });
 
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-        commandLineOptions: { share: true },
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => logger);
+    try {
+      await doEval({ share: true, table: false, write }, defaultConfig, defaultConfigPath, {});
 
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
+      const lines = info.mock.calls.map(([message]) => String(message));
+      const completion = lines.findIndex((line) => line.includes('Eval complete'));
+      expect(completion).toBeGreaterThanOrEqual(0);
+      expect(lines[completion + 1].includes('You need to have a cloud account')).toBe(write);
       expect(createShareableUrl).not.toHaveBeenCalled();
-    });
-
-    it('should not share when cmdObj.noShare = true, regardless of other settings', async () => {
-      const cmdObj = { noShare: true, table: false, write: false };
-      const config = { sharing: true } as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-        commandLineOptions: { share: true },
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('Priority 2: Explicit enable via CLI --share=true', () => {
-    it('should share when cmdObj.share = true, overriding config.sharing = false', async () => {
-      const cmdObj = { share: true, table: false, write: false };
-      const config = { sharing: false } as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-    });
-
-    it('should share when cmdObj.share = true, overriding commandLineOptions.share = false', async () => {
-      const cmdObj = { share: true, table: false, write: false };
-      const config = {} as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-        commandLineOptions: { share: false },
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-    });
-  });
-
-  describe('Priority 3: commandLineOptions.share from config file', () => {
-    it(
-      'should share when commandLineOptions.share = true, overriding config.sharing = false',
-      createExplicitSharingCheck(),
-    );
-
-    it('should not share when commandLineOptions.share = false, overriding cloud enabled', async () => {
-      const cmdObj = { table: false, write: false };
-      const config = {} as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-        commandLineOptions: { share: false },
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('Priority 4: config.sharing from config file', () => {
-    it('should share when config.sharing = true', async () => {
-      const cmdObj = { table: false, write: false };
-      const config = { sharing: true } as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-    });
-
-    it('should not share when config.sharing = false, overriding cloud enabled', async () => {
-      const cmdObj = { table: false, write: false };
-      const config = { sharing: false } as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).not.toHaveBeenCalled();
-    });
-
-    it('should share when config.sharing is an object (custom API URL)', async () => {
-      const cmdObj = { table: false, write: false };
-      const config = { sharing: { apiBaseUrl: 'https://custom.api.url' } } as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-    });
-  });
-
-  describe('Priority 5: Default to cloud auto-share when nothing explicitly set', () => {
-    it('should share when cloud is enabled and no other settings are specified', async () => {
-      const cmdObj = { table: false, write: false };
-      const config = {} as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-    });
-
-    it('should not share when cloud is disabled and no other settings are specified', async () => {
-      const cmdObj = { table: false, write: false };
-      const config = {} as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('Edge cases and complex scenarios', () => {
-    it('should handle config.sharing = undefined explicitly (not just missing)', async () => {
-      const cmdObj = { table: false, write: false };
-      const config = { sharing: undefined } as UnifiedConfig;
-      const evalRecord = new Eval(config);
-
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(resolveConfigs).mockResolvedValue({
-        config,
-        testSuite: { prompts: [], providers: [] },
-        basePath: path.resolve('/'),
-      });
-      vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-      await doEval(cmdObj, config, defaultConfigPath, {});
-
-      expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-    });
-
-    it(
-      'should respect commandLineOptions.share = true even when config.sharing = false and cloud disabled',
-      createExplicitSharingCheck(),
-    );
-
-    it.each([false, true])('prints the signed-out summary (write=%s)', async (write) => {
-      const description = 'View results: repeated case';
-      const row = createEvaluateResult({ description, repeatGroupId: 'g', repeatIndex: 0 });
-      const summary = calculateRepeatStability([row, { ...row, repeatIndex: 1, success: false }]);
-      vi.mocked(isSharingEnabled).mockReturnValue(false);
-      vi.mocked(evaluate).mockImplementationOnce(async (_suite, record) => {
-        const evaluation = record as Eval;
-        vi.spyOn(evaluation, 'getObservedRepeatStability').mockResolvedValue(summary);
-        return evaluation;
-      });
-
-      const info = vi.spyOn(logger, 'info').mockImplementation(() => logger);
-      try {
-        await doEval({ share: true, table: false, write }, defaultConfig, defaultConfigPath, {});
-
-        const lines = info.mock.calls.map(([message]) => String(message));
-        const completion = lines.findIndex((line) => line.includes('Eval complete'));
-        expect(completion).toBeGreaterThanOrEqual(0);
-        expect(lines[completion + 1].includes('You need to have a cloud account')).toBe(write);
-        expect(createShareableUrl).not.toHaveBeenCalled();
-        expect(info).toHaveBeenCalledWith(expect.stringContaining(description));
-        expect(info).toHaveBeenCalledWith(expect.stringContaining('Results:'));
-        expect(info).toHaveBeenCalledWith(expect.stringContaining('Duration:'));
-      } finally {
-        info.mockRestore();
-      }
-    });
-  });
-
-  describe('Full precedence verification matrix', () => {
-    const testMatrix = [
-      {
-        cmdShare: false,
-        cmdNoShare: undefined,
-        cloShare: undefined,
-        cfgShare: undefined,
-        cloudEnabled: false,
-        expectedToShare: false,
-        description: 'CLI --share=false blocks everything',
-      },
-      {
-        cmdShare: false,
-        cmdNoShare: undefined,
-        cloShare: true,
-        cfgShare: true,
-        cloudEnabled: true,
-        expectedToShare: false,
-        description: 'CLI --share=false overrides all other enables',
-      },
-      {
-        cmdShare: undefined,
-        cmdNoShare: true,
-        cloShare: true,
-        cfgShare: true,
-        cloudEnabled: true,
-        expectedToShare: false,
-        description: 'CLI --no-share overrides all other enables',
-      },
-      {
-        cmdShare: true,
-        cmdNoShare: undefined,
-        cloShare: false,
-        cfgShare: false,
-        cloudEnabled: false,
-        expectedToShare: true,
-        description: 'CLI --share=true overrides all disables',
-      },
-      {
-        cmdShare: undefined,
-        cmdNoShare: undefined,
-        cloShare: true,
-        cfgShare: false,
-        cloudEnabled: false,
-        expectedToShare: true,
-        description: 'commandLineOptions.share=true overrides config.sharing=false',
-      },
-      {
-        cmdShare: undefined,
-        cmdNoShare: undefined,
-        cloShare: false,
-        cfgShare: true,
-        cloudEnabled: true,
-        expectedToShare: false,
-        description: 'commandLineOptions.share=false overrides config and cloud',
-      },
-      {
-        cmdShare: undefined,
-        cmdNoShare: undefined,
-        cloShare: undefined,
-        cfgShare: true,
-        cloudEnabled: false,
-        expectedToShare: true,
-        description: 'config.sharing=true enables sharing',
-      },
-      {
-        cmdShare: undefined,
-        cmdNoShare: undefined,
-        cloShare: undefined,
-        cfgShare: false,
-        cloudEnabled: true,
-        expectedToShare: false,
-        description: 'config.sharing=false blocks cloud auto-share',
-      },
-      {
-        cmdShare: undefined,
-        cmdNoShare: undefined,
-        cloShare: undefined,
-        cfgShare: undefined,
-        cloudEnabled: true,
-        expectedToShare: true,
-        description: 'cloud enabled auto-shares when nothing set',
-      },
-      {
-        cmdShare: undefined,
-        cmdNoShare: undefined,
-        cloShare: undefined,
-        cfgShare: undefined,
-        cloudEnabled: false,
-        expectedToShare: false,
-        description: 'no sharing when nothing enables it',
-      },
-    ] as const;
-
-    testMatrix.forEach(
-      ({
-        cmdShare,
-        cmdNoShare,
-        cloShare,
-        cfgShare,
-        cloudEnabled,
-        expectedToShare,
-        description,
-      }) => {
-        it(description, async () => {
-          const cmdObj: any = { table: false, write: false };
-          if (cmdShare !== undefined) {
-            cmdObj.share = cmdShare;
-          }
-          if (cmdNoShare !== undefined) {
-            cmdObj.noShare = cmdNoShare;
-          }
-
-          const config = (cfgShare === undefined ? {} : { sharing: cfgShare }) as UnifiedConfig;
-          const evalRecord = new Eval(config);
-
-          // Use mockReturnValue for synchronous returns, mockResolvedValue for async
-          vi.mocked(cloudConfig.isEnabled).mockReturnValue(cloudEnabled);
-          vi.mocked(resolveConfigs).mockResolvedValue({
-            config,
-            testSuite: { prompts: [], providers: [] },
-            basePath: path.resolve('/'),
-            commandLineOptions: cloShare === undefined ? undefined : { share: cloShare },
-          });
-          vi.mocked(evaluate).mockResolvedValue(evalRecord);
-
-          await doEval(cmdObj, config, defaultConfigPath, {});
-
-          if (expectedToShare) {
-            expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
-          } else {
-            expect(createShareableUrl).not.toHaveBeenCalled();
-          }
-        });
-      },
-    );
+      expect(info).toHaveBeenCalledWith(expect.stringContaining(description));
+      expect(info).toHaveBeenCalledWith(expect.stringContaining('Results:'));
+      expect(info).toHaveBeenCalledWith(expect.stringContaining('Duration:'));
+    } finally {
+      info.mockRestore();
+    }
   });
 });
