@@ -9,75 +9,29 @@ import { loadApiProvider } from '../../../src/providers';
 import {
   AWS_BEDROCK_MODELS,
   AwsBedrockCompletionProvider,
-  addConfigParam,
-  BEDROCK_MODEL,
-  coerceStrToNum,
-  getHandlerForModel,
-  getLlamaModelHandler,
-  LlamaVersion,
-  parseValue,
 } from '../../../src/providers/bedrock/index';
-import { createChatMessage, createChatUsage } from '../../factories/literalFixtures';
 import { mockProcessEnv } from '../../util/utils';
 
 import type { BedrockOptions } from '../../../src/providers/bedrock/base';
-import type {
-  BedrockAI21GenerationOptions,
-  BedrockOpenAIGenerationOptions,
-  IBedrockModel,
-} from '../../../src/providers/bedrock/index';
 
-const createMistralUsageCheck = (modelHandler: IBedrockModel) => async () => {
-  const mockResponse = createMistralChatResponse();
+const plain3 =
+  '<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\nHi<|eot_id|><|start_header_id|>assistant<|end_header_id|>';
+const plain4 =
+  '<|begin_of_text|><|header_start|>user<|header_end|>\n\nHi<|eot|><|header_start|>assistant<|header_end|>';
+const usage = { prompt_tokens: '2', completion_tokens: '3', total_tokens: '7' };
+const reported = { prompt: 2, completion: 3, total: 7, numRequests: 1 };
+const opaqueArn = 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/team-a';
+const claude = 'us.anthropic.claude-3-7-sonnet-20250219-v1:0';
+const gptOss = 'openai.gpt-oss-120b-1:0';
+const profileCredentials = { accessKeyId: 'team-key', secretAccessKey: 'team-secret' };
+const fromSSO = vi.hoisted(() => vi.fn());
+vi.mock('../../../src/telemetry');
+vi.mock('@aws-sdk/credential-provider-sso', () => ({ fromSSO }));
 
-  const result = modelHandler.tokenUsage!(mockResponse, 'Test prompt');
-  expect(result).toEqual({
-    prompt: 30,
-    completion: 45,
-    total: 75,
-    numRequests: 1,
-  });
-};
+const chatResponse = (content: string) => ({ choices: [{ message: { content } }] });
 
-const createMistralChatResponse = () => ({
-  id: 'b8f7363d-4aed-42cf-879a-7a8db4f37be3',
-  object: 'chat.completion',
-  created: 1743034280,
-  model: 'mistral-large-2407',
-  choices: [
-    {
-      index: 0,
-      message: createChatMessage('assistant', 'Test response'),
-      finish_reason: 'stop',
-    },
-  ],
-  prompt_tokens: 30,
-  completion_tokens: 45,
-});
-
-const createChatResponse = (
-  content: string = '<reasoning>Think think</reasoning>The answer is 42.',
-) => ({
-  choices: [
-    {
-      message: {
-        content,
-      },
-    },
-  ],
-});
-
-const createCompletionUsage = () => ({
-  usage: createChatUsage(25, 50, 75),
-});
-
-const createThinkTaggedCompletionResponse = () => ({
-  choices: [
-    {
-      text: '<think>Let me think about this problem...</think>\nThe answer is 42.',
-    },
-  ],
-});
+aroundEach((run) => cache.withCacheEnabled(false, run));
+afterEach(() => vi.restoreAllMocks());
 
 const RETIRED_BEDROCK_MODEL_IDS = [
   'anthropic.claude-sonnet-4-20250514-v1:0',
@@ -96,24 +50,6 @@ const RETIRED_BEDROCK_MODEL_IDS = [
   'meta.llama2-13b-chat-v1',
   'meta.llama2-70b-chat-v1',
 ] as const;
-
-const plain3 =
-  '<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\nHi<|eot_id|><|start_header_id|>assistant<|end_header_id|>';
-const plain4 =
-  '<|begin_of_text|><|header_start|>user<|header_end|>\n\nHi<|eot|><|header_start|>assistant<|header_end|>';
-
-const opaqueArn = 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/team-a';
-const claude = 'us.anthropic.claude-3-7-sonnet-20250219-v1:0';
-const gptOss = 'openai.gpt-oss-120b-1:0';
-const profileCredentials = { accessKeyId: 'team-key', secretAccessKey: 'team-secret' };
-const fromSSO = vi.hoisted(() => vi.fn());
-vi.mock('../../../src/telemetry');
-vi.mock('@aws-sdk/credential-provider-sso', () => ({ fromSSO }));
-
-const chatResponse = (content: string) => ({ choices: [{ message: { content } }] });
-
-aroundEach((run) => cache.withCacheEnabled(false, run));
-afterEach(() => vi.restoreAllMocks());
 
 const send = vi.fn<NodeHttpHandler['handle']>();
 const credentials = {
@@ -186,2088 +122,6 @@ async function request(model: string, config: Record<string, unknown> = {}, prom
   expect(result.error).toBeUndefined();
   return body();
 }
-
-describe('BEDROCK_MODEL AI21', () => {
-  const modelHandler = BEDROCK_MODEL.AI21;
-
-  it('should include AI21-specific parameters', async () => {
-    const config: BedrockAI21GenerationOptions = {
-      region: 'us-east-1',
-      max_tokens: 100,
-      temperature: 0.7,
-      top_p: 0.9,
-      stop: ['END'],
-      frequency_penalty: 0.5,
-      presence_penalty: 0.3,
-    };
-
-    const prompt = 'Write a short story about a robot.';
-    const params = await modelHandler.params(config, prompt);
-
-    expect(params).toEqual({
-      messages: [{ role: 'user', content: prompt }],
-      max_tokens: 100,
-      temperature: 0.7,
-      top_p: 0.9,
-      stop: ['END'],
-      frequency_penalty: 0.5,
-      presence_penalty: 0.3,
-    });
-  });
-
-  it('should use default values when config is not provided', async () => {
-    const config = {};
-    const prompt = 'Tell me a joke.';
-
-    const params = await modelHandler.params(config, prompt);
-
-    expect(params).toEqual({
-      messages: [{ role: 'user', content: prompt }],
-      temperature: 0,
-      top_p: 1.0,
-    });
-  });
-
-  it('should handle output correctly', async () => {
-    const mockResponse = {
-      choices: [{ message: { content: 'This is a test response.' } }],
-    };
-    expect(modelHandler.output({}, mockResponse)).toBe('This is a test response.');
-  });
-
-  it('should throw an error for API errors', async () => {
-    const mockErrorResponse = { error: 'API Error' };
-    expect(() => modelHandler.output({}, mockErrorResponse)).toThrow('AI21 API error: API Error');
-  });
-});
-
-describe('BEDROCK_MODEL TITAN_TEXT', () => {
-  const modelHandler = BEDROCK_MODEL.TITAN_TEXT;
-
-  it('should extract outputText from the first result', () => {
-    const mockResponse = { results: [{ outputText: 'This is a test response.' }] };
-    expect(modelHandler.output({}, mockResponse)).toBe('This is a test response.');
-  });
-
-  it('should return undefined when results are missing instead of throwing', () => {
-    expect(modelHandler.output({}, {})).toBeUndefined();
-    expect(modelHandler.output({}, { results: [] })).toBeUndefined();
-  });
-});
-
-describe('BEDROCK_MODEL COHERE_COMMAND', () => {
-  const modelHandler = BEDROCK_MODEL.COHERE_COMMAND;
-
-  it('should extract text from the first generation', () => {
-    const mockResponse = { generations: [{ text: 'This is a test response.' }] };
-    expect(modelHandler.output({}, mockResponse)).toBe('This is a test response.');
-  });
-
-  it('should return undefined when generations are missing instead of throwing', () => {
-    expect(modelHandler.output({}, {})).toBeUndefined();
-    expect(modelHandler.output({}, { generations: [] })).toBeUndefined();
-  });
-});
-
-describe('addConfigParam', () => {
-  it('should add config value if provided', async () => {
-    const params: any = {};
-    addConfigParam(params, 'key', 'configValue');
-    expect(params.key).toBe('configValue');
-  });
-
-  it('should add env value if config value is not provided', async () => {
-    const params: any = {};
-    mockProcessEnv({ TEST_ENV_KEY: 'envValue' });
-    addConfigParam(params, 'key', undefined, process.env.TEST_ENV_KEY);
-    expect(params.key).toBe('envValue');
-    mockProcessEnv({ TEST_ENV_KEY: undefined });
-  });
-
-  it('should add default value if neither config nor env value is provided', async () => {
-    const params: any = {};
-    addConfigParam(params, 'key', undefined, undefined, 'defaultValue');
-    expect(params.key).toBe('defaultValue');
-  });
-
-  it('should prioritize config value over env and default values', async () => {
-    const params: any = {};
-    mockProcessEnv({ TEST_ENV_KEY: 'envValue' });
-    addConfigParam(params, 'key', 'configValue', process.env.TEST_ENV_KEY, 'defaultValue');
-    expect(params.key).toBe('configValue');
-    mockProcessEnv({ TEST_ENV_KEY: undefined });
-  });
-
-  it('should prioritize env value over default value if config value is not provided', async () => {
-    const params: any = {};
-    mockProcessEnv({ TEST_ENV_KEY: 'envValue' });
-    addConfigParam(params, 'key', undefined, process.env.TEST_ENV_KEY, 'defaultValue');
-    expect(params.key).toBe('envValue');
-    mockProcessEnv({ TEST_ENV_KEY: undefined });
-  });
-
-  it('should parse env value if default value is a number', async () => {
-    const params: any = {};
-    mockProcessEnv({ TEST_ENV_KEY: '42' });
-    addConfigParam(params, 'key', undefined, process.env.TEST_ENV_KEY, 0);
-    expect(params.key).toBe(42);
-    mockProcessEnv({ TEST_ENV_KEY: undefined });
-  });
-
-  it('should handle undefined config, env, and default values gracefully', async () => {
-    const params: any = {};
-    addConfigParam(params, 'key', undefined, undefined, undefined);
-    expect(params.key).toBeUndefined();
-  });
-
-  it('should correctly parse non-number string values', async () => {
-    const params: any = {};
-    mockProcessEnv({ TEST_ENV_KEY: 'nonNumberString' });
-    addConfigParam(params, 'key', undefined, process.env.TEST_ENV_KEY, 0);
-    expect(params.key).toBe(0);
-    mockProcessEnv({ TEST_ENV_KEY: undefined });
-  });
-
-  it('should correctly parse empty string values', async () => {
-    const params: any = {};
-    mockProcessEnv({ TEST_ENV_KEY: '' });
-    addConfigParam(params, 'key', undefined, process.env.TEST_ENV_KEY, 'defaultValue');
-    expect(params.key).toBe('');
-    mockProcessEnv({ TEST_ENV_KEY: undefined });
-  });
-
-  it('should handle env value not set', async () => {
-    const params: any = {};
-    addConfigParam(params, 'key', undefined, process.env.UNSET_ENV_KEY, 'defaultValue');
-    expect(params.key).toBe('defaultValue');
-  });
-
-  it('should handle config values that are objects', async () => {
-    const params: any = {};
-    const configValue = { nestedKey: 'nestedValue' };
-    addConfigParam(params, 'key', configValue);
-    expect(params.key).toEqual(configValue);
-  });
-
-  it('should handle config values that are arrays', async () => {
-    const params: any = {};
-    const configValue = ['value1', 'value2'];
-    addConfigParam(params, 'key', configValue);
-    expect(params.key).toEqual(configValue);
-  });
-
-  it('should handle special characters in env values', async () => {
-    const params: any = {};
-    mockProcessEnv({ TEST_ENV_KEY: '!@#$%^&*()_+' });
-    addConfigParam(params, 'key', undefined, process.env.TEST_ENV_KEY, 'defaultValue');
-    expect(params.key).toBe('!@#$%^&*()_+');
-    mockProcessEnv({ TEST_ENV_KEY: undefined });
-  });
-});
-
-describe('parseValue', () => {
-  it('should return the original value if defaultValue is not a number', async () => {
-    expect(parseValue('stringValue', 'defaultValue')).toBe('stringValue');
-  });
-
-  it('should return parsed float value if defaultValue is a number', async () => {
-    expect(parseValue('42.5', 0)).toBe(42.5);
-  });
-
-  it('should return NaN for non-numeric strings if defaultValue is a number', async () => {
-    expect(parseValue('notANumber', 0)).toBe(0);
-  });
-
-  it('should return 0 for an empty string if defaultValue is a number', async () => {
-    expect(parseValue('', 0)).toBe(0);
-  });
-
-  it('should return null for a null value if defaultValue is not a number', async () => {
-    expect(parseValue(null as never, 'defaultValue')).toBeNull();
-  });
-
-  it('should return undefined for an undefined value if defaultValue is not a number', async () => {
-    expect(parseValue(undefined as never, 'defaultValue')).toBeUndefined();
-  });
-});
-
-describe('BEDROCK_MODEL AMAZON_NOVA', () => {
-  const modelHandler = BEDROCK_MODEL.AMAZON_NOVA;
-
-  it.each([
-    ['canonical config', { maxTokens: 256 }, '512', 256],
-    ['legacy config', { max_new_tokens: 128 }, '512', 128],
-    ['canonical and legacy config', { maxTokens: 256, max_new_tokens: 128 }, '512', 256],
-    ['environment default', {}, '512', 512],
-    ['no token limit', {}, undefined, undefined],
-  ] as const)(
-    'normalizes the token limit from %s',
-    async (_name, interfaceConfig, env, expected) => {
-      const restoreEnv = mockProcessEnv(
-        { AWS_BEDROCK_MAX_TOKENS: env },
-        { clearPrefixes: ['AWS_BEDROCK_'] },
-      );
-      try {
-        const params = await modelHandler.params({ interfaceConfig }, 'Hello');
-        expect(params.inferenceConfig).not.toHaveProperty('max_new_tokens');
-        if (expected === undefined) {
-          expect(params.inferenceConfig).not.toHaveProperty('maxTokens');
-        } else {
-          expect(params.inferenceConfig.maxTokens).toBe(expected);
-        }
-      } finally {
-        restoreEnv();
-      }
-    },
-  );
-
-  it('should format system message correctly when using JSON array input', async () => {
-    const config = {};
-    const prompt = JSON.stringify([
-      { role: 'system', content: 'You are a helpful assistant.' },
-      { role: 'user', content: 'Hello!' },
-    ]);
-
-    const params = await modelHandler.params(config, prompt);
-
-    expect(params).toEqual({
-      messages: [
-        {
-          role: 'user',
-          content: [{ text: 'Hello!' }],
-        },
-      ],
-      system: [{ text: 'You are a helpful assistant.' }],
-      inferenceConfig: {
-        temperature: 0,
-      },
-    });
-  });
-
-  it('should handle messages without system prompt', async () => {
-    const config = {};
-    const prompt = JSON.stringify([
-      { role: 'user', content: 'Hello!' },
-      { role: 'assistant', content: 'Hi there!' },
-    ]);
-
-    const params = await modelHandler.params(config, prompt);
-
-    expect(params).toEqual({
-      messages: [
-        {
-          role: 'user',
-          content: [{ text: 'Hello!' }],
-        },
-        {
-          role: 'assistant',
-          content: [{ text: 'Hi there!' }],
-        },
-      ],
-      inferenceConfig: {
-        temperature: 0,
-      },
-    });
-    expect(params.system).toBeUndefined();
-  });
-
-  it('should handle complex message content arrays', async () => {
-    const config = {};
-    const prompt = JSON.stringify([
-      { role: 'system', content: 'You are a helpful assistant.' },
-      {
-        role: 'user',
-        content: [
-          { text: 'What is this image?' },
-          {
-            image: {
-              format: 'jpeg',
-              source: {
-                bytes: 'base64_encoded_image',
-              },
-            },
-          },
-        ],
-      },
-    ]);
-
-    const params = await modelHandler.params(config, prompt);
-
-    expect(params).toEqual({
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { text: 'What is this image?' },
-            {
-              image: {
-                format: 'jpeg',
-                source: {
-                  bytes: 'base64_encoded_image',
-                },
-              },
-            },
-          ],
-        },
-      ],
-      system: [{ text: 'You are a helpful assistant.' }],
-      inferenceConfig: {
-        temperature: 0,
-      },
-    });
-  });
-
-  it('should handle invalid JSON gracefully', async () => {
-    const config = {};
-    const prompt = 'Invalid JSON';
-
-    const params = await modelHandler.params(config, prompt);
-
-    expect(params).toEqual({
-      messages: [
-        {
-          role: 'user',
-          content: [{ text: 'Invalid JSON' }],
-        },
-      ],
-      inferenceConfig: {
-        temperature: 0,
-      },
-    });
-  });
-});
-
-describe('BEDROCK_MODEL MISTRAL', () => {
-  const modelHandler = BEDROCK_MODEL.MISTRAL;
-
-  describe('params', () => {
-    it('should include Mistral-specific parameters', async () => {
-      const config = {
-        max_tokens: 200,
-        temperature: 0.7,
-        top_p: 0.9,
-        top_k: 50,
-      };
-      const prompt = 'What is the capital of France?';
-      const stop = ['END'];
-
-      const params = await modelHandler.params(config, prompt, stop);
-
-      expect(params).toEqual({
-        prompt,
-        stop,
-        max_tokens: 200,
-        temperature: 0.7,
-        top_p: 0.9,
-        top_k: 50,
-      });
-    });
-
-    it('should use default values when config is not provided', async () => {
-      const config = {};
-      const prompt = 'Hello, how are you?';
-      const stop: string[] = [];
-
-      const params = await modelHandler.params(config, prompt, stop);
-
-      // top_k is intentionally omitted: the Bedrock Mistral InvokeModel API validates
-      // `top_k >= 1` and rejects `top_k: 0` with a ValidationException, so there is no safe
-      // hardcoded default — let the model use its own.
-      expect(params).toEqual({
-        prompt,
-        stop,
-        max_tokens: 1024,
-        temperature: 0,
-        top_p: 1,
-      });
-      expect(params).not.toHaveProperty('top_k');
-    });
-  });
-
-  describe('output', () => {
-    it('should extract output from outputs[0].text format', async () => {
-      const mockResponse = {
-        outputs: [{ text: 'This is a test response.' }],
-      };
-
-      expect(modelHandler.output({}, mockResponse)).toBe('This is a test response.');
-    });
-
-    it('should return undefined for unrecognized formats', async () => {
-      const mockResponse = { something: 'else' };
-
-      const result = modelHandler.output({}, mockResponse);
-      expect(result).toBeUndefined();
-    });
-  });
-
-  describe('tokenUsage', () => {
-    it('should use explicit token usage when available', async () => {
-      const mockResponse = createCompletionUsage();
-
-      const result = modelHandler.tokenUsage!(mockResponse, 'Some input text');
-
-      expect(result).toEqual({
-        prompt: 25,
-        completion: 50,
-        total: 75,
-        numRequests: 1,
-      });
-    });
-
-    it('should return undefined token counts when not provided by the API', async () => {
-      const mockResponse = {
-        outputs: [{ text: 'This is a test response with several words to estimate tokens.' }],
-      };
-
-      const result = modelHandler.tokenUsage!(mockResponse, 'What is the capital of France?');
-
-      // Verify structure with undefined values
-      expect(result).toHaveProperty('prompt', undefined);
-      expect(result).toHaveProperty('completion', undefined);
-      expect(result).toHaveProperty('total', undefined);
-      expect(result).toHaveProperty('numRequests', 1);
-    });
-  });
-});
-
-describe('BEDROCK_MODEL OPENAI', () => {
-  const modelHandler = BEDROCK_MODEL.OPENAI;
-
-  describe('params', () => {
-    it('should include OpenAI-specific parameters', async () => {
-      const config: BedrockOpenAIGenerationOptions = {
-        region: 'us-east-1',
-        max_completion_tokens: 150,
-        temperature: 0.8,
-        top_p: 0.95,
-        frequency_penalty: 0.2,
-        presence_penalty: 0.1,
-        stop: ['END', 'STOP'],
-      };
-      const prompt = 'What is artificial intelligence?';
-      const stop = ['FINISH'];
-
-      const params = await modelHandler.params(config, prompt, stop);
-
-      expect(params).toEqual({
-        messages: [{ role: 'user', content: 'What is artificial intelligence?' }],
-        max_completion_tokens: 150,
-        temperature: 0.8,
-        top_p: 0.95,
-        frequency_penalty: 0.2,
-        presence_penalty: 0.1,
-        stop: ['FINISH'], // stop parameter takes precedence
-      });
-    });
-
-    it('should use config.stop when stop parameter is not provided', async () => {
-      const config = {
-        stop: ['CONFIG_END'],
-        temperature: 0.5,
-      };
-      const prompt = 'Test prompt';
-
-      const params = await modelHandler.params(config, prompt);
-
-      expect(params).toEqual({
-        messages: [{ role: 'user', content: 'Test prompt' }],
-        temperature: 0.5,
-        top_p: 1.0,
-        stop: ['CONFIG_END'],
-      });
-    });
-
-    it('should use default values when config is not provided', async () => {
-      const config = {};
-      const prompt = 'Hello, how are you?';
-
-      const params = await modelHandler.params(config, prompt);
-
-      expect(params).toEqual({
-        messages: [{ role: 'user', content: 'Hello, how are you?' }],
-        temperature: 0.1,
-        top_p: 1.0,
-      });
-    });
-
-    it('should handle JSON message array input', async () => {
-      const config = { temperature: 0.7 };
-      const prompt = JSON.stringify([
-        { role: 'system', content: 'You are a helpful assistant.' },
-        { role: 'user', content: 'What is machine learning?' },
-      ]);
-
-      const params = await modelHandler.params(config, prompt);
-
-      expect(params).toEqual({
-        messages: [
-          { role: 'system', content: 'You are a helpful assistant.' },
-          { role: 'user', content: 'What is machine learning?' },
-        ],
-        temperature: 0.7,
-        top_p: 1.0,
-      });
-    });
-
-    it('should pass reasoning_effort as a native parameter without modifying messages', async () => {
-      const config = {
-        temperature: 0.7,
-        reasoning_effort: 'high' as const,
-      };
-      const prompt = 'Test prompt';
-
-      const params = await modelHandler.params(config, prompt);
-
-      expect(params).toEqual({
-        messages: [{ role: 'user', content: 'Test prompt' }],
-        temperature: 0.7,
-        top_p: 1.0,
-        reasoning_effort: 'high',
-      });
-    });
-
-    it('should keep an existing system message intact when reasoning_effort is set', async () => {
-      const config = {
-        temperature: 0.7,
-        reasoning_effort: 'medium' as const,
-      };
-      const prompt = JSON.stringify([
-        { role: 'system', content: 'You are a helpful assistant.' },
-        { role: 'user', content: 'What is machine learning?' },
-      ]);
-
-      const params = await modelHandler.params(config, prompt);
-
-      expect(params).toEqual({
-        messages: [
-          { role: 'system', content: 'You are a helpful assistant.' },
-          { role: 'user', content: 'What is machine learning?' },
-        ],
-        temperature: 0.7,
-        top_p: 1.0,
-        reasoning_effort: 'medium',
-      });
-    });
-
-    it('should forward the configured reasoning_effort verbatim', async () => {
-      const config = {
-        reasoning_effort: 'low' as const,
-      };
-      const prompt = 'Test prompt';
-
-      const params = await modelHandler.params(config, prompt);
-
-      expect(params.reasoning_effort).toBe('low');
-    });
-
-    it('should not include reasoning_effort when it is not specified', async () => {
-      const config = { temperature: 0.5 };
-      const prompt = 'Test prompt';
-
-      const params = await modelHandler.params(config, prompt);
-
-      expect(params).toEqual({
-        messages: [{ role: 'user', content: 'Test prompt' }],
-        temperature: 0.5,
-        top_p: 1.0,
-      });
-      expect(params).not.toHaveProperty('reasoning_effort');
-    });
-  });
-
-  describe('output', () => {
-    it('should extract output from OpenAI chat completion format', async () => {
-      const mockResponse = {
-        choices: [
-          {
-            message: {
-              content: 'This is a test response from OpenAI model.',
-            },
-          },
-        ],
-      };
-
-      expect(modelHandler.output({}, mockResponse)).toBe(
-        'This is a test response from OpenAI model.',
-      );
-    });
-
-    it('should return the model output verbatim by default (reasoning preserved for assertions/red-team)', async () => {
-      // An eval framework must not hide application-visible content by default. The raw
-      // <reasoning>...</reasoning> block the API returned stays in `output` unless the user
-      // explicitly opts into a transformation via showThinking.
-      const mockResponse = createChatResponse();
-
-      expect(modelHandler.output({}, mockResponse)).toBe(
-        '<reasoning>Think think</reasoning>The answer is 42.',
-      );
-    });
-
-    it('should strip the <reasoning> block when showThinking is false (parity with the openai: providers)', async () => {
-      const mockResponse = createChatResponse();
-
-      expect(modelHandler.output({ showThinking: false }, mockResponse)).toBe('The answer is 42.');
-    });
-
-    it('should surface reasoning as Thinking: when showThinking is true', async () => {
-      const mockResponse = createChatResponse();
-
-      expect(modelHandler.output({ showThinking: true }, mockResponse)).toBe(
-        'Thinking: Think think\n\nThe answer is 42.',
-      );
-    });
-
-    it('should strip a multi-line <reasoning> block and leading whitespace when showThinking is false', async () => {
-      const mockResponse = {
-        choices: [
-          {
-            message: {
-              content: '<reasoning>line one\nline two</reasoning>\n\nFinal answer',
-            },
-          },
-        ],
-      };
-
-      expect(modelHandler.output({ showThinking: false }, mockResponse)).toBe('Final answer');
-    });
-
-    it('should leave content untouched when no reasoning block is present (any showThinking value)', async () => {
-      const mockResponse = {
-        choices: [{ message: { content: 'Just the answer.' } }],
-      };
-
-      expect(modelHandler.output({}, mockResponse)).toBe('Just the answer.');
-      expect(modelHandler.output({ showThinking: true }, mockResponse)).toBe('Just the answer.');
-      expect(modelHandler.output({ showThinking: false }, mockResponse)).toBe('Just the answer.');
-    });
-
-    it('should handle a reasoning-only response across all showThinking values', async () => {
-      const mockResponse = {
-        choices: [{ message: { content: '<reasoning>just thinking</reasoning>' } }],
-      };
-
-      // Default: verbatim.
-      expect(modelHandler.output({}, mockResponse)).toBe('<reasoning>just thinking</reasoning>');
-      // showThinking:false would strip to '', so it falls back to the full content instead of
-      // silently dropping the whole response.
-      expect(modelHandler.output({ showThinking: false }, mockResponse)).toBe(
-        '<reasoning>just thinking</reasoning>',
-      );
-      // showThinking:true still surfaces the reasoning even when the answer is empty.
-      expect(modelHandler.output({ showThinking: true }, mockResponse)).toBe(
-        'Thinking: just thinking\n\n',
-      );
-    });
-
-    it('should return content verbatim for an unterminated <reasoning> tag (no data loss)', async () => {
-      const mockResponse = {
-        choices: [{ message: { content: '<reasoning>oops no closing tag, the answer is 42' } }],
-      };
-
-      expect(modelHandler.output({}, mockResponse)).toBe(
-        '<reasoning>oops no closing tag, the answer is 42',
-      );
-      expect(modelHandler.output({ showThinking: false }, mockResponse)).toBe(
-        '<reasoning>oops no closing tag, the answer is 42',
-      );
-    });
-
-    it('should only strip the leading <reasoning> block when showThinking is false, leaving later ones as answer content', async () => {
-      const mockResponse = {
-        choices: [
-          {
-            message: {
-              content:
-                '<reasoning>first</reasoning>answer with <reasoning>literal</reasoning> data',
-            },
-          },
-        ],
-      };
-
-      // Non-greedy match strips only the first block; subsequent ones are part of the answer.
-      expect(modelHandler.output({ showThinking: false }, mockResponse)).toBe(
-        'answer with <reasoning>literal</reasoning> data',
-      );
-    });
-
-    it('should not strip a mid-content <reasoning> block when showThinking is false (regex is start-anchored)', async () => {
-      const mockResponse = {
-        choices: [{ message: { content: 'The answer <reasoning>is</reasoning> here.' } }],
-      };
-
-      expect(modelHandler.output({ showThinking: false }, mockResponse)).toBe(
-        'The answer <reasoning>is</reasoning> here.',
-      );
-    });
-
-    it('should throw an error for API errors', async () => {
-      const mockErrorResponse = { error: 'API Error occurred' };
-      expect(() => modelHandler.output({}, mockErrorResponse)).toThrow(
-        'OpenAI API error: API Error occurred',
-      );
-    });
-
-    it('should return undefined for unrecognized formats', async () => {
-      const mockResponse = { something: 'else' };
-      const result = modelHandler.output({}, mockResponse);
-      expect(result).toBeUndefined();
-    });
-  });
-
-  describe('tokenUsage', () => {
-    it('should extract token usage from OpenAI response format', async () => {
-      const mockResponse = {
-        usage: {
-          prompt_tokens: 25,
-          completion_tokens: 75,
-          total_tokens: 100,
-        },
-      };
-
-      const result = modelHandler.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toEqual({
-        prompt: 25,
-        completion: 75,
-        total: 100,
-        numRequests: 1,
-      });
-    });
-
-    it('should handle string token counts', async () => {
-      const mockResponse = {
-        usage: {
-          prompt_tokens: '30',
-          completion_tokens: '60',
-          total_tokens: '90',
-        },
-      };
-
-      const result = modelHandler.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toEqual({
-        prompt: 30,
-        completion: 60,
-        total: 90,
-        numRequests: 1,
-      });
-    });
-
-    it('should surface reasoning and cached token details for parity with the OpenAI provider', async () => {
-      const mockResponse = {
-        usage: {
-          prompt_tokens: 19,
-          completion_tokens: 22,
-          total_tokens: 41,
-          completion_tokens_details: { reasoning_tokens: 12 },
-          prompt_tokens_details: { cached_tokens: 8 },
-        },
-      };
-
-      const result = modelHandler.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toEqual({
-        prompt: 19,
-        completion: 22,
-        total: 41,
-        numRequests: 1,
-        completionDetails: { reasoning: 12, cacheReadInputTokens: 8 },
-      });
-    });
-
-    it('should surface reasoning alone when no cached-token detail is present', async () => {
-      const result = modelHandler.tokenUsage!(
-        {
-          usage: {
-            prompt_tokens: 10,
-            completion_tokens: 20,
-            total_tokens: 30,
-            completion_tokens_details: { reasoning_tokens: 7 },
-          },
-        },
-        'Test prompt',
-      );
-      // No prompt_tokens_details => cacheReadInputTokens must be absent (not 0).
-      expect(result).toEqual({
-        prompt: 10,
-        completion: 20,
-        total: 30,
-        numRequests: 1,
-        completionDetails: { reasoning: 7 },
-      });
-    });
-
-    it('should surface cached input tokens alone when no reasoning detail is present', async () => {
-      const result = modelHandler.tokenUsage!(
-        {
-          usage: {
-            prompt_tokens: 10,
-            completion_tokens: 20,
-            total_tokens: 30,
-            prompt_tokens_details: { cached_tokens: 5 },
-          },
-        },
-        'Test prompt',
-      );
-      // No completion_tokens_details => reasoning must be absent.
-      expect(result).toEqual({
-        prompt: 10,
-        completion: 20,
-        total: 30,
-        numRequests: 1,
-        completionDetails: { cacheReadInputTokens: 5 },
-      });
-    });
-
-    it('should include reasoning:0 but drop cached_tokens:0 (asymmetric guards: !== undefined vs > 0)', async () => {
-      const result = modelHandler.tokenUsage!(
-        {
-          usage: {
-            prompt_tokens: 10,
-            completion_tokens: 20,
-            total_tokens: 30,
-            completion_tokens_details: { reasoning_tokens: 0 },
-            prompt_tokens_details: { cached_tokens: 0 },
-          },
-        },
-        'Test prompt',
-      );
-      // reasoning:0 is reported (guard is `!== undefined`); cached:0 is dropped (guard is `> 0`).
-      expect(result).toEqual({
-        prompt: 10,
-        completion: 20,
-        total: 30,
-        numRequests: 1,
-        completionDetails: { reasoning: 0 },
-      });
-    });
-
-    it('should omit completionDetails entirely when only cached_tokens:0 is present', async () => {
-      const result = modelHandler.tokenUsage!(
-        {
-          usage: {
-            prompt_tokens: 10,
-            completion_tokens: 20,
-            total_tokens: 30,
-            prompt_tokens_details: { cached_tokens: 0 },
-          },
-        },
-        'Test prompt',
-      );
-      // cached:0 dropped and no reasoning => no completionDetails key at all.
-      expect(result).toEqual({
-        prompt: 10,
-        completion: 20,
-        total: 30,
-        numRequests: 1,
-      });
-    });
-
-    it('should return undefined token counts when usage is not provided', async () => {
-      const mockResponse = {
-        choices: [
-          {
-            message: {
-              content: 'Response without usage info',
-            },
-          },
-        ],
-      };
-
-      const result = modelHandler.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toEqual({
-        prompt: undefined,
-        completion: undefined,
-        total: undefined,
-        numRequests: 1,
-      });
-    });
-  });
-});
-
-describe('BEDROCK_MODEL MISTRAL_LARGE_2407', () => {
-  const modelHandler = BEDROCK_MODEL.MISTRAL_LARGE_2407;
-
-  describe('params', () => {
-    it('should use the chat-completion request format without top_k', async () => {
-      const config = {
-        max_tokens: 200,
-        temperature: 0.7,
-        top_p: 0.9,
-        top_k: 50, // This should be ignored
-      };
-      const prompt = 'What is the capital of France?';
-      const stop = ['END'];
-
-      const params = await modelHandler.params(config, prompt, stop);
-
-      expect(params).toEqual({
-        messages: [{ role: 'user', content: prompt }],
-        stop,
-        max_tokens: 200,
-        temperature: 0.7,
-        top_p: 0.9,
-        // top_k should not be included
-      });
-      expect(params).not.toHaveProperty('top_k');
-    });
-
-    it('should use default values when config is not provided', async () => {
-      const config = {};
-      const prompt = 'Hello, how are you?';
-      const stop: string[] = [];
-
-      const params = await modelHandler.params(config, prompt, stop);
-
-      expect(params).toEqual({
-        messages: [{ role: 'user', content: prompt }],
-        max_tokens: 1024,
-        temperature: 0,
-        top_p: 1,
-      });
-      expect(params).not.toHaveProperty('top_k');
-    });
-  });
-
-  describe('output', () => {
-    it('should extract output from chat completion format', async () => {
-      const mockResponse = {
-        id: 'b8f7363d-4aed-42cf-879a-7a8db4f37be3',
-        object: 'chat.completion',
-        created: 1743034280,
-        model: 'mistral-large-2407',
-        choices: [
-          {
-            index: 0,
-            message: {
-              role: 'assistant',
-              content: 'This is a test response in chat completion format.',
-            },
-            finish_reason: 'stop',
-          },
-        ],
-      };
-
-      expect(modelHandler.output({}, mockResponse)).toBe(
-        'This is a test response in chat completion format.',
-      );
-    });
-
-    it('should return undefined for unrecognized formats', async () => {
-      const mockResponse = { something: 'else' };
-
-      const result = modelHandler.output({}, mockResponse);
-      expect(result).toBeUndefined();
-    });
-  });
-
-  describe('tokenUsage', () => {
-    it(
-      'should extract token usage from chat completion format',
-      createMistralUsageCheck(modelHandler),
-    );
-
-    it('should return undefined token counts when not provided by the API', async () => {
-      const mockResponse = createChatResponse('This is a test response');
-
-      const result = modelHandler.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toHaveProperty('prompt', undefined);
-      expect(result).toHaveProperty('completion', undefined);
-      expect(result).toHaveProperty('total', undefined);
-      expect(result).toHaveProperty('numRequests', 1);
-    });
-  });
-});
-
-describe('BEDROCK_MODEL MISTRAL_CHAT', () => {
-  const modelHandler = BEDROCK_MODEL.MISTRAL_CHAT;
-
-  it('should preserve structured chat prompts for newer Mistral models', async () => {
-    const prompt = JSON.stringify([
-      { role: 'system', content: 'You are helpful.' },
-      { role: 'user', content: 'Summarize this.' },
-    ]);
-
-    const params = await modelHandler.params({}, prompt, []);
-
-    expect(params).toEqual({
-      messages: [
-        { role: 'system', content: 'You are helpful.' },
-        { role: 'user', content: 'Summarize this.' },
-      ],
-      max_tokens: 1024,
-      temperature: 0,
-      top_p: 1,
-    });
-  });
-});
-
-describe('BEDROCK_MODEL DEEPSEEK', () => {
-  const modelHandler = BEDROCK_MODEL.DEEPSEEK;
-
-  describe('params', () => {
-    it('should wrap prompt with thinking tags', async () => {
-      const config = {
-        max_tokens: 1000,
-        temperature: 0.8,
-        top_p: 0.95,
-      };
-      const prompt = 'Solve this complex problem';
-
-      const params = await modelHandler.params(config, prompt);
-
-      expect(params).toEqual({
-        prompt: '\nSolve this complex problem\n<think>\n',
-        max_tokens: 1000,
-        temperature: 0.8,
-        top_p: 0.95,
-      });
-    });
-
-    it('should use default values when config is not provided', async () => {
-      const config = {};
-      const prompt = 'Test prompt';
-
-      const params = await modelHandler.params(config, prompt);
-
-      expect(params).toEqual({
-        prompt: '\nTest prompt\n<think>\n',
-        temperature: 0,
-        top_p: 1.0,
-      });
-    });
-
-    it('should respect environment variables', async () => {
-      mockProcessEnv({ AWS_BEDROCK_MAX_TOKENS: '2000' });
-      mockProcessEnv({ AWS_BEDROCK_TEMPERATURE: '0.5' });
-      mockProcessEnv({ AWS_BEDROCK_TOP_P: '0.9' });
-
-      const config = {};
-      const prompt = 'Test with env vars';
-
-      const params = await modelHandler.params(config, prompt);
-
-      expect(params).toEqual({
-        prompt: '\nTest with env vars\n<think>\n',
-        max_tokens: 2000,
-        temperature: 0.5,
-        top_p: 0.9,
-      });
-
-      mockProcessEnv({ AWS_BEDROCK_MAX_TOKENS: undefined });
-      mockProcessEnv({ AWS_BEDROCK_TEMPERATURE: undefined });
-      mockProcessEnv({ AWS_BEDROCK_TOP_P: undefined });
-    });
-  });
-
-  describe('output', () => {
-    it('should extract text from DeepSeek response with thinking', async () => {
-      const mockResponse = createThinkTaggedCompletionResponse();
-      const config = { showThinking: true };
-
-      const result = modelHandler.output(config, mockResponse);
-
-      expect(result).toBe('<think>Let me think about this problem...</think>\nThe answer is 42.');
-    });
-
-    it('should hide thinking when showThinking is false', async () => {
-      const mockResponse = createThinkTaggedCompletionResponse();
-      const config = { showThinking: false };
-
-      const result = modelHandler.output(config, mockResponse);
-
-      expect(result).toBe('The answer is 42.');
-    });
-
-    it('should return full response when no thinking tags present', async () => {
-      const mockResponse = {
-        choices: [
-          {
-            text: 'Direct response without thinking',
-          },
-        ],
-      };
-      const config = { showThinking: false };
-
-      const result = modelHandler.output(config, mockResponse);
-
-      expect(result).toBe('Direct response without thinking');
-    });
-
-    it('should handle error in response', async () => {
-      const mockResponse = {
-        error: 'API error occurred',
-      };
-
-      expect(() => modelHandler.output({}, mockResponse)).toThrow(
-        'DeepSeek API error: API error occurred',
-      );
-    });
-
-    it('should return undefined for unrecognized response format', async () => {
-      const mockResponse = { something: 'else' };
-      const result = modelHandler.output({}, mockResponse);
-      expect(result).toBeUndefined();
-    });
-  });
-
-  describe('tokenUsage', () => {
-    it('should extract token usage from DeepSeek response', async () => {
-      const mockResponse = {
-        usage: {
-          prompt_tokens: 30,
-          completion_tokens: 70,
-          total_tokens: 100,
-        },
-      };
-
-      const usage = modelHandler.tokenUsage(mockResponse, 'test');
-
-      expect(usage).toEqual({
-        prompt: 30,
-        completion: 70,
-        total: 100,
-        numRequests: 1,
-      });
-    });
-
-    it('should handle string token values', async () => {
-      const mockResponse = {
-        usage: {
-          prompt_tokens: '30',
-          completion_tokens: '70',
-          total_tokens: '100',
-        },
-      };
-
-      const usage = modelHandler.tokenUsage(mockResponse, 'test');
-
-      expect(usage).toEqual({
-        prompt: 30,
-        completion: 70,
-        total: 100,
-        numRequests: 1,
-      });
-    });
-
-    it('should return undefined values when token counts are not provided', async () => {
-      const mockResponse = {};
-
-      const usage = modelHandler.tokenUsage(mockResponse, 'test');
-
-      expect(usage).toEqual({
-        prompt: undefined,
-        completion: undefined,
-        total: undefined,
-        numRequests: 1,
-      });
-    });
-  });
-});
-
-describe('BEDROCK_MODEL DEEPSEEK_CHAT', () => {
-  const modelHandler = BEDROCK_MODEL.DEEPSEEK_CHAT;
-
-  describe('params', () => {
-    it('should use the chat-completion request format for V3 models', async () => {
-      const params = await modelHandler.params(
-        {
-          max_tokens: 1000,
-          temperature: 0.8,
-          top_p: 0.95,
-        },
-        'Solve this problem',
-        ['END'],
-      );
-
-      expect(params).toEqual({
-        messages: [{ role: 'user', content: 'Solve this problem' }],
-        max_tokens: 1000,
-        temperature: 0.8,
-        top_p: 0.95,
-        stop: ['END'],
-      });
-    });
-  });
-
-  describe('output', () => {
-    it('should extract output from chat completion format', async () => {
-      expect(
-        modelHandler.output(
-          {},
-          {
-            choices: [
-              {
-                message: {
-                  content: 'This is a V3 response.',
-                },
-              },
-            ],
-          },
-        ),
-      ).toBe('This is a V3 response.');
-    });
-  });
-
-  describe('tokenUsage', () => {
-    it('should extract token usage from usage objects', async () => {
-      expect(
-        modelHandler.tokenUsage!(
-          {
-            usage: {
-              prompt_tokens: 12,
-              completion_tokens: 18,
-              total_tokens: 30,
-            },
-          },
-          'prompt',
-        ),
-      ).toEqual({
-        prompt: 12,
-        completion: 18,
-        total: 30,
-        numRequests: 1,
-      });
-    });
-  });
-});
-
-describe('BEDROCK_MODEL token counting functionality', () => {
-  describe('MISTRAL model handler', () => {
-    const modelHandler = BEDROCK_MODEL.MISTRAL;
-
-    it('should extract token usage from API response when available', async () => {
-      const mockResponse = createCompletionUsage();
-
-      const result = modelHandler.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toEqual({
-        prompt: 25,
-        completion: 50,
-        total: 75,
-        numRequests: 1,
-      });
-    });
-
-    it('should handle string token counts', async () => {
-      const mockResponse = {
-        usage: {
-          prompt_tokens: '25',
-          completion_tokens: '50',
-          total_tokens: '75',
-        },
-      };
-
-      const result = modelHandler.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toEqual({
-        prompt: 25,
-        completion: 50,
-        total: 75,
-        numRequests: 1,
-      });
-    });
-
-    it('should prefer API-reported total_tokens when it differs from prompt + completion', async () => {
-      const mockResponse = {
-        usage: {
-          prompt_tokens: 25,
-          completion_tokens: 50,
-          total_tokens: 99,
-        },
-      };
-
-      const result = modelHandler.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toEqual({
-        prompt: 25,
-        completion: 50,
-        total: 99,
-        numRequests: 1,
-      });
-    });
-
-    it('should return undefined token counts when not provided by the API', async () => {
-      const mockResponse = {
-        outputs: [{ text: 'This is a generated response' }],
-      };
-
-      const result = modelHandler.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toHaveProperty('prompt', undefined);
-      expect(result).toHaveProperty('completion', undefined);
-      expect(result).toHaveProperty('total', undefined);
-      expect(result).toHaveProperty('numRequests', 1);
-    });
-  });
-
-  describe('MISTRAL_LARGE_2407 model handler', () => {
-    const modelHandler = BEDROCK_MODEL.MISTRAL_LARGE_2407;
-
-    it(
-      'should extract token usage from chat completion format',
-      createMistralUsageCheck(modelHandler),
-    );
-
-    it('should handle string token counts', async () => {
-      const mockResponse = {
-        prompt_tokens: '30',
-        completion_tokens: '45',
-      };
-
-      const result = modelHandler.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toEqual({
-        prompt: 30,
-        completion: 45,
-        total: 75, // 30 + 45 = 75, not "3045"
-        numRequests: 1,
-      });
-    });
-
-    it('should prefer API-reported total_tokens when chat completion totals differ', async () => {
-      const mockResponse = {
-        usage: {
-          prompt_tokens: 30,
-          completion_tokens: 45,
-          total_tokens: 101,
-        },
-      };
-
-      const result = modelHandler.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toEqual({
-        prompt: 30,
-        completion: 45,
-        total: 101,
-        numRequests: 1,
-      });
-    });
-
-    it('should return undefined token counts when not provided by the API', async () => {
-      const mockResponse = createChatResponse('This is a test response');
-
-      const result = modelHandler.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toHaveProperty('prompt', undefined);
-      expect(result).toHaveProperty('completion', undefined);
-      expect(result).toHaveProperty('total', undefined);
-      expect(result).toHaveProperty('numRequests', 1);
-    });
-  });
-
-  describe('Llama model handler', () => {
-    it('should extract token usage from Llama response', async () => {
-      const mockResponse = {
-        generation: 'Test response',
-        prompt_token_count: 10,
-        generation_token_count: 20,
-      };
-
-      const handler = getLlamaModelHandler(LlamaVersion.V3);
-      const result = handler.tokenUsage!(mockResponse, 'Test prompt');
-
-      expect(result).toEqual({
-        prompt: 10,
-        completion: 20,
-        total: 30,
-        numRequests: 1,
-      });
-    });
-
-    it('should handle string token counts', async () => {
-      const mockResponse = {
-        generation: 'Test response',
-        prompt_token_count: '10',
-        generation_token_count: '20',
-      };
-
-      const handler = getLlamaModelHandler(LlamaVersion.V3);
-      const result = handler.tokenUsage!(mockResponse, 'Test prompt');
-
-      expect(result).toEqual({
-        prompt: 10,
-        completion: 20,
-        total: 30,
-        numRequests: 1,
-      });
-    });
-  });
-
-  describe('Claude model handlers', () => {
-    it('should handle new-style token fields in Claude Messages', async () => {
-      const mockResponse = {
-        usage: {
-          input_tokens: 15,
-          output_tokens: 25,
-        },
-      };
-
-      const result = BEDROCK_MODEL.CLAUDE_MESSAGES.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toEqual({
-        prompt: 15,
-        completion: 25,
-        total: 40,
-        numRequests: 1,
-      });
-    });
-
-    it('counts cached prompt tokens and reports the cache breakdown', async () => {
-      // The hand-rolled reader counted only input_tokens, so a cached prompt reported 100
-      // instead of 1200 — while calculateBedrockInvokeModelCost billed from the very same
-      // cache fields, leaving cost and usage disagreeing about one response.
-      const result = BEDROCK_MODEL.CLAUDE_MESSAGES.tokenUsage!(
-        {
-          usage: {
-            input_tokens: 100,
-            cache_read_input_tokens: 900,
-            cache_creation_input_tokens: 200,
-            output_tokens: 50,
-          },
-        },
-        'Test prompt',
-      );
-      expect(result).toEqual({
-        prompt: 1200,
-        completion: 50,
-        total: 1250,
-        numRequests: 1,
-        completionDetails: { cacheReadInputTokens: 900, cacheCreationInputTokens: 200 },
-      });
-    });
-
-    it('reports Claude thinking tokens as reasoning', async () => {
-      const result = BEDROCK_MODEL.CLAUDE_MESSAGES.tokenUsage!(
-        {
-          usage: {
-            input_tokens: 10,
-            output_tokens: 50,
-            output_tokens_details: { thinking_tokens: 30 },
-          },
-        },
-        'Test prompt',
-      );
-      expect(result.completionDetails).toEqual({ reasoning: 30 });
-    });
-
-    it('still accepts the alternate prompt_tokens/completion_tokens names', async () => {
-      const result = BEDROCK_MODEL.CLAUDE_MESSAGES.tokenUsage!(
-        { usage: { prompt_tokens: 15, completion_tokens: 25 } },
-        'Test prompt',
-      );
-      expect(result).toEqual({ prompt: 15, completion: 25, total: 40, numRequests: 1 });
-    });
-
-    it('treats a zero input_tokens count as zero rather than missing', async () => {
-      const result = BEDROCK_MODEL.CLAUDE_MESSAGES.tokenUsage!(
-        { usage: { input_tokens: 0, output_tokens: 7 } },
-        'Test prompt',
-      );
-      expect(result.prompt).toBe(0);
-      expect(result.total).toBe(7);
-    });
-
-    it('should handle string token counts in Claude Messages', async () => {
-      const mockResponse = {
-        usage: {
-          input_tokens: '15',
-          output_tokens: '25',
-        },
-      };
-
-      const result = BEDROCK_MODEL.CLAUDE_MESSAGES.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toEqual({
-        prompt: 15,
-        completion: 25,
-        total: 40,
-        numRequests: 1,
-      });
-    });
-
-    it('should handle old-style token fields in Claude Completion', async () => {
-      const mockResponse = {
-        usage: {
-          prompt_tokens: 20,
-          completion_tokens: 30,
-          total_tokens: 50,
-        },
-      };
-
-      const result = BEDROCK_MODEL.CLAUDE_COMPLETION.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toEqual({
-        prompt: 20,
-        completion: 30,
-        total: 50,
-        numRequests: 1,
-      });
-    });
-
-    it('should handle string token counts in Claude Completion', async () => {
-      const mockResponse = {
-        usage: {
-          prompt_tokens: '20',
-          completion_tokens: '30',
-          total_tokens: '50',
-        },
-      };
-
-      const result = BEDROCK_MODEL.CLAUDE_COMPLETION.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toEqual({
-        prompt: 20,
-        completion: 30,
-        total: 50,
-        numRequests: 1,
-      });
-    });
-  });
-
-  describe('AMAZON_NOVA model handler', () => {
-    it('should handle numeric token counts', async () => {
-      const mockResponse = {
-        usage: {
-          inputTokens: 100,
-          outputTokens: 200,
-          totalTokens: 300,
-        },
-      };
-
-      const result = BEDROCK_MODEL.AMAZON_NOVA.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toEqual({
-        prompt: 100,
-        completion: 200,
-        total: 300,
-        numRequests: 1,
-      });
-    });
-
-    it('should handle string token counts', async () => {
-      const mockResponse = {
-        usage: {
-          inputTokens: '113',
-          outputTokens: '335',
-          totalTokens: '448',
-        },
-      };
-
-      const result = BEDROCK_MODEL.AMAZON_NOVA.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toEqual({
-        prompt: 113,
-        completion: 335,
-        total: 448, // 113 + 335 = 448, not "113335"
-        numRequests: 1,
-      });
-    });
-  });
-
-  describe('COHERE model handlers', () => {
-    it('should handle numeric token counts in COHERE_COMMAND', async () => {
-      const mockResponse = {
-        meta: {
-          billed_units: {
-            input_tokens: 50,
-            output_tokens: 100,
-          },
-        },
-      };
-
-      const result = BEDROCK_MODEL.COHERE_COMMAND.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toEqual({
-        prompt: 50,
-        completion: 100,
-        total: 150,
-        numRequests: 1,
-      });
-    });
-
-    it('should handle string token counts in COHERE_COMMAND', async () => {
-      const mockResponse = {
-        meta: {
-          billed_units: {
-            input_tokens: '50',
-            output_tokens: '100',
-          },
-        },
-      };
-
-      const result = BEDROCK_MODEL.COHERE_COMMAND.tokenUsage!(mockResponse, 'Test prompt');
-      expect(result).toEqual({
-        prompt: 50,
-        completion: 100,
-        total: 150, // 50 + 100 = 150, not "50100"
-        numRequests: 1,
-      });
-    });
-  });
-});
-
-it.each([
-  'AMAZON_NOVA',
-  'AMAZON_NOVA_2',
-  'COHERE_COMMAND',
-  'COHERE_COMMAND_R',
-  'CLAUDE_COMPLETION',
-  'CLAUDE_MESSAGES',
-  'DEEPSEEK',
-  'OPENAI',
-  'MISTRAL_CHAT',
-  'LLAMA2',
-] as const)('keeps missing usage fresh and explicit for %s', (model) => {
-  const handler = BEDROCK_MODEL[model].tokenUsage!;
-  const result = handler({}, 'prompt');
-  expect(Reflect.ownKeys(result)).toEqual(['prompt', 'completion', 'total', 'numRequests']);
-  expect(result).toEqual({
-    prompt: undefined,
-    completion: undefined,
-    total: undefined,
-    numRequests: 1,
-  });
-  expect(handler({}, 'prompt')).not.toBe(result);
-});
-
-it('keeps independently replaceable Bedrock token callbacks', () => {
-  expect(BEDROCK_MODEL.AMAZON_NOVA.tokenUsage).not.toBe(BEDROCK_MODEL.AMAZON_NOVA_2.tokenUsage);
-  expect(BEDROCK_MODEL.COHERE_COMMAND.tokenUsage).not.toBe(
-    BEDROCK_MODEL.COHERE_COMMAND_R.tokenUsage,
-  );
-});
-
-describe('AWS_BEDROCK_MODELS mapping', () => {
-  it.each(['fable-5-1', 'mythos-5-1', 'fable-5-2', 'mythos-5-2'])(
-    'maps %s US and global profiles and rejects the bare ID',
-    (model) => {
-      for (const prefix of ['us.', 'global.']) {
-        const id = `${prefix}anthropic.claude-${model}`;
-        expect(AWS_BEDROCK_MODELS[id]).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-        expect(getHandlerForModel(id)).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-      }
-      expect(() => getHandlerForModel(`anthropic.claude-${model}`)).toThrow(
-        'requires a cross-region inference profile',
-      );
-      expect(AWS_BEDROCK_MODELS[`eu.anthropic.claude-${model}`]).toBeUndefined();
-    },
-  );
-
-  it('maps Fable to Runtime and keeps Messages-only Mythos out of the registry', () => {
-    expect(AWS_BEDROCK_MODELS['anthropic.claude-fable-5']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(AWS_BEDROCK_MODELS['us.anthropic.claude-fable-5']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(AWS_BEDROCK_MODELS['eu.anthropic.claude-fable-5']).toBeUndefined();
-    expect(AWS_BEDROCK_MODELS['global.anthropic.claude-fable-5']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['anthropic.claude-mythos-5']).toBeUndefined();
-    // Grok 4.6 is served natively only through its inference profiles; the bare id has no
-    // on-demand throughput and is handled by the mantle Responses path instead.
-    expect(getHandlerForModel('us.xai.grok-4.6')).toBe(BEDROCK_MODEL.OPENAI_COMPAT);
-    expect(getHandlerForModel('global.xai.grok-4.6')).toBe(BEDROCK_MODEL.OPENAI_COMPAT);
-    expect(() => getHandlerForModel('xai.grok-4.6')).toThrow(/inference profile/);
-    expect(() => getHandlerForModel('us.xai.grok-4.3')).toThrow(/inference profile/);
-
-    expect(getHandlerForModel('anthropic.claude-fable-5')).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(() => getHandlerForModel('anthropic.claude-mythos-5')).toThrow(/Anthropic Messages API/);
-    expect(() => getHandlerForModel('us.anthropic.claude-mythos-5')).toThrow(
-      /Anthropic Messages API/,
-    );
-  });
-
-  it('maps Claude Opus 5 across its Runtime inference profiles', () => {
-    expect(AWS_BEDROCK_MODELS['anthropic.claude-opus-5']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(AWS_BEDROCK_MODELS['us.anthropic.claude-opus-5']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(AWS_BEDROCK_MODELS['eu.anthropic.claude-opus-5']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(AWS_BEDROCK_MODELS['au.anthropic.claude-opus-5']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(AWS_BEDROCK_MODELS['global.anthropic.claude-opus-5']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['jp.anthropic.claude-opus-5']).toBeUndefined();
-    expect(getHandlerForModel('anthropic.claude-opus-5')).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(getHandlerForModel('us.anthropic.claude-opus-5')).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-  });
-
-  it('maps Claude Opus 5.5 across the base and regional inference profiles', () => {
-    // Verified via `aws bedrock list-inference-profiles` (2026-09-23): Opus 5.5 exposes
-    // base + us./eu./jp./au./global.
-    for (const id of [
-      'anthropic.claude-opus-5-5',
-      'us.anthropic.claude-opus-5-5',
-      'eu.anthropic.claude-opus-5-5',
-      'jp.anthropic.claude-opus-5-5',
-      'au.anthropic.claude-opus-5-5',
-      'global.anthropic.claude-opus-5-5',
-    ]) {
-      expect(AWS_BEDROCK_MODELS[id]).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-      expect(getHandlerForModel(id)).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    }
-  });
-
-  it('maps Claude Sonnet 5.5 across the base and global inference profiles', () => {
-    for (const id of ['anthropic.claude-sonnet-5-5', 'global.anthropic.claude-sonnet-5-5']) {
-      expect(AWS_BEDROCK_MODELS[id]).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-      expect(getHandlerForModel(id)).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    }
-    expect(getHandlerForModel('us.anthropic.claude-sonnet-5-5')).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-  });
-
-  it('maps Claude Sonnet 5 across the base and regional inference profiles', () => {
-    // Sonnet 5 exposes base + us./eu./au./global.
-    expect(AWS_BEDROCK_MODELS['anthropic.claude-sonnet-5']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(AWS_BEDROCK_MODELS['us.anthropic.claude-sonnet-5']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(AWS_BEDROCK_MODELS['eu.anthropic.claude-sonnet-5']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(AWS_BEDROCK_MODELS['au.anthropic.claude-sonnet-5']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(AWS_BEDROCK_MODELS['global.anthropic.claude-sonnet-5']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(getHandlerForModel('us.anthropic.claude-sonnet-5')).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-  });
-
-  it('should have the correct model mappings', async () => {
-    expect(AWS_BEDROCK_MODELS['anthropic.claude-3-5-sonnet-20241022-v2:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['us.anthropic.claude-3-5-sonnet-20241022-v2:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['anthropic.claude-3-7-sonnet-20250219-v1:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['us.anthropic.claude-3-7-sonnet-20250219-v1:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['eu.anthropic.claude-3-7-sonnet-20250219-v1:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['meta.llama3-1-405b-instruct-v1:0']).toBe(BEDROCK_MODEL.LLAMA3_1);
-    expect(AWS_BEDROCK_MODELS['meta.llama3-3-70b-instruct-v1:0']).toBe(BEDROCK_MODEL.LLAMA3_3);
-    expect(AWS_BEDROCK_MODELS['mistral.mistral-large-2407-v1:0']).toBe(
-      BEDROCK_MODEL.MISTRAL_LARGE_2407,
-    );
-    expect(AWS_BEDROCK_MODELS['meta.llama4-scout-17b-instruct-v1:0']).toBe(BEDROCK_MODEL.LLAMA4);
-    expect(AWS_BEDROCK_MODELS['meta.llama4-maverick-17b-instruct-v1:0']).toBe(BEDROCK_MODEL.LLAMA4);
-    expect(AWS_BEDROCK_MODELS['us.meta.llama4-scout-17b-instruct-v1:0']).toBe(BEDROCK_MODEL.LLAMA4);
-    expect(AWS_BEDROCK_MODELS['us.meta.llama4-maverick-17b-instruct-v1:0']).toBe(
-      BEDROCK_MODEL.LLAMA4,
-    );
-  });
-
-  it('should support newer model IDs via region prefixes', async () => {
-    [
-      'us.meta.llama3-2-3b-instruct-v1:0',
-      'eu.meta.llama3-2-3b-instruct-v1:0',
-      'us.anthropic.claude-3-7-sonnet-20250219-v1:0',
-      'us.meta.llama4-scout-17b-instruct-v1:0',
-      'eu.meta.llama4-maverick-17b-instruct-v1:0',
-    ].forEach((modelId) => {
-      // Check if the model starts with a region prefix
-      const baseModelId = modelId.split('.').slice(1).join('.');
-
-      // Check if there's a match for the base model
-      const handler =
-        AWS_BEDROCK_MODELS[baseModelId] ||
-        (baseModelId.startsWith('meta.llama3-2') ? BEDROCK_MODEL.LLAMA3_2 : null) ||
-        (baseModelId.startsWith('meta.llama4') ? BEDROCK_MODEL.LLAMA4 : null) ||
-        (baseModelId.startsWith('anthropic.claude') ? BEDROCK_MODEL.CLAUDE_MESSAGES : null);
-
-      expect(handler).toBeTruthy();
-    });
-  });
-
-  it('should map DeepSeek models correctly', async () => {
-    expect(AWS_BEDROCK_MODELS['deepseek.r1-v1:0']).toBe(BEDROCK_MODEL.DEEPSEEK);
-    expect(AWS_BEDROCK_MODELS['deepseek.v3-v1:0']).toBe(BEDROCK_MODEL.DEEPSEEK_CHAT);
-    expect(AWS_BEDROCK_MODELS['deepseek.v3.2']).toBe(BEDROCK_MODEL.DEEPSEEK_CHAT);
-    expect(AWS_BEDROCK_MODELS['us.deepseek.r1-v1:0']).toBe(BEDROCK_MODEL.DEEPSEEK);
-  });
-
-  it('should map newer Mistral models correctly', async () => {
-    [
-      'mistral.devstral-2-123b',
-      'mistral.magistral-small-2509',
-      'mistral.ministral-3-14b-instruct',
-      'mistral.ministral-3-8b-instruct',
-      'mistral.ministral-3-3b-instruct',
-      'mistral.mistral-large-3-675b-instruct',
-      'mistral.pixtral-large-2502-v1:0',
-      'mistral.voxtral-mini-3b-2507',
-      'mistral.voxtral-small-24b-2507',
-      'us.mistral.pixtral-large-2502-v1:0',
-      'eu.mistral.pixtral-large-2502-v1:0',
-    ].forEach((modelId) => {
-      expect(AWS_BEDROCK_MODELS[modelId]).toBe(BEDROCK_MODEL.MISTRAL_CHAT);
-    });
-  });
-
-  it('should map OpenAI models correctly', async () => {
-    expect(AWS_BEDROCK_MODELS['openai.gpt-oss-120b-1:0']).toBe(BEDROCK_MODEL.OPENAI);
-    expect(AWS_BEDROCK_MODELS['openai.gpt-oss-20b-1:0']).toBe(BEDROCK_MODEL.OPENAI);
-    expect(AWS_BEDROCK_MODELS['openai.gpt-oss-safeguard-120b']).toBe(BEDROCK_MODEL.OPENAI);
-    expect(AWS_BEDROCK_MODELS['openai.gpt-oss-safeguard-20b']).toBe(BEDROCK_MODEL.OPENAI);
-  });
-
-  it('should not register frontier gpt-5.x models for the InvokeModel path', async () => {
-    // Frontier models are served via the OpenAI-compatible Responses API, not InvokeModel,
-    // so they must not appear in the InvokeModel model map.
-    expect(AWS_BEDROCK_MODELS['openai.gpt-5.5']).toBeUndefined();
-    expect(AWS_BEDROCK_MODELS['openai.gpt-5.4']).toBeUndefined();
-    expect(AWS_BEDROCK_MODELS['openai.gpt-5.6-sol']).toBeUndefined();
-    expect(AWS_BEDROCK_MODELS['openai.gpt-5.6-terra']).toBeUndefined();
-    expect(AWS_BEDROCK_MODELS['openai.gpt-5.6-luna']).toBeUndefined();
-  });
-
-  describe('getHandlerForModel OpenAI routing', () => {
-    it('should resolve versioned gpt-oss runtime ids to the InvokeModel OpenAI handler', () => {
-      expect(getHandlerForModel('openai.gpt-oss-120b-1:0')).toBe(BEDROCK_MODEL.OPENAI);
-      expect(getHandlerForModel('openai.gpt-oss-20b-1:0')).toBe(BEDROCK_MODEL.OPENAI);
-      // Registered bare safeguard ids resolve via the exact-match lookup.
-      expect(getHandlerForModel('openai.gpt-oss-safeguard-120b')).toBe(BEDROCK_MODEL.OPENAI);
-    });
-
-    it('should reject the bare Mantle gpt-oss id instead of sending it to InvokeModel', () => {
-      // `openai.gpt-oss-120b` (no version suffix) is the Bedrock Mantle id; the bedrock:
-      // provider uses the InvokeModel runtime API, so it must reject it with the runtime id.
-      expect(() => getHandlerForModel('openai.gpt-oss-120b')).toThrow(/Mantle id/);
-      expect(() => getHandlerForModel('openai.gpt-oss-120b')).toThrow(/openai\.gpt-oss-120b-1:0/);
-      expect(() => getHandlerForModel('openai.gpt-oss-20b')).toThrow(/Mantle id/);
-    });
-
-    it('should throw a clear error for frontier gpt-5.x ids on the InvokeModel path', () => {
-      // Frontier models are routed to the Responses provider before reaching this handler;
-      // a direct/forced InvokeModel resolution should explain that rather than silently try.
-      expect(() => getHandlerForModel('openai.gpt-5.5')).toThrow(/Responses API/);
-      expect(() => getHandlerForModel('openai.gpt-5.4')).toThrow(/Responses API/);
-      expect(() => getHandlerForModel('openai.gpt-5.6-sol')).toThrow(/Responses API/);
-      expect(() => getHandlerForModel('openai.gpt-5.6-terra')).toThrow(/Responses API/);
-      expect(() => getHandlerForModel('openai.gpt-5.6-luna')).toThrow(/Responses API/);
-    });
-
-    it('should suggest the bare frontier id when a region/geo-prefixed frontier id is forced down InvokeModel', () => {
-      // AWS offers no Geo/Global inference profiles for the frontier models; the error should
-      // point at the supported bare id rather than echo the invalid prefixed one.
-      expect(() => getHandlerForModel('us.openai.gpt-5.5')).toThrow(/bedrock:openai\.gpt-5\.5/);
-      expect(() => getHandlerForModel('global.openai.gpt-5.4')).toThrow(/bedrock:openai\.gpt-5\.4/);
-    });
-
-    it('should still throw for genuinely unknown models', () => {
-      expect(() => getHandlerForModel('totally.unknown-model')).toThrow(
-        'Unknown Amazon Bedrock model',
-      );
-    });
-  });
-
-  it('lists the Canada Nova Lite inference profile and omits unlisted Nova profiles', () => {
-    expect(AWS_BEDROCK_MODELS['ca.amazon.nova-lite-v1:0']).toBe(BEDROCK_MODEL.AMAZON_NOVA);
-    for (const id of [
-      'apac.amazon.nova-micro-v1:0',
-      'apac.amazon.nova-2-lite-v1:0',
-      'apac.amazon.nova-premier-v1:0',
-      'eu.amazon.nova-premier-v1:0',
-    ]) {
-      expect(AWS_BEDROCK_MODELS[id]).toBeUndefined();
-    }
-  });
-
-  it('should map APAC regional models correctly', async () => {
-    expect(AWS_BEDROCK_MODELS['apac.amazon.nova-lite-v1:0']).toBe(BEDROCK_MODEL.AMAZON_NOVA);
-    expect(AWS_BEDROCK_MODELS['apac.amazon.nova-pro-v1:0']).toBe(BEDROCK_MODEL.AMAZON_NOVA);
-    expect(AWS_BEDROCK_MODELS['apac.anthropic.claude-3-5-sonnet-20240620-v1:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['apac.anthropic.claude-3-haiku-20240307-v1:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['apac.anthropic.claude-opus-4-1-20250805-v1:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['apac.meta.llama4-scout-17b-instruct-v1:0']).toBe(
-      BEDROCK_MODEL.LLAMA4,
-    );
-    expect(AWS_BEDROCK_MODELS['apac.meta.llama4-maverick-17b-instruct-v1:0']).toBe(
-      BEDROCK_MODEL.LLAMA4,
-    );
-  });
-
-  it('should map EU regional models correctly', async () => {
-    expect(AWS_BEDROCK_MODELS['eu.amazon.nova-lite-v1:0']).toBe(BEDROCK_MODEL.AMAZON_NOVA);
-    expect(AWS_BEDROCK_MODELS['eu.amazon.nova-micro-v1:0']).toBe(BEDROCK_MODEL.AMAZON_NOVA);
-    expect(AWS_BEDROCK_MODELS['eu.amazon.nova-pro-v1:0']).toBe(BEDROCK_MODEL.AMAZON_NOVA);
-    expect(AWS_BEDROCK_MODELS['eu.anthropic.claude-3-5-sonnet-20240620-v1:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['eu.anthropic.claude-3-7-sonnet-20250219-v1:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['eu.anthropic.claude-3-haiku-20240307-v1:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['eu.anthropic.claude-opus-4-1-20250805-v1:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['eu.meta.llama3-2-1b-instruct-v1:0']).toBe(BEDROCK_MODEL.LLAMA3_2);
-    expect(AWS_BEDROCK_MODELS['eu.meta.llama3-2-3b-instruct-v1:0']).toBe(BEDROCK_MODEL.LLAMA3_2);
-    expect(AWS_BEDROCK_MODELS['eu.meta.llama4-scout-17b-instruct-v1:0']).toBe(BEDROCK_MODEL.LLAMA4);
-    expect(AWS_BEDROCK_MODELS['eu.meta.llama4-maverick-17b-instruct-v1:0']).toBe(
-      BEDROCK_MODEL.LLAMA4,
-    );
-  });
-
-  it('should map US regional models correctly', async () => {
-    expect(AWS_BEDROCK_MODELS['us.amazon.nova-lite-v1:0']).toBe(BEDROCK_MODEL.AMAZON_NOVA);
-    expect(AWS_BEDROCK_MODELS['us.amazon.nova-micro-v1:0']).toBe(BEDROCK_MODEL.AMAZON_NOVA);
-    expect(AWS_BEDROCK_MODELS['us.amazon.nova-pro-v1:0']).toBe(BEDROCK_MODEL.AMAZON_NOVA);
-    expect(AWS_BEDROCK_MODELS['us.amazon.nova-premier-v1:0']).toBe(BEDROCK_MODEL.AMAZON_NOVA);
-    // Withdrawn from Bedrock in every commercial region; deregistered so it raises
-    // "Unknown Amazon Bedrock model" instead of silently hitting the Claude catch-all.
-    expect(AWS_BEDROCK_MODELS['us.anthropic.claude-3-5-haiku-20241022-v1:0']).toBeUndefined();
-    expect(AWS_BEDROCK_MODELS['us.anthropic.claude-3-5-sonnet-20240620-v1:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['us.anthropic.claude-3-5-sonnet-20241022-v2:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['us.anthropic.claude-3-7-sonnet-20250219-v1:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['us.anthropic.claude-3-haiku-20240307-v1:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['us.anthropic.claude-opus-4-1-20250805-v1:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['us.deepseek.r1-v1:0']).toBe(BEDROCK_MODEL.DEEPSEEK);
-    expect(AWS_BEDROCK_MODELS['us.meta.llama3-1-405b-instruct-v1:0']).toBe(BEDROCK_MODEL.LLAMA3_1);
-    expect(AWS_BEDROCK_MODELS['us.meta.llama3-1-70b-instruct-v1:0']).toBe(BEDROCK_MODEL.LLAMA3_1);
-    expect(AWS_BEDROCK_MODELS['us.meta.llama3-1-8b-instruct-v1:0']).toBe(BEDROCK_MODEL.LLAMA3_1);
-    expect(AWS_BEDROCK_MODELS['us.meta.llama3-2-11b-instruct-v1:0']).toBe(BEDROCK_MODEL.LLAMA3_2);
-    expect(AWS_BEDROCK_MODELS['us.meta.llama3-2-1b-instruct-v1:0']).toBe(BEDROCK_MODEL.LLAMA3_2);
-    expect(AWS_BEDROCK_MODELS['us.meta.llama3-2-3b-instruct-v1:0']).toBe(BEDROCK_MODEL.LLAMA3_2);
-    expect(AWS_BEDROCK_MODELS['us.meta.llama3-2-90b-instruct-v1:0']).toBe(BEDROCK_MODEL.LLAMA3_2);
-    expect(AWS_BEDROCK_MODELS['us.meta.llama3-3-70b-instruct-v1:0']).toBe(BEDROCK_MODEL.LLAMA3_3);
-    expect(AWS_BEDROCK_MODELS['us.meta.llama4-scout-17b-instruct-v1:0']).toBe(BEDROCK_MODEL.LLAMA4);
-    expect(AWS_BEDROCK_MODELS['us.meta.llama4-maverick-17b-instruct-v1:0']).toBe(
-      BEDROCK_MODEL.LLAMA4,
-    );
-  });
-
-  it('should map US Gov Cloud models correctly', async () => {
-    expect(AWS_BEDROCK_MODELS['us-gov.anthropic.claude-3-5-sonnet-20240620-v1:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['us-gov.anthropic.claude-3-haiku-20240307-v1:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-  });
-
-  it('does not list models that are EOL on Bedrock (removed from all regions)', () => {
-    // Verified via `aws bedrock list-foundation-models` across all commercial regions: these
-    // are no longer offered anywhere, so they must not appear in the supported-models list.
-    // (Claude 3.5/3.7 Sonnet are intentionally kept — still offered in APAC regions.)
-    for (const id of RETIRED_BEDROCK_MODEL_IDS) {
-      expect(AWS_BEDROCK_MODELS[id]).toBeUndefined();
-    }
-  });
-
-  it.each(RETIRED_BEDROCK_MODEL_IDS)('rejects retired direct model id %s', (modelName) => {
-    expect(() => getHandlerForModel(modelName)).toThrow(
-      `Unknown Amazon Bedrock model: ${modelName}`,
-    );
-  });
-
-  it.each([
-    'arn:aws:bedrock:us-east-2:123456789012:inference-profile/eu.anthropic.claude-3-5-haiku-20241022-v1:0',
-    'arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-3-opus-20240229-v1:0',
-    'arn:aws-us-gov:bedrock:us-gov-west-1:123456789012:inference-profile/us-gov.anthropic.claude-3-5-haiku-20241022-v1:0',
-  ])('rejects a retired model named by its ARN (%s)', (modelName) => {
-    expect(() => getHandlerForModel(modelName, { inferenceModelType: 'claude' })).toThrow(
-      `Unknown Amazon Bedrock model: ${modelName}`,
-    );
-  });
-
-  it('allows application inference profiles without inferring their underlying model', () => {
-    const modelArn =
-      'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123xyz789';
-    expect(getHandlerForModel(modelArn, { inferenceModelType: 'claude' })).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-  });
-
-  it.each(RETIRED_BEDROCK_MODEL_IDS)(
-    'rejects retired model id %s under every inference profile prefix',
-    (modelName) => {
-      for (const prefix of [
-        'us.',
-        'us-gov.',
-        'eu.',
-        'apac.',
-        'global.',
-        'jp.',
-        'au.',
-        'ca.',
-        'in.',
-      ]) {
-        expect(() => getHandlerForModel(`${prefix}${modelName}`)).toThrow(
-          `Unknown Amazon Bedrock model: ${prefix}${modelName}`,
-        );
-      }
-    },
-  );
-
-  it('keeps Claude 3.5/3.7 Sonnet (still offered in APAC regions)', () => {
-    expect(AWS_BEDROCK_MODELS['anthropic.claude-3-5-sonnet-20240620-v1:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['anthropic.claude-3-5-sonnet-20241022-v2:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-    expect(AWS_BEDROCK_MODELS['anthropic.claude-3-7-sonnet-20250219-v1:0']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-  });
-
-  it('should map Claude Opus 4.7 models correctly', async () => {
-    // Base model ID (no -v1 suffix for 4.7+).
-    expect(AWS_BEDROCK_MODELS['anthropic.claude-opus-4-7']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-
-    // Cross-region inference profiles (verified via the AWS model card).
-    // Opus 4.7 uses `jp.`/`au.`/`global.` instead of the older `apac.` prefix.
-    expect(AWS_BEDROCK_MODELS['us.anthropic.claude-opus-4-7']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(AWS_BEDROCK_MODELS['eu.anthropic.claude-opus-4-7']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(AWS_BEDROCK_MODELS['jp.anthropic.claude-opus-4-7']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(AWS_BEDROCK_MODELS['au.anthropic.claude-opus-4-7']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(AWS_BEDROCK_MODELS['global.anthropic.claude-opus-4-7']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-
-    // Sanity check: the -v1 suffix variant (which Anthropic/AWS docs do not publish) is NOT
-    // registered. Regressing this would silently route requests through the generic fallback.
-    expect(AWS_BEDROCK_MODELS['anthropic.claude-opus-4-7-v1']).toBeUndefined();
-  });
-
-  it('should map Claude Opus 4.8 models correctly', async () => {
-    // Base model ID (no -v1 suffix, mirroring Opus 4.7).
-    expect(AWS_BEDROCK_MODELS['anthropic.claude-opus-4-8']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-
-    // Cross-region inference profiles mirror the Opus 4.7 set
-    // (`us.`/`eu.`/`jp.`/`au.`/`global.`, with no older `apac.` prefix).
-    expect(AWS_BEDROCK_MODELS['us.anthropic.claude-opus-4-8']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(AWS_BEDROCK_MODELS['eu.anthropic.claude-opus-4-8']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(AWS_BEDROCK_MODELS['jp.anthropic.claude-opus-4-8']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(AWS_BEDROCK_MODELS['au.anthropic.claude-opus-4-8']).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    expect(AWS_BEDROCK_MODELS['global.anthropic.claude-opus-4-8']).toBe(
-      BEDROCK_MODEL.CLAUDE_MESSAGES,
-    );
-
-    // Sanity check: the -v1 suffix variant is NOT registered.
-    expect(AWS_BEDROCK_MODELS['anthropic.claude-opus-4-8-v1']).toBeUndefined();
-  });
-
-  it('should map Nova 2 models correctly', async () => {
-    // Base model ID
-    expect(AWS_BEDROCK_MODELS['amazon.nova-2-lite-v1:0']).toBe(BEDROCK_MODEL.AMAZON_NOVA_2);
-
-    // Regional model IDs
-    expect(AWS_BEDROCK_MODELS['us.amazon.nova-2-lite-v1:0']).toBe(BEDROCK_MODEL.AMAZON_NOVA_2);
-    expect(AWS_BEDROCK_MODELS['eu.amazon.nova-2-lite-v1:0']).toBe(BEDROCK_MODEL.AMAZON_NOVA_2);
-    expect(AWS_BEDROCK_MODELS['jp.amazon.nova-2-lite-v1:0']).toBe(BEDROCK_MODEL.AMAZON_NOVA_2);
-
-    // Global cross-region inference
-    expect(AWS_BEDROCK_MODELS['global.amazon.nova-2-lite-v1:0']).toBe(BEDROCK_MODEL.AMAZON_NOVA_2);
-
-    // Nova 2 Sonic supports only InvokeModelWithBidirectionalStream. It must not appear in the
-    // ordinary InvokeModel mapping, and AWS publishes no geo inference profile for it.
-    expect(AWS_BEDROCK_MODELS['amazon.nova-2-sonic-v1:0']).toBeUndefined();
-    expect(AWS_BEDROCK_MODELS['us.amazon.nova-2-sonic-v1:0']).toBeUndefined();
-  });
-});
 
 describe('Bedrock InvokeModel', () => {
   it('uses the ambient chain and adaptive retries at the regional endpoint for incomplete credentials', async () => {
@@ -2492,6 +346,414 @@ describe('Bedrock InvokeModel', () => {
   });
 
   const claudeResponse = (usage: unknown) => ({ content: [{ type: 'text', text: 'ok' }], usage });
+
+  describe('native model protocols', () => {
+    it.each([
+      [{ maxTokens: 256 }, '512', 256],
+      [{ max_new_tokens: 128 }, '512', 128],
+      [{ maxTokens: 256, max_new_tokens: 128 }, '512', 256],
+      [{}, '512', 512],
+      [{}, undefined, undefined],
+    ] as const)(
+      'sends the Nova limit from %j with environment %s',
+      async (settings, env, expected) => {
+        mockProcessEnv({ AWS_BEDROCK_MAX_TOKENS: env });
+        const payload = await request(nova, { interfaceConfig: settings });
+        expect(payload.inferenceConfig.maxTokens).toEqual(expected);
+        expect(payload.inferenceConfig).not.toHaveProperty('max_new_tokens');
+      },
+    );
+
+    const calc = { function: { name: 'calc', arguments: '{"x":1}' } };
+    const called = 'Called function calc with arguments: {"x":1}';
+    it.each([
+      ['answer', 'steps', undefined, undefined, 'Thinking: steps\n\nanswer'],
+      ['answer', 'steps', false, undefined, 'answer'],
+      [null, 'steps', true, undefined, 'Thinking: steps'],
+      [null, 'steps', false, undefined, null],
+      [null, 'steps', true, [calc], 'Thinking: steps\n\n' + called],
+      ['answer', 'steps', false, [calc], 'answer\n\n' + called],
+      ['answer', '', true, undefined, 'answer'],
+      ['answer', 42, true, undefined, 'answer'],
+      [
+        '<think>inline</think>answer',
+        'steps',
+        undefined,
+        undefined,
+        'Thinking: steps\n\n<think>inline</think>answer',
+      ],
+      ['<think>inline</think>answer', 'steps', false, undefined, 'answer'],
+      [
+        [{ type: 'text', text: 'block' }],
+        'steps',
+        true,
+        undefined,
+        [{ type: 'text', text: 'block' }],
+      ],
+    ] as const)(
+      'returns %j with separate reasoning %j, visibility %s and tools %j',
+      async (content, reasoning_content, showThinking, tool_calls, expected) => {
+        const payload = { choices: [{ message: { content, reasoning_content, tool_calls } }] };
+        const result = await invoke('us.moonshotai.kimi-k3', payload, { showThinking });
+        expect(result.output).toEqual(expected);
+      },
+    );
+
+    const jamba = 'ai21.jamba-1-5-mini-v1:0';
+    const nova = 'amazon.nova-pro-v1:0';
+    const mistral = 'mistral.mistral-large-2402-v1:0';
+    const mistralChat = 'mistral.mistral-large-2407-v1:0';
+    const r1 = 'us.deepseek.r1-v1:0';
+    const v3 = 'deepseek.v3.2';
+    const qwen = 'qwen.qwen3-coder-480b-a35b-v1:0';
+    const writer = 'us.writer.palmyra-x5-v1:0';
+    const sampling = { max_tokens: 67, temperature: 0.4, top_p: 0.8 };
+    const messages = [{ role: 'user', content: 'Hi' }];
+    const thinking = '<think>Plan</think>\nYes';
+    const r1Prompt = '\nHi\n<think>\n';
+    const stop = ['END'];
+    const tool = {
+      type: 'function',
+      function: {
+        name: 'lookup',
+        description: 'Find a city',
+        parameters: {
+          type: 'object',
+          properties: { city: { type: 'string' } },
+          required: ['city'],
+        },
+      },
+    };
+    const toolOptions = { tools: [tool], tool_choice: 'auto' };
+    const tool_calls = [{ function: { name: 'lookup', arguments: '{"city":"Lima"}' } }];
+    const toolAnswer = 'Called function lookup with arguments: {"city":"Lima"}';
+    const novaUsage = { inputTokens: '2', outputTokens: '3', totalTokens: '7' };
+
+    it('sends Jamba penalties and configured stops with chat messages', async () => {
+      const config = { ...sampling, stop, frequency_penalty: 0.3, presence_penalty: 0.2 };
+      expect((await invoke(jamba, chatResponse('Answer'), config)).output).toBe('Answer');
+      expect(body()).toEqual({ messages, ...config });
+    });
+
+    // The original Mistral protocol rejects top_k=0; 2407 does not take top_k.
+    it.each([
+      [jamba, { messages, temperature: 0, top_p: 1 }],
+      [mistral, { prompt: 'Hi', stop: [], max_tokens: 1024, temperature: 0, top_p: 1 }],
+      [mistralChat, { messages, max_tokens: 1024, temperature: 0, top_p: 1 }],
+      [r1, { prompt: r1Prompt, temperature: 0, top_p: 1 }],
+      [writer, { messages }],
+      [gptOss, { messages, temperature: 0.1, top_p: 1 }],
+      [
+        'meta.llama3-8b-instruct-v1:0',
+        { prompt: plain3, temperature: 0, top_p: 1, max_gen_len: 1024 },
+      ],
+    ])('sends %s defaults and handles absent choices', async (model, expected) => {
+      const result = await invoke(model, {});
+      expect(result.output).toBeUndefined();
+      expect(result.tokenUsage).toEqual({ numRequests: 1 });
+      expect(body()).toEqual(expected);
+    });
+
+    it.each([
+      [jamba, 'AI21'],
+      [qwen, 'Qwen'],
+      [r1, 'DeepSeek'],
+      [writer, 'Bedrock'],
+      [gptOss, 'OpenAI'],
+    ])('surfaces a model error in a successful %s response', async (model, family) => {
+      send.mockResolvedValueOnce(reply({ error: 'capacity' }));
+      expect((await provider({}, model).callApi('Hi')).error).toContain(
+        family + ' API error: capacity',
+      );
+    });
+
+    it('surfaces a Qwen model error object', async () => {
+      send.mockResolvedValueOnce(
+        reply({ error: { message: 'Unknown model', code: 'ModelNotFoundException' } }),
+      );
+      expect((await provider({}, qwen).callApi('Hi')).error).toContain('Qwen API error');
+    });
+
+    it('separates Nova system text from image blocks and subsequent turns', async () => {
+      const image = { image: { format: 'jpeg', source: { bytes: 'YQ==' } } };
+      const user = { role: 'user', content: [{ text: 'Describe' }, image] };
+      const turns = [
+        { role: 'system', content: 'Brief' },
+        user,
+        { role: 'assistant', content: 'Cat' },
+      ];
+      const payload = { output: { message: { content: [{ text: 'Yes' }] } }, usage: novaUsage };
+      const result = await invoke(nova, payload, {}, JSON.stringify(turns));
+      expect(body()).toEqual({
+        system: [{ text: 'Brief' }],
+        messages: [user, { role: 'assistant', content: [{ text: 'Cat' }] }],
+        inferenceConfig: { temperature: 0 },
+      });
+      expect(result).toMatchObject({ output: 'Yes', tokenUsage: reported });
+    });
+
+    it.each(['Hi', JSON.stringify(messages)])(
+      'sends Nova text blocks without a system for %s',
+      async (prompt) => {
+        await invoke(nova, {}, {}, prompt);
+        expect(body()).toEqual({
+          messages: [{ role: 'user', content: [{ text: 'Hi' }] }],
+          inferenceConfig: { temperature: 0 },
+        });
+      },
+    );
+
+    it.each([
+      ['high', {}, false, 'Yes'],
+      ['medium', { max_new_tokens: 67 }, true, '<thinking>\nPlan\n</thinking>\n\nYes'],
+    ] as const)(
+      'omits controls incompatible with %s effort on Nova 2',
+      async (effort, allowed, showThinking, output) => {
+        const reasoningConfig = { type: 'enabled', maxReasoningEffort: effort };
+        const content = [
+          { reasoningContent: { reasoningText: { text: 'Plan' } } },
+          { text: 'Yes' },
+        ];
+        const result = await invoke(
+          'us.amazon.nova-2-lite-v1:0',
+          { output: { message: { content } }, usage: novaUsage },
+          {
+            interfaceConfig: { max_new_tokens: 67, temperature: 0.4, top_p: 0.8 },
+            reasoningConfig,
+            showThinking,
+          },
+        );
+        expect(body().inferenceConfig).toEqual({ top_p: 0.8, ...allowed });
+        expect(body().reasoningConfig).toEqual(reasoningConfig);
+        expect(result).toMatchObject({ output, tokenUsage: reported });
+      },
+    );
+
+    it.each([
+      [mistral, { prompt: 'Hi', top_k: 5 }, { outputs: [{ text: 'answer' }] }, 25, 50, 99],
+      [mistralChat, { messages }, chatResponse('answer'), 30, 45, 101],
+    ] as const)(
+      'uses the native %s request format and preserves the reported total',
+      async (model, protocol, envelope, prompt, completion, total) => {
+        mockProcessEnv({ AWS_BEDROCK_STOP: '["END"]' });
+        const usage = { prompt_tokens: prompt, completion_tokens: completion, total_tokens: total };
+        const result = await invoke(model, { ...envelope, usage }, { ...sampling, top_k: 5 });
+        expect(body()).toEqual({ ...protocol, ...sampling, stop });
+        expect(result).toMatchObject({
+          output: 'answer',
+          tokenUsage: { prompt, completion, total, numRequests: 1 },
+        });
+      },
+    );
+
+    it('preserves structured system turns for Mistral chat models', async () => {
+      const turns = [{ role: 'system', content: 'Rules' }, ...messages];
+      await invoke('mistral.devstral-2-123b', {}, {}, JSON.stringify(turns));
+      expect(body()).toEqual({ messages: turns, max_tokens: 1024, temperature: 0, top_p: 1 });
+    });
+
+    it('opens R1 reasoning and reads the final text from the first completion', async () => {
+      const result = await invoke(
+        r1,
+        { choices: [{ text: thinking }, { text: 'Unused' }], usage },
+        { ...sampling, showThinking: false },
+      );
+      expect(body()).toEqual({ prompt: r1Prompt, ...sampling });
+      expect(result).toMatchObject({ output: 'Yes', tokenUsage: reported });
+    });
+
+    it('uses chat format and the configured stop source for DeepSeek V3', async () => {
+      mockProcessEnv({ AWS_BEDROCK_STOP: '["END"]' });
+      const result = await invoke(v3, { ...chatResponse('Chat'), usage }, sampling);
+      expect(body()).toEqual({ messages, stop, ...sampling });
+      expect(result).toMatchObject({ output: 'Chat', tokenUsage: reported });
+    });
+
+    it.each([
+      [r1, { prompt: r1Prompt }, { choices: [{ text: thinking }] }],
+      [qwen, { messages }, chatResponse(thinking)],
+      [writer, { messages }, chatResponse(thinking)],
+    ] as const)(
+      'applies ambient sampling and keeps requested reasoning for %s',
+      async (model, prompt, payload) => {
+        mockProcessEnv({
+          AWS_BEDROCK_MAX_TOKENS: '51',
+          AWS_BEDROCK_TEMPERATURE: '0.6',
+          AWS_BEDROCK_TOP_P: '0.3',
+        });
+        expect((await invoke(model, payload, { showThinking: true })).output).toBe(thinking);
+        expect(body()).toEqual({ ...prompt, max_tokens: 51, temperature: 0.6, top_p: 0.3 });
+      },
+    );
+
+    it.each([
+      [r1, { choices: [{ text: 'One\nTwo' }] }],
+      [qwen, chatResponse('One\nTwo')],
+    ] as const)('keeps untagged %s output when hiding reasoning', async (model, payload) => {
+      expect((await invoke(model, payload, { showThinking: false })).output).toBe('One\nTwo');
+    });
+
+    it('hides Qwen reasoning on request', async () => {
+      expect((await invoke(qwen, chatResponse(thinking), { showThinking: false })).output).toBe(
+        'Yes',
+      );
+    });
+
+    it('sends Qwen tools and renders its function call without assistant text', async () => {
+      mockProcessEnv({ AWS_BEDROCK_STOP: '["END"]' });
+      const result = await invoke(
+        qwen,
+        { choices: [{ message: { content: null, tool_calls } }], usage },
+        { ...sampling, ...toolOptions },
+      );
+      expect(body()).toEqual({ messages, ...sampling, stop, ...toolOptions });
+      expect(result).toMatchObject({ output: toolAnswer, tokenUsage: reported });
+    });
+
+    it('sends Writer max_tokens and tools with the configured stop, hiding reasoning before a tool call', async () => {
+      mockProcessEnv({ AWS_BEDROCK_STOP: '["ENV"]' });
+      const message = { content: '\n  <reasoning>Plan</reasoning>Checking', tool_calls };
+      const config = { ...sampling, stop, reasoning_effort: 'high', ...toolOptions };
+      const result = await invoke(
+        writer,
+        { choices: [{ message }], usage },
+        { ...config, showThinking: false },
+      );
+      expect(body()).toEqual({ messages, ...config });
+      expect(result).toMatchObject({ output: 'Checking\n\n' + toolAnswer, tokenUsage: reported });
+    });
+
+    it.each([
+      [stop, undefined],
+      [[], '["END"]'],
+    ] as const)(
+      'uses the nonempty stop list for Writer with config %j and env %s',
+      async (config, env) => {
+        mockProcessEnv({ AWS_BEDROCK_STOP: env });
+        await invoke(writer, {}, { stop: config });
+        expect(body().stop).toEqual(stop);
+      },
+    );
+
+    const reasoning = '<reasoning>Plan</reasoning>Yes';
+    const truncated = '<think>Plan';
+    const onlyReasoning = '<think>Plan</think>';
+    const example = 'Example <think>tag</think>.';
+    const blocks = [{ type: 'text', text: 'Hi' }];
+    it.each([
+      [undefined, { content: thinking }, thinking],
+      [undefined, { content: reasoning }, reasoning],
+      [false, { content: thinking }, 'Yes'],
+      [false, { content: reasoning }, 'Yes'],
+      [false, { content: onlyReasoning }, onlyReasoning],
+      [false, { content: truncated }, truncated],
+      [false, { content: example }, example],
+      [false, { content: blocks }, blocks],
+      [undefined, { content: '', tool_calls }, toolAnswer],
+      [undefined, { content: 'Checking', tool_calls }, 'Checking\n\n' + toolAnswer],
+      [false, { content: thinking, tool_calls }, 'Yes\n\n' + toolAnswer],
+      [false, { content: thinking, tool_calls: [] }, 'Yes'],
+    ] as const)(
+      'renders Writer showThinking=%s for %j',
+      async (showThinking, message, expected) => {
+        expect((await invoke(writer, { choices: [{ message }] }, { showThinking })).output).toEqual(
+          expected,
+        );
+      },
+    );
+
+    it('still renders a valid Writer function after a malformed tool', async () => {
+      const message = { content: '', tool_calls: [{ id: 'bad' }, ...tool_calls] };
+      expect((await invoke(writer, { choices: [{ message }] })).output).toContain(toolAnswer);
+    });
+
+    const cohere = 'cohere.command-r-v1:0';
+    const llama = 'meta.llama3-8b-instruct-v1:0';
+    const units = { meta: { billed_units: { input_tokens: '2', output_tokens: '3' } } };
+    const computed = { prompt: 2, completion: 3, total: 5, numRequests: 1 };
+    const chat = chatResponse('Hi');
+
+    it.each([
+      [mistral, { ...usage, outputs: [{ text: 'Hi' }] }, reported],
+      [mistral, { usage, outputs: [{ text: 'Hi' }] }, reported],
+      [mistralChat, { ...chat, usage }, reported],
+      [mistralChat, { ...chat, prompt_tokens: '2', completion_tokens: '3' }, computed],
+      [mistralChat, { ...chat, usage: { prompt_tokens: 2, completion_tokens: 3 } }, computed],
+      [llama, { generation: 'Hi', prompt_token_count: '2', generation_token_count: '3' }, computed],
+      [claude, claudeResponse({ input_tokens: '2', output_tokens: '3' }), computed],
+      [claude, claudeResponse({ prompt_tokens: 2, completion_tokens: 3 }), computed],
+      [
+        claude,
+        claudeResponse({ input_tokens: 0, prompt_tokens: 20, output_tokens: 7 }),
+        { prompt: 0, completion: 7, total: 7, numRequests: 1 },
+      ],
+      ['cohere.command-custom', { generations: [{ text: 'Hi' }], ...units }, computed],
+      [cohere, { text: 'Hi', ...units }, computed],
+      [gptOss, { ...chat, usage }, reported],
+    ] as const)('reads native %s counts from %j', async (model, payload, expected) => {
+      const result = await invoke(model, payload);
+      expect(result.tokenUsage).toEqual(expected);
+    });
+
+    it.each([
+      [mistralChat, chat],
+      [gptOss, chat],
+      [nova, { output: { message: { content: [{ text: 'Hi' }] } } }],
+      [cohere, { text: 'Hi' }],
+      [claude, claudeResponse(undefined)],
+      [llama, { generation: 'Hi' }],
+      [qwen, chat],
+    ] as const)('keeps unmetered usage independent for %s', async (model, payload) => {
+      const first = await invoke(model, payload);
+      first.tokenUsage!.numRequests = 10;
+      expect((await invoke(model, payload)).tokenUsage).toEqual({ numRequests: 1 });
+    });
+
+    it('counts cached Claude tokens and preserves thinking and cache details together', async () => {
+      const usage = {
+        input_tokens: 100,
+        cache_read_input_tokens: 900,
+        cache_creation_input_tokens: 200,
+        output_tokens: 50,
+        output_tokens_details: { thinking_tokens: 30 },
+      };
+      expect((await invoke(claude, claudeResponse(usage))).tokenUsage).toEqual({
+        prompt: 1200,
+        completion: 50,
+        total: 1250,
+        numRequests: 1,
+        completionDetails: {
+          cacheReadInputTokens: 900,
+          cacheCreationInputTokens: 200,
+          reasoning: 30,
+        },
+      });
+    });
+
+    it.each([
+      [2, 1, { reasoning: 2, cacheReadInputTokens: 1 }],
+      [2, undefined, { reasoning: 2 }],
+      [undefined, 1, { cacheReadInputTokens: 1 }],
+      [0, 0, { reasoning: 0 }],
+      [undefined, 0, undefined],
+    ] as const)(
+      'reports GPT-OSS reasoning=%s and cached=%s',
+      async (reasoning, cached, completionDetails) => {
+        const usage = {
+          prompt_tokens: 2,
+          completion_tokens: 3,
+          total_tokens: 5,
+          completion_tokens_details:
+            reasoning === undefined ? undefined : { reasoning_tokens: reasoning },
+          prompt_tokens_details: cached === undefined ? undefined : { cached_tokens: cached },
+        };
+        expect((await invoke(gptOss, { ...chat, usage })).tokenUsage).toEqual({
+          ...computed,
+          completionDetails,
+        });
+      },
+    );
+  });
 
   const grok = 'us.xai.grok-4.7';
   const kimi = 'us.moonshotai.kimi-k3';
@@ -3002,619 +1264,280 @@ How about <|image|><|eot_id|><|start_header_id|>assistant<|end_header_id|>`,
   );
 });
 
-describe('BEDROCK_MODEL.QWEN', () => {
-  const qwenHandler = BEDROCK_MODEL.QWEN;
-
-  describe('params', () => {
-    it('should format prompt and parameters correctly', async () => {
-      const config = {
-        max_tokens: 2048,
-        temperature: 0.7,
-        top_p: 0.9,
-        showThinking: true,
-      };
-      const prompt = 'Write a Python function';
-      const stop = ['</code>'];
-
-      const result = await qwenHandler.params(
-        config,
-        prompt,
-        stop,
-        'qwen.qwen3-coder-480b-a35b-v1:0',
-      );
-
-      expect(result.messages).toEqual([{ role: 'user', content: 'Write a Python function' }]);
-      expect(result.max_tokens).toBe(2048);
-      expect(result.temperature).toBe(0.7);
-      expect(result.top_p).toBe(0.9);
-      expect(result.stop).toEqual(['</code>']);
-    });
-
-    it('should handle tool configuration', async () => {
-      const config = {
-        max_tokens: 1024,
-        tools: [
-          {
-            type: 'function' as const,
-            function: {
-              name: 'calculate',
-              description: 'Perform calculations',
-              parameters: {
-                type: 'object',
-                properties: {
-                  expression: { type: 'string' },
-                },
-                required: ['expression'],
-              },
-            },
-          },
-        ],
-        tool_choice: 'auto' as const,
-      };
-      const prompt = 'Calculate 5 + 3';
-
-      const result = await qwenHandler.params(config, prompt);
-
-      expect(result.tools).toEqual(config.tools);
-      expect(result.tool_choice).toBe('auto');
-    });
-
-    it('should use environment variables for defaults', async () => {
-      mockProcessEnv({ AWS_BEDROCK_TEMPERATURE: '0.5' });
-      mockProcessEnv({ AWS_BEDROCK_TOP_P: '0.8' });
-
-      const config = {};
-      const prompt = 'Test prompt';
-
-      const result = await qwenHandler.params(config, prompt);
-
-      expect(result.temperature).toBe(0.5);
-      expect(result.top_p).toBe(0.8);
-
-      mockProcessEnv({ AWS_BEDROCK_TEMPERATURE: undefined });
-      mockProcessEnv({ AWS_BEDROCK_TOP_P: undefined });
+describe('native GPT-OSS', () => {
+  const messages = [{ role: 'user', content: 'Hi' }];
+  it('sends native options and reasoning without injecting a system message', async () => {
+    const config = {
+      max_completion_tokens: 19,
+      temperature: 0.8,
+      top_p: 0.95,
+      frequency_penalty: 0.2,
+      presence_penalty: 0.1,
+      reasoning_effort: 'high' as const,
+    };
+    mockProcessEnv({ AWS_BEDROCK_STOP: '["FINISH"]' });
+    expect(await request(gptOss, config)).toEqual({
+      ...config,
+      messages,
+      stop: ['FINISH'],
     });
   });
 
-  describe('output', () => {
-    it('should handle normal text response', async () => {
-      const config = {};
-      const responseJson = {
-        choices: [
-          {
-            message: {
-              content:
-                'Here is a Python function:\n\ndef factorial(n):\n    if n <= 1:\n        return 1\n    return n * factorial(n - 1)',
-            },
-          },
-        ],
-      };
-
-      const result = qwenHandler.output(config, responseJson);
-
-      expect(result).toBe(
-        'Here is a Python function:\n\ndef factorial(n):\n    if n <= 1:\n        return 1\n    return n * factorial(n - 1)',
-      );
-    });
-
-    it('should handle tool call response', async () => {
-      const config = {};
-      const responseJson = {
-        choices: [
-          {
-            message: {
-              content: null,
-              tool_calls: [
-                {
-                  type: 'function',
-                  function: {
-                    name: 'calculate',
-                    arguments: '{"expression": "15 * 8 + 42"}',
-                  },
-                },
-              ],
-            },
-          },
-        ],
-      };
-
-      const result = qwenHandler.output(config, responseJson);
-
-      expect(result).toContain('Called function calculate');
-      expect(result).toContain('15 * 8 + 42');
-    });
-
-    it('should handle thinking mode response', async () => {
-      const config = { showThinking: true };
-      const responseJson = createChatResponse(
-        '<think>Let me think about this step by step...</think>The answer is 42',
-      );
-
-      const result = qwenHandler.output(config, responseJson);
-
-      expect(result).toBe('<think>Let me think about this step by step...</think>The answer is 42');
-    });
-
-    it('should hide thinking when showThinking is false', async () => {
-      const config = { showThinking: false };
-      const responseJson = createChatResponse(
-        '<think>Let me think about this step by step...</think>The answer is 42',
-      );
-
-      const result = qwenHandler.output(config, responseJson);
-
-      expect(result).toBe('The answer is 42');
-      expect(result).not.toContain('think>');
-    });
-
-    it('should handle error response', async () => {
-      const config = {};
-      const responseJson = {
-        error: {
-          message: 'Model not found',
-          code: 'ModelNotFoundException',
-        },
-      };
-
-      expect(() => qwenHandler.output(config, responseJson)).toThrow(
-        'Qwen API error: [object Object]',
-      );
-    });
+  it('preserves a supplied system message with native reasoning effort', async () => {
+    const turns = [{ role: 'system', content: 'Rules' }, ...messages];
+    const result = await request(gptOss, { reasoning_effort: 'low' }, JSON.stringify(turns));
+    expect(result.messages).toEqual(turns);
+    expect(result.reasoning_effort).toBe('low');
   });
 
-  describe('tokenUsage', () => {
-    it('should extract token usage from response', async () => {
-      const responseJson = {
-        usage: {
-          prompt_tokens: 50,
-          completion_tokens: 100,
-          total_tokens: 150,
-        },
-      };
-
-      const result = qwenHandler.tokenUsage(responseJson, '');
-
-      expect(result).toEqual({
-        total: 150,
-        prompt: 50,
-        completion: 100,
-        numRequests: 1,
-      });
-    });
-
-    it('should handle missing usage data', async () => {
-      const responseJson = {};
-
-      const result = qwenHandler.tokenUsage(responseJson, '');
-
-      expect(result).toEqual({
-        total: undefined,
-        prompt: undefined,
-        completion: undefined,
-        numRequests: 1,
-      });
-    });
+  const reasoning = '<reasoning>Plan</reasoning>';
+  const unclosed = '<reasoning>Answer';
+  const literal = 'Example <reasoning>tag</reasoning>.';
+  it.each([
+    [undefined, reasoning + 'Answer', reasoning + 'Answer'],
+    [false, '<reasoning>First\nSecond</reasoning>\n\nAnswer', 'Answer'],
+    [false, reasoning, reasoning],
+    [true, reasoning, 'Thinking: Plan\n\n'],
+    [true, 'Answer', 'Answer'],
+    [false, unclosed, unclosed],
+    [false, literal, literal],
+    [false, reasoning + literal, literal],
+  ] as const)('formats showThinking=%s for %j', async (showThinking, content, expected) => {
+    expect((await invoke(gptOss, chatResponse(content), { showThinking })).output).toBe(expected);
   });
 });
 
-describe('Qwen model mapping', () => {
-  it('should include all Qwen models in AWS_BEDROCK_MODELS', async () => {
-    const qwenModels = [
-      'qwen.qwen3-coder-next',
-      'qwen.qwen3-coder-480b-a35b-v1:0',
-      'qwen.qwen3-coder-30b-a3b-v1:0',
-      'qwen.qwen3-next-80b-a3b',
-      'qwen.qwen3-vl-235b-a22b',
-      'qwen.qwen3-235b-a22b-2507-v1:0',
-      'qwen.qwen3-32b-v1:0',
-    ];
-
-    qwenModels.forEach((modelId) => {
-      expect(AWS_BEDROCK_MODELS[modelId]).toBeDefined();
-      expect(AWS_BEDROCK_MODELS[modelId]).toBe(BEDROCK_MODEL.QWEN);
-    });
+describe('native model selectors', () => {
+  const messages = [{ role: 'user', content: 'Hi' }];
+  const chat = chatResponse('reply');
+  const llama = { generation: 'reply' };
+  const nova = { output: { message: { content: [{ text: 'reply' }] } } };
+  const anthropic = { content: [{ type: 'text', text: 'reply' }] };
+  const reasoningConfig = { type: 'enabled', maxReasoningEffort: 'medium' };
+  it('excludes unlisted Nova profiles from the InvokeModel catalog', () => {
+    for (const id of [
+      'apac.amazon.nova-micro-v1:0',
+      'apac.amazon.nova-2-lite-v1:0',
+      'apac.amazon.nova-premier-v1:0',
+      'eu.amazon.nova-premier-v1:0',
+      'amazon.nova-2-sonic-v1:0',
+      'us.amazon.nova-2-sonic-v1:0',
+    ]) {
+      expect(AWS_BEDROCK_MODELS[id], id).toBeUndefined();
+    }
   });
-
-  it('should recognize qwen models by prefix', async () => {
-    const provider = new AwsBedrockCompletionProvider('qwen.qwen3-coder-480b-a35b-v1:0');
-    expect(provider.modelName).toBe('qwen.qwen3-coder-480b-a35b-v1:0');
-  });
-});
-
-describe('coerceStrToNum', () => {
-  it('should convert string numbers to numeric values', async () => {
-    expect(coerceStrToNum('42')).toBe(42);
-    expect(coerceStrToNum('3.14')).toBe(3.14);
-    expect(coerceStrToNum('-10')).toBe(-10);
-    expect(coerceStrToNum('0')).toBe(0);
-  });
-
-  it('should return original value for numbers', async () => {
-    expect(coerceStrToNum(42)).toBe(42);
-    expect(coerceStrToNum(3.14)).toBe(3.14);
-    expect(coerceStrToNum(-10)).toBe(-10);
-    expect(coerceStrToNum(0)).toBe(0);
-  });
-
-  it('should handle undefined values', async () => {
-    expect(coerceStrToNum(undefined)).toBeUndefined();
-  });
-
-  it('should convert invalid string numbers to NaN', async () => {
-    expect(Number.isNaN(coerceStrToNum('not-a-number') as number)).toBe(true);
-  });
-});
-
-describe('BEDROCK_MODEL OPENAI_COMPAT', () => {
-  const modelHandler = BEDROCK_MODEL.OPENAI_COMPAT;
-
-  describe('params', () => {
-    it('sends max_tokens (not max_completion_tokens) with the OpenAI chat schema', async () => {
-      const params = await modelHandler.params(
-        { max_tokens: 256, temperature: 0.4, top_p: 0.9 },
-        'Hello there',
-        ['STOP'],
-      );
-
-      expect(params).toEqual({
-        messages: [{ role: 'user', content: 'Hello there' }],
-        max_tokens: 256,
-        temperature: 0.4,
-        top_p: 0.9,
-        stop: ['STOP'],
-      });
-      expect(params).not.toHaveProperty('max_completion_tokens');
-    });
-
-    it('omits temperature and top_p when not configured', async () => {
-      const params = await modelHandler.params({}, 'Hi', []);
-      expect(params).toEqual({ messages: [{ role: 'user', content: 'Hi' }] });
-      expect(params).not.toHaveProperty('temperature');
-      expect(params).not.toHaveProperty('top_p');
-    });
-
-    it('passes through reasoning_effort and OpenAI-format tools', async () => {
-      const tools = [
-        {
-          type: 'function' as const,
-          function: { name: 'calc', description: 'do math', parameters: { type: 'object' } },
-        },
-      ];
-      const params = await modelHandler.params(
-        { reasoning_effort: 'high', tools, tool_choice: 'auto' },
-        'compute',
-        [],
-      );
-      expect(params.reasoning_effort).toBe('high');
-      expect(params.tools).toEqual(tools);
-      expect(params.tool_choice).toBe('auto');
-    });
-
-    it('does not let an explicit empty stop array shadow config.stop', async () => {
-      const params = await modelHandler.params({ stop: ['CONFIG_STOP'] }, 'Hi', []);
-      expect(params.stop).toEqual(['CONFIG_STOP']);
-    });
-
-    it('prefers explicit config.stop over the environment-derived stop argument', async () => {
-      const params = await modelHandler.params({ stop: ['CONFIG_STOP'] }, 'Hi', [
-        'ENVIRONMENT_STOP',
-      ]);
-      expect(params.stop).toEqual(['CONFIG_STOP']);
-    });
-
-    it('applies env-var fallbacks for max_tokens/temperature/top_p when not configured', async () => {
-      const restore = mockProcessEnv({
-        AWS_BEDROCK_MAX_TOKENS: '512',
-        AWS_BEDROCK_TEMPERATURE: '0.2',
-        AWS_BEDROCK_TOP_P: '0.8',
-      });
-      try {
-        const params = await modelHandler.params({}, 'Hi', []);
-        expect(params).toEqual({
-          messages: [{ role: 'user', content: 'Hi' }],
-          max_tokens: 512,
-          temperature: 0.2,
-          top_p: 0.8,
-        });
-      } finally {
-        restore();
-      }
-    });
-  });
-
-  describe('output', () => {
-    it('extracts content from the chat-completion response', () => {
-      expect(modelHandler.output({}, { choices: [{ message: { content: 'final answer' } }] })).toBe(
-        'final answer',
-      );
-    });
-
-    it.each([undefined, true, false])(
-      'renders separate reasoning with showThinking=%s',
-      (showThinking) => {
-        const response = {
-          choices: [{ message: { content: 'answer', reasoning_content: 'steps' } }],
-        };
-        expect(modelHandler.output({ showThinking }, response)).toBe(
-          showThinking === false ? 'answer' : 'Thinking: steps\n\nanswer',
-        );
-      },
-    );
-
-    it.each([null, undefined, ''])(
-      'preserves separate reasoning without an answer (%s)',
-      (content) => {
-        const response = { choices: [{ message: { content, reasoning_content: 'steps' } }] };
-        expect(modelHandler.output({}, response)).toBe('Thinking: steps');
-        expect(modelHandler.output({ showThinking: true }, response)).toBe('Thinking: steps');
-        expect(modelHandler.output({ showThinking: false }, response)).toBe(content);
-      },
-    );
-
-    it.each([undefined, true, false])(
-      'preserves tool-only and mixed output with separate reasoning and showThinking=%s',
-      (showThinking) => {
-        for (const content of [null, 'Let me check.']) {
-          const response = {
-            choices: [
-              {
-                message: {
-                  content,
-                  reasoning_content: 'steps',
-                  tool_calls: [{ function: { name: 'calc', arguments: '{"x":1}' } }],
-                },
-              },
-            ],
-          };
-          const parts = [
-            ...(showThinking === false ? [] : ['Thinking: steps']),
-            ...(content ? [content] : []),
-            'Called function calc with arguments: {"x":1}',
-          ];
-          expect(modelHandler.output({ showThinking }, response)).toBe(parts.join('\n\n'));
-        }
-      },
-    );
-
-    it.each([undefined, null, '', 42, {}, []])(
-      'leaves content unchanged for empty or non-string reasoning (%s)',
-      (reasoning_content) => {
-        expect(
-          modelHandler.output(
-            {},
-            { choices: [{ message: { content: 'answer', reasoning_content } }] },
-          ),
-        ).toBe('answer');
-      },
-    );
-
-    it('preserves inline reasoning when a separate reasoning field is also supplied', () => {
-      const response = {
-        choices: [
-          { message: { content: '<think>inline steps</think>answer', reasoning_content: 'steps' } },
-        ],
-      };
-      expect(modelHandler.output({}, response)).toBe(
-        'Thinking: steps\n\n<think>inline steps</think>answer',
-      );
-      expect(modelHandler.output({ showThinking: false }, response)).toBe('answer');
-    });
-
-    it('returns reasoning verbatim by default and strips it when showThinking is false', () => {
-      const withThink = { choices: [{ message: { content: '<think>steps</think>answer' } }] };
-      const withReasoning = {
-        choices: [{ message: { content: '<reasoning>steps</reasoning>answer' } }],
-      };
-      // Default: raw output preserved.
-      expect(modelHandler.output({}, withThink)).toBe('<think>steps</think>answer');
-      expect(modelHandler.output({}, withReasoning)).toBe('<reasoning>steps</reasoning>answer');
-      // showThinking: false strips either tag style.
-      expect(modelHandler.output({ showThinking: false }, withThink)).toBe('answer');
-      expect(modelHandler.output({ showThinking: false }, withReasoning)).toBe('answer');
-    });
-
-    it('falls back to raw content when stripping a reasoning-only response would empty it', () => {
-      // A reasoning-only/truncated turn must not become an empty string under showThinking:false.
-      const reasoningOnly = {
-        choices: [{ message: { content: '<think>only reasoning</think>' } }],
-      };
-      expect(modelHandler.output({ showThinking: false }, reasoningOnly)).toBe(
-        '<think>only reasoning</think>',
-      );
-    });
-
-    it('does not strip an unclosed reasoning tag', () => {
-      const unclosed = { choices: [{ message: { content: '<think>truncated reasoning' } }] };
-      expect(modelHandler.output({ showThinking: false }, unclosed)).toBe(
-        '<think>truncated reasoning',
-      );
-    });
-
-    it('does not truncate when a reasoning tag appears mid-message (only strips a leading block)', () => {
-      // A code sample / preamble containing the tag must be preserved verbatim.
-      const midMessage = {
-        choices: [
-          { message: { content: 'Here is an example: <think>not real reasoning</think> done.' } },
-        ],
-      };
-      expect(modelHandler.output({ showThinking: false }, midMessage)).toBe(
-        'Here is an example: <think>not real reasoning</think> done.',
-      );
-    });
-
-    it('returns non-string content (e.g. multimodal blocks) unchanged', () => {
-      const blocks = [{ type: 'text', text: 'hi' }];
-      expect(
-        modelHandler.output(
-          {},
-          { choices: [{ message: { content: blocks, reasoning_content: 'steps' } }] },
-        ),
-      ).toBe(blocks);
-    });
-
-    it('returns undefined when the response has no choices', () => {
-      expect(modelHandler.output({}, {})).toBeUndefined();
-    });
-
-    it('renders tool calls', () => {
-      const response = {
-        choices: [
-          {
-            message: {
-              content: '',
-              tool_calls: [{ function: { name: 'calc', arguments: '{"x":1}' } }],
-            },
-          },
-        ],
-      };
-      expect(modelHandler.output({}, response)).toBe(
-        'Called function calc with arguments: {"x":1}',
-      );
-    });
-
-    it('concatenates assistant content with tool calls when both are present', () => {
-      const response = {
-        choices: [
-          {
-            message: {
-              content: 'Let me check.',
-              tool_calls: [{ function: { name: 'calc', arguments: '{"x":1}' } }],
-            },
-          },
-        ],
-      };
-      expect(modelHandler.output({}, response)).toBe(
-        'Let me check.\n\nCalled function calc with arguments: {"x":1}',
-      );
-    });
-
-    it('strips leading reasoning before rendering tool calls when showThinking is false', () => {
-      const response = {
-        choices: [
-          {
-            message: {
-              content: '<think>private steps</think>Let me check.',
-              tool_calls: [{ function: { name: 'calc', arguments: '{"x":1}' } }],
-            },
-          },
-        ],
-      };
-      expect(modelHandler.output({ showThinking: false }, response)).toBe(
-        'Let me check.\n\nCalled function calc with arguments: {"x":1}',
-      );
-    });
-
-    it('strips whitespace-prefixed reasoning before rendering tool calls', () => {
-      const response = {
-        choices: [
-          {
-            message: {
-              content: '\n  <reasoning>private steps</reasoning>Let me check.',
-              tool_calls: [{ function: { name: 'calc', arguments: '{"x":1}' } }],
-            },
-          },
-        ],
-      };
-      expect(modelHandler.output({ showThinking: false }, response)).toBe(
-        'Let me check.\n\nCalled function calc with arguments: {"x":1}',
-      );
-    });
-
-    it('ignores empty tool call arrays before stripping reasoning', () => {
-      const response = {
-        choices: [{ message: { content: '<think>steps</think>answer', tool_calls: [] } }],
-      };
-      expect(modelHandler.output({ showThinking: false }, response)).toBe('answer');
-    });
-
-    it('does not throw on a malformed tool_call missing its function field', () => {
-      const response = { choices: [{ message: { content: '', tool_calls: [{ id: 'x' }] } }] };
-      expect(() => modelHandler.output({}, response)).not.toThrow();
-      expect(modelHandler.output({}, response)).toContain('Called function');
-    });
-
-    it('throws on an error response', () => {
-      expect(() => modelHandler.output({}, { error: 'boom' })).toThrow('Bedrock API error: boom');
-    });
-  });
-
-  describe('tokenUsage', () => {
-    it('extracts usage from the OpenAI usage object', () => {
-      expect(
-        modelHandler.tokenUsage!(
-          { usage: { prompt_tokens: 11, completion_tokens: 22, total_tokens: 33 } },
-          'prompt',
-        ),
-      ).toEqual({ prompt: 11, completion: 22, total: 33, numRequests: 1 });
-    });
-
-    it('returns undefined counts when usage is absent', () => {
-      expect(modelHandler.tokenUsage!({}, 'prompt')).toEqual({
-        prompt: undefined,
-        completion: undefined,
-        total: undefined,
-        numRequests: 1,
-      });
-    });
-  });
-});
-
-const OPENAI_COMPAT_MODEL_IDS = [
-  'zai.glm-5',
-  'zai.glm-4.7',
-  'zai.glm-4.7-flash',
-  'minimax.minimax-m2',
-  'minimax.minimax-m2.1',
-  'minimax.minimax-m2.5',
-  'moonshotai.kimi-k2.5',
-  'moonshot.kimi-k2-thinking',
-  'nvidia.nemotron-nano-9b-v2',
-  'nvidia.nemotron-nano-12b-v2',
-  'nvidia.nemotron-nano-3-30b',
-  'nvidia.nemotron-super-3-120b',
-  'us-gov.nvidia.nemotron-nano-9b-v2',
-  'us-gov.nvidia.nemotron-nano-12b-v2',
-  'us-gov.nvidia.nemotron-nano-3-30b',
-  'us-gov.nvidia.nemotron-super-3-120b',
-  'google.gemma-3-4b-it',
-  'google.gemma-3-12b-it',
-  'google.gemma-3-27b-it',
-  'us.writer.palmyra-x5-v1:0',
-  'us.writer.palmyra-x4-v1:0',
-  'writer.palmyra-vision-7b',
-] as const;
-
-describe('getHandlerForModel routing for OpenAI-compatible families', () => {
-  it.each(['anthropic.claude-opus-4-7', 'anthropic.claude-opus-4-8', 'anthropic.claude-opus-5'])(
-    'keeps IAM-native bare model %s on InvokeModel routes',
-    (modelName) => {
-      expect(getHandlerForModel(modelName)).toBe(BEDROCK_MODEL.CLAUDE_MESSAGES);
-    },
-  );
+  const profiles = (id: string, ...regions: string[]) =>
+    regions.map((region) => (region ? region + '.' + id : id));
 
   it.each([
+    [
+      'Nova',
+      nova,
+      {
+        messages: [{ role: 'user', content: [{ text: 'Hi' }] }],
+        inferenceConfig: { temperature: 0 },
+      },
+      ['nova'],
+      [
+        ...profiles('amazon.nova-lite-v1:0', 'ca', 'apac', 'eu', 'us'),
+        ...profiles('amazon.nova-micro-v1:0', 'eu', 'us'),
+        ...profiles('amazon.nova-premier-v1:0', 'us'),
+        ...profiles('amazon.nova-pro-v1:0', 'apac', 'eu', 'us'),
+      ],
+    ],
+    [
+      'Nova 2',
+      nova,
+      expect.objectContaining({ reasoningConfig }),
+      ['nova2'],
+      [...profiles('amazon.nova-2-lite-v1:0', '', 'us', 'eu', 'global')],
+    ],
+    [
+      'Claude',
+      anthropic,
+      expect.objectContaining({ anthropic_version: 'bedrock-2023-05-31' }),
+      ['claude'],
+      [
+        ...profiles('anthropic.claude-3-5-sonnet-20240620-v1:0', '', 'apac', 'eu', 'us-gov', 'us'),
+        ...profiles('anthropic.claude-3-5-sonnet-20241022-v2:0', '', 'us'),
+        ...profiles('anthropic.claude-3-7-sonnet-20250219-v1:0', '', 'eu'),
+        ...profiles('anthropic.claude-3-haiku-20240307-v1:0', 'apac', 'eu', 'us-gov', 'us'),
+        'us.anthropic.claude-fable-5',
+        ...profiles('anthropic.claude-fable-5-1', 'global', 'us'),
+        ...profiles('anthropic.claude-fable-5-2', 'global', 'us'),
+        ...profiles('anthropic.claude-mythos-5-1', 'global', 'us'),
+        ...profiles('anthropic.claude-mythos-5-2', 'global', 'us'),
+        ...profiles('anthropic.claude-opus-4-1-20250805-v1:0', 'apac', 'eu', 'us'),
+        ...profiles('anthropic.claude-opus-4-7', '', 'au', 'eu', 'global', 'jp', 'us'),
+        ...profiles('anthropic.claude-opus-4-8', '', 'au', 'eu', 'global', 'jp'),
+        ...profiles('anthropic.claude-opus-5', '', 'au', 'eu', 'us'),
+        ...profiles('anthropic.claude-opus-5-5', '', 'au', 'eu', 'jp', 'us'),
+        ...profiles('anthropic.claude-sonnet-5', '', 'au', 'eu', 'global', 'us'),
+        ...profiles('anthropic.claude-sonnet-5-5', '', 'us'),
+        'completion:anthropic.claude-opus-4-7',
+        'completion:anthropic.claude-opus-4-8',
+        'completion:anthropic.claude-opus-5',
+      ],
+    ],
+    [
+      'R1',
+      { choices: [{ text: 'reply' }] },
+      { prompt: '\nHi\n<think>\n', temperature: 0, top_p: 1 },
+      ['deepseek'],
+      ['deepseek.r1-v1:0'],
+    ],
+    ['DeepSeek chat', chat, { messages, temperature: 0, top_p: 1 }, [], ['deepseek.v3-v1:0']],
+    [
+      'Llama 3',
+      llama,
+      { prompt: plain3, temperature: 0, top_p: 1, max_gen_len: 1024 },
+      [],
+      [
+        ...profiles('meta.llama3-1-405b-instruct-v1:0', '', 'us'),
+        'us.meta.llama3-1-70b-instruct-v1:0',
+        'us.meta.llama3-1-8b-instruct-v1:0',
+        ...profiles('meta.llama3-2-1b-instruct-v1:0', 'eu', 'us'),
+        ...profiles('meta.llama3-2-3b-instruct-v1:0', 'eu', 'us'),
+        ...profiles('meta.llama3-3-70b-instruct-v1:0', '', 'us'),
+      ],
+    ],
+    [
+      'Llama 4',
+      llama,
+      { prompt: plain4, temperature: 0, top_p: 1, max_gen_len: 1024 },
+      ['llama'],
+      [
+        ...profiles('meta.llama4-maverick-17b-instruct-v1:0', 'apac', 'eu', '', 'us'),
+        ...profiles('meta.llama4-scout-17b-instruct-v1:0', 'apac', 'eu', '', 'us'),
+      ],
+    ],
+    [
+      'Mistral chat',
+      chat,
+      { messages, max_tokens: 1024, temperature: 0, top_p: 1 },
+      [],
+      [
+        'mistral.magistral-small-2509',
+        'mistral.ministral-3-14b-instruct',
+        'mistral.ministral-3-3b-instruct',
+        'mistral.ministral-3-8b-instruct',
+        'mistral.mistral-large-3-675b-instruct',
+        ...profiles('mistral.pixtral-large-2502-v1:0', 'eu', '', 'us'),
+        'mistral.voxtral-mini-3b-2507',
+        'mistral.voxtral-small-24b-2507',
+      ],
+    ],
+    [
+      'GPT OSS',
+      chat,
+      { messages, temperature: 0.1, top_p: 1 },
+      [],
+      [
+        'completion:openai.gpt-oss-120b-1:0',
+        'openai.gpt-oss-20b-1:0',
+        'openai.gpt-oss-safeguard-120b',
+        'openai.gpt-oss-safeguard-20b',
+      ],
+    ],
+    [
+      'chat with server-selected defaults',
+      chat,
+      { messages },
+      ['zai', 'minimax', 'moonshot', 'nvidia', 'writer', 'gemma'],
+      [
+        'google.gemma-3-12b-it',
+        'google.gemma-3-27b-it',
+        'google.gemma-3-4b-it',
+        'minimax.minimax-m2',
+        'minimax.minimax-m2.1',
+        'minimax.minimax-m2.5',
+        'moonshot.kimi-k2-thinking',
+        'moonshotai.kimi-k2.5',
+        ...profiles('nvidia.nemotron-nano-12b-v2', '', 'us-gov'),
+        ...profiles('nvidia.nemotron-nano-3-30b', '', 'us-gov'),
+        ...profiles('nvidia.nemotron-nano-9b-v2', '', 'us-gov'),
+        ...profiles('nvidia.nemotron-super-3-120b', '', 'us-gov'),
+        'writer.palmyra-vision-7b',
+        'us.writer.palmyra-x4-v1:0',
+        ...profiles('xai.grok-4.6', 'global', 'us'),
+        'zai.glm-4.7',
+        'zai.glm-4.7-flash',
+        'zai.glm-5',
+      ],
+    ],
+    [
+      'Qwen',
+      chat,
+      { messages, temperature: 0.7, top_p: 1 },
+      [],
+      [
+        'qwen.qwen3-235b-a22b-2507-v1:0',
+        'qwen.qwen3-32b-v1:0',
+        'qwen.qwen3-coder-30b-a3b-v1:0',
+        'qwen.qwen3-coder-next',
+        'qwen.qwen3-next-80b-a3b',
+        'qwen.qwen3-vl-235b-a22b',
+      ],
+    ],
+  ] as const)('sends and parses the %s protocol', async (_, payload, expected, types, models) => {
+    for (const model of models) {
+      expect((await invoke(model, payload, { reasoningConfig })).output, model).toBe('reply');
+      expect(body(), model).toEqual(expected);
+    }
+    for (const inferenceModelType of types) {
+      expect(
+        (await invoke(opaqueArn, payload, { inferenceModelType, reasoningConfig })).output,
+        inferenceModelType,
+      ).toBe('reply');
+      expect(body(), inferenceModelType).toEqual(expected);
+    }
+  });
+
+  it.each([
+    ...RETIRED_BEDROCK_MODEL_IDS,
+    ...profiles(
+      'anthropic.claude-3-5-haiku-20241022-v1:0',
+      'us',
+      'us-gov',
+      'eu',
+      'apac',
+      'global',
+      'jp',
+      'au',
+      'ca',
+      'in',
+    ),
+    'arn:aws:bedrock:us-east-2:123456789012:inference-profile/eu.anthropic.claude-3-5-haiku-20241022-v1:0',
+    'arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-3-opus-20240229-v1:0',
+    'arn:aws-us-gov:bedrock:us-gov-west-1:123456789012:inference-profile/us-gov.anthropic.claude-3-5-haiku-20241022-v1:0',
     'us.zai.glm-5',
     'global.zai.glm-5',
     'writer.palmyra-x5-v1:0',
     'writer.palmyra-x4-v1:0',
     'zai.glm-4.6',
     'google.gemma-4-31b',
-  ])('rejects unsupported direct InvokeModel id %s', (modelName) => {
-    expect(() => getHandlerForModel(modelName)).toThrow(
-      `Unknown Amazon Bedrock model: ${modelName}`,
-    );
+  ])('rejects unknown or retired %s before dispatch', async (id) => {
+    await expect(
+      provider({}, id).callApi('Hi', context({ inferenceModelType: 'claude' })),
+    ).rejects.toThrow('Unknown Amazon Bedrock model: ' + id);
+    expect(send).not.toHaveBeenCalled();
   });
 
-  it.each(OPENAI_COMPAT_MODEL_IDS)('registers and routes %s to OPENAI_COMPAT', (modelName) => {
-    expect(AWS_BEDROCK_MODELS[modelName]).toBe(BEDROCK_MODEL.OPENAI_COMPAT);
-    expect(getHandlerForModel(modelName)).toBe(BEDROCK_MODEL.OPENAI_COMPAT);
+  it.each([
+    [
+      'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-mythos-5',
+      'bedrock:anthropic.claude-mythos-5',
+    ],
+    ['anthropic.claude-fable-5-1', 'requires a cross-region inference profile'],
+    ['anthropic.claude-mythos-5-1', 'requires a cross-region inference profile'],
+    ['anthropic.claude-fable-5-2', 'requires a cross-region inference profile'],
+    ['anthropic.claude-mythos-5-2', 'requires a cross-region inference profile'],
+    ['xai.other-model', 'bedrock:converse:us.xai.grok-4.6'],
+    ['openai.gpt-oss-120b', 'bedrock:openai.gpt-oss-120b-1:0'],
+    ['openai.gpt-oss-20b', 'Mantle id'],
+  ])('suggests a supported selector for %s', async (model, reason) => {
+    const client = await loadApiProvider('bedrock:' + model);
+    await expect(client.callApi('Hi')).rejects.toThrow(reason);
+    expect(send).not.toHaveBeenCalled();
   });
-
-  it.each(['zai', 'minimax', 'moonshot', 'nvidia', 'writer', 'gemma'] as const)(
-    'maps inference-profile ARN with inferenceModelType=%s to OPENAI_COMPAT',
-    (inferenceModelType) => {
-      const arn = 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/my-profile';
-      expect(getHandlerForModel(arn, { inferenceModelType })).toBe(BEDROCK_MODEL.OPENAI_COMPAT);
-    },
-  );
 });
