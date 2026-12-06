@@ -158,14 +158,13 @@ describe('aws bedrock provider factory routing', () => {
     expect((provider as any).modelName).toBe('openai.gpt-oss-20b-1:0');
   });
 
-  it('routes gpt-oss ids to the InvokeModel completion provider', async () => {
-    const provider = await bedrockFactory.create(
-      'bedrock:openai.gpt-oss-120b-1:0',
-      { config: { region: 'us-east-2' } },
-      ctx,
-    );
-    expect(provider).toBeInstanceOf(AwsBedrockCompletionProvider);
-  });
+  it.each(['bedrock:openai.gpt-oss-120b-1:0', 'bedrock:completion:openai.gpt-oss-120b-1:0'])(
+    'routes %s to InvokeModel',
+    async (id) => {
+      const provider = await bedrockFactory.create(id, { config: { region: 'us-east-2' } }, ctx);
+      expect(provider).toBeInstanceOf(AwsBedrockCompletionProvider);
+    },
+  );
 
   it('keeps the bare Fable model on the Bedrock Runtime provider', async () => {
     const provider = await bedrockFactory.create(
@@ -474,16 +473,6 @@ describe('aws bedrock provider factory routing', () => {
       ctx,
     );
     expect(provider).toBeDefined();
-  });
-
-  it('routes the completion: form of a gpt-oss id to the InvokeModel completion provider (not Responses)', async () => {
-    const provider = await bedrockFactory.create(
-      'bedrock:completion:openai.gpt-oss-120b-1:0',
-      { config: { region: 'us-east-2' } },
-      ctx,
-    );
-    expect(provider).toBeInstanceOf(AwsBedrockCompletionProvider);
-    expect(provider).not.toBeInstanceOf(OpenAiResponsesProvider);
   });
 
   // The frontier check must not hijack sub-typed forms whose model segment merely contains
