@@ -250,7 +250,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'server/server.test.ts',
   'telemetry.test.ts',
   'tracing/integration.test.ts',
-  'util/agent/fsOperations.test.ts',
   'util/config/load.test.ts',
   'util/jsonExport.test.ts',
   'util/jsonlOutput.test.ts',
