@@ -385,28 +385,23 @@ async function loadVarValue(
  * next test's variables, but a `file://` string inside them is model output, not
  * a source to load: expanding it would let a reply read local files into the
  * following prompt.
+ *
+ * The marker is a `WeakSet` rather than a symbol property because responses can
+ * arrive frozen — `transform: Object.freeze(JSON.parse(output))` is a normal way
+ * to make a response immutable — and a frozen object accepts no property, which
+ * would leave the value untagged and reopen the hole.
  */
-const RUNTIME_VAR = Symbol.for('promptfoo.runtimeVar');
+const runtimeVars = new WeakSet<object>();
 
 export function markRuntimeVar<T extends VarValue>(value: T): T {
-  // Frozen responses are skipped rather than throwing: the tag is a safety net,
-  // not something an eval should fail over.
-  if (value !== null && typeof value === 'object' && Object.isExtensible(value)) {
-    Object.defineProperty(value, RUNTIME_VAR, {
-      value: true,
-      enumerable: false,
-      configurable: true,
-    });
+  if (value !== null && typeof value === 'object') {
+    runtimeVars.add(value);
   }
   return value;
 }
 
 function isRuntimeVar(value: VarValue): boolean {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    (value as { [RUNTIME_VAR]?: boolean })[RUNTIME_VAR] === true
-  );
+  return value !== null && typeof value === 'object' && runtimeVars.has(value);
 }
 
 /**
@@ -495,8 +490,11 @@ function setOwnEntry(target: Record<string, VarValue>, key: string, value: VarVa
  * A live view of the container being walked.
  *
  * A nested `.js` or `.py` source reads its siblings as `otherVars`, and a
- * top-level script already sees them resolved, so a nested container is
- * published entry by entry instead of being handed over once the walk is done.
+ * top-level script sees all of them resolved, so the view starts as a copy of
+ * the untouched container and is overwritten entry by entry as the walk reaches
+ * each one. Starting empty would hide every sibling the walk has not visited
+ * yet: in `{ derived: 'file://derive.js', role: 'sales' }`, the script would see
+ * `otherVars.context.role` as undefined.
  */
 type ContainerView = {
   /** Publishes a resolved entry so a script that runs later can read it. */
@@ -509,13 +507,17 @@ type ContainerView = {
 const NO_VIEW: ContainerView = { set: () => {}, child: () => undefined };
 
 function createView(
-  isArray: boolean,
+  source: VarValue,
   publish: ((partial: VarValue) => void) | undefined,
 ): ContainerView {
   if (!publish) {
     return NO_VIEW;
   }
-  const partial: VarValue = isArray ? [] : {};
+  // A shallow snapshot, not a rebuild: `Object.fromEntries` also keeps a literal
+  // `__proto__` key an own entry.
+  const partial: VarValue = Array.isArray(source)
+    ? (source as VarValue[]).slice()
+    : Object.fromEntries(Object.entries(source as Record<string, VarValue>));
   publish(partial);
   const set = (key: string | number, value: VarValue): void => {
     if (Array.isArray(partial)) {
@@ -555,7 +557,7 @@ async function resolveNestedReferences(
     active.add(array);
     let changed = false;
     const resolved: VarValue[] = [];
-    const view = createView(true, publish);
+    const view = createView(value, publish);
     for (const [index, item] of array.entries()) {
       const next = await resolveNestedReferences(
         item,
@@ -586,7 +588,7 @@ async function resolveNestedReferences(
     // `Object.fromEntries` defines own data properties, so a literal
     // `__proto__` key in a JSON/YAML variable survives the rebuild.
     const entries: [string, VarValue][] = [];
-    const view = createView(false, publish);
+    const view = createView(value, publish);
     for (const [key, item] of Object.entries(container)) {
       // Conversation history is runtime data and may contain untrusted model
       // output, so it is passed through untouched (see `renderVarsInObject`).

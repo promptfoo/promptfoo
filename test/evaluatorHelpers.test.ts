@@ -485,6 +485,40 @@ describe('evaluatorHelpers', () => {
       expect(seen).toEqual(['report body']);
     });
 
+    it('should not dereference a frozen value the model produced at runtime', async () => {
+      // A custom provider or an output transform may freeze its response, and a
+      // frozen object accepts no tag property.
+      const saved = markRuntimeVar(Object.freeze({ result: { report: 'file://data/secret.txt' } }));
+      vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
+
+      const renderedPrompt = await renderPrompt(
+        toPrompt('{{ saved.result.report }}'),
+        { saved },
+        {},
+      );
+
+      expect(renderedPrompt).toBe('file://data/secret.txt');
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
+
+    it('should expose later siblings to a nested script', async () => {
+      const seen: unknown[] = [];
+      mockDynamicModule('/vars/derive.js', (...args: unknown[]) => {
+        const scriptVars = args[2] as Record<string, VarValue>;
+        seen.push((scriptVars.context as Record<string, VarValue>).role);
+        return { output: 'derived' };
+      });
+
+      const vars = { context: { derived: 'file:///vars/derive.js', role: 'sales' } };
+
+      const renderedPrompt = await renderPrompt(toPrompt('{{ context.derived }}'), vars, {});
+
+      expect(renderedPrompt).toBe('derived');
+      // `role` is not visited yet and needs no loading, so it must still be there
+      // when the script runs.
+      expect(seen).toEqual(['sales']);
+    });
+
     it('should not load or rebuild conversation history nested in a variable', async () => {
       const prompt = toPrompt('{{ history.summary }}');
       const conversation = [{ role: 'assistant', content: 'file://data/ignored.txt' }];
