@@ -1,3 +1,4 @@
+import { getEventListeners } from 'events';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -21,6 +22,10 @@ function createProvider(config: CodexAppServerConfig = {}) {
   return new OpenAICodexAppServerProvider({ config });
 }
 
+function promptContext(config: CodexAppServerConfig): CallApiContextParams {
+  return { prompt: { raw: '{{input}}', label: 'Request', config }, vars: {} };
+}
+
 const spawn = vi.fn();
 
 function enqueueServer(options?: Parameters<typeof createMockAppServer>[0]) {
@@ -33,6 +38,17 @@ async function reply(server: MockAppServer, method: string, result: unknown = {}
   const request = await server.next(method);
   server.send({ id: request.id, result });
   return request;
+}
+
+async function acceptTurn(server: MockAppServer, threadId: string, turnId: string) {
+  const start = await reply(server, 'turn/start', { turn: { id: turnId, status: 'inProgress' } });
+  expect(start.params.threadId).toBe(threadId);
+  return (output: string) => completeTurn(server, threadId, turnId, output);
+}
+
+async function unsubscribe(server: MockAppServer, threadId: string) {
+  const request = await reply(server, 'thread/unsubscribe', { status: 'unsubscribed' });
+  expect(request.params.threadId).toBe(threadId);
 }
 
 function completeTurn(server: MockAppServer, threadId: string, turnId: string, delta?: string) {
@@ -85,6 +101,7 @@ async function startMockTurn(
 }
 
 // Let the queued call run up to its next pending RPC.
+const flushRequests = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 const createNoCleanupOptions = () => ({
   config: {
@@ -95,28 +112,6 @@ const createNoCleanupOptions = () => ({
 const createTracedNoCleanupOptions = () => ({
   config: {
     deep_tracing: true,
-    thread_cleanup: 'none' as const,
-  },
-});
-
-const createPersistentNoCleanupOptions = () => ({
-  config: {
-    persist_threads: true,
-    thread_cleanup: 'none' as const,
-  },
-});
-
-const createSingleThreadPoolOptions = () => ({
-  config: {
-    persist_threads: true,
-    thread_pool_size: 1,
-    thread_cleanup: 'none' as const,
-  },
-});
-
-const createTimeoutOptions = (requestTimeoutMs: number) => ({
-  config: {
-    request_timeout_ms: requestTimeoutMs,
     thread_cleanup: 'none' as const,
   },
 });
@@ -986,2275 +981,592 @@ describe('OpenAICodexAppServerProvider', () => {
     ]);
   });
 
-  it('uses thread/resume and normalizes structured prompt input items', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        thread_id: 'thr_existing',
-        service_tier: 'flex',
-        persist_threads: true,
-        thread_cleanup: 'none',
-      },
-    });
-
+  it('resumes a persistent thread with structured prompt items and leaves it subscribed', async () => {
+    const output_schema = {
+      type: 'object',
+      properties: { reviewed: { type: 'boolean' } },
+      required: ['reviewed'],
+      additionalProperties: false,
+    };
     const prompt = JSON.stringify([
       { type: 'text', text: 'Review this screenshot' },
       { type: 'local_image', path: '/tmp/screenshot.png' },
       { type: 'skill', name: 'skill-creator', path: '/tmp/skill-creator/SKILL.md' },
     ]);
-    const resultPromise = provider.callApi(prompt);
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-
-    const threadResume = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/resume',
+    const turn = await startMockTurn(
+      {
+        thread_id: 'thr_existing',
+        output_schema,
+        service_tier: 'flex',
+        persist_threads: true,
+      },
+      prompt,
     );
-    expect(threadResume.params).toMatchObject({
+    expect(turn.sent('thread/resume').params).toMatchObject({
       threadId: 'thr_existing',
       approvalPolicy: 'never',
       sandbox: 'read-only',
       serviceTier: 'flex',
     });
-    server.send({ id: threadResume.id, result: { thread: { id: 'thr_existing' } } });
-
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    expect(turnStart.params.serviceTier).toBe('flex');
-    expect(turnStart.params.input).toEqual([
+    expect(turn.sent('turn/start').params).toMatchObject({
+      serviceTier: 'flex',
+      outputSchema: output_schema,
+    });
+    expect(turn.sent('turn/start').params.input).toEqual([
       { type: 'text', text: 'Review this screenshot', text_elements: [] },
       { type: 'localImage', path: '/tmp/screenshot.png' },
       { type: 'skill', name: 'skill-creator', path: '/tmp/skill-creator/SKILL.md' },
     ]);
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_existing', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_existing',
-        turnId: 'turn_existing',
-        itemId: 'msg_existing',
-        delta: 'Reviewed',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_existing',
-        turn: { id: 'turn_existing', status: 'completed', items: [], error: null },
-      },
-    });
-
-    const result = await resultPromise;
-    expect(result.output).toBe('Reviewed');
-    expect(server.messages().some((message) => message.method === 'thread/unsubscribe')).toBe(
-      false,
-    );
+    turn.notify('item/agentMessage/delta', { itemId: 'msg', delta: '{"reviewed":' });
+    turn.notify('item/agentMessage/delta', { itemId: 'msg', delta: 'true}' });
+    expect((await turn.complete()).output).toBe('{"reviewed":true}');
+    expect(turn.sent('thread/unsubscribe')).toBeUndefined();
+    expect(turn.sent('thread/archive')).toBeUndefined();
   });
 
   it.each([
-    {
-      outcome: 'acknowledged',
-      unsubscribeResponse: { result: { status: 'unsubscribed' } },
-    },
-    {
-      outcome: 'rejected',
-      unsubscribeResponse: {
-        error: { code: -32000, message: 'stale subscription already closed' },
-      },
-    },
-  ])(
-    're-resumes a persistent explicit thread when stale unsubscribe is $outcome',
-    async ({ unsubscribeResponse }) => {
-      const server = createMockAppServer();
-      spawn.mockReturnValue(server.proc);
-      const provider = new OpenAICodexAppServerProvider({
-        config: {
-          thread_id: 'thr_authority',
-          persist_threads: true,
-          thread_cleanup: 'none',
-        },
-      });
-      const callWithSandbox = (sandbox_mode: 'danger-full-access' | 'read-only') =>
-        provider.callApi('Check authority', {
-          prompt: {
-            raw: 'Check authority',
-            label: 'authority',
-            config: { sandbox_mode },
-          },
-          vars: {},
-        });
+    ['acknowledged', { result: { status: 'unsubscribed' } }],
+    ['rejected', { error: { code: -32000, message: 'stale subscription already closed' } }],
+  ])('re-resumes with new authority when stale unsubscribe is %s', async (_, response) => {
+    const server = enqueueServer();
+    const thread = { id: 'authority' };
+    const provider = createProvider({ thread_id: thread.id, persist_threads: true });
+    const modes = ['danger-full-access', 'read-only', 'danger-full-access'] as const;
 
-      const firstResult = callWithSandbox('danger-full-access');
-      const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-      server.send({ id: initialize.id, result: {} });
-      const firstResume = await waitForMessage(
-        server,
-        (message) => message.method === 'thread/resume',
-      );
-      expect(firstResume.params).toMatchObject({
-        threadId: 'thr_authority',
-        sandbox: 'danger-full-access',
-      });
-      server.send({ id: firstResume.id, result: { thread: { id: 'thr_authority' } } });
-      const firstTurn = await waitForMessage(server, (message) => message.method === 'turn/start');
-      server.send({
-        id: firstTurn.id,
-        result: { turn: { id: 'turn_authority_1', status: 'inProgress' } },
-      });
-      server.send({
-        method: 'turn/completed',
-        params: {
-          threadId: 'thr_authority',
-          turn: { id: 'turn_authority_1', status: 'completed', items: [], error: null },
-        },
-      });
-      expect(await firstResult).not.toHaveProperty('error');
-
-      const secondResult = callWithSandbox('read-only');
-      const unsubscribe = await waitForMessage(
-        server,
-        (message) =>
-          message.method === 'thread/unsubscribe' && message.params?.threadId === 'thr_authority',
-      );
-      server.send({ id: unsubscribe.id, ...unsubscribeResponse });
-      const secondResume = await waitForMessage(
-        server,
-        (message) => message.method === 'thread/resume' && message.id !== firstResume.id,
-      );
-      expect(secondResume.params).toMatchObject({
-        threadId: 'thr_authority',
-        sandbox: 'read-only',
-      });
-      server.send({ id: secondResume.id, result: { thread: { id: 'thr_authority' } } });
-      const secondTurn = await waitForMessage(
-        server,
-        (message) => message.method === 'turn/start' && message.id !== firstTurn.id,
-      );
-      server.send({
-        id: secondTurn.id,
-        result: { turn: { id: 'turn_authority_2', status: 'inProgress' } },
-      });
-      server.send({
-        method: 'turn/completed',
-        params: {
-          threadId: 'thr_authority',
-          turn: { id: 'turn_authority_2', status: 'completed', items: [], error: null },
-        },
-      });
-      expect(await secondResult).not.toHaveProperty('error');
-
-      expect(
-        server.messages().filter((message) => message.method === 'thread/resume'),
-      ).toHaveLength(2);
-      expect((provider as any).threads.size).toBe(1);
-    },
-  );
+    for (const [index, sandbox_mode] of modes.entries()) {
+      const result = provider.callApi('Check authority', promptContext({ sandbox_mode }));
+      if (index === 0) {
+        await reply(server, 'initialize');
+      } else {
+        const stale = await server.next('thread/unsubscribe');
+        expect(stale.params.threadId).toBe(thread.id);
+        expect(server.requests('thread/resume')).toHaveLength(index);
+        server.send({ id: stale.id, ...response });
+      }
+      const resume = await reply(server, 'thread/resume', { thread });
+      expect(resume.params).toMatchObject({ threadId: thread.id, sandbox: sandbox_mode });
+      const finish = await acceptTurn(server, thread.id, 'turn_' + index);
+      finish(sandbox_mode);
+      expect((await result).output).toBe(sandbox_mode);
+    }
+    expect(server.requests('thread/unsubscribe')).toHaveLength(2);
+  });
 
   it('reconnects before re-resuming when stale unsubscribe times out', async () => {
     vi.useFakeTimers();
-    const firstServer = createMockAppServer();
-    const secondServer = createMockAppServer();
-    spawn.mockReturnValueOnce(firstServer.proc).mockReturnValueOnce(secondServer.proc);
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        request_timeout_ms: 1,
-        thread_id: 'thr_stale_timeout',
-        persist_threads: true,
-        thread_cleanup: 'none',
-      },
+    const first = enqueueServer();
+    const fresh = enqueueServer();
+    const thread = { id: 'authority' };
+    const provider = createProvider({
+      request_timeout_ms: 1,
+      thread_id: thread.id,
+      persist_threads: true,
     });
-    const callWithSandbox = (sandbox_mode: 'danger-full-access' | 'read-only') =>
-      provider.callApi('Check stale cleanup', {
-        prompt: {
-          raw: 'Check stale cleanup',
-          label: 'stale cleanup',
-          config: { sandbox_mode },
-        },
-        vars: {},
-      });
 
-    try {
-      const firstResult = callWithSandbox('danger-full-access');
-      const firstInitialize = await waitForMessageWithoutTimers(
-        firstServer,
-        (message) => message.method === 'initialize',
-      );
-      firstServer.send({ id: firstInitialize.id, result: {} });
-      const firstResume = await waitForMessageWithoutTimers(
-        firstServer,
-        (message) => message.method === 'thread/resume',
-      );
-      firstServer.send({
-        id: firstResume.id,
-        result: { thread: { id: 'thr_stale_timeout' } },
-      });
-      const firstTurn = await waitForMessageWithoutTimers(
-        firstServer,
-        (message) => message.method === 'turn/start',
-      );
-      firstServer.send({
-        id: firstTurn.id,
-        result: { turn: { id: 'turn_stale_timeout_1', status: 'inProgress' } },
-      });
-      firstServer.send({
-        method: 'turn/completed',
-        params: {
-          threadId: 'thr_stale_timeout',
-          turn: { id: 'turn_stale_timeout_1', status: 'completed', items: [], error: null },
-        },
-      });
-      await firstResult;
+    const original = provider.callApi(
+      'First',
+      promptContext({ sandbox_mode: 'danger-full-access' }),
+    );
+    await reply(first, 'initialize');
+    await reply(first, 'thread/resume', { thread });
+    const finishOriginal = await acceptTurn(first, thread.id, 'turn1');
+    finishOriginal('First result');
+    expect((await original).output).toBe('First result');
 
-      const secondResult = callWithSandbox('read-only');
-      const queuedResult = callWithSandbox('read-only');
-      await waitForMessageWithoutTimers(
-        firstServer,
-        (message) =>
-          message.method === 'thread/unsubscribe' &&
-          message.params?.threadId === 'thr_stale_timeout',
-      );
-      await vi.advanceTimersByTimeAsync(1);
+    const second = provider.callApi('Second', promptContext({ sandbox_mode: 'read-only' }));
+    const queued = provider.callApi('Third', promptContext({ sandbox_mode: 'read-only' }));
+    expect((await first.next('thread/unsubscribe')).params.threadId).toBe(thread.id);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(first.proc.kill).toHaveBeenCalledWith('SIGTERM');
 
-      expect(firstServer.proc.kill).toHaveBeenCalledWith('SIGTERM');
-      const secondInitialize = await waitForMessageWithoutTimers(
-        secondServer,
-        (message) => message.method === 'initialize',
-      );
-      secondServer.send({ id: secondInitialize.id, result: {} });
-      const secondResume = await waitForMessageWithoutTimers(
-        secondServer,
-        (message) => message.method === 'thread/resume',
-      );
-      expect(secondResume.params).toMatchObject({
-        threadId: 'thr_stale_timeout',
-        sandbox: 'read-only',
-      });
-      secondServer.send({
-        id: secondResume.id,
-        result: { thread: { id: 'thr_stale_timeout' } },
-      });
-      const secondTurn = await waitForMessageWithoutTimers(
-        secondServer,
-        (message) => message.method === 'turn/start',
-      );
-      secondServer.send({
-        id: secondTurn.id,
-        result: { turn: { id: 'turn_stale_timeout_2', status: 'inProgress' } },
-      });
-      secondServer.send({
-        method: 'item/agentMessage/delta',
-        params: {
-          threadId: 'thr_stale_timeout',
-          turnId: 'turn_stale_timeout_2',
-          itemId: 'msg_stale_timeout_2',
-          delta: 'Recovered on a fresh connection',
-        },
-      });
-      secondServer.send({
-        method: 'turn/completed',
-        params: {
-          threadId: 'thr_stale_timeout',
-          turn: { id: 'turn_stale_timeout_2', status: 'completed', items: [], error: null },
-        },
-      });
+    await reply(fresh, 'initialize');
+    const resume = await reply(fresh, 'thread/resume', { thread });
+    expect(resume.params).toMatchObject({ threadId: thread.id, sandbox: 'read-only' });
+    const finishSecond = await acceptTurn(fresh, thread.id, 'turn2');
+    expect(fresh.requests('turn/start')).toHaveLength(1);
+    finishSecond('Recovered');
+    expect((await second).output).toBe('Recovered');
 
-      await expect(secondResult).resolves.toMatchObject({
-        output: 'Recovered on a fresh connection',
-      });
-
-      const queuedTurn = await waitForMessageWithoutTimers(
-        secondServer,
-        (message) => message.method === 'turn/start' && message.id !== secondTurn.id,
-      );
-      secondServer.send({
-        id: queuedTurn.id,
-        result: { turn: { id: 'turn_stale_timeout_3', status: 'inProgress' } },
-      });
-      secondServer.send({
-        method: 'item/agentMessage/delta',
-        params: {
-          threadId: 'thr_stale_timeout',
-          turnId: 'turn_stale_timeout_3',
-          itemId: 'msg_stale_timeout_3',
-          delta: 'Queued turn reused the fresh connection',
-        },
-      });
-      secondServer.send({
-        method: 'turn/completed',
-        params: {
-          threadId: 'thr_stale_timeout',
-          turn: { id: 'turn_stale_timeout_3', status: 'completed', items: [], error: null },
-        },
-      });
-      await expect(queuedResult).resolves.toMatchObject({
-        output: 'Queued turn reused the fresh connection',
-      });
-      expect(spawn).toHaveBeenCalledTimes(2);
-      expect(secondServer.proc.kill).not.toHaveBeenCalled();
-      expect((provider as any).threads.size).toBe(1);
-    } finally {
-      vi.useRealTimers();
-    }
+    const finishQueued = await acceptTurn(fresh, thread.id, 'turn3');
+    finishQueued('Reused');
+    expect((await queued).output).toBe('Reused');
+    expect(fresh.requests('thread/resume')).toHaveLength(1);
+    expect(fresh.proc.kill).not.toHaveBeenCalled();
+    expect(spawn).toHaveBeenCalledTimes(2);
   });
 
-  it('unsubscribes a non-persistent resumed thread by default', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
+  it.each([
+    ['thread/start', {}, 'thread/unsubscribe'],
+    ['thread/resume', { thread_id: 'thr_existing' }, 'thread/unsubscribe'],
+    ['thread/start', { thread_cleanup: 'archive' }, 'thread/archive'],
+  ] as const)(
+    'releases the non-persistent %s thread with %j via %s after completion',
+    async (method, config, cleanup) => {
+      const turn = await startMockTurn(config);
+      expect(turn.sent(method)).toBeDefined();
+      expect(turn.sent(cleanup)).toBeUndefined();
+      turn.notify('item/agentMessage/delta', { itemId: 'msg', delta: 'Done' });
+      const result = await turn.complete();
 
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        thread_id: 'thr_existing_unsubscribe',
-      },
-    });
+      expect(result).toMatchObject({ output: 'Done', sessionId: turn.ids.threadId });
+      expect(turn.sent(cleanup).params).toEqual({ threadId: turn.ids.threadId });
+    },
+  );
 
-    const resultPromise = provider.callApi('Resume and release this thread');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadResume = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/resume',
-    );
-    server.send({
-      id: threadResume.id,
-      result: { thread: { id: 'thr_existing_unsubscribe' } },
-    });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_existing_unsubscribe', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_existing_unsubscribe',
-        turnId: 'turn_existing_unsubscribe',
-        itemId: 'msg_existing_unsubscribe',
-        delta: 'Released',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_existing_unsubscribe',
-        turn: { id: 'turn_existing_unsubscribe', status: 'completed', items: [], error: null },
-      },
-    });
-    const unsubscribe = await waitForMessage(
-      server,
-      (message) =>
-        message.method === 'thread/unsubscribe' &&
-        message.params?.threadId === 'thr_existing_unsubscribe',
-    );
-    server.send({ id: unsubscribe.id, result: { status: 'unsubscribed' } });
+  it('keeps a resumed thread serialized through cleanup when a queued caller aborts', async () => {
+    const thread = { id: 'existing' };
+    const server = enqueueServer();
+    const provider = createProvider({ thread_id: thread.id });
+    const controller = new AbortController();
+    const first = provider.callApi('First');
+    const cancelled = provider.callApi('Cancel', undefined, { abortSignal: controller.signal });
+    const last = provider.callApi('Last');
 
-    await expect(resultPromise).resolves.toMatchObject({ output: 'Released' });
-  });
+    await reply(server, 'initialize');
+    await reply(server, 'thread/resume', { thread });
+    const finishFirst = await acceptTurn(server, thread.id, 'turn1');
+    expect(server.requests('thread/resume')).toHaveLength(1);
+    finishFirst('First result');
+    const cleanup = await server.next('thread/unsubscribe');
+    expect(cleanup.params.threadId).toBe(thread.id);
+    controller.abort();
+    expect((await cancelled).error).toBe('OpenAI Codex app-server call aborted');
+    await flushRequests();
+    expect(server.requests('thread/resume')).toHaveLength(1);
+    expect(server.requests('turn/start')).toHaveLength(1);
 
-  it('serializes resume, turn, and cleanup for concurrent calls to the same thread id', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        thread_id: 'thr_existing_queue',
-      },
-    });
-
-    const firstResultPromise = provider.callApi('Shared thread first');
-    const secondResultPromise = provider.callApi('Shared thread second');
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const firstThreadResume = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/resume',
-    );
-    server.send({ id: firstThreadResume.id, result: { thread: { id: 'thr_existing_queue' } } });
-
-    const firstTurnStart = await waitForMessage(
-      server,
-      (message) => message.method === 'turn/start',
-    );
-    server.send({
-      id: firstTurnStart.id,
-      result: { turn: { id: 'turn_existing_queue_1', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_existing_queue',
-        turnId: 'turn_existing_queue_1',
-        itemId: 'msg_existing_queue_1',
-        delta: 'Queued first',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_existing_queue',
-        turn: { id: 'turn_existing_queue_1', status: 'completed', items: [], error: null },
-      },
-    });
-    const firstUnsubscribe = await waitForMessage(
-      server,
-      (message) =>
-        message.method === 'thread/unsubscribe' &&
-        message.params?.threadId === 'thr_existing_queue',
-    );
-    server.send({ id: firstUnsubscribe.id, result: { status: 'unsubscribed' } });
-    const secondThreadResume = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/resume' && message.id !== firstThreadResume.id,
-    );
-    server.send({ id: secondThreadResume.id, result: { thread: { id: 'thr_existing_queue' } } });
-    const secondTurnStart = await waitForMessage(
-      server,
-      (message) => message.method === 'turn/start' && message.id !== firstTurnStart.id,
-    );
-    server.send({
-      id: secondTurnStart.id,
-      result: { turn: { id: 'turn_existing_queue_2', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_existing_queue',
-        turnId: 'turn_existing_queue_2',
-        itemId: 'msg_existing_queue_2',
-        delta: 'Queued second',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_existing_queue',
-        turn: { id: 'turn_existing_queue_2', status: 'completed', items: [], error: null },
-      },
-    });
-    const secondUnsubscribe = await waitForMessage(
-      server,
-      (message) =>
-        message.method === 'thread/unsubscribe' &&
-        message.params?.threadId === 'thr_existing_queue' &&
-        message.id !== firstUnsubscribe.id,
-    );
-    server.send({ id: secondUnsubscribe.id, result: { status: 'unsubscribed' } });
-
-    await expect(firstResultPromise).resolves.toMatchObject({ output: 'Queued first' });
-    await expect(secondResultPromise).resolves.toMatchObject({ output: 'Queued second' });
-  });
-
-  it('cleans up a resumed thread when a queued turn aborts before it starts', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-    const abortController = new AbortController();
-
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        thread_id: 'thr_existing_abort_queue',
-      },
-    });
-    const originalCleanupThreadAfterTurn = (provider as any).cleanupThreadAfterTurn.bind(provider);
-    let cleanupAttemptCount = 0;
-    vi.spyOn(provider as any, 'cleanupThreadAfterTurn').mockImplementation(
-      async (...args: any[]) => {
-        const result = await originalCleanupThreadAfterTurn(...args);
-        cleanupAttemptCount += 1;
-        if (cleanupAttemptCount === 1) {
-          abortController.abort();
-        }
-        return result;
-      },
-    );
-
-    const firstResultPromise = provider.callApi('Shared thread first');
-    const secondResultPromise = provider.callApi('Shared thread second', undefined, {
-      abortSignal: abortController.signal,
-    } as any);
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const firstThreadResume = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/resume',
-    );
-    server.send({
-      id: firstThreadResume.id,
-      result: { thread: { id: 'thr_existing_abort_queue' } },
-    });
-
-    const firstTurnStart = await waitForMessage(
-      server,
-      (message) => message.method === 'turn/start',
-    );
-    server.send({
-      id: firstTurnStart.id,
-      result: { turn: { id: 'turn_existing_abort_queue_1', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_existing_abort_queue',
-        turnId: 'turn_existing_abort_queue_1',
-        itemId: 'msg_existing_abort_queue_1',
-        delta: 'Queued cleanup first',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_existing_abort_queue',
-        turn: { id: 'turn_existing_abort_queue_1', status: 'completed', items: [], error: null },
-      },
-    });
-
-    const unsubscribe = await waitForMessage(
-      server,
-      (message) =>
-        message.method === 'thread/unsubscribe' &&
-        message.params?.threadId === 'thr_existing_abort_queue',
-    );
-    server.send({ id: unsubscribe.id, result: { status: 'unsubscribed' } });
-
-    await expect(firstResultPromise).resolves.toMatchObject({ output: 'Queued cleanup first' });
-    await expect(secondResultPromise).resolves.toEqual({
-      error: 'OpenAI Codex app-server call aborted',
-    });
-    expect(
-      server
-        .messages()
-        .filter(
-          (message) =>
-            message.method === 'thread/unsubscribe' &&
-            message.params?.threadId === 'thr_existing_abort_queue',
-        ),
-    ).toHaveLength(1);
+    server.send({ id: cleanup.id, result: { status: 'unsubscribed' } });
+    expect((await first).output).toBe('First result');
+    await reply(server, 'thread/resume', { thread });
+    const finishLast = await acceptTurn(server, thread.id, 'turn2');
+    finishLast('Last result');
+    await unsubscribe(server, thread.id);
+    expect((await last).output).toBe('Last result');
+    expect(server.requests('thread/unsubscribe')).toHaveLength(2);
   });
 
   it('serializes deep-tracing turns that resume the same thread id', async () => {
-    const firstServer = createMockAppServer();
-    const secondServer = createMockAppServer();
-    spawn.mockReturnValueOnce(firstServer.proc).mockReturnValueOnce(secondServer.proc);
-
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        deep_tracing: true,
-        thread_id: 'thr_existing_deep',
-        thread_cleanup: 'none',
-      },
+    const thread = { id: 'existing' };
+    const first = enqueueServer();
+    const second = enqueueServer();
+    const provider = createProvider({
+      deep_tracing: true,
+      thread_id: thread.id,
+      thread_cleanup: 'none',
     });
+    const original = provider.callApi('First');
+    const queued = provider.callApi('Second');
 
-    const firstResultPromise = provider.callApi('Deep tracing shared first');
-    const secondResultPromise = provider.callApi('Deep tracing shared second');
-
-    const firstInitialize = await waitForMessage(
-      firstServer,
-      (message) => message.method === 'initialize',
-    );
-    const secondInitialize = await waitForMessage(
-      secondServer,
-      (message) => message.method === 'initialize',
-    );
+    await reply(first, 'initialize');
+    await reply(second, 'initialize');
     expect(spawn.mock.calls[0][1]).toEqual(
       expect.arrayContaining([
         'otel.trace_exporter.otlp-http.endpoint="http://127.0.0.1:4318/v1/traces"',
         'otel.trace_exporter.otlp-http.protocol="json"',
       ]),
     );
-    firstServer.send({ id: firstInitialize.id, result: {} });
-    secondServer.send({ id: secondInitialize.id, result: {} });
+    await reply(first, 'thread/resume', { thread });
+    const finishFirst = await acceptTurn(first, thread.id, 'turn1');
+    expect(second.requests('thread/resume')).toHaveLength(0);
+    finishFirst('First result');
 
-    const firstThreadResume = await waitForMessage(
-      firstServer,
-      (message) => message.method === 'thread/resume',
-    );
-    firstServer.send({
-      id: firstThreadResume.id,
-      result: { thread: { id: 'thr_existing_deep' } },
-    });
-    const firstTurnStart = await waitForMessage(
-      firstServer,
-      (message) => message.method === 'turn/start',
-    );
-    firstServer.send({
-      id: firstTurnStart.id,
-      result: { turn: { id: 'turn_existing_deep_1', status: 'inProgress' } },
-    });
-
-    await new Promise<void>((resolve) => queueMicrotask(resolve));
-    expect(secondServer.messages().some((message) => message.method === 'thread/resume')).toBe(
-      false,
-    );
-
-    firstServer.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_existing_deep',
-        turnId: 'turn_existing_deep_1',
-        itemId: 'msg_existing_deep_1',
-        delta: 'Deep first',
-      },
-    });
-    firstServer.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_existing_deep',
-        turn: { id: 'turn_existing_deep_1', status: 'completed', items: [], error: null },
-      },
-    });
-
-    const secondThreadResume = await waitForMessage(
-      secondServer,
-      (message) => message.method === 'thread/resume',
-    );
-    secondServer.send({
-      id: secondThreadResume.id,
-      result: { thread: { id: 'thr_existing_deep' } },
-    });
-    const secondTurnStart = await waitForMessage(
-      secondServer,
-      (message) => message.method === 'turn/start',
-    );
-    secondServer.send({
-      id: secondTurnStart.id,
-      result: { turn: { id: 'turn_existing_deep_2', status: 'inProgress' } },
-    });
-    secondServer.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_existing_deep',
-        turnId: 'turn_existing_deep_2',
-        itemId: 'msg_existing_deep_2',
-        delta: 'Deep second',
-      },
-    });
-    secondServer.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_existing_deep',
-        turn: { id: 'turn_existing_deep_2', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await expect(firstResultPromise).resolves.toMatchObject({ output: 'Deep first' });
-    await expect(secondResultPromise).resolves.toMatchObject({ output: 'Deep second' });
+    await reply(second, 'thread/resume', { thread });
+    const finishSecond = await acceptTurn(second, thread.id, 'turn2');
+    finishSecond('Second result');
+    expect((await original).output).toBe('First result');
+    expect((await queued).output).toBe('Second result');
   });
 
   it('ignores late notifications from completed turn ids on shared threads', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
+    const thread = { id: 'existing' };
+    const server = enqueueServer();
+    const provider = createProvider({ thread_id: thread.id, thread_cleanup: 'none' });
+    const original = provider.callApi('First');
+    await reply(server, 'initialize');
+    await reply(server, 'thread/resume', { thread });
+    const finishFirst = await acceptTurn(server, thread.id, 'turn1');
+    finishFirst('First result');
+    expect((await original).output).toBe('First result');
 
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        thread_id: 'thr_late_events',
-        thread_cleanup: 'none',
-      },
-    });
-
-    const firstResultPromise = provider.callApi('Late event first');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const firstThreadResume = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/resume',
-    );
-    server.send({ id: firstThreadResume.id, result: { thread: { id: 'thr_late_events' } } });
-    const firstTurnStart = await waitForMessage(
-      server,
-      (message) => message.method === 'turn/start',
-    );
+    const current = provider.callApi('Second');
+    await reply(server, 'thread/resume', { thread });
+    await acceptTurn(server, thread.id, 'turn2');
     server.send({
-      id: firstTurnStart.id,
-      result: { turn: { id: 'turn_late_events_1', status: 'inProgress' } },
+      method: 'item/agentMessage/delta',
+      params: { threadId: thread.id, turnId: 'turn2', itemId: 'current', delta: 'Second result' },
     });
     server.send({
       method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_late_events',
-        turnId: 'turn_late_events_1',
-        itemId: 'msg_late_events_1',
-        delta: 'First',
-      },
+      params: { threadId: thread.id, turnId: 'turn1', itemId: 'old', delta: 'Late old event' },
     });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_late_events',
-        turn: { id: 'turn_late_events_1', status: 'completed', items: [], error: null },
-      },
-    });
-    await expect(firstResultPromise).resolves.toMatchObject({ output: 'First' });
-
-    const secondResultPromise = provider.callApi('Late event second');
-    const secondThreadResume = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/resume' && message.id !== firstThreadResume.id,
-    );
-    server.send({ id: secondThreadResume.id, result: { thread: { id: 'thr_late_events' } } });
-    const secondTurnStart = await waitForMessage(
-      server,
-      (message) => message.method === 'turn/start' && message.id !== firstTurnStart.id,
-    );
-    server.send({
-      id: secondTurnStart.id,
-      result: { turn: { id: 'turn_late_events_2', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_late_events',
-        turnId: 'turn_late_events_1',
-        itemId: 'msg_late_events_1',
-        delta: 'Late old event',
-      },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_late_events',
-        turnId: 'turn_late_events_2',
-        itemId: 'msg_late_events_2',
-        delta: 'Second',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_late_events',
-        turn: { id: 'turn_late_events_2', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await expect(secondResultPromise).resolves.toMatchObject({ output: 'Second' });
+    completeTurn(server, thread.id, 'turn2');
+    expect((await current).output).toBe('Second result');
   });
 
-  it('unsubscribes non-persistent threads by default', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
+  it('replaces an inactive thread in a full pool even when unsubscribe fails', async () => {
+    const server = enqueueServer();
+    const provider = createProvider({ persist_threads: true, thread_pool_size: 1 });
+    const original = provider.callApi('First');
+    await reply(server, 'initialize');
+    await reply(server, 'thread/start', { thread: { id: 'old' } });
+    const finishFirst = await acceptTurn(server, 'old', 'turn1');
+    finishFirst('First result');
+    expect((await original).output).toBe('First result');
 
-    const provider = new OpenAICodexAppServerProvider();
-    const resultPromise = provider.callApi('Hello');
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_unsubscribe' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_unsubscribe', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_unsubscribe',
-        turn: { id: 'turn_unsubscribe', status: 'completed', items: [], error: null },
-      },
-    });
-
-    const unsubscribe = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/unsubscribe',
-    );
-    expect(unsubscribe.params).toEqual({ threadId: 'thr_unsubscribe' });
-    server.send({ id: unsubscribe.id, result: { status: 'unsubscribed' } });
-
-    const result = await resultPromise;
-    expect(result.sessionId).toBe('thr_unsubscribe');
+    const next = provider.callApi('Second');
+    const stale = await server.next('thread/unsubscribe');
+    expect(stale.params.threadId).toBe('old');
+    expect(server.requests('thread/start')).toHaveLength(1);
+    server.send({ id: stale.id, error: { code: -32000, message: 'already gone' } });
+    await reply(server, 'thread/start', { thread: { id: 'fresh' } });
+    const finishNext = await acceptTurn(server, 'fresh', 'turn2');
+    finishNext('Second result');
+    expect((await next).output).toBe('Second result');
   });
 
-  it('unsubscribes evicted persistent threads when the thread pool is full', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
+  it.each(['pending', 'cached'] as const)(
+    'replaces a %s persistent thread when its app-server process exits',
+    async (state) => {
+      const server = enqueueServer();
+      const fresh = enqueueServer({ autoReplyThread: 'fresh', autoReplyText: 'Recovered' });
+      const provider = createProvider({ persist_threads: true });
 
-    const provider = new OpenAICodexAppServerProvider(createSingleThreadPoolOptions());
+      const original = provider.callApi('Same prompt');
+      await reply(server, 'initialize');
+      const pending = await server.next('thread/start');
+      if (state === 'cached') {
+        server.send({ id: pending.id, result: { thread: { id: 'cached' } } });
+        const finish = await acceptTurn(server, 'cached', 'turn1');
+        finish('First result');
+        expect((await original).output).toBe('First result');
+      }
 
-    const firstResultPromise = provider.callApi('First cached prompt');
+      const exitCode = state === 'cached' ? 0 : 1;
+      server.proc.exitCode = exitCode;
+      server.proc.emit('exit', exitCode, null);
+      const next = provider.callApi('Same prompt');
+      if (state === 'pending') {
+        expect((await original).error).toContain('exited with code 1 signal null');
+      }
+      expect((await fresh.next('turn/start')).params.threadId).toBe('fresh');
+      expect(await next).toMatchObject({ sessionId: 'fresh', output: 'Recovered' });
+      expect(fresh.requests('thread/start')[0].params.ephemeral).toBe(true);
+    },
+  );
 
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const firstThreadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: firstThreadStart.id, result: { thread: { id: 'thr_pool_1' } } });
-    const firstTurnStart = await waitForMessage(
-      server,
-      (message) => message.method === 'turn/start',
-    );
-    server.send({
-      id: firstTurnStart.id,
-      result: { turn: { id: 'turn_pool_1', status: 'inProgress' } },
+  it('starts a new thread for each non-reusable process even with persistence enabled', async () => {
+    const provider = createProvider({
+      persist_threads: true,
+      reuse_server: false,
+      thread_cleanup: 'none',
     });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_pool_1',
-        turnId: 'turn_pool_1',
-        itemId: 'msg_pool_1',
-        delta: 'First cached',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_pool_1',
-        turn: { id: 'turn_pool_1', status: 'completed', items: [], error: null },
-      },
-    });
-    await expect(firstResultPromise).resolves.toMatchObject({ output: 'First cached' });
-
-    const secondResultPromise = provider.callApi('Second cached prompt');
-    const unsubscribe = await waitForMessage(
-      server,
-      (message) =>
-        message.method === 'thread/unsubscribe' && message.params?.threadId === 'thr_pool_1',
-    );
-    server.send({ id: unsubscribe.id, result: { status: 'unsubscribed' } });
-
-    const secondThreadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start' && message.id !== firstThreadStart.id,
-    );
-    server.send({ id: secondThreadStart.id, result: { thread: { id: 'thr_pool_2' } } });
-    const secondTurnStart = await waitForMessage(
-      server,
-      (message) => message.method === 'turn/start' && message.id !== firstTurnStart.id,
-    );
-    server.send({
-      id: secondTurnStart.id,
-      result: { turn: { id: 'turn_pool_2', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_pool_2',
-        turnId: 'turn_pool_2',
-        itemId: 'msg_pool_2',
-        delta: 'Second cached',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_pool_2',
-        turn: { id: 'turn_pool_2', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await expect(secondResultPromise).resolves.toMatchObject({ output: 'Second cached' });
+    for (const id of ['first', 'second']) {
+      const output = 'From ' + id;
+      const server = enqueueServer({ autoReplyThread: id, autoReplyText: output });
+      expect(await provider.callApi('Same prompt')).toMatchObject({ sessionId: id, output });
+      expect(server.requests('turn/start')[0].params.threadId).toBe(id);
+      expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
+    }
   });
 
-  it('drops cached persistent threads when a reused app-server process exits', async () => {
-    const firstServer = createMockAppServer();
-    const secondServer = createMockAppServer();
-    spawn.mockReturnValueOnce(firstServer.proc).mockReturnValueOnce(secondServer.proc);
+  it.each(['pending', 'active'] as const)(
+    'protects the %s thread when another start exceeds capacity, then evicts the first to finish',
+    async (phase) => {
+      const server = enqueueServer();
+      const provider = createProvider({ persist_threads: true, thread_pool_size: 1 });
+      const first = provider.callApi('First');
+      await reply(server, 'initialize');
+      const thread = await server.next('thread/start');
+      const activate = async () => {
+        server.send({ id: thread.id, result: { thread: { id: 'first' } } });
+        return acceptTurn(server, 'first', 'turn1');
+      };
+      const active = phase === 'active' ? await activate() : undefined;
 
-    const provider = new OpenAICodexAppServerProvider(createPersistentNoCleanupOptions());
+      const second = provider.callApi('Second');
+      await flushRequests();
+      expect(server.requests('thread/unsubscribe')).toHaveLength(0);
+      const next = await server.next('thread/start');
+      const finishFirst = active ?? (await activate());
+      server.send({ id: next.id, result: { thread: { id: 'second' } } });
+      const finishSecond = await acceptTurn(server, 'second', 'turn2');
+      expect(server.requests('thread/unsubscribe')).toEqual([]);
 
-    const firstResultPromise = provider.callApi('Reusable cached prompt');
-    const firstInitialize = await waitForMessage(
-      firstServer,
-      (message) => message.method === 'initialize',
-    );
-    firstServer.send({ id: firstInitialize.id, result: {} });
-    const firstThreadStart = await waitForMessage(
-      firstServer,
-      (message) => message.method === 'thread/start',
-    );
-    firstServer.send({ id: firstThreadStart.id, result: { thread: { id: 'thr_stale_1' } } });
-    const firstTurnStart = await waitForMessage(
-      firstServer,
-      (message) => message.method === 'turn/start',
-    );
-    firstServer.send({
-      id: firstTurnStart.id,
-      result: { turn: { id: 'turn_stale_1', status: 'inProgress' } },
-    });
-    firstServer.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_stale_1',
-        turnId: 'turn_stale_1',
-        itemId: 'msg_stale_1',
-        delta: 'First reusable',
-      },
-    });
-    firstServer.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_stale_1',
-        turn: { id: 'turn_stale_1', status: 'completed', items: [], error: null },
-      },
-    });
-    await expect(firstResultPromise).resolves.toMatchObject({ output: 'First reusable' });
+      finishSecond('Second result');
+      await unsubscribe(server, 'second');
+      finishFirst('First result');
+      expect((await second).output).toBe('Second result');
+      expect((await first).output).toBe('First result');
+    },
+  );
 
-    firstServer.proc.emit('exit', 0, null);
+  it('shares a pending start and serializes rendered prompts from the same template', async () => {
+    const server = enqueueServer();
+    const provider = createProvider({ persist_threads: true });
+    const first = provider.callApi('First', promptContext({}));
+    const second = provider.callApi('Second', promptContext({}));
 
-    const secondResultPromise = provider.callApi('Reusable cached prompt');
-    const secondInitialize = await waitForMessage(
-      secondServer,
-      (message) => message.method === 'initialize',
-    );
-    secondServer.send({ id: secondInitialize.id, result: {} });
-    const secondThreadStart = await waitForMessage(
-      secondServer,
-      (message) => message.method === 'thread/start',
-    );
-    expect(secondThreadStart.params).toMatchObject({ ephemeral: true });
-    secondServer.send({ id: secondThreadStart.id, result: { thread: { id: 'thr_stale_2' } } });
-    const secondTurnStart = await waitForMessage(
-      secondServer,
-      (message) => message.method === 'turn/start',
-    );
-    expect(secondTurnStart.params.threadId).toBe('thr_stale_2');
-    secondServer.send({
-      id: secondTurnStart.id,
-      result: { turn: { id: 'turn_stale_2', status: 'inProgress' } },
-    });
-    secondServer.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_stale_2',
-        turnId: 'turn_stale_2',
-        itemId: 'msg_stale_2',
-        delta: 'Second reusable',
-      },
-    });
-    secondServer.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_stale_2',
-        turn: { id: 'turn_stale_2', status: 'completed', items: [], error: null },
-      },
-    });
+    await reply(server, 'initialize');
+    await reply(server, 'thread/start', { thread: { id: 'shared' } });
+    const finishFirst = await acceptTurn(server, 'shared', 'turn1');
+    await flushRequests();
+    expect(server.requests('thread/start')).toHaveLength(1);
+    expect(server.requests('turn/start')).toHaveLength(1);
+    finishFirst('First result');
 
-    await expect(secondResultPromise).resolves.toMatchObject({ output: 'Second reusable' });
-    expect(spawn).toHaveBeenCalledTimes(2);
+    const finishSecond = await acceptTurn(server, 'shared', 'turn2');
+    expect(server.requests('turn/start').map(({ params }) => params.input[0].text)).toEqual([
+      'First',
+      'Second',
+    ]);
+    finishSecond('Second result');
+    expect((await first).output).toBe('First result');
+    expect((await second).output).toBe('Second result');
   });
 
-  it('purges pending persistent thread promises when a reused app-server process exits', async () => {
-    const firstServer = createMockAppServer();
-    const secondServer = createMockAppServer();
-    spawn.mockReturnValueOnce(firstServer.proc).mockReturnValueOnce(secondServer.proc);
-
-    const provider = new OpenAICodexAppServerProvider(createPersistentNoCleanupOptions());
-
-    const firstResultPromise = provider.callApi('Pending persistent thread');
-    const firstInitialize = await waitForMessage(
-      firstServer,
-      (message) => message.method === 'initialize',
-    );
-    firstServer.send({ id: firstInitialize.id, result: {} });
-    await waitForMessage(firstServer, (message) => message.method === 'thread/start');
-    expect((provider as any).threadPromises.size).toBe(1);
-
-    firstServer.proc.exitCode = 1;
-    firstServer.proc.emit('exit', 1, null);
-    expect((provider as any).threadPromises.size).toBe(0);
-
-    const secondResultPromise = provider.callApi('Pending persistent thread');
-    await expect(firstResultPromise).resolves.toEqual({
-      error:
-        'Error calling OpenAI Codex app-server: codex app-server exited with code 1 signal null',
-    });
-
-    const secondInitialize = await waitForMessage(
-      secondServer,
-      (message) => message.method === 'initialize',
-    );
-    secondServer.send({ id: secondInitialize.id, result: {} });
-    const secondThreadStart = await waitForMessage(
-      secondServer,
-      (message) => message.method === 'thread/start',
-    );
-    secondServer.send({
-      id: secondThreadStart.id,
-      result: { thread: { id: 'thr_pending_recovered' } },
-    });
-    const secondTurnStart = await waitForMessage(
-      secondServer,
-      (message) => message.method === 'turn/start',
-    );
-    secondServer.send({
-      id: secondTurnStart.id,
-      result: { turn: { id: 'turn_pending_recovered', status: 'inProgress' } },
-    });
-    secondServer.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_pending_recovered',
-        turnId: 'turn_pending_recovered',
-        itemId: 'msg_pending_recovered',
-        delta: 'Recovered persistent',
-      },
-    });
-    secondServer.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_pending_recovered',
-        turn: { id: 'turn_pending_recovered', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await expect(secondResultPromise).resolves.toMatchObject({ output: 'Recovered persistent' });
-    expect(spawn).toHaveBeenCalledTimes(2);
-  });
-
-  it('does not cache persistent threads for non-reusable app-server processes', async () => {
-    const firstServer = createMockAppServer();
-    const secondServer = createMockAppServer();
-    spawn.mockReturnValueOnce(firstServer.proc).mockReturnValueOnce(secondServer.proc);
-
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
+  it.each(['thread/start', 'thread/resume'])(
+    'preserves a shared %s after one caller aborts and reuses the resulting thread',
+    async (method) => {
+      const server = enqueueServer();
+      const thread = { id: 'shared' };
+      const provider = createProvider({
         persist_threads: true,
-        reuse_server: false,
-        thread_cleanup: 'none',
-      },
-    });
+        thread_id: method === 'thread/resume' ? thread.id : undefined,
+      });
+      const controller = new AbortController();
+      const first = provider.callApi('First', promptContext({}), {
+        abortSignal: controller.signal,
+      });
+      const second = provider.callApi('Second', promptContext({}));
+      await reply(server, 'initialize');
+      const pending = await server.next(method);
+      controller.abort();
+      expect((await first).error).toBe('OpenAI Codex app-server call aborted');
+      expect(server.proc.kill).not.toHaveBeenCalled();
+      await flushRequests();
+      expect(server.requests(method)).toHaveLength(1);
 
-    const firstResultPromise = provider.callApi('Fresh process prompt');
-    const firstInitialize = await waitForMessage(
-      firstServer,
-      (message) => message.method === 'initialize',
-    );
-    firstServer.send({ id: firstInitialize.id, result: {} });
-    const firstThreadStart = await waitForMessage(
-      firstServer,
-      (message) => message.method === 'thread/start',
-    );
-    firstServer.send({ id: firstThreadStart.id, result: { thread: { id: 'thr_fresh_1' } } });
-    const firstTurnStart = await waitForMessage(
-      firstServer,
-      (message) => message.method === 'turn/start',
-    );
-    firstServer.send({
-      id: firstTurnStart.id,
-      result: { turn: { id: 'turn_fresh_1', status: 'inProgress' } },
-    });
-    firstServer.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_fresh_1',
-        turnId: 'turn_fresh_1',
-        itemId: 'msg_fresh_1',
-        delta: 'First fresh',
-      },
-    });
-    firstServer.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_fresh_1',
-        turn: { id: 'turn_fresh_1', status: 'completed', items: [], error: null },
-      },
-    });
-    await expect(firstResultPromise).resolves.toMatchObject({ output: 'First fresh' });
+      server.send({ id: pending.id, result: { thread } });
+      const finishSecond = await acceptTurn(server, thread.id, 'turn2');
+      finishSecond('Survived');
+      expect((await second).output).toBe('Survived');
 
-    const secondResultPromise = provider.callApi('Fresh process prompt');
-    const secondInitialize = await waitForMessage(
-      secondServer,
-      (message) => message.method === 'initialize',
-    );
-    secondServer.send({ id: secondInitialize.id, result: {} });
-    const secondThreadStart = await waitForMessage(
-      secondServer,
-      (message) => message.method === 'thread/start',
-    );
-    secondServer.send({ id: secondThreadStart.id, result: { thread: { id: 'thr_fresh_2' } } });
-    const secondTurnStart = await waitForMessage(
-      secondServer,
-      (message) => message.method === 'turn/start',
-    );
-    expect(secondTurnStart.params.threadId).toBe('thr_fresh_2');
-    secondServer.send({
-      id: secondTurnStart.id,
-      result: { turn: { id: 'turn_fresh_2', status: 'inProgress' } },
-    });
-    secondServer.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_fresh_2',
-        turnId: 'turn_fresh_2',
-        itemId: 'msg_fresh_2',
-        delta: 'Second fresh',
-      },
-    });
-    secondServer.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_fresh_2',
-        turn: { id: 'turn_fresh_2', status: 'completed', items: [], error: null },
-      },
-    });
+      const third = provider.callApi('Third', promptContext({}));
+      const finishThird = await acceptTurn(server, thread.id, 'turn3');
+      finishThird('Cached');
+      expect((await third).output).toBe('Cached');
+      expect(server.requests(method)).toHaveLength(1);
+      expect(server.requests('thread/unsubscribe')).toEqual([]);
+      expect(spawn).toHaveBeenCalledTimes(1);
+    },
+  );
 
-    await expect(secondResultPromise).resolves.toMatchObject({ output: 'Second fresh' });
+  it('caches ephemeral and durable threads separately for the same prompt', async () => {
+    const server = enqueueServer();
+    const provider = createProvider({ persist_threads: true, thread_pool_size: 2 });
+    const first = provider.callApi('Prompt', promptContext({ ephemeral: true }));
+    await reply(server, 'initialize');
+    const ephemeral = await reply(server, 'thread/start', { thread: { id: 'ephemeral' } });
+    expect(ephemeral.params.ephemeral).toBe(true);
+    const finishFirst = await acceptTurn(server, 'ephemeral', 'turn1');
+    finishFirst('First result');
+    expect(await first).toMatchObject({ sessionId: 'ephemeral', output: 'First result' });
+
+    const second = provider.callApi('Prompt', promptContext({ ephemeral: false }));
+    const durable = await reply(server, 'thread/start', { thread: { id: 'durable' } });
+    expect(durable.params.ephemeral).toBe(false);
+    const finishSecond = await acceptTurn(server, 'durable', 'turn2');
+    finishSecond('Second result');
+    expect(await second).toMatchObject({ sessionId: 'durable', output: 'Second result' });
+
+    const third = provider.callApi('Prompt', promptContext({ ephemeral: true }));
+    const finishThird = await acceptTurn(server, 'ephemeral', 'turn3');
+    finishThird('Cached');
+    expect(await third).toMatchObject({ sessionId: 'ephemeral', output: 'Cached' });
+    expect(server.requests('thread/start')).toHaveLength(2);
   });
 
-  it('does not evict a cached persistent thread while its turn is active', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider(createSingleThreadPoolOptions());
-
-    const firstResultPromise = provider.callApi('Active cached prompt one');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const firstThreadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: firstThreadStart.id, result: { thread: { id: 'thr_active_1' } } });
-    const firstTurnStart = await waitForMessage(
-      server,
-      (message) => message.method === 'turn/start',
-    );
-    server.send({
-      id: firstTurnStart.id,
-      result: { turn: { id: 'turn_active_1', status: 'inProgress' } },
-    });
-
-    const secondResultPromise = provider.callApi('Active cached prompt two');
-    const secondThreadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start' && message.id !== firstThreadStart.id,
-    );
-    expect(
-      server
-        .messages()
-        .some(
-          (message) =>
-            message.method === 'thread/unsubscribe' && message.params?.threadId === 'thr_active_1',
-        ),
-    ).toBe(false);
-    server.send({ id: secondThreadStart.id, result: { thread: { id: 'thr_active_2' } } });
-    const secondTurnStart = await waitForMessage(
-      server,
-      (message) => message.method === 'turn/start' && message.id !== firstTurnStart.id,
-    );
-    server.send({
-      id: secondTurnStart.id,
-      result: { turn: { id: 'turn_active_2', status: 'inProgress' } },
-    });
-
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_active_2',
-        turnId: 'turn_active_2',
-        itemId: 'msg_active_2',
-        delta: 'Second active',
+  it('answers first-option questions and invokes a configured dynamic tool', async () => {
+    const turn = await startMockTurn({
+      server_request_policy: {
+        user_input: 'first-option',
+        dynamic_tools: { classify: { success: true, text: '{"label":"safe"}' } },
       },
     });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_active_2',
-        turn: { id: 'turn_active_2', status: 'completed', items: [], error: null },
-      },
+    const input = await turn.request(100, 'item/tool/requestUserInput', {
+      ...turn.ids,
+      itemId: 'question',
+      questions: [
+        { id: 'severity', options: [{ label: 'high' }, { label: 'low' }] },
+        { id: '__proto__', options: [{ label: 'safe' }] },
+      ],
     });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_active_1',
-        turnId: 'turn_active_1',
-        itemId: 'msg_active_1',
-        delta: 'First active',
-      },
+    expect(input.result.answers.severity).toEqual({ answers: ['high'] });
+    expect(Object.hasOwn(input.result.answers, '__proto__')).toBe(true);
+    expect(input.result.answers.__proto__).toEqual({ answers: ['safe'] });
+
+    const tool = await turn.request(101, 'item/tool/call', {
+      ...turn.ids,
+      callId: 'call',
+      tool: 'classify',
+      arguments: { text: 'hello' },
     });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_active_1',
-        turn: { id: 'turn_active_1', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await expect(firstResultPromise).resolves.toMatchObject({ output: 'First active' });
-    await expect(secondResultPromise).resolves.toMatchObject({ output: 'Second active' });
-  });
-
-  it('rebalances the persistent thread pool after concurrent active turns finish', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider(createSingleThreadPoolOptions());
-
-    const firstResultPromise = provider.callApi('Concurrent cached prompt one');
-    const secondResultPromise = provider.callApi('Concurrent cached prompt two');
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const firstThreadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    const secondThreadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start' && message.id !== firstThreadStart.id,
-    );
-    server.send({ id: firstThreadStart.id, result: { thread: { id: 'thr_concurrent_1' } } });
-    server.send({ id: secondThreadStart.id, result: { thread: { id: 'thr_concurrent_2' } } });
-
-    const firstTurnStart = await waitForMessage(
-      server,
-      (message) =>
-        message.method === 'turn/start' && message.params?.threadId === 'thr_concurrent_1',
-    );
-    const secondTurnStart = await waitForMessage(
-      server,
-      (message) =>
-        message.method === 'turn/start' && message.params?.threadId === 'thr_concurrent_2',
-    );
-    server.send({
-      id: firstTurnStart.id,
-      result: { turn: { id: 'turn_concurrent_1', status: 'inProgress' } },
-    });
-    server.send({
-      id: secondTurnStart.id,
-      result: { turn: { id: 'turn_concurrent_2', status: 'inProgress' } },
-    });
-
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_concurrent_2',
-        turnId: 'turn_concurrent_2',
-        itemId: 'msg_concurrent_2',
-        delta: 'Concurrent second',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_concurrent_2',
-        turn: { id: 'turn_concurrent_2', status: 'completed', items: [], error: null },
-      },
-    });
-    const unsubscribe = await waitForMessage(
-      server,
-      (message) =>
-        message.method === 'thread/unsubscribe' && message.params?.threadId === 'thr_concurrent_2',
-    );
-    server.send({ id: unsubscribe.id, result: { status: 'unsubscribed' } });
-
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_concurrent_1',
-        turnId: 'turn_concurrent_1',
-        itemId: 'msg_concurrent_1',
-        delta: 'Concurrent first',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_concurrent_1',
-        turn: { id: 'turn_concurrent_1', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await expect(firstResultPromise).resolves.toMatchObject({ output: 'Concurrent first' });
-    await expect(secondResultPromise).resolves.toMatchObject({ output: 'Concurrent second' });
-  });
-
-  it('shares an in-flight persistent thread start for concurrent calls with the same cache key', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider(createPersistentNoCleanupOptions());
-
-    const firstResultPromise = provider.callApi('Shared cached prompt');
-    const secondResultPromise = provider.callApi('Shared cached prompt');
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    expect(server.messages().filter((message) => message.method === 'thread/start')).toHaveLength(
-      1,
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_shared' } } });
-
-    const firstTurnStart = await waitForMessage(
-      server,
-      (message) => message.method === 'turn/start',
-    );
-    expect(firstTurnStart.params.threadId).toBe('thr_shared');
-    server.send({
-      id: firstTurnStart.id,
-      result: { turn: { id: 'turn_shared_1', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_shared',
-        turnId: 'turn_shared_1',
-        itemId: 'msg_shared_1',
-        delta: 'Shared first',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_shared',
-        turn: { id: 'turn_shared_1', status: 'completed', items: [], error: null },
-      },
-    });
-
-    const secondTurnStart = await waitForMessage(
-      server,
-      (message) => message.method === 'turn/start' && message.id !== firstTurnStart.id,
-    );
-    expect(secondTurnStart.params.threadId).toBe('thr_shared');
-    server.send({
-      id: secondTurnStart.id,
-      result: { turn: { id: 'turn_shared_2', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_shared',
-        turnId: 'turn_shared_2',
-        itemId: 'msg_shared_2',
-        delta: 'Shared second',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_shared',
-        turn: { id: 'turn_shared_2', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await expect(firstResultPromise).resolves.toMatchObject({ output: 'Shared first' });
-    await expect(secondResultPromise).resolves.toMatchObject({ output: 'Shared second' });
-    expect(server.messages().filter((message) => message.method === 'thread/start')).toHaveLength(
-      1,
-    );
-  });
-
-  it('keeps shared persistent thread start alive when the first waiter aborts', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-    const abortController = new AbortController();
-
-    const provider = new OpenAICodexAppServerProvider(createPersistentNoCleanupOptions());
-
-    const firstResultPromise = provider.callApi('Shared aborted thread start', undefined, {
-      abortSignal: abortController.signal,
-    } as any);
-    const secondResultPromise = provider.callApi('Shared aborted thread start');
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    expect(server.messages().filter((message) => message.method === 'thread/start')).toHaveLength(
-      1,
-    );
-
-    abortController.abort();
-    await expect(firstResultPromise).resolves.toEqual({
-      error: 'OpenAI Codex app-server call aborted',
-    });
-    expect(server.proc.kill).not.toHaveBeenCalled();
-
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_shared_abort_start' } } });
-    const secondTurnStart = await waitForMessage(
-      server,
-      (message) => message.method === 'turn/start',
-    );
-    expect(secondTurnStart.params.threadId).toBe('thr_shared_abort_start');
-    server.send({
-      id: secondTurnStart.id,
-      result: { turn: { id: 'turn_shared_abort_start_2', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_shared_abort_start',
-        turnId: 'turn_shared_abort_start_2',
-        itemId: 'msg_shared_abort_start_2',
-        delta: 'Second survived thread start abort',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_shared_abort_start',
-        turn: { id: 'turn_shared_abort_start_2', status: 'completed', items: [], error: null },
-      },
-    });
-    await expect(secondResultPromise).resolves.toMatchObject({
-      output: 'Second survived thread start abort',
-    });
-
-    const thirdResultPromise = provider.callApi('Shared aborted thread start');
-    const thirdTurnStart = await waitForMessage(
-      server,
-      (message) => message.method === 'turn/start' && message.id !== secondTurnStart.id,
-    );
-    expect(thirdTurnStart.params.threadId).toBe('thr_shared_abort_start');
-    expect(server.messages().filter((message) => message.method === 'thread/start')).toHaveLength(
-      1,
-    );
-    server.send({
-      id: thirdTurnStart.id,
-      result: { turn: { id: 'turn_shared_abort_start_3', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_shared_abort_start',
-        turnId: 'turn_shared_abort_start_3',
-        itemId: 'msg_shared_abort_start_3',
-        delta: 'Cached after abort',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_shared_abort_start',
-        turn: { id: 'turn_shared_abort_start_3', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await expect(thirdResultPromise).resolves.toMatchObject({ output: 'Cached after abort' });
-    expect(spawn).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps shared persistent thread resume alive when the first waiter aborts', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-    const abortController = new AbortController();
-
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        thread_id: 'thr_existing_shared_abort',
-        persist_threads: true,
-        thread_cleanup: 'none',
-      },
-    });
-
-    const firstResultPromise = provider.callApi('Shared aborted thread resume first', undefined, {
-      abortSignal: abortController.signal,
-    } as any);
-    const secondResultPromise = provider.callApi('Shared aborted thread resume second');
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadResume = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/resume',
-    );
-    expect(server.messages().filter((message) => message.method === 'thread/resume')).toHaveLength(
-      1,
-    );
-
-    abortController.abort();
-    await expect(firstResultPromise).resolves.toEqual({
-      error: 'OpenAI Codex app-server call aborted',
-    });
-    expect(server.proc.kill).not.toHaveBeenCalled();
-
-    server.send({
-      id: threadResume.id,
-      result: { thread: { id: 'thr_existing_shared_abort' } },
-    });
-    const secondTurnStart = await waitForMessage(
-      server,
-      (message) => message.method === 'turn/start',
-    );
-    expect(secondTurnStart.params.threadId).toBe('thr_existing_shared_abort');
-    server.send({
-      id: secondTurnStart.id,
-      result: { turn: { id: 'turn_shared_abort_resume_2', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_existing_shared_abort',
-        turnId: 'turn_shared_abort_resume_2',
-        itemId: 'msg_shared_abort_resume_2',
-        delta: 'Second survived thread resume abort',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_existing_shared_abort',
-        turn: { id: 'turn_shared_abort_resume_2', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await expect(secondResultPromise).resolves.toMatchObject({
-      output: 'Second survived thread resume abort',
-    });
-    expect(server.messages().filter((message) => message.method === 'thread/resume')).toHaveLength(
-      1,
-    );
-    expect(spawn).toHaveBeenCalledTimes(1);
-  });
-
-  it('includes thread-start options in the persistent thread cache key', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        persist_threads: true,
-        thread_pool_size: 2,
-        thread_cleanup: 'none',
-      },
-    });
-
-    const firstResultPromise = provider.callApi('Thread options prompt', {
-      prompt: {
-        raw: 'Thread options prompt',
-        config: { ephemeral: true },
-      },
-    } as any);
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const firstThreadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    expect(firstThreadStart.params.ephemeral).toBe(true);
-    server.send({ id: firstThreadStart.id, result: { thread: { id: 'thr_options_1' } } });
-    const firstTurnStart = await waitForMessage(
-      server,
-      (message) => message.method === 'turn/start',
-    );
-    server.send({
-      id: firstTurnStart.id,
-      result: { turn: { id: 'turn_options_1', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_options_1',
-        turnId: 'turn_options_1',
-        itemId: 'msg_options_1',
-        delta: 'Options one',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_options_1',
-        turn: { id: 'turn_options_1', status: 'completed', items: [], error: null },
-      },
-    });
-    await expect(firstResultPromise).resolves.toMatchObject({ output: 'Options one' });
-
-    const secondResultPromise = provider.callApi('Thread options prompt', {
-      prompt: {
-        raw: 'Thread options prompt',
-        config: { ephemeral: false },
-      },
-    } as any);
-    const secondThreadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start' && message.id !== firstThreadStart.id,
-    );
-    expect(secondThreadStart.params.ephemeral).toBe(false);
-    server.send({ id: secondThreadStart.id, result: { thread: { id: 'thr_options_2' } } });
-    const secondTurnStart = await waitForMessage(
-      server,
-      (message) => message.method === 'turn/start' && message.id !== firstTurnStart.id,
-    );
-    expect(secondTurnStart.params.threadId).toBe('thr_options_2');
-    server.send({
-      id: secondTurnStart.id,
-      result: { turn: { id: 'turn_options_2', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_options_2',
-        turnId: 'turn_options_2',
-        itemId: 'msg_options_2',
-        delta: 'Options two',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_options_2',
-        turn: { id: 'turn_options_2', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await expect(secondResultPromise).resolves.toMatchObject({ output: 'Options two' });
-  });
-
-  it('answers user input and dynamic tool server requests from policy', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        thread_cleanup: 'none',
-        server_request_policy: {
-          user_input: 'first-option',
-          dynamic_tools: {
-            classify: {
-              success: true,
-              text: '{"label":"safe"}',
-            },
-          },
-        },
-      },
-    });
-
-    const resultPromise = provider.callApi('Ask for input');
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_tools' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({ id: turnStart.id, result: { turn: { id: 'turn_tools', status: 'inProgress' } } });
-
-    server.send({
-      id: 100,
-      method: 'item/tool/requestUserInput',
-      params: {
-        threadId: 'thr_tools',
-        turnId: 'turn_tools',
-        itemId: 'question_1',
-        questions: [
-          {
-            id: 'severity',
-            header: 'Severity',
-            question: 'Choose severity',
-            isOther: false,
-            isSecret: false,
-            options: [{ label: 'high', description: 'High impact' }],
-          },
-          {
-            id: '__proto__',
-            header: 'Boundary',
-            question: 'Choose a boundary answer',
-            isOther: false,
-            isSecret: false,
-            options: [{ label: 'safe', description: 'Safe answer' }],
-          },
-        ],
-      },
-    });
-    const userInputResponse = await waitForMessage(
-      server,
-      (message) => message.id === 100 && message.result,
-    );
-    expect(userInputResponse.result.answers.severity).toEqual({ answers: ['high'] });
-    expect(Object.hasOwn(userInputResponse.result.answers, '__proto__')).toBe(true);
-    expect(userInputResponse.result.answers.__proto__).toEqual({ answers: ['safe'] });
-
-    server.send({
-      id: 101,
-      method: 'item/tool/call',
-      params: {
-        threadId: 'thr_tools',
-        turnId: 'turn_tools',
-        callId: 'call_1',
-        tool: 'classify',
-        arguments: { text: 'hello' },
-      },
-    });
-    const dynamicToolResponse = await waitForMessage(
-      server,
-      (message) => message.id === 101 && message.result,
-    );
-    expect(dynamicToolResponse.result).toEqual({
+    expect(tool.result).toEqual({
       contentItems: [{ type: 'inputText', text: '{"label":"safe"}' }],
       success: true,
     });
-
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_tools',
-        turnId: 'turn_tools',
-        itemId: 'msg_tools',
-        delta: 'Done',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_tools',
-        turn: { id: 'turn_tools', status: 'completed', items: [], error: null },
-      },
-    });
-
-    const result = await resultPromise;
+    const result = await turn.complete('Done');
     expect(result.output).toBe('Done');
     expect(result.metadata?.codexAppServer.serverRequests).toHaveLength(2);
   });
 
-  it('interrupts an active turn when the turn timeout fires', async () => {
+  it.each(['timeout', 'abort'])('interrupts the active turn on %s', async (cause) => {
     vi.useFakeTimers();
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        thread_cleanup: 'none',
-        turn_timeout_ms: 1,
-      },
-    });
-
-    try {
-      const resultPromise = provider.callApi('This will time out');
-
-      const initialize = await waitForMessageWithoutTimers(
-        server,
-        (message) => message.method === 'initialize',
-      );
-      server.send({ id: initialize.id, result: {} });
-      const threadStart = await waitForMessageWithoutTimers(
-        server,
-        (message) => message.method === 'thread/start',
-      );
-      server.send({ id: threadStart.id, result: { thread: { id: 'thr_timeout' } } });
-      const turnStart = await waitForMessageWithoutTimers(
-        server,
-        (message) => message.method === 'turn/start',
-      );
-      server.send({
-        id: turnStart.id,
-        result: { turn: { id: 'turn_timeout', status: 'inProgress' } },
-      });
-      await flushMicrotasks();
+    const server = enqueueServer({ autoReplyThread: 'active', holdTurn: true });
+    const provider = createProvider({ turn_timeout_ms: 1 });
+    const controller = new AbortController();
+    const result = provider.callApi('Wait', undefined, { abortSignal: controller.signal });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(server.requests('turn/start')).toHaveLength(1);
+    if (cause === 'timeout') {
       await vi.advanceTimersByTimeAsync(1);
-
-      const interrupt = await waitForMessageWithoutTimers(
-        server,
-        (message) => message.method === 'turn/interrupt',
-      );
-      expect(interrupt.params).toEqual({
-        threadId: 'thr_timeout',
-        turnId: 'turn_timeout',
-      });
-      server.send({ id: interrupt.id, result: {} });
-
-      await expect(resultPromise).resolves.toEqual({
-        error: 'Error calling OpenAI Codex app-server: codex app-server turn timed out after 1ms',
-      });
-    } finally {
-      vi.useRealTimers();
+      expect((await result).error).toContain('turn timed out after 1ms');
+    } else {
+      controller.abort();
+      expect((await result).error).toBe('OpenAI Codex app-server call aborted');
     }
+    expect(server.requests('turn/interrupt')[0]?.params).toEqual({
+      threadId: 'active',
+      turnId: 'turn_mock',
+    });
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
   });
 
-  it('removes abort listeners when a JSON-RPC request timeout fires', async () => {
+  it('removes abort listeners when a JSON-RPC turn/start times out', async () => {
     vi.useFakeTimers();
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-    const abortController = new AbortController();
-    const removeAbortListener = vi.spyOn(abortController.signal, 'removeEventListener');
+    const server = enqueueServer();
+    const controller = new AbortController();
+    const provider = createProvider({ request_timeout_ms: 1 });
+    const result = provider.callApi('Wait', undefined, { abortSignal: controller.signal });
 
-    const provider = new OpenAICodexAppServerProvider(createTimeoutOptions(1));
-
-    try {
-      const resultPromise = provider.callApi('Timeout thread start', undefined, {
-        abortSignal: abortController.signal,
-      } as any);
-
-      const initialize = await waitForMessageWithoutTimers(
-        server,
-        (message) => message.method === 'initialize',
-      );
-      server.send({ id: initialize.id, result: {} });
-      const threadStart = await waitForMessageWithoutTimers(
-        server,
-        (message) => message.method === 'thread/start',
-      );
-      server.send({ id: threadStart.id, result: { thread: { id: 'thr_timeout_listener' } } });
-      await waitForMessageWithoutTimers(server, (message) => message.method === 'turn/start');
-      await vi.advanceTimersByTimeAsync(1);
-
-      await expect(resultPromise).resolves.toEqual({
-        error:
-          'Error calling OpenAI Codex app-server: codex app-server request timed out: turn/start',
-      });
-      expect(removeAbortListener).toHaveBeenCalledWith('abort', expect.any(Function));
-      expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
-    } finally {
-      vi.useRealTimers();
-    }
+    await reply(server, 'initialize');
+    await reply(server, 'thread/start', { thread: { id: 'active' } });
+    await server.next('turn/start');
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await result).error).toContain('request timed out: turn/start');
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+    expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
   });
 
-  it('restarts a reused app-server process after a JSON-RPC request timeout', async () => {
+  it('restarts a reused process when a thread request reaches the current prompt deadline', async () => {
     vi.useFakeTimers();
-    const firstServer = createMockAppServer();
-    const secondServer = createMockAppServer();
-    spawn.mockReturnValueOnce(firstServer.proc).mockReturnValueOnce(secondServer.proc);
+    const server = enqueueServer();
+    const fresh = enqueueServer({ autoReplyThread: 'fresh', autoReplyText: 'Recovered' });
+    const provider = createProvider({ request_timeout_ms: 1000, thread_cleanup: 'none' });
+    const first = provider.callApi('First');
+    await reply(server, 'initialize');
+    await reply(server, 'thread/start', { thread: { id: 'first' } });
+    const finish = await acceptTurn(server, 'first', 'turn1');
+    finish('First result');
+    expect((await first).output).toBe('First result');
 
-    const provider = new OpenAICodexAppServerProvider(createTimeoutOptions(1));
+    const second = provider.callApi('Second', promptContext({ request_timeout_ms: 17 }));
+    await server.next('thread/start');
+    const settled = vi.fn();
+    void second.then(settled);
+    await vi.advanceTimersByTimeAsync(16);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledWith({
+      error:
+        'Error calling OpenAI Codex app-server: codex app-server request timed out: thread/start',
+    });
+    expect(server.requests('thread/start')).toHaveLength(2);
+    expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
 
-    try {
-      const timedOutResultPromise = provider.callApi('Timeout before thread start completes');
-      const firstInitialize = await waitForMessageWithoutTimers(
-        firstServer,
-        (message) => message.method === 'initialize',
-      );
-      firstServer.send({ id: firstInitialize.id, result: {} });
-      await waitForMessageWithoutTimers(
-        firstServer,
-        (message) => message.method === 'thread/start',
-      );
-      await vi.advanceTimersByTimeAsync(1);
-
-      await expect(timedOutResultPromise).resolves.toEqual({
-        error:
-          'Error calling OpenAI Codex app-server: codex app-server request timed out: thread/start',
-      });
-      expect(firstServer.proc.kill).toHaveBeenCalledWith('SIGTERM');
-
-      const recoveredResultPromise = provider.callApi('Recover after request timeout', {
-        prompt: {
-          raw: 'Recover after request timeout',
-          config: {
-            request_timeout_ms: 1_000,
-          },
-        },
-      } as any);
-      const secondInitialize = await waitForMessageWithoutTimers(
-        secondServer,
-        (message) => message.method === 'initialize',
-      );
-      secondServer.send({ id: secondInitialize.id, result: {} });
-      const threadStart = await waitForMessageWithoutTimers(
-        secondServer,
-        (message) => message.method === 'thread/start',
-      );
-      secondServer.send({ id: threadStart.id, result: { thread: { id: 'thr_after_timeout' } } });
-      const turnStart = await waitForMessageWithoutTimers(
-        secondServer,
-        (message) => message.method === 'turn/start',
-      );
-      secondServer.send({
-        id: turnStart.id,
-        result: { turn: { id: 'turn_after_timeout', status: 'inProgress' } },
-      });
-      secondServer.send({
-        method: 'item/agentMessage/delta',
-        params: {
-          threadId: 'thr_after_timeout',
-          turnId: 'turn_after_timeout',
-          itemId: 'msg_after_timeout',
-          delta: 'Recovered after timeout',
-        },
-      });
-      secondServer.send({
-        method: 'turn/completed',
-        params: {
-          threadId: 'thr_after_timeout',
-          turn: { id: 'turn_after_timeout', status: 'completed', items: [], error: null },
-        },
-      });
-
-      await expect(recoveredResultPromise).resolves.toMatchObject({
-        output: 'Recovered after timeout',
-      });
-      expect(spawn).toHaveBeenCalledTimes(2);
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(await provider.callApi('Recover')).toMatchObject({
+      sessionId: 'fresh',
+      output: 'Recovered',
+    });
+    expect(fresh.requests('turn/start')[0].params.threadId).toBe('fresh');
   });
 
-  it('does not fail an active turn when another reused JSON-RPC request aborts', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-    const abortController = new AbortController();
+  it('keeps unrelated and future turns on a shared process when a thread start aborts', async () => {
+    const server = enqueueServer();
+    const controller = new AbortController();
+    const provider = createProvider();
+    const active = provider.callApi('Active');
+    await reply(server, 'initialize');
+    await reply(server, 'thread/start', { thread: { id: 'active' } });
+    const finishActive = await acceptTurn(server, 'active', 'turn1');
 
-    const provider = new OpenAICodexAppServerProvider(createTimeoutOptions(1_000));
+    const aborted = provider.callApi('Cancel', undefined, { abortSignal: controller.signal });
+    const pending = await server.next('thread/start');
+    controller.abort();
+    expect((await aborted).error).toBe('OpenAI Codex app-server call aborted');
+    server.send({ id: pending.id, result: { thread: { id: 'late' } } });
+    await unsubscribe(server, 'late');
+    expect(server.requests('turn/start')).toHaveLength(1);
 
-    const activeResultPromise = provider.callApi('Active turn survives unrelated abort');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const activeThreadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: activeThreadStart.id, result: { thread: { id: 'thr_active_abort' } } });
-    const activeTurnStart = await waitForMessage(
-      server,
-      (message) => message.method === 'turn/start',
-    );
-    server.send({
-      id: activeTurnStart.id,
-      result: { turn: { id: 'turn_active_abort', status: 'inProgress' } },
-    });
+    finishActive('Survived');
+    await unsubscribe(server, 'active');
+    expect((await active).output).toBe('Survived');
 
-    const abortedResultPromise = provider.callApi('Abort unrelated request', undefined, {
-      abortSignal: abortController.signal,
-    } as any);
-    await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start' && message.id !== activeThreadStart.id,
-    );
-    abortController.abort();
-
-    await expect(abortedResultPromise).resolves.toEqual({
-      error: 'OpenAI Codex app-server call aborted',
-    });
+    const future = provider.callApi('Future');
+    await reply(server, 'thread/start', { thread: { id: 'future' } });
+    const finishFuture = await acceptTurn(server, 'future', 'turn3');
+    finishFuture('Reused');
+    await unsubscribe(server, 'future');
+    expect((await future).output).toBe('Reused');
     expect(server.proc.kill).not.toHaveBeenCalled();
-
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_active_abort',
-        turnId: 'turn_active_abort',
-        itemId: 'msg_active_abort',
-        delta: 'Active turn survived',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_active_abort',
-        turn: { id: 'turn_active_abort', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await expect(activeResultPromise).resolves.toMatchObject({
-      output: 'Active turn survived',
-    });
     expect(spawn).toHaveBeenCalledTimes(1);
-    expect(server.proc.kill).not.toHaveBeenCalled();
-  });
-
-  it('cleans up a late non-persistent thread start response after caller aborts', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-    const abortController = new AbortController();
-
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        request_timeout_ms: 1_000,
-      },
-    });
-
-    const resultPromise = provider.callApi('Abort before thread start response', undefined, {
-      abortSignal: abortController.signal,
-    } as any);
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-
-    abortController.abort();
-    await expect(resultPromise).resolves.toEqual({
-      error: 'OpenAI Codex app-server call aborted',
-    });
-    expect(server.proc.kill).not.toHaveBeenCalled();
-
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_late_abort_start' } } });
-    const unsubscribe = await waitForMessage(
-      server,
-      (message) =>
-        message.method === 'thread/unsubscribe' &&
-        message.params?.threadId === 'thr_late_abort_start',
-    );
-    server.send({ id: unsubscribe.id, result: { status: 'unsubscribed' } });
-    await flushMicrotasks();
-
-    expect(server.messages().some((message) => message.method === 'turn/start')).toBe(false);
-    expect(server.proc.kill).not.toHaveBeenCalled();
-  });
-
-  it('cleans up a late non-persistent thread resume response after caller aborts', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-    const abortController = new AbortController();
-
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        request_timeout_ms: 1_000,
-        thread_id: 'thr_existing_late_abort_resume',
-      },
-    });
-
-    const resultPromise = provider.callApi('Abort before thread resume response', undefined, {
-      abortSignal: abortController.signal,
-    } as any);
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadResume = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/resume',
-    );
-
-    abortController.abort();
-    await expect(resultPromise).resolves.toEqual({
-      error: 'OpenAI Codex app-server call aborted',
-    });
-    expect(server.proc.kill).not.toHaveBeenCalled();
-
-    server.send({
-      id: threadResume.id,
-      result: { thread: { id: 'thr_existing_late_abort_resume' } },
-    });
-    const unsubscribe = await waitForMessage(
-      server,
-      (message) =>
-        message.method === 'thread/unsubscribe' &&
-        message.params?.threadId === 'thr_existing_late_abort_resume',
-    );
-    server.send({ id: unsubscribe.id, result: { status: 'unsubscribed' } });
-    await flushMicrotasks();
-
-    expect(server.messages().some((message) => message.method === 'turn/start')).toBe(false);
-    expect(server.proc.kill).not.toHaveBeenCalled();
   });
 
   it('finishes aborted explicit-resume cleanup before re-resuming the thread', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-    const abortController = new AbortController();
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        request_timeout_ms: 1_000,
-        thread_id: 'thr_abort_cleanup_order',
-      },
-    });
+    const server = enqueueServer();
+    const thread = { id: 'existing' };
+    const controller = new AbortController();
+    const provider = createProvider({ thread_id: thread.id });
+    const aborted = provider.callApi('Cancel', undefined, { abortSignal: controller.signal });
+    await reply(server, 'initialize');
+    const pending = await server.next('thread/resume');
+    controller.abort();
+    expect((await aborted).error).toBe('OpenAI Codex app-server call aborted');
 
-    const firstResult = provider.callApi('First', undefined, {
-      abortSignal: abortController.signal,
-    } as any);
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const firstResume = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/resume',
-    );
+    const next = provider.callApi('Next');
+    await flushRequests();
+    expect(server.requests('thread/resume')).toHaveLength(1);
+    server.send({ id: pending.id, result: { thread } });
+    const cleanup = await server.next('thread/unsubscribe');
+    expect(cleanup.params.threadId).toBe(thread.id);
+    expect(server.requests('thread/resume')).toHaveLength(1);
+    expect(server.requests('turn/start')).toHaveLength(0);
+    server.send({ id: cleanup.id, result: { status: 'unsubscribed' } });
 
-    abortController.abort();
-    await expect(firstResult).resolves.toEqual({ error: 'OpenAI Codex app-server call aborted' });
-
-    const secondResult = provider.callApi('Second');
-    await flushMicrotasks();
-    expect(server.messages().filter((message) => message.method === 'thread/resume')).toHaveLength(
-      1,
-    );
-
-    server.send({
-      id: firstResume.id,
-      result: { thread: { id: 'thr_abort_cleanup_order' } },
-    });
-    const firstUnsubscribe = await waitForMessage(
-      server,
-      (message) =>
-        message.method === 'thread/unsubscribe' &&
-        message.params?.threadId === 'thr_abort_cleanup_order',
-    );
-    expect(server.messages().filter((message) => message.method === 'thread/resume')).toHaveLength(
-      1,
-    );
-
-    server.send({ id: firstUnsubscribe.id, result: { status: 'unsubscribed' } });
-    const secondResume = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/resume' && message.id !== firstResume.id,
-    );
-    server.send({
-      id: secondResume.id,
-      result: { thread: { id: 'thr_abort_cleanup_order' } },
-    });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_abort_cleanup_order', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_abort_cleanup_order',
-        turnId: 'turn_abort_cleanup_order',
-        itemId: 'msg_abort_cleanup_order',
-        delta: 'Second completed safely',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_abort_cleanup_order',
-        turn: { id: 'turn_abort_cleanup_order', status: 'completed', items: [], error: null },
-      },
-    });
-    const secondUnsubscribe = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/unsubscribe' && message.id !== firstUnsubscribe.id,
-    );
-    server.send({ id: secondUnsubscribe.id, result: { status: 'unsubscribed' } });
-
-    await expect(secondResult).resolves.toMatchObject({ output: 'Second completed safely' });
-  });
-
-  it('keeps a reused app-server process after a JSON-RPC request abort', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-    const abortController = new AbortController();
-
-    const provider = new OpenAICodexAppServerProvider(createTimeoutOptions(1_000));
-
-    const abortedResultPromise = provider.callApi(
-      'Abort before thread start completes',
-      undefined,
-      {
-        abortSignal: abortController.signal,
-      } as any,
-    );
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const abortedThreadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    abortController.abort();
-
-    await expect(abortedResultPromise).resolves.toEqual({
-      error: 'OpenAI Codex app-server call aborted',
-    });
-    expect(server.proc.kill).not.toHaveBeenCalled();
-    server.send({
-      id: abortedThreadStart.id,
-      result: { thread: { id: 'thr_late_aborted_request' } },
-    });
-
-    const recoveredResultPromise = provider.callApi('Recover after request abort');
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start' && message.id !== abortedThreadStart.id,
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_after_abort' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_after_abort', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_after_abort',
-        turnId: 'turn_after_abort',
-        itemId: 'msg_after_abort',
-        delta: 'Recovered after abort',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_after_abort',
-        turn: { id: 'turn_after_abort', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await expect(recoveredResultPromise).resolves.toMatchObject({
-      output: 'Recovered after abort',
-    });
-    expect(spawn).toHaveBeenCalledTimes(1);
+    await reply(server, 'thread/resume', { thread });
+    const finish = await acceptTurn(server, thread.id, 'turn2');
+    finish('Safe');
+    await unsubscribe(server, thread.id);
+    expect((await next).output).toBe('Safe');
     expect(server.proc.kill).not.toHaveBeenCalled();
   });
 
-  it('cleans up failed startup attempts and retries with a fresh app-server process', async () => {
+  it('cleans up a failed startup and retries with a fresh app-server process', async () => {
     vi.useFakeTimers();
-    const firstServer = createMockAppServer();
-    const secondServer = createMockAppServer();
-    spawn.mockReturnValueOnce(firstServer.proc).mockReturnValueOnce(secondServer.proc);
+    const server = enqueueServer();
+    const fresh = enqueueServer({ autoReplyThread: 'fresh', autoReplyText: 'Recovered' });
+    const provider = createProvider();
+    const failed = provider.callApi('First', promptContext({ startup_timeout_ms: 1 }));
+    await server.next('initialize');
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await failed).error).toContain('request timed out: initialize');
+    expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
 
-    const provider = new OpenAICodexAppServerProvider(createNoCleanupOptions());
-
-    try {
-      const firstResultPromise = provider.callApi('First attempt', {
-        prompt: {
-          raw: 'First attempt',
-          config: {
-            startup_timeout_ms: 1,
-          },
-        },
-      } as any);
-      await waitForMessageWithoutTimers(firstServer, (message) => message.method === 'initialize');
-      await vi.advanceTimersByTimeAsync(1);
-
-      await expect(firstResultPromise).resolves.toEqual({
-        error:
-          'Error calling OpenAI Codex app-server: codex app-server request timed out: initialize',
-      });
-      expect(firstServer.proc.kill).toHaveBeenCalledWith('SIGTERM');
-
-      const secondResultPromise = provider.callApi('Second attempt', {
-        prompt: {
-          raw: 'Second attempt',
-          config: {
-            startup_timeout_ms: 1_000,
-          },
-        },
-      } as any);
-      const initialize = await waitForMessageWithoutTimers(
-        secondServer,
-        (message) => message.method === 'initialize',
-      );
-      secondServer.send({ id: initialize.id, result: {} });
-      const threadStart = await waitForMessageWithoutTimers(
-        secondServer,
-        (message) => message.method === 'thread/start',
-      );
-      secondServer.send({ id: threadStart.id, result: { thread: { id: 'thr_retry' } } });
-      const turnStart = await waitForMessageWithoutTimers(
-        secondServer,
-        (message) => message.method === 'turn/start',
-      );
-      secondServer.send({
-        id: turnStart.id,
-        result: { turn: { id: 'turn_retry', status: 'inProgress' } },
-      });
-      secondServer.send({
-        method: 'item/agentMessage/delta',
-        params: {
-          threadId: 'thr_retry',
-          turnId: 'turn_retry',
-          itemId: 'msg_retry',
-          delta: 'Recovered',
-        },
-      });
-      secondServer.send({
-        method: 'turn/completed',
-        params: {
-          threadId: 'thr_retry',
-          turn: { id: 'turn_retry', status: 'completed', items: [], error: null },
-        },
-      });
-
-      const result = await secondResultPromise;
-      expect(result.output).toBe('Recovered');
-      expect(spawn).toHaveBeenCalledTimes(2);
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(await provider.callApi('Recover')).toMatchObject({
+      sessionId: 'fresh',
+      output: 'Recovered',
+    });
+    expect(fresh.requests('turn/start')[0].params.threadId).toBe('fresh');
   });
 
   it('merges prompt-level nested config with provider defaults', async () => {
