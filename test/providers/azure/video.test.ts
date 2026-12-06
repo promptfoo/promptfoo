@@ -8,7 +8,7 @@ import { generateVideoCacheKey } from '../../../src/providers/video';
 import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
 import { getMediaStorage, resetMediaStorage } from '../../../src/storage';
 import * as configDirectory from '../../../src/util/config/manage';
-import { createTempDir, removeTempDir } from '../../util/utils';
+import { createDeferred, createTempDir, removeTempDir } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 
 import type { AzureVideoOptions } from '../../../src/providers/azure/types';
@@ -22,6 +22,7 @@ beforeEach(() => {
   resetMediaStorage();
 });
 afterEach(() => {
+  vi.useRealTimers();
   resetMediaStorage();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -29,7 +30,7 @@ afterEach(() => {
 });
 const provider = (config: AzureVideoOptions = {}, id?: string) =>
   new AzureVideoProvider('studio', {
-    config: { apiHost: 'video.example', apiKey: 'key', poll_interval_ms: 1, ...config },
+    config: { apiHost: 'video.example', apiKey: 'key', ...config },
     id,
   });
 const inpaint = [{ frame_index: 0, type: 'image' as const, file_name: 'sky.png' }];
@@ -43,13 +44,24 @@ const download = (content: string) => http.mockResolvedValueOnce(new Response(co
 
 describe('Azure video generation', () => {
   it('creates, polls, downloads, and replays the stored generation', async () => {
+    vi.useFakeTimers();
+    const firstPoll = createDeferred<void>();
     create();
-    http.mockResolvedValueOnce(Response.json({ status: 'running' }));
+    http.mockImplementationOnce(async () => {
+      firstPoll.resolve();
+      return Response.json({ status: 'running' });
+    });
     complete();
     download('video bytes');
-    const p = provider();
+    const p = provider({ poll_interval_ms: 1000 });
     expect(p.id()).toBe('azure:video:studio');
-    const result = await p.callApi('Clouds');
+    const pending = p.callApi('Clouds');
+    await firstPoll.promise;
+    await vi.advanceTimersByTimeAsync(999);
+    expect(http).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(http).toHaveBeenCalledTimes(4);
+    const result = await pending;
     expect(result).toMatchObject({
       cached: false,
       cost: 0.5,
