@@ -25,6 +25,7 @@ import Eval from '../../../src/models/eval';
 import { OTLPTracingExporter } from '../../../src/providers/openai/agents-tracing';
 import { OTLPReceiver } from '../../../src/tracing/otlpReceiver';
 import { getTraceStore } from '../../../src/tracing/store';
+import { mockProcessEnv, PROXY_ENV_KEYS } from '../../util/utils';
 import {
   finalOutput,
   functionOutput,
@@ -79,6 +80,7 @@ beforeAll(async () => {
 beforeEach(() => {
   publicNames = [];
   traceId = newId();
+  return mockProcessEnv({ NO_PROXY: '127.0.0.1' }, { clearPrefixes: PROXY_ENV_KEYS });
 });
 
 afterAll(async () => {
