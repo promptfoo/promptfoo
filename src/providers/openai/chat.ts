@@ -41,6 +41,7 @@ import {
 } from '../tracing';
 import { OpenAiGenericProvider } from './';
 import { calculateOpenAIUsageCost, usesAzureOpenAiBilling } from './billing';
+import { clearShorthandOutputLimits, resolveShorthandOutputLimit } from './config';
 import {
   applyGpt6RequestRules,
   getGpt6ChatReasoningEffort,
@@ -56,7 +57,7 @@ import {
   prepareOpenAiResponseFormat,
   prepareOpenAiTools,
 } from './prepare';
-import { OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS, resolveShorthandOutputLimit } from './routing';
+import { assertChatHasNoResponseHistory } from './routing';
 import {
   appendOpenAiApiPath,
   assertOpenAiApiModel,
@@ -502,10 +503,13 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     const isReasoningModel = usesConfiguredCapabilities
       ? this.isReasoningModel()
       : this.isReasoningCapabilityModel(capabilityModelName);
-    const nativeShorthand =
-      this.shorthand && !isGPT6Model && isOpenAiFirstPartyApiUrl(this.getApiUrl());
+    const nativeShorthand = this.shorthand && isOpenAiFirstPartyApiUrl(this.getApiUrl());
+    if (nativeShorthand) {
+      assertChatHasNoResponseHistory(config, 'openai');
+    }
+    const translateShorthand = nativeShorthand && !isGPT6Model;
     const limitField = isReasoningModel || isGPT5Model ? 'max_completion_tokens' : 'max_tokens';
-    let outputLimit = nativeShorthand
+    let outputLimit = translateShorthand
       ? resolveShorthandOutputLimit(this.config, promptConfig)
       : undefined;
     if (outputLimit === undefined) {
@@ -515,10 +519,8 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         outputLimit = config.max_tokens ?? getOpenAIDefaultMaxTokens(config.omitDefaults);
       }
     }
-    if (nativeShorthand) {
-      for (const field of OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS) {
-        delete overrides[field];
-      }
+    if (translateShorthand) {
+      clearShorthandOutputLimits(overrides);
     }
 
     const supportsTemperature =
@@ -529,7 +531,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     const temperature = supportsTemperature
       ? (config.temperature ?? getOpenAIDefaultTemperature(config.omitDefaults))
       : undefined;
-    if (nativeShorthand && isReasoningModel) {
+    if (translateShorthand && isReasoningModel) {
       const reasoning = getShorthandReasoning(this.config, promptConfig, (value) =>
         renderVarsInObject(value, context?.vars ?? {}),
       );
@@ -546,7 +548,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     ) {
       overrides.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars ?? {});
     }
-    if (!nativeShorthand && config.reasoning && isOSeriesModel) {
+    if (!translateShorthand && config.reasoning && isOSeriesModel) {
       overrides.reasoning = prepareOpenAiReasoning(config.reasoning, context?.vars);
     }
 

@@ -115,6 +115,22 @@ describe('Responses requests through migrated OpenAI shorthand', () => {
 
   beforeEach(() => reply());
 
+  it('bypasses the local cache when appending to a mutable conversation', async () => {
+    const provider = await load({ passthrough: { conversation: 'conv_1' } });
+    await provider.callApi('hello');
+    expect(vi.mocked(cache.fetchWithCache).mock.calls[0][4]).toBe(true);
+  });
+
+  it.each([
+    [{ seed: 42 }, { previous_response_id: 'resp_1' }],
+    [{ passthrough: { conversation: 'conv_1' } }, { seed: 42 }],
+  ])('preserves requested history when Chat is selected for %j', async (config, overrides) => {
+    const provider = await load(config);
+    const context = { prompt: { raw: 'hello', label: 'test', config: overrides }, vars: {} };
+    await expect(provider.callApi('hello', context)).rejects.toThrow('openai:responses:');
+    expect(cache.fetchWithCache).not.toHaveBeenCalled();
+  });
+
   it('sends a YAML conversation, function tools, and a JSON schema to /responses', async () => {
     const schema = { type: 'object', properties: { result: { type: 'string' } } };
     const definition = { name: 'search', parameters: schema };
@@ -164,7 +180,8 @@ describe('Responses requests through migrated OpenAI shorthand', () => {
   });
 
   it.each([
-    [{}, 256],
+    [{}, 512],
+    [{ passthrough: {} }, 256],
     [{ max_tokens: 128 }, 128],
     [{ max_output_tokens: 64, max_tokens: 128 }, 64],
     [{ passthrough: { max_completion_tokens: 128 } }, 128],
@@ -172,7 +189,7 @@ describe('Responses requests through migrated OpenAI shorthand', () => {
   ])('resolves prompt and provider token limits for %j', async (config, expected) => {
     const provider = new OpenAiResponsesProvider('gpt-5.5', {
       preserveChatDefaults: true,
-      config: { max_completion_tokens: 256 },
+      config: { max_completion_tokens: 256, passthrough: { max_completion_tokens: 512 } },
     });
     const { body } = await provider.getOpenAiBody('test', {
       vars: {},

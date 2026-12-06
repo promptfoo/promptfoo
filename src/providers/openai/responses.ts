@@ -57,6 +57,7 @@ import {
   usesAzureOpenAiBilling,
 } from './billing';
 import { OpenAiChatCompletionProvider } from './chat';
+import { clearShorthandOutputLimits, resolveShorthandOutputLimit } from './config';
 import {
   applyGpt6RequestRules,
   getGpt6ResponsesReasoning,
@@ -74,10 +75,9 @@ import {
   prepareOpenAiTools,
 } from './prepare';
 import {
-  OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS,
+  isOpenAiShortOutputLimit,
   OpenAiChatOnlyRequestError,
   requiresOpenAiChat,
-  resolveShorthandOutputLimit,
 } from './routing';
 import {
   appendOpenAiApiPath,
@@ -1143,6 +1143,14 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     };
   }
 
+  protected getShorthandOutputLimit(fallback: number | undefined, context?: CallApiContextParams) {
+    const limit = resolveShorthandOutputLimit(this.config, context?.prompt?.config, fallback);
+    if (isOpenAiShortOutputLimit(limit)) {
+      throw new OpenAiChatOnlyRequestError();
+    }
+    return limit;
+  }
+
   protected prepareResponsesInput(prompt: string, promptConfig?: object) {
     if (
       this.preserveChatDefaults &&
@@ -1200,12 +1208,10 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       ? reasoningLimit
       : getOpenAIDefaultMaxTokens(config.omitDefaults);
     const maxOutputTokens = this.preserveChatDefaults
-      ? resolveShorthandOutputLimit(this.config, promptConfig, defaultLimit)
+      ? this.getShorthandOutputLimit(defaultLimit, context)
       : (config.max_output_tokens ?? defaultLimit);
     if (this.preserveChatDefaults && passthrough) {
-      for (const field of OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS) {
-        delete passthrough[field];
-      }
+      clearShorthandOutputLimits(passthrough);
       Object.assign(passthrough, getResponseToolFields(passthrough, true));
     }
     const hasAzureReasoningEffort =
@@ -1454,6 +1460,8 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const { body, config } = prepared;
+    // Every call appends a turn to the server-side conversation.
+    const bustCache = Boolean(body.conversation) || this.shouldBustCache(context);
     const { abortSignal, onResponseHeaders } = callApiOptions ?? {};
     const observers: [
       Parameters<typeof fetchWithCache>[6]?,
@@ -1758,7 +1766,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
               url,
               request,
               timeout,
-              this.shouldBustCache(context),
+              bustCache,
               config.maxRetries,
             )
           : await fetchWithCache<OpenAIResponsesResponse>(
@@ -1772,7 +1780,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
               },
               timeout,
               'json',
-              this.shouldBustCache(context),
+              bustCache,
               config.maxRetries,
               ...observers,
             ));
@@ -1840,7 +1848,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         pollingBackground = true;
         const cancelOnStop =
           !isCacheEnabled() ||
-          Boolean(this.shouldBustCache(context)) ||
+          Boolean(bustCache) ||
           !getBackgroundCacheIdentity(url, request, data.id).cacheable;
         const polled = await coalesceBackgroundResponse(
           data,
@@ -1863,7 +1871,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
           cached =
             billingIdentity.cacheable &&
             isCacheEnabled() &&
-            !this.shouldBustCache(context) &&
+            !bustCache &&
             !claimCacheKeyOnce(`openai:background-billing:${billingIdentity.key}`);
         }
         data = polled.data;
