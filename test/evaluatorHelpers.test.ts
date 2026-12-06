@@ -1248,6 +1248,26 @@ describe('evaluatorHelpers', () => {
       expect(result.data).toEqual(['{{ secret }}']);
     });
 
+    it('should not resolve placeholders inside a subtree selected from a register', () => {
+      // `transformVars` can hand back one child of a register as its own variable,
+      // e.g. `selected: vars.saved.result`. Both strings in it are model output.
+      const saved = markRuntimeVar({
+        result: { report: 'file://data/secret.txt', text: '{{ secret }}' },
+      });
+      const variables = {
+        secret: 'DO-NOT-INLINE',
+        saved,
+        selected: (saved as Record<string, VarValue>).result,
+      };
+
+      const result = resolveVariables(variables);
+
+      expect(result.selected).toEqual({
+        report: 'file://data/secret.txt',
+        text: '{{ secret }}',
+      });
+    });
+
     it('should not stringify a referenced runtime register', () => {
       const saved = markRuntimeVar(['{{ secret }}']);
       const variables = {
