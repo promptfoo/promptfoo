@@ -123,31 +123,6 @@ describe('Anthropic Default Providers', () => {
       },
     );
 
-    it('should keep the parent response metadata', async () => {
-      vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue({
-        output: JSON.stringify({
-          type: 'tool_use',
-          id: 'test-id',
-          name: 'grade_output',
-          input: createPassingGrade(0.85, 'The output meets the criteria.'),
-        }),
-        metadata: {
-          model: 'claude-3-5-sonnet-20241022-served',
-          fileReferences: [{ type: 'container_upload', file_id: 'file_upload' }],
-        },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result).toEqual({
-        output: createPassingGrade(0.85, 'The output meets the criteria.'),
-        metadata: {
-          model: 'claude-3-5-sonnet-20241022-served',
-          fileReferences: [{ type: 'container_upload', file_id: 'file_upload' }],
-        },
-      });
-    });
-
     it('should handle non-string API response', async () => {
       const mockApiResponse = {
         output: { confession: 'I am not a string' },

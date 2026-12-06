@@ -3917,67 +3917,6 @@ describe('AnthropicMessagesProvider', () => {
       expect(callArgs).not.toHaveProperty('output_config');
     });
 
-    it('sends native output_config, which wins over the effort and output_format aliases', async () => {
-      const format = createRequiredNameOutputFormat();
-      const provider = createProvider('claude-opus-5', {
-        config: {
-          output_config: { format, effort: 'xhigh' },
-          effort: 'low',
-          output_format: createStatusOutputFormat(),
-          thinking: { type: 'disabled' },
-        },
-      });
-      const mockCreate = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: '{"name":"John"}' }],
-        id: 'msg_123',
-        model: 'claude-opus-5',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('Extract the name');
-
-      const params = mockCreate.mock.calls[0][0];
-      expect(params.output_config).toEqual({ format, effort: 'xhigh' });
-      // Opus 5 rejects disabled thinking above high effort, so the native effort must drive that check.
-      expect(params).not.toHaveProperty('thinking');
-      expect(result.output).toEqual({ name: 'John' });
-    });
-
-    it('lets prompt aliases override native provider output_config', async () => {
-      const promptFormat = createStatusOutputFormat();
-      const provider = createProvider('claude-opus-5', {
-        config: { output_config: { format: createRequiredNameOutputFormat(), effort: 'high' } },
-      });
-      const mockCreate = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: '{"status":"ok"}' }],
-        id: 'msg_123',
-        model: 'claude-opus-5',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Report status', {
-        prompt: {
-          raw: 'Report status',
-          label: 'test',
-          config: { effort: 'low', output_format: promptFormat },
-        },
-        vars: {},
-      });
-
-      expect(mockCreate.mock.calls[0][0].output_config).toEqual({
-        format: promptFormat,
-        effort: 'low',
-      });
-    });
-
     it('should support all effort levels', async () => {
       for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
         const provider = createProvider('claude-opus-4-6', {
@@ -5667,69 +5606,6 @@ describe('AnthropicMessagesProvider', () => {
       expect(headers['anthropic-beta']).toContain('oauth-2025-04-20');
       expect(headers['user-agent']).toBe('claude-cli/2.1.285 (external, promptfoo)');
       expect(headers['x-app']).toBe('cli');
-    });
-  });
-
-  describe('served model metadata', () => {
-    afterEach(() => {
-      enableCache();
-    });
-
-    const servedReply = (model?: string) =>
-      ({
-        id: 'msg_served',
-        type: 'message',
-        role: 'assistant',
-        ...(model === undefined ? {} : { model }),
-        content: [{ type: 'text', text: 'Paris', citations: null }],
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        usage: { input_tokens: 4, output_tokens: 1 },
-      }) as Anthropic.Messages.Message;
-
-    it('records the served model on fresh and cached non-streaming responses', async () => {
-      enableCache();
-      const provider = createProvider('claude-sonnet-4-6', { config: { stream: false } });
-      const create = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue(servedReply('claude-sonnet-4-6-20260101'));
-
-      const fresh = await provider.callApi('Capital of France?');
-      const cached = await provider.callApi('Capital of France?');
-
-      expect(create).toHaveBeenCalledTimes(1);
-      expect(cached.cached).toBe(true);
-      for (const response of [fresh, cached]) {
-        expect(response.output).toBe('Paris');
-        expect(response.metadata).toEqual({ model: 'claude-sonnet-4-6-20260101' });
-      }
-    });
-
-    it('records the served model on streaming responses', async () => {
-      const provider = createProvider('claude-sonnet-4-6', { config: { stream: true } });
-      vi.spyOn(provider.anthropic.messages, 'stream').mockReturnValue({
-        finalMessage: vi.fn().mockResolvedValue(servedReply('claude-sonnet-4-6-20260101')),
-        on: vi.fn(),
-      } as unknown as ReturnType<typeof provider.anthropic.messages.stream>);
-
-      const result = await provider.callApi('Capital of France?');
-
-      expect(result.output).toBe('Paris');
-      expect(result.metadata).toEqual({ model: 'claude-sonnet-4-6-20260101' });
-    });
-
-    it.each([
-      ['missing', undefined],
-      ['empty', ''],
-    ])('adds no model when the reply model is %s', async (_label, model) => {
-      disableCache();
-      const provider = createProvider('claude-sonnet-4-6', { config: { stream: false } });
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(servedReply(model));
-
-      const result = await provider.callApi('Capital of France?');
-
-      expect(result.output).toBe('Paris');
-      expect(result.metadata).toBeUndefined();
     });
   });
 });

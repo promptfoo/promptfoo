@@ -68,7 +68,7 @@ function messageEvents(text: string) {
         id: 'msg_stream',
         type: 'message',
         role: 'assistant',
-        model: 'claude-sonnet-4-6',
+        model: 'claude-sonnet-4-6-20260101',
         content: [],
         stop_reason: null,
         stop_sequence: null,
@@ -264,6 +264,7 @@ describe('Anthropic Messages SDK transport', () => {
       messages: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }],
     });
     expect(result.output).toBe(output);
+    expect(result.metadata).toEqual({ model: 'claude-sonnet-4-6-20260101' });
     expect(result.error).toBeUndefined();
     expect(result.cached).not.toBe(true);
     expect(result.tokenUsage).toMatchObject({ prompt: 3, completion: 5, total: 8 });
