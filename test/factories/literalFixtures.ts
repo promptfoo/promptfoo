@@ -122,11 +122,6 @@ export const createStringAssertion = <TType extends string>(type: TType, value: 
   value,
 });
 
-export const createThresholdAssertion = <TType extends string>(type: TType, threshold: number) => ({
-  type,
-  threshold,
-});
-
 export const createResponseMessage = (text: string) => ({
   type: 'message',
   role: 'assistant',
@@ -175,11 +170,6 @@ export const createDebugContextFixture = (raw: string, label: string) => ({
   debug: true,
   prompt: { raw, label },
   vars: {},
-});
-
-export const createContentTypeResponse = (Content_Type = 'application/json') => ({
-  status: 200,
-  headers: { 'Content-Type': Content_Type },
 });
 
 export const createOAuthToken = (access_token: string) => ({
