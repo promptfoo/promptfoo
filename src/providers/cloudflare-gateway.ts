@@ -30,11 +30,9 @@ import type { OpenAiCompletionOptions } from './openai/types';
 const CLOUDFLARE_GATEWAY_BASE_URL = 'https://gateway.ai.cloudflare.com/v1';
 
 /**
- * Configuration for Cloudflare AI Gateway providers
+ * Settings consumed by the gateway itself and never forwarded to the underlying provider
  */
-export interface CloudflareGatewayConfig
-  extends OpenAiCompletionOptions,
-    Pick<AnthropicMessageOptions, 'top_k' | 'openTelemetry'> {
+interface CloudflareGatewaySettings {
   /** Cloudflare account ID */
   accountId?: string;
   /** Environment variable name for account ID (default: CLOUDFLARE_ACCOUNT_ID) */
@@ -56,6 +54,13 @@ export interface CloudflareGatewayConfig
   /** Azure OpenAI API version (default: 2024-12-01-preview) */
   apiVersion?: string;
 }
+
+/**
+ * Configuration for Cloudflare AI Gateway providers
+ */
+export interface CloudflareGatewayConfig
+  extends OpenAiCompletionOptions,
+    CloudflareGatewaySettings {}
 
 export interface CloudflareGatewayProviderOptions extends ProviderOptions {
   config?: CloudflareGatewayConfig;
@@ -104,7 +109,7 @@ function getCustomEnvValue(envVarName: string, env?: EnvOverrides): string | und
 /**
  * Get the Cloudflare account ID from config or environment
  */
-function getAccountId(config?: CloudflareGatewayConfig, env?: EnvOverrides): string {
+function getAccountId(config?: CloudflareGatewaySettings, env?: EnvOverrides): string {
   // Check explicit config value first
   if (config?.accountId) {
     return config.accountId;
@@ -135,7 +140,7 @@ function getAccountId(config?: CloudflareGatewayConfig, env?: EnvOverrides): str
 /**
  * Get the Cloudflare AI Gateway ID from config or environment
  */
-function getGatewayId(config?: CloudflareGatewayConfig, env?: EnvOverrides): string {
+function getGatewayId(config?: CloudflareGatewaySettings, env?: EnvOverrides): string {
   // Check explicit config value first
   if (config?.gatewayId) {
     return config.gatewayId;
@@ -166,7 +171,7 @@ function getGatewayId(config?: CloudflareGatewayConfig, env?: EnvOverrides): str
 /**
  * Get the optional Cloudflare AI Gateway authentication token
  */
-function getCfAigToken(config?: CloudflareGatewayConfig, env?: EnvOverrides): string | undefined {
+function getCfAigToken(config?: CloudflareGatewaySettings, env?: EnvOverrides): string | undefined {
   // Check explicit config value first
   if (config?.cfAigToken) {
     return config.cfAigToken;
@@ -232,20 +237,9 @@ function buildGatewayUrl(
 /**
  * Extract Cloudflare-specific config keys that shouldn't be passed to the underlying provider
  */
-function getPassthroughConfig(
-  config?: CloudflareGatewayConfig,
-): Omit<
-  CloudflareGatewayConfig,
-  | 'accountId'
-  | 'accountIdEnvar'
-  | 'gatewayId'
-  | 'gatewayIdEnvar'
-  | 'cfAigToken'
-  | 'cfAigTokenEnvar'
-  | 'resourceName'
-  | 'deploymentName'
-  | 'apiVersion'
-> {
+function getPassthroughConfig<T extends CloudflareGatewaySettings>(
+  config?: T,
+): Omit<T, keyof CloudflareGatewaySettings> {
   const {
     accountId: _accountId,
     accountIdEnvar: _accountIdEnvar,
@@ -257,7 +251,7 @@ function getPassthroughConfig(
     deploymentName: _deploymentName,
     apiVersion: _apiVersion,
     ...passthrough
-  } = config || {};
+  } = config ?? ({} as T);
   return passthrough;
 }
 
@@ -371,37 +365,22 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
 }
 
 /**
- * Extract Anthropic-compatible options from the gateway config
- */
-function getAnthropicPassthroughConfig(config?: CloudflareGatewayConfig): AnthropicMessageOptions {
-  if (!config) {
-    return {};
-  }
-
-  const { apiKey, max_tokens, temperature, top_p, top_k, cost, openTelemetry } = config;
-
-  return {
-    ...(apiKey !== undefined && { apiKey }),
-    ...(max_tokens !== undefined && { max_tokens }),
-    ...(temperature !== undefined && { temperature }),
-    ...(top_p !== undefined && { top_p }),
-    ...(top_k !== undefined && { top_k }),
-    ...(cost !== undefined && { cost }),
-    ...(openTelemetry !== undefined && { openTelemetry }),
-  };
-}
-
-/**
  * Cloudflare AI Gateway provider for Anthropic
  *
  * Routes requests to Anthropic through Cloudflare AI Gateway
  */
 export class CloudflareGatewayAnthropicProvider extends AnthropicMessagesProvider {
-  constructor(modelName: string, providerOptions: CloudflareGatewayProviderOptions) {
+  // Claude Code subscription logins are for Anthropic's own API, not a third-party proxy.
+  static override readonly SUPPORTS_CLAUDE_CODE_OAUTH: boolean = false;
+
+  constructor(
+    modelName: string,
+    providerOptions: ProviderOptions<AnthropicMessageOptions & CloudflareGatewaySettings>,
+  ) {
     const accountId = getAccountId(providerOptions.config, providerOptions.env);
     const gatewayId = getGatewayId(providerOptions.config, providerOptions.env);
     const gatewayUrl = buildGatewayUrl(accountId, gatewayId, 'anthropic');
-    const passthrough = getAnthropicPassthroughConfig(providerOptions.config);
+    const passthrough = getPassthroughConfig(providerOptions.config);
 
     // Build headers, adding cf-aig-authorization if token is provided
     const cfAigToken = getCfAigToken(providerOptions.config, providerOptions.env);
@@ -484,7 +463,7 @@ export class CloudflareGatewayAnthropicProvider extends AnthropicMessagesProvide
  */
 export function createCloudflareGatewayProvider(
   providerPath: string,
-  options: CloudflareGatewayProviderOptions = {},
+  options: ProviderOptions = {},
 ): ApiProvider {
   // Parse: cloudflare-gateway:openai:gpt-4o
   const splits = providerPath.split(':');
