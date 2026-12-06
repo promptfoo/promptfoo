@@ -44,6 +44,13 @@ function handleContainsValue(
     }
     invariant(Array.isArray(value), `"${type}" assertion type must have an array value`);
     const values = value;
+    // An empty-string value is a substring of every output, so it would make
+    // `contains-*` always pass and `not-contains-*` always fail. Reject it like
+    // plain `contains` rejects `''` instead of silently matching everything.
+    invariant(
+      !values.some((item) => item === ''),
+      `"${type}" assertion type must not have an empty value`,
+    );
     if (mode === 'any') {
       matches = values.some(includes);
       expectation = () => `one of "${values.join(', ')}"`;
