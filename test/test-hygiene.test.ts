@@ -130,7 +130,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'providers/google/gemini-mcp-integration.test.ts',
   'providers/google/live.test.ts',
   'providers/index.test.ts',
-  'providers/registry.test.ts',
 ]);
 
 const hoistedMockPattern = /\bvi\.hoisted\s*\(/;
