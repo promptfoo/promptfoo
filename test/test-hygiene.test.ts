@@ -178,7 +178,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'commands/mcp/tools/runEvaluation.test.ts',
   'commands/view.test.ts',
   'evaluator.integration.realTransforms.test.ts',
-  'evaluatorHelpers.test.ts',
   'external/assertions.test.ts',
   'external/conversationRelevancy.test.ts',
   'index.test.ts',
@@ -241,7 +240,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'server/server.test.ts',
   'telemetry.test.ts',
   'util/jsonExport.test.ts',
-  'util/transform.test.ts',
   'node/testProvider.test.ts',
 ]);
 
