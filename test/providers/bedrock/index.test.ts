@@ -696,7 +696,7 @@ describe('AwsBedrockGenericProvider', () => {
           ],
         },
       ]);
-      expect(params.system).toBe('You are a helpful assistant.');
+      expect(params.system).toEqual([{ type: 'text', text: 'You are a helpful assistant.' }]);
     });
 
     it('omits temperature for Claude Opus 4.7 on Bedrock invokeModel path', async () => {
@@ -1128,6 +1128,45 @@ describe('AwsBedrockGenericProvider', () => {
         },
       ]);
       expect(paramsWithArray.system).toBeUndefined();
+    });
+
+    it('translates developer messages and tool history like the Messages API', async () => {
+      const prompt = JSON.stringify([
+        { role: 'system', content: 'Be brief.' },
+        { role: 'developer', content: 'Use the tool result.' },
+        { role: 'user', content: 'Where is the Louvre?' },
+        {
+          role: 'assistant',
+          content: '',
+          tool_calls: [
+            { id: 'call_1', type: 'function', function: { name: 'city', arguments: '{}' } },
+          ],
+        },
+        { role: 'tool', tool_call_id: 'call_1', content: 'Paris' },
+      ]);
+      const params = await modelHandler.params(createRegionConfig(), prompt);
+      expect(params.system).toEqual([
+        { type: 'text', text: 'Be brief.' },
+        { type: 'text', text: 'Use the tool result.' },
+      ]);
+      expect(params.messages).toEqual([
+        { role: 'user', content: [{ type: 'text', text: 'Where is the Louvre?' }] },
+        {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'call_1', name: 'city', input: {} }],
+        },
+        {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'Paris' }],
+        },
+      ]);
+    });
+
+    it('sends a JSON array that is not a conversation as one user message', async () => {
+      const params = await modelHandler.params(createRegionConfig(), '[1, 2, 3]');
+      expect(params.messages).toEqual([
+        { role: 'user', content: [{ type: 'text', text: '[1, 2, 3]' }] },
+      ]);
     });
   });
 

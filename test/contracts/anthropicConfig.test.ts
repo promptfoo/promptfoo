@@ -40,6 +40,10 @@ const commonInvalid: unknown[] = [
   { model: 'ignored-model' },
 ];
 const validMessages = [
+  {
+    output_config: { format: { type: 'json_schema', schema: { type: 'object' } }, effort: 'high' },
+  },
+  { output_config: { format: 'file://format.yaml' } },
   { max_tool_calls: 1 },
   { max_tool_calls: 8 },
   { tools: [{ type: 'web_search_20260209' }, { type: 'web_fetch_20260209' }] },
@@ -119,6 +123,8 @@ const validMessages = [
   { tool_choice: { type: 'none' } },
 ];
 const invalidMessages: unknown[] = [
+  { output_config: { effort: 'extreme' } },
+  { output_config: { output_format: 'file://format.yaml' } },
   { max_tool_calls: -1 },
   { max_tool_calls: 1.5 },
   { tools: [{ type: 'function', function: { name: 'lookup', strict: true } }] },
