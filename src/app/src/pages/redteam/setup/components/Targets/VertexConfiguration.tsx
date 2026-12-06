@@ -2,14 +2,14 @@ import { useState } from 'react';
 
 import { Input } from '@app/components/ui/input';
 import { Label } from '@app/components/ui/label';
-import {
-  DEFAULT_VERTEX_TARGET_ID,
-  VERTEX_RESPONSES_ID,
-  VERTEX_RESPONSES_PREFIX,
-} from '../constants';
+import { DEFAULT_VERTEX_TARGET_ID, VERTEX_RESPONSES_ID } from '../constants';
 import { SetupSection } from '../SetupSection';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
-import { getVertexResponsesModel, isVertexResponsesId } from './helpers';
+import {
+  getVertexResponsesTarget,
+  isVertexResponsesId,
+  parseVertexResponsesInput,
+} from './helpers';
 import ModelTokenLimitField from './ModelTokenLimitField';
 import { getVertexResponsesModelIdError } from './providerCatalog';
 
@@ -25,8 +25,8 @@ export default function VertexConfiguration({
   updateCustomTarget,
 }: VertexConfigurationProps) {
   const { id, config } = selectedTarget;
-  const model = getVertexResponsesModel(id, config?.model);
-  const isResponses = model !== undefined;
+  const responses = getVertexResponsesTarget(selectedTarget);
+  const isResponses = !!responses;
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
   const modelError = getVertexResponsesModelIdError(selectedTarget);
 
@@ -104,20 +104,19 @@ export default function VertexConfiguration({
           </Label>
           <Input
             id="model-id"
-            value={model}
+            value={responses.model}
             placeholder="gpt-6-luna"
             aria-invalid={Boolean(modelError)}
             aria-describedby={modelError ? 'vertex-model-error' : 'vertex-responses-model-help'}
             onChange={(event) => {
-              const value = event.target.value.trim();
-              const model = getVertexResponsesModel(value, value) ?? value;
+              const input = parseVertexResponsesInput(event.target.value);
               if (id === VERTEX_RESPONSES_ID) {
-                updateCustomTarget('model', model);
+                updateCustomTarget('model', input.model);
               } else {
                 if (config?.model !== undefined) {
                   updateCustomTarget('model', undefined);
                 }
-                updateCustomTarget('id', model === value ? VERTEX_RESPONSES_PREFIX + model : value);
+                updateCustomTarget('id', input.id);
               }
             }}
           />

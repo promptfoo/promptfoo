@@ -8,9 +8,8 @@ import { DEFAULT_WEBSOCKET_TIMEOUT_MS, DEFAULT_WEBSOCKET_TRANSFORM_RESPONSE } fr
 import {
   getLocalProviderConfig,
   getProviderType,
-  getVertexResponsesModel,
+  getVertexResponsesTarget,
   isLocalOpenAiProviderType,
-  vertexResponsesModelError,
 } from './helpers';
 import { getProviderDocumentationUrl } from './providerDocumentationMap';
 
@@ -620,16 +619,17 @@ export function isModelProviderId(id: string): boolean {
 }
 
 export function getVertexResponsesModelIdError(target?: ProviderOptions | null): string | null {
-  const model = getVertexResponsesModel(target?.id, target?.config?.model);
-  if (model === undefined) {
+  const responses = getVertexResponsesTarget(target);
+  if (!responses) {
     return null;
   }
+  const { model, error } = responses;
   if (typeof model !== 'string' || !model.trim()) {
     return 'Model ID is required';
   }
   return isModelProviderId(model)
     ? 'Enter a bare OpenAI model ID or a vertex:responses:<model> provider ID.'
-    : vertexResponsesModelError(model, target?.config);
+    : error;
 }
 
 export function getProviderEditorKind(type?: string): ProviderEditorKind | undefined {
