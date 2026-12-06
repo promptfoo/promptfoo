@@ -76,6 +76,7 @@ describe('Python prompts', () => {
   });
 
   it('executes a legacy script with one JSON argument and preserves multiline stdout', async () => {
+    vi.stubEnv('PYTHONIOENCODING', 'utf-8');
     const source = 'import sys\nprint("context")\nprint(sys.argv[1])';
     write('legacy.py', source);
     const [generated] = await load('legacy.py');
