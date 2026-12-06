@@ -20,12 +20,13 @@ import { buildIsolatedAnthropicClientOptions } from './anthropic/generic';
 import { AnthropicMessagesProvider } from './anthropic/messages';
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
+import { splitCredentialHeaders } from './providerLogging';
 import type { ClientOptions } from '@anthropic-ai/sdk';
 
 import type { EnvOverrides } from '../types/env';
 import type { ApiProvider, ProviderOptions } from '../types/index';
 import type { AnthropicMessageOptions } from './anthropic/types';
-import type { OpenAiCompletionOptions } from './openai/types';
+import type { OpenAiCompletionOptions, OpenAiSharedOptions } from './openai/types';
 
 // Cloudflare AI Gateway base URL
 const CLOUDFLARE_GATEWAY_BASE_URL = 'https://gateway.ai.cloudflare.com/v1';
@@ -185,6 +186,10 @@ function buildGatewayConfig<
     headers['cf-aig-authorization'] = `Bearer ${token}`;
   }
   const apiKeyEnvar = config.apiKeyEnvar || PROVIDER_API_KEYS[provider];
+  let auth: Pick<
+    OpenAiSharedOptions,
+    'apiKey' | 'apiKeyEnvar' | 'apiKeyRequired' | 'useDefaultApiKey'
+  > = { apiKeyEnvar };
   if (provider === 'azure-openai') {
     const key = resolveProviderApiKey(config, env, [apiKeyEnvar]);
     invariant(
@@ -192,10 +197,8 @@ function buildGatewayConfig<
       'Azure OpenAI API key is required. Set the AZURE_OPENAI_API_KEY environment variable or add apiKey to the provider config.',
     );
     // Azure authenticates using the api-key header; the Chat transport can skip its bearer key.
-    return {
-      ...modelConfig,
-      apiBaseUrl,
-      headers: { ...headers, 'api-key': key },
+    headers['api-key'] = key;
+    auth = {
       apiKey: undefined,
       apiKeyEnvar: undefined,
       apiKeyRequired: false,
@@ -208,11 +211,28 @@ function buildGatewayConfig<
     hasApiKey: !!config.apiKey,
     hasCfAigToken: !!token,
   });
+  const { credentials, publicHeaders } = splitCredentialHeaders(headers);
   return {
-    ...modelConfig,
-    apiBaseUrl,
-    apiKeyEnvar,
-    headers: Object.keys(headers).length ? headers : undefined,
+    credentials,
+    config: {
+      ...modelConfig,
+      apiBaseUrl,
+      ...auth,
+      headers: Object.keys(publicHeaders).length ? publicHeaders : undefined,
+    },
+  };
+}
+
+function serializeGatewayProvider<T extends { apiKey?: string }>(
+  underlyingProvider: string,
+  model: string,
+  config: T,
+) {
+  return {
+    provider: 'cloudflare-gateway',
+    underlyingProvider,
+    model,
+    config: { ...config, apiKey: undefined },
   };
 }
 
@@ -222,6 +242,7 @@ function buildGatewayConfig<
  * Routes requests to OpenAI, Groq, Perplexity, Mistral, etc. through Cloudflare AI Gateway
  */
 export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvider {
+  readonly #credentialHeaders: Record<string, string>;
   private underlyingProvider: string;
 
   protected override getGenAISystem(): string {
@@ -233,12 +254,19 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
     modelName: string,
     providerOptions: CloudflareGatewayProviderOptions,
   ) {
-    const config = providerOptions.config ?? {};
-    super(modelName, {
-      ...providerOptions,
-      config: buildGatewayConfig(underlyingProvider, modelName, config, providerOptions.env),
-    });
+    const { config, credentials } = buildGatewayConfig(
+      underlyingProvider,
+      modelName,
+      providerOptions.config ?? {},
+      providerOptions.env,
+    );
+    super(modelName, { ...providerOptions, config });
     this.underlyingProvider = underlyingProvider;
+    this.#credentialHeaders = credentials;
+  }
+
+  override getOpenAiRequestHeaders(headers?: Record<string, string>, config?: OpenAiSharedOptions) {
+    return { ...this.#credentialHeaders, ...super.getOpenAiRequestHeaders(headers, config) };
   }
 
   id(): string {
@@ -250,16 +278,7 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
   }
 
   toJSON() {
-    return {
-      provider: 'cloudflare-gateway',
-      underlyingProvider: this.underlyingProvider,
-      model: this.modelName,
-      config: {
-        ...this.config,
-        // Don't expose API keys in JSON output
-        apiKey: undefined,
-      },
-    };
+    return serializeGatewayProvider(this.underlyingProvider, this.modelName, this.config);
   }
 }
 
@@ -270,20 +289,24 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
  */
 export class CloudflareGatewayAnthropicProvider extends AnthropicMessagesProvider {
   static override readonly SUPPORTS_CLAUDE_CODE_OAUTH: boolean = false;
+  readonly #credentialHeaders: Record<string, string>;
 
   constructor(
     modelName: string,
     providerOptions: CloudflareGatewayProviderOptions<AnthropicMessageOptions>,
   ) {
-    super(modelName, {
-      ...providerOptions,
-      config: buildGatewayConfig(
-        'anthropic',
-        modelName,
-        providerOptions.config ?? {},
-        providerOptions.env,
-      ),
-    });
+    const { config, credentials } = buildGatewayConfig(
+      'anthropic',
+      modelName,
+      providerOptions.config ?? {},
+      providerOptions.env,
+    );
+    super(modelName, { ...providerOptions, config });
+    this.#credentialHeaders = credentials;
+  }
+
+  protected override sanitizeRequestHeaders(headers: Record<string, string>) {
+    return { ...this.#credentialHeaders, ...headers };
   }
 
   protected override buildAnthropicClientOptions(options: ClientOptions): ClientOptions {
@@ -291,7 +314,7 @@ export class CloudflareGatewayAnthropicProvider extends AnthropicMessagesProvide
   }
 
   protected override hasCustomHeaders(): boolean {
-    return false;
+    return Object.keys(this.#credentialHeaders).length > 0;
   }
 
   protected override allowsClaudeGenerationFallback(): boolean {
@@ -308,16 +331,7 @@ export class CloudflareGatewayAnthropicProvider extends AnthropicMessagesProvide
   }
 
   toJSON() {
-    return {
-      provider: 'cloudflare-gateway',
-      underlyingProvider: 'anthropic',
-      model: this.modelName,
-      config: {
-        ...this.config,
-        // Don't expose API keys in JSON output
-        apiKey: undefined,
-      },
-    };
+    return serializeGatewayProvider('anthropic', this.modelName, this.config);
   }
 }
 

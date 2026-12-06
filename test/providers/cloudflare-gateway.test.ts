@@ -113,6 +113,38 @@ describe('CloudflareGateway Provider', () => {
     apiKey: 'testApiKey',
   };
 
+  it.each([
+    ['openai', 'gpt-4o'],
+    ['azure-openai', 'gpt-4o'],
+    ['anthropic', 'claude-sonnet-4-20250514'],
+  ])('keeps %s request credentials out of stored headers and JSON', (underlyingProvider, model) => {
+    const provider = createCloudflareGatewayProvider(
+      `cloudflare-gateway:${underlyingProvider}:${model}`,
+      {
+        config: {
+          ...minimumConfig,
+          resourceName: 'resource',
+          deploymentName: 'deployment',
+          headers: {
+            'X-Proxy-Key': 'proxy-value',
+            'X-Other': 'Bearer other-value',
+            'X-Trace-Id': 'trace-id',
+          },
+        },
+        env: { CF_AIG_TOKEN: 'gateway-value' },
+      },
+    );
+    expect(provider.config?.headers).toEqual({ 'X-Trace-Id': 'trace-id' });
+    const serialized = JSON.stringify(provider);
+    expect(serialized).not.toMatch(/testApiKey|proxy-value|other-value|gateway-value/);
+    expect(JSON.parse(serialized)).toMatchObject({
+      provider: 'cloudflare-gateway',
+      underlyingProvider,
+      model,
+      config: { headers: { 'X-Trace-Id': 'trace-id' } },
+    });
+  });
+
   const tokenUsageDefaultResponse = {
     total: 50,
     prompt: 25,
@@ -340,18 +372,6 @@ describe('CloudflareGateway Provider', () => {
 
       expect(provider.toString()).toBe('[Cloudflare AI Gateway openai Provider gpt-4o]');
     });
-
-    it('should not expose API key in toJSON()', () => {
-      const provider = new CloudflareGatewayOpenAiProvider('openai', 'gpt-4o', {
-        config: minimumConfig,
-      });
-
-      const json = provider.toJSON();
-      expect(json.config.apiKey).toBeUndefined();
-      expect(json.provider).toBe('cloudflare-gateway');
-      expect(json.underlyingProvider).toBe('openai');
-      expect(json.model).toBe('gpt-4o');
-    });
   });
 
   describe('CloudflareGatewayAnthropicProvider', () => {
@@ -381,18 +401,6 @@ describe('CloudflareGateway Provider', () => {
       expect(provider.toString()).toBe(
         '[Cloudflare AI Gateway Anthropic Provider claude-sonnet-4-20250514]',
       );
-    });
-
-    it('should not expose API key in toJSON()', () => {
-      const provider = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-20250514', {
-        config: minimumConfig,
-      });
-
-      const json = provider.toJSON();
-      expect(json.config.apiKey).toBeUndefined();
-      expect(json.provider).toBe('cloudflare-gateway');
-      expect(json.underlyingProvider).toBe('anthropic');
-      expect(json.model).toBe('claude-sonnet-4-20250514');
     });
 
     it('sends the same native Messages body and parses the same structured answer as direct Claude', async () => {
@@ -581,7 +589,7 @@ describe('CloudflareGateway Provider', () => {
         config: {
           ...minimumConfig,
           cfAigToken: 'gateway-token',
-          headers: { 'X-Custom-Header': 'custom-value' },
+          headers: { 'X-Custom-Header': 'custom-value', 'X-Proxy-Key': 'proxy-value' },
         },
       });
 
@@ -601,6 +609,7 @@ describe('CloudflareGateway Provider', () => {
           headers: expect.objectContaining({
             'cf-aig-authorization': 'Bearer gateway-token',
             'X-Custom-Header': 'custom-value',
+            'X-Proxy-Key': 'proxy-value',
           }),
         }),
       );
