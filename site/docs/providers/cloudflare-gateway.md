@@ -139,7 +139,7 @@ Set `ANTHROPIC_API_KEY` for Claude and `CF_AIG_TOKEN` if the gateway requires au
 
 ### Azure OpenAI Configuration
 
-Azure OpenAI requires additional configuration:
+Set `AZURE_OPENAI_API_KEY` or name your key with `apiKeyEnvar`. Promptfoo sends the key in Azure's `api-key` header and uses the following settings to address your deployment through the gateway.
 
 | Option           | Type   | Description                                       |
 | ---------------- | ------ | ------------------------------------------------- |

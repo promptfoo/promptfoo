@@ -230,19 +230,12 @@ describe('CloudflareGateway Provider', () => {
       expect(result.tokenUsage).toEqual(tokenUsageDefaultResponse);
     });
 
-    it('should construct correct gateway URL', async () => {
+    it('uses the configured gateway when model settings include an upstream host', async () => {
       const provider = new CloudflareGatewayOpenAiProvider('openai', 'gpt-4o', {
-        config: minimumConfig,
+        config: { ...minimumConfig, apiHost: 'upstream.example' },
       });
 
-      const responsePayload = createChatCompletion('Test');
-      const mockResponse = {
-        ...defaultMockResponse,
-        text: vi.fn().mockResolvedValue(JSON.stringify(responsePayload)),
-        ok: true,
-      };
-      mockFetch.mockResolvedValue(mockResponse);
-
+      mockFetch.mockResolvedValue(Response.json(createChatCompletion('Test')));
       await provider.callApi('Test prompt');
 
       expect(mockFetch).toHaveBeenCalledWith(
@@ -250,6 +243,25 @@ describe('CloudflareGateway Provider', () => {
         expect.any(Object),
       );
     });
+
+    it.each(['', 'independent-key'])(
+      'authenticates the Azure deployment using its own key',
+      async (openAiKey) => {
+        const provider = createCloudflareGatewayProvider('cloudflare-gateway:azure-openai:gpt-4o', {
+          config: { accountId: 'a', gatewayId: 'g', resourceName: 'r', deploymentName: 'd' },
+          env: { AZURE_OPENAI_API_KEY: 'azure-key', OPENAI_API_KEY: openAiKey },
+        });
+        mockFetch.mockResolvedValue(Response.json(createChatCompletion('Test')));
+        expect((await provider.callApi('Test prompt')).output).toBe('Test');
+        const [url, request] = mockFetch.mock.calls[0];
+        expect(url).toBe(
+          'https://gateway.ai.cloudflare.com/v1/a/g/azure-openai/r/d/chat/completions?api-version=2024-12-01-preview',
+        );
+        const headers = new Headers(request.headers);
+        expect(headers.get('api-key')).toBe('azure-key');
+        expect(headers.has('authorization')).toBe(false);
+      },
+    );
 
     it('should construct correct gateway URL for groq provider', async () => {
       const provider = new CloudflareGatewayOpenAiProvider('groq', 'llama-3.3-70b-versatile', {

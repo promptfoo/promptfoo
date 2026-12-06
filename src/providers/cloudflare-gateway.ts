@@ -18,6 +18,7 @@ import logger from '../logger';
 import invariant from '../util/invariant';
 import { buildIsolatedAnthropicClientOptions } from './anthropic/generic';
 import { AnthropicMessagesProvider } from './anthropic/messages';
+import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import type { ClientOptions } from '@anthropic-ai/sdk';
 
@@ -61,14 +62,6 @@ export type CloudflareGatewayProviderOptions<T = OpenAiCompletionOptions> = Prov
 >;
 
 /**
- * Provider configuration for routing through Cloudflare AI Gateway
- */
-interface GatewayProviderConfig {
-  /** Default environment variable for the provider's API key */
-  apiKeyEnvar: string;
-}
-
-/**
  * Supported provider configurations for Cloudflare AI Gateway
  *
  * Note: Some providers have special URL requirements:
@@ -78,19 +71,19 @@ interface GatewayProviderConfig {
  * AWS Bedrock is NOT supported because it requires AWS request signing
  * which is incompatible with the gateway proxy approach.
  */
-const PROVIDER_CONFIGS: Record<string, GatewayProviderConfig> = {
-  openai: { apiKeyEnvar: 'OPENAI_API_KEY' },
-  anthropic: { apiKeyEnvar: 'ANTHROPIC_API_KEY' },
-  groq: { apiKeyEnvar: 'GROQ_API_KEY' },
-  'perplexity-ai': { apiKeyEnvar: 'PERPLEXITY_API_KEY' },
-  'google-ai-studio': { apiKeyEnvar: 'GOOGLE_API_KEY' },
-  mistral: { apiKeyEnvar: 'MISTRAL_API_KEY' },
-  cohere: { apiKeyEnvar: 'COHERE_API_KEY' },
-  'azure-openai': { apiKeyEnvar: 'AZURE_OPENAI_API_KEY' },
-  'workers-ai': { apiKeyEnvar: 'CLOUDFLARE_API_KEY' },
-  huggingface: { apiKeyEnvar: 'HUGGINGFACE_API_KEY' },
-  replicate: { apiKeyEnvar: 'REPLICATE_API_KEY' },
-  grok: { apiKeyEnvar: 'XAI_API_KEY' },
+const PROVIDER_API_KEYS: Record<string, string> = {
+  openai: 'OPENAI_API_KEY',
+  anthropic: 'ANTHROPIC_API_KEY',
+  groq: 'GROQ_API_KEY',
+  'perplexity-ai': 'PERPLEXITY_API_KEY',
+  'google-ai-studio': 'GOOGLE_API_KEY',
+  mistral: 'MISTRAL_API_KEY',
+  cohere: 'COHERE_API_KEY',
+  'azure-openai': 'AZURE_OPENAI_API_KEY',
+  'workers-ai': 'CLOUDFLARE_API_KEY',
+  huggingface: 'HUGGINGFACE_API_KEY',
+  replicate: 'REPLICATE_API_KEY',
+  grok: 'XAI_API_KEY',
 };
 
 function getGatewayEnv(
@@ -156,9 +149,11 @@ function buildGatewayUrl(
 
 /** Build the proxy URL and headers while passing model settings to the native adapter. */
 function buildGatewayConfig<
-  T extends CloudflareGatewaySettings & Pick<OpenAiCompletionOptions, 'headers' | 'apiKey'>,
+  T extends CloudflareGatewaySettings &
+    Pick<OpenAiCompletionOptions, 'headers' | 'apiKey' | 'apiKeyEnvar' | 'apiHost'>,
 >(provider: string, model: string, config: T, env?: EnvOverrides) {
   const {
+    apiHost: _apiHost,
     accountId,
     accountIdEnvar,
     gatewayId,
@@ -189,13 +184,23 @@ function buildGatewayConfig<
   if (token) {
     headers['cf-aig-authorization'] = `Bearer ${token}`;
   }
+  const apiKeyEnvar = config.apiKeyEnvar || PROVIDER_API_KEYS[provider];
   if (provider === 'azure-openai') {
-    const key = config.apiKey || getGatewayEnv(env, 'AZURE_OPENAI_API_KEY');
+    const key = resolveProviderApiKey(config, env, [apiKeyEnvar]);
     invariant(
       key,
       'Azure OpenAI API key is required. Set the AZURE_OPENAI_API_KEY environment variable or add apiKey to the provider config.',
     );
-    headers['api-key'] = key;
+    // Azure authenticates using the api-key header; the Chat transport can skip its bearer key.
+    return {
+      ...modelConfig,
+      apiBaseUrl,
+      headers: { ...headers, 'api-key': key },
+      apiKey: undefined,
+      apiKeyEnvar: undefined,
+      apiKeyRequired: false,
+      useDefaultApiKey: false,
+    };
   }
 
   logger.debug(`[CloudflareGateway] Configured ${provider}:${model}`, {
@@ -203,7 +208,12 @@ function buildGatewayConfig<
     hasApiKey: !!config.apiKey,
     hasCfAigToken: !!token,
   });
-  return { ...modelConfig, apiBaseUrl, headers: Object.keys(headers).length ? headers : undefined };
+  return {
+    ...modelConfig,
+    apiBaseUrl,
+    apiKeyEnvar,
+    headers: Object.keys(headers).length ? headers : undefined,
+  };
 }
 
 /**
@@ -226,13 +236,7 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
     const config = providerOptions.config ?? {};
     super(modelName, {
       ...providerOptions,
-      config: {
-        ...buildGatewayConfig(underlyingProvider, modelName, config, providerOptions.env),
-        apiKeyEnvar:
-          underlyingProvider === 'azure-openai'
-            ? undefined
-            : config.apiKeyEnvar || PROVIDER_CONFIGS[underlyingProvider]?.apiKeyEnvar,
-      },
+      config: buildGatewayConfig(underlyingProvider, modelName, config, providerOptions.env),
     });
     this.underlyingProvider = underlyingProvider;
   }
@@ -358,11 +362,10 @@ export function createCloudflareGatewayProvider(
 
   invariant(modelName, 'Model name is required for cloudflare-gateway provider');
 
-  const providerConfig = PROVIDER_CONFIGS[underlyingProvider];
-  if (!providerConfig) {
+  if (!Object.prototype.hasOwnProperty.call(PROVIDER_API_KEYS, underlyingProvider)) {
     throw new Error(
       `Unsupported Cloudflare AI Gateway provider: "${underlyingProvider}". ` +
-        `Supported providers: ${Object.keys(PROVIDER_CONFIGS).join(', ')}`,
+        `Supported providers: ${Object.keys(PROVIDER_API_KEYS).join(', ')}`,
     );
   }
 
