@@ -11,8 +11,7 @@ it.each([
   { suffix: ':grade', score: 0.75 },
   { suffix: ':grade/safety', score: 0.5 },
 ])('runs an absolute file grader with suffix "$suffix" in safe mode', async ({ suffix, score }) => {
-  // On Windows the colon is in the drive prefix. Include one in the directory on POSIX.
-  const directory = createTempDir(process.platform === 'win32' ? 'graders-' : 'graders:-');
+  const directory = createTempDir();
   onTestFinished(() => removeTempDir(directory));
   const filename = path.join(directory, 'grade.cjs');
   writeFileSync(
@@ -31,4 +30,19 @@ module.exports['grade/safety'] = () => 0.5;`,
   );
 
   expect(result).toMatchObject({ pass: true, score });
+});
+
+it.skipIf(process.platform === 'win32')('reads a data file with colons in its path', async () => {
+  const directory = createTempDir('fixtures:');
+  onTestFinished(() => removeTempDir(directory));
+  const filename = path.join(directory, 'grader.cjs:expected.txt');
+  writeFileSync(filename, 'expected output');
+
+  const result = await runAssertion({
+    assertion: { type: 'equals', value: `file://${filename}` },
+    providerResponse: { output: 'expected output' },
+    test: {},
+  });
+
+  expect(result).toMatchObject({ pass: true, score: 1 });
 });
