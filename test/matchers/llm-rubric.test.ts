@@ -1,6 +1,6 @@
 import path from 'path';
-import { Messages } from '@anthropic-ai/sdk/resources/messages';
 
+import { Messages } from '@anthropic-ai/sdk/resources/messages';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadFromJavaScriptFile } from '../../src/assertions/utils';
 import cliState from '../../src/cliState';
