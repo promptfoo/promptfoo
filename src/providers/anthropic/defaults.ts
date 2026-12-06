@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import cliState from '../../cliState';
 import { getEnvString } from '../../envars';
 import { AnthropicMessagesProvider } from './messages';
@@ -27,7 +28,13 @@ type AnthropicProviders = Pick<
 // response caches to be collected after the invocation, without credential fingerprints.
 const scopedProviders = new WeakMap<object, { env: EnvOverrides; providers: AnthropicProviders }>();
 
-const missingGrade = 'Anthropic LLM rubric grader expected a grade_output tool call';
+const gradeTool = 'grade_output';
+const gradeInput = z.object({
+  pass: z.boolean().describe('Whether the output passes the criteria'),
+  score: z.number().describe('The score assigned to the output'),
+  reason: z.string().describe('The reason for the given grade'),
+});
+const missingGrade = `Anthropic LLM rubric grader expected a ${gradeTool} tool call with pass, score, and reason`;
 
 export class AnthropicLlmRubricProvider extends AnthropicMessagesProvider {
   constructor(
@@ -35,32 +42,16 @@ export class AnthropicLlmRubricProvider extends AnthropicMessagesProvider {
     options: { env?: EnvOverrides; config?: Record<string, any> } = {},
   ) {
     const { env, config = {} } = options;
+    const { properties, required } = gradeInput.toJSONSchema();
     super(modelName, {
       env,
       config: {
-        tool_choice: { type: 'tool', name: 'grade_output' },
+        tool_choice: { type: 'tool', name: gradeTool },
         tools: [
           {
-            name: 'grade_output',
+            name: gradeTool,
             description: 'Grade the given output based on specific criteria',
-            input_schema: {
-              type: 'object',
-              properties: {
-                pass: {
-                  type: 'boolean',
-                  description: 'Whether the output passes the criteria',
-                },
-                score: {
-                  type: 'number',
-                  description: 'The score assigned to the output',
-                },
-                reason: {
-                  type: 'string',
-                  description: 'The reason for the given grade',
-                },
-              },
-              required: ['pass', 'score', 'reason'],
-            },
+            input_schema: { type: 'object', properties, required },
           },
         ],
         ...config,
@@ -100,13 +91,8 @@ export class AnthropicLlmRubricProvider extends AnthropicMessagesProvider {
           error: `Anthropic LLM rubric grader - invalid JSON: ${error}\n\n${call}`,
         };
       }
-    } else if (call?.type !== 'tool_use') {
-      return {
-        ...result,
-        error: `Anthropic LLM rubric grader - malformed non-string output\n\n${JSON.stringify(call)}`,
-      };
     }
-    if (call?.type !== 'tool_use' || call.name !== 'grade_output' || !call.input) {
+    if (call?.type !== 'tool_use' || call.name !== gradeTool || !gradeInput.validate(call.input)) {
       return { ...result, error: missingGrade };
     }
     return { ...result, output: call.input };

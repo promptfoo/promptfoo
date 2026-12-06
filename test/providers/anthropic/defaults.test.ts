@@ -138,6 +138,8 @@ describe('Anthropic Default Providers', () => {
     it.each([
       ['refusal', [gradeCall], 'Content refused'],
       ['tool_use', [{ ...gradeCall, name: 'other' }], 'expected a grade_output'],
+      ['max_tokens', [{ ...gradeCall, input: { pass: true } }], 'pass, score, and reason'],
+      ['tool_use', [{ ...gradeCall, input: JSON.stringify(grade) }], 'pass, score, and reason'],
       ['tool_use', [gradeCall, gradeCall], 'expected a grade_output'],
       ['end_turn', [{ type: 'text', text: JSON.stringify(gradeCall) }], 'expected a grade_output'],
     ])(

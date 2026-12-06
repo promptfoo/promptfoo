@@ -1143,7 +1143,7 @@ See [Anthropic's guide](https://platform.claude.com/docs/en/build-with-claude/st
 
 When Anthropic supplies the automatic text grader, Promptfoo uses `claude-sonnet-5`. Set `ANTHROPIC_API_KEY` and consult the selection order if you have credentials for multiple services. [Choosing a grader](/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader)
 
-For `llm-rubric`, the automatic Anthropic grader asks Claude to return `pass`, `score`, and `reason` through a `grade_output` tool call. Promptfoo reads the grade from the tool arguments even when the response includes text or thinking blocks. A classifier refusal by the grader produces a grading error. To check a refusal by the model under test, use `is-refusal`. [Classifier refusals](#classifier-refusals)
+For `llm-rubric`, the automatic Anthropic grader reads a `grade_output` tool call, including when Claude returns it alongside text or thinking blocks. The tool arguments must include a boolean `pass`, a numeric `score`, and a string `reason`. An incomplete grade or a classifier refusal by the grader produces a grading error. To check a refusal by the model under test, use `is-refusal`. [Classifier refusals](#classifier-refusals)
 
 Claude Pro/Max subscribers without a separate Anthropic Console key can wire up `llm-rubric` through a local Claude Code session by pointing the grader at `anthropic:messages:<model>` with `apiKeyRequired: false`:
 
