@@ -805,7 +805,9 @@ tests:
 
 The prompt inherits the schema and sets the effort to `low`. Within each config, the nested fields take precedence over the `output_format` and `effort` aliases. For `schema: file://schema.json`, place the file alongside the config that declares it.
 
-Supply Claude tools or OpenAI functions through `tools` and control selection with `tool_choice`. Promptfoo preserves a pending tool call as text even with a schema. For a single `tool_use` block, assert on `JSON.parse(output).name`. [Tool configuration](./anthropic.md#tool-calling) · [Vertex Claude search grading](../configuration/expected-outputs/model-graded/search-rubric.md#1-anthropic-claude)
+Supply Claude tools or OpenAI functions through `tools`. Promptfoo translates both Chat Completions and Responses function declarations, preserving `strict` and named `tool_choice`. A pending tool call returns as text even with a response schema. For a single `tool_use` block, assert on `JSON.parse(output).name`. [Tool configuration](./anthropic.md#tool-calling) · [Vertex Claude search grading](../configuration/expected-outputs/model-graded/search-rubric.md#1-anthropic-claude)
+
+Set `max_tokens: 0` or `maxOutputTokens: 0` with a `cache_control` breakpoint to pre-warm Claude’s prompt cache. Promptfoo sends each zero-token request to Vertex. Local response caching for ordinary requests is scoped to the project and region. [Prompt cache pre-warming](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#pre-warming-the-cache)
 
 ## Advanced Usage
 

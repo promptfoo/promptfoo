@@ -243,31 +243,23 @@ function mergeVertexClaudeConfig(
   provider: GoogleProviderConfig,
   prompt?: Partial<GoogleProviderConfig>,
 ) {
-  const config = { ...provider, ...prompt };
-  // Resolve both spellings within the prompt before inheriting a provider default.
+  const select = <K extends keyof GoogleProviderConfig>(preferred: K, alias: K) =>
+    prompt?.[preferred] ?? prompt?.[alias] ?? provider[preferred] ?? provider[alias];
   return {
-    ...config,
-    max_tokens:
-      prompt?.max_tokens || prompt?.maxOutputTokens || config.max_tokens || config.maxOutputTokens,
-    top_p: prompt?.top_p ?? prompt?.topP ?? config.top_p ?? config.topP,
-    top_k: prompt?.top_k ?? prompt?.topK ?? config.top_k ?? config.topK,
-    stop_sequences:
-      prompt?.stop_sequences ??
-      prompt?.stopSequences ??
-      config.stop_sequences ??
-      config.stopSequences,
-    anthropic_version:
-      prompt?.anthropicVersion ||
-      prompt?.anthropic_version ||
-      config.anthropicVersion ||
-      config.anthropic_version,
+    ...provider,
+    ...prompt,
+    max_tokens: select('max_tokens', 'maxOutputTokens'),
+    top_p: select('top_p', 'topP'),
+    top_k: select('top_k', 'topK'),
+    stop_sequences: select('stop_sequences', 'stopSequences'),
+    anthropic_version: select('anthropicVersion', 'anthropic_version'),
   };
 }
 
-function getVertexBodyCacheKey(prefix: string, body: unknown, apiHost: string): string {
+function getVertexBodyCacheKey(prefix: string, body: unknown, endpoint: string): string {
   const serialized = typeof body === 'string' ? body : JSON.stringify(body);
   return `${prefix}:${createHmac('sha256', 'promptfoo:vertex:cache-key:v1')
-    .update(apiHost)
+    .update(endpoint)
     .update('\0')
     .update(serialized)
     .digest('hex')}`;
@@ -491,10 +483,8 @@ export class VertexChatProvider extends GoogleGenericProvider {
     // `thinking` field — so the 512 default would truncate ordinary replies.
     const thinkingConsumesTokens = claudeThinkingConsumesTokens(this.modelName, thinkingConfig);
 
-    const maxTokens = clampMaxTokensForThinkingBudget(
-      effectiveConfig.max_tokens || (thinkingConsumesTokens ? 2048 : 512),
-      thinkingConfig,
-    );
+    const limit = effectiveConfig.max_tokens ?? (thinkingConsumesTokens ? 2048 : 512);
+    const maxTokens = limit === 0 ? 0 : clampMaxTokensForThinkingBudget(limit, thinkingConfig);
 
     const { params, warnings } = resolveClaudeMessageParams(effectiveConfig, {
       modelName: this.modelName,
@@ -525,41 +515,28 @@ export class VertexChatProvider extends GoogleGenericProvider {
       effectiveConfig.showThinking ??
       (thinkingConsumesTokens || thinkingConfig?.type === 'between_tools');
 
-    const useCache = isCacheEnabled() && !shouldBustProviderCache(context);
+    // A zero-token request warms Claude's prompt cache and must reach the server.
+    const useCache = maxTokens !== 0 && isCacheEnabled() && !shouldBustProviderCache(context);
     const cache = useCache ? await getCache() : undefined;
-    const cacheKey = cache
-      ? getVertexBodyCacheKey(
-          `vertex:claude:${this.modelName}:showThinking=${showThinking}`,
-          {
-            body,
-            cost: effectiveConfig.cost,
-            inputCost: effectiveConfig.inputCost,
-            outputCost: effectiveConfig.outputCost,
-          },
-          apiHost,
-        )
-      : undefined;
-
-    if (cache && cacheKey) {
-      const cachedResponse = await cache.get(cacheKey);
-      if (cachedResponse) {
-        logger.debug('Returning cached Vertex Claude response', {
-          model: this.modelName,
-          cacheKey,
-        });
-        return withResponseCacheMetadata(
-          JSON.parse(cachedResponse as string) as ProviderResponse,
-          true,
-        );
-      }
-    }
-
+    let cacheKey: string | undefined;
     let data: ClaudeResponse;
     try {
-      const client = await this.getClientWithCredentials();
       const projectId = await this.getProjectId();
       const url = `https://${apiHost}/v1/projects/${projectId}/locations/${this.getRegion()}/publishers/anthropic/models/${this.modelName}:rawPredict`;
 
+      if (cache) {
+        const { cost, inputCost, outputCost } = effectiveConfig;
+        cacheKey = getVertexBodyCacheKey(
+          `vertex:claude:${this.modelName}:showThinking=${showThinking}`,
+          { body, cost, inputCost, outputCost },
+          url,
+        );
+        const cached = await cache.get(cacheKey);
+        if (cached) {
+          return withResponseCacheMetadata(JSON.parse(cached as string) as ProviderResponse, true);
+        }
+      }
+      const client = await this.getClientWithCredentials();
       const res = await client.request({
         url,
         method: 'POST',

@@ -1,10 +1,10 @@
 import { parseDataUrl } from '../../util/dataUrl';
 import {
   calculateCost as calculateCostBase,
+  convertOpenAiFunctionToAnthropic,
   type ModelCost,
   parseToolCallArguments,
   transformToolChoice,
-  transformTools,
 } from '../shared';
 import type Anthropic from '@anthropic-ai/sdk';
 
@@ -608,9 +608,11 @@ export function resolveClaudeMessageParams(
     thinkingEnabled:
       isAlwaysOnAdaptiveThinkingClaudeModel(modelName) || isClaudeThinkingEnabled(thinking),
   });
-  const choice = transformToolChoice(toolChoice, 'anthropic') as
-    | Anthropic.Messages.ToolChoice
-    | undefined;
+  const named = toolChoice as { type?: string; name?: string } | undefined;
+  const choice =
+    named?.type === 'function' && typeof named.name === 'string'
+      ? { type: 'tool' as const, name: named.name }
+      : (transformToolChoice(toolChoice, 'anthropic') as Anthropic.Messages.ToolChoice | undefined);
   const forced = choice?.type === 'any' || choice?.type === 'tool';
   // Earlier adaptive models accept forced choices. Manual thinking rules them out.
   const modelRejectsForced = isForcedToolChoiceUnsupportedClaudeModel(modelName);
@@ -1287,7 +1289,12 @@ const SERVER_TOOL_SPECS = new Map<string, ServerToolSpec>([
  * Processes tools configuration to handle web fetch and web search tools
  */
 export function processAnthropicTools(
-  tools: (Anthropic.Messages.ToolUnion | AnthropicToolConfig | OpenAITool)[] = [],
+  tools: (
+    | Anthropic.Messages.ToolUnion
+    | AnthropicToolConfig
+    | OpenAITool
+    | ({ type: 'function' } & OpenAITool['function'])
+  )[] = [],
 ): {
   processedTools: Anthropic.Messages.ToolUnion[];
   requiredBetaFeatures: string[];
@@ -1303,10 +1310,12 @@ export function processAnthropicTools(
 
   for (const declaration of tools) {
     // A list may mix OpenAI functions with Claude-native tools.
-    const [tool] = transformTools([declaration], 'anthropic') as (
-      | Anthropic.Messages.ToolUnion
-      | AnthropicToolConfig
-    )[];
+    const tool =
+      declaration.type === 'function'
+        ? convertOpenAiFunctionToAnthropic(
+            'function' in declaration ? declaration.function : declaration,
+          )
+        : declaration;
     // Server tools are rebuilt from a spec so the SDK object carries only the fields we
     // support, in a stable order. Everything else (memory, standard Anthropic tools) is
     // passed through untouched.

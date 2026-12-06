@@ -4010,10 +4010,11 @@ describe('VertexChatProvider.callClaudeApi', () => {
   });
 
   const search = { type: 'web_search_20250305', name: 'web_search', max_uses: 2 };
-  const weather = { type: 'function', function: { name: 'weather' } };
+  const weather = { type: 'function', function: { name: 'weather', strict: true } };
+  const strictWeather = { ...nativeWeather, strict: true };
   it.each([
-    { first: 'function', tools: [weather, search], expected: [nativeWeather, search] },
-    { first: 'search', tools: [search, weather], expected: [search, nativeWeather] },
+    { first: 'function', tools: [weather, search], expected: [strictWeather, search] },
+    { first: 'search', tools: [search, weather], expected: [search, strictWeather] },
   ])('applies model rules to mixed Claude tools with $first first', async ({ tools, expected }) => {
     const request = mockVertexRequest({ content: [] });
     provider = new VertexChatProvider('claude-sonnet-5-5');
@@ -4034,14 +4035,36 @@ describe('VertexChatProvider.callClaudeApi', () => {
     expect(body).not.toHaveProperty('temperature');
   });
 
-  it('keeps cached Claude estimates scoped to effective prompt prices', async () => {
+  it('converts flat Responses functions with strict schemas and a named choice', async () => {
+    const request = mockVertexRequest({ content: [toolCall], stop_reason: 'tool_use' });
+    provider = new VertexChatProvider('claude-sonnet-4-6');
+    const choice = { type: 'function', name: 'weather' };
+    await callWithPrompt({ tools: [{ ...choice, strict: true }], tool_choice: choice });
+    expect(request.mock.calls[0][0]).toMatchObject({
+      data: { tools: [strictWeather], tool_choice: { type: 'tool', name: 'weather' } },
+      headers: { 'anthropic-beta': 'structured-outputs-2025-11-13' },
+    });
+  });
+
+  it('sends zero-token cache warming requests to Vertex', async () => {
+    const request = mockVertexRequest({ content: [], stop_reason: 'max_tokens' });
+    provider = new VertexChatProvider('claude-sonnet-4-6', { config: { max_tokens: 1500 } });
+    await callWithPrompt({ maxOutputTokens: 0 });
+    expect(request.mock.calls[0][0].data.max_tokens).toBe(0);
+    expect(mockCacheGet).not.toHaveBeenCalled();
+    expect(mockCacheSet).not.toHaveBeenCalled();
+  });
+
+  it('keeps cached Claude estimates scoped to the project and effective prompt prices', async () => {
     mockVertexRequest({ content: [], usage: { input_tokens: 2, output_tokens: 1 } });
     provider = new VertexChatProvider('claude-sonnet-4-6', { config: { cost: 0.01 } });
     const standard = await provider.callApi('hello');
     const custom = await callWithPrompt({ cost: 0 });
     expect(standard.cost).toBeCloseTo(0.03);
     expect(custom.cost).toBe(0);
-    expect(mockCacheGet.mock.calls[0][0]).not.toBe(mockCacheGet.mock.calls[1][0]);
+    vi.spyOn(provider, 'getProjectId').mockResolvedValue('other-project');
+    await provider.callApi('hello');
+    expect(new Set(mockCacheGet.mock.calls.map(([key]) => key)).size).toBe(3);
   });
 
   it.each([
