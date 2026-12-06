@@ -70,8 +70,28 @@ export async function matchesSelectBest(
 
   invariant(typeof resp.output === 'string', 'select-best produced malformed response');
 
-  const firstIntegerMatch = resp.output.trim().match(/\d+/);
-  const verdict = firstIntegerMatch ? Number.parseInt(firstIntegerMatch[0], 10) : Number.NaN;
+  // The prompt asks for a single integer, but graders routinely explain the choice first
+  // ("Text 0 is too long and text 1 is vague, so the best fit is 2."). The FIRST integer in
+  // such a reply is the reasoning, not the verdict, so a bare `/\d+/` scan silently selected
+  // the wrong output. The verdict concludes the reply, so read the integer it ends with —
+  // trailing punctuation allowed, and an optional `Best:`/`Answer:` label before it.
+  //
+  // A reply that names its verdict after a label but keeps talking ("Best: 2 (better than 0
+  // and 1).") is ambiguous: the integer it ends with is then a comparison index, not the
+  // verdict, and accepting it would silently select the wrong output. So a labelled verdict
+  // must BE the terminal one — otherwise the reply yields NaN and fails loudly below. Two
+  // simple patterns rather than one with quantifiers on both sides of the optional colon:
+  // that form backtracks quadratically on a long whitespace run ("Best" + 64 KiB of spaces
+  // takes seconds), while each pattern here has a single quantifier before its literal.
+  const reply = resp.output.trim();
+  const labelledVerdict = /\b(?:best|answer)\s*:\s*(\d+)/i.exec(reply);
+  const terminalMatch = /(\d+)\W*$/.exec(reply);
+  const verdict =
+    labelledVerdict && (!terminalMatch || labelledVerdict[1] !== terminalMatch[1])
+      ? Number.NaN
+      : terminalMatch
+        ? Number.parseInt(terminalMatch[1], 10)
+        : Number.NaN;
 
   if (Number.isNaN(verdict) || verdict < 0 || verdict >= outputs.length) {
     return failureResults(() => `Invalid select-best verdict: ${verdict}`);
