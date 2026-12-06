@@ -555,9 +555,9 @@ describe('calculateAzureCost', () => {
     expect(calculateAzureCost('claude-opus-5-5', {}, 1000, 500, 500)).toBeCloseTo(0.0121, 8);
   });
 
-  it('prices claude-sonnet-5-5 at Anthropic rates with $0.20 cache reads', () => {
-    // 500 uncached * $2 + 500 cached * $0.20 + 500 output * $10, per 1e6
-    expect(calculateAzureCost('claude-sonnet-5-5', {}, 1000, 500, 500)).toBeCloseTo(0.0061, 8);
+  it('prices claude-sonnet-5-5 at Anthropic rates with $0.10 cache reads', () => {
+    // 500 uncached * $2 + 500 cached * $0.10 + 500 output * $10, per 1e6
+    expect(calculateAzureCost('claude-sonnet-5-5', {}, 1000, 500, 500)).toBeCloseTo(0.00605, 8);
   });
 
   it('prices claude-haiku-5-5 on both rate cards, switching above 100K prompt tokens', () => {
