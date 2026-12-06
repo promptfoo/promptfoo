@@ -529,6 +529,7 @@ describe('FoundationModelConfiguration', () => {
     ['bedrock:responses:openai.gpt-oss-120b-1:0', 'responses'],
     ['bedrock:messages:openai.gpt-oss-120b', 'messages'],
     ['bedrock:mantle:openai.gpt-future', 'chat'],
+    ['bedrock:completion:anthropic.claude-haiku-4-5', 'invoke'],
     ['bedrock:converse:anthropic.claude-mythos-5', 'converse'],
     ['bedrock:converse:us.anthropic.claude-mythos-5', 'converse'],
     ['bedrock:mantle:us.xai.grok-4.6', 'chat'],

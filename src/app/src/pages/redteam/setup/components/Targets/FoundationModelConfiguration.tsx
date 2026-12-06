@@ -15,7 +15,6 @@ import {
   isBedrockOpenAiResponsesModel,
   isRejectedPrefixedGrokId,
   isRejectedPrefixedMythosId,
-  requiresBedrockAnthropicMessagesModel,
 } from '@promptfoo/providers/bedrock/routing';
 import { getOpenAiTokenLimitField } from '@promptfoo/providers/constants';
 import {
@@ -169,8 +168,8 @@ const getBedrockApiError = (apiMode: BedrockApiMode, modelId: string): string | 
     if (isBedrockMantleResponsesModel(modelId)) {
       return 'This model uses the Responses API. Select Responses or enter a model for the selected API.';
     }
-    if (requiresBedrockAnthropicMessagesModel(modelId)) {
-      return 'This model requires the Anthropic Messages API.';
+    if (getBedrockTextRoute(`bedrock:${modelId}`)?.apiMode === 'messages') {
+      return 'Select Anthropic Messages or enter a Bedrock Runtime model ID.';
     }
   }
   if (
