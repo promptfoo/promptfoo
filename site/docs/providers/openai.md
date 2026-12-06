@@ -270,6 +270,8 @@ providers:
 
 Reasoning tokens count toward the output limit and billing, even though they are not the visible answer. Leave enough room for both reasoning and the final output.
 
+For a custom OpenAI-compatible Chat Completions endpoint, Promptfoo forwards an explicit `reasoning_effort` even for an unfamiliar model ID. The server determines which values it supports. For these models, `passthrough.reasoning_effort` takes precedence.
+
 <Link id="gpt-41" />
 <Link id="usage-examples" />
 
