@@ -1300,6 +1300,34 @@ describe('evaluatorHelpers', () => {
       expect(result.data).toEqual({ section: { text: '{{ secret }}' }, 'section.text': 'Bob' });
     });
 
+    it('should resolve a shared subtree once per pass', () => {
+      // `[v, v]` wrapped twenty times holds 21 objects but a million paths, so
+      // re-walking per path doubles the work at every level. Compact vars like
+      // this are cheap to generate and were enough to stall an eval.
+      let reads = 0;
+      const leaf: Record<string, VarValue> = {};
+      Object.defineProperty(leaf, 'text', {
+        enumerable: true,
+        get: () => {
+          reads++;
+          return 'plain';
+        },
+      });
+
+      let nested: VarValue = leaf;
+      for (let level = 0; level < 20; level++) {
+        nested = [nested, nested];
+      }
+      const variables = { nested };
+
+      const result = resolveVariables(variables);
+
+      // One read for the whole shared subtree with the memo, 2^20 without it.
+      expect(reads).toBe(1);
+      // Nothing to substitute, so the value keeps its identity.
+      expect(result.nested).toBe(nested);
+    });
+
     it('should not recurse forever on self-referencing variables', () => {
       const cyclic: Record<string, VarValue> = { label: '{{ name }}' };
       cyclic.self = cyclic;
