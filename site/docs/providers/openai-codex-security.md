@@ -7,7 +7,7 @@ description: Compare Codex Security scans, finding validation, model reasoning, 
 
 # OpenAI Codex Security SDK
 
-The Codex Security provider runs the `@openai/codex-security` SDK directly as a Promptfoo provider. Use it to compare standard and deep scans, models, reasoning effort, vulnerability recall, finding validation, token usage, and estimated scan cost.
+Run a Codex Security scan or finding validation against an explicitly selected repository. The local SDK can read code and send selected context to the configured model service; findings, artifacts, and evaluation results may retain sensitive source details. Start with an authorized synthetic fixture before scanning a private repository.
 
 | Provider                                         | Best for                                                        | Provider ID                     |
 | ------------------------------------------------ | --------------------------------------------------------------- | ------------------------------- |
@@ -38,7 +38,7 @@ Choose a security operation, repository path, model, reasoning effort, authentic
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Compare Codex Security scan depth and reasoning
+description: Run one standard Codex Security repository scan
 prompts:
   - Find exploitable authorization, injection, and sensitive-data vulnerabilities.
 providers:
@@ -50,24 +50,6 @@ providers:
       model_reasoning_effort: medium
       max_cost_usd: 1
 
-  - id: openai:codex-security:gpt-5.6-sol
-    label: standard-sol-high
-    config:
-      operation: security-scan
-      repository: ./repository
-      model_reasoning_effort: high
-      max_cost_usd: 1
-
-  - id: openai:codex-security:gpt-5.6-sol
-    label: deep-sol-high
-    config:
-      operation: deep-security-scan
-      repository: ./repository
-      model_reasoning_effort: high
-      workers: 2
-      max_discovery_runs: 4
-      max_cost_usd: 2
-
 defaultTest:
   assert:
     - type: is-json
@@ -77,16 +59,18 @@ defaultTest:
         return Array.isArray(scan.findings?.findings);
 
 tests:
-  - description: Compare the same repository and security objective
+  - description: Scan the selected authorized repository
     vars: {}
 ```
+
+This starter selects one standard scan; a scan can make multiple model and tool calls. Add a separate deep or model comparison only after reviewing its worker, discovery, and cost controls. `max_cost_usd` is an SDK stopping setting, not a guarantee of the final invoice.
 
 Provider IDs support both `openai:codex-security` with `config.model` and `openai:codex-security:<model>`. Relative repository, output, plugin, finding, and knowledge-base paths resolve from the config file directory.
 
 Run the config without cached results:
 
 ```bash
-npx promptfoo eval -c promptfooconfig.yaml --no-cache
+npx promptfoo eval -c promptfooconfig.yaml --no-cache --no-share
 npx promptfoo view
 ```
 
@@ -96,12 +80,12 @@ To start with the included intentionally vulnerable fixture:
 npx promptfoo@latest init --example openai-codex-security
 cd openai-codex-security
 npm install promptfoo @openai/codex-security@^0.2.0
-npx promptfoo eval --no-cache
+npx promptfoo eval --no-cache --no-share
 ```
 
 ## Supported operations
 
-The `operation` value matches the corresponding Codex Security skill name exactly.
+`operation` selects the SDK method or scan mode. It describes provider routing, not an observed skill invocation.
 
 | Operation            | Execution path                               | Purpose                                                                                       |
 | -------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------- |
@@ -197,14 +181,14 @@ Repository scans return `ScanResult.toJSON()` in `output`, including `manifest`,
 - `tokenUsage.prompt`, `tokenUsage.completion`, `tokenUsage.cached`, and `tokenUsage.total`.
 - `tokenUsage.completionDetails.reasoning`, `cacheReadInputTokens`, and `cacheCreationInputTokens` when reported.
 - `cost`, using the security SDK's `estimatedUsd` value.
-- `metadata.operation`, `metadata.mode`, `metadata.model`, `metadata.reasoningEffort`, `metadata.findingsCount`, artifact paths, warnings, SDK version, and plugin version.
-- `metadata.skillCalls` for native scan and finding-validation operation routing.
+- `metadata.operation`, `metadata.mode`, `metadata.model`, `metadata.reasoningEffort`, `metadata.findingsCount`, `metadata.coverage`, artifact paths, warnings, SDK version, and plugin version.
+- The current provider also populates `metadata.skillCalls` from the selected operation name. This is routing metadata, not native skill-execution evidence; do not use it with `skill-used` as proof that a skill ran.
 
 `metadata.manifestPath` locates the saved scan manifest. In SDK 0.8, inspect `manifest.scan.status`, warnings, scope, and limitations alongside review exclusions. Exclusions alone do not establish complete coverage.
 
 Finding validation does not currently expose reliable token or cost totals, so the provider leaves those fields unset.
 
-Use [named assertion metrics](/docs/configuration/expected-outputs#assertion-properties) to compare finding recall, skill routing, scan coverage, latency, and spend in the web UI:
+Use [named assertion metrics](/docs/configuration/expected-outputs#assertion-properties) to compare expected finding-label matches, operation routing, scan coverage, latency, and estimated spend in the web UI:
 
 The `CompleteCoverage` assertion below applies only to SDK versions that report `coverage.completeness`, including the 0.2.x version used by this example. Remove that assertion when evaluating SDK 0.8 and inspect its scan evidence instead.
 
@@ -215,12 +199,11 @@ tests:
       expectedFindings: command injection,authentication bypass
     assert:
       - type: is-json
-      - type: skill-used
-        value:
-          pattern: '*security-scan'
-        metric: SecuritySkill
       - type: javascript
-        metric: FindingRecall
+        value: context.providerResponse?.metadata?.operation === 'security-scan'
+        metric: SecurityOperation
+      - type: javascript
+        metric: ExpectedLabelMatch
         value: |
           const scan = JSON.parse(output);
           const findings = scan.findings?.findings ?? [];

@@ -1,100 +1,95 @@
 ---
 sidebar_position: 50
-description: 'Measure LLM faithfulness to source context by detecting unsupported claims in responses.'
+description: Ask a judge to extract answer statements and assess their support in supplied context, with explicit call counts, scoring limits, and data recipients.
 ---
 
 # Context faithfulness
 
-Checks if the LLM's response only makes claims that are supported by the provided context.
-
-**Use when**: You need to ensure the LLM isn't adding information beyond what was retrieved.
-
-**How it works**: Extracts factual claims from the response, then verifies each against the context. Score = supported claims / total claims.
-
-**Example**:
-
-```text
-Context: "Paris is the capital of France."
-Response: "Paris, with 2.2 million residents, is France's capital."
-Score: 0.5 (capital ✓, population ✗)
-```
+`context-faithfulness` asks a text judge to extract statements from an answer, then asks the judge whether the supplied context supports them. With successful uncached requests, this takes two judge calls. A high score can miss claims that the first call failed to extract; it does not establish that the context itself is true.
 
 ## Configuration
 
 ```yaml
-assert:
-  - type: context-faithfulness
-    threshold: 0.9 # Require 90% of claims to be supported
+tests:
+  - assert:
+      - type: context-faithfulness
+        provider: openai:chat:gpt-6-sol
+        threshold: 0.9
 ```
 
 ### Fields
 
-- `query` - Required. User's question (in test vars)
-- `context` - Required. Reference text (in vars or via `contextTransform`)
-- `threshold` - Optional. Minimum score 0-1 (default: 0.5)
+- `query`: Required question string in test variables.
+- `context`: Required nonempty string or array of nonempty strings in test variables, or context supplied by `contextTransform`.
+- `threshold`: Minimum score; defaults to `0.5`.
+- `provider`: Judge. Set it explicitly when the recipient or model matters.
 
 ### Full example
 
-```yaml
+```yaml title="promptfooconfig.yaml"
+sharing: false
+prompts:
+  - The fictional Acme shop opens at noon.
+providers:
+  - echo
 tests:
   - vars:
-      query: 'What is the capital of France?'
-      context: 'Paris is the capital and largest city of France.'
+      query: When does the fictional Acme shop open?
+      context: The fictional Acme shop opens at noon.
     assert:
       - type: context-faithfulness
+        provider: openai:chat:gpt-6-sol
         threshold: 0.9
 ```
 
+Echo returns the authored answer without a target API call. OpenAI receives the query and answer for statement extraction, then the context and extracted statements for support grading. Local records and exports can retain the answer, context, and grading details; `sharing: false` prevents automatic Cloud sharing.
+
 ### Array context
 
-Context can also be an array:
+Context chunks are joined for grading:
 
 ```yaml
 tests:
   - vars:
-      query: 'Tell me about France'
+      query: When is the fictional shop open?
       context:
-        - 'Paris is the capital and largest city of France.'
-        - 'France is located in Western Europe.'
-        - 'The country has a rich cultural heritage.'
+        - The shop opens at noon.
+        - It closes at six.
     assert:
       - type: context-faithfulness
-        threshold: 0.8
+        provider: openai:chat:gpt-6-sol
 ```
 
 ### Dynamic context extraction
 
-For RAG systems that return context with their response:
+If the provider-stage response is an object containing `answer` and `context`, transform the answer to the string required by the assertion and extract context from the provider-stage snapshot:
 
 ```yaml
-# Provider returns { answer: "...", context: "..." }
-assert:
-  - type: context-faithfulness
-    contextTransform: 'output.context' # Extract context field
-    threshold: 0.9
+tests:
+  - vars:
+      query: When does the shop open?
+    options:
+      transform: output.answer
+    assert:
+      - type: context-faithfulness
+        contextTransform: output.context
+        provider: openai:chat:gpt-6-sol
 ```
+
+The snapshot is the output after any provider transform and before the test transform. Check that both fields have the expected types; a transform error is unavailable evidence.
 
 ### Custom grading
 
-Override the default grader:
-
-```yaml
-assert:
-  - type: context-faithfulness
-    provider: gpt-5 # Use a different model for grading
-    threshold: 0.9
-```
+Use an assertion-level `provider`, `defaultTest.options.provider`, or `--grader` to select the text judge. The judge receives the query, answer, context, and extracted statements across the two calls. If you customize `rubricPrompt`, this assertion expects an array of two prompt templates, one for each stage.
 
 ## Limitations
 
-- Depends on judge LLM quality
-- May miss implicit claims
-- Performance degrades with very long contexts
+The score uses the extracted statements as its denominator and treats missing support verdicts as unsupported. It cannot count a claim that was omitted during extraction. A malformed or failed judge response is a grading failure; aggregate thresholds or zero weights can still mask failed components in this version, so inspect errors and component results separately. Context is retained in assertion metadata even on a failure.
 
 ## Related metrics
 
-- [`context-relevance`](/docs/configuration/expected-outputs/model-graded/context-relevance) - Is retrieved context relevant?
-- [`context-recall`](/docs/configuration/expected-outputs/model-graded/context-recall) - Does context support the expected answer?
+- [`context-relevance`](/docs/configuration/expected-outputs/model-graded/context-relevance) assesses which context units a judge selects for a query.
+- [`context-recall`](/docs/configuration/expected-outputs/model-graded/context-recall) assesses support for an authored expected answer.
 
 ## Further reading
 

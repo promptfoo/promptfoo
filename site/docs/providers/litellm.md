@@ -1,7 +1,7 @@
 ---
 sidebar_label: LiteLLM
-title: LiteLLM Provider - Access 400+ LLMs with Unified API
-description: Use LiteLLM with promptfoo to evaluate 400+ language models through a unified OpenAI-compatible interface. Supports chat, completion, and embedding models.
+title: LiteLLM Provider
+description: Configure a trusted LiteLLM proxy for chat, completion, and embedding requests, with separate proxy and upstream credentials and explicit cache limits.
 keywords:
   [
     litellm,
@@ -21,7 +21,15 @@ keywords:
 
 # LiteLLM
 
-[LiteLLM](https://docs.litellm.ai/docs/) is an OpenAI-compatible proxy for models from multiple providers.
+[LiteLLM](https://docs.litellm.ai/docs/) is an OpenAI-compatible proxy. It receives the submitted prompt or embedding text and routes it to a configured upstream provider. Run the proxy separately with its upstream credentials and verify the actual model route.
+
+The adapter's current default client destination is `http://0.0.0.0:4000`, which is a wildcard bind address rather than a suitable pinned client address. For a loopback demo, bind the proxy to `127.0.0.1` and set:
+
+```sh
+export LITELLM_API_BASE=http://127.0.0.1:4000
+```
+
+Use a dedicated proxy credential if the proxy requires authentication; do not reuse an upstream OpenAI or Anthropic key as the proxy bearer.
 
 ## Usage
 
@@ -44,9 +52,9 @@ Example:
 
 ```yaml
 providers:
-  - id: litellm:gpt-5-mini
+  - id: litellm:gpt-6-luna
   # or
-  - id: litellm:chat:gpt-5-mini
+  - id: litellm:chat:gpt-6-luna
 ```
 
 Use `litellm:gpt-6.2-astra` or `litellm:gpt-6.2-sol` when your proxy exposes those model names. You can use Chat Completions function tools with either model. [LiteLLM routes these requests to OpenAI's Responses API](https://docs.litellm.ai/blog/gpt-6-2-astra-sol).
@@ -78,10 +86,9 @@ If you're running a LiteLLM proxy server:
 
 ```yaml
 providers:
-  - id: litellm:gpt-5-mini # Sends LITELLM_API_KEY as the bearer token
+  - id: litellm:gpt-6-luna # Sends LITELLM_API_KEY as the bearer token
     config:
-      apiBaseUrl: http://localhost:4000
-      # apiKey: "{{ env.LITELLM_API_KEY }}"  # optional, overrides LITELLM_API_KEY
+      apiBaseUrl: http://127.0.0.1:4000
 ```
 
 ### 3. Using OpenAI provider with LiteLLM
@@ -90,10 +97,12 @@ Since LiteLLM uses the OpenAI format, you can use the OpenAI provider:
 
 ```yaml
 providers:
-  - id: openai:chat:gpt-5-mini
+  - id: openai:chat:gpt-6-luna
     config:
-      apiBaseUrl: http://localhost:4000
-      apiKeyEnvar: LITELLM_API_KEY # the OpenAI provider reads OPENAI_API_KEY unless you redirect it
+      apiBaseUrl: http://127.0.0.1:4000
+      apiKeyEnvar: LITELLM_API_KEY # exclusive selector for the compatible adapter
+      headers:
+        OpenAI-Organization: ''
 ```
 
 ## Configuration
@@ -102,9 +111,8 @@ providers:
 
 ```yaml
 providers:
-  - id: litellm:gpt-4.1-mini # Sends LITELLM_API_KEY as the bearer token
+  - id: litellm:gpt-6-luna # Sends LITELLM_API_KEY as the bearer token
     config:
-      # apiKey: "{{ env.LITELLM_API_KEY }}"  # optional, overrides LITELLM_API_KEY
       temperature: 0.7
       max_tokens: 1000
 ```
@@ -117,7 +125,6 @@ Set standard OpenAI options directly under `config`. Put proxy-specific request 
 providers:
   - id: litellm:claude-sonnet-5 # Sends LITELLM_API_KEY; the proxy holds ANTHROPIC_API_KEY
     config:
-      # apiKey: "{{ env.LITELLM_API_KEY }}"  # optional, overrides LITELLM_API_KEY
       max_tokens: 4096
       passthrough:
         metadata:
@@ -129,17 +136,21 @@ providers:
 The LiteLLM-specific environment variables are:
 
 - `LITELLM_API_KEY` - API key sent to the LiteLLM proxy server as a bearer token
-- `LITELLM_API_BASE` - Base URL for the LiteLLM proxy server (default: `http://0.0.0.0:4000`)
+- `LITELLM_API_BASE` - Proxy base. Explicitly set a trusted destination; the current default is the wildcard client address `http://0.0.0.0:4000`.
 
-Set upstream credentials such as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `AZURE_API_KEY` on the proxy. Promptfoo does not use them to authenticate with the proxy by default. For bearer authentication, set `LITELLM_API_KEY`, `config.apiKey`, or `config.apiKeyEnvar`. If your gateway uses a custom credential header, set it under `config.headers`. When a request without credentials is rejected for authentication, Promptfoo includes the bearer-key guidance in the error.
+A custom `LITELLM_API_BASE` receives the proxy bearer key, and the compatible transport may follow redirects. Verify the final destination and enforce egress separately. Set upstream credentials such as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `AZURE_API_KEY` on the proxy. Promptfoo does not use them to authenticate with the proxy by default. For bearer authentication, set `LITELLM_API_KEY`, `config.apiKey`, or `config.apiKeyEnvar`. If your gateway uses a custom credential header, set it under `config.headers`. When a request without credentials is rejected for authentication, Promptfoo includes the bearer-key guidance in the error.
 
-For a gateway that expects `x-api-key`:
+The wrapper's direct `toJSON()` can include configured credential headers. A header-only gateway configuration can therefore expose a resolved key in serialized config, eval records, exports, or Cloud shares. The fragment below is illustrative only; verify the destination and key before loading it, suppress any bearer credential with a deliberately unused selector, and use `--no-write --no-share --no-cache` without exporting when handling secrets:
 
 ```yaml
 providers:
   - id: litellm:chat:my-model
     config:
+      apiBaseUrl: https://gateway.example.invalid/v1
+      apiKeyEnvar: UNUSED_GATEWAY_BEARER_SELECTOR
+      apiKeyRequired: false
       headers:
+        OpenAI-Organization: ''
         x-api-key: '{{ env.GATEWAY_API_KEY }}'
 ```
 
@@ -176,59 +187,43 @@ defaultTest:
       embedding:
         id: litellm:embedding:text-embedding-3-large # Sends LITELLM_API_KEY as the bearer token
         config:
-          # apiKey: "{{ env.LITELLM_API_KEY }}"  # optional, overrides LITELLM_API_KEY
+          apiBaseUrl: http://127.0.0.1:4000
+          headers:
+            OpenAI-Organization: ''
 ```
 
 ## Complete Example
 
-Here's a complete example using multiple LiteLLM models:
+Assuming the local proxy has a `gpt-6-luna` route, this makes one normal target request and no hosted grading request:
 
 ```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: LiteLLM evaluation example
-
-providers:
-  # Chat models
-  - id: litellm:gpt-5-mini
-  - id: litellm:claude-sonnet-5 # Sends LITELLM_API_KEY; the proxy holds ANTHROPIC_API_KEY
-    # config:
-    # apiKey: "{{ env.LITELLM_API_KEY }}"  # optional, overrides LITELLM_API_KEY
-
-  # Embedding model for similarity checks
-  - id: litellm:embedding:text-embedding-3-large
-
 prompts:
-  - 'Translate this to {{language}}: {{text}}'
-
+  - 'Name one primary color.'
+providers:
+  - id: litellm:gpt-6-luna
+    config:
+      apiBaseUrl: http://127.0.0.1:4000
+      headers:
+        OpenAI-Organization: ''
 tests:
-  - vars:
-      language: French
-      text: 'Hello, world!'
-    assert:
-      - type: contains
-        value: 'Bonjour'
-      - type: similar
-        value: 'Bonjour, le monde!'
-        threshold: 0.8
-        provider: litellm:embedding:text-embedding-3-large
+  - assert:
+      - type: javascript
+        value: typeof output === 'string' && output.trim().length > 0
 ```
+
+```sh
+promptfoo eval --no-share
+```
+
+A `similar` assertion using an embedding provider would additionally send the output and reference to that route, normally two embedding requests. Do not put an embedding provider in the top-level text-target list. Local result storage, response caches, exports, proxy logging, and upstream retention are separate from `--no-share`.
 
 ## Supported Models
 
-LiteLLM supports models from all major providers:
-
-- **OpenAI**: GPT-4.1, GPT-4, GPT-3.5, embeddings, and more
-- **Anthropic**: Claude 5, Claude 4.x, and earlier models
-- **Google**: Gemini and PaLM models
-- **Meta**: Llama models
-- **Mistral**: All Mistral models
-- **And 400+ more models**
-
-For a complete list of supported models, see the [LiteLLM model documentation](https://docs.litellm.ai/docs/providers).
+The proxy's configured routes and the upstream catalog determine availability. Check the [LiteLLM provider documentation](https://docs.litellm.ai/docs/providers) and your proxy's own model list; a historical ID or a claimed model count is not a deployment guarantee.
 
 ## Supported Parameters
 
-All standard LiteLLM parameters are passed through:
+Only parameters emitted by the compatible adapter and accepted by the selected proxy route are effective. Common chat fields include:
 
 - `temperature`
 - `max_tokens`

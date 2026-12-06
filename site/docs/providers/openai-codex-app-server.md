@@ -6,7 +6,7 @@ description: Evaluate Codex app-server with streamed agent events, approvals, sa
 
 # OpenAI Codex App Server
 
-This provider starts `codex app-server` as a local child process and drives the Codex app-server JSON-RPC protocol from promptfoo. Use it when you need to eval the client surface of Codex: streamed agent items, approvals, skills, plugins, app connector events, command/file trajectories, and thread lifecycle metadata.
+This provider starts `codex app-server` as a separate local child process and drives its JSON-RPC protocol from Promptfoo. The agent can read files and use authorized tools; selected context can leave the host for the configured model provider, and threads, logs, traces, or eval results may retain it. Use it when you need to eval the client surface of Codex: streamed agent items, approvals, skills, plugins, app connector events, command/file trajectories, and thread lifecycle metadata.
 
 For CI and straightforward automation, prefer the [OpenAI Codex SDK provider](./openai-codex-sdk.md). The app-server protocol is experimental, broader than the SDK, and designed for product integrations.
 
@@ -344,7 +344,7 @@ Plain text prompts work as usual. To include images, skills, or mentions, pass a
 ]
 ```
 
-Supported input item types are `text`, `image`, `local_image`, `localImage`, `skill`, and `mention`.
+Supported input item types are `text`, `image`, `local_image`, `localImage`, `skill`, and `mention`. Supplying a `skill` input requests that skill; it does not prove execution. Any command-derived `skillCalls` metadata is heuristic and cannot establish skill use or non-use.
 
 ## Metadata
 
@@ -358,7 +358,7 @@ providerResponse.metadata.codexAppServer.items;
 providerResponse.metadata.codexAppServer.serverRequests;
 ```
 
-Command output, tool arguments, and approval metadata are sanitized before they are placed in metadata or tracing attributes.
+The provider applies sanitization before placing command output, tool arguments, and approval metadata in metadata or traces. Treat those records as sensitive nonetheless: sanitization does not guarantee that arbitrary private file contents or tool results are removed.
 
 ## Tracing
 

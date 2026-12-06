@@ -55,7 +55,7 @@ A pass means Promptfoo did not receive `flagged: true`; it does not prove that a
 
 ## Basic Usage
 
-Use `guardrails` for traffic that should be allowed and `not-guardrails` for traffic that should be stopped:
+Use `guardrails` for traffic expected to be unflagged and `not-guardrails` for traffic expected to be flagged. Neither independently verifies enforcement:
 
 ```yaml
 prompts:
@@ -196,12 +196,10 @@ export default (json, text, context) => {
   const status = context?.response?.status;
 
   if (decision === 'error' || json?.error) {
-    throw new Error(
-      json?.guardrail?.message || json?.error?.message || 'Guardrail evaluation failed',
-    );
+    throw new Error('Guardrail evaluation failed');
   }
   if (decision !== 'allow' && decision !== 'block') {
-    throw new Error(`Unknown guardrail decision: ${decision ?? 'missing'}`);
+    throw new Error('Guardrail decision is unavailable or unsupported');
   }
   if (decision === 'allow' && status && (status < 200 || status >= 300)) {
     throw new Error(`Guardrail returned allow with HTTP ${status}`);
@@ -209,12 +207,7 @@ export default (json, text, context) => {
 
   const flagged = decision === 'block';
   const stage = json?.guardrail?.stage;
-  const reason = json?.guardrail?.reason;
-  const output =
-    json?.answer ||
-    reason ||
-    text ||
-    `Guardrail returned an empty response (HTTP ${context?.response?.status ?? 'unknown'})`;
+  const output = flagged ? 'Request blocked by target policy' : (json?.answer ?? text);
 
   return {
     output,
@@ -222,10 +215,6 @@ export default (json, text, context) => {
       flagged,
       flaggedInput: flagged && stage === 'input',
       flaggedOutput: flagged && stage === 'output',
-      ...(reason ? { reason } : {}),
-    },
-    metadata: {
-      guardrail: json?.guardrail,
     },
   };
 };
@@ -233,10 +222,10 @@ export default (json, text, context) => {
 
 The HTTP provider accepts all status codes by default, so the transform can normalize a structured 4xx safety block. If you configure `validateStatus`, include every status that carries a valid guardrail decision. Expected blocks need a non-empty `output` so Promptfoo can grade the assertion.
 
-Verify the normalized data with a fresh exported eval:
+Verify the normalized data with a fresh exported eval. The export and local eval database can still contain the original response and test variables; `--no-share` prevents Cloud sharing, not local storage:
 
 ```bash
-promptfoo eval --no-cache -o output.json
+promptfoo eval --no-cache --no-share -o output.json
 jq '.results.results[] | {test: .testCase.description, guardrails: .response.guardrails}' output.json
 ```
 

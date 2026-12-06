@@ -1,11 +1,11 @@
 ---
 sidebar_label: Transformers.js
-description: Run local LLM inference with Transformers.js for embeddings and text generation without external APIs
+description: Run ONNX text generation and embeddings locally with Transformers.js, configure model downloads and runtime options, and use vectors for similarity checks.
 ---
 
 # Transformers.js
 
-The Transformers.js provider runs ONNX models locally in Node.js using [Transformers.js v4](https://huggingface.co/docs/transformers.js). It supports CPU inference and a WebGPU backend; no external inference API is required.
+The Transformers.js provider runs ONNX models locally in Node.js using [Transformers.js v4](https://huggingface.co/docs/transformers.js). Inference does not require a hosted model API, but installing packages and obtaining model or tokenizer artifacts can use the network. Eval results and Promptfoo telemetry or Cloud sharing are separate from model inference.
 
 ## Installation
 
@@ -40,7 +40,7 @@ providers:
 Popular models: `Xenova/gpt2`, `onnx-community/Qwen3-0.6B-ONNX`, `onnx-community/Llama-3.2-1B-Instruct-ONNX`
 
 :::note
-Text generation runs on CPU and is best for testing. For production, consider [Ollama](/docs/providers/ollama) or cloud APIs.
+`device` defaults to `auto`; actual backend and model-file support depend on the runtime and hardware. Select `cpu` or `webgpu` explicitly when you need to test one backend.
 :::
 
 ## Configuration
@@ -54,9 +54,15 @@ These options apply to both embedding and text generation providers:
 | `device`         | `'auto'`, `'cpu'`, `'gpu'`, `'wasm'`, `'webgpu'`, `'cuda'`, `'dml'`, `'coreml'`, `'webnn'`, `'webnn-npu'`, `'webnn-gpu'`, `'webnn-cpu'` | `'auto'`       |
 | `dtype`          | Quantization: `'fp32'`, `'fp16'`, `'q8'`, `'int8'`, `'uint8'`, `'q4'`, `'bnb4'`, `'q4f16'`                                              | `'auto'`       |
 | `cacheDir`       | Override model cache directory                                                                                                          | System default |
-| `localFilesOnly` | Skip downloads, use cached models only                                                                                                  | `false`        |
+| `localFilesOnly` | Request local model files only                                                                                                          | `false`        |
 | `revision`       | Model version/branch                                                                                                                    | `'main'`       |
 | `sessionOptions` | ONNX runtime session options, passed through as `session_options`                                                                       | -              |
+
+:::warning
+
+The in-process pipeline cache key currently includes task, model, device, and dtype, but omits `localFilesOnly`, `revision`, `cacheDir`, and `sessionOptions`. Providers with different values can reuse an already loaded or in-flight pipeline. Do not rely on `localFilesOnly` as an isolation boundary when sharing a process with a different initialization configuration; use a fresh process and enforce network policy externally when offline operation matters.
+
+:::
 
 ### Embedding Options
 
@@ -107,8 +113,10 @@ defaultTest:
       embedding:
         id: transformers:feature-extraction:Xenova/all-MiniLM-L6-v2
 
+prompts:
+  - '{{question}}'
 providers:
-  - openai:gpt-4o-mini
+  - echo
 
 tests:
   - vars:
@@ -131,9 +139,9 @@ assert:
 
 ## Performance
 
-- **Caching:** Pipelines are cached after first load. Initial model download may take time, but subsequent runs are fast.
-- **Quantization:** Use `dtype: q4` or `dtype: q8` for faster inference and lower memory. Use `dtype: q4f16` for WebGPU-optimized quantization.
-- **WebGPU:** v4 includes a WebGPU runtime written in C++ with improved performance. Use `device: webgpu` on supported systems.
+- **Caching:** Model files may be retained in the model cache, while loaded pipelines are shared within the process. These are distinct from Promptfoo’s response cache and eval database.
+- **Quantization:** Select a dtype only when the model publishes compatible files and the runtime supports it. Memory and speed depend on the model and hardware.
+- **WebGPU:** Use `device: webgpu` on supported systems with compatible model files.
 - **Concurrency:** For limited RAM, use `promptfoo eval -j 1` to run serially.
 
 ## Troubleshooting

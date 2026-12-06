@@ -2,12 +2,16 @@
 title: OpenClaw
 sidebar_label: OpenClaw
 sidebar_position: 42
-description: 'Use OpenClaw, a personal AI assistant framework, as an eval target with auto-detected gateway and auth'
+description: 'Connect Promptfoo to an OpenClaw gateway, choose chat or agent routes, and understand automatic credential discovery, session state, tools, and eval results.'
 ---
 
 # OpenClaw
 
-OpenClaw is a personal AI assistant framework that enables agentic evaluations with configurable reasoning and session management.
+Promptfoo sends prompts to an OpenClaw gateway, which may call a configured model backend or execute tools on its host. The gateway and upstream backend are separate recipients.
+
+:::warning[Gateway override and recovered credentials]
+Gateway URL and authentication are resolved independently. A configured `gateway_url` or `OPENCLAW_GATEWAY_URL` can receive a token or password automatically recovered from your environment or `~/.openclaw/openclaw.json`. Do not change the destination while a real recovered credential is available unless you have verified that it belongs to that exact gateway. Keep a local gateway on loopback, restrict its enabled endpoints and tools, and use a dedicated disposable account or profile. WebSocket device tokens can also be saved locally. Use `--no-share` for evaluations that should not be uploaded; this does not remove local results, gateway history, or backend retention.
+:::
 
 ## Prerequisites
 
@@ -23,8 +27,7 @@ npm install -g openclaw@latest
 openclaw onboard
 ```
 
-3. Enable the HTTP API in `~/.openclaw/openclaw.json` if you want Chat or Responses.
-   These HTTP endpoints are disabled by default upstream:
+3. Enable only the HTTP endpoint you need in `~/.openclaw/openclaw.json`. For the default Chat provider:
 
 ```json
 {
@@ -32,9 +35,6 @@ openclaw onboard
     "http": {
       "endpoints": {
         "chatCompletions": {
-          "enabled": true
-        },
-        "responses": {
           "enabled": true
         }
       }
@@ -188,9 +188,7 @@ providers:
   - id: openclaw:main
     config:
       gateway_url: http://127.0.0.1:18789
-      auth_token: your-token-here
-      # Use auth_password instead when gateway.auth.mode=password
-      session_key: custom-session
+      # Authentication is resolved separately from the gateway URL.
       # Optional backend model override, sent as x-openclaw-model:
       backend_model: openai/gpt-5.6-terra
 ```
@@ -275,7 +273,6 @@ prompts:
 providers:
   - id: openclaw:agent:main
     config:
-      session_key: promptfoo-eval
       thinking_level: adaptive
       timeoutMs: 60000
 
@@ -357,7 +354,7 @@ prompts:
 providers:
   - id: openclaw:agent:main
     config:
-      session_key: promptfoo-eval
+      # Omit session_key for an isolated per-call WS session.
       timeoutMs: 60000
 
 tests:
@@ -367,7 +364,9 @@ tests:
 
 ### Tool Invoke
 
-```yaml title="promptfooconfig.yaml"
+Direct tool calls can expose gateway state or perform host actions. Use only a deliberately authorized read-only fixture tool; `sessions_list` can disclose session inventory. The example below is illustrative and should not be run against a personal gateway without review.
+
+```yaml
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - '{}'

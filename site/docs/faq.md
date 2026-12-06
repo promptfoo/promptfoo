@@ -7,17 +7,17 @@ description: Evaluate LLM outputs, run red team tests, and automate AI security 
 
 ### What is Promptfoo?
 
-Promptfoo is a local-first, open-source tool designed to help evaluate (eval) large language models (LLMs). Promptfoo is designed for application developers and for business applications. It features a simple, flexible, and extensible API. With Promptfoo you can:
+Promptfoo is an open-source tool for running evals against AI applications. Configure prompts, targets, test cases, and assertions in YAML, then inspect the results in the CLI or web viewer. You can:
 
 1. Systematically test prompts across multiple LLM providers.
 2. Evaluate LLM outputs using various assertion types.
-3. Calculate metrics like accuracy, safety, and performance.
+3. Calculate case-level pass rates, scores, latency, and reported cost.
 4. Generate adversarial tests for LLM red teaming.
 5. Run as a command-line tool, a library, integrate with testing frameworks, run in your CI/CD pipeline, and view results in the browser.
 
 ### What is LLM red teaming, and how does Promptfoo support it?
 
-LLM red teaming is the process of systematically testing LLMs to identify potential vulnerabilities, weaknesses, and unintended behaviors before deployment. Promptfoo supports this by offering a framework for generating and executing adversarial tests, aligned with industry standards like OWASP LLM Top 10 and NIST AI Risk Management Framework.
+LLM red teaming probes an application with adversarial cases to look for selected failure modes. Promptfoo can generate cases, run them against a configured target, and grade the responses. Framework mappings are partial test mappings, not evidence of compliance with OWASP or NIST processes.
 
 Promptfoo's red teaming capabilities allow you to:
 
@@ -32,9 +32,9 @@ For more details, see our [LLM Red Teaming Guide](/docs/guides/llm-redteaming).
 
 Promptfoo supports a wide range of LLM providers, including:
 
-1. OpenAI (GPT-4o, GPT-3.5)
+1. OpenAI
 2. Anthropic (Claude)
-3. Google (PaLM, Gemini)
+3. Google Gemini
 4. Amazon Bedrock (Claude, Llama)
 5. Azure OpenAI
 6. Replicate
@@ -45,19 +45,19 @@ Promptfoo's flexible architecture allows for easy integration with new or custom
 
 ### Does Promptfoo forward calls to an intermediate server?
 
-By default, no — the open-source eval runner runs on your machine, and configured provider calls are sent directly to that provider. Promptfoo-operated services may receive data when you opt into a Cloud-backed feature, including hosted generation or grading, red team target/provider setup helpers, red team target/provider test requests, sharing, Cloud sync, hosted reports, telemetry, and account/license checks.
+The eval runner runs locally, but the target, judge, embedding service, proxy, or other configured integration receives the data sent to it. Promptfoo-operated services can receive data through hosted generation or grading, Cloud features, telemetry, and account or license checks. Cloud-enabled evals can also share results implicitly; use `--no-share` or `PROMPTFOO_DISABLE_SHARING=true` to disable sharing.
 
 ### Does Promptfoo store API keys?
 
-By default, no — API keys are read from local environment variables and are not transmitted on their own. If you paste credentials directly into configs, request examples, red team target/provider setup forms, or shareable eval data, those values are treated like any other config field and may be saved in local artifacts or sent to configured providers, sharing endpoints, or Promptfoo-hosted features that process that data.
+Provider credentials are sent to the configured authentication destination. Credentials put directly in config fields, URLs, arguments, or interpolated arbitrary values can also appear in local artifacts, exports, logs, or shared data. Prefer environment references, verify the destination, and inspect artifacts before sharing; an environment reference alone is not a guarantee that a resolved value cannot be retained.
 
 ### Does Promptfoo store LLM inputs and outputs?
 
-By default, eval results are stored locally. Inputs and outputs may leave your machine when you use hosted generation or grading, sharing, Cloud sync, hosted reports, red team target/provider setup helpers, red team target/provider test requests, or other Cloud-backed features.
+Eval results are stored locally by default and can include prompts, outputs, variables, and grading details. Configured targets and graders receive their inputs, and Cloud-enabled runs can share results unless disabled. `--no-share` does not remove local database entries, response caches, or exported files.
 
 ### Do you collect any PII?
 
-We do not collect PII through product analytics. The email or user identifier associated with your local Promptfoo environment may be sent to the relevant Promptfoo-operated endpoint when you sign in to Promptfoo Cloud, share evals, invoke a Cloud-backed feature, or set `PROMPTFOO_DISABLE_TELEMETRY` (which records a one-time opt-out acknowledgment so opt-out usage can be measured). See the [security policy](https://github.com/promptfoo/promptfoo/blob/main/SECURITY.md) for the full list of Cloud-backed features and the data each one sends.
+Telemetry and Cloud features can send identifiers or other data to Promptfoo-operated endpoints. At this version, setting `PROMPTFOO_DISABLE_TELEMETRY` records a one-time opt-out acknowledgment. The flag does not disable target, grader, sharing, update, registry, or media requests. See the [security policy](https://github.com/promptfoo/promptfoo/blob/main/SECURITY.md) for feature-specific data flows.
 
 ### How do I configure Promptfoo for corporate networks or proxies?
 
@@ -73,16 +73,16 @@ For example:
 
 ```bash
 # Basic proxy
-export HTTPS_PROXY=http://proxy.company.com:8080
+export HTTPS_PROXY=http://proxy.example.invalid:8080
 
 # Proxy with authentication
-export HTTPS_PROXY=http://username:password@proxy.company.com:8080
+export HTTPS_PROXY=http://USER:PASSWORD@proxy.example.invalid:8080
 
 # Exclude specific hosts from proxying
-export NO_PROXY=localhost,127.0.0.1,internal.domain.com
+export NO_PROXY=localhost,127.0.0.1,internal.example.invalid
 ```
 
-Note: Environment variables are specific to your terminal/shell instance. If you need them permanently, add them to your shell's startup file (e.g., `~/.bashrc`, `~/.zshrc`).
+Replace the reserved example host only with a proxy you control or trust. Proxy credentials in URL userinfo can be exposed through shell history, process environments, or diagnostics; use your organization's credential mechanism where available.
 
 If you see `FTP-hosted PAC files are temporarily unsupported`, switch to an HTTP(S) proxy or serve the proxy auto-configuration file over HTTPS (`pac+https`). GPT-Live's WebSocket upgrade and Bedrock's HTTP/1.1 proxy handler reject `pac+ftp` after applying `NO_PROXY` because a failed FTP transfer can terminate the process. Bedrock's OpenAI-compatible routes, Nova Sonic, Nova Reel and Luma Ray use different transports. Do not rely on PAC to proxy those requests.
 
@@ -100,9 +100,9 @@ For environments with custom certificate authorities (like corporate environment
    export PROMPTFOO_CA_CERT_PATH=./certs/ca-bundle.crt
    ```
 
-2. `PROMPTFOO_INSECURE_SSL`: Set to `true` to disable SSL certificate verification:
+2. `PROMPTFOO_INSECURE_SSL`: For requests using Promptfoo's shared fetch dispatcher, explicitly set this to `false` before starting the process to enable certificate verification. In this version, the shared dispatcher defaults to insecure verification when the variable is unset. Vendor SDKs and explicitly configured dispatchers can use different TLS settings.
    ```bash
-   export PROMPTFOO_INSECURE_SSL=true
+   export PROMPTFOO_INSECURE_SSL=false
    ```
 
 Remember that like all environment variables, these settings are specific to your terminal/shell instance.
@@ -123,7 +123,7 @@ export PROMPTFOO_DISABLE_SHARING=1
 export PROMPTFOO_SELF_HOSTED=1
 ```
 
-Only configure local or self-hosted LLM providers (e.g., Ollama) so the CLI does not attempt to reach external APIs.
+Configure only local targets and local assertions. A local target paired with a hosted grader, embedding assertion, or integration can still make external requests; the telemetry opt-out acknowledgment is another version-specific exception.
 
 These settings are not a network firewall. For strict offline or air-gapped use, combine local/self-hosted providers with network egress controls or use Promptfoo Enterprise On-Prem.
 

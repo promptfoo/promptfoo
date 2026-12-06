@@ -1,104 +1,67 @@
 ---
 sidebar_label: Select Best
-description: Use an LLM judge to compare outputs from multiple prompts or providers in one test case. Select the response that best meets your criterion and mark the winner.
+description: Compare candidate outputs for one test with a configured judge, inspect the selected row and verdict format, and account for grading calls and data recipients.
 ---
 
 # Select Best
 
-The `select-best` assertion compares multiple outputs in the same test case and selects the one that best meets a specified criterion. This is useful for comparing different prompt or model variations to determine which produces the best result.
+`select-best` sends candidate outputs grouped under the same test and a selection criterion to a judge. The selected row passes and the others fail. A selection is the judge's preference under that criterion; it is not an objective ranking or proof that the selected response is correct.
 
 ### How to use it
 
-To use the `select-best` assertion type, add it to your test configuration like this:
+Place the comparison assertion on a test that produces at least two candidates:
 
 ```yaml
-assert:
-  - type: select-best
-    value: 'choose the most concise and accurate response'
+tests:
+  - assert:
+      - type: select-best
+        value: Choose the shorter response.
+        provider: openai:chat:gpt-6-sol
 ```
-
-Note: This assertion requires multiple prompts or providers to generate different outputs to compare.
 
 ### How it works
 
-The select-best checker:
-
-1. Takes all outputs from the test case
-2. Evaluates each output against the specified criterion
-3. Selects the best output
-4. Returns pass=true for the winning output and pass=false for others
+Promptfoo groups candidate rows, sends the criterion and outputs to the judge, and interprets its selection as a zero-based index. In this version, the parser extracts the first integer anywhere in the response; a stray number can be mistaken for the verdict. Inspect judge errors, malformed responses, and target errors before using selections in a gate.
 
 ### Example Configuration
 
-Here's a complete example showing how to use select-best to compare different prompt variations:
+This authored Echo fixture produces two candidate outputs and normally makes one external judge call when uncached:
 
-```yaml
+```yaml title="promptfooconfig.yaml"
+sharing: false
 prompts:
-  - 'Write a tweet about {{topic}}'
-  - 'Write a very concise, funny tweet about {{topic}}'
-  - 'Compose a tweet about {{topic}} that will go viral'
+  - A short authored response.
+  - A longer authored response with additional detail.
 providers:
-  - openai:gpt-5
+  - echo
 tests:
-  - vars:
-      topic: 'artificial intelligence'
-    assert:
+  - assert:
       - type: select-best
-        value: 'choose the tweet that is most likely to get high engagement'
-  - vars:
-      topic: 'climate change'
-    assert:
-      - type: select-best
-        value: 'choose the tweet that best balances information and humor'
+        value: Choose the shorter response.
+        provider: openai:chat:gpt-6-sol
 ```
+
+OpenAI receives both candidates and the criterion. Echo makes no target API calls. Local records, caches, and exports may retain the candidates and judge result; `sharing: false` prevents automatic Cloud sharing.
 
 ### Overriding the Grader
 
-Like other model-graded assertions, you can override the default grader:
-
-1. Using the CLI:
-
-   ```sh
-   promptfoo eval --grader openai:gpt-5-mini
-   ```
-
-2. Using test options:
-
-   ```yaml
-   defaultTest:
-     options:
-       provider: openai:gpt-5-mini
-   ```
-
-3. Using assertion-level override:
-   ```yaml
-   assert:
-     - type: select-best
-       value: 'choose the most engaging response'
-       provider: openai:gpt-5-mini
-   ```
-
-Resuming with redacted grader credentials requires a matching provider ID and nonsecret configuration. If a hook changed the grader’s settings or selected a runtime provider that cannot be reloaded, supply the matching grader configuration or rerun the eval.
+Set `provider` on the assertion, use `defaultTest.options.provider`, or pass `--grader` on the command line. The default judge otherwise depends on available configuration and credentials. Resuming a run with redacted grader credentials requires a matching provider ID and nonsecret configuration.
 
 ### Customizing the Prompt
 
-You can customize the evaluation prompt using the `rubricPrompt` property:
+A custom `rubricPrompt` can use `outputs` and `criteria`. Ask for only the zero-based index to reduce ambiguity in the current parser:
 
 ```yaml
 defaultTest:
   options:
     rubricPrompt: |
-      Here are {{ outputs | length }} responses:
       {% for output in outputs %}
       Output {{ loop.index0 }}: {{ output }}
       {% endfor %}
-
-      Criteria: {{ criteria }}
-
-      Analyze each output against the criteria.
-      Choose the best output by responding with its index (0 to {{ outputs | length - 1 }}).
+      Criterion: {{ criteria }}
+      Return only the index of the selected output.
 ```
 
 # Further reading
 
-See [model-graded metrics](/docs/configuration/expected-outputs/model-graded) for more options.
+See [model-graded metrics](/docs/configuration/expected-outputs/model-graded) for other judge-based checks.

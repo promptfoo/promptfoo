@@ -1,6 +1,6 @@
 ---
 sidebar_label: WatsonX
-description: Configure IBM watsonx.ai text and chat models for LLM testing
+description: Configure IBM watsonx.ai text or chat requests in Promptfoo, install the SDK peers, select IAM or bearer authentication, and interpret usage and cost estimates.
 ---
 
 # WatsonX
@@ -128,21 +128,17 @@ The WatsonX SDKs are optional peers and are not installed with promptfoo by defa
 
    :::
 
-3. Alternatively, you can configure the authentication and project ID directly in the configuration file:
+3. Keep credentials in the process environment rather than writing resolved API keys or bearer tokens into provider configuration. Configure only the project and verified IBM service URL in YAML:
 
    ```yaml
    providers:
      - id: watsonx:ibm/granite-4-h-small
        config:
-         # Option 1: IAM Authentication
-         apiKey: your-ibm-cloud-api-key
-
-         # Option 2: Bearer Token Authentication
-         # apiBearerToken: your-ibm-cloud-bearer-token
-
          projectId: your-ibm-project-id
          serviceUrl: https://us-south.ml.cloud.ibm.com
    ```
+
+   A custom `serviceUrl` is a separate credential recipient. The current `apiKeyEnvar` selector can fall back to ambient `WATSONX_AI_APIKEY` when the selected variable is missing. Verify the destination and selected credentials before starting the SDK, and use a dedicated key for an authorized private service.
 
 ### Usage Examples
 
@@ -227,6 +223,8 @@ providers:
 Cost estimates use pricing metadata for the configured service and account. If required metadata is unavailable or a required pricing tier is unrecognized, the response omits `cost` and still returns the generated output. A token category with a reported count of zero does not require a price.
 
 For account-specific pricing, set `inputCost` and `outputCost` in USD per token, or set `cost` for a shared input/output rate. These values override the built-in tier prices; an explicit zero is supported. Estimates do not determine whether your account can use a model.
+
+Use approved data and trusted deployment configurations. Disable caching when responses should not be reused, and review access controls for stored results.
 
 ## Chat Mode
 

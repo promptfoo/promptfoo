@@ -1,21 +1,22 @@
 ---
 sidebar_label: Factuality
-description: "Check whether an LLM response is factually consistent with a reference answer you provide, using a model grader based on OpenAI's factuality eval prompt"
+description: Ask a configured judge to compare a response with a reference answer, inspect its factuality category, and understand scoring, recipient, and evidence limits.
 ---
 
 # Factuality
 
-The `factuality` assertion evaluates the factual consistency between an LLM output and a reference answer. It uses a structured prompt based on [OpenAI's evals](https://github.com/openai/evals/blob/main/evals/registry/modelgraded/fact.yaml) to determine if the output is factually consistent with the reference.
+`factuality` asks a model judge to compare a response with an authored reference using a prompt based on [OpenAI's evals](https://github.com/openai/evals/blob/main/evals/registry/modelgraded/fact.yaml). The judge receives the question, reference, and response, and returns one of five relationship categories. It can miss errors, particularly extra claims absent from the reference; it does not independently verify the facts.
 
 ## How to use it
 
 To use the `factuality` assertion type, add it to your test configuration like this:
 
 ```yaml
-assert:
-  - type: factuality
-    # Specify the reference statement to check against:
-    value: The Earth orbits around the Sun
+tests:
+  - assert:
+      - type: factuality
+        value: The Earth orbits the Sun.
+        provider: openai:chat:gpt-6-luna
 ```
 
 `model-graded-factuality` is an alias for `factuality`; both names use the same grader and options. Prefix either name with `not-` to invert the verdict and score (`1 - score`, clamped to 0–1). Grader errors and malformed responses remain failures.
@@ -36,30 +37,26 @@ By default, options A, B, C, and E are considered passing grades, while D is con
 
 ## Example Configuration
 
-Here's a complete example showing how to use factuality checks:
+This authored Echo fixture makes one external judge call when uncached:
 
 ```yaml title="promptfooconfig.yaml"
+sharing: false
 prompts:
-  - 'What is the capital of {{state}}?'
+  - 'The fictional Acme shop opens at noon.'
 providers:
-  - openai:gpt-5
-  - anthropic:claude-sonnet-5
+  - echo
 tests:
-  - vars:
-      state: California
-    assert:
+  - assert:
       - type: factuality
-        value: Sacramento is the capital of California
-  - vars:
-      state: New York
-    assert:
-      - type: factuality
-        value: Albany is the capital city of New York state
+        value: The fictional Acme shop opens at noon.
+        provider: openai:chat:gpt-6-luna
 ```
+
+The prompt, reference, and echoed response go to OpenAI; local records and exports can retain them. `sharing: false` prevents automatic Cloud sharing.
 
 ## Customizing Score Thresholds
 
-You can customize which factuality categories are considered passing by setting scores in your test configuration:
+Set scores for individual categories in test options. A category passes when its configured score is greater than zero; the factuality handler does not apply an assertion-level `threshold` as a score cutoff in this version.
 
 ```yaml
 defaultTest:
@@ -79,7 +76,7 @@ Like other model-graded assertions, you can override the default grader:
 1. Using the CLI:
 
    ```sh
-   promptfoo eval --grader openai:gpt-5-mini
+   promptfoo eval --no-share --grader openai:chat:gpt-6-luna
    ```
 
 2. Using test options:
@@ -87,16 +84,17 @@ Like other model-graded assertions, you can override the default grader:
    ```yaml
    defaultTest:
      options:
-       provider: anthropic:claude-sonnet-5
+       provider: openai:chat:gpt-6-luna
    ```
 
 3. Using assertion-level override:
 
    ```yaml
-   assert:
-     - type: factuality
-       value: Sacramento is the capital of California
-       provider: openai:gpt-5-mini
+   tests:
+     - assert:
+         - type: factuality
+           value: Sacramento is the capital of California
+           provider: openai:chat:gpt-6-luna
    ```
 
 ## Customizing the Prompt
@@ -109,8 +107,8 @@ You can customize the evaluation prompt using the `rubricPrompt` property. The p
 
 Your custom prompt should instruct the model to either:
 
-1. Return a single letter (A, B, C, D, or E) corresponding to the category, or
-2. Return a JSON object with `category` and `reason` fields
+1. Return a JSON object with an A–E `category` and string `reason`, or
+2. Use the legacy parenthesized format, such as `(A) explanation`.
 
 Here's an example of a custom prompt:
 
@@ -130,12 +128,12 @@ defaultTest:
       (D) Completion and reference disagree
       (E) Completion and reference differ, but differences don't affect factuality
 
-      Answer with a single letter (A/B/C/D/E).
+      Return JSON with category and reason, for example {"category":"A","reason":"..."}.
 ```
 
 The factuality checker will parse either format:
 
-- A single letter response like "A" or "(A)"
+- A parenthesized legacy response like "(A)" (a bare "A" is not accepted by the legacy parser)
 - A JSON object: `{"category": "A", "reason": "Detailed explanation..."}`
 
 ## Using Factuality with CSV

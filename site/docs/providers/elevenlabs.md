@@ -1,11 +1,11 @@
 ---
 title: 'ElevenLabs'
-description: 'Test ElevenLabs AI audio capabilities: Text-to-Speech, Speech-to-Text, Conversational Agents, and audio processing tools'
+description: 'Configure ElevenLabs speech generation, transcription, and audio processing providers in Promptfoo, review destinations, and inspect returned audio or text.'
 ---
 
 # ElevenLabs
 
-The ElevenLabs provider integrates multiple AI audio capabilities for voice AI testing and evaluation.
+Use ElevenLabs TTS to generate audio, STT to transcribe a recording, or separate alignment and isolation providers to process audio. Each uncached request sends the supplied text or recording to ElevenLabs; generated audio and transcripts can be stored in eval results, exported, or shared to Promptfoo Cloud when sharing is enabled. The legacy agent simulation is archived below, not a supported capability.
 
 :::tip
 
@@ -15,62 +15,34 @@ For a step-by-step tutorial, see the [Evaluating ElevenLabs voice AI guide](/doc
 
 ## Quick Start
 
-Get started with ElevenLabs in 3 steps:
+Set `ELEVENLABS_API_KEY` in your shell or a trusted local environment file, and choose a voice available to your account. An uncached run normally makes one TTS request; retries and reruns can add calls. The config checks that the provider returned audio; it does not measure speech quality.
 
-1. **Install and authenticate:**
+```yaml title="promptfooconfig.yaml"
+prompts:
+  - 'The library opens at nine.'
+providers:
+  - id: elevenlabs:tts:21m00Tcm4TlvDq8ikWAM
+    config:
+      modelId: eleven_flash_v2_5
+tests:
+  - assert:
+      - type: javascript
+        value: |
+          const audio = context.providerResponse?.audio;
+          return typeof audio?.data === 'string' && audio.data.length > 0;
+```
 
-   ```sh
-   npm install -g promptfoo
-   export ELEVENLABS_API_KEY=your_api_key_here
-   ```
+```sh
+promptfoo eval --no-share
+```
 
-2. **Create a config file** (`promptfooconfig.yaml`):
-
-   ```yaml title="promptfooconfig.yaml"
-   # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-   prompts:
-     - 'Welcome to our customer service. How can I help you today?'
-
-   providers:
-     - id: elevenlabs:tts:21m00Tcm4TlvDq8ikWAM
-
-   tests:
-     - description: Generate welcome message
-       assert:
-         - type: cost
-           threshold: 0.01
-         - type: latency
-           threshold: 2000
-   ```
-
-3. **Run your first eval:**
-
-   ```sh
-   promptfoo eval
-   ```
-
-   View results with `promptfoo view` or in the web UI.
+`--no-share` prevents automatic Cloud sharing. It does not disable local result storage, caching, exports, or ElevenLabs' own processing and retention. A fresh request may be billed.
 
 ## Setup
 
-Set your ElevenLabs API key as an environment variable:
+Create a scoped API key in [ElevenLabs Settings](https://elevenlabs.io/app/settings/api-keys), and set `ELEVENLABS_API_KEY` without writing it into the config or printing it. Check the current [pricing and plan limits](https://elevenlabs.io/pricing) for your account.
 
-```sh
-export ELEVENLABS_API_KEY=your_api_key_here
-```
-
-Alternatively, specify the API key directly in your configuration:
-
-```yaml
-providers:
-  - id: elevenlabs:tts
-    config:
-      apiKey: your_api_key_here
-```
-
-:::tip
-Get your API key from [ElevenLabs Settings](https://elevenlabs.io/app/settings/api-keys). Free tier includes 10,000 characters/month.
-:::
+A custom `baseUrl` is a separate credential and data recipient. Do not point an ambient vendor key at an unverified endpoint.
 
 ## Capabilities
 
@@ -78,7 +50,7 @@ The ElevenLabs provider supports multiple capabilities:
 
 ### Text-to-Speech (TTS)
 
-Generate high-quality voice synthesis with multiple models and voices:
+Generate speech with an account-accessible voice:
 
 - `elevenlabs:tts:<voice_id>` - TTS with specified voice ID (e.g., `elevenlabs:tts:21m00Tcm4TlvDq8ikWAM` for Rachel)
 - `elevenlabs:tts` - TTS with default voice
@@ -87,7 +59,7 @@ Use a voice ID from your [ElevenLabs voice list](https://elevenlabs.io/docs/api-
 
 **Models available:**
 
-- `eleven_flash_v2_5` - Fastest, lowest latency (~200ms)
+- `eleven_flash_v2_5` - Flash v2.5; measure latency in your deployment
 - `eleven_turbo_v2_5` - Deprecated low-latency model; prefer Flash v2.5 for new configurations
 - `eleven_multilingual_v2` - Default model, suited to consistent long-form speech
 
@@ -108,14 +80,14 @@ providers:
 
 ### Speech-to-Text (STT)
 
-Transcribe audio with speaker diarization and accuracy metrics. The default is `scribe_v2`; [ElevenLabs scheduled Scribe v1 for removal on July 9, 2026](https://elevenlabs.io/docs/changelog/2026/6/8). The legacy `modelId: scribe_v1` remains configurable for compatible endpoints.
+Transcribe a recording, optionally requesting speaker diarization. The default is `scribe_v2`; [ElevenLabs scheduled Scribe v1 for removal on July 9, 2026](https://elevenlabs.io/docs/changelog/2026/6/8). The legacy `modelId: scribe_v1` remains configurable for compatible endpoints.
 
 - `elevenlabs:stt` - Speech-to-text transcription
 
 **Features:**
 
-- Speaker diarization (identify multiple speakers)
-- Word Error Rate (WER) calculation
+- Speaker diarization (speaker labels reported by the service)
+- Word error rate (WER) calculation when a matching reference is supplied
 - Multiple language support
 
 **Example:**
@@ -131,177 +103,73 @@ providers:
 
 ### Conversational Agents
 
-Test voice AI agents with LLM backends and evaluation criteria:
-
-- `elevenlabs:agents` - Voice AI agent testing
-
-**Features:**
-
-- Multi-turn conversation simulation
-- Automated evaluation criteria
-- Tool calling and mocking
-- LLM cascading for cost optimization
-- Custom LLM endpoints
-- Multi-voice conversations
-- Phone integration (Twilio, SIP)
-
-**Example:**
-
-```yaml
-providers:
-  - id: elevenlabs:agents
-    config:
-      agentConfig:
-        name: Customer Support Agent
-        prompt: You are a helpful support agent
-        voiceId: 21m00Tcm4TlvDq8ikWAM
-        llmModel: gpt-4o
-      evaluationCriteria:
-        - name: helpfulness
-          description: Agent provides helpful responses
-          weight: 1.0
-          passingThreshold: 0.8
-```
+The legacy `elevenlabs:agents` provider targets an Agents simulation operation that is no longer supported by the first-party API. Do not run it with production credentials: the adapter can create remote agent resources before the simulation fails. Use the current [ElevenLabs Agents APIs](https://elevenlabs.io/docs/agents-platform/overview) directly for supported testing workflows, with explicit authorization and cleanup.
 
 ### Supporting APIs
 
 Additional audio processing capabilities:
 
-- `elevenlabs:history` - Retrieve agent conversation history
+- `elevenlabs:history` - Retrieve TTS generation history
 - `elevenlabs:isolation` - Remove background noise from audio
 - `elevenlabs:alignment` - Generate time-aligned subtitles
 
 ## Configuration Parameters
 
-All providers support these common parameters:
+The speech providers accept these connection parameters; check the individual implementation for additional options:
 
-| Parameter       | Description                                       |
-| --------------- | ------------------------------------------------- |
-| `apiKey`        | Your ElevenLabs API key                           |
-| `apiKeyEnvar`   | Environment variable containing the API key       |
-| `baseUrl`       | Custom base URL for API (default: ElevenLabs API) |
-| `timeout`       | Request timeout in milliseconds                   |
-| `cache`         | Enable response caching                           |
-| `cacheTTL`      | Cache time-to-live in seconds                     |
-| `enableLogging` | Enable debug logging                              |
-| `retries`       | Number of retry attempts for failed requests      |
+| Parameter     | Description                                       |
+| ------------- | ------------------------------------------------- |
+| `apiKey`      | Your ElevenLabs API key                           |
+| `apiKeyEnvar` | Environment variable containing the API key       |
+| `baseUrl`     | Custom base URL for API (default: ElevenLabs API) |
+| `timeout`     | Request timeout in milliseconds                   |
+| `retries`     | Number of retry attempts for failed requests      |
+
+STT ignores per-provider `cache`, `cacheTTL`, and `enableLogging`. Use the global `--no-cache` option to bypass its response cache; this does not remove existing cache entries, local eval results, exports, or Cloud shares. Cached STT responses can contain transcripts and metrics.
 
 ### TTS-Specific Parameters
 
-| Parameter                   | Description                                                                                  |
-| --------------------------- | -------------------------------------------------------------------------------------------- |
-| `modelId`                   | TTS model (e.g., `eleven_flash_v2_5`)                                                        |
-| `voiceId`                   | Voice ID (e.g., `21m00Tcm4TlvDq8ikWAM`)                                                      |
-| `voiceSettings`             | Voice customization (stability, similarity, style, speed)                                    |
-| `outputFormat`              | Audio format (e.g., `mp3_44100_128`, `pcm_44100`)                                            |
-| `seed`                      | Best-effort repeatability for HTTP and WebSocket TTS; deterministic output is not guaranteed |
-| `streaming`                 | Enable WebSocket streaming for low latency                                                   |
-| `pronunciationRules`        | Custom pronunciation rules (creates a dictionary at init)                                    |
-| `pronunciationDictionaryId` | Apply an existing pronunciation dictionary by ID                                             |
-| `voiceDesign`               | Generate voice from text description                                                         |
-| `voiceRemix`                | Modify voice characteristics (gender, accent, age)                                           |
+| Parameter           | Description                                                                                  |
+| ------------------- | -------------------------------------------------------------------------------------------- |
+| `modelId`           | TTS model (e.g., `eleven_flash_v2_5`)                                                        |
+| `voiceId`           | Voice ID (e.g., `21m00Tcm4TlvDq8ikWAM`)                                                      |
+| `voiceSettings`     | Voice customization (stability, similarity, style, speed)                                    |
+| `outputFormat`      | Audio format (e.g., `mp3_44100_128`, `pcm_44100`)                                            |
+| `seed`              | Best-effort repeatability for HTTP and WebSocket TTS; deterministic output is not guaranteed |
+| `streaming`         | Request WebSocket streaming                                                                  |
+| `cache`, `cacheTTL` | TTS response cache controls                                                                  |
 
 `ulaw_8000` returns raw 8 kHz μ-law audio with media type `audio/basic`. Saved files use the `.ulaw` extension.
 
 ### STT-Specific Parameters
 
-| Parameter     | Description                                |
-| ------------- | ------------------------------------------ |
-| `modelId`     | STT model (default: `scribe_v2`)           |
-| `language`    | ISO 639-1 language code (e.g., `en`, `es`) |
-| `diarization` | Enable speaker diarization                 |
-| `maxSpeakers` | Expected number of speakers (hint)         |
-| `audioFormat` | Input audio format                         |
+| Parameter       | Description                                |
+| --------------- | ------------------------------------------ |
+| `modelId`       | STT model (default: `scribe_v2`)           |
+| `language`      | ISO 639-1 language code (e.g., `en`, `es`) |
+| `diarization`   | Enable speaker diarization                 |
+| `maxSpeakers`   | Expected number of speakers (hint)         |
+| `audioFormat`   | Input audio format                         |
+| `calculateWER`  | Enable WER calculation (default: `false`)  |
+| `referenceText` | Matching reference required for WER        |
 
 ### Agent-Specific Parameters
 
-Without `agentId`, the provider creates a temporary agent and deletes it after its last evaluation finishes. Reusing the provider after cleanup creates a new agent. Temporary agent IDs are not cached. If you set `agentId`, cleanup leaves that agent in place.
-
-| Parameter            | Description                               |
-| -------------------- | ----------------------------------------- |
-| `agentId`            | Use existing agent ID                     |
-| `agentConfig`        | Ephemeral agent configuration             |
-| `simulatedUser`      | Automated user simulation settings        |
-| `evaluationCriteria` | Evaluation criteria for agent performance |
-| `toolMockConfig`     | Mock tool responses for testing           |
-| `maxTurns`           | Maximum conversation turns (default: 10)  |
-| `llmCascade`         | LLM fallback configuration                |
-| `customLLM`          | Custom LLM endpoint configuration         |
-| `mcpConfig`          | Model Context Protocol integration        |
-| `multiVoice`         | Multi-voice conversation configuration    |
-| `postCallWebhook`    | Webhook notification after conversation   |
-| `phoneConfig`        | Twilio or SIP phone integration           |
+Legacy agent parameters are not a supported first-party simulation contract. In particular, do not rely on automatic agent creation, deletion, phone calls, or cascading from this adapter.
 
 ## Examples
 
 ### Text-to-Speech: Voice Comparison
 
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-prompts:
-  - 'Welcome to ElevenLabs. Our AI voice technology delivers natural-sounding speech.'
-
-providers:
-  - id: elevenlabs:tts:21m00Tcm4TlvDq8ikWAM
-    config:
-      modelId: eleven_flash_v2_5
-
-  - id: elevenlabs:tts:2EiwWnXFnvU5JabPnv8n
-    config:
-      modelId: eleven_turbo_v2_5
-
-tests:
-  - description: Audio generation succeeds
-    assert:
-      - type: cost
-        threshold: 0.01
-      - type: latency
-        threshold: 5000
-```
+To compare two voices, add a second account-accessible TTS provider to the quick-start config. One prompt and two providers make two hosted requests. Nonempty audio, cost, or latency checks do not establish pronunciation or listener preference.
 
 ### Speech-to-Text: Accuracy Testing
 
-Use the [transcription accuracy guide](/docs/guides/evaluate-elevenlabs/#part-3-speech-to-text-accuracy) to provide a recording and reference transcript, then assert on the word error rate in `context.providerResponse.metadata.wer`.
+Use the [transcription accuracy guide](/docs/guides/evaluate-elevenlabs/#part-3-speech-to-text-accuracy) to provide a recording and matching reference transcript, set `calculateWER: true` and `referenceText`, then assert on the word error rate in `context.providerResponse.metadata.wer`.
 
 ### Conversational Agents: Evaluation
 
-The provider returns a text summary in `output` and structured evaluation results in `context.providerResponse.metadata.evaluationResults`. Use explicit criterion IDs to check that every required result is present and passed.
-
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-prompts:
-  - |
-    User: I need help with my order
-    Agent: I'd be happy to help! What's your order number?
-    User: ORDER-12345
-
-providers:
-  - id: elevenlabs:agents
-    config:
-      agentConfig:
-        prompt: You are a helpful customer support agent
-        llmModel: gpt-4o
-      evaluationCriteria:
-        - id: greeting
-          name: greeting
-          weight: 0.8
-          passingThreshold: 0.8
-        - id: understanding
-          name: understanding
-          weight: 1.0
-          passingThreshold: 0.9
-
-tests:
-  - description: Agent meets evaluation criteria
-    assert:
-      - type: javascript
-        value: |
-          const results = context.providerResponse.metadata?.evaluationResults;
-          const required = ['greeting', 'understanding'];
-          return Array.isArray(results) && required.every(id =>
-            results.some(result => result.criterion === id && result.passed === true)
-          );
-```
+The former simulation example is archived because the first-party operation is unsupported. A generated summary or model-written text cannot establish that an agent or tool actually ran.
 
 ### Audio Processing: Pipeline
 
@@ -315,87 +183,23 @@ Run each stage as a separate eval and pass the saved results to the next stage:
 
 ### Pronunciation Dictionaries
 
-Customize pronunciation for technical terms:
-
-```yaml
-providers:
-  - id: elevenlabs:tts:21m00Tcm4TlvDq8ikWAM
-    config:
-      pronunciationRules:
-        - word: 'API'
-          pronunciation: 'A P I'
-        - word: 'OAuth'
-          phoneme: 'əʊɔːθ'
-          alphabet: 'ipa'
-```
+The adapter's legacy automatic dictionary setup can create a persistent vendor resource. It is not a supported recipe here. Use the current vendor API to manage dictionaries deliberately and track their deletion.
 
 ### Voice Design
 
-Generate custom voices from descriptions:
-
-```yaml
-providers:
-  - id: elevenlabs:tts
-    config:
-      voiceDesign:
-        name: Custom Voice
-        description: A middle-aged American male with a deep, authoritative tone
-        gender: male
-        age: middle_aged
-        accent: american
-```
+Automatic voice design and remix configuration is not a supported first-party workflow in this adapter. Manage any paid or persistent voice resources through the current ElevenLabs API rather than enabling constructor-time mutations.
 
 ### LLM Cascading
 
-Optimize costs with automatic fallback:
-
-```yaml
-providers:
-  - id: elevenlabs:agents
-    config:
-      llmCascade:
-        primary: gpt-4o
-        fallback:
-          - gpt-4o-mini
-          - gpt-3.5-turbo
-        cascadeOnError: true
-        cascadeOnLatency:
-          enabled: true
-          maxLatencyMs: 5000
-```
+The legacy agent simulation cannot validate a cascade. Configure and test fallback behavior through a supported Agents integration.
 
 ### Multi-voice Conversations
 
-Different voices for different characters:
-
-```yaml
-providers:
-  - id: elevenlabs:agents
-    config:
-      multiVoice:
-        characters:
-          - name: Agent
-            voiceId: 21m00Tcm4TlvDq8ikWAM
-            role: Customer support representative
-          - name: Customer
-            voiceId: 2EiwWnXFnvU5JabPnv8n
-            role: Customer seeking help
-```
+The archived simulation does not demonstrate a multi-voice conversation. Use a supported integration and verify each actual call or returned audio artifact.
 
 ### Phone Integration
 
-Test agents with real phone calls:
-
-```yaml
-providers:
-  - id: elevenlabs:agents
-    config:
-      phoneConfig:
-        provider: twilio
-        twilioAccountSid: ${TWILIO_ACCOUNT_SID}
-        twilioAuthToken: ${TWILIO_AUTH_TOKEN}
-        twilioPhoneNumber: +1234567890
-```
+The legacy provider is not a safe test harness for real phone calls. A supported phone integration requires explicit authorization, destination controls, billing review, and resource cleanup.
 
 ## Cost Tracking
 
@@ -431,87 +235,21 @@ Common voice IDs and names:
 
 ### Voice Quality Testing
 
-Compare voice quality across models and voices:
-
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-prompts:
-  - 'The quick brown fox jumps over the lazy dog. This sentence contains every letter of the alphabet.'
-
-providers:
-  - id: elevenlabs:tts:21m00Tcm4TlvDq8ikWAM
-    label: Flash Model (Fastest)
-    config:
-      modelId: eleven_flash_v2_5
-
-  - id: elevenlabs:tts:21m00Tcm4TlvDq8ikWAM
-    label: Turbo Model (Legacy Comparison)
-    config:
-      modelId: eleven_turbo_v2_5
-
-tests:
-  - description: Audio generation completes quickly
-    assert:
-      - type: latency
-        threshold: 1000
-
-  - description: Audio generation stays within the cost budget
-    assert:
-      - type: cost
-        threshold: 0.01
-```
+Listen to or independently measure the generated audio. A local assertion on audio presence, elapsed time, or estimated cost checks only that property; it does not establish voice quality.
 
 ### Transcription Accuracy Pipeline
 
-Generate and save speech in a TTS eval, then pass the saved audio file path and `config.referenceText` to a separate STT eval. The [transcription pipeline guide](/docs/guides/evaluate-elevenlabs/#part-3-speech-to-text-accuracy) shows both configs and an assertion using `context.providerResponse.metadata.wer`.
+Generate and save speech in a TTS eval, then pass the saved audio file path and configure both `calculateWER: true` and a matching `referenceText` in a separate STT eval. The [transcription pipeline guide](/docs/guides/evaluate-elevenlabs/#part-3-speech-to-text-accuracy) shows both configs and an assertion using `context.providerResponse.metadata.wer`.
 
 ### Agent Regression Testing
 
-Ensure agent improvements don't degrade performance:
-
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-prompts:
-  - |
-    User: I need to cancel my subscription
-    User: Yes, I'm sure
-    User: Account email is user@example.com
-
-providers:
-  - id: elevenlabs:agents
-    config:
-      agentConfig:
-        prompt: You are a customer service agent. Always confirm cancellations.
-        llmModel: gpt-4o
-      evaluationCriteria:
-        - id: confirmation_requested
-          name: confirmation_requested
-          description: Agent asks for confirmation before canceling
-          weight: 1.0
-          passingThreshold: 0.9
-        - id: professional_tone
-          name: professional_tone
-          description: Agent maintains professional tone
-          weight: 0.8
-          passingThreshold: 0.8
-
-tests:
-  - description: Agent handles cancellation properly
-    assert:
-      - type: javascript
-        value: |
-          const results = context.providerResponse.metadata?.evaluationResults;
-          const required = ['confirmation_requested', 'professional_tone'];
-          return Array.isArray(results) && required.every(id =>
-            results.some(result => result.criterion === id && result.passed === true)
-          );
-```
+Agent regression tests require a supported first-party testing protocol. The legacy simulation configuration is archived.
 
 ## Best Practices
 
 ### 1. Choose the Right Model
 
-- **Flash v2.5**: Use for real-time applications, live streaming, or when latency is critical (&lt;200ms)
+- **Flash v2.5**: Select when it suits your application, then measure end-to-end latency
 - **Turbo v2.5**: Keep for legacy comparisons; [ElevenLabs recommends Flash for new configurations](https://elevenlabs.io/docs/overview/models#deprecated-models)
 - **Multilingual v2**: Use for non-English languages or when switching between languages
 
@@ -557,59 +295,21 @@ providers:
       cacheTTL: 86400 # 24 hours
 ```
 
-**Implement LLM cascading for agents:**
-
-```yaml
-providers:
-  - id: elevenlabs:agents
-    config:
-      llmCascade:
-        primary: gpt-4o-mini # Cheaper first
-        fallback:
-          - gpt-4o # Better fallback
-        cascadeOnError: true
-```
-
 **Test with shorter prompts during development:**
 
 ```yaml
+prompts:
+  - '{{shortPrompt}}'
 providers:
   - id: elevenlabs:tts:21m00Tcm4TlvDq8ikWAM
 tests:
   - vars:
-      shortPrompt: 'Test' # Use during dev
-      fullPrompt: 'Full production message'
+      shortPrompt: 'Test'
 ```
 
 ### 4. Agent Testing Strategy
 
-**Start simple, add complexity incrementally:**
-
-```yaml
-# Phase 1: Basic functionality
-evaluationCriteria:
-  - name: responds
-    description: Agent responds to user
-    weight: 1.0
-
-# Phase 2: Add quality checks
-evaluationCriteria:
-  - name: responds
-    weight: 0.8
-  - name: accurate
-    description: Response is factually correct
-    weight: 1.0
-
-# Phase 3: Add conversation flow
-evaluationCriteria:
-  - name: responds
-    weight: 0.6
-  - name: accurate
-    weight: 1.0
-  - name: natural_flow
-    description: Conversation feels natural
-    weight: 0.8
-```
+Use supported, authorized Agents test endpoints. Keep any created agent, tool, and external-call inventory separate from the assertion result.
 
 ### 5. Audio Quality Assurance
 
@@ -700,15 +400,11 @@ providers:
 Solution: Ensure your API key is properly set:
 
 ```sh
-# Check if key is set
-echo $ELEVENLABS_API_KEY
-
-# Set it if missing
-export ELEVENLABS_API_KEY=your_key_here
-
-# Or add to your shell profile
-echo 'export ELEVENLABS_API_KEY=your_key' >> ~/.zshrc
-source ~/.zshrc
+if [ -n "${ELEVENLABS_API_KEY:-}" ]; then
+  echo "ELEVENLABS_API_KEY is set"
+else
+  echo "ELEVENLABS_API_KEY is not set"
+fi
 ```
 
 ### Authentication Errors
@@ -766,17 +462,7 @@ file /path/to/audio.mp3
 
 ### Agent Conversation Timeouts
 
-**Error: `Conversation timeout after X turns`**
-
-Solution: Adjust conversation limits:
-
-```yaml
-providers:
-  - id: elevenlabs:agents
-    config:
-      maxTurns: 20 # Increase if needed
-      timeout: 120000 # 2 minutes
-```
+The legacy simulation route is unsupported; increasing timeouts or turn limits will not make it a valid first-party operation.
 
 ### Memory Issues with Large Evals
 
@@ -786,13 +472,13 @@ Solution: Increase Node.js memory:
 
 ```sh
 export NODE_OPTIONS="--max-old-space-size=4096"
-promptfoo eval
+promptfoo eval --no-share
 ```
 
 Or run fewer concurrent tests:
 
 ```sh
-promptfoo eval --max-concurrency 2
+promptfoo eval --no-share --max-concurrency 2
 ```
 
 ### Voice Not Found
@@ -821,18 +507,17 @@ Solution: Cost tracking is estimated based on:
 
 - TTS: Character count × model rate
 - STT: Known audio duration × per-minute rate; omitted when duration is unavailable
-- Agents: Conversation duration × LLM rates
 
 For exact costs, check your [ElevenLabs billing dashboard](https://elevenlabs.io/app/usage).
 
 ## Examples
 
-Complete working examples:
+Example directories (check the current status in each README):
 
 - [TTS Basic](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-elevenlabs/tts) - Simple voice generation
-- [TTS Advanced](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-elevenlabs/tts-advanced) - Voice design, streaming, pronunciation
+- [TTS Advanced](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-elevenlabs/tts-advanced) - Archived advanced workflows
 - [STT](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-elevenlabs/stt) - Transcription with diarization
-- [Agents Basic](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-elevenlabs/agents) - Simple agent testing
+- [Agents Basic](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-elevenlabs/agents) - Archived simulation workflow
 
 ## Learn More
 

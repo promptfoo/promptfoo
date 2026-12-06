@@ -1,11 +1,11 @@
 ---
 sidebar_label: Ollama
-description: "Run open-source LLMs locally using Ollama's streamlined interface for rapid prototyping and offline model evaluation"
+description: 'Configure Ollama chat, completion, or embedding endpoints in Promptfoo, choose local or remote model routes, and control reasoning output and grading.'
 ---
 
 # Ollama
 
-The `ollama` provider is compatible with [Ollama](https://github.com/ollama/ollama), which enables access to Llama, Mixtral, Mistral, and more.
+The `ollama` provider sends prompts to an Ollama server. A loopback server can perform inference locally, but model pulls, cloud-backed models, remote servers, package installation, telemetry, or Cloud sharing may use the network. `OLLAMA_API_KEY`, when set, is sent as a bearer token to the configured base URL. Verify the endpoint and model route before including sensitive input.
 
 You can use its `/api/generate` endpoint by specifying any of the following providers from the [Ollama library](https://ollama.com/library):
 
@@ -103,7 +103,7 @@ Ollama's `done_reason`, which you can assert on with
 [`finish-reason`](/docs/configuration/expected-outputs/deterministic/#finish-reason).
 
 Config keys promptfoo does not recognize are **silently dropped** before the request is
-sent. Run with `LOG_LEVEL=debug` to see which. The supported `options` keys track
+sent. Debug logs report ignored keys but can also contain full request parameters, prompts, and generated output. Use synthetic data for verbose runs. The supported `options` keys track
 Ollama's current [Options struct](https://github.com/ollama/ollama/blob/main/api/types.go):
 `num_predict`, `num_keep`, `seed`, `top_k`, `top_p`, `min_p`, `typical_p`,
 `repeat_last_n`, `temperature`, `repeat_penalty`, `presence_penalty`,
@@ -362,23 +362,13 @@ Popular Ollama embedding models include:
 
 ## Using a Remote Ollama Server
 
-To connect to Ollama running on another machine (e.g., a server on your local network), set `OLLAMA_BASE_URL` to the remote address:
+Use trusted media sources and review destination, authentication, access controls, and retained data before enabling retrieval.
 
 ```bash
-export OLLAMA_BASE_URL="http://192.168.1.100:11434"
+export OLLAMA_BASE_URL=https://ollama.example.invalid
 ```
 
-Or in a `.env` file:
-
-```
-OLLAMA_BASE_URL=http://192.168.1.100:11434
-```
-
-```bash
-promptfoo eval -c promptfooconfig.yaml --env-file .env
-```
-
-Make sure the Ollama server is listening on `0.0.0.0` so it accepts remote connections. For Docker Compose, this is typically the default. If running Ollama directly, set `OLLAMA_HOST=0.0.0.0:11434` before starting the server.
+Replace the reserved hostname only after verifying the actual server. A cwd `.env` file is loaded by the CLI; `--env-file` selects a different file explicitly. Use `--no-share` to prevent automatic Cloud sharing, and configure cache/database persistence separately.
 
 ## `localhost` and IPv4 vs IPv6
 

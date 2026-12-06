@@ -1,7 +1,7 @@
 ---
 title: TypeSafe Jev Provider
 sidebar_label: TypeSafe
-description: Use TypeSafe's Jev model in Promptfoo as a fast llm-rubric grader and classifier, or test the Jev questions your application asks against labeled examples.
+description: Use TypeSafe Jev to grade or classify model outputs with typed questions, inspect scores, and test thresholds against representative labeled examples.
 keywords: [typesafe, jev, system one, llm-rubric, classifier, grader, promptfoo provider]
 ---
 
@@ -43,7 +43,7 @@ typesafe:<model>
 
 ## Grade with `llm-rubric`
 
-Set Jev as the grading provider with `defaultTest.options.provider`:
+This example sends one synthetic customer message to OpenAI and sends the resulting reply plus each rubric to TypeSafe. An uncached run normally makes one target request and two separate Jev grading requests; retries or reruns can add calls. Configure both `OPENAI_API_KEY` and `TYPESAFE_API_KEY`, then run `npx promptfoo@latest eval --no-share`. Eval results may still be stored locally or cached.
 
 ```yaml title="promptfooconfig.yaml"
 prompts:
@@ -66,7 +66,7 @@ tests:
         value: The reply offers a replacement or a refund
 ```
 
-Each [`llm-rubric`](/docs/configuration/expected-outputs/model-graded/llm-rubric/) assertion sends one request, with the output as the `state` and the rubric as a Noul question. The score is the probability that the rubric holds, and the assertion passes when the score is at least `threshold` (0.5 by default).
+Each [`llm-rubric`](/docs/configuration/expected-outputs/model-graded/llm-rubric/) assertion sends one request, with the output as the `state` and the rubric as a Noul question. The score is Jev’s reported probability that the rubric holds, and the assertion passes when the score is at least `threshold` (0.5 by default).
 
 Write each rubric as a single yes/no statement. Jev [reads questions literally](https://docs.typesafe.ai/model-jaggedness/jev-1.13#literal-reading), and TypeSafe recommends [splitting a judgment](https://docs.typesafe.ai/primitives) that weighs several factors into separate questions, so use several assertions instead of one compound rubric.
 
@@ -128,7 +128,7 @@ assert:
 
 `labels` can also be a plain list, such as `[billing, technical, sales]`, with up to 255 options. `value` must match a label exactly. Always set the assertion's `threshold`: it defaults to 1, and the provider's `config.threshold` applies only to `llm-rubric`.
 
-Choice probabilities are relative to the labels you list, so one label can score high even when none fits. Add a catch-all label such as `other` when that can happen. Label order has a small effect on the probabilities, and labels that look like integers, such as `1` and `2`, are always sent in ascending order.
+A reported probability is not automatically calibrated for your dataset. Choice probabilities are relative to the labels you list, so one label can score high even when none fits. Add a catch-all label such as `other` when that can happen. Label order has a small effect on the probabilities, and labels that look like integers, such as `1` and `2`, are always sent in ascending order.
 
 ## Test your own questions
 
@@ -209,4 +209,4 @@ When Jev is the provider under test, Promptfoo reports cost for `jev-1.13.0` at 
 
 ## Data handling
 
-Grading sends the output and rubric to TypeSafe, along with any `levels`. Classification sends the output, `instructions`, and `labels`. TypeSafe states that Jev is not trained on customer requests or responses and offers zero data retention to enterprise customers. Its public [legal documents](https://docs.typesafe.ai/legal) don't give a fixed retention period for other accounts, so confirm retention with TypeSafe before sending sensitive data.
+The configured `apiBaseUrl` receives the TypeSafe bearer credential and submitted state; the provider does not reject redirects. Keep the official origin unless an alternate service is explicitly authorized to receive a dedicated key. Grading sends the output and rubric to TypeSafe, along with any `levels`. Classification sends the output, `instructions`, and `labels`. TypeSafe states that Jev is not trained on customer requests or responses and offers zero data retention to enterprise customers. Its public [legal documents](https://docs.typesafe.ai/legal) don't give a fixed retention period for other accounts, so confirm retention with TypeSafe before sending sensitive data.

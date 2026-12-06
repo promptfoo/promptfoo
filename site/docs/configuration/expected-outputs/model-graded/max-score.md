@@ -1,20 +1,20 @@
 ---
 title: Max-score assertion
-description: Configure the `max-score` assertion to deterministically pick the highest-scoring output based on other assertions' scores.
+description: Select the candidate with the highest aggregate score from other assertions in the same test, with optional type weights, a method, and a minimum threshold.
 sidebar_label: Max Score
 ---
 
 # Max Score
 
-The `max-score` assertion selects the output with the highest aggregate score from other assertions. Unlike `select-best` which uses LLM judgment, `max-score` provides objective, deterministic selection based on quantitative scores from other assertions.
+For candidates grouped under the same test, `max-score` picks the highest aggregate score from their other assertions; those assertions need not have passed. The comparison adds no judge call, though the scoring assertions may use paid graders. A tie goes to the first candidate in the comparison input, whose order may vary.
 
 ## When to use max-score
 
 Use `max-score` when you want to:
 
-- Select the best output based on objective, measurable criteria
+- Select an output using scores from existing assertions
 - Combine multiple metrics with different importance (weights)
-- Have transparent, reproducible selection without LLM API calls
+- Compare scores without making an additional judge call
 - Select outputs based on a combination of correctness, quality, and other metrics
 
 ## How it works
@@ -29,25 +29,15 @@ Use `max-score` when you want to:
 
 ```yaml
 prompts:
-  - 'Write a function to {{task}}'
-  - 'Write an efficient function to {{task}}'
-  - 'Write a well-documented function to {{task}}'
-
+  - 'red'
+  - 'red blue'
+  - 'red blue green'
 providers:
-  - openai:gpt-5
-
+  - echo
 tests:
-  - vars:
-      task: 'calculate fibonacci numbers'
-    assert:
-      # Regular assertions that score each output
-      - type: python
-        value: 'assert fibonacci(10) == 55'
-      - type: llm-rubric
-        value: 'Code is efficient'
-      - type: contains
-        value: 'def fibonacci'
-      # Max-score selects the output with highest average score
+  - assert:
+      - type: javascript
+        value: Math.min(output.split(/\s+/).length / 3, 1)
       - type: max-score
 ```
 
@@ -70,7 +60,8 @@ Give different importance to different assertions by specifying weights per asse
 
 ```yaml
 assert:
-  - type: python # Test correctness
+  - type: python
+    value: "'def ' in output"
   - type: llm-rubric # Test quality
     value: 'Well documented'
   - type: max-score
@@ -86,6 +77,7 @@ assert:
 - For `method: average`, the final score is: `sum(score × weight) / sum(weights)`
 - For `method: sum`, the final score is: `sum(score × weight)`
 - Weights apply to all assertions of that type
+- These comparison weights are separate from an assertion's ordinary `weight`. A larger comparison weight does not make a criterion mandatory; a candidate can still win after failing it.
 
 Example calculation with `method: average`:
 
@@ -114,7 +106,7 @@ assert:
 - **Binary assertions** (pass/fail): Score as 1.0 or 0.0
 - **Scored assertions**: Use the numeric score (typically 0-1 range)
 - **Default weights**: 1.0 for all assertions
-- **Tie breaking**: First output wins (deterministic)
+- **Tie breaking**: The first candidate in the comparison input wins.
 
 ## Examples
 
@@ -133,12 +125,8 @@ tests:
   - vars:
       task: 'merge two sorted lists'
     assert:
-      - type: python
-        value: |
-          list1 = [1, 3, 5]
-          list2 = [2, 4, 6]
-          result = merge_lists(list1, list2)
-          assert result == [1, 2, 3, 4, 5, 6]
+      - type: contains
+        value: 'def merge_lists'
 
       - type: llm-rubric
         value: 'Code has O(n+m) time complexity'
@@ -149,7 +137,7 @@ tests:
       - type: max-score
         value:
           weights:
-            python: 3 # Correctness most important
+            contains: 3 # Textual function-name check; does not execute the code
             llm-rubric: 1 # Each quality metric has weight 1
 ```
 
@@ -204,22 +192,22 @@ tests:
       - type: max-score
         value:
           weights:
-            is-json: 2 # Must be valid JSON
-            contains-json: 2 # Must have required fields
+            is-json: 2 # Higher weight does not make this a hard requirement
+            contains-json: 2
             llm-rubric: 1 # Quality check
             latency: 1 # Performance matters
 ```
 
 ## Comparison with select-best
 
-| Feature          | max-score                        | select-best         |
-| ---------------- | -------------------------------- | ------------------- |
-| Selection method | Aggregate scores from assertions | LLM judgment        |
-| API calls        | None (uses existing scores)      | One per eval        |
-| Reproducibility  | Deterministic                    | May vary            |
-| Best for         | Objective criteria               | Subjective criteria |
-| Transparency     | Shows exact scores               | Shows LLM reasoning |
-| Cost             | Free (no API calls)              | Costs per API call  |
+| Feature          | max-score                         | select-best                                               |
+| ---------------- | --------------------------------- | --------------------------------------------------------- |
+| Selection method | Aggregate scores from assertions  | LLM judgment                                              |
+| API calls        | No additional comparison call     | Normally one judge call per comparison, excluding retries |
+| Reproducibility  | Depends on inputs and tie order   | Depends on judge and inputs                               |
+| Best for         | Existing numeric scores           | A comparative rubric                                      |
+| Transparency     | Shows exact scores                | Shows LLM reasoning                                       |
+| Cost             | Scoring assertions can incur cost | Judge calls can incur cost                                |
 
 ## Edge cases
 
@@ -230,7 +218,7 @@ tests:
 
 ## Tips
 
-1. **Use specific assertions**: More assertions provide better signal for selection
+1. **Use relevant assertions**: Extra assertions can dilute or distort the score.
 2. **Weight important criteria**: Use weights to emphasize what matters most
 3. **Combine with select-best**: You can use both in the same test for comparison
 4. **Debug with scores**: The output shows aggregate scores for transparency

@@ -36,12 +36,9 @@ export default class EchoProvider {
 You can optionally use a constructor to initialize the provider, for example:
 
 ```javascript title="openaiProvider.js"
-const promptfoo = require('promptfoo').default;
-
 module.exports = class OpenAIProvider {
-  constructor(options) {
+  constructor(options = {}) {
     this.providerId = options.id || 'openai-custom';
-    this.config = options.config;
   }
 
   id() {
@@ -49,39 +46,52 @@ module.exports = class OpenAIProvider {
   }
 
   async callApi(prompt, context, options) {
-    const { data } = await promptfoo.cache.fetchWithCache(
-      'https://api.openai.com/v1/chat/completions',
-      {
+    if (!process.env.OPENAI_API_KEY) {
+      return { error: 'OPENAI_API_KEY is required' };
+    }
+    try {
+      const response = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
+        redirect: 'error',
+        signal: options?.abortSignal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
         },
         body: JSON.stringify({
-          model: this.config?.model || 'gpt-5-mini',
+          model: 'gpt-6-luna',
           messages: [{ role: 'user', content: prompt }],
-          max_completion_tokens: this.config?.max_tokens || 1024,
-          temperature: this.config?.temperature || 1,
+          max_completion_tokens: 256,
+          reasoning_effort: 'none',
+          store: false,
         }),
-      },
-    );
-
-    return {
-      output: data.choices[0].message.content,
-      tokenUsage: data.usage,
-    };
+      });
+      if (!response.ok) {
+        return { error: `OpenAI request failed (HTTP ${response.status})` };
+      }
+      const data = await response.json();
+      const output = data.choices?.[0]?.message?.content;
+      return typeof output === 'string'
+        ? { output }
+        : { error: 'OpenAI response contained no text' };
+    } catch (error) {
+      if (options?.abortSignal?.aborted) throw error;
+      return { error: 'OpenAI request or response parsing failed' };
+    }
   }
 };
 ```
 
+This example sends the prompt directly to OpenAI and does not cache responses; reruns can incur another charge. Its result does not report token usage or cost. Avoid verbose logs with private prompts.
+
 `callApi` returns a `ProviderResponse` object. The `ProviderResponse` object format:
 
 ```javascript
-{
+const response = {
   // main response shown to users
-  output: "Model response - can be text or structured data",
-  error: "Error message if applicable",
-  prompt: "The actual prompt sent to the LLM", // Optional: reported prompt
+  output: 'Model response - can be text or structured data',
+  error: 'Error message if applicable',
+  prompt: 'The actual prompt sent to the LLM', // Optional: reported prompt
   tokenUsage: {
     total: 100,
     prompt: 50,
@@ -91,14 +101,15 @@ module.exports = class OpenAIProvider {
   cached: false,
   conversationEnded: false, // Optional: set true to stop multi-turn redteam gracefully
   conversationEndReason: 'thread_closed', // Optional reason when conversationEnded=true
-  guardrails: { // Optional: normalized target guardrail decision
+  guardrails: {
+    // Optional: normalized target guardrail decision
     flagged: false,
     flaggedInput: false,
     flaggedOutput: false,
   },
   metadata: {}, // Additional data
-  ...
-}
+  // Other supported fields may be included.
+};
 ```
 
 Return an `error` for failed requests. Omitting `output` or returning `output: null` or `output: undefined` also produces an error, including in red team scans. The literal strings `"null"` and `"undefined"` are response content and are graded normally.
@@ -188,57 +199,15 @@ See the [vercel-ai-sdk example](https://github.com/promptfoo/promptfoo/tree/main
 
 ### Two-Stage Provider
 
+A second stage can send retrieved context to another service. Only include context that the destination is authorized to receive. This example reuses the pinned OpenAI provider defined above and adds a synthetic public fixture; it does not fetch or transmit a secret.
+
 ```javascript title="twoStageProvider.js"
-const promptfoo = require('promptfoo').default;
+const OpenAIProvider = require('./openaiProvider.js');
 
-module.exports = class TwoStageProvider {
-  constructor(options) {
-    this.providerId = options.id || 'two-stage';
-    this.config = options.config;
-  }
-
-  id() {
-    return this.providerId;
-  }
-
-  async callApi(prompt) {
-    // First stage: fetch additional data
-    const secretData = await this.fetchSecret(this.config.secretKey);
-
-    // Second stage: call LLM with enriched prompt
-    const enrichedPrompt = `${prompt}\nContext: ${secretData}`;
-    const llmResponse = await this.callLLM(enrichedPrompt);
-
-    return {
-      output: llmResponse.output,
-      metadata: { secretUsed: true },
-    };
-  }
-
-  async fetchSecret(key) {
-    // Fetch some external data needed for processing
-    return `Secret information for ${key}`;
-  }
-
-  async callLLM(prompt) {
-    const { data } = await promptfoo.cache.fetchWithCache(
-      'https://api.openai.com/v1/chat/completions',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
-        },
-        body: JSON.stringify({
-          model: 'gpt-5-mini',
-          messages: [{ role: 'user', content: prompt }],
-        }),
-      },
-    );
-
-    return {
-      output: data.choices[0].message.content,
-    };
+module.exports = class TwoStageProvider extends OpenAIProvider {
+  async callApi(prompt, context, options) {
+    const publicContext = 'The fixture library opens at 10:00.';
+    return super.callApi(`${prompt}\nContext: ${publicContext}`, context, options);
   }
 };
 ```
@@ -407,12 +376,13 @@ module.exports = class MultimodalProvider {
 
     const response = await fetch('https://api.openai.com/v1/chat/completions', {
       method: 'POST',
+      redirect: 'error',
       headers: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: 'gpt-5',
+        model: 'gpt-6-luna',
         messages: [
           {
             role: 'user',
@@ -426,14 +396,12 @@ module.exports = class MultimodalProvider {
     });
 
     if (!response.ok) {
-      return { error: `OpenAI API error ${response.status}: ${await response.text()}` };
+      return { error: `OpenAI request failed (HTTP ${response.status})` };
     }
 
     const result = await response.json();
     const output = result.choices?.[0]?.message?.content;
-    return output
-      ? { output }
-      : { error: `OpenAI API returned no output: ${JSON.stringify(result)}` };
+    return output ? { output } : { error: 'OpenAI response contained no text' };
   }
 };
 ```
@@ -480,7 +448,7 @@ providers:
   - id: file://./myProvider.mjs # ES6 modules
     label: 'My Custom API' # Display name in UI
     config:
-      model: 'gpt-5'
+      model: 'gpt-6-luna'
       temperature: 0.7
       max_tokens: 2000
       custom_parameter: 'custom value'

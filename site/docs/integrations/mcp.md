@@ -1,21 +1,23 @@
 ---
 title: Using MCP (Model Context Protocol) in Promptfoo
-description: Enable Model Context Protocol (MCP) integration for enhanced tool use, persistent memory, and agentic workflows across providers
+description: Supply approved MCP tools to Promptfoo model providers. Review inherited stdio credentials, remote server destinations, hosted tool approvals, and server state.
 sidebar_label: Model Context Protocol (MCP)
 sidebar_position: 20
 ---
 
 # Using MCP (Model Context Protocol) in Promptfoo
 
-Promptfoo supports the Model Context Protocol (MCP) for tool use and agentic workflows. You can connect a Promptfoo provider to an external MCP server, such as the [memory server](https://github.com/modelcontextprotocol/servers/tree/main/src/memory), to give it tools.
+Add `config.mcp` to a supported model provider to supply tools from an MCP server. Review the server code, tool descriptions, destinations, and permissions first. A stdio server is a child process that inherits the full Promptfoo process environment; `server.env` adds or overrides values but does not remove inherited secrets. Run with a restricted process environment and only the credentials the approved server needs. Remote servers receive the tool calls and any configured authentication headers.
 
 :::note MCP SDK dependency
 
 Promptfoo's general MCP integration uses the optional `@modelcontextprotocol/sdk` runtime package. Standard npm installs include optional dependencies, but installs that omit them need:
 
 ```bash
-npm install @modelcontextprotocol/sdk
+npm install --save-exact @modelcontextprotocol/sdk@VERSION
 ```
+
+Replace `VERSION` with a reviewed compatible version and commit the lockfile. Install and pin any server package separately.
 
 :::
 
@@ -27,7 +29,7 @@ Nested `config.mcp` settings configure the connection, timeouts, and tool filter
 
 Set `OPENAI_API_KEY` for the OpenAI examples below.
 
-To enable MCP for a provider, add the `mcp` block to your provider's `config` in your `promptfooconfig.yaml`:
+After installing a reviewed, pinned `@modelcontextprotocol/server-memory` package locally, add the `mcp` block to your provider's `config` in your `promptfooconfig.yaml`:
 
 ```yaml title="promptfooconfig.yaml"
 description: Testing MCP memory server integration with Google AI Studio
@@ -38,7 +40,7 @@ providers:
         enabled: true
         server:
           command: npx
-          args: ['-y', '@modelcontextprotocol/server-memory']
+          args: ['--no-install', 'mcp-server-memory']
           name: memory
 ```
 
@@ -53,17 +55,14 @@ For Google Gemini (AI Studio and Vertex), MCP integration adds the server’s to
 - `pingOnConnect`: (Optional) Ping the server after connecting to verify it's responsive. Default: false.
 - `server`: (Optional) Configuration for launching or connecting to an MCP server.
   - `command`: The command to launch the MCP server (e.g., `npx`).
-  - `args`: Arguments to pass to the command (e.g., `['-y', '@modelcontextprotocol/server-memory']`).
+  - `args`: Arguments to pass to the command. Use `--no-install` with a locally pinned executable instead of downloading and running a package during an eval.
   - `name`: (Optional) A name for the server instance.
   - `url`: URL for connecting to a remote MCP server.
   - `headers`: (Optional) Custom HTTP headers to send when connecting to a remote MCP server (only applies to `url`-based connections).
-  - `auth`: (Optional) Authentication configuration for the server. Can be used to automatically set auth headers for all connection types.
-    - `type`: Authentication type, either `'bearer'` or `'api_key'`.
-    - `token`: Token for bearer authentication.
-    - `api_key`: API key for api_key authentication.
+  - `auth`: Authentication for URL-based connections. Supported types include `bearer`, `basic`, `api_key`, and `oauth`. Prefer header placement for API keys; query parameters can be retained in URLs and logs. Do not assume an auth block restricts the environment of a stdio child process.
 - You can also connect to a remote MCP server by specifying a `url` instead of `command`/`args`.
 
-MCP servers can be run locally or accessed remotely. For development and testing, a local server is often simplest, while production environments may use a centralized remote server.
+Verify the identity of the server before connecting. A URL or a `localhost` label does not establish trust, and the model may request tools with side effects. Require independent approval for actions that write data, spend money, or publish content.
 
 #### Example: Connecting to a Remote MCP Server
 
@@ -75,7 +74,7 @@ providers:
       mcp:
         enabled: true
         server:
-          url: http://localhost:8000
+          url: '{{ env.MCP_SERVER_URL }}'
 ```
 
 #### Example: Using Custom Headers with a Remote MCP Server
@@ -88,22 +87,16 @@ providers:
       mcp:
         enabled: true
         server:
-          url: http://localhost:8000
+          url: '{{ env.MCP_SERVER_URL }}'
           headers:
-            X-API-Key: your-custom-api-key
-            Authorization: Bearer your-token
-            X-Custom-Header: custom-value
+            Authorization: 'Bearer {{ env.MCP_SERVER_TOKEN }}'
 ```
 
-This can be useful when:
-
-- The MCP server requires an API key or authentication token
-- You need to provide custom identifiers or session information
-- The server needs specific headers for configuration or tracking
+Set `MCP_SERVER_URL` to a verified HTTPS endpoint and use a token scoped to that server. Do not forward another provider's credential or place a real token in the config file.
 
 ## Connecting a Single Provider to Multiple MCP Servers
 
-Promptfoo allows a single provider to connect to multiple MCP servers by using the `servers` array in your provider's MCP config. All tools from all connected servers will be available to the provider.
+Use `servers` to connect one provider to several approved MCP servers. Review the combined tool set; connecting several servers does not establish isolation between their data or permissions.
 
 ### Example: One Provider, Multiple MCP Servers
 
@@ -116,12 +109,12 @@ providers:
         enabled: true
         servers:
           - command: npx
-            args: ['-y', '@modelcontextprotocol/server-memory']
+            args: ['--no-install', 'mcp-server-memory']
             name: server_a
-          - url: http://localhost:8001
+          - url: '{{ env.MCP_SERVER_B_URL }}'
             name: server_b
             headers:
-              X-API-Key: your-api-key
+              X-API-Key: '{{ env.MCP_SERVER_B_TOKEN }}'
 ```
 
 - Use the `servers:` array (not just `server:`) to specify multiple MCP servers.
@@ -138,17 +131,14 @@ providers:
         enabled: true
         servers:
           - command: npx
-            args: ['-y', '@modelcontextprotocol/server-memory']
+            args: ['--no-install', 'mcp-server-memory']
             name: memory
           - command: npx
-            args: ['-y', '@modelcontextprotocol/server-filesystem']
-            name: filesystem
-          - command: npx
-            args: ['-y', '@modelcontextprotocol/server-github']
-            name: github
+            args: ['--no-install', 'mcp-server-memory']
+            name: second-memory
 ```
 
-This configuration connects a single provider to multiple MCP servers, giving it access to memory storage, filesystem operations, and GitHub integration simultaneously.
+This starts two instances of the reviewed memory server. Distinct names alone do not guarantee separate backing storage; configure and verify state isolation independently.
 
 ## Using Multiple MCP Servers
 
@@ -163,7 +153,7 @@ providers:
         enabled: true
         server:
           command: npx
-          args: ['-y', '@modelcontextprotocol/server-memory']
+          args: ['--no-install', 'mcp-server-memory']
           name: gemini-memory
 
   - id: openai:chat:gpt-6-luna
@@ -172,30 +162,28 @@ providers:
       mcp:
         enabled: true
         server:
-          url: http://localhost:8001
+          url: '{{ env.OPENAI_MCP_SERVER_URL }}'
           name: openai-memory
           headers:
-            X-API-Key: openai-server-api-key
+            X-API-Key: '{{ env.OPENAI_MCP_SERVER_TOKEN }}'
 
   - id: anthropic:claude-sonnet-5
     config:
       mcp:
         enabled: true
         server:
-          url: http://localhost:8002
+          url: '{{ env.ANTHROPIC_MCP_SERVER_URL }}'
           name: anthropic-memory
           headers:
-            Authorization: Bearer anthropic-server-token
+            Authorization: 'Bearer {{ env.ANTHROPIC_MCP_SERVER_TOKEN }}'
 ```
 
 In this example:
 
 - The Gemini provider launches a local MCP server using `npx`.
 - The OpenAI and Anthropic providers connect to different remote MCP servers running on different ports.
-- Each provider can have its own memory, tool set, and context, isolated from the others.
+- Each provider has a separate connection configuration; verify server-side storage, permissions, and state isolation separately.
 - Custom headers are specified for the remote servers to handle authentication or other requirements.
-
-This setup is useful for testing, benchmarking, or running isolated agentic workflows in parallel.
 
 ## Supported Providers
 
@@ -207,12 +195,7 @@ MCP is supported by most major providers in Promptfoo, including:
 
 ## OpenAI Responses API MCP Integration
 
-In addition to the general MCP integration described above, OpenAI's Responses API has native MCP support that allows direct connection to remote MCP servers without running local MCP servers. This approach is specific to OpenAI's Responses API and offers:
-
-- Direct connection to remote MCP servers (like DeepWiki, Stripe, etc.)
-- Built-in approval workflows for data sharing
-- Authentication header support for secured MCP servers
-- Tool filtering capabilities
+OpenAI Responses can connect to a remote MCP server through OpenAI's hosted tool integration. This sends the server configuration, including configured authorization headers, to OpenAI. Review that disclosure, the server, tool filters, and approval settings before use. Do not set approval to `never` for tools with real side effects.
 
 For detailed information about using MCP with OpenAI's Responses API, see the [OpenAI Provider MCP documentation](../providers/openai.md#mcp-model-context-protocol-support).
 
@@ -233,7 +216,7 @@ providers:
         enabled: true
         timeout: 900000 # 15 minutes in milliseconds
         server:
-          url: https://api.example.com/mcp
+          url: https://mcp.example.invalid/mcp
 ```
 
 You can also set a global default via environment variable:

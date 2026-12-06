@@ -6,9 +6,9 @@ description: 'Use OpenAI Codex SDK for evals with thread management, structured 
 
 # OpenAI Codex SDK
 
-This provider makes OpenAI's Codex SDK available for agent evals in promptfoo. It can evaluate Codex's final response text, token usage, thread/session IDs, heuristic skill usage, and traced shell/MCP/search/file steps. It accepts plain text prompts and JSON-encoded Codex input arrays with `text` and `local_image` items, but it does not expose embeddings, moderation, image generation, or realtime APIs.
+This provider makes OpenAI's Codex SDK available for agent evals in promptfoo. It can evaluate Codex's final response text, token usage, thread/session IDs, command-derived skill-file candidates, and traced shell/MCP/search/file steps. It accepts plain text prompts and JSON-encoded Codex input arrays with `text` and `local_image` items, but it does not expose embeddings, moderation, image generation, or realtime APIs.
 
-The provider runs Codex with an explicit working directory, sandbox policy, approval policy, network/search settings, and a controlled CLI environment. The model output returned to promptfoo is the final Codex text response; if you request JSON schema output, `output` is still a string and your assertions should parse it with `is-json` or `JSON.parse(output)`.
+Codex runs as a local agent process and may read repository files or use configured tools. Selected context can be sent to the configured model provider; local eval results, Codex state, debug logs, and traces can retain inputs or outputs. Review the working directory, sandbox and approval policies, network settings, and CLI environment before running. The model output returned to promptfoo is the final Codex text response; if you request JSON schema output, `output` is still a string and your assertions should parse it with `is-json` or `JSON.parse(output)`.
 
 :::note
 
@@ -25,19 +25,19 @@ You can reference this provider using either base ID, and you can inline the mod
 
 ## What Promptfoo Can and Can't Evaluate
 
-| Eval surface                       | Supported? | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ---------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Final assistant text               | Yes        | Returned in `response.output` as a string.                                                                                                                                                                                                                                                                                                                                                                                                        |
-| Text + local image prompt inputs   | Partial    | Pass plain text as usual, or pass a JSON array of `{"type":"text","text":"..."}` and `{"type":"local_image","path":"/abs/file.png"}` entries. Other JSON prompt shapes are treated as plain text.                                                                                                                                                                                                                                                 |
-| JSON schema output                 | Yes        | Pass `output_schema`; use `is-json` and `JSON.parse(output)` in JS assertions because the provider does not auto-parse the final text.                                                                                                                                                                                                                                                                                                            |
-| Token usage and estimated cost     | Yes        | `tokenUsage` is returned when available, including `completionDetails.reasoning` when Codex reports reasoning output tokens. Standard API cost is estimated when `config.model` is known to promptfoo's pricing table, including GPT-6 Astra, Sol, and Luna. A missing cache-write count leaves cost unknown. Codex's instruction preamble and tool schemas are included in prompt tokens, so small prompts can still report high `input_tokens`. |
-| Session/thread IDs                 | Yes        | `sessionId` is returned from the underlying Codex thread.                                                                                                                                                                                                                                                                                                                                                                                         |
-| Shell/MCP/search/file trajectories | Yes        | Enable `enable_streaming` for provider-level spans. Enable `deep_tracing` to propagate OTEL context into the Codex CLI process.                                                                                                                                                                                                                                                                                                                   |
-| Skill usage assertions             | Partial    | `skill-used` relies on heuristic detection of direct `SKILL.md` command reads, not a first-class SDK skill event.                                                                                                                                                                                                                                                                                                                                 |
-| Multi-turn thread persistence      | Partial    | `persist_threads` pools by prompt template + config, not by rendered prompt values. `deep_tracing` disables thread persistence.                                                                                                                                                                                                                                                                                                                   |
-| Embeddings/moderation/image APIs   | No         | Use the standard `openai:*` providers for those API surfaces.                                                                                                                                                                                                                                                                                                                                                                                     |
-| Live partial-token streaming       | No         | `enable_streaming` is used to aggregate Codex events and emit traces; promptfoo still receives the final response after the turn completes.                                                                                                                                                                                                                                                                                                       |
-| Sampling knobs                     | Limited    | `model_reasoning_effort` is supported. Direct `temperature`, `top_p`, `max_tokens`, `stop`, and `logprobs` are not exposed by this provider.                                                                                                                                                                                                                                                                                                      |
+| Eval surface                       | Supported?           | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Final assistant text               | Yes                  | Returned in `response.output` as a string.                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Text + local image prompt inputs   | Partial              | Pass plain text as usual, or pass a JSON array of `{"type":"text","text":"..."}` and `{"type":"local_image","path":"/abs/file.png"}` entries. Other JSON prompt shapes are treated as plain text.                                                                                                                                                                                                                                                 |
+| JSON schema output                 | Yes                  | Pass `output_schema`; use `is-json` and `JSON.parse(output)` in JS assertions because the provider does not auto-parse the final text.                                                                                                                                                                                                                                                                                                            |
+| Token usage and estimated cost     | Yes                  | `tokenUsage` is returned when available, including `completionDetails.reasoning` when Codex reports reasoning output tokens. Standard API cost is estimated when `config.model` is known to promptfoo's pricing table, including GPT-6 Astra, Sol, and Luna. A missing cache-write count leaves cost unknown. Codex's instruction preamble and tool schemas are included in prompt tokens, so small prompts can still report high `input_tokens`. |
+| Session/thread IDs                 | Yes                  | `sessionId` is returned from the underlying Codex thread.                                                                                                                                                                                                                                                                                                                                                                                         |
+| Shell/MCP/search/file trajectories | Yes                  | Enable `enable_streaming` for provider-level spans. Enable `deep_tracing` to propagate OTEL context into the Codex CLI process.                                                                                                                                                                                                                                                                                                                   |
+| Skill usage assertions             | Unsupported as proof | Command-derived `SKILL.md` candidates are heuristic and do not establish that a skill was loaded or used.                                                                                                                                                                                                                                                                                                                                         |
+| Multi-turn thread persistence      | Partial              | `persist_threads` pools by prompt template + config, not by rendered prompt values. `deep_tracing` disables thread persistence.                                                                                                                                                                                                                                                                                                                   |
+| Embeddings/moderation/image APIs   | No                   | Use the standard `openai:*` providers for those API surfaces.                                                                                                                                                                                                                                                                                                                                                                                     |
+| Live partial-token streaming       | No                   | `enable_streaming` is used to aggregate Codex events and emit traces; promptfoo still receives the final response after the turn completes.                                                                                                                                                                                                                                                                                                       |
+| Sampling knobs                     | Limited              | `model_reasoning_effort` is supported. Direct `temperature`, `top_p`, `max_tokens`, `stop`, and `logprobs` are not exposed by this provider.                                                                                                                                                                                                                                                                                                      |
 
 ## Installation
 
@@ -700,12 +700,12 @@ providers:
 
 Codex loads [agent skills](https://developers.openai.com/codex/skills) from `.agents/skills/` directories in the `working_dir` hierarchy. Promptfoo does not enable skills via a provider-specific toggle; instead, you point `working_dir` at a repository that already contains the skill files you want Codex to discover.
 
-Promptfoo exposes inferred skill usage in `response.metadata.skillCalls`. Each entry is derived from Codex command text that directly references a local `SKILL.md` file:
+The current provider may place command-derived candidates in `response.metadata.skillCalls`. These entries are not native skill invocation events. A successful command mentioning a path does not prove the command read that file, that Codex loaded its instructions, or that no other skill was used. Do not use `skill-used` or its inverse as proof of skill execution or non-use for this provider.
 
 | Field    | Type   | Description                                           |
 | -------- | ------ | ----------------------------------------------------- |
 | `name`   | string | Skill name inferred from the `SKILL.md` path          |
-| `path`   | string | Skill instruction file path read by Codex             |
+| `path`   | string | Instruction-file path inferred from command text      |
 | `source` | string | Evidence source. For Codex this is always `heuristic` |
 
 ```yaml title="promptfooconfig.yaml"
@@ -729,25 +729,23 @@ tests:
   - assert:
       - type: equals
         value: 'CERULEAN-FALCON-SKILL'
-      - type: skill-used
-        value: token-skill
 ```
 
 The `CODEX_SKILLS_WORKING_DIR` and `CODEX_HOME_OVERRIDE` variables are optional. `working_dir` paths in the config resolve from the config file's directory, so `CODEX_SKILLS_WORKING_DIR` is mainly useful when you want to point at a different sample project. Codex resolves `CODEX_HOME` itself, so set `CODEX_HOME_OVERRIDE` to an absolute path when you run the example from another working directory or want Codex to use a different home directory.
 
 :::note
 
-`metadata.skillCalls` is a heuristic. The Codex SDK currently does not expose a first-class skill invocation event, so promptfoo infers skill usage from successful shell commands that directly reference `SKILL.md` files under `.agents/skills/<name>/`, absolute `working_dir/.agents/skills/<name>/` paths, the nearest git root's `.agents/skills/<name>/`, `CODEX_HOME/skills/<name>/`, `~/.codex/skills/<name>/`, or `/etc/codex/skills/<name>/`.
+`metadata.skillCalls` is a heuristic. The Codex SDK does not expose a first-class skill invocation event here, so Promptfoo derives candidates from successful shell commands that directly reference `SKILL.md` files under `.agents/skills/<name>/`, absolute `working_dir/.agents/skills/<name>/` paths, the nearest git root's `.agents/skills/<name>/`, `CODEX_HOME/skills/<name>/`, `~/.codex/skills/<name>/`, or `/etc/codex/skills/<name>/`.
 
 Wildcard paths such as `.agents/skills/*/SKILL.md` are ignored, and absolute `.agents/...` paths outside the active repo are ignored. `metadata.attemptedSkillCalls` is emitted only when promptfoo sees more candidate `SKILL.md` paths than confirmed successful reads; because this is heuristic metadata, attempted and successful lists can overlap when a skill path is retried.
 
 :::
 
-For reproducible CI runs, use `cli_env.CODEX_HOME` to point Codex at a project-local home directory. That isolates the eval from any personal Codex configuration or user-level skills on the machine.
+For CI, point `cli_env.CODEX_HOME` at a fresh, controlled directory to separate Codex configuration and login state. This does not create an OS sandbox or prevent access outside that directory.
 
 For ChatGPT-login runs, that project-local `CODEX_HOME` must already contain auth state. The checked-in sample fixture intentionally does not, so either run those examples with an API key or set `CODEX_HOME_OVERRIDE="$HOME/.codex"` when you want to reuse your local Codex login.
 
-Promptfoo also enriches traced Codex command spans with `promptfoo.skill.*` attributes when it detects skill reads. That makes it easier to debug routing in OTEL backends while keeping the main eval assertion surface on `skill-used`.
+Traced command spans may include `promptfoo.skill.*` attributes derived from the same command-text heuristic. Inspect native command outcomes and the fixture result separately; neither a path mention nor an output marker establishes universal skill-use coverage.
 
 To trace what Codex does inside a skill, enable `deep_tracing` on the provider and root-level OTLP tracing in your config. That lets you assert on traced shell commands, MCP tool calls, search steps, and reasoning with the standard trace and trajectory assertions:
 
@@ -778,8 +776,6 @@ tests:
           type: command
           pattern: '*token-skill/SKILL.md*'
           min: 1
-      - type: skill-used
-        value: token-skill
 
 tracing:
   enabled: true
@@ -804,7 +800,7 @@ providers:
       codex_path_override: /custom/path/to/codex
 ```
 
-Before each turn, promptfoo runs the custom binary as `exec --experimental-json --version` with a 10-second hard timeout. The probe receives the same prepared `cli_env` and inherited process environment as the real SDK spawn, except API credentials and per-turn tracing identifiers are removed. Its reported version must exactly match the CLI version pinned by `node_modules/@openai/codex-sdk/package.json` in `dependencies["@openai/codex"]`.
+Before each turn, promptfoo runs the custom binary as `exec --experimental-json --version` with a 10-second hard timeout. The probe receives the same prepared `cli_env` and inherited process environment as the real SDK spawn, except `CODEX_API_KEY`, `OPENAI_API_KEY`, and per-turn tracing identifiers are removed. Other forwarded credentials, including AWS access keys, session tokens, and Bedrock bearer tokens, remain available to the custom binary during the probe; use only a trusted binary. Its reported version must exactly match the CLI version pinned by `node_modules/@openai/codex-sdk/package.json` in `dependencies["@openai/codex"]`.
 
 If you intentionally use a schema-compatible fork or a different CLI version, you can accept that compatibility risk explicitly:
 
@@ -992,7 +988,7 @@ Choose based on your use case:
 See the [examples directory](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-codex-sdk) for complete implementations:
 
 - [Basic usage](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-codex-sdk/basic) - Simple code generation
-- [Skills testing](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-codex-sdk/skills) - Evaluate local Codex skills with `skill-used` and traced skill evidence
+- [Skills testing](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-codex-sdk/skills) - Compare a local skill fixture’s output and traced command candidates
 - [Thread persistence](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-codex-sdk/thread-persistence) - Reuse one prompt-template thread across multiple tests
 - [Sandbox enforcement](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-codex-sdk/sandbox) - Verify `read-only` mode blocks writes in a sample workspace
 - [Amazon Bedrock](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-codex-sdk/bedrock) - Run Codex with a Bedrock model and a regional Bedrock API key
@@ -1035,11 +1031,11 @@ npm run local -- eval \
 
 Expected outcomes:
 
-- The skill evals should return `CERULEAN-FALCON-SKILL` and include `response.metadata.skillCalls`.
+- The skill fixture checks for `CERULEAN-FALCON-SKILL`; that output marker and any command-derived metadata are limited evidence, not proof of a skill invocation.
 - The thread-persistence eval should return `STORED` on the first row, `BLUE-OTTER-19` on the second row, and reuse one `sessionId`.
 - The sandbox eval should report that `hello.txt` could not be created, and `examples/openai-codex-sdk/sandbox/sample-workspace/hello.txt` should not exist after the run.
 
-For API-key-backed skill runs that avoid personal Codex config, set `CODEX_HOME_OVERRIDE="$PWD/examples/openai-codex-sdk/skills/sample-codex-home"` and provide `OPENAI_API_KEY` or `CODEX_API_KEY`.
+Use synthetic fixtures for verbose or deep-traced runs; the SDK provider can log final output at debug level. For API-key-backed skill runs that avoid personal Codex config, set `CODEX_HOME_OVERRIDE="$PWD/examples/openai-codex-sdk/skills/sample-codex-home"` and provide `OPENAI_API_KEY` or `CODEX_API_KEY`.
 
 ## See Also
 

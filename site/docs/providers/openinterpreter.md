@@ -1,6 +1,6 @@
 ---
 title: Open Interpreter
-description: Evaluate the Rust Open Interpreter app-server with isolated workspaces, deterministic approvals, configurable backends, and structured inputs.
+description: Configure the Rust Open Interpreter app-server as a Promptfoo provider, including disposable workspaces, requested safety policies, backends, and outputs.
 ---
 
 # Open Interpreter
@@ -9,12 +9,14 @@ The Open Interpreter provider runs the Rust `interpreter app-server` locally thr
 
 ## Installation and Quick Start
 
-Install the CLI separately, make its executable available, and set the credential required by the selected backend:
+Install a reviewed, pinned Rust Open Interpreter release using the publisher's installation instructions. Do not pipe an unreviewed remote installer directly into a shell. Make `interpreter` available on `PATH`, check its version, then configure the credential for the chosen backend. The backend can receive prompts, selected files, and tool context.
+
+Create a disposable synthetic fixture before running the configuration:
 
 ```bash
-curl -fsSL https://www.openinterpreter.com/install | sh
 interpreter --version
-export OPENAI_API_KEY=your_api_key_here
+mkdir -p workspace
+printf '%s\n' 'This project is a synthetic fixture.' > workspace/README.md
 ```
 
 The provider accepts `openinterpreter` and `openinterpreter:<model>`. The optional model suffix takes precedence over `config.model`.
@@ -40,19 +42,19 @@ tests:
         value: project
 ```
 
-The example workspace is intentionally not a Git repository, so `skip_git_repo_check: true` is required. Run the eval with fresh results and export them for inspection:
+The example workspace is intentionally not a Git repository, so `skip_git_repo_check: true` is required. Set `OPENAI_API_KEY` in the environment, then run:
 
 ```bash
-npx promptfoo@latest eval -c promptfooconfig.yaml --no-cache -o output.json
+npx promptfoo@latest eval -c promptfooconfig.yaml --no-cache --no-share
 ```
 
 ## Safety Defaults
 
-Open Interpreter can run commands and change files. Promptfoo uses an isolated home and, when `working_dir` is omitted, a separate empty temporary workspace for every row. Temporary workspaces and child processes are removed after each row; the temporary home is removed at the end of the eval.
+Open Interpreter can run commands and change files. A successful read does not test whether write restrictions are enforced. Promptfoo uses a separate temporary home and, when `working_dir` is omitted, a separate empty temporary workspace for every row. Temporary workspaces and child processes are removed after each row; the temporary home is removed at the end of the eval.
 
 | Setting               | Default     | Effect                                                                |
 | --------------------- | ----------- | --------------------------------------------------------------------- |
-| `sandbox_mode`        | `read-only` | Prevents writes from the agent runtime.                               |
+| `sandbox_mode`        | `read-only` | Requests the runtime's read-only policy.                              |
 | `approval_policy`     | `untrusted` | Requests approval for commands outside the trusted set.               |
 | `ephemeral`           | `true`      | Keeps new runtime threads ephemeral.                                  |
 | `reuse_server`        | `false`     | Starts a fresh app-server process for each row.                       |

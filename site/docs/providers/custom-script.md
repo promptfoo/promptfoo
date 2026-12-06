@@ -1,47 +1,47 @@
 ---
 sidebar_label: Custom Scripts
-description: Configure custom shell commands and scripts as LLM providers to test chains, Python frameworks, and unsupported APIs with promptfoo's testing framework
+description: 'Run a trusted local executable as a Promptfoo provider, pass its prompt and JSON context as arguments, and use stdout as the target response for grading.'
 ---
 
 # Custom Scripts
 
-You may use any shell command as an API provider. This is particularly useful when you want to use a language or framework that is not directly supported by promptfoo.
+An `exec:` provider launches a trusted executable locally with the permissions and environment of the Promptfoo process. It passes the rendered prompt and configuration as command-line arguments, which may be visible to other local processes. It does not run in a sandbox.
 
-While Script Providers are particularly useful for evaluating chains, they can generally be used to test your prompts if they are implemented in Python or some other language.
+:::warning
 
-:::tip
-**Python users**: there is a dedicated [`python` provider](/docs/providers/python) that you may find easier to use.
-
-**Javascript users**: see how to implement [`ApiProvider`](/docs/providers/custom-api).
-:::
-
-To use a script provider, you need to create an executable that takes a prompt as its first argument and returns the result of the API call. The script should be able to be invoked from the command line.
-
-:::note Structured provider responses
-
-An `exec:` provider treats standard output as the response `output`, even when the script prints JSON. It cannot populate top-level fields such as `guardrails`. Use the [Python](/docs/providers/python#implementing-guardrails), [Ruby](/docs/providers/ruby#implementing-guardrails), [JavaScript](/docs/providers/custom-api#guardrail-responses), or [HTTP](/docs/providers/http#guardrails-support) provider when an assertion needs a normalized guardrail response.
+Custom scripts are trusted local code. Review the executable, its inputs, permissions, logs, and stored results before running it. Disable caching when results should not be reused.
 
 :::
 
-Your script receives three arguments:
+Create a local fixture:
 
-1. **prompt** - The rendered prompt string
-2. **options** - JSON string with provider configuration
-3. **context** - JSON string with test case variables, metadata, and evaluation info (see [Python provider context](/docs/providers/python#the-context-parameter) for the full structure)
+```python title="echo_provider.py"
+import sys
 
-Here is an example of how to use a script provider:
+print(sys.argv[1])
+```
 
-```yaml
+```yaml title="promptfooconfig.yaml"
+prompts:
+  - hello
 providers:
-  - 'exec: python chain.py'
+  - 'exec:python3 echo_provider.py'
+tests:
+  - assert:
+      - type: equals
+        value: hello
 ```
 
-Or in the CLI:
+From the directory containing both files, run:
 
+```bash
+npx promptfoo@latest eval --no-cache --no-share
 ```
-promptfoo eval -p prompt1.txt prompt2.txt -o results.csv  -v vars.csv -r 'exec: python chain.py'
-```
 
-In the above example, `chain.py` is a Python script that takes a prompt as an argument, executes an LLM chain, and outputs the result.
+The executable receives three arguments after its configured command arguments:
 
-For a more in-depth example of a script provider, see the [LLM Chain](/docs/configuration/testing-llm-chains#using-a-script-provider) example.
+1. The rendered prompt.
+2. JSON-encoded provider options.
+3. JSON-encoded evaluation context, including test variables and metadata.
+
+`exec:` uses the executable's stdout as `output`, even if stdout contains JSON. It cannot populate structured response fields such as `guardrails` or measured usage. Use a [Python](/docs/providers/python), [Ruby](/docs/providers/ruby), [JavaScript](/docs/providers/custom-api), or [HTTP](/docs/providers/http) provider when the assertion needs a structured `ProviderResponse`.

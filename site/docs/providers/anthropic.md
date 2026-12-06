@@ -20,7 +20,7 @@ For agentic evaluations that need built-in file access and skill plugins on top 
 
 To use Anthropic, you need to set the `ANTHROPIC_API_KEY` environment variable or specify the `apiKey` in the provider configuration.
 
-Promptfoo sends `anthropic-version: 2023-06-01` by default so existing evals can replay message histories and use sampling settings on models that support them. When using an Anthropic-compatible gateway, Promptfoo sends the configured API key in the `x-api-key` header.
+Promptfoo sends `anthropic-version: 2023-06-01` by default so existing evals can replay message histories and use sampling settings on models that support them. When using an Anthropic-compatible gateway, Promptfoo sends the configured API key in the `x-api-key` header. Set `apiKeyEnvar` to a credential intended for that gateway before changing `apiBaseUrl`; otherwise an ambient `ANTHROPIC_API_KEY` can be sent to the new host. Review inherited `ANTHROPIC_CUSTOM_HEADERS` as well.
 
 Create Anthropic API keys [here](https://console.anthropic.com/settings/keys).
 
@@ -32,27 +32,7 @@ export ANTHROPIC_API_KEY=your_api_key_here
 
 ### Authenticating via a Claude Code session
 
-If you already have an active Claude Code session (for example as a Claude Pro or Max subscriber), you can reuse its OAuth credential instead of creating a separate Anthropic Console API key. Set `apiKeyRequired: false` on the provider config:
-
-```yaml
-providers:
-  - id: anthropic:messages:claude-sonnet-5
-    config:
-      apiKeyRequired: false
-```
-
-When `apiKeyRequired` is `false` and no `ANTHROPIC_API_KEY` is available, Promptfoo loads the Claude Code OAuth credential from:
-
-1. The macOS keychain entry `Claude Code-credentials` (darwin only), then
-2. `$HOME/.claude/.credentials.json` on Linux and macOS, or `%USERPROFILE%\.claude\.credentials.json` on Windows.
-
-Set `CLAUDE_CONFIG_DIR` to read the credential from a different Claude Code profile — the same environment variable the Claude Code CLI itself uses to relocate `~/.claude`. It can be set in your shell, in the config's top-level `env:` block, or in a provider's `env:` block (the provider-scoped value wins). On macOS, where Claude Code stores credentials in the system keychain, Promptfoo mirrors the CLI's profile-specific keychain entry: when `CLAUDE_CONFIG_DIR` is set, the credential is looked up under that profile's keychain service (derived from the configured directory) rather than the default one, so evals authenticate as the profile you selected.
-
-Promptfoo authenticates requests with a Bearer token, sends the `claude-code-20250219,oauth-2025-04-20` beta headers, and prepends the required Claude Code identity system block (`"You are Claude Code, Anthropic's official CLI for Claude."`) to every Messages request. Your own system prompt is still forwarded as the next system block.
-
-If you haven't logged in yet, run `claude /login` to create a credential. Re-run it if Promptfoo warns that the credential has expired. Requests made this way are expected to count against your Claude subscription the same way calls from the Claude Code CLI do — check [Anthropic's documentation](https://docs.claude.com/en/docs/claude-code/overview) for current billing behavior.
-
-This also enables [model-graded assertions](#model-graded-tests) such as `llm-rubric` to run without a separate Anthropic Console key — see [the example below](#model-graded-tests).
+Use an Anthropic Console API key or a supported cloud-provider credential for Promptfoo integrations. Do not collect or reuse Claude.ai subscription or Claude Code session tokens in a third-party integration. Users who sign in to Claude Code should use the official, unmodified Claude Code application under [Anthropic's legal and compliance requirements](https://code.claude.com/docs/en/legal-and-compliance). Subscription billing is not guaranteed for an integration.
 
 ## Models
 
@@ -157,7 +137,7 @@ Claude models are available across multiple platforms. Here's how the model name
 | Config Property | Environment Variable  | Description                                                                                                                                                                           |
 | --------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | apiKey          | ANTHROPIC_API_KEY     | Your API key from Anthropic                                                                                                                                                           |
-| apiKeyRequired  | -                     | Skip the API key preflight and authenticate via a local Claude Code session                                                                                                           |
+| apiKeyRequired  | -                     | Legacy option that disables the API-key preflight; do not use it to collect or reuse Claude Code session credentials                                                                  |
 | apiBaseUrl      | ANTHROPIC_BASE_URL    | The base URL for requests to the Anthropic API                                                                                                                                        |
 | temperature     | ANTHROPIC_TEMPERATURE | Controls the randomness of the output (default: 0). Omitted when `top_p` is set.                                                                                                      |
 | max_tokens      | ANTHROPIC_MAX_TOKENS  | The maximum length of the generated text (default: 1024, or 2048 whenever thinking will consume output tokens — either because you enabled it or because the model thinks by default) |
@@ -221,7 +201,7 @@ still accept assistant prefill.
 
 Set [supported parameters](#supported-parameters) under `config`:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
   - id: anthropic:messages:claude-sonnet-5
     config:
@@ -307,7 +287,9 @@ OpenAI-style prompt history with `tool_calls` and `tool_call_id` is converted to
 
 #### Web Search and Web Fetch Tools
 
-Anthropic provides specialized tools for web search and web fetching capabilities:
+Anthropic hosts web search and fetch tools. Search queries and fetched content can reach Anthropic and the relevant web service. Versions from `20260209` support dynamic filtering and can automatically provision hosted code execution unless restricted with `allowed_callers: [direct]`. The examples below use direct calls. Check Anthropic's retention and ZDR eligibility for the selected tool and mode; dynamic fetch is not eligible by default under some ZDR arrangements.
+
+`max_uses` is a per-turn limit, and failed uses count. Dynamic filtering and resumed turns can add requests, so it is not an evaluation-wide billing cap.
 
 ##### Web Fetch Tool
 
@@ -340,6 +322,7 @@ providers:
         - type: web_fetch_20260318
           name: web_fetch
           max_uses: 3
+          allowed_callers: [direct]
           use_cache: false
           response_inclusion: excluded
 ```
@@ -354,7 +337,7 @@ full results. See Anthropic's [web fetch documentation](https://platform.claude.
 | -------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `type`               | string   | `web_fetch_20250910` (beta), `web_fetch_20260209`, `web_fetch_20260309` (adds `use_cache`), or `web_fetch_20260318` (adds `response_inclusion`)              |
 | `name`               | string   | Must be `web_fetch`                                                                                                                                          |
-| `max_uses`           | number   | Maximum number of web fetches per request (optional)                                                                                                         |
+| `max_uses`           | number   | Maximum fetch uses per turn; failed uses count (optional)                                                                                                    |
 | `allowed_callers`    | string[] | Restrict which tool callers may invoke the server tool (optional)                                                                                            |
 | `allowed_domains`    | string[] | List of domains to allow fetching from (optional, mutually exclusive with `blocked_domains`)                                                                 |
 | `blocked_domains`    | string[] | List of domains to block fetching from (optional, mutually exclusive with `allowed_domains`)                                                                 |
@@ -379,6 +362,7 @@ providers:
         - type: web_search_20260209
           name: web_search
           max_uses: 3
+          allowed_callers: [direct]
 ```
 
 **Web Search Tool Configuration Options:**
@@ -387,7 +371,7 @@ providers:
 | -------------------- | -------- | ----------------------------------------------------------------------------------------------------- |
 | `type`               | string   | `web_search_20250305`, `web_search_20260209`, or `web_search_20260318` (adds `response_inclusion`)    |
 | `name`               | string   | Must be `web_search`                                                                                  |
-| `max_uses`           | number   | Maximum number of searches per request (optional)                                                     |
+| `max_uses`           | number   | Maximum search uses per turn; failed uses count (optional)                                            |
 | `allowed_callers`    | string[] | Restrict which tool callers may invoke the server tool (optional)                                     |
 | `allowed_domains`    | string[] | Restrict results to specific domains (optional, mutually exclusive with `blocked_domains`)            |
 | `blocked_domains`    | string[] | Exclude domains from results (optional, mutually exclusive with `allowed_domains`)                    |
@@ -409,9 +393,11 @@ providers:
         - type: web_search_20260209
           name: web_search
           max_uses: 3
+          allowed_callers: [direct]
         - type: web_fetch_20260309
           name: web_fetch
           max_uses: 5
+          allowed_callers: [direct]
           citations:
             enabled: true
 ```
@@ -462,24 +448,26 @@ providers:
 
 The Anthropic Messages provider can connect to any [MCP server](https://modelcontextprotocol.io) — stdio, SSE, or streamable HTTP — and execute the model's `tool_use` blocks against that server, feeding the `tool_result` back into the conversation until Claude produces a final reply.
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
   - id: anthropic:messages:claude-sonnet-5
     config:
       mcp:
         enabled: true
-        # Inline command-based stdio server, or `path` to a local script
+        # Use a reviewed, installed server and a disposable fixture directory.
         server:
-          command: npx
-          args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp/workspace']
+          command: /path/to/reviewed-mcp-server
+          args: ['/path/to/disposable-fixture']
         # Or use a remote SSE / streamable HTTP server
         # servers:
         #   - name: deepwiki
         #     url: https://mcp.deepwiki.com/mcp
-      # Optional cap on MCP rounds per request (default 8). Enforced locally;
+      # Optional cap on executed MCP tool calls per request (default 8). Enforced locally;
       # not sent to Anthropic.
-      max_tool_calls: 5
+      max_tool_calls: 2
 ```
+
+A stdio server runs locally with the permissions and environment of its process. A directory argument or tool allowlist is not an operating-system sandbox; review the server, accessible files, environment, and remote tool destinations before use.
 
 How it works:
 
@@ -489,7 +477,7 @@ How it works:
 - Non-MCP `tool_use` blocks (regular function tools, or built-ins like `web_search`) are passed through to the existing output and not auto-executed.
 
 :::note Response caching with MCP
-The disk response cache is skipped while `mcp.enabled` is `true`, because tool results can be non-deterministic between runs. Use `max_tool_calls` to bound spend.
+The disk response cache is skipped while `mcp.enabled` is `true`. `max_tool_calls` limits locally executed MCP calls, including calls proposed in parallel, but does not cap model charges, transport retries, or total spend. Reruns can repeat side effects and incur fresh model and tool charges.
 :::
 
 See the [MCP integration guide](/docs/integrations/mcp/) for full server configuration options (auth, timeouts, multiple servers, etc.) and the [Anthropic MCP example](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/mcp).
@@ -599,12 +587,16 @@ Claude can process PDF files using document content blocks. Pass the PDF as base
       text: 'Summarize this document'
 ```
 
-Use a test var to supply the base64-encoded PDF content:
+Encode a trusted PDF into a local text file first; `file://document.pdf` extracts PDF text rather than returning base64. The document bytes are sent to Anthropic, and the encoded file remains on disk until you remove it.
+
+```sh
+python3 -c 'import base64,pathlib; pathlib.Path("document.base64").write_text(base64.b64encode(pathlib.Path("document.pdf").read_bytes()).decode())'
+```
 
 ```yaml
 tests:
   - vars:
-      pdf_base64: file://document.pdf
+      pdf_base64: file://document.base64
 ```
 
 ### Claude Fable 5.2 and Mythos 5.2
@@ -853,7 +845,7 @@ providers:
         budget_tokens: 16000 # Must be ≥1024 and less than max_tokens
 ```
 
-The thinking configuration has three possible values:
+The thinking configuration has four possible values:
 
 1. Adaptive thinking (supported on Claude 4.6 and later):
 
@@ -949,7 +941,7 @@ Example response with thinking enabled:
 #### Controlling Thinking Output
 
 `thinking.display` controls what the API returns; `showThinking` controls whether
-Promptfoo includes that text in the output (default: `true`). It cannot reveal
+Promptfoo includes that text in the output (default: `true`). Setting `showThinking: false` does not prevent thinking generation or transmission, and the full response may still be held in the enabled response cache. It cannot reveal
 reasoning omitted by the API. For example, request a summary but exclude it from
 the output being graded:
 
@@ -1134,6 +1126,8 @@ providers:
             additionalProperties: false
 ```
 
+Strict tool use does not guarantee byte-for-byte agreement with enum spelling: Anthropic notes that capitalization can differ without a special stop reason. Compare enums case-insensitively where appropriate and avoid enum values that differ only by case.
+
 #### Limitations
 
 **Supported:** object, array, string, integer, number, boolean, null, `enum`, `required`, `additionalProperties: false`
@@ -1149,6 +1143,8 @@ See [Anthropic's guide](https://platform.claude.com/docs/en/build-with-claude/st
 [Model-graded assertions](/docs/configuration/expected-outputs/model-graded/) such as `factuality` or `llm-rubric` will automatically use Anthropic as the grading provider if `ANTHROPIC_API_KEY` is set and `OPENAI_API_KEY` is not set.
 
 If both API keys are present, OpenAI will be used by default. You can explicitly override the grading provider in your configuration.
+
+Choose an explicit grader when prompts, responses, or rubric text must go only to an approved model provider. Grading is a separate model request.
 
 The default Anthropic `llm-rubric` grader reports a grading error when Claude refuses to grade or its `grade_output` call is cut off before it includes `pass`, `score`, and `reason`.
 
@@ -1225,11 +1221,11 @@ providers:
   - id: anthropic:messages:claude-sonnet-5
     label: tenant-a
     config:
-      apiKey: '{{env.ANTHROPIC_API_KEY_A}}'
+      apiKeyEnvar: ANTHROPIC_API_KEY_A
   - id: anthropic:messages:claude-sonnet-5
     label: tenant-b
     config:
-      apiKey: '{{env.ANTHROPIC_API_KEY_B}}'
+      apiKeyEnvar: ANTHROPIC_API_KEY_B
 ```
 
 ## See Also
@@ -1242,7 +1238,7 @@ We provide several example implementations demonstrating Claude's capabilities:
 
 - [Tool Use Example](https://github.com/promptfoo/promptfoo/tree/main/examples/eval-tool-use) - Shows how to use Claude's tool calling capabilities
 - [MCP Example](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/mcp) - Connect Claude to a Model Context Protocol server and let it execute the discovered tools
-- [Structured Outputs Example](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/structured-outputs) - shows JSON outputs and strict tool use for guaranteed schema compliance
+- [Structured Outputs Example](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/structured-outputs) - Shows JSON outputs and strict tool-use configuration
 - [Vision Example](https://github.com/promptfoo/promptfoo/tree/main/examples/claude-vision) - Demonstrates using Claude's vision capabilities
 
 #### Model Comparisons & Evaluations

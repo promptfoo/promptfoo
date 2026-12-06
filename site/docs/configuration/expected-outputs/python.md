@@ -1,12 +1,12 @@
 ---
 sidebar_position: 51
 sidebar_label: Python
-description: Write Python assertions to grade LLM outputs using custom logic, external APIs, or Python libraries. Return pass/fail results and scores from eval scripts.
+description: Write trusted inline or file-based Python assertions that return a verdict, numeric score, or structured grading result, and understand the execution boundary.
 ---
 
 # Python assertions
 
-The `python` assertion allows you to provide a custom Python function to validate the LLM output.
+Use `python` to grade an output with trusted Python code. Assertions run with the local Python process's privileges and can read files, use credentials, or make network requests. `--safe-mode` does not sandbox Python assertions.
 
 :::tip Python Overview
 
@@ -14,7 +14,7 @@ For an overview of all Python integrations (providers, assertions, test generato
 
 :::
 
-A variable named `output` is injected into the context. The function should return `true` if the output passes the assertion, and `false` otherwise. If the function returns a number, it will be treated as a score.
+Inline code receives `output` and `context`. Return a Python `True` or `False` verdict, a numeric score, or a structured grading result. A numeric score passes when it meets `threshold`; without a threshold, any positive number passes.
 
 Example:
 
@@ -24,12 +24,13 @@ assert:
     value: output[5:10] == 'Hello'
 ```
 
-You may also return a number, which will be treated as a score:
+Set a threshold when returning a numeric score:
 
 ```yaml
 assert:
   - type: python
-    value: math.log10(len(output)) * 10
+    value: min(len(output) / 100, 1)
+    threshold: 0.8
 ```
 
 ## Multiline functions
@@ -146,14 +147,11 @@ from typing import Any, Dict, TypedDict, Union
 
 # Default function name
 def get_assert(output: str, context) -> Union[bool, float, Dict[str, Any]]:
-    print('Prompt:', context['prompt'])
-    print('Vars', context['vars']['topic'])
-
-    # This return is an example GradingResult dict
+    # Return only the information needed to explain the grade.
     return {
-      'pass': True,
-      'score': 0.6,
-      'reason': 'Looks good to me',
+      'pass': len(output) > 10,
+      'score': float(len(output) > 10),
+      'reason': 'Checked output length',
     }
 
 # Custom function name

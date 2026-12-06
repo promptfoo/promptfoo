@@ -1,12 +1,12 @@
 ---
 title: Docker Model Runner
 sidebar_label: Docker Model Runner
-description: Run and evaluate AI models locally with Docker Model Runner for containerized testing, deployment, and benchmarking
+description: Configure Docker Model Runner as a Promptfoo chat, completion, or embedding target, verify installed models, and separate model pulls from local inference.
 ---
 
 # Docker Model Runner
 
-[Docker Model Runner](https://docs.docker.com/ai/model-runner/) lets you manage, run, and deploy AI models using Docker. Docker Model Runner pulls, runs, and serves large language models (LLMs) and other AI models directly from Docker Hub or any OCI-compliant registry.
+[Docker Model Runner](https://docs.docker.com/ai/model-runner/) serves models through a local OpenAI-compatible endpoint. Pulling model artifacts contacts Docker Hub or another configured registry; local inference does not by itself prevent telemetry, eval persistence, Cloud sharing, or requests from hosted graders.
 
 ## Quick Start
 
@@ -17,13 +17,20 @@ description: Run and evaluate AI models locally with Docker Model Runner for con
 docker model pull ai/llama3.2:3B-Q4_K_M
 ```
 
-3. Test your setup with working examples:
+3. Save and review a local config:
 
-```bash
-npx promptfoo@latest eval -c https://raw.githubusercontent.com/promptfoo/promptfoo/main/examples/integration-docker/basic/promptfooconfig.comparison.simple.yaml
+```yaml title="promptfooconfig.yaml"
+prompts:
+  - Reply with a short greeting.
+providers:
+  - docker:chat:ai/llama3.2:3B-Q4_K_M
+tests:
+  - assert:
+      - type: javascript
+        value: typeof output === 'string' && output.trim().length > 0
 ```
 
-For an eval comparing several models with `llm-rubric` and `similar` assertions , see https://raw.githubusercontent.com/promptfoo/promptfoo/main/examples/integration-docker/basic/promptfooconfig.comparison.advanced.yaml.
+Run `npx promptfoo@latest eval --no-share`. Each target call first checks the runner's model list, then sends the generation request; a cache hit may avoid generation. No hosted grader is configured. Review any externally supplied configuration locally before evaluating it, since Promptfoo configuration can execute extensions and load other resources.
 
 ## Models
 
@@ -69,7 +76,7 @@ Supported environment variables:
 - `DOCKER_MODEL_RUNNER_BASE_URL` - (optional) protocol, host name, and port. Defaults to `http://localhost:12434`. Set to `http://model-runner.docker.internal` when running within a container.
 - `DOCKER_MODEL_RUNNER_API_KEY` - (optional) api key that is passed as the Bearer token in the Authorization Header when calling the API. Defaults to `dmr` to satisfy OpenAI API validation (not used by Docker Model Runner).
 
-Standard OpenAI parameters are supported:
+The selected base URL receives the prompt and configured runner bearer token. Changing it can route both to another host; the shared adapter may also forward `OPENAI_ORGANIZATION`, so unset that variable unless deliberately intended. Promptfoo consumes a complete JSON response and does not expose streaming through this adapter. Standard OpenAI-compatible parameters include:
 
 | Parameter           | Description                                  |
 | ------------------- | -------------------------------------------- |
@@ -79,7 +86,6 @@ Standard OpenAI parameters are supported:
 | `frequency_penalty` | Penalizes frequent tokens                    |
 | `presence_penalty`  | Penalizes new tokens based on presence       |
 | `stop`              | Sequences where the API will stop generating |
-| `stream`            | Enable streaming responses                   |
 
 ## Notes
 

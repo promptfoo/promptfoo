@@ -61,17 +61,13 @@ To override the base URL (for example, when routing through a corporate proxy or
 providers:
   - id: nvidia:meta/llama-3.3-70b-instruct
     config:
-      apiBaseUrl: https://your-proxy.example.com/nvidia/v1
+      apiBaseUrl: https://nim-gateway.example.invalid/nvidia/v1
       apiKeyEnvar: CUSTOM_NVIDIA_KEY
 ```
 
-`NVIDIA_API_BASE_URL` applies the same override to every NVIDIA provider without editing each
-config. A `config.apiBaseUrl` takes precedence over it, and both take precedence over the default
-`https://integrate.api.nvidia.com/v1`.
+The placeholder above is intentionally nonresolving. Replace it only with a verified gateway and set `CUSTOM_NVIDIA_KEY` to a credential created for that destination. A missing named selector does not fall back to `NVIDIA_API_KEY`.
 
-```bash
-export NVIDIA_API_BASE_URL=https://your-proxy.example.com/nvidia/v1
-```
+`NVIDIA_API_BASE_URL` overrides the destination for every NVIDIA provider unless `config.apiBaseUrl` is set. If you change that environment variable without selecting a separate credential, the ambient NVIDIA key can be sent to the new host. Requests may follow redirects; use an operator-controlled destination and network policy.
 
 ## A few common models
 
@@ -82,7 +78,7 @@ long-lived config.
 
 ## Example
 
-A minimal eval comparing two NIM-hosted models. Uses deterministic assertions so the example runs end-to-end with only `NVIDIA_API_KEY` configured — `llm-rubric` would otherwise fall back to promptfoo's default OpenAI grader and require a separate `OPENAI_API_KEY`.
+This comparison makes two target requests on an uncached run, with no hosted judge. Run with `--no-share` to prevent automatic Cloud sharing. Uses deterministic assertions so the example runs end-to-end with only `NVIDIA_API_KEY` configured — `llm-rubric` would otherwise fall back to promptfoo's default OpenAI grader and require a separate `OPENAI_API_KEY`.
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json

@@ -5,7 +5,7 @@ description: Configure DeepSeek chat and reasoning models, thinking mode, and pr
 
 # DeepSeek
 
-[DeepSeek](https://platform.deepseek.com/) provides an OpenAI-compatible chat API. The provider accepts [OpenAI chat options](/docs/providers/openai/); DeepSeek determines which options each model supports.
+[DeepSeek](https://platform.deepseek.com/) provides an OpenAI-compatible chat API. The shared adapter can forward ambient `OPENAI_ORGANIZATION` to DeepSeek; unset it unless deliberately required. DeepSeek receives the submitted prompt and any enabled reasoning context. The provider accepts [OpenAI chat options](/docs/providers/openai/); DeepSeek determines which options each model supports.
 
 ## Setup
 

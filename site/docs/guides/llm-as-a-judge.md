@@ -21,16 +21,13 @@ sidebar_position: 5
 
 # LLM as a Judge
 
-Use LLM as a judge when exact-match tests are too brittle for open-ended output: helpfulness,
-tone, factuality, safety, RAG faithfulness, or preference between two answers. This guide shows
-runnable Promptfoo configs for `llm-rubric`, `g-eval`, `factuality`, `select-best`, multi-judge
-voting, and injection-safe judge prompts.
+Use an LLM judge to apply a rubric to open-ended output when exact matching would miss acceptable answers. A judge can assess tone, consistency with a reference, or preference between candidates, but its verdict is fallible and candidate text can influence it. Calibrate against labeled cases before using the result as a gate.
 
 :::tip TL;DR
 
 1. Start with `llm-rubric` and one clear pass/fail criterion
 2. Use scoring anchors only when you need trend data, not just a release gate
-3. Calibrate the judge on labeled pass/fail examples before trusting it in CI
+3. Calibrate on labeled development cases and validate once on a separate holdout
 4. Treat candidate output as untrusted input to the judge
 
 :::
@@ -69,7 +66,7 @@ tests:
 Run it:
 
 ```bash
-npx promptfoo eval --no-cache -o results.json
+npx promptfoo eval --no-cache --no-share -o results.json
 npx promptfoo view
 ```
 
@@ -753,8 +750,7 @@ Return pass=true if the answer meets the criteria, otherwise pass=false.
 ### Step 4: Run and measure agreement
 
 ```bash
-npx promptfoo eval -c eval/promptfooconfig.yaml -o results.json --no-cache
-npx promptfoo view
+npx promptfoo eval -c eval/promptfooconfig.yaml --filter-metadata split=golden -o golden-results.json --no-cache --no-share
 ```
 
 Inspect the exported JSON to compare human labels against judge results:
@@ -768,7 +764,7 @@ jq -r '.results.results[] |
     then "not judged"
     elif .gradingResult.pass then "pass"
     else "fail" end) as $judgment |
-  [.metadata.expected_label, $judgment] | @tsv' results.json
+  [.metadata.expected_label, $judgment] | @tsv' golden-results.json
 ```
 
 For example, a run with two valid judgments and one error would show:
@@ -781,19 +777,19 @@ fail    not judged
 
 Here, `failureReason: 2` denotes an execution error ([`ResultFailureReason.ERROR`](https://github.com/promptfoo/promptfoo/blob/6fb013584d2f0e4a2e9b7848feff2e6110420aae/src/types/index.ts#L380-L387)); `metadata.graderError` marks a grader failure. Missing verdicts are also not judged. Exclude these rows from agreement calculations and report their count alongside the number of judged rows. This example uses one rubric assertion per row; with multiple assertions, compare the relevant assertion's verdict rather than the aggregate result.
 
-Refine rubric wording until agreement is >90%.
+Tune the rubric using only the golden development rows. Choose an agreement target based on the cost of false passes and false failures; report the sample size and unjudged count alongside it.
 
 ### Step 5: Validate on the holdout set
 
 Run against holdout examples (that you never tuned on) to check for overfitting:
 
 ```bash
-npx promptfoo eval -c eval/promptfooconfig.yaml --filter-metadata split=holdout -o holdout-results.json --no-cache
+npx promptfoo eval -c eval/promptfooconfig.yaml --filter-metadata split=holdout -o holdout-results.json --no-cache --no-share
 ```
 
 Apply the jq command from [Step 4](#step-4-run-and-measure-agreement) to `holdout-results.json` as well. Calculate agreement only among judged rows, and report judged and unjudged counts separately for both the development and holdout sets.
 
-If holdout agreement is significantly lower than development agreement, your rubric is overfit.
+Lower holdout agreement can indicate overfitting or a difference between the two samples. Inspect the cases and uncertainty before drawing a conclusion; do not tune on that holdout and continue calling it independent.
 
 ### Step 6: Lock and monitor for drift
 

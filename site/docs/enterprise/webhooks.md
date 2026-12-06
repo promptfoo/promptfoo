@@ -5,11 +5,11 @@ description: Integrate real-time issue notifications with external systems using
 
 # Webhook Integration
 
-[Promptfoo Enterprise](/docs/enterprise/) provides webhooks to notify external systems when security vulnerabilities (issues) are created or updated.
+[Promptfoo Enterprise](/docs/enterprise/) can send issue events to a webhook endpoint you control. Payloads include issue details and can contain sensitive findings; verify the destination and restrict access and retention before enabling delivery.
 
 ## What is an Issue?
 
-An "issue" in Promptfoo Enterprise refers to a **security vulnerability** or weakness detected during AI security testing. Issues are created when red team plugins identify potential security risks such as prompt injections, data leaks, harmful content generation, or other AI-specific vulnerabilities.
+An issue records a potential weakness found during testing. Its status and severity support triage; they do not by themselves verify exploitability or impact.
 
 ## Event Types
 
@@ -35,7 +35,7 @@ Content-Type: application/json
 Authorization: Bearer YOUR_API_TOKEN
 
 {
-  "url": "<https://your-webhook-endpoint.com/callback>",
+  "url": "https://webhook.example.invalid/callback",
   "name": "My SIEM Integration",
   "events": ["issue.created", "issue.status_changed"],
   "teamId": "optional-team-id",
@@ -66,14 +66,11 @@ Webhook payloads are sent as JSON and have the following structure:
       "createdAt": "2025-03-14T12:30:00Z",
       "updatedAt": "2025-03-14T12:30:00Z",
       "weakness": "display-name-of-plugin",
-      "history": [...]
+      "history": []
     },
-    "eventData": {
-      // Additional data specific to the event type
-    }
+    "eventData": {}
   }
 }
-
 ```
 
 For `issue.updated` events, the `eventData` field includes information about what changed:
@@ -83,18 +80,16 @@ For `issue.updated` events, the `eventData` field includes information about wha
   "event": "issue.updated",
   "timestamp": "2025-03-14T14:22:33Z",
   "data": {
-    "issue": {
-      // Complete issue data with the current state
-    },
+    "issue": {},
     "eventData": {
       "changes": ["status changed to fixed", "severity changed to low"]
     },
-    "userId": "user-123" // If the update was performed by a user
+    "userId": "user-123"
   }
 }
 ```
 
-Use this structure to:
+The empty `issue` object above stands in for the current issue data. `userId` is present when the update is attributed to a user. Event data lets a receiver:
 
 1. See the complete current state of the issue
 2. Understand what specific attributes changed
@@ -102,38 +97,55 @@ Use this structure to:
 
 ## Verifying Webhook Signatures
 
-To verify that a webhook is coming from Promptfoo Enterprise, the payload is signed using HMAC SHA-256. The signature is included in the `X-Promptfoo-Signature` header.
+Promptfoo signs the payload with HMAC SHA-256 and sends its hex signature in `X-Promptfoo-Signature`. Verify the exact request bytes before parsing JSON. Re-serializing a parsed object can change whitespace or key order and invalidate the signature.
 
 Here's an example of how to verify signatures in Node.js:
 
-```jsx
+```javascript
 const crypto = require('crypto');
+const express = require('express');
+const app = express();
 
-function verifyWebhookSignature(payload, signature, secret) {
-  const expectedSignature = crypto
-    .createHmac('sha256', secret)
-    .update(JSON.stringify(payload))
-    .digest('hex');
-
-  return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expectedSignature));
+function verifyWebhookSignature(rawBody, signature, secret) {
+  if (
+    !Buffer.isBuffer(rawBody) ||
+    typeof signature !== 'string' ||
+    !/^[0-9a-f]{64}$/i.test(signature) ||
+    !secret
+  )
+    return false;
+  const supplied = Buffer.from(signature, 'hex');
+  const expected = crypto.createHmac('sha256', secret).update(rawBody).digest();
+  return supplied.length === expected.length && crypto.timingSafeEqual(supplied, expected);
 }
 
-// In your webhook handler:
-app.post('/webhook-endpoint', (req, res) => {
-  const payload = req.body;
-  const signature = req.headers['x-promptfoo-signature'];
-  const webhookSecret = 'your-webhook-secret';
-
-  if (!verifyWebhookSignature(payload, signature, webhookSecret)) {
-    return res.status(401).send('Invalid signature');
-  }
-
-  // Process the webhook
-  console.log(`Received ${payload.event} event`);
-
-  res.status(200).send('Webhook received');
-});
+// Register this route before any app.use(express.json()) middleware.
+app.post(
+  '/webhook-endpoint',
+  express.raw({ type: 'application/json', limit: '1mb' }),
+  (req, res) => {
+    if (
+      !verifyWebhookSignature(
+        req.body,
+        req.get('X-Promptfoo-Signature'),
+        process.env.PROMPTFOO_WEBHOOK_SECRET,
+      )
+    ) {
+      return res.status(401).send('Invalid signature');
+    }
+    let payload;
+    try {
+      payload = JSON.parse(req.body.toString('utf8'));
+    } catch {
+      return res.status(400).send('Invalid JSON');
+    }
+    // Process payload without logging private issue contents.
+    return res.sendStatus(204);
+  },
+);
 ```
+
+Signature validation authenticates the body; it does not prevent replay. Apply your own event deduplication and delivery-time checks if your integration requires them.
 
 ## Example Integration Scenarios
 

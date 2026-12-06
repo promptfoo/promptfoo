@@ -1,57 +1,22 @@
 ---
 sidebar_label: Replicate
-description: "Deploy and run open-source AI models in the cloud using Replicate's scalable API for image, text, and audio generation"
+description: 'Call a model hosted on Replicate, configure model-specific prediction inputs, and handle temporary image URLs and downloaded files in Promptfoo evals.'
 ---
 
 # Replicate
 
-Replicate is an API for machine learning models. It currently hosts models like [Llama v2](https://replicate.com/replicate/llama70b-v2-chat), [Gemma](https://replicate.com/google-deepmind/gemma-7b-it), and [Mistral/Mixtral](https://replicate.com/mistralai).
+Send prompts to models hosted on Replicate. A prediction can involve a create request followed by polling; it may incur charges even if an evaluation later fails. Replicate receives the submitted prompt and model inputs. Results, prediction URLs, and downloaded files can persist separately in the eval database, cache, exports, or Cloud shares.
 
-:::info
-The Replicate provider in promptfoo uses direct HTTP requests to the Replicate API, so no additional SDK installation is required.
-:::
+The provider uses direct HTTP requests and does not require the Replicate SDK. Select a model from the current [Replicate catalog](https://replicate.com/explore), verify that its input schema accepts `prompt`, and pin a version when the model supports it. A version pin fixes the requested artifact, not the model's continued availability or deterministic output.
 
-To run a model, specify the Replicate model name and optionally the version:
-
+```text
+replicate:owner/model:version
+replicate:image:owner/model:version
 ```
-# With specific version (recommended for consistency)
-replicate:replicate/llama70b-v2-chat:e951f18578850b652510200860fc4ea62b3b16fac280f83ff32282f87bbd2e48
-
-# Without version (uses latest)
-replicate:meta/meta-llama-3-8b-instruct
-```
-
-:::tip
-For production use, always specify the version to ensure consistent results. You can find version IDs on the model's page on Replicate.
-:::
 
 ## Examples
 
-Here's an example of using Llama on Replicate. In the case of Llama, the version hash and everything under `config` is optional:
-
-```yaml
-providers:
-  - id: replicate:meta/llama-2-7b-chat
-    config:
-      temperature: 0.01
-      max_length: 1024
-      prompt:
-        prefix: '[INST] '
-        suffix: ' [/INST]'
-```
-
-Here's an example of using Gemma on Replicate. Note that unlike Llama, it does not have a default version, so we specify the model version:
-
-```yaml
-providers:
-  - id: replicate:google-deepmind/gemma-7b-it:2790a695e5dcae15506138cc4718d1106d0d475e6dca4b1d43f42414647993d5
-    config:
-      temperature: 0.01
-      max_new_tokens: 1024
-      prompt:
-        prefix: "<start_of_turn>user\n"
-        suffix: "<end_of_turn>\n<start_of_turn>model"
-```
+For a bounded image example with a local URL check, see [Replicate image generation](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-replicate/image-generation). For a text model, configure only input parameters supported by its current prediction schema. The adapter supplies the prompt under the `prompt` key.
 
 ## Configuration
 
@@ -96,24 +61,25 @@ Supported environment variables:
 
 ## Images
 
-Image generators such as SDXL can be used like so:
+Request one image from a model whose schema accepts these settings:
 
 ```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
-  - 'Generate an image: {{subject}}'
-
+  - Four flat color quadrants, red top left, blue top right, green bottom left, yellow bottom right.
 providers:
-  - id: replicate:image:stability-ai/sdxl:7762fd07cf82c948538e41f63f77d685e02b063e37e496e96eefd46c929f9bdc
+  - id: replicate:image:black-forest-labs/flux-1.1-pro
     config:
-      width: 768
-      height: 768
-      num_inference_steps: 50
-
+      width: 1024
+      height: 1024
+      aspect_ratio: custom
+      output_format: png
 tests:
-  - vars:
-      subject: fruit loops
+  - assert:
+      - type: javascript
+        value: typeof output === 'string' && output.trim().length > 0
 ```
+
+Set `REPLICATE_API_TOKEN` in the environment and run `npx promptfoo@latest eval --no-share`. A nonblank output checks only that the adapter returned a string; use the linked image example to validate the delivery URL or downloaded media. Polling and retries can add HTTP requests.
 
 ## Supported Parameters for Images
 
@@ -137,93 +103,13 @@ Supported environment variables for images:
 - `REPLICATE_API_KEY` - An alternative to `REPLICATE_API_TOKEN` for your API key.
 
 :::warning
-**Important:** Replicate image URLs are temporary and typically expire after 24 hours. If you need to preserve generated images, download them immediately or use the automated download hook described below.
+
+Replicate normally removes files from API-created predictions after one hour. See its [data retention documentation](https://replicate.com/docs/topics/predictions/data-retention) for the current policy. A URL returned in an eval result may stop working while copies you download remain on disk.
+
 :::
 
 ## Downloading Generated Images
 
-Since Replicate image URLs expire, you may want to automatically download and save images during evaluation. You can use an `afterEach` hook for this purpose:
+Use the maintained [image-download example](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-replicate/image-generation), including its paired `save-images.cjs` and `image-url.cjs` helpers, rather than copying a URL-substring check. The `afterEach` hook accepts a complete Markdown image URL only for HTTPS `replicate.delivery` or its subdomains, rejects redirects, caps downloads at 10 MiB, checks the media type and signature, and writes an opaque filename. It sends no API token with the download.
 
-Create a file `save-images.js`:
-
-```javascript
-const fs = require('fs');
-const path = require('path');
-
-// For Node >= 20, fetch is available globally
-const { fetch } = globalThis;
-
-/**
- * Downloads and saves Replicate generated images after each test
- */
-module.exports = {
-  async hook(hookName, context) {
-    // Only run for afterEach hook and when we have an output
-    if (hookName !== 'afterEach') {
-      return;
-    }
-
-    // Extract URL from markdown image format
-    const output = context.result?.response?.output;
-    if (!output || typeof output !== 'string') {
-      return;
-    }
-
-    const match = output.match(/!\[.*?\]\((.*?)\)/);
-    const imageUrl = match?.[1];
-    if (!imageUrl || !imageUrl.includes('replicate.delivery')) {
-      return;
-    }
-
-    try {
-      // Create images directory if it doesn't exist
-      const imagesDir = path.join(__dirname, 'images');
-      await fs.promises.mkdir(imagesDir, { recursive: true });
-
-      // Generate filename from test description and timestamp
-      const testDesc = context.test.description || 'unnamed';
-      const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const sanitizedName = testDesc
-        .replace(/[^a-z0-9\s-]/gi, '')
-        .trim()
-        .replace(/\s+/g, '-')
-        .toLowerCase();
-      const filename = `${sanitizedName}-${timestamp}.png`;
-      const filepath = path.join(imagesDir, filename);
-
-      // Download and save the image
-      const response = await fetch(imageUrl);
-      if (!response.ok) {
-        throw new Error(`HTTP error: ${response.status}`);
-      }
-
-      const buffer = await response.arrayBuffer();
-      await fs.promises.writeFile(filepath, Buffer.from(buffer));
-
-      console.log(`✓ Saved image: ${filename}`);
-    } catch (error) {
-      console.error(`❌ Failed to save image: ${error.message}`);
-    }
-  },
-};
-```
-
-Then reference it in your promptfoo configuration:
-
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-extensions:
-  - file://save-images.js:hook
-
-prompts:
-  - 'Generate an image: {{subject}}'
-
-providers:
-  - replicate:image:black-forest-labs/flux-dev
-
-tests:
-  - vars:
-      subject: a beautiful sunset over mountains
-```
-
-This hook will automatically download all generated images to an `images/` directory with descriptive filenames based on the test description and timestamp.
+The hook creates files in its own `images/` directory. `--no-write` controls the eval database and does not suppress these files; review and remove them separately. Run with `--no-share` when the results must not be shared automatically with Cloud.

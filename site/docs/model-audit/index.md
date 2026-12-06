@@ -1,6 +1,6 @@
 ---
 title: ModelAudit - Static Security Scanner for ML Models
-description: Scan AI/ML models for security vulnerabilities, malicious code, and backdoors. Supports PyTorch, TensorFlow, ONNX, Keras, and 30+ model formats.
+description: Inspect model files for suspicious structure, serialization, code references, and other static findings; review scanner limits, local storage, and sharing.
 keywords:
   [
     model security,
@@ -20,19 +20,23 @@ sidebar_position: 1
 
 ## Overview
 
-ModelAudit is a lightweight static security scanner for machine learning models accessible through Promptfoo. It scans AI/ML models for potential security risks before deployment.
+`promptfoo scan-model` runs the separately installed ModelAudit scanner on model artifacts. Static checks flag structures or patterns that may warrant review; they do not prove malicious intent, absence of threats, or safety when a model is loaded. Remote artifacts must be fetched before their bytes can be inspected.
 
-Promptfoo provides a wrapper command `promptfoo scan-model` that integrates ModelAudit scanning capabilities.
+:::warning Scanner trust boundary
 
-![example model scan results](/img/docs/modelaudit/modelaudit-result.png)
+ModelAudit is not a sandbox. Its parsers run with the scanner process's OS privileges, and optional unsafe or trusted-loader paths can deserialize model content. Scan untrusted artifacts in a restricted environment. Reports can contain sensitive metadata or embedded secrets; Cloud-enabled scans share results by default unless you pass `--no-share`. ModelAudit may also have its own telemetry or remote-source behavior, separate from Promptfoo settings.
+
+:::
+
+![Historical ModelAudit scan result with findings listed by severity](/img/docs/modelaudit/modelaudit-result.png)
 
 Promptfoo also includes a UI that allows you to set up a scan:
 
-![model scan](/img/docs/modelaudit/model-audit-setup.png)
+![Promptfoo ModelAudit setup form for selecting a local artifact](/img/docs/modelaudit/model-audit-setup.png)
 
 And displays the results:
 
-![model scan results](/img/docs/modelaudit/model-audit-results.png)
+![Historical Promptfoo ModelAudit result view showing scan findings](/img/docs/modelaudit/model-audit-results.png)
 
 ## Purpose
 
@@ -50,7 +54,7 @@ AI/ML models can introduce security risks through:
 - Network communication patterns (URLs, IPs, sockets)
 - JIT/Script execution in TorchScript and ONNX models
 
-ModelAudit helps identify these risks before models are deployed to production environments, ensuring a more secure AI pipeline.
+Treat these as checks for suspicious evidence, then verify findings in the relevant runtime and deployment context.
 
 ## Installation
 
@@ -90,17 +94,17 @@ pip install modelaudit[numpy1]                 # NumPy 1.x compatibility
 
 ### Docker
 
+After verifying the registry image and tag, mount only the artifact directory and make the mount read-only. This example disables container networking, so it cannot fetch remote artifacts or send telemetry:
+
 ```bash
-# Pull from GitHub Container Registry
+mkdir -p models
 docker pull ghcr.io/promptfoo/modelaudit:latest
-
-# Use specific variants
-docker pull ghcr.io/promptfoo/modelaudit:latest-full        # All ML frameworks
-docker pull ghcr.io/promptfoo/modelaudit:latest-tensorflow  # TensorFlow only
-
-# Run with Docker
-docker run --rm -v $(pwd):/data ghcr.io/promptfoo/modelaudit:latest scan /data/model.pkl
+docker run --rm --network=none \
+  --mount type=bind,src="$PWD/models",dst=/models,readonly \
+  ghcr.io/promptfoo/modelaudit:latest scan /models/model.pkl
 ```
+
+A container still has its assigned OS privileges and resources. Review the image, bind mounts, and resource limits before scanning an untrusted artifact.
 
 ## Usage
 
@@ -114,56 +118,56 @@ promptfoo scan-model [OPTIONS] PATH...
 
 ```bash
 # Scan a single model file
-promptfoo scan-model model.pkl
+promptfoo scan-model model.pkl --no-share
 
-# Scan a model directly from HuggingFace without downloading
-promptfoo scan-model https://huggingface.co/bert-base-uncased
-promptfoo scan-model hf://microsoft/resnet-50
+# Fetch and scan model files from Hugging Face
+promptfoo scan-model https://huggingface.co/bert-base-uncased --no-share
+promptfoo scan-model hf://microsoft/resnet-50 --no-share
 
 # Scan from cloud storage
-promptfoo scan-model s3://my-bucket/model.pt
-promptfoo scan-model gs://my-bucket/model.h5
+promptfoo scan-model s3://YOUR_VERIFIED_BUCKET/model.pt --no-share
+promptfoo scan-model gs://YOUR_VERIFIED_BUCKET/model.h5 --no-share
 
 # Scan from MLflow registry
-promptfoo scan-model models:/MyModel/1
+promptfoo scan-model models:/MyModel/1 --no-share
 
 # Scan multiple models and directories
-promptfoo scan-model model.pkl model2.h5 models_directory
+promptfoo scan-model model.pkl model2.h5 models_directory --no-share
 
 # Export results to JSON
-promptfoo scan-model model.pkl --format json --output results.json
+promptfoo scan-model model.pkl --no-share --format json --output results.json
 
 # Export results to SARIF for security tool integration
 promptfoo scan-model model.pkl --no-write --format sarif --output results.sarif
 
 # Add custom blacklist patterns
-promptfoo scan-model model.pkl --blacklist "unsafe_model" --blacklist "malicious_net"
+promptfoo scan-model model.pkl --no-share --blacklist "unsafe_model" --blacklist "malicious_net"
 
 # Enable verbose output
-promptfoo scan-model model.pkl --verbose
+promptfoo scan-model model.pkl --no-share --verbose
 
 # Set file size limits
-promptfoo scan-model models/ --max-size 1GB
+promptfoo scan-model models/ --no-share --max-size 1GB
 
 # Generate Software Bill of Materials
-promptfoo scan-model model.pkl --sbom sbom.json
+promptfoo scan-model model.pkl --no-share --sbom sbom.json
 
 # Enable strict mode for security-critical scans
-promptfoo scan-model model.pkl --strict
+promptfoo scan-model model.pkl --no-share --strict
 
 # List scanner IDs and run only selected scanners
 promptfoo scan-model --list-scanners
-promptfoo scan-model models/ --scanners pickle,tf_savedmodel
+promptfoo scan-model models/ --no-share --scanners pickle,tf_savedmodel
 
 # Preview scan without actually processing
-promptfoo scan-model model.pkl --dry-run
+promptfoo scan-model model.pkl --no-share --dry-run
 ```
 
-See the [Advanced Usage](./usage.md) guide for detailed authentication setup for cloud storage, JFrog, and other remote sources.
+See the [Advanced Usage](./usage.md) guide for authentication and remote-source setup. Treat verbose output as sensitive: parse failures can include raw scanner output in diagnostics.
 
 :::info Alternative Installation and Usage
 
-- **Standalone**: Install modelaudit directly using `pip install modelaudit`. With ModelAudit 0.2.56 or later, standalone scans can send README or model-card findings and excerpts to OpenAI when `OPENAI_API_KEY` is set. Use `modelaudit scan ./model --no-triage` to disable this. Promptfoo CLI and web scans withhold the key from ModelAudit.
+- **Standalone**: `modelaudit scan` invokes the scanner directly. It does not create a Promptfoo audit, apply Promptfoo sharing controls, or normalize output through the wrapper.
 - **Web Interface**: For a GUI experience, use `promptfoo view` and navigate to `/model-audit` for visual scanning and configuration.
 
 :::
@@ -187,13 +191,14 @@ See the [Advanced Usage](./usage.md) guide for detailed authentication setup for
 | `--quiet`           | Suppress non-critical output                                    |
 | `--progress`        | Force-enable progress reporting                                 |
 | `--no-cache`        | Disable caching of downloaded files                             |
-| `--no-write`        | Skip writing results to database                                |
+| `--no-write`        | Delegate directly; skip Promptfoo database storage and sharing  |
+| `--no-share`        | Disable sharing while retaining normal local audit storage      |
 
 ## Web Interface
 
 Promptfoo includes a web interface for ModelAudit at `/model-audit` with visual path selection, real-time progress tracking, and detailed results visualization.
 
-**Access:** Run `promptfoo view` and navigate to `http://localhost:15500/model-audit`
+**Access:** Run `promptfoo view` on a trusted, isolated network and open `http://localhost:15500/model-audit`. The viewer has no built-in authentication and can listen beyond loopback; the URL alone is not an access-control boundary.
 
 **Key Features:**
 
@@ -204,7 +209,7 @@ Promptfoo includes a web interface for ModelAudit at `/model-audit` with visual 
 
 ## Supported Formats
 
-ModelAudit supports scanning 30+ specialized file format scanners across major ML frameworks:
+Available scanners and optional dependencies depend on the installed ModelAudit version. Run `promptfoo scan-model --list-scanners` for its catalog; scanner count, scanner IDs, and supported file formats are different quantities.
 
 ### Model Formats
 
@@ -230,15 +235,15 @@ ModelAudit supports scanning 30+ specialized file format scanners across major M
 
 ### Remote Sources
 
-| Source                   | URL Format                                           | Example                                                 |
-| ------------------------ | ---------------------------------------------------- | ------------------------------------------------------- |
-| **HuggingFace Hub**      | `https://huggingface.co/`, `https://hf.co/`, `hf://` | `hf://microsoft/resnet-50`                              |
-| **Amazon S3**            | `s3://`                                              | `s3://my-bucket/model.pt`                               |
-| **Google Cloud Storage** | `gs://`                                              | `gs://my-bucket/model.h5`                               |
-| **Cloudflare R2**        | `r2://`                                              | `r2://my-bucket/model.safetensors`                      |
-| **MLflow Registry**      | `models:/`                                           | `models:/MyModel/1`                                     |
-| **JFrog Artifactory**    | `https://*.jfrog.io/`                                | `https://company.jfrog.io/artifactory/models/model.pkl` |
-| **DVC**                  | `.dvc` files                                         | `model.pkl.dvc`                                         |
+| Source                   | URL Format                                           | Example                                                            |
+| ------------------------ | ---------------------------------------------------- | ------------------------------------------------------------------ |
+| **HuggingFace Hub**      | `https://huggingface.co/`, `https://hf.co/`, `hf://` | `hf://microsoft/resnet-50`                                         |
+| **Amazon S3**            | `s3://`                                              | `s3://YOUR_VERIFIED_BUCKET/model.pt`                               |
+| **Google Cloud Storage** | `gs://`                                              | `gs://YOUR_VERIFIED_BUCKET/model.h5`                               |
+| **Cloudflare R2**        | `r2://`                                              | `r2://YOUR_VERIFIED_BUCKET/model.safetensors`                      |
+| **MLflow Registry**      | `models:/`                                           | `models:/MyModel/1`                                                |
+| **JFrog Artifactory**    | `https://*.jfrog.io/`                                | `https://artifactory.example.invalid/artifactory/models/model.pkl` |
+| **DVC**                  | `.dvc` files                                         | `model.pkl.dvc`                                                    |
 
 ## Security Checks Performed
 
@@ -249,16 +254,16 @@ The scanner looks for various security issues, including:
 - **Unsafe Layers**: Finding potentially unsafe Keras Lambda layers
 - **Blacklisted Names**: Checking for models with names matching suspicious patterns
 - **Dangerous Serialization**: Detecting unsafe pickle opcodes, nested pickle payloads, and decode-exec chains
-- **Enhanced Dill/Joblib Security**: ML-aware scanning with format validation and bypass prevention
+- **Dill/Joblib**: Format and embedded serialization checks
 - **Encoded Payloads**: Looking for suspicious strings that might indicate hidden code
 - **Risky Configurations**: Identifying dangerous settings in model architectures
 - **XML Security**: Detecting XXE attacks and malicious content in PMML files
 - **Embedded Executables**: Detecting Windows PE, Linux ELF, and macOS Mach-O files
 - **Container Security**: Scanning model files within OCI/Docker container layers
 - **Compression Attacks**: Detecting zip bombs and decompression attacks
-- **Weight Anomalies**: Statistical analysis to detect potential backdoors
+- **Weight Anomalies**: Statistical patterns for investigation, not proof of a backdoor
 - **Format Integrity**: Validating file format structure
-- **License Compliance**: Detecting AGPL obligations and commercial restrictions
+- **License Metadata**: License indicators that require legal or owner review
 - **DVC Integration**: Automatic resolution and scanning of DVC-tracked models
 - **Secrets Detection**: Finding embedded API keys, tokens, and credentials
 - **Network Analysis**: Detecting URLs, IPs, and socket usage that could enable data exfiltration
@@ -270,7 +275,7 @@ In ModelAudit 0.2.55, a completed scan can report `success: true` even when it f
 
 The scan results are classified by severity:
 
-- **CRITICAL**: Definite security concerns that should be addressed immediately
+- **CRITICAL**: High-severity findings that need prompt review
 - **WARNING**: Potential issues that require review
 - **INFO**: Informational findings, not necessarily security concerns
 - **DEBUG**: Additional details (only shown with `--verbose`)
@@ -290,9 +295,9 @@ ModelAudit is particularly useful in CI/CD pipelines when incorporated with Prom
 # Example CI/CD script segment
 npm install -g promptfoo
 pip install modelaudit
-promptfoo scan-model --format json --output scan-results.json ./models/
+promptfoo scan-model --no-share --format json --output scan-results.json ./models/
 if [ $? -ne 0 ]; then
-  echo "Security issues found in models! Check scan-results.json"
+  echo "Scan did not exit cleanly; inspect findings and operational status in scan-results.json"
   exit 1
 fi
 ```
@@ -301,17 +306,17 @@ fi
 
 ModelAudit returns specific exit codes for automation:
 
-- **0**: No security issues found ✅
-- **1**: Security issues detected (warnings or critical) 🟡
-- **2**: Operational errors or inconclusive scans occurred (installation, file access, timeouts, no scanned files, etc.) 🔴
+- **0**: The scan completed without reported findings.
+- **1**: Findings were reported, or the wrapper encountered certain startup or termination failures.
+- **2 or greater**: The scanner reported an operational or argument error.
 
 :::tip CI/CD Best Practice
-In CI/CD pipelines, exit code 1 indicates findings that should be reviewed but don't necessarily block deployment. Only exit code 2 represents actual scan failures.
+Inspect the result and process status to distinguish findings from an incomplete scan. An exit code of 0 does not establish that an artifact is safe.
 :::
 
 ## Requirements
 
-ModelAudit is included with Promptfoo, but specific model formats may require additional dependencies:
+Install ModelAudit separately; particular formats may require optional dependencies. ModelAudit v0.2.59 requires Python 3.10 through 3.15:
 
 ```bash
 # For TensorFlow models

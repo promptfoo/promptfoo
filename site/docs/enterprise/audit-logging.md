@@ -7,15 +7,13 @@ keywords: [audit, logging, security, compliance, enterprise, forensics, admin op
 
 # Audit Logging
 
-Audit Logging is a feature of [Promptfoo Enterprise](/docs/enterprise/) that provides forensic access information at the organization level, user level, team level, and service account level.
-
-Audit Logging answers "who, when, and what" questions about promptfoo resources. These answers can help you evaluate the security of your organization, and they can provide information that you need to satisfy audit and compliance requirements.
+[Promptfoo Enterprise](/docs/enterprise/) audit logs record supported administrative actions, their actors, targets, and timestamps. Use them to investigate changes to users, teams, roles, and service accounts. Eval runs and other data-plane activity are tracked separately.
 
 ## Which events are supported by Audit Logging?
 
 Audit Logging captures administrative operations within the promptfoo platform. The system tracks changes to users, teams, roles, permissions, and service accounts within your organization.
 
-Please note that Audit Logging captures operations in the promptfoo control plane and administrative actions. Evaluation runs, prompt testing, and other data plane operations are tracked separately.
+These records cover the control plane; they are not a complete record of prompt access, model requests, or access to regulated data.
 
 ## Admin Operation events
 
@@ -69,9 +67,7 @@ The audit log entries are stored in JSON format with the following structure:
   "actionDisplayName": "Human-readable action name",
   "target": "Type of resource that was affected",
   "targetId": "ID of the specific resource that was affected",
-  "metadata": {
-    // Additional context-specific information
-  },
+  "metadata": {},
   "organizationId": "ID of the organization where the action occurred",
   "teamId": "ID of the team (if applicable)",
   "createdAt": "ISO timestamp when the action was recorded"
@@ -188,7 +184,7 @@ Audit log access requires:
 
 ```bash
 curl -X GET \
-  "https://your-promptfoo-domain.com/api/v1/audit-logs?limit=50&action=login" \
+  "https://promptfoo.example.invalid/api/v1/audit-logs?limit=50&action=login" \
   -H "Authorization: Bearer YOUR_API_TOKEN"
 ```
 
@@ -215,19 +211,18 @@ curl -X GET \
       "teamId": null,
       "createdAt": "2023-11-08T08:06:40Z"
     }
-    // ... more log entries
   ]
 }
 ```
 
 ## Compliance Usage
 
-Audit logs in promptfoo can help meet compliance requirements:
+Administrative logs can contribute evidence to an audit when combined with the required controls, retention, and data-plane records:
 
 - **SOC 2**: Provides detailed access logs and administrative change tracking
 - **ISO 27001**: Supports access control monitoring and change management requirements
 - **Data protection reviews**: Helps track data access and user management activities
-- **HIPAA**: Provides audit trails for access to systems containing protected health information
+- **HIPAA**: Can contribute administrative-change evidence; these logs alone do not establish a PHI access trail or HIPAA compliance.
 
 ## Troubleshooting
 
