@@ -3,11 +3,18 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { JWT } from 'google-auth-library';
-import { aroundEach, beforeAll, beforeEach, vi } from 'vitest';
+import { aroundEach, beforeAll, beforeEach, expect, vi } from 'vitest';
+import { getBlobByHash, getShareAuthorizedBlob } from '../../../src/blobs';
 import { withCacheNamespace } from '../../../src/cache';
+import { getDb } from '../../../src/database';
+import { blobAssetsTable, blobReferencesTable } from '../../../src/database/tables';
+import { runDbMigrations } from '../../../src/migrate';
 import { withFetchRetryContext } from '../../../src/util/fetch/retryContext';
+import { prepareBlobStore } from '../../blobs/localStore';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
+
+import type { ProviderResponse } from '../../../src/types';
 
 let signingKey: string;
 export function serviceAccount(project: string) {
@@ -76,6 +83,48 @@ export function mockGoogleMedia() {
   const reply = (data: unknown, init?: ResponseInit) =>
     http.mockResolvedValueOnce(Response.json(data, init));
   return { http, grant, file, body, request, reply };
+}
+
+export const bytes = Buffer.from([0, 255, 65, 128]);
+
+export function useVideoStore() {
+  beforeAll(async () => {
+    await runDbMigrations();
+  });
+  beforeEach(async () => {
+    await prepareBlobStore();
+  });
+}
+
+export const videoOwner = { evaluationId: 'local', promptIdx: 4, testIdx: 9 };
+
+export async function expectStoredVideo(result: ProviderResponse, mimeType: string) {
+  const ref = result.video?.blobRef;
+  expect(ref, result.error).toBeDefined();
+  const hash = ref!.hash;
+  expect(ref).toMatchObject({ mimeType, sizeBytes: bytes.length, uri: 'promptfoo://blob/' + hash });
+  expect(result.video?.url).toBe(ref!.uri);
+  expect(await getBlobByHash(hash)).toMatchObject({ data: bytes, metadata: { mimeType } });
+  return hash;
+}
+
+export async function expectOwnedVideo(result: ProviderResponse, mimeType: string) {
+  const hash = await expectStoredVideo(result, mimeType);
+  expect((await getShareAuthorizedBlob(hash, 'local'))?.data).toEqual(bytes);
+  expect(await (await getDb()).select().from(blobReferencesTable)).toMatchObject([
+    {
+      blobHash: hash,
+      evalId: 'local',
+      promptIdx: 4,
+      testIdx: 9,
+      kind: 'video',
+      location: 'response.video',
+    },
+  ]);
+}
+
+export async function expectNoAssets() {
+  expect(await (await getDb()).select().from(blobAssetsTable)).toEqual([]);
 }
 
 export function stall({ signal }: Request) {
