@@ -80,12 +80,6 @@ const allowedSkippedTests: AllowedSkip[] = [
     reason: 'Python temp-file IPC is unreliable under Windows CI security policy',
   },
   {
-    file: 'providers/pythonCompletion.unicode.test.ts',
-    kind: 'skip',
-    linePattern: /process\.platform === 'win32' && process\.env\.CI \? describe\.skip : describe/,
-    reason: 'Python provider temp-file IPC is unreliable under Windows CI security policy',
-  },
-  {
     file: 'providers/openai-codex-sdk.e2e.test.ts',
     kind: 'skip',
     linePattern: /hasApiKey && hasSdk \? describe : describe\.skip/,
@@ -207,7 +201,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'providers/huggingface.test.ts',
   'providers/index.test.ts',
   'providers/openai-codex-sdk.test.ts',
-  'providers/pythonCompletion.cliState.test.ts',
   'providers/registry.test.ts',
   'providers/sagemaker.test.ts',
   'providers/simulatedUser.test.ts',
