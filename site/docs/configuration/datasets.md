@@ -135,13 +135,17 @@ The `--provider` flag specifies the LLM used to generate test cases. This is sep
 By default, dataset generation uses OpenAI (`OPENAI_API_KEY`). To use a different provider, set the appropriate environment variables:
 
 ```bash
-# Azure OpenAI
+# Azure OpenAI deployment with Responses support
 export AZURE_OPENAI_API_KEY=your-key
 export AZURE_API_HOST=your-host.openai.azure.com
+export AZURE_DEPLOYMENT_NAME=your-deployment
 export AZURE_OPENAI_DEPLOYMENT_NAME=your-deployment
+export AZURE_OPENAI_DEFAULT_API=responses
 
 promptfoo generate dataset
 ```
+
+Promptfoo selects this Azure default when `OPENAI_API_KEY` is unset. See [Azure default deployment](../providers/azure.md#default-deployment) for automatic endpoint selection.
 
 Alternatively, use the `--provider` flag with any supported provider:
 

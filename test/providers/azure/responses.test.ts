@@ -1,9 +1,13 @@
-import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { beforeEach, describe, expect, expectTypeOf, it, onTestFinished, vi } from 'vitest';
 import { fetchWithCache } from '../../../src/cache';
 import { AzureResponsesProvider } from '../../../src/providers/azure/responses';
 import * as azureUtil from '../../../src/providers/azure/util';
 import { maybeLoadResponseFormatFromExternalFile } from '../../../src/util/file';
-import { createInputOutputUsage, createTemperatureOptions } from '../../factories/literalFixtures';
+import {
+  createCompletedResponse,
+  createInputOutputUsage,
+  createTemperatureOptions,
+} from '../../factories/literalFixtures';
 import { mockProcessEnv } from '../../util/utils';
 import { createMockFetchResponse } from '../mockProviderResponses';
 import type { MockedFunction } from 'vitest';
@@ -33,43 +37,16 @@ const mockMaybeLoadResponseFormatFromExternalFile =
   maybeLoadResponseFormatFromExternalFile as MockedFunction<
     typeof maybeLoadResponseFormatFromExternalFile
   >;
-let authHeadersValue: Record<string, string>;
-const originalOpenAiTemperature = process.env.OPENAI_TEMPERATURE;
-const originalOpenAiMaxTokens = process.env.OPENAI_MAX_TOKENS;
-const originalOpenAiMaxCompletionTokens = process.env.OPENAI_MAX_COMPLETION_TOKENS;
 
 describe('AzureResponsesProvider', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    mockProcessEnv({ OPENAI_TEMPERATURE: undefined });
-    mockProcessEnv({ OPENAI_MAX_TOKENS: undefined });
-    mockProcessEnv({ OPENAI_MAX_COMPLETION_TOKENS: undefined });
-
-    // Mock environment variables
-    mockProcessEnv({ AZURE_API_KEY: 'test-key' });
-    mockProcessEnv({ AZURE_API_HOST: 'test.openai.azure.com' });
-    authHeadersValue = { 'api-key': 'test-key' };
-  });
-
-  afterEach(() => {
-    mockProcessEnv({ AZURE_API_KEY: undefined });
-    mockProcessEnv({ AZURE_API_HOST: undefined });
-    if (originalOpenAiTemperature === undefined) {
-      mockProcessEnv({ OPENAI_TEMPERATURE: undefined });
-    } else {
-      mockProcessEnv({ OPENAI_TEMPERATURE: originalOpenAiTemperature });
-    }
-    if (originalOpenAiMaxTokens === undefined) {
-      mockProcessEnv({ OPENAI_MAX_TOKENS: undefined });
-    } else {
-      mockProcessEnv({ OPENAI_MAX_TOKENS: originalOpenAiMaxTokens });
-    }
-    if (originalOpenAiMaxCompletionTokens === undefined) {
-      mockProcessEnv({ OPENAI_MAX_COMPLETION_TOKENS: undefined });
-    } else {
-      mockProcessEnv({ OPENAI_MAX_COMPLETION_TOKENS: originalOpenAiMaxCompletionTokens });
-    }
-    delete (AzureResponsesProvider.prototype as any).authHeaders;
+    onTestFinished(
+      mockProcessEnv(
+        { AZURE_API_KEY: 'test-key', AZURE_API_HOST: 'test.openai.azure.com' },
+        { clearPrefixes: ['AZURE_', 'OPENAI_'] },
+      ),
+    );
   });
 
   describe('constructor', () => {
@@ -495,21 +472,6 @@ describe('AzureResponsesProvider', () => {
   });
 
   describe('callApi', () => {
-    beforeEach(() => {
-      // Mock the generic provider's method for getting auth headers and URL
-      AzureResponsesProvider.prototype.ensureInitialized = vi.fn().mockResolvedValue(void 0);
-      AzureResponsesProvider.prototype.getApiBaseUrl = vi
-        .fn()
-        .mockReturnValue('https://test.openai.azure.com');
-      Object.defineProperty(AzureResponsesProvider.prototype, 'authHeaders', {
-        get: vi.fn(() => authHeadersValue),
-        set: vi.fn((value: Record<string, string>) => {
-          authHeadersValue = value;
-        }),
-        configurable: true,
-      });
-    });
-
     it('should preserve partial output and expose its incomplete finish reason', async () => {
       const mockResponse = {
         id: 'resp_azure_incomplete',
@@ -625,9 +587,6 @@ describe('AzureResponsesProvider', () => {
       mockFetchWithCache.mockResolvedValue(createMockFetchResponse(mockResponse));
 
       const provider = new AzureResponsesProvider('gpt-4.1');
-      vi.spyOn(provider, 'ensureInitialized').mockImplementation(async function () {
-        (provider as any).authHeaders = { 'api-key': 'test-key' };
-      });
 
       const result = await provider.callApi('What is 2+2?');
 
@@ -640,15 +599,30 @@ describe('AzureResponsesProvider', () => {
       mockFetchWithCache.mockResolvedValue(createMockFetchResponse(createCachedTokenResponse()));
 
       const provider = new AzureResponsesProvider('gpt-5.6');
-      vi.spyOn(provider, 'ensureInitialized').mockImplementation(async function () {
-        (provider as any).authHeaders = { 'api-key': 'test-key' };
-      });
 
       const result = await provider.callApi('What is 2+2?');
 
       expect(result.cost).toBeCloseTo((1_500 * 5 + 500 * 0.5 + 1_000 * 30) / 1e6, 12);
       expect(result.tokenUsage).toMatchObject({ prompt: 2_000, completion: 1_000, cached: 500 });
     });
+
+    it.each([
+      ['conv_1', false, true],
+      [undefined, false, false],
+      [undefined, true, true],
+    ] as const)(
+      'selects the local cache for conversation %s and bustCache=%s',
+      async (conversation, bustCache, expected) => {
+        mockFetchWithCache.mockResolvedValue(createMockFetchResponse(createCachedTokenResponse()));
+        const provider = new AzureResponsesProvider('gpt-4.1');
+        await provider.callApi('Hello', {
+          vars: {},
+          prompt: { raw: 'Hello', label: 'test', config: { passthrough: { conversation } } },
+          bustCache,
+        });
+        expect(mockFetchWithCache.mock.calls[0][4]).toBe(expected);
+      },
+    );
 
     it('preserves full cached usage when the Responses result comes from disk cache', async () => {
       mockFetchWithCache.mockResolvedValue({
@@ -668,9 +642,6 @@ describe('AzureResponsesProvider', () => {
         statusText: 'OK',
       });
       const provider = new AzureResponsesProvider('gpt-5.6');
-      vi.spyOn(provider, 'ensureInitialized').mockImplementation(async function () {
-        (provider as any).authHeaders = { 'api-key': 'test-key' };
-      });
 
       const result = await provider.callApi('What is 2+2?');
 
@@ -682,9 +653,6 @@ describe('AzureResponsesProvider', () => {
       mockFetchWithCache.mockResolvedValue(createMockFetchResponse(createCachedTokenResponse()));
       const provider = new AzureResponsesProvider('gpt-5.6-sol', {
         config: { passthrough: { service_tier: 'priority' } },
-      });
-      vi.spyOn(provider, 'ensureInitialized').mockImplementation(async function () {
-        (provider as any).authHeaders = { 'api-key': 'test-key' };
       });
 
       const result = await provider.callApi('What is 2+2?');
@@ -911,9 +879,6 @@ describe('AzureResponsesProvider', () => {
         }),
       );
       const provider = new AzureResponsesProvider('gpt-image-1');
-      vi.spyOn(provider, 'ensureInitialized').mockImplementation(async function () {
-        (provider as any).authHeaders = { 'api-key': 'test-key' };
-      });
 
       const result = await provider.callApi('Describe the image');
 
@@ -934,26 +899,18 @@ describe('AzureResponsesProvider', () => {
       );
     });
 
-    it('should make successful API call', async () => {
-      const mockResponse = {
-        output: [
-          {
-            type: 'message',
-            role: 'assistant',
-            content: [
-              {
-                type: 'output_text',
-                text: 'Hello! How can I help you?',
-              },
-            ],
-          },
-        ],
-        usage: createInputOutputUsage(10, 8),
-      };
-
-      mockFetchWithCache.mockResolvedValue(createMockFetchResponse(mockResponse));
-
-      const provider = new AzureResponsesProvider('gpt-4.1-test');
+    it.each([
+      ['', undefined, '?api-version=preview'],
+      ['/openai/v1/', undefined, ''],
+      ['/openai/v1', 'preview', '?api-version=preview'],
+    ])('accepts Azure base path %s and version %s', async (path, apiVersion, query) => {
+      const text = 'Hello! How can I help you?';
+      mockFetchWithCache.mockResolvedValue(
+        createMockFetchResponse(createCompletedResponse(text, 10, 20)),
+      );
+      const provider = new AzureResponsesProvider('gpt-4.1-test', {
+        config: { apiBaseUrl: `https://test.openai.azure.com${path}`, apiVersion },
+      });
       const result = await provider.callApi('Hello');
 
       expect(result).toMatchObject({
@@ -962,7 +919,7 @@ describe('AzureResponsesProvider', () => {
       });
 
       expect(mockFetchWithCache).toHaveBeenCalledWith(
-        'https://test.openai.azure.com/openai/v1/responses?api-version=preview',
+        `https://test.openai.azure.com/openai/v1/responses${query}`,
         expect.objectContaining({
           method: 'POST',
           headers: expect.objectContaining({
@@ -976,6 +933,58 @@ describe('AzureResponsesProvider', () => {
         undefined,
       );
     });
+
+    it.each([
+      {
+        scenario: 'filtered input',
+        status: 400,
+        data: { error: { code: 'content_filter', message: 'Filtered input' } },
+        result: { output: 'Filtered input', finishReason: 'content_filter' },
+        flaggedInput: true,
+        flaggedOutput: false,
+      },
+      {
+        scenario: 'filtered output',
+        status: 200,
+        data: {
+          status: 'incomplete',
+          incomplete_details: { reason: 'content_filter' },
+          output: [],
+        },
+        result: { output: '', finishReason: 'content_filter' },
+        flaggedInput: false,
+        flaggedOutput: true,
+      },
+      {
+        scenario: 'refusal',
+        status: 200,
+        data: {
+          status: 'completed',
+          output: [
+            {
+              type: 'message',
+              role: 'assistant',
+              content: [{ type: 'refusal', refusal: 'Refused' }],
+            },
+          ],
+        },
+        result: { output: 'Refused', isRefusal: true },
+        flaggedInput: false,
+        flaggedOutput: false,
+      },
+    ])(
+      'exposes guardrails on $scenario',
+      async ({ status, data, flaggedInput, flaggedOutput, result }) => {
+        mockFetchWithCache.mockResolvedValue(createMockFetchResponse(data, { status }));
+        const provider = new AzureResponsesProvider('gpt-4.1-test');
+        const response = await provider.callApi('Hello');
+        expect(response.error).toBeUndefined();
+        expect(response).toMatchObject({
+          ...result,
+          guardrails: { flagged: true, flaggedInput, flaggedOutput },
+        });
+      },
+    );
 
     it('should handle API errors', async () => {
       mockFetchWithCache.mockResolvedValue({

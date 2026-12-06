@@ -5,6 +5,7 @@ import {
   generateNewQuestionsPrompt,
   synthesize,
 } from '../../src/assertions/synthesis';
+import { getDefaultProviders } from '../../src/providers/defaults';
 import { loadApiProvider } from '../../src/providers/index';
 import { createMockProvider } from '../factories/provider';
 
@@ -13,10 +14,31 @@ import type { ApiProvider, TestCase } from '../../src/types/index';
 vi.mock('../../src/providers', () => ({
   loadApiProvider: vi.fn(),
 }));
+vi.mock('../../src/providers/defaults', () => ({ getDefaultProviders: vi.fn() }));
 
 describe('synthesize', () => {
   afterEach(() => {
     vi.mocked(loadApiProvider).mockReset();
+    vi.mocked(getDefaultProviders).mockReset();
+  });
+
+  it('keeps the default provider settings while requesting plain text for conversion', async () => {
+    const config = { store: false, apiVersion: 'v1', response_format: { type: 'json_object' } };
+    const synthesizeProvider = createMockProvider({ config });
+    synthesizeProvider.callApi
+      .mockResolvedValueOnce({
+        output: { questions: [{ label: 'Greeting', question: 'Says hi?' }] },
+      })
+      .mockResolvedValueOnce({ output: 'None' });
+    vi.mocked(getDefaultProviders, { partial: true }).mockResolvedValue({ synthesizeProvider });
+
+    await synthesize({ prompts: ['Hello'], tests: [], numQuestions: 1 });
+
+    expect(synthesizeProvider.config).toBe(config);
+    expect(synthesizeProvider.callApi.mock.calls[1][1]?.prompt.config).toHaveProperty(
+      'response_format',
+      undefined,
+    );
   });
 
   it('should generate assertions based on config prompts and existing assertions', async () => {

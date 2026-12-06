@@ -263,13 +263,16 @@ defaultTest:
   options:
     provider:
       text:
-        id: azureopenai:chat:gpt-4o-deployment
+        id: azure:responses:my-grader-deployment
         config:
-          apiHost: xxx.openai.azure.com
+          apiHost: my-resource.openai.azure.com
+          apiVersion: v1
+          store: false
+          omitDefaults: true
       embedding:
-        id: azureopenai:embeddings:text-embedding-ada-002-deployment
+        id: azure:embedding:my-embedding-deployment
         config:
-          apiHost: xxx.openai.azure.com
+          apiHost: my-resource.openai.azure.com
 ```
 
 ## Python/JavaScript tool files require function name

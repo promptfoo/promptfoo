@@ -95,7 +95,7 @@ const provider = await loadApiProvider('openai:chat:gpt-5.5', {
 
 - `openai:chat:gpt-5.5`, `openai:responses:gpt-5.5`
 - `anthropic:messages:claude-opus-5`, `anthropic:messages:claude-sonnet-5`
-- `vertex:claude-opus-5`, `bedrock:*`, `azure:chat:gpt-5.4`
+- `vertex:claude-opus-5`, `bedrock:*`, `azure:responses:gpt-5.4`
 - `file://./custom.js`
 
 ---

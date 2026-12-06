@@ -343,6 +343,33 @@ describe('createDummyFiles', () => {
     ).toEqual(GOOGLE_ONBOARDING_MODELS);
   });
 
+  it.each(['responses', 'chat'])(
+    'writes the selected Azure %s deployment template',
+    async (api) => {
+      mockSelect.mockResolvedValueOnce('compare').mockImplementationOnce(({ choices }) => {
+        const azure = choices.filter(({ name }: { name: string }) => name.startsWith('[Azure]'));
+        expect(azure[0].name).toContain('Responses API');
+        expect(azure[1].name).toContain('Chat Completions');
+        return azure[api === 'responses' ? 0 : 1].value;
+      });
+
+      await createDummyFiles(tempDir, true);
+      const configCall = mockFs.writeFileSync.mock.calls.find((call: any[]) =>
+        call[0].toString().endsWith('promptfooconfig.yaml'),
+      );
+      const config = TestSuiteConfigSchema.parse(yaml.load(configCall?.[1] as string));
+      expect(config.providers).toEqual([
+        {
+          id: `azure:${api}:deploymentNameHere`,
+          config: {
+            apiHost: 'xxxxxxxx.openai.azure.com',
+            ...(api === 'responses' && { apiVersion: 'v1', omitDefaults: true, store: false }),
+          },
+        },
+      ]);
+    },
+  );
+
   it('should offer current Cohere direct API models', async () => {
     mockSelect
       .mockResolvedValueOnce('compare')
