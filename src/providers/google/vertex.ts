@@ -16,6 +16,7 @@ import {
   calculateAnthropicCost,
   clampMaxTokensForThinkingBudget,
   claudeThinkingConsumesTokens,
+  getRefusalDetails,
   getTokenUsage,
   isClaudeThinkingEnabled,
   isSamplingParamsDeprecatedClaudeModel,
@@ -615,6 +616,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
         output,
         tokenUsage,
         ...(finishReason && { finishReason }),
+        ...getRefusalDetails(data),
         cost: calculateAnthropicCost(
           pricingModelName,
           effectivePricingConfig,
