@@ -8,8 +8,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
 import { OpenAiAgentsApiProvider } from '../../../src/providers/openai/agents-api';
-import * as fetching from '../../../src/util/fetch/index';
-import { fetchWithRetries } from '../../../src/util/fetch/index';
 import { checkProviderApiKeys } from '../../../src/util/provider';
 import { createDeferred, mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
@@ -100,6 +98,13 @@ function sessionApi(overrides: Record<string, Reply> = {}, id = session.id): Rep
   };
 }
 
+const missingUsage = {
+  'POST /agents/sessions': () => ({ ...session, usage: null }),
+  'GET /': () => ({ ...session, usage: null }),
+  'GET /turns': () => page([{ ...turn, usage: null }]),
+  'GET /turns/turn_test': () => ({ ...turn, usage: null }),
+};
+const multiAgent = { ...session.agent, multi_agent: { enabled: true } };
 const expectedUsage = {
   prompt: 100,
   completion: 20,
@@ -782,6 +787,851 @@ describe('OpenAiAgentsApiProvider', () => {
     },
   );
 
+  async function runFor(ms: number, config: Config = {}) {
+    vi.useFakeTimers({ now: 0 });
+    const result = provider(config).callApi('hi');
+    await vi.advanceTimersByTimeAsync(ms);
+    return result;
+  }
+
+  describe('session lifecycle', () => {
+    const lostResponse = () => {
+      throw new TypeError('connection reset');
+    };
+
+    it.each([
+      ['connection reset', lostResponse],
+      ['HTTP 429', () => apiError(429, 'slow down')],
+      ['HTTP 503', () => apiError(503, 'upstream unavailable')],
+    ] as const)('never replays a billable creation after %s', async (reason, fail) => {
+      let creations = 0;
+      respond = sessionApi({
+        'POST /agents/sessions': () => (++creations === 1 ? fail() : session),
+      });
+      const result = await runFor(65_000, { maxRetries: 2 });
+      expect(creations).toBe(1);
+      expect(result.error).toContain(reason);
+      expect(result.output).toBeUndefined();
+    });
+
+    it('reports a missing session ID without attempting cleanup', async () => {
+      respond = sessionApi({ 'POST /agents/sessions': () => ({ status: 'idle' }) });
+      expect((await provider().callApi('hi')).error).toContain('did not return a session ID');
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits through an idle session and completed subagent before the root finishes', async () => {
+      const child = { ...turn, id: 'turn_child', subagent_id: 'child' };
+      const history = [[], [child], [child, turn]];
+      respond = sessionApi({ 'GET /turns': () => page(history.shift() ?? [turn]) });
+      expect(await runFor(2_000)).toMatchObject({ output: '42', metadata: { turnId: turn.id } });
+      expect(history).toHaveLength(0);
+    });
+
+    it('continues polling at the configured interval when the session remains busy after root completion', async () => {
+      const reads: number[] = [];
+      respond = sessionApi({
+        'GET /': () => {
+          reads.push(Date.now());
+          return reads.length === 1 ? { ...session, status: 'in_progress' } : session;
+        },
+      });
+      expect((await runFor(500, { pollIntervalMs: 500 })).output).toBe('42');
+      expect(reads[1] - reads[0]).toBe(500);
+    });
+
+    it('rejects a refreshed session that failed after root completion', async () => {
+      respond = sessionApi({
+        'GET /': () => ({
+          ...session,
+          status: 'failed',
+          error: 'Rejected sk-live1234567890abcdefXYZ for test-key',
+        }),
+      });
+      const result = await runFor(1_000);
+      expect(result.error).toBe('Agents API session failed: Rejected [REDACTED] for [REDACTED]');
+      expect(result.output).toBeUndefined();
+      expect(result.metadata).toMatchObject({ sessionCancelled: true, sessionDeleted: true });
+    });
+
+    it.each(['failed', 'cancelled'])(
+      'rejects a %s root turn even with an idle session',
+      async (status) => {
+        respond = sessionApi({
+          'GET /turns': () => page([{ ...turn, status, error: { message: 'task stopped' } }]),
+        });
+        const result = await provider().callApi('hi');
+        expect(result.error).toContain(`turn ${status}: task stopped`);
+        expect(result.output).toBeUndefined();
+        expect(result.metadata).toMatchObject({ sessionCancelled: true, sessionDeleted: true });
+      },
+    );
+
+    it('cancels a required action before retrying deletion until idle even with retention enabled', async () => {
+      const events: unknown[] = [];
+      let deletes = 0;
+      respond = sessionApi({
+        'POST /agents/sessions': () => ({
+          ...session,
+          status: 'requires_action',
+          required_actions: [{ type: 'function_call' }],
+        }),
+        'POST /events': async (request) => {
+          events.push(await request.json());
+          return events.length === 1 ? lostResponse() : new Response(null, { status: 202 });
+        },
+        'DELETE /': () => {
+          if (events.length < 2) {
+            return apiError(400, 'cancel before deletion');
+          }
+          return ++deletes < 3
+            ? apiError(409, 'session must be durably idle')
+            : new Response(null, { status: 204 });
+        },
+      });
+      const result = await runFor(10_000, { maxRetries: 1, retainSession: true });
+      expect(result.error).toContain('requires client-side actions (function_call)');
+      expect(result.metadata).toMatchObject({ sessionCancelled: true, sessionDeleted: true });
+      const cancellation = { events: [{ type: 'agent.session.input.cancel' }] };
+      expect(events).toEqual([cancellation, cancellation]);
+      expect(deletes).toBe(3);
+    });
+
+    it('reports a redacted cleanup timeout without cancelling a successful run', async () => {
+      respond = sessionApi({ 'DELETE /': () => apiError(409, 'session busy for test-key') });
+      const result = await runFor(3_000, { cleanupTimeoutMs: 3_000 });
+      expect(result.output).toBe('42');
+      expect(result.error).toBeUndefined();
+      expect(result.metadata).toMatchObject({
+        sessionId: session.id,
+        sessionDeleted: false,
+        cleanupError: expect.stringMatching(
+          /cleanup timed out after 3000ms.*HTTP 409.*session busy for \[REDACTED\]/,
+        ),
+      });
+      expect(JSON.stringify(result)).not.toContain('test-key');
+      expect(requests().some(({ url }) => new URL(url).pathname.endsWith('/events'))).toBe(false);
+    });
+
+    it('surfaces a permanent cleanup error beside the successful answer', async () => {
+      respond = sessionApi({ 'DELETE /': () => apiError(403, 'missing api.agents.write') });
+      expect(await provider().callApi('hi')).toMatchObject({
+        output: '42',
+        metadata: {
+          sessionId: session.id,
+          sessionDeleted: false,
+          cleanupError: expect.stringMatching(/HTTP 403.*missing api.agents.write/),
+        },
+      });
+      expect(requests().filter(({ method }) => method === 'DELETE')).toHaveLength(1);
+    });
+
+    it('recovers from transient reads and an already committed deletion', async () => {
+      const reads = [lostResponse, () => apiError(502, 'gateway'), () => apiError(503, 'busy')];
+      const deletes = [() => apiError(503, 'busy'), lostResponse];
+      let alreadyDeleted = false;
+      respond = sessionApi({
+        'GET /turns': () => reads.shift()?.() ?? page([turn]),
+        'DELETE /': () => {
+          const fail = deletes.shift();
+          if (fail) {
+            return fail();
+          }
+          alreadyDeleted = true;
+          return apiError(404, 'session no longer exists');
+        },
+      });
+      expect(await runFor(30_000)).toMatchObject({
+        output: '42',
+        metadata: { sessionDeleted: true },
+      });
+      expect(alreadyDeleted).toBe(true);
+    });
+
+    it.each([
+      ['HTTP 503', () => apiError(503, 'busy')],
+      ['connection reset', lostResponse],
+    ] as const)('bounds read retries after %s before cleanup', async (reason, fail) => {
+      let reads = 0;
+      respond = sessionApi({ 'GET /turns': () => (++reads <= 2 ? fail() : page([turn])) });
+      const result = await runFor(30_000, { maxRetries: 1 });
+      expect(reads).toBe(2);
+      expect(result.error).toContain(reason);
+      expect(result.metadata).toMatchObject({ sessionCancelled: true, sessionDeleted: true });
+    });
+
+    it('creates a fresh retained session even for identical inputs', async () => {
+      const instance = provider({ retainSession: true });
+      for (const id of ['sess_one', 'sess_two']) {
+        respond = sessionApi({}, id);
+        expect(await instance.callApi('hi')).toMatchObject({
+          cached: false,
+          metadata: { sessionId: id },
+        });
+      }
+      expect(requests().filter(({ method }) => method === 'POST')).toHaveLength(2);
+      expect(requests().some(({ method }) => method === 'DELETE')).toBe(false);
+    });
+
+    it('bounds polling by the overall timeout and releases the session', async () => {
+      respond = sessionApi({ 'GET /turns': () => page([]) });
+      expect(await runFor(100, { timeoutMs: 100 })).toMatchObject({
+        error: 'Agents API request timed out after 100ms',
+        metadata: { sessionCancelled: true, sessionDeleted: true },
+      });
+    });
+
+    it('checks cancellation before creation', async () => {
+      const reason = new Error('cancel eval');
+      await expect(
+        provider().callApi('hi', undefined, { abortSignal: AbortSignal.abort(reason) }),
+      ).rejects.toBe(reason);
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('forwards cancellation to an in-flight turn read and independently cancels and deletes the session', async () => {
+      const started = createDeferred<AbortSignal>();
+      const release = createDeferred<void>();
+      respond = sessionApi({
+        'GET /turns': async ({ signal }) => {
+          started.resolve(signal);
+          await release.promise;
+          signal.throwIfAborted();
+          return page([turn]);
+        },
+      });
+      const controller = new AbortController();
+      const reason = new Error('cancel eval');
+      const result = provider().callApi('hi', undefined, { abortSignal: controller.signal });
+      const signal = await started.promise;
+      controller.abort(reason);
+      release.resolve();
+      await expect(result).rejects.toBe(reason);
+      expect(signal.reason).toBe(reason);
+      const [cancel, deletion] = requests().slice(-2);
+      expect(new URL(cancel.url).pathname).toMatch(/\/sess_test\/events$/);
+      expect(deletion.method).toBe('DELETE');
+      expect(cancel.signal.aborted).toBe(false);
+      expect(deletion.signal.aborted).toBe(false);
+    });
+
+    it('finishes a conflicted deletion before propagating mid-cleanup cancellation', async () => {
+      vi.useFakeTimers();
+      const started = createDeferred<void>();
+      let deletes = 0;
+      respond = sessionApi({
+        'DELETE /': () => {
+          started.resolve();
+          return ++deletes < 3
+            ? apiError(409, 'session must be durably idle')
+            : new Response(null, { status: 204 });
+        },
+      });
+      const controller = new AbortController();
+      const reason = new Error('cancel eval');
+      const pending = provider().callApi('hi', undefined, { abortSignal: controller.signal });
+      const rejected = expect(pending).rejects.toBe(reason);
+      await started.promise;
+      controller.abort(reason);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await rejected;
+      expect(deletes).toBe(3);
+    });
+  });
+
+  // Lists default to descending order. A cursor is the last item the server returned.
+  function history(items: { id: string }[], count = 1): Reply {
+    return ({ url }) => {
+      const { searchParams } = new URL(url);
+      const ordered = searchParams.get('order') === 'asc' ? items : [...items].reverse();
+      const after = searchParams.get('after');
+      const start = ordered.findIndex((item) => item.id === after) + 1;
+      if (after && !start) {
+        return apiError(400, 'unknown cursor');
+      }
+      const data = ordered.slice(start, start + count);
+      return page(data, start + count < ordered.length, data.at(-1)?.id);
+    };
+  }
+  const childId = ({ url }: Request) =>
+    decodeURIComponent(new URL(url).pathname.split('/').at(-2)!);
+  const childSession = {
+    'GET /': () => ({ ...session, agent: multiAgent }),
+    'GET /subagents': history([{ id: 'child/a' }, { id: 'child_b' }]),
+  };
+
+  describe('history and output', () => {
+    it('scores completed root answers in chronological order across pages', async () => {
+      const child = { ...turn, id: 'turn_child', subagent_id: 'child' };
+      const items = [
+        { ...message, id: 'other', turn_id: child.id },
+        { ...message, id: 'progress', phase: 'commentary' },
+        { ...message, id: 'partial', status: 'incomplete' },
+        { ...message, id: 'fallback', phase: null },
+        {
+          ...message,
+          id: 'answer/one&two',
+          content: [
+            { type: 'output_text', text: 'First' },
+            { type: 'output_text', text: 'Second' },
+          ],
+        },
+        message,
+      ];
+      respond = sessionApi({ 'GET /turns': history([child, turn]), 'GET /items': history(items) });
+      expect(await provider().callApi('hi')).toMatchObject({
+        output: 'First\nSecond\n42',
+        metadata: { turnId: turn.id },
+      });
+    });
+
+    it.each([
+      ['final_answer', ''],
+      [null, '42'],
+    ])('preserves assistant text when phase is %s', async (phase, text) => {
+      respond = sessionApi({
+        'GET /items': () =>
+          page([
+            {
+              ...message,
+              id: 'input',
+              phase: null,
+              role: 'user',
+              content: [{ type: 'input_text', text: 'hi' }],
+            },
+            { ...message, phase: 'commentary' },
+            { ...message, id: 'answer', phase, content: [{ type: 'output_text', text }] },
+          ]),
+      });
+      const result = await provider().callApi('hi');
+      expect(result.output).toBe(text);
+      expect(result.error).toBeUndefined();
+    });
+
+    it.each([{ phase: 'commentary' }, { content: [{ type: 'output_text' }] }])(
+      'rejects a completed turn without final text (%j)',
+      async (override) => {
+        respond = sessionApi({ 'GET /items': () => page([{ ...message, ...override }]) });
+        expect((await provider().callApi('hi')).error).toContain(
+          'without a final assistant answer',
+        );
+      },
+    );
+
+    it.each([
+      [{ data: null }, 'invalid list response'],
+      [page([turn], true), 'invalid pagination cursor'],
+      [page([turn], true, 'same'), 'invalid pagination cursor'],
+    ] as const)(
+      'rejects unusable history %j before scoring a partial result',
+      async (response, reason) => {
+        respond = sessionApi({ 'GET /turns': () => response });
+        const result = await provider().callApi('hi');
+        expect(result.error).toContain(reason);
+        expect(result.output).toBeUndefined();
+        expect(result.metadata?.sessionDeleted).toBe(true);
+      },
+    );
+
+    it('charges retained items and bytes once when polls replace the same snapshot', async () => {
+      let polls = 0;
+      const failedChildren = Array.from({ length: 99 }, (_, i) => ({
+        id: 'turn_' + i,
+        subagent_id: 'child_' + i,
+        status: 'failed',
+        error: { message: 'x'.repeat(1700) },
+      }));
+      respond = sessionApi({
+        'GET /turns': () =>
+          page([
+            { ...turn, status: ++polls >= 101 ? 'completed' : 'in_progress' },
+            ...failedChildren,
+          ]),
+      });
+      expect((await runFor(1_000, { pollIntervalMs: 10 })).output).toBe('42');
+      expect(polls).toBe(101);
+    });
+
+    it.each(['items', 'pages'])(
+      'bounds %s across subagent histories and resets the budget for the next session',
+      async (limit) => {
+        const agents = Array.from({ length: 11 }, (_, i) => ({ id: 'child_' + i }));
+        // Each history fits the per-list limits. Together they exceed the session limit.
+        const childItems =
+          limit === 'items'
+            ? Array.from({ length: 1000 }, (_, i) => ({
+                id: 'tool_' + i,
+                type: 'command_execution',
+              }))
+            : Array.from({ length: 99 }, (_, i) => ({
+                id: 'tool_' + i,
+                type: 'command_execution',
+              }));
+        respond = sessionApi({
+          ...childSession,
+          'GET /subagents': () => page(agents),
+          'GET /subagents/:id/items': history(childItems, limit === 'items' ? 100 : 1),
+        });
+        const instance = provider();
+        expect(await instance.callApi('hi')).toMatchObject({
+          output: '42',
+          metadata: {
+            subagentToolCallsUnavailable: true,
+            usageMayExcludeSubagents: true,
+            sessionDeleted: true,
+          },
+        });
+        if (limit === 'pages') {
+          expect(
+            requests().filter(({ url }) =>
+              /\/(turns|items|subagents)$/.test(new URL(url).pathname),
+            ),
+          ).toHaveLength(1000);
+        }
+        // The second session needs enough items to exceed any remaining budget.
+        respond = sessionApi({ 'GET /items': history([...childItems, message], 100) });
+        expect((await instance.callApi('hi')).output).toBe('42');
+      },
+    );
+
+    it('bounds the pages in a single list even if each cursor advances', async () => {
+      let pages = 0;
+      respond = sessionApi({ 'GET /turns': () => page([turn], ++pages <= 100, 'cursor_' + pages) });
+      const result = await provider().callApi('hi');
+      expect(result.error).toContain('pagination limit');
+      expect(result.metadata?.sessionDeleted).toBe(true);
+      expect(pages).toBe(100);
+    });
+
+    it('caps items from an oversized page before scoring the answer', async () => {
+      respond = sessionApi({ 'GET /turns': () => page(Array(10_001).fill(turn)) });
+      expect(await provider().callApi('hi')).toMatchObject({
+        error: expect.stringContaining('10000 items'),
+        metadata: { sessionDeleted: true },
+      });
+    });
+
+    it('caps retained bytes even when individual responses fit', async () => {
+      const payload = 'x'.repeat(9 * 1024 * 1024);
+      const items = [
+        { ...message, id: 'one', payload },
+        { ...message, id: 'two', payload },
+      ];
+      respond = sessionApi({ 'GET /items': history(items) });
+      expect((await provider().callApi('hi')).error).toContain('pagination limit');
+    });
+  });
+
+  describe('usage and pricing', () => {
+    it('waits for session usage despite a failed root read, then prices the reported model and tier', async () => {
+      const sessionUsage = { ...usage, input_tokens: 110, total_tokens: 130 };
+      let deletedAt = 0;
+      respond = sessionApi({
+        ...missingUsage,
+        'GET /turns/turn_test': () =>
+          Date.now() === 1000 ? apiError(403, 'turn unavailable') : turn,
+        'GET /': () => ({
+          ...session,
+          agent: { ...session.agent, service_tier: 'priority' },
+          usage: Date.now() >= 2_000 ? sessionUsage : null,
+        }),
+        'DELETE /': () => {
+          deletedAt = Date.now();
+          return new Response(null, { status: 204 });
+        },
+      });
+      const result = await runFor(2_000, { agent: { model: 'gpt-5.6', service_tier: 'default' } });
+      expect(result.tokenUsage).toEqual({ ...expectedUsage, prompt: 110, total: 130 });
+      expect(result.metadata).toMatchObject({ model: 'gpt-6-astra', sessionDeleted: true });
+      expect(result.metadata).not.toHaveProperty('usageUnavailable');
+      expect(result.cost).toBeCloseTo(0.00348, 10);
+      expect(deletedAt).toBeGreaterThanOrEqual(2_000);
+    });
+
+    it.each([
+      [undefined, undefined],
+      [7, 0.0016575],
+    ])('handles cache writes in Astra pricing (%s)', async (cacheWriteTokens, cost) => {
+      respond = sessionApi({
+        'GET /': () => ({
+          ...session,
+          usage: {
+            ...usage,
+            input_tokens_details: { cached_tokens: 40, cache_write_tokens: cacheWriteTokens },
+          },
+        }),
+      });
+      const result = await provider().callApi('hi');
+      expect(result.output).toBe('42');
+      expect(result.tokenUsage).toEqual(expectedUsage);
+      if (cost === undefined) {
+        expect(result.cost).toBeUndefined();
+      } else {
+        expect(result.cost).toBeCloseTo(cost, 10);
+      }
+    });
+
+    it.each([
+      { model: 'gpt-6.2-sol', started: '2027-03-01T07:59:59Z', expected: 0.000972 },
+      { model: 'gpt-6.2-astra', started: '2027-03-01T08:00:00Z', expected: 0.007776 },
+    ])(
+      'prices $model Ultrafast using the root turn start',
+      async ({ model, started, expected }) => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2027-03-02T00:00:00Z'));
+        const agent = { model, service_tier: 'ultrafast', reasoning: { effort: 'high' } } as const;
+        respond = sessionApi({
+          'POST /agents/sessions': () => ({ ...session, agent }),
+          'GET /': () => ({ ...session, agent }),
+          'GET /turns': () =>
+            page([
+              {
+                ...turn,
+                created_at: Date.parse('2027-03-01T07:00:00Z') / 1000,
+                started_at: Date.parse(started) / 1000,
+              },
+            ]),
+        });
+        const result = await provider({ agent }).callApi('hi');
+        expect((await creation()).agent).toEqual(agent);
+        expect(result.output).toBe('42');
+        expect(result.cost).toBeCloseTo(expected, 10);
+      },
+    );
+
+    it('uses the configured tier when the final session omits it', async () => {
+      const result = await provider({ agent: { service_tier: 'priority' } }).callApi('hi');
+      expect(result.cost).toBeCloseTo(0.00328, 10);
+    });
+
+    it.each([
+      ['input_tokens', -1],
+      ['output_tokens', 0.5],
+      ['total_tokens', Number.MAX_SAFE_INTEGER + 1],
+      ['cached_tokens', '20'],
+      ['reasoning_tokens', -1],
+    ] as const)('rejects %s = %j in session and root usage', async (field, count) => {
+      const invalid = usageWith(field, count);
+      const instance = provider({ usageTimeoutMs: 0 });
+      const malformedSession = { 'GET /': () => ({ ...session, usage: invalid }) };
+      respond = sessionApi(malformedSession);
+      const fallback = await instance.callApi('hi');
+      expect(fallback.tokenUsage).toEqual(expectedUsage);
+      expect(fallback.cost).toBeCloseTo(0.00164, 10);
+      respond = sessionApi({
+        ...malformedSession,
+        'GET /turns': () => page([{ ...turn, usage: invalid }]),
+      });
+      const unavailable = await instance.callApi('hi');
+      expect(unavailable).toMatchObject({ output: '42', metadata: { usageUnavailable: true } });
+      expect(unavailable.tokenUsage).toBeUndefined();
+      expect(unavailable.cost).toBeUndefined();
+    });
+
+    it('preserves zero and the largest safe count while omitting null details', async () => {
+      respond = sessionApi({
+        'GET /': () => ({
+          ...session,
+          usage: {
+            input_tokens: 0,
+            output_tokens: Number.MAX_SAFE_INTEGER,
+            total_tokens: Number.MAX_SAFE_INTEGER,
+            input_tokens_details: { cached_tokens: null },
+            output_tokens_details: { reasoning_tokens: null },
+          },
+        }),
+      });
+      expect((await provider({ usageTimeoutMs: 0 }).callApi('hi')).tokenUsage).toEqual({
+        prompt: 0,
+        completion: Number.MAX_SAFE_INTEGER,
+        total: Number.MAX_SAFE_INTEGER,
+        completionDetails: {},
+      });
+    });
+
+    it.each([{ usageTimeoutMs: 0 }, { usageTimeoutMs: 2_000 }, { timeoutMs: 1_500 }])(
+      'returns the answer when %j expires before usage arrives',
+      async (config) => {
+        respond = sessionApi(missingUsage);
+        const result = await runFor(config.usageTimeoutMs ?? config.timeoutMs, config);
+        expect(result).toMatchObject({
+          output: '42',
+          metadata: { usageUnavailable: true, sessionDeleted: true },
+        });
+        expect(result.error).toBeUndefined();
+        expect(result.tokenUsage).toBeUndefined();
+        expect(result.cost).toBeUndefined();
+        if (config.usageTimeoutMs === 0) {
+          expect(
+            requests().some(({ url }) => new URL(url).pathname.endsWith('/turns/turn_test')),
+          ).toBe(false);
+        }
+      },
+    );
+
+    it.each([
+      [false, 120],
+      [true, 920],
+    ] as const)(
+      'waits past the root grace period for aggregate usage only with subagents (%s)',
+      async (enabled, total) => {
+        const root = { ...turn, id: 'root/one' };
+        respond = sessionApi(
+          {
+            'GET /turns': () => page([{ ...root, usage: null }]),
+            'GET /items': () => page([{ ...message, turn_id: root.id }]),
+            'GET /turns/root%2Fone': () => root,
+            'GET /': () => ({
+              ...session,
+              agent: { ...session.agent, multi_agent: { enabled } },
+              usage: Date.now() >= 7000 ? { ...usage, input_tokens: 900, total_tokens: 920 } : null,
+            }),
+          },
+          'session/one',
+        );
+        const result = await runFor(8_000);
+        expect(result.tokenUsage).toEqual({ ...expectedUsage, prompt: total - 20, total });
+        expect(result.metadata).toMatchObject({
+          sessionId: 'session/one',
+          turnId: root.id,
+          sessionDeleted: true,
+        });
+        expect(result.metadata).not.toHaveProperty('usageFromRootTurn');
+        expect(result.metadata).not.toHaveProperty('usageUnavailable');
+        if (enabled) {
+          expect(result.cost).toBeUndefined();
+          expect(result.metadata?.costScope).toBe('unavailable for aggregate subagent usage');
+        }
+      },
+    );
+
+    it('marks root usage when aggregate usage remains malformed at the deadline', async () => {
+      let deletedAt = 0;
+      respond = sessionApi({
+        'GET /': () => ({ ...session, agent: multiAgent, usage: {} }),
+        'DELETE /': () => {
+          deletedAt = Date.now();
+          return new Response(null, { status: 204 });
+        },
+      });
+      const result = await runFor(8_000, { usageTimeoutMs: 8_000 });
+      expect(result.tokenUsage).toEqual(expectedUsage);
+      expect(result.metadata).toMatchObject({ usageFromRootTurn: true, sessionDeleted: true });
+      expect(result.metadata).not.toHaveProperty('usageUnavailable');
+      expect(result.cost).toBeUndefined();
+      expect(deletedAt).toBe(8_000);
+    });
+
+    it('releases a retained session on cancellation while waiting for usage', async () => {
+      vi.useFakeTimers();
+      respond = sessionApi(missingUsage);
+      const controller = new AbortController();
+      const reason = new Error('cancel eval');
+      const pending = provider({ retainSession: true }).callApi('hi', undefined, {
+        abortSignal: controller.signal,
+      });
+      const rejected = expect(pending).rejects.toBe(reason);
+      await vi.advanceTimersByTimeAsync(500);
+      controller.abort(reason);
+      await rejected;
+      expect(requests().at(-1)?.method).toBe('DELETE');
+    });
+  });
+
+  describe('subagent metadata', () => {
+    const createCall = {
+      id: 'call_create',
+      type: 'create_subagent_call',
+      turn_id: turn.id,
+      status: 'completed',
+    };
+    const createSummary = {
+      id: 'call_create',
+      type: 'create_subagent_call',
+      turnId: turn.id,
+      status: 'completed',
+    };
+    const workerTurn = (id: string, child: string, input: number, output: number) => ({
+      ...turn,
+      id,
+      subagent_id: child,
+      usage: {
+        input_tokens: input,
+        input_tokens_details: { cached_tokens: 10 },
+        output_tokens: output,
+        output_tokens_details: { reasoning_tokens: 3 },
+        total_tokens: input + output,
+      },
+    });
+
+    it('reads observed subagents across pages, reporting their tools and usage separately from the root answer', async () => {
+      const first = workerTurn('turn_a1', 'child/a', 100, 10);
+      const second = workerTurn('turn_a2', 'child/a', 200, 20);
+      const third = workerTurn('turn_b1', 'child_b', 300, 30);
+      const mcp = {
+        id: 'call_mcp',
+        type: 'mcp_call',
+        name: 'list_mcp_resources',
+        status: 'completed',
+        turn_id: first.id,
+        arguments: 'private',
+      };
+      const command = {
+        id: 'call_cmd',
+        type: 'command_execution',
+        status: 'failed',
+        turn_id: third.id,
+      };
+      const childMessage = {
+        ...message,
+        turn_id: second.id,
+        content: [{ type: 'output_text', text: '99' }],
+      };
+      respond = sessionApi({
+        ...childSession,
+        'GET /': () => ({
+          ...session,
+          agent: { ...session.agent, multi_agent: { enabled: false } },
+        }),
+        'GET /items': () =>
+          page([
+            createCall,
+            {
+              id: 'call_wait',
+              type: 'wait_for_subagents_call',
+              turn_id: turn.id,
+              status: 'completed',
+            },
+            message,
+            {
+              type: 'agent_message',
+              turn_id: turn.id,
+              sender_agent_id: first.subagent_id,
+              content: '99',
+            },
+          ]),
+        'GET /subagents/:id/turns': (req) =>
+          childId(req) === first.subagent_id ? history([first, second])(req) : page([third]),
+        'GET /subagents/:id/items': (req) =>
+          childId(req) === first.subagent_id ? history([childMessage, mcp])(req) : page([command]),
+      });
+      const result = await provider().callApi('hi');
+      expect(result.output).toBe('42');
+      expect(result.tokenUsage).toEqual(expectedUsage);
+      expect(result.cost).toBeUndefined();
+      expect(result.metadata).toMatchObject({
+        turnId: turn.id,
+        sessionDeleted: true,
+        costScope: 'unavailable for aggregate subagent usage',
+        usageMayExcludeSubagents: true,
+        subagentUsage: {
+          prompt: 600,
+          completion: 60,
+          total: 660,
+          cached: 30,
+          completionDetails: { reasoning: 9 },
+        },
+      });
+      expect(result.metadata).not.toHaveProperty('usageFromRootTurn');
+      expect(result.metadata).not.toHaveProperty('subagentToolCallsUnavailable');
+      expect(result.metadata?.toolCalls).toEqual([
+        createSummary,
+        { id: 'call_wait', type: 'wait_for_subagents_call', status: 'completed', turnId: turn.id },
+        {
+          id: 'call_mcp',
+          type: 'mcp_call',
+          name: 'list_mcp_resources',
+          status: 'completed',
+          turnId: first.id,
+        },
+        { id: 'call_cmd', type: 'command_execution', status: 'failed', turnId: third.id },
+      ]);
+    });
+
+    it.each(usageCountFields)(
+      'omits subagent usage when the sum of %s overflows',
+      async (field) => {
+        const zero = { input_tokens: 0, output_tokens: 0, total_tokens: 0 };
+        respond = sessionApi({
+          ...childSession,
+          'GET /subagents/:id/turns': (req) => {
+            const id = childId(req);
+            return page([
+              {
+                ...turn,
+                subagent_id: id,
+                usage: usageWith(field, id === 'child/a' ? Number.MAX_SAFE_INTEGER : 1, zero),
+              },
+            ]);
+          },
+        });
+        const result = await provider().callApi('hi');
+        expect(result.tokenUsage).toEqual(expectedUsage);
+        expect(result.metadata?.usageMayExcludeSubagents).toBe(true);
+        expect(result.metadata).not.toHaveProperty('subagentUsage');
+      },
+    );
+
+    const denied = () => apiError(403, 'missing api.agents.read');
+    it('keeps root tools and marks missing worker tools and usage on a subagent list denial', async () => {
+      respond = sessionApi({
+        'GET /items': () => page([createCall, message]),
+        'GET /subagents': denied,
+      });
+      const result = await provider().callApi('hi');
+      expect(result).toMatchObject({
+        output: '42',
+        metadata: {
+          toolCalls: [createSummary],
+          subagentToolCallsUnavailable: true,
+          usageMayExcludeSubagents: true,
+          sessionDeleted: true,
+        },
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.metadata).not.toHaveProperty('subagentUsage');
+    });
+
+    it.each([
+      ['a failed read', denied],
+      ['a missing count', () => page([{ ...turn, usage: null }])],
+    ] as const)('discards a partial subagent usage total after %s', async (_, fail) => {
+      respond = sessionApi({
+        ...childSession,
+        'GET /subagents/:id/turns': (req) => (childId(req) === 'child/a' ? page([turn]) : fail()),
+      });
+      const result = await provider().callApi('hi');
+      expect(result).toMatchObject({
+        output: '42',
+        tokenUsage: expectedUsage,
+        metadata: { usageMayExcludeSubagents: true, sessionDeleted: true },
+      });
+      expect(result.metadata).not.toHaveProperty('subagentUsage');
+      expect(result.metadata).not.toHaveProperty('subagentToolCallsUnavailable');
+    });
+
+    it.each(['items', 'turns'])(
+      'releases the session on cancellation while reading subagent %s',
+      async (resource) => {
+        const controller = new AbortController();
+        const reason = new Error('cancel eval');
+        respond = sessionApi({
+          ...childSession,
+          [`GET /subagents/:id/${resource}`]: () => {
+            controller.abort(reason);
+            return denied();
+          },
+        });
+        await expect(
+          provider({ retainSession: true }).callApi('hi', undefined, {
+            abortSignal: controller.signal,
+          }),
+        ).rejects.toBe(reason);
+        expect(requests().at(-1)?.method).toBe('DELETE');
+      },
+    );
+  });
+
   describe('diagnostics', () => {
     it('redacts inline and nested credentials while preserving useful HTTP diagnostics', async () => {
       const secrets = [
@@ -956,1419 +1806,4 @@ describe('OpenAiAgentsApiProvider', () => {
       },
     );
   });
-});
-
-describe('OpenAiAgentsApiProvider session responses', () => {
-  const session = { id: 'sess_test', status: 'idle', agent: { model: 'gpt-6-astra' }, usage };
-  const turn = { id: 'turn_test', status: 'completed', subagent_id: null, usage };
-  const message = {
-    id: 'msg_final',
-    type: 'message',
-    role: 'assistant',
-    phase: 'final_answer',
-    status: 'completed',
-    turn_id: turn.id,
-    content: [{ type: 'output_text', text: '42' }],
-  };
-  const page = (data: unknown[], more = false, lastId: string | null = null) => ({
-    data,
-    has_more: more,
-    last_id: lastId,
-  });
-  const json = (data: unknown) => new Response(JSON.stringify(data));
-  const apiError = (status: number, message: string) =>
-    new Response(JSON.stringify({ error: { message } }), { status });
-
-  function defaultResponse(pathname: string, method?: string) {
-    if (method === 'DELETE') {
-      return json({ deleted: true });
-    }
-    if (pathname.endsWith('/turns/turn_test')) {
-      return json(turn);
-    }
-    if (pathname.endsWith('/turns')) {
-      return json(page([turn]));
-    }
-    if (pathname.endsWith('/subagents')) {
-      return json(page([]));
-    }
-    if (pathname.endsWith('/items')) {
-      return json(page([message]));
-    }
-    return json(session);
-  }
-
-  /** Override selected API routes; unmatched requests use the default successful session. */
-  function mockApi(route: (pathname: string, method: string) => Response | undefined) {
-    vi.mocked(fetchWithRetries).mockImplementation(async (url, options) => {
-      const pathname = new URL(String(url)).pathname;
-      const method = options?.method ?? 'GET';
-      return route(pathname, method) ?? defaultResponse(pathname, method);
-    });
-  }
-
-  const calls = () =>
-    vi.mocked(fetchWithRetries).mock.calls.map(([url, options]) => ({
-      pathname: new URL(String(url)).pathname,
-      method: options?.method ?? 'GET',
-      options,
-    }));
-
-  const withoutUsage = (pathname: string, method: string) => {
-    if (method === 'DELETE') {
-      return undefined;
-    }
-    if (pathname.endsWith('/turns/turn_test')) {
-      return json({ ...turn, usage: null });
-    }
-    if (pathname.endsWith('/turns')) {
-      return json(page([{ ...turn, usage: null }]));
-    }
-    return pathname.endsWith('/sess_test') || pathname.endsWith('/sessions')
-      ? json({ ...session, usage: null })
-      : undefined;
-  };
-
-  let restoreEnv: () => void;
-
-  beforeEach(() => {
-    // Endpoint and organization overrides from the outer shell would change URLs and headers.
-    restoreEnv = mockProcessEnv({
-      OPENAI_API_KEY: undefined,
-      OPENAI_API_HOST: undefined,
-      OPENAI_API_BASE_URL: undefined,
-      OPENAI_BASE_URL: undefined,
-      OPENAI_ORGANIZATION: undefined,
-    });
-    vi.spyOn(fetching, 'fetchWithRetries');
-    vi.mocked(fetchWithRetries).mockImplementation(async (url, options) =>
-      defaultResponse(new URL(String(url)).pathname, options?.method),
-    );
-  });
-
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    restoreEnv();
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
-
-  function provider(
-    config: NonNullable<ConstructorParameters<typeof OpenAiAgentsApiProvider>[1]>['config'] = {},
-  ) {
-    return new OpenAiAgentsApiProvider('', { config: { apiKey: 'test-key', ...config } });
-  }
-
-  it.each([400, 401, 403, 429, 500])(
-    'reports HTTP %s as an error with no false output',
-    async (status) => {
-      vi.mocked(fetchWithRetries).mockResolvedValue(new Response('upstream error', { status }));
-      const result = await provider().callApi('hi');
-      expect(result.error).toContain(`HTTP ${status}`);
-      expect(result.output).toBeUndefined();
-      // Session creation is never replayed, even after a transient server error.
-      expect(fetchWithRetries).toHaveBeenCalledTimes(1);
-    },
-  );
-
-  it('reports a missing session ID without attempting cleanup', async () => {
-    vi.mocked(fetchWithRetries).mockResolvedValueOnce(json({ status: 'idle' }));
-    const result = await provider().callApi('hi');
-    expect(result.error).toBe('Agents API did not return a session ID');
-    expect(fetchWithRetries).toHaveBeenCalledTimes(1);
-  });
-
-  it('reports an invalid list response', async () => {
-    vi.mocked(fetchWithRetries)
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(json({ data: null }));
-    expect(await provider().callApi('hi')).toMatchObject({
-      error: 'Agents API returned an invalid list response',
-      metadata: { sessionDeleted: true },
-    });
-  });
-
-  it('rejects a failed session refreshed after its root turn completes', async () => {
-    mockApi((pathname, method) =>
-      method === 'GET' && pathname.endsWith('/sess_test')
-        ? json({ ...session, status: 'failed', error: 'late failure' })
-        : undefined,
-    );
-    const result = await provider().callApi('hi');
-    expect(result.error).toBe('Agents API session failed: late failure');
-    expect(result.output).toBeUndefined();
-  });
-
-  it('waits through initial idle and completed subagent turns until the root finishes', async () => {
-    vi.useFakeTimers();
-    vi.mocked(fetchWithRetries)
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(json(page([])))
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(json(page([{ ...turn, subagent_id: 'child' }])))
-      .mockResolvedValueOnce(json(session));
-    const pending = provider().callApi('hi');
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(await pending).toMatchObject({ output: '42' });
-    expect(
-      vi.mocked(fetchWithRetries).mock.calls.filter(([url]) => String(url).includes('/turns?')),
-    ).toHaveLength(3);
-  });
-
-  it.each(['failed', 'cancelled'])('does not treat a %s root turn as success', async (status) => {
-    vi.mocked(fetchWithRetries)
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(json(page([{ ...turn, status, error: { message: 'task stopped' } }])));
-    const result = await provider().callApi('hi');
-    expect(result.error).toContain(`turn ${status}: task stopped`);
-    expect(result.output).toBeUndefined();
-    expect(result.metadata).toMatchObject({ sessionCancelled: true, sessionDeleted: true });
-  });
-
-  it('reports required client actions and removes the waiting session', async () => {
-    vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-      json({
-        ...session,
-        status: 'requires_action',
-        required_actions: [{ type: 'function_call' }],
-      }),
-    );
-    const result = await provider().callApi('hi');
-    expect(result.error).toContain('requires client-side actions (function_call)');
-    expect(result.metadata).toMatchObject({ sessionCancelled: true, sessionDeleted: true });
-  });
-
-  it('cancels unfinished work and retries deletion until the session is idle', async () => {
-    vi.useFakeTimers();
-    let deletions = 0;
-    mockApi((pathname, method) => {
-      if (method === 'DELETE') {
-        deletions++;
-        return deletions < 3
-          ? apiError(
-              409,
-              'session must be durably idle or failed without required actions before deletion',
-            )
-          : undefined;
-      }
-      if (pathname.endsWith('/events')) {
-        return new Response(null, { status: 202 });
-      }
-      return method === 'POST'
-        ? json({
-            ...session,
-            status: 'requires_action',
-            required_actions: [{ type: 'function_call' }],
-          })
-        : undefined;
-    });
-    const pending = provider().callApi('hi');
-    await vi.advanceTimersByTimeAsync(3_000);
-    const result = await pending;
-    expect(result.error).toContain('requires client-side actions (function_call)');
-    expect(result.metadata).toMatchObject({ sessionCancelled: true, sessionDeleted: true });
-    expect(deletions).toBe(3);
-    const requests = calls();
-    const cancel = requests.findIndex((request) => request.pathname.endsWith('/events'));
-    expect(JSON.parse(requests[cancel].options!.body as string)).toEqual({
-      events: [{ type: 'agent.session.input.cancel' }],
-    });
-    expect(requests.findIndex((request) => request.method === 'DELETE')).toBeGreaterThan(cancel);
-  });
-
-  it('still deletes a session when the API rejects cancellation', async () => {
-    mockApi((pathname) => {
-      if (pathname.endsWith('/events')) {
-        return apiError(400, 'no active turn to cancel');
-      }
-      return pathname.endsWith('/turns')
-        ? json(page([{ ...turn, status: 'failed', error: { message: 'stopped' } }]))
-        : undefined;
-    });
-    const result = await provider().callApi('hi');
-    expect(result.error).toContain('turn failed: stopped');
-    expect(result.metadata).toMatchObject({ sessionDeleted: true });
-    expect(result.metadata).not.toHaveProperty('sessionCancelled');
-  });
-
-  it('reports a redacted cleanup timeout and skips cancellation after success', async () => {
-    vi.useFakeTimers();
-    mockApi((_pathname, method) =>
-      method === 'DELETE' ? apiError(409, 'session busy for test-key') : undefined,
-    );
-    const pending = provider({ cleanupTimeoutMs: 3_000 }).callApi('hi');
-    await vi.advanceTimersByTimeAsync(3_000);
-    const result = await pending;
-    expect(result.output).toBe('42');
-    expect(result.error).toBeUndefined();
-    expect(result.metadata).toMatchObject({
-      sessionDeleted: false,
-      cleanupError: expect.stringContaining('cleanup timed out after 3000ms'),
-    });
-    expect(result.metadata?.cleanupError).toContain('HTTP 409');
-    expect(result.metadata?.cleanupError).not.toContain('test-key');
-    expect(result.metadata).not.toHaveProperty('sessionCancelled');
-    expect(calls().some((request) => request.pathname.endsWith('/events'))).toBe(false);
-  });
-
-  it('paginates turns and output, excluding commentary and other turns', async () => {
-    const commentary = {
-      ...message,
-      id: 'commentary',
-      phase: 'commentary',
-      content: [{ type: 'output_text', text: 'Thinking' }],
-    };
-    vi.mocked(fetchWithRetries)
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(
-        json(page([{ ...turn, id: 'child_turn', subagent_id: 'child' }], true, 'child_turn')),
-      )
-      .mockResolvedValueOnce(json(page([turn])))
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(
-        json(page([commentary, { ...message, turn_id: 'old_turn' }], true, 'item/one')),
-      )
-      .mockResolvedValueOnce(json(page([message])));
-    expect(await provider().callApi('hi')).toMatchObject({ output: '42' });
-    const urls = vi.mocked(fetchWithRetries).mock.calls.map(([url]) => String(url));
-    expect(urls.some((url) => url.includes('after=child_turn'))).toBe(true);
-    expect(urls.some((url) => url.includes('after=item%2Fone'))).toBe(true);
-  });
-
-  it('rejects looping pagination instead of silently truncating the result', async () => {
-    vi.mocked(fetchWithRetries)
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(json(page([], true, 'same')))
-      .mockResolvedValueOnce(json(page([], true, 'same')));
-    expect(await provider().callApi('hi')).toMatchObject({
-      error: expect.stringContaining('pagination cursor'),
-    });
-  });
-
-  it('does not spend the retained-item budget again on unchanged polling snapshots', async () => {
-    vi.useFakeTimers();
-    let polls = 0;
-    mockApi((pathname) => {
-      if (pathname.endsWith('/turns')) {
-        polls++;
-        return json(
-          page([
-            { ...turn, status: polls >= 101 ? 'completed' : 'in_progress' },
-            ...Array.from({ length: 100 }, (_, i) => ({
-              ...turn,
-              id: `child-turn-${i}`,
-              subagent_id: `child-${i}`,
-            })),
-          ]),
-        );
-      }
-      return undefined;
-    });
-    const pending = provider({ pollIntervalMs: 10 }).callApi('hi');
-    await vi.advanceTimersByTimeAsync(2_000);
-    const result = await pending;
-
-    expect(result.error).toBeUndefined();
-    expect(result.output).toBe('42');
-    expect(polls).toBe(101);
-  });
-
-  it.each(['items', 'requests'])(
-    'shares the %s pagination budget across subagents and calls',
-    async (limit) => {
-      let listRequests = 0;
-      let childLists = 0;
-      mockApi((pathname, method) => {
-        if (method !== 'GET') {
-          return undefined;
-        }
-        if (/\/(?:turns|items|subagents)$/.test(pathname)) {
-          listRequests++;
-        }
-        if (pathname.endsWith('/sess_test/items')) {
-          return json(page([message, { id: 'create', type: 'create_subagent_call' }]));
-        }
-        if (pathname.endsWith('/subagents')) {
-          return json(
-            page(
-              Array.from({ length: limit === 'items' ? 3 : 1_100 }, (_, i) => ({
-                id: 'child_' + i,
-              })),
-            ),
-          );
-        }
-        if (/\/subagents\/child_\d+\/(?:items|turns)$/.test(pathname)) {
-          childLists++;
-          return json(
-            page(
-              limit === 'items'
-                ? Array.from({ length: 6_000 }, () => ({
-                    id: 'tool',
-                    type: 'command_execution',
-                    usage,
-                  }))
-                : [],
-            ),
-          );
-        }
-        return undefined;
-      });
-      const agent = provider();
-      for (let call = 0; call < 2; call++) {
-        listRequests = 0;
-        childLists = 0;
-        const result = await agent.callApi('hi');
-        expect(result.output).toBe('42');
-        expect(result.metadata).toMatchObject({
-          subagentToolCallsUnavailable: true,
-          usageMayExcludeSubagents: true,
-          sessionDeleted: true,
-        });
-        if (limit === 'items') {
-          expect(childLists).toBe(3);
-        } else {
-          expect(listRequests).toBe(1_000);
-        }
-      }
-    },
-  );
-
-  it('recognizes an opaque function key under an ordinary query name', async () => {
-    vi.stubEnv('OPENAI_API_KEY', 'ambient-openai-key');
-    const secret = 'FunctionKey0123456789'.repeat(4);
-    const agent = provider({
-      apiKey: undefined,
-      apiBaseUrl: `https://gateway.example/v1?code=${secret}`,
-    });
-    expect((await agent.callApi('hi')).output).toBe('42');
-    expect(
-      calls().every(({ options }) => !new Headers(options?.headers).has('Authorization')),
-    ).toBe(true);
-
-    vi.mocked(fetchWithRetries).mockResolvedValue(apiError(401, `Rejected ${secret}`));
-    const result = await agent.callApi('hi');
-    expect(result.error).toContain('Rejected [REDACTED]');
-    expect(JSON.stringify(result)).not.toContain(secret);
-  });
-
-  it.each([
-    'https://[bad]/auth-supersecretvalue123',
-    'https://[bad]/?key=s3cr3t',
-    'https://user:gateway-pass@[bad]/',
-  ])('redacts credentials from malformed gateway URL errors: %s', async (apiBaseUrl) => {
-    vi.mocked(fetchWithRetries).mockRejectedValue(new TypeError('Invalid URL ' + apiBaseUrl));
-    const result = await provider({ apiBaseUrl }).callApi('hi');
-    expect(result.error).not.toContain(apiBaseUrl);
-  });
-
-  it('redacts the decoded parts of a configured Basic authorization header', async () => {
-    const username = 'gateway-user-name';
-    const password = 'gateway-password-value';
-    const encoded = Buffer.from(`${username}:${password}`).toString('base64');
-    vi.mocked(fetchWithRetries).mockResolvedValue(
-      apiError(401, `Rejected ${username}:${password}, user ${username}, password ${password}`),
-    );
-    const result = await provider({ headers: { Authorization: `Basic ${encoded}` } }).callApi('hi');
-
-    expect(result.error).toContain('Rejected [REDACTED], user [REDACTED], password [REDACTED]');
-    for (const credential of [username, password, encoded]) {
-      expect(JSON.stringify(result)).not.toContain(credential);
-    }
-  });
-
-  it.each(['/auth/proxy/v1', '/token/count/v1'])(
-    'preserves ambient authentication for a non-credential route %s',
-    async (pathname) => {
-      vi.stubEnv('OPENAI_API_KEY', 'ambient-key');
-      await provider({
-        apiKey: undefined,
-        apiBaseUrl: 'https://gateway.example' + pathname,
-      }).callApi('hi');
-      expect(new Headers(calls()[0].options?.headers).get('Authorization')).toBe(
-        'Bearer ambient-key',
-      );
-    },
-  );
-
-  it('bounds pagination with unique cursors', async () => {
-    let pages = 0;
-    mockApi((pathname) => {
-      if (pathname.endsWith('/turns')) {
-        pages++;
-        return json(pages <= 101 ? page([], true, `cursor-${pages}`) : page([turn]));
-      }
-      return undefined;
-    });
-    expect(await provider().callApi('hi')).toMatchObject({
-      error: expect.stringContaining('pagination limit'),
-      metadata: { sessionDeleted: true },
-    });
-    expect(pages).toBe(100);
-  });
-
-  it('bounds response items before accumulating a page', async () => {
-    mockApi((pathname) =>
-      pathname.endsWith('/turns')
-        ? json(page(Array.from({ length: 10_001 }, () => turn)))
-        : undefined,
-    );
-    expect(await provider().callApi('hi')).toMatchObject({
-      error: expect.stringContaining('pagination limit'),
-      metadata: { sessionDeleted: true },
-    });
-  });
-
-  it('bounds retained bytes across paginated lists', async () => {
-    const payload = 'x'.repeat(9 * 1024 * 1024);
-    let pages = 0;
-    mockApi((pathname) => {
-      if (pathname.endsWith('/turns')) {
-        pages++;
-        return json(page([{ id: payload }], pages === 1, 'next'));
-      }
-      return undefined;
-    });
-    expect(await provider().callApi('hi')).toMatchObject({
-      error: expect.stringContaining('pagination limit'),
-    });
-  });
-
-  it('rejects a completed turn with only commentary', async () => {
-    vi.mocked(fetchWithRetries)
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(json(page([turn])))
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(json(page([{ ...message, phase: 'commentary' }])));
-    expect(await provider().callApi('hi')).toMatchObject({
-      error: expect.stringContaining('without a final assistant answer'),
-    });
-  });
-
-  it('reports tool failures as metadata without confusing them with the final answer', async () => {
-    vi.mocked(fetchWithRetries)
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(json(page([turn])))
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(
-        json(
-          page([
-            { id: 'cmd', type: 'command_execution', status: 'failed', turn_id: turn.id },
-            message,
-          ]),
-        ),
-      );
-    const result = await provider().callApi('hi');
-    expect(result.output).toBe('42');
-    expect(result.metadata?.toolCalls).toEqual([
-      { id: 'cmd', type: 'command_execution', status: 'failed', turnId: turn.id },
-    ]);
-  });
-
-  it('excludes assistant, inter-agent, and reasoning messages from tool summaries', async () => {
-    vi.mocked(fetchWithRetries)
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(json(page([turn])))
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(
-        json(
-          page([
-            { id: 'rs_root', type: 'reasoning', status: 'completed', turn_id: turn.id },
-            {
-              id: 'amsg_child',
-              type: 'agent_message',
-              turn_id: turn.id,
-              sender_agent_id: 'agent_child',
-              recipient_agent_id: 'agent_root',
-              content: 'child result',
-            },
-            { id: 'cmd', type: 'command_execution', status: 'completed', turn_id: turn.id },
-            message,
-          ]),
-        ),
-      );
-    const result = await provider().callApi('hi');
-    expect(result.output).toBe('42');
-    expect(result.metadata?.toolCalls).toEqual([
-      { id: 'cmd', type: 'command_execution', status: 'completed', turnId: turn.id },
-    ]);
-    // Single-agent sessions do not read subagent histories.
-    expect(calls().some((request) => request.pathname.includes('/subagents'))).toBe(false);
-  });
-
-  describe('subagent tool calls', () => {
-    // Shapes follow a live multi-agent session: session items hold only the root agent's work,
-    // while GET /subagents and GET /subagents/{id}/items hold each subagent's own history.
-    const subagentId = 'subagent_8f32a092efbe64b1';
-    const subagentTurnId = 'turn_eed94c155401f4c7';
-    const createCall = {
-      type: 'create_subagent_call',
-      id: 'call_create',
-      turn_id: turn.id,
-      status: 'completed',
-      agent_id: 'agent_root',
-      model: 'gpt-6-astra',
-    };
-    const rootItems = [
-      {
-        type: 'message',
-        id: 'msg_user',
-        turn_id: turn.id,
-        role: 'user',
-        content: [{ type: 'input_text', text: 'hi' }],
-        status: 'completed',
-        phase: null,
-      },
-      createCall,
-      {
-        type: 'agent_message',
-        id: 'amsg_to_child',
-        turn_id: turn.id,
-        sender_agent_id: 'agent_root',
-        recipient_agent_id: subagentId,
-        content: [{ type: 'output_text', text: 'Run the command' }],
-      },
-      {
-        type: 'wait_for_subagents_call',
-        id: 'call_wait',
-        turn_id: turn.id,
-        status: 'completed',
-        sender_agent_id: 'agent_root',
-        recipient_agent_ids: [subagentId],
-      },
-      {
-        type: 'agent_message',
-        id: 'amsg_from_child',
-        turn_id: turn.id,
-        sender_agent_id: subagentId,
-        recipient_agent_id: 'agent_root',
-        content: [{ type: 'output_text', text: '99' }],
-      },
-      message,
-    ];
-    const subagentMessage = (id: string, role: string, phase: string | null, text: string) => ({
-      type: 'message',
-      id,
-      turn_id: subagentTurnId,
-      role,
-      content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }],
-      status: 'completed',
-      phase,
-    });
-    const subagentPages = [
-      page(
-        [
-          subagentMessage('msg_child_task', 'user', null, 'Run the command'),
-          {
-            type: 'reasoning',
-            id: 'rs_child',
-            turn_id: subagentTurnId,
-            summary: [],
-            status: 'completed',
-          },
-          {
-            type: 'mcp_call',
-            id: 'call_mcp',
-            turn_id: subagentTurnId,
-            server_label: 'codex',
-            name: 'list_mcp_resources',
-            arguments: '{}',
-            status: 'completed',
-            output: '{}',
-            error: null,
-          },
-        ],
-        true,
-        'call_mcp',
-      ),
-      page([
-        { type: 'command_execution', id: 'call_cmd', turn_id: subagentTurnId, status: 'failed' },
-        subagentMessage('msg_child_answer', 'assistant', 'final_answer', '99'),
-      ]),
-    ];
-    const rootItemsRoute = (pathname: string) =>
-      pathname.endsWith('/sess_test/items') ? json(page([createCall, message])) : undefined;
-
-    it('reports subagent tool calls from subagent histories without scoring subagent messages', async () => {
-      vi.mocked(fetchWithRetries).mockImplementation(async (url, options) => {
-        const { pathname, searchParams } = new URL(String(url));
-        if (pathname.endsWith('/sess_test/items')) {
-          return json(page(rootItems));
-        }
-        if (pathname.endsWith('/sess_test/subagents')) {
-          return json(
-            page([
-              {
-                id: subagentId,
-                object: 'agent.session.subagent',
-                session_id: session.id,
-                name: 'Chandrasekhar',
-                parent_agent_id: 'agent_root',
-                status: 'active',
-                opened_at: 1,
-                closed_at: null,
-              },
-            ]),
-          );
-        }
-        if (pathname.endsWith(`/subagents/${subagentId}/items`)) {
-          return json(subagentPages[searchParams.get('after') === 'call_mcp' ? 1 : 0]);
-        }
-        return defaultResponse(pathname, options?.method);
-      });
-      const result = await provider().callApi('hi');
-      expect(result.output).toBe('42');
-      expect(result.metadata).toMatchObject({ turnId: turn.id, sessionDeleted: true });
-      expect(result.metadata).not.toHaveProperty('subagentToolCallsUnavailable');
-      expect(result.metadata?.toolCalls).toEqual([
-        { id: 'call_create', type: 'create_subagent_call', status: 'completed', turnId: turn.id },
-        { id: 'call_wait', type: 'wait_for_subagents_call', status: 'completed', turnId: turn.id },
-        {
-          id: 'call_mcp',
-          type: 'mcp_call',
-          name: 'list_mcp_resources',
-          status: 'completed',
-          turnId: subagentTurnId,
-        },
-        { id: 'call_cmd', type: 'command_execution', status: 'failed', turnId: subagentTurnId },
-      ]);
-      // Observed subagents still leave aggregate usage unpriced.
-      expect(result.cost).toBeUndefined();
-      expect(
-        vi
-          .mocked(fetchWithRetries)
-          .mock.calls.filter(([url]) => String(url).includes(`/subagents/${subagentId}/items`))
-          .map(([url]) => new URL(String(url)).searchParams.get('after')),
-      ).toEqual([null, 'call_mcp']);
-    });
-
-    it('keeps the answer and flags subagent tool calls it cannot read', async () => {
-      mockApi(
-        (pathname) =>
-          rootItemsRoute(pathname) ??
-          (pathname.endsWith('/subagents') ? apiError(403, 'missing api.agents.read') : undefined),
-      );
-      const result = await provider().callApi('hi');
-      expect(result.output).toBe('42');
-      expect(result.error).toBeUndefined();
-      expect(result.metadata).toMatchObject({
-        subagentToolCallsUnavailable: true,
-        sessionDeleted: true,
-        toolCalls: [
-          { id: 'call_create', type: 'create_subagent_call', status: 'completed', turnId: turn.id },
-        ],
-      });
-    });
-
-    it('propagates eval cancellation while reading subagent tool calls', async () => {
-      const controller = new AbortController();
-      mockApi((pathname) => {
-        if (pathname.endsWith('/subagents')) {
-          controller.abort(new Error('cancel eval'));
-          return apiError(403, 'cancelled');
-        }
-        return rootItemsRoute(pathname);
-      });
-      await expect(
-        provider().callApi('hi', undefined, { abortSignal: controller.signal }),
-      ).rejects.toThrow('cancel eval');
-      expect(calls().at(-1)?.method).toBe('DELETE');
-    });
-  });
-
-  it('retains successful sessions only when requested and never caches executions', async () => {
-    const agentProvider = provider({ retainSession: true });
-    expect((await agentProvider.callApi('hi')).cached).toBe(false);
-    expect((await agentProvider.callApi('hi')).cached).toBe(false);
-    const calls = vi.mocked(fetchWithRetries).mock.calls;
-    expect(calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(2);
-    expect(calls.some(([, options]) => options?.method === 'DELETE')).toBe(false);
-  });
-
-  it('preserves the eval result and reports cleanup failures', async () => {
-    mockApi((_pathname, method) =>
-      method === 'DELETE' ? apiError(403, 'missing api.agents.write') : undefined,
-    );
-    const result = await provider().callApi('hi');
-    expect(result).toMatchObject({
-      output: '42',
-      metadata: {
-        sessionDeleted: false,
-        cleanupError: expect.stringContaining('HTTP 403'),
-      },
-    });
-    expect(result.metadata?.cleanupError).toContain('missing api.agents.write');
-  });
-
-  it('retries a transient deletion failure', async () => {
-    vi.useFakeTimers();
-    let deletions = 0;
-    mockApi((_pathname, method) => {
-      if (method !== 'DELETE') {
-        return undefined;
-      }
-      deletions++;
-      return deletions === 1 ? new Response(null, { status: 503 }) : undefined;
-    });
-    const pending = provider().callApi('hi');
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(await pending).toMatchObject({ output: '42', metadata: { sessionDeleted: true } });
-    expect(deletions).toBe(2);
-  });
-
-  it('retries reads and idempotent cleanup, but never session creation', async () => {
-    await provider({ maxRetries: 3 }).callApi('hi');
-    for (const [, request, , retries] of vi.mocked(fetchWithRetries).mock.calls) {
-      expect(retries).toBe(request?.method === 'POST' ? 0 : 3);
-    }
-  });
-
-  it('retries transient status reads before failing the run', async () => {
-    vi.useFakeTimers();
-    vi.mocked(fetchWithRetries)
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(new Response('bad gateway', { status: 502 }))
-      .mockResolvedValueOnce(new Response(null, { status: 503 }));
-    const pending = provider().callApi('hi');
-    await vi.advanceTimersByTimeAsync(3_000);
-    expect(await pending).toMatchObject({ output: '42', metadata: { sessionDeleted: true } });
-    expect(calls().filter((request) => request.pathname.endsWith('/turns'))).toHaveLength(3);
-  });
-
-  it('fails after exhausting transient read retries', async () => {
-    vi.useFakeTimers();
-    mockApi((_pathname, method) =>
-      method === 'GET' ? new Response(null, { status: 503 }) : undefined,
-    );
-    const pending = provider({ maxRetries: 1 }).callApi('hi');
-    await vi.advanceTimersByTimeAsync(1_000);
-    const result = await pending;
-    expect(result.error).toContain('HTTP 503');
-    expect(result.metadata).toMatchObject({ sessionDeleted: true });
-    expect(calls().filter((request) => request.pathname.endsWith('/turns'))).toHaveLength(2);
-  });
-
-  it('treats an already deleted session as successful cleanup', async () => {
-    vi.mocked(fetchWithRetries)
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(json(page([turn])))
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(json(page([message])))
-      .mockResolvedValueOnce(new Response(null, { status: 404 }));
-    expect(await provider().callApi('hi')).toMatchObject({
-      output: '42',
-      metadata: { sessionDeleted: true },
-    });
-  });
-
-  it('preserves a completed empty text answer', async () => {
-    vi.mocked(fetchWithRetries)
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(json(page([turn])))
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(
-        json(page([{ ...message, content: [{ type: 'output_text', text: '' }] }])),
-      );
-    const result = await provider().callApi('hi');
-    expect(result.output).toBe('');
-    expect(result.error).toBeUndefined();
-  });
-
-  it('rejects a final message with no text value', async () => {
-    vi.mocked(fetchWithRetries)
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(json(page([turn])))
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(json(page([{ ...message, content: [{ type: 'output_text' }] }])));
-    expect(await provider().callApi('hi')).toMatchObject({
-      error: expect.stringContaining('without a final assistant answer'),
-    });
-  });
-
-  it('bounds polling with the overall timeout and cleans up', async () => {
-    vi.useFakeTimers();
-    vi.mocked(fetchWithRetries)
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(json(page([])));
-    const pending = provider({ timeoutMs: 100, pollIntervalMs: 1_000 }).callApi('hi');
-    await vi.advanceTimersByTimeAsync(100);
-    expect(await pending).toMatchObject({
-      error: 'Agents API request timed out after 100ms',
-      metadata: { sessionCancelled: true, sessionDeleted: true },
-    });
-  });
-
-  it('waits before polling a completed turn with a non-idle session', async () => {
-    vi.useFakeTimers();
-    vi.mocked(fetchWithRetries)
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(json(page([turn])))
-      .mockResolvedValueOnce(json({ ...session, status: 'in_progress' }));
-    const pending = provider({ pollIntervalMs: 1_000 }).callApi('hi');
-    await vi.advanceTimersByTimeAsync(999);
-    expect(vi.mocked(fetchWithRetries)).toHaveBeenCalledTimes(3);
-    await vi.advanceTimersByTimeAsync(1);
-    expect((await pending).output).toBe('42');
-  });
-
-  it('propagates cancellation but uses an independent signal for cleanup', async () => {
-    vi.useFakeTimers();
-    vi.mocked(fetchWithRetries)
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(json(page([])));
-    const controller = new AbortController();
-    const pending = provider().callApi('hi', undefined, { abortSignal: controller.signal });
-    const rejected = expect(pending).rejects.toThrow('cancel eval');
-    await vi.advanceTimersByTimeAsync(0);
-    controller.abort(new Error('cancel eval'));
-    await rejected;
-    const [cancel, deletion] = calls().slice(-2);
-    expect(cancel.pathname).toMatch(/\/events$/);
-    expect(deletion.method).toBe('DELETE');
-    expect(cancel.options?.signal?.aborted).toBe(false);
-    expect(deletion.options?.signal?.aborted).toBe(false);
-  });
-
-  it('honors eval cancellation that arrives while cleanup retries deletion', async () => {
-    vi.useFakeTimers();
-    const deletionStarted = createDeferred<void>();
-    let deletions = 0;
-    mockApi((_pathname, method) => {
-      if (method !== 'DELETE') {
-        return undefined;
-      }
-      deletions++;
-      deletionStarted.resolve();
-      return deletions < 3 ? apiError(409, 'session must be durably idle') : undefined;
-    });
-    const controller = new AbortController();
-    const pending = provider().callApi('hi', undefined, { abortSignal: controller.signal });
-    const rejected = expect(pending).rejects.toThrow('cancel eval');
-    await deletionStarted.promise;
-    controller.abort(new Error('cancel eval'));
-    await vi.advanceTimersByTimeAsync(5_000);
-    await rejected;
-    // The session is still released even though the caller cancelled mid-cleanup.
-    expect(deletions).toBe(3);
-  });
-
-  it('does not create a session after cancellation', async () => {
-    await expect(
-      provider().callApi('hi', undefined, { abortSignal: AbortSignal.abort() }),
-    ).rejects.toThrow();
-    expect(fetchWithRetries).not.toHaveBeenCalled();
-  });
-
-  it('waits for final session usage before deleting the session', async () => {
-    vi.useFakeTimers();
-    const sessionUsage = { ...usage, input_tokens: 110, total_tokens: 130 };
-    let sessionReads = 0;
-    mockApi((pathname, method) => {
-      if (pathname.endsWith('/turns')) {
-        return json(page([{ ...turn, usage: null }]));
-      }
-      if (pathname.endsWith('/sess_test') && method === 'GET') {
-        sessionReads++;
-        return json({ ...session, usage: sessionReads >= 3 ? sessionUsage : null });
-      }
-      return method === 'POST' ? json({ ...session, usage: null }) : undefined;
-    });
-    const pending = provider().callApi('hi');
-    await vi.advanceTimersByTimeAsync(2_000);
-    const result = await pending;
-    // Session totals take precedence over root-turn usage once both are available.
-    expect(result.tokenUsage).toMatchObject({ prompt: 110, completion: 20, total: 130 });
-    expect(result.cost).toBeGreaterThan(0);
-    expect(result.metadata).not.toHaveProperty('usageUnavailable');
-    expect(sessionReads).toBe(3);
-    const requests = calls();
-    const lastSessionRead = requests
-      .map((request) => request.method === 'GET' && request.pathname.endsWith('/sess_test'))
-      .lastIndexOf(true);
-    expect(requests.findIndex((request) => request.method === 'DELETE')).toBeGreaterThan(
-      lastSessionRead,
-    );
-  });
-
-  it.each([undefined, 0, 7])(
-    'prices Astra only with an explicit cache-write count (%s)',
-    async (cacheWriteTokens) => {
-      const sessionUsage = {
-        ...usage,
-        input_tokens_details: { cached_tokens: 40, cache_write_tokens: cacheWriteTokens },
-      };
-      mockApi((pathname) =>
-        pathname.endsWith('/sessions') || pathname.endsWith('/sess_test')
-          ? json({ ...session, usage: sessionUsage })
-          : undefined,
-      );
-
-      const result = await provider().callApi('hi');
-      expect(result.output).toBe('42');
-      expect(result.error).toBeUndefined();
-      expect(result.tokenUsage).toMatchObject({ prompt: 100, completion: 20, cached: 40 });
-      if (cacheWriteTokens === undefined) {
-        expect(result.cost).toBeUndefined();
-      } else {
-        expect(result.cost).toBeCloseTo(
-          ((60 - cacheWriteTokens) * 10 + 40 + cacheWriteTokens * 12.5 + 20 * 50) / 1e6,
-          10,
-        );
-      }
-    },
-  );
-
-  it.each([
-    { model: 'gpt-6.2-sol', started: '2027-03-01T07:59:59Z', expected: 0.000972 },
-    { model: 'gpt-6.2-astra', started: '2027-03-01T08:00:00Z', expected: 0.007776 },
-  ])(
-    'uses the root turn start to price $model Ultrafast usage',
-    async ({ model, started, expected }) => {
-      vi.useFakeTimers({ toFake: ['Date'] });
-      vi.setSystemTime(new Date('2027-03-02T00:00:00Z'));
-      const agent = { model, service_tier: 'ultrafast', reasoning: { effort: 'high' } };
-      mockApi((pathname) => {
-        if (pathname.endsWith('/turns')) {
-          return json(
-            page([
-              {
-                ...turn,
-                created_at: Date.parse('2027-03-01T07:00:00Z') / 1000,
-                started_at: Date.parse(started) / 1000,
-              },
-            ]),
-          );
-        }
-        return pathname.endsWith('/sessions') || pathname.endsWith('/sess_test')
-          ? json({ ...session, agent })
-          : undefined;
-      });
-      const result = await provider({ agent }).callApi('hi');
-      expect(JSON.parse(calls()[0].options!.body as string).agent).toEqual(agent);
-      expect(result.output).toBe('42');
-      expect(result.cost).toBeCloseTo(expected, 10);
-    },
-  );
-
-  it('uses the configured service tier when the final session omits it', async () => {
-    const standard = await provider().callApi('hi');
-    const priority = await provider({
-      agent: { model: 'gpt-6-astra', service_tier: 'priority' },
-    }).callApi('hi');
-    expect(priority.cost).toBeCloseTo(standard.cost! * 2);
-  });
-
-  it('keeps a successful answer when final usage stays unavailable', async () => {
-    vi.useFakeTimers();
-    mockApi(withoutUsage);
-    const pending = provider({ usageTimeoutMs: 2_000 }).callApi('hi');
-    await vi.advanceTimersByTimeAsync(2_000);
-    const result = await pending;
-    expect(result).toMatchObject({
-      output: '42',
-      metadata: { usageUnavailable: true, sessionDeleted: true },
-    });
-    expect(result.error).toBeUndefined();
-    expect(result.tokenUsage).toBeUndefined();
-    expect(result.cost).toBeUndefined();
-  });
-
-  it('rejects non-finite session usage and falls back to the root turn', async () => {
-    mockApi((pathname, method) => {
-      if (method === 'POST' && pathname.endsWith('/sessions')) {
-        return new Response(
-          '{"id":"sess_test","status":"idle","agent":{"model":"gpt-6-astra"},"usage":{"input_tokens":1e999,"output_tokens":20,"total_tokens":120}}',
-        );
-      }
-      return undefined;
-    });
-
-    const result = await provider({ usageTimeoutMs: 0 }).callApi('hi');
-
-    expect(result.tokenUsage).toMatchObject({ prompt: 100, completion: 20, total: 120 });
-    expect(result.metadata).not.toHaveProperty('usageUnavailable');
-  });
-
-  it.each(
-    usageCountFields.flatMap((field) =>
-      [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, '20'].map((count) => ({ field, count })),
-    ),
-  )('rejects $field $count and falls back to valid root-turn usage', async ({ field, count }) => {
-    const invalid = usageWith(field, count);
-    let rootUsage: object = usage;
-    mockApi((pathname, method) => {
-      if (method === 'DELETE') {
-        return undefined;
-      }
-      if (pathname.endsWith('/turns')) {
-        return json(page([{ ...turn, usage: rootUsage }]));
-      }
-      return pathname.endsWith('/sessions') || pathname.endsWith('/sess_test')
-        ? json({ ...session, usage: invalid })
-        : undefined;
-    });
-
-    const fallback = await provider({ usageTimeoutMs: 0 }).callApi('hi');
-    expect(fallback.tokenUsage).toEqual({
-      prompt: 100,
-      completion: 20,
-      total: 120,
-      cached: 40,
-      completionDetails: { reasoning: 5 },
-    });
-    expect(fallback.cost).toBeGreaterThan(0);
-
-    rootUsage = invalid;
-    const unavailable = await provider({ usageTimeoutMs: 0 }).callApi('hi');
-    expect(unavailable).toMatchObject({ output: '42', metadata: { usageUnavailable: true } });
-    expect(unavailable.tokenUsage).toBeUndefined();
-    expect(unavailable.cost).toBeUndefined();
-  });
-
-  it('accepts zero, the largest safe count, and null optional counts', async () => {
-    mockApi((pathname, method) =>
-      method !== 'DELETE' && (pathname.endsWith('/sessions') || pathname.endsWith('/sess_test'))
-        ? json({
-            ...session,
-            usage: {
-              input_tokens: 0,
-              output_tokens: Number.MAX_SAFE_INTEGER,
-              total_tokens: Number.MAX_SAFE_INTEGER,
-              input_tokens_details: { cached_tokens: null },
-              output_tokens_details: { reasoning_tokens: null },
-            },
-          })
-        : undefined,
-    );
-    const result = await provider({ usageTimeoutMs: 0 }).callApi('hi');
-    // Null optional counts are reported as absent, never as null.
-    expect(result.tokenUsage).toEqual({
-      prompt: 0,
-      completion: Number.MAX_SAFE_INTEGER,
-      total: Number.MAX_SAFE_INTEGER,
-      completionDetails: {},
-    });
-    expect(result.metadata).not.toHaveProperty('usageUnavailable');
-  });
-
-  it.each([false, true])(
-    'uses valid root usage when session usage is malformed (subagents=%s)',
-    async (hasSubagents) => {
-      vi.useFakeTimers();
-      mockApi((pathname, method) => {
-        if (
-          method !== 'DELETE' &&
-          (pathname.endsWith('/sess_test') || pathname.endsWith('/sessions'))
-        ) {
-          return json({
-            ...session,
-            agent: { ...session.agent, multi_agent: { enabled: hasSubagents } },
-            usage: {},
-          });
-        }
-        return undefined;
-      });
-      const pending = provider({ usageTimeoutMs: 1, pollIntervalMs: 1 }).callApi('hi');
-      await vi.advanceTimersByTimeAsync(10);
-      const result = await pending;
-
-      expect(result.tokenUsage).toMatchObject({ prompt: 100, completion: 20, total: 120 });
-      if (hasSubagents) {
-        expect(result.cost).toBeUndefined();
-      } else {
-        expect(result.cost).toBeGreaterThan(0);
-      }
-      expect(result.metadata?.usageUnavailable).toBeUndefined();
-      expect(result.metadata?.usageFromRootTurn).toBe(hasSubagents ? true : undefined);
-    },
-  );
-
-  it('falls back to root-turn usage when session totals lag', async () => {
-    vi.useFakeTimers();
-    mockApi((pathname, method) =>
-      pathname.endsWith('/turns/turn_test') ? json(turn) : withoutUsage(pathname, method),
-    );
-    const pending = provider().callApi('hi');
-    await vi.advanceTimersByTimeAsync(7_000);
-    const result = await pending;
-    expect(result.tokenUsage).toMatchObject({ prompt: 100, completion: 20, total: 120 });
-    expect(result.metadata).not.toHaveProperty('usageUnavailable');
-    // A single-agent root turn covers all of the session's work, so its usage is not marked.
-    expect(result.metadata).not.toHaveProperty('usageFromRootTurn');
-    expect(result.metadata).toMatchObject({ sessionDeleted: true });
-  });
-
-  describe('multi-agent usage', () => {
-    const agent = { ...session.agent, multi_agent: { enabled: true } };
-
-    it('waits past the root-turn grace period for aggregate session usage', async () => {
-      vi.useFakeTimers();
-      const sessionUsage = { ...usage, input_tokens: 900, total_tokens: 920 };
-      let completedAt: number | undefined;
-      const elapsedAtLeast = (ms: number) =>
-        completedAt !== undefined && Date.now() - completedAt >= ms;
-      // Root-turn usage arrives after about 1 s and session totals after about 7 s.
-      const routes: [method: string, suffix: string, respond: () => Response][] = [
-        ['POST', '/sessions', () => json({ ...session, agent, usage: null })],
-        [
-          'GET',
-          '/turns',
-          () => {
-            completedAt ??= Date.now();
-            return json(page([{ ...turn, usage: null }]));
-          },
-        ],
-        [
-          'GET',
-          '/turns/turn_test',
-          () => json({ ...turn, usage: elapsedAtLeast(1_000) ? usage : null }),
-        ],
-        [
-          'GET',
-          '/sess_test',
-          () => json({ ...session, agent, usage: elapsedAtLeast(7_000) ? sessionUsage : null }),
-        ],
-      ];
-      mockApi((pathname, method) =>
-        routes.find(
-          ([routeMethod, suffix]) => method === routeMethod && pathname.endsWith(suffix),
-        )?.[2](),
-      );
-      const pending = provider().callApi('hi');
-      await vi.advanceTimersByTimeAsync(8_000);
-      const result = await pending;
-      expect(result.tokenUsage).toMatchObject({ prompt: 900, completion: 20, total: 920 });
-      expect(result.metadata).not.toHaveProperty('usageFromRootTurn');
-      expect(result.metadata).not.toHaveProperty('usageUnavailable');
-      expect(result.metadata).toMatchObject({ sessionDeleted: true });
-    });
-
-    it('marks root-turn usage when session totals are still missing at the usage deadline', async () => {
-      vi.useFakeTimers();
-      let sessionReads = 0;
-      mockApi((pathname, method) => {
-        if (method === 'POST' && pathname.endsWith('/sessions')) {
-          return json({ ...session, agent, usage: null });
-        }
-        if (method === 'GET' && pathname.endsWith('/sess_test')) {
-          sessionReads++;
-          return json({ ...session, agent, usage: null });
-        }
-        return undefined;
-      });
-      const pending = provider({ usageTimeoutMs: 8_000 }).callApi('hi');
-      await vi.advanceTimersByTimeAsync(8_000);
-      const result = await pending;
-      expect(result.tokenUsage).toMatchObject({ prompt: 100, completion: 20, total: 120 });
-      expect(result.metadata).toMatchObject({ usageFromRootTurn: true, sessionDeleted: true });
-      expect(result.metadata).not.toHaveProperty('usageUnavailable');
-      // Polling continued until the usage deadline instead of stopping after the grace period.
-      expect(sessionReads).toBeGreaterThanOrEqual(8);
-    });
-
-    // Shapes follow live sessions: session totals equaled the root turn's usage, and each subagent
-    // turn reported its own usage from GET /subagents/{id}/turns.
-    const subagentTurn = (id: string, input: number, output: number) => ({
-      id,
-      object: 'agent.session.turn',
-      subagent_id: 'subagent_a',
-      status: 'completed',
-      usage: {
-        input_tokens: input,
-        input_tokens_details: { cached_tokens: 10 },
-        output_tokens: output,
-        output_tokens_details: { reasoning_tokens: 3 },
-        total_tokens: input + output,
-      },
-    });
-    const mockSubagentTurns = (turnsFor: (subagentId: string, after: string | null) => Response) =>
-      vi.mocked(fetchWithRetries).mockImplementation(async (url, options) => {
-        const { pathname, searchParams } = new URL(String(url));
-        const method = options?.method ?? 'GET';
-        const subagentTurns = pathname.match(/\/subagents\/([^/]+)\/turns$/);
-        if (subagentTurns) {
-          return turnsFor(subagentTurns[1], searchParams.get('after'));
-        }
-        if (pathname.endsWith('/subagents')) {
-          return json(page([{ id: 'subagent_a' }, { id: 'subagent_b' }]));
-        }
-        return method === 'GET' && pathname.endsWith('/sess_test')
-          ? json({ ...session, agent })
-          : defaultResponse(pathname, method);
-      });
-
-    it('records subagent turn usage beside populated session totals without adding it', async () => {
-      vi.useFakeTimers();
-      mockSubagentTurns((subagentId, after) => {
-        if (subagentId === 'subagent_b') {
-          return json(page([subagentTurn('turn_b1', 300, 30)]));
-        }
-        // Subagent A's turns span two pages.
-        return after === 'turn_a1'
-          ? json(page([subagentTurn('turn_a2', 200, 20)]))
-          : json(page([subagentTurn('turn_a1', 100, 10)], true, 'turn_a1'));
-      });
-      const pending = provider().callApi('hi');
-      await vi.advanceTimersByTimeAsync(1_000);
-      const result = await pending;
-      // Session totals stay as reported, so subagent usage is never double counted.
-      expect(result.tokenUsage).toMatchObject({ prompt: 100, completion: 20, total: 120 });
-      expect(result.metadata).toMatchObject({
-        usageMayExcludeSubagents: true,
-        subagentUsage: {
-          prompt: 600,
-          completion: 60,
-          total: 660,
-          cached: 30,
-          completionDetails: { reasoning: 9 },
-        },
-        sessionDeleted: true,
-      });
-      expect(result.metadata).not.toHaveProperty('usageFromRootTurn');
-    });
-
-    it.each(usageCountFields)(
-      'omits subagent usage when the sum of %s is not a safe integer',
-      async (field) => {
-        const zero = { input_tokens: 0, output_tokens: 0, total_tokens: 0 };
-        mockSubagentTurns((id) => {
-          const count = id === 'subagent_a' ? Number.MAX_SAFE_INTEGER : 1;
-          return json(page([{ ...subagentTurn(id, 0, 0), usage: usageWith(field, count, zero) }]));
-        });
-        const result = await provider().callApi('hi');
-        expect(result.tokenUsage).toMatchObject({ prompt: 100, completion: 20, total: 120 });
-        expect(result.metadata).toMatchObject({ usageMayExcludeSubagents: true });
-        expect(result.metadata).not.toHaveProperty('subagentUsage');
-      },
-    );
-
-    it.each([
-      { reason: 'a failed turns read', respond: () => apiError(403, 'missing api.agents.read') },
-      {
-        // The valid turn would otherwise be reported as a partial sum.
-        reason: 'a turn without usage',
-        respond: () =>
-          json(
-            page([
-              subagentTurn('turn_a1', 1, 1),
-              { ...subagentTurn('turn_a2', 1, 1), usage: null },
-            ]),
-          ),
-      },
-    ])(
-      'keeps marked session totals and omits subagent usage after $reason',
-      async ({ respond }) => {
-        vi.useFakeTimers();
-        mockSubagentTurns(respond);
-        const pending = provider().callApi('hi');
-        await vi.advanceTimersByTimeAsync(1_000);
-        const result = await pending;
-        expect(result.output).toBe('42');
-        expect(result.tokenUsage).toMatchObject({ prompt: 100, completion: 20, total: 120 });
-        expect(result.metadata).toMatchObject({
-          usageMayExcludeSubagents: true,
-          sessionDeleted: true,
-        });
-        expect(result.metadata).not.toHaveProperty('subagentUsage');
-      },
-    );
-
-    it('drops inherited credential headers when a prompt changes endpoints', async () => {
-      await provider({
-        apiBaseUrl: 'https://gateway.example/v1',
-        headers: { 'X-Gateway-Auth': 'gateway-secret', 'X-Tenant-Id': 'tenant-a' },
-      }).callApi('hi', {
-        vars: {},
-        prompt: {
-          raw: 'hi',
-          label: 'test',
-          config: { apiBaseUrl: 'https://prompt.example/v1' },
-        },
-      });
-      const headers = new Headers(vi.mocked(fetchWithRetries).mock.calls[0][1]?.headers);
-      expect(headers.get('X-Gateway-Auth')).toBeNull();
-      expect(headers.get('X-Tenant-Id')).toBe('tenant-a');
-    });
-
-    it('propagates eval cancellation while reading subagent turns', async () => {
-      const controller = new AbortController();
-      mockSubagentTurns(() => {
-        controller.abort(new Error('cancel eval'));
-        return apiError(403, 'cancelled');
-      });
-      await expect(
-        provider().callApi('hi', undefined, { abortSignal: controller.signal }),
-      ).rejects.toThrow('cancel eval');
-      expect(calls().at(-1)?.method).toBe('DELETE');
-    });
-  });
-
-  it('skips the usage wait when usageTimeoutMs is 0', async () => {
-    mockApi(withoutUsage);
-    const result = await provider({ usageTimeoutMs: 0 }).callApi('hi');
-    expect(result.metadata).toMatchObject({ usageUnavailable: true, sessionDeleted: true });
-    expect(
-      calls().filter(
-        (request) => request.method === 'GET' && request.pathname.endsWith('/sess_test'),
-      ),
-    ).toHaveLength(1);
-  });
-
-  it('does not turn a completed answer into a timeout while waiting for usage', async () => {
-    vi.useFakeTimers();
-    mockApi(withoutUsage);
-    const pending = provider({ timeoutMs: 1_500 }).callApi('hi');
-    await vi.advanceTimersByTimeAsync(1_500);
-    const result = await pending;
-    expect(result).toMatchObject({
-      output: '42',
-      metadata: { usageUnavailable: true, sessionDeleted: true },
-    });
-    expect(result.error).toBeUndefined();
-  });
-
-  it('propagates eval cancellation while waiting for usage', async () => {
-    vi.useFakeTimers();
-    mockApi(withoutUsage);
-    const controller = new AbortController();
-    const pending = provider().callApi('hi', undefined, { abortSignal: controller.signal });
-    const rejected = expect(pending).rejects.toThrow('cancel eval');
-    await vi.advanceTimersByTimeAsync(500);
-    controller.abort(new Error('cancel eval'));
-    await rejected;
-    expect(calls().at(-1)?.method).toBe('DELETE');
-  });
-
-  it('accepts completed assistant output when the API leaves its phase unset', async () => {
-    vi.mocked(fetchWithRetries)
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(json(page([turn])))
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(json(page([{ ...message, phase: null }])));
-    expect(await provider().callApi('hi')).toMatchObject({ output: '42' });
-  });
-
-  it.each([true, false])(
-    'does not price aggregate subagent usage (enabled=%s)',
-    async (enabled) => {
-      vi.mocked(fetchWithRetries)
-        .mockResolvedValueOnce(json(session))
-        .mockResolvedValueOnce(json(page([turn])))
-        .mockResolvedValueOnce(
-          json({ ...session, agent: { ...session.agent, multi_agent: { enabled } } }),
-        )
-        .mockResolvedValueOnce(
-          json(
-            page([
-              ...(enabled ? [] : [{ id: 'child', type: 'create_subagent_call', turn_id: turn.id }]),
-              message,
-            ]),
-          ),
-        );
-      const result = await provider().callApi('hi');
-      expect(result.output).toBe('42');
-      expect(result.tokenUsage?.total).toBe(120);
-      expect(result.cost).toBeUndefined();
-      expect(result.metadata?.costScope).toBe('unavailable for aggregate subagent usage');
-    },
-  );
 });
