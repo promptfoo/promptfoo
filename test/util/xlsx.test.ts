@@ -1,8 +1,12 @@
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { parseXlsxFile } from '../../src/util/xlsx';
 
 const read = vi.hoisted(() => vi.fn());
 vi.mock('read-excel-file/node', () => ({ default: read }));
+
+beforeEach(() => {
+  read.mockReset();
+});
 
 function workbook(...names: string[]) {
   read.mockResolvedValueOnce(names.map((sheet) => ({ sheet, data: [['origin'], [sheet]] })));
