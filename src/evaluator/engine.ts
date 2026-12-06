@@ -116,9 +116,11 @@ import {
   applyGradingError,
   CONVERSATION_VAR_NAME,
   deferredGradingPromises,
+  getConversationKey,
   getRepeatCacheNamespace,
   isGradingAbort,
   promptUsesConversationVariable,
+  restoreConversationTurn,
   runEvalInternal,
 } from './runEval';
 
@@ -1802,28 +1804,49 @@ async function filterCompletedResumeSteps(
   store: EvaluationStore,
 ) {
   if (!cliState.resume || !store.persisted) {
-    return runEvalOptions;
+    return { pending: runEvalOptions };
   }
 
-  let pending = runEvalOptions;
   try {
     const completedPairs = await store.readCompletedIndexPairs({
       excludeErrors: cliState.retryMode,
     });
-    if (completedPairs.size === 0) {
-      return runEvalOptions;
-    }
-    pending = runEvalOptions.filter((step) => !completedPairs.has(getResultIndexKey(step)));
+    const pending = runEvalOptions.filter((step) => !completedPairs.has(getResultIndexKey(step)));
     const skipped = runEvalOptions.length - pending.length;
     if (skipped > 0) {
       logger.info(`Resuming: skipping ${skipped} previously completed cases`);
     }
+    return { pending, completedPairs };
   } catch (err) {
     logger.warn(
       `Resume: failed to load completed results. Running full evaluation. ${String(err)}`,
     );
   }
-  return pending;
+  return { pending: runEvalOptions };
+}
+
+function buildConversationReplay(
+  steps: RunEvalOptions[],
+  completedPairs: Set<string>,
+): Map<RunEvalOptions, RunEvalOptions[]> {
+  const replay = new Map<RunEvalOptions, RunEvalOptions[]>();
+  let completed: RunEvalOptions[] = [];
+  // Explicitly serial cases run first even if their test indices come later.
+  const orderedSteps = [
+    ...steps.filter((step) => step.test.options?.runSerially),
+    ...steps.filter((step) => !step.test.options?.runSerially),
+  ];
+  for (const step of orderedSteps) {
+    if (completedPairs.has(getResultIndexKey(step))) {
+      if (promptUsesConversationVariable(step.prompt)) {
+        completed.push(step);
+      }
+    } else if (completed.length) {
+      replay.set(step, completed);
+      completed = [];
+    }
+  }
+  return replay;
 }
 
 function adjustConcurrencyForSerialFeatures({
@@ -1879,6 +1902,7 @@ interface GroupedRows {
 
 interface EvalProcessingContext {
   assertionTypes: Set<string>;
+  conversationReplay?: Map<RunEvalOptions, RunEvalOptions[]>;
   concurrency: number;
   deferredGradingAbortSignal?: AbortSignal;
   derivedMetrics: PreparedDerivedMetrics;
@@ -2140,6 +2164,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   options: InternalEvaluateOptions;
   stats: EvaluateStats;
   conversations: EvalConversations;
+  private unrestorableConversations = new Set<string>();
   registers: EvalRegisters;
   fileWriters: EvaluatorResultWriter[];
   rateLimitRegistry: RateLimitRegistry | undefined;
@@ -2449,6 +2474,16 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     });
     evalStep.test = beforeEachOut.test;
 
+    if (
+      this.unrestorableConversations.size &&
+      this.unrestorableConversations.has(
+        getConversationKey(evalStep.provider, evalStep.prompt, evalStep.promptIdx, evalStep.test),
+      )
+    ) {
+      throw new Error(
+        'Cannot resume this conversation: a saved turn only has transformed output. Start a new evaluation to replay the conversation.',
+      );
+    }
     const rows = await runEvalInternal(
       {
         ...evalStep,
@@ -2590,6 +2625,24 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     processOptions: Pick<ProcessEvalStepOptions, 'deferGrading' | 'providerCallQueue'>,
     context: EvalProcessingContext,
   ) {
+    const savedTurns = context.conversationReplay?.get(evalStep);
+    if (savedTurns) {
+      let testIdx: number | undefined;
+      let results: TResult[] = [];
+      for (const step of savedTurns) {
+        if (testIdx !== step.testIdx) {
+          testIdx = step.testIdx;
+          results = await this.store.readResultsByTestIdx(testIdx);
+        }
+        const result = results.find((row) => row.promptIdx === step.promptIdx);
+        if (result) {
+          const unrestorable = restoreConversationTurn(step, result);
+          if (unrestorable !== undefined) {
+            this.unrestorableConversations.add(unrestorable);
+          }
+        }
+      }
+    }
     const { deferGrading = false, providerCallQueue } = processOptions;
     const timeoutMs = context.options.timeoutMs || getEvalTimeoutMs();
 
@@ -3920,7 +3973,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       }
     }
     const repeatCacheContextByTestIdx = buildRepeatCacheContextByTestIdx(runEvalOptions);
-    runEvalOptions = await filterCompletedResumeSteps(runEvalOptions, this.store);
+    const allRunEvalOptions = runEvalOptions;
+    const resume = await filterCompletedResumeSteps(allRunEvalOptions, this.store);
+    runEvalOptions = resume.pending;
 
     const concurrencySettings = adjustConcurrencyForSerialFeatures({
       concurrency,
@@ -3933,6 +3988,10 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
     const processingContext: EvalProcessingContext = {
       assertionTypes,
+      conversationReplay:
+        usesConversationVar && resume.completedPairs?.size
+          ? buildConversationReplay(allRunEvalOptions, resume.completedPairs)
+          : undefined,
       concurrency,
       deferredGradingAbortSignal,
       derivedMetrics,
