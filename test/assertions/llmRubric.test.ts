@@ -1,588 +1,171 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleLlmRubric } from '../../src/assertions/llmRubric';
-import { matchesLlmRubric } from '../../src/matchers/llmGrading';
-import { createPassingGrade } from '../factories/literalFixtures';
+import { describe, expect, it } from 'vitest';
+import { runAssertion } from '../../src/assertions/index';
+import { getLoadedFileMimeType, setLoadedFileMimeTypes } from '../../src/util/file';
+import { createMockProvider } from '../factories/provider';
 
-import type { Assertion, AssertionParams, GradingResult } from '../../src/types/index';
+import type { Assertion, ProviderResponse } from '../../src/types/index';
 
-const createRubricPromptOptions = (
-  rubricPrompt: Assertion['rubricPrompt'] = 'rubric from options',
-) => ({
-  vars: {},
-  options: {
-    rubricPrompt,
-  },
-});
+describe('llm-rubric assertions', () => {
+  const accepted = { output: { pass: true, score: 0.75, reason: 'names a bird' } };
 
-vi.mock('../../src/matchers/llmGrading', async () => {
-  const actual = await vi.importActual<typeof import('../../src/matchers/llmGrading')>(
-    '../../src/matchers/llmGrading',
+  function grade(
+    assertion: Assertion,
+    provider = createMockProvider({ response: accepted }),
+    providerResponse: ProviderResponse = { output: 'A robin' },
+  ) {
+    return runAssertion({
+      assertion,
+      test: { vars: { animal: 'bird' }, options: { provider } },
+      providerResponse,
+    });
+  }
+
+  it('sends the rendered rubric and output to the grader and preserves the template for display', async () => {
+    const provider = createMockProvider({ response: accepted });
+    const inherited = createMockProvider({ response: accepted });
+    const test = {
+      vars: { animal: 'bird', output: 'shadow', rubric: 'shadow' },
+      options: { provider: inherited, rubricPrompt: 'Check {{animal}}' },
+    };
+    const providerResponse = { output: 'A robin' };
+    const result = await runAssertion({
+      assertion: {
+        type: 'llm-rubric',
+        provider,
+        value: 'Names a {{animal}}',
+        rubricPrompt: '{{rubric}}? {{output}} ({{animal}})',
+      },
+      test,
+      providerResponse,
+    });
+    expect(provider.callApi.mock.calls[0]).toEqual([
+      'Names a bird? A robin (bird)',
+      expect.objectContaining({
+        vars: { animal: 'bird', output: 'A robin', rubric: 'Names a bird' },
+      }),
+    ]);
+    expect(result).toMatchObject({
+      pass: true,
+      score: 0.75,
+      reason: 'names a bird',
+      assertion: { value: 'Names a {{animal}}' },
+      metadata: { renderedGradingPrompt: 'Names a bird? A robin (bird)' },
+    });
+
+    await runAssertion({ assertion: { type: 'llm-rubric' }, test, providerResponse });
+    expect(inherited.callApi).toHaveBeenCalledWith('Check bird', expect.anything());
+  });
+
+  it('keeps a grader’s variables and loaded media independent of subsequent input changes', async () => {
+    const provider = createMockProvider({ response: accepted });
+    const vars = { audio: 'clip', nested: { name: 'first' } };
+    const mimeTypes = setLoadedFileMimeTypes(vars, new Map([['clip', 'audio/mp4']]));
+    const hidden = Symbol('private');
+    Object.defineProperty(vars, hidden, { value: true });
+    await runAssertion({
+      assertion: { type: 'llm-rubric', provider, value: 'Listen' },
+      test: { vars },
+      providerResponse: { output: 'chirp' },
+    });
+    const sent = provider.callApi.mock.calls[0][1]!.vars;
+    vars.nested.name = 'second';
+    mimeTypes.clear();
+    expect(sent.nested).toEqual({ name: 'first' });
+    expect(getLoadedFileMimeType(sent, 'clip')).toBe('audio/mp4');
+    expect(Reflect.has(sent, hidden)).toBe(false);
+  });
+
+  const messages = [{ role: 'user', content: '{{output}}' }];
+  it.each([{ rubricPrompt: messages }, { rubricPrompt: JSON.stringify(messages) }])(
+    'uses the chat template as the display value when there is no criterion ($rubricPrompt)',
+    async ({ rubricPrompt }) => {
+      const provider = createMockProvider({ response: accepted });
+      const result = await grade({ type: 'llm-rubric', rubricPrompt }, provider);
+      expect(result.assertion?.value).toBe(JSON.stringify(messages));
+      expect(JSON.parse(provider.callApi.mock.calls[0][0])).toEqual([
+        { role: 'user', content: 'A robin' },
+      ]);
+    },
   );
-  return {
-    ...actual,
-    matchesLlmRubric: vi.fn(),
-  };
-});
 
-describe('handleLlmRubric', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
+  it('keeps the display value absent with no template or criterion', async () => {
+    const provider = createMockProvider({ response: accepted });
+    const result = await grade({ type: 'llm-rubric' }, provider);
+    expect(result.assertion?.value).toBeUndefined();
+    expect(provider.callApi.mock.calls[0][1]?.vars?.rubric).toBe('');
   });
 
-  const mockMatchesLlmRubric = vi.mocked(matchesLlmRubric);
+  it.each([
+    { value: { bird: 'robin' }, rendered: '{"bird":"robin"}' },
+    { value: ['specific', 'concise'], rendered: 'specific,concise' },
+  ])('supplies a structured criterion to the grader ($value)', async ({ value, rendered }) => {
+    const provider = createMockProvider({ response: accepted });
+    await grade({ type: 'llm-rubric', value, rubricPrompt: '{{rubric}}' }, provider);
+    const [prompt, context] = provider.callApi.mock.calls[0];
+    expect(prompt).toBe(rendered);
+    expect(context?.vars.rubric).toEqual(value);
+  });
 
-  const defaultParams: AssertionParams = {
-    assertion: {
-      type: 'llm-rubric',
-      value: 'test rubric',
-    } as Assertion,
-    baseType: 'llm-rubric',
-    assertionValueContext: {
-      prompt: 'test prompt',
-      vars: {},
-      test: {
-        vars: {},
+  it('rejects numeric criteria', async () => {
+    await expect(grade({ type: 'llm-rubric', value: 42 })).rejects.toThrow(
+      'must have a string or object value',
+    );
+  });
+
+  const images = [{ data: 'YWJj', mimeType: 'image/png' }];
+  it('sends the target image to the grader', async () => {
+    const provider = createMockProvider({ response: accepted });
+    await grade({ type: 'llm-rubric', value: 'Names a bird' }, provider, {
+      output: 'A robin',
+      images,
+    });
+    expect(provider.callApi.mock.calls[0][0]).toContain('data:image/png;base64,YWJj');
+  });
+
+  it('grades only the transformed output when the original response contains an image', async () => {
+    const provider = createMockProvider({ response: accepted });
+    await grade(
+      { type: 'llm-rubric', transform: 'output.text', rubricPrompt: 'Grade {{output}}' },
+      provider,
+      {
+        output: { text: 'A robin' },
+        images,
       },
-      logProbs: undefined,
-      provider: undefined,
-      providerResponse: undefined,
+    );
+    expect(provider.callApi.mock.calls[0][0]).toBe('Grade A robin');
+  });
+
+  it.each([
+    { pass: true, score: 0.75, inversePass: false, inverseScore: 0.25 },
+    { pass: false, score: 0.25, inversePass: true, inverseScore: 0.75 },
+    { pass: false, score: 0, inversePass: true, inverseScore: 1 },
+    { pass: true, score: 5, inversePass: false, inverseScore: 0 },
+    { pass: false, score: NaN, inversePass: true, inverseScore: 1 },
+  ])(
+    'inverts the verdict with pass=$pass and score=$score',
+    async ({ pass, score, inversePass, inverseScore }) => {
+      const provider = createMockProvider({
+        response: { output: { pass, score, reason: 'bird' } },
+      });
+      await expect(
+        grade({ type: 'not-llm-rubric', value: 'Names a bird' }, provider),
+      ).resolves.toMatchObject({
+        pass: inversePass,
+        score: inverseScore,
+        reason: 'bird',
+      });
     },
-    inverse: false,
-    output: 'test output',
-    outputString: 'test output string',
-    test: {
-      vars: {},
-    },
-    providerResponse: {},
-  };
+  );
 
-  it('should handle string rendered value', async () => {
-    const params = {
-      ...defaultParams,
-      renderedValue: 'test rendered value',
-    };
-
-    const expectedResult: GradingResult = createPassingGrade(1);
-
-    mockMatchesLlmRubric.mockResolvedValue(expectedResult);
-
-    const result = await handleLlmRubric(params);
-
-    expect(result).toEqual(expectedResult);
-    expect(mockMatchesLlmRubric).toHaveBeenCalledWith(
-      'test rendered value',
-      'test output string',
-      undefined,
-      {},
-      params.assertion,
-      undefined,
-      undefined,
-    );
-  });
-
-  it('should handle object rendered value', async () => {
-    const params = {
-      ...defaultParams,
-      renderedValue: { test: 'value' },
-    };
-
-    const expectedResult: GradingResult = createPassingGrade(1);
-
-    mockMatchesLlmRubric.mockResolvedValue(expectedResult);
-
-    const result = await handleLlmRubric(params);
-
-    expect(result).toEqual(expectedResult);
-    expect(mockMatchesLlmRubric).toHaveBeenCalledWith(
-      { test: 'value' },
-      'test output string',
-      undefined,
-      {},
-      params.assertion,
-      undefined,
-      undefined,
-    );
-  });
-
-  it('should handle undefined rendered value', async () => {
-    const params = {
-      ...defaultParams,
-      renderedValue: undefined,
-    };
-
-    const expectedResult: GradingResult = createPassingGrade(1);
-
-    mockMatchesLlmRubric.mockResolvedValue(expectedResult);
-
-    const result = await handleLlmRubric(params);
-
-    expect(result).toEqual(expectedResult);
-    expect(mockMatchesLlmRubric).toHaveBeenCalledWith(
-      '',
-      'test output string',
-      undefined,
-      {},
-      params.assertion,
-      undefined,
-      undefined,
-    );
-  });
-
-  it('should pass provider response images to the matcher', async () => {
-    const params = {
-      ...defaultParams,
-      renderedValue: 'test rubric',
-      providerResponse: {
-        output: 'test output',
-        images: [{ data: 'data:image/png;base64,abc123', mimeType: 'image/png' }],
-      },
-    };
-
-    const expectedResult: GradingResult = createPassingGrade(1);
-
-    mockMatchesLlmRubric.mockResolvedValue(expectedResult);
-
-    const result = await handleLlmRubric(params);
-
-    expect(result).toEqual(expectedResult);
-    expect(mockMatchesLlmRubric).toHaveBeenCalledWith(
-      'test rubric',
-      'test output string',
-      undefined,
-      {},
-      params.assertion,
-      { providerResponse: params.providerResponse },
-      undefined,
-    );
-  });
-
-  it('should not pass original provider response images when the assertion output is transformed', async () => {
-    const params = {
-      ...defaultParams,
-      assertion: {
-        type: 'llm-rubric',
-        value: 'test rubric',
-        transform: 'output.text',
-      } as Assertion,
-      renderedValue: 'test rubric',
-      outputString: 'transformed output',
-      providerResponse: {
-        output: {
-          text: 'transformed output',
-        },
-        images: [{ data: 'data:image/png;base64,abc123', mimeType: 'image/png' }],
-      },
-    };
-
-    const expectedResult: GradingResult = createPassingGrade(1);
-
-    mockMatchesLlmRubric.mockResolvedValue(expectedResult);
-
-    const result = await handleLlmRubric(params);
-
-    expect(result).toEqual(expectedResult);
-    expect(mockMatchesLlmRubric).toHaveBeenCalledWith(
-      'test rubric',
-      'transformed output',
-      undefined,
-      {},
-      params.assertion,
-      undefined,
-      undefined,
-    );
-  });
-
-  it('should invert pass and score for inverse assertions', async () => {
-    const params = {
-      ...defaultParams,
-      inverse: true,
-      renderedValue: 'test rubric',
-    };
-
-    mockMatchesLlmRubric.mockResolvedValue({
-      pass: true,
-      score: 0.75,
-      reason: 'criterion matched',
-    });
-
-    const result = await handleLlmRubric(params);
-
-    expect(result).toEqual({
-      pass: false,
-      score: 0.25,
-      reason: 'criterion matched',
-    });
-  });
-
-  it('should invert failed responses into passes for inverse assertions', async () => {
-    const params = {
-      ...defaultParams,
-      inverse: true,
-      renderedValue: 'test rubric',
-    };
-
-    mockMatchesLlmRubric.mockResolvedValue({
-      pass: false,
-      score: 0.25,
-      reason: 'criterion did not match',
-    });
-
-    const result = await handleLlmRubric(params);
-
-    expect(result).toEqual({
-      pass: true,
-      score: 0.75,
-      reason: 'criterion did not match',
-    });
-  });
-
-  it('should not invert grader failures for inverse assertions', async () => {
-    const params = {
-      ...defaultParams,
-      inverse: true,
-      renderedValue: 'test rubric',
-    };
-
-    const graderFailure: GradingResult = {
+  it('attaches the assertion and preserves a grader failure under negation', async () => {
+    const provider = createMockProvider({ response: { error: 'unavailable' } });
+    const assertion: Assertion = { type: 'not-llm-rubric', value: 'Names a bird' };
+    await expect(grade(assertion, provider)).resolves.toMatchObject({
+      assertion,
       pass: false,
       score: 0,
-      reason: 'grader failed',
+      reason: 'unavailable',
       metadata: { graderError: true },
-    };
-    mockMatchesLlmRubric.mockResolvedValue(graderFailure);
-
-    const result = await handleLlmRubric(params);
-
-    expect(result).toEqual({ ...graderFailure, assertion: params.assertion });
-  });
-
-  it('should attach assertion when matcher omitted it on a grader failure', async () => {
-    const params = {
-      ...defaultParams,
-      inverse: true,
-      renderedValue: 'test rubric',
-    };
-
-    const graderFailure = {
-      pass: false,
-      score: 0,
-      reason: 'grader failed',
-      metadata: { graderError: true as const },
-    };
-    mockMatchesLlmRubric.mockResolvedValue(graderFailure as GradingResult);
-
-    const result = await handleLlmRubric(params);
-
-    expect(result.assertion).toBe(params.assertion);
-    expect(result.metadata?.graderError).toBe(true);
-    expect(result.pass).toBe(false);
-    expect(result.score).toBe(0);
-  });
-
-  it('should invert score 1 to 0 for inverse assertions', async () => {
-    const params = { ...defaultParams, inverse: true, renderedValue: 'test rubric' };
-    mockMatchesLlmRubric.mockResolvedValue({ pass: true, score: 1, reason: 'matched' });
-    const result = await handleLlmRubric(params);
-    expect(result).toEqual({ pass: false, score: 0, reason: 'matched' });
-  });
-
-  it('should invert score 0 to 1 for inverse assertions', async () => {
-    const params = { ...defaultParams, inverse: true, renderedValue: 'test rubric' };
-    mockMatchesLlmRubric.mockResolvedValue({ pass: false, score: 0, reason: 'no match' });
-    const result = await handleLlmRubric(params);
-    expect(result).toEqual({ pass: true, score: 1, reason: 'no match' });
-  });
-
-  it('should clamp inverted score when grader emits an out-of-range score', async () => {
-    const params = { ...defaultParams, inverse: true, renderedValue: 'test rubric' };
-    mockMatchesLlmRubric.mockResolvedValue({ pass: true, score: 5, reason: 'matched' });
-    const result = await handleLlmRubric(params);
-    expect(result.pass).toBe(false);
-    expect(result.score).toBe(0);
-  });
-
-  it('should treat NaN scores as 0 when inverting', async () => {
-    const params = { ...defaultParams, inverse: true, renderedValue: 'test rubric' };
-    mockMatchesLlmRubric.mockResolvedValue({
-      pass: false,
-      score: Number.NaN,
-      reason: 'malformed',
     });
-    const result = await handleLlmRubric(params);
-    expect(result.pass).toBe(true);
-    expect(result.score).toBe(1);
-  });
-
-  it('should stringify object rubricPrompt', async () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      // Using a valid structure for rubricPrompt as per type definition
-      test: createRubricPromptOptions([{ role: 'system', content: 'test prompt' }]),
-    };
-
-    const expectedResult: GradingResult = createPassingGrade(1);
-
-    mockMatchesLlmRubric.mockResolvedValue(expectedResult);
-
-    const result = await handleLlmRubric(params);
-
-    expect(result).toEqual(expectedResult);
-    expect(params.test.options?.rubricPrompt).toBe(
-      JSON.stringify([{ role: 'system', content: 'test prompt' }]),
-    );
-  });
-
-  it('should use assertion.value if present, otherwise use test.options.rubricPrompt', async () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'llm-rubric',
-        value: undefined,
-      } as Assertion,
-      test: createRubricPromptOptions(),
-      renderedValue: undefined,
-    };
-
-    const expectedResult: GradingResult = {
-      pass: true,
-      score: 2,
-      reason: 'used options rubric',
-    };
-
-    mockMatchesLlmRubric.mockResolvedValue(expectedResult);
-
-    const result = await handleLlmRubric(params);
-
-    expect(result).toEqual(expectedResult);
-    expect(params.assertion.value).toBe('rubric from options');
-  });
-
-  it('should not overwrite assertion.value if already set', async () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'llm-rubric',
-        value: 'already set',
-      } as Assertion,
-      test: createRubricPromptOptions(),
-      renderedValue: undefined,
-    };
-
-    const expectedResult: GradingResult = {
-      pass: false,
-      score: 0,
-      reason: 'assertion.value was set',
-    };
-
-    mockMatchesLlmRubric.mockResolvedValue(expectedResult);
-
-    const result = await handleLlmRubric(params);
-
-    expect(result).toEqual(expectedResult);
-    expect(params.assertion.value).toBe('already set');
-  });
-
-  it('should throw error for invalid rendered value type', async () => {
-    // purposely passing an invalid type
-    const params = {
-      ...defaultParams,
-      renderedValue: 123 as unknown as string,
-    };
-
-    await expect(handleLlmRubric(params)).rejects.toThrow(
-      'Invariant failed: "llm-rubric" assertion type must have a string or object value',
-    );
-  });
-
-  it('should stringify rubricPrompt if it is an object (not stringified yet)', async () => {
-    const rubricPromptObj = [{ role: 'user', content: 'bar' }];
-    const params: AssertionParams = {
-      ...defaultParams,
-      test: createRubricPromptOptions(rubricPromptObj),
-      renderedValue: undefined,
-    };
-
-    const expectedResult: GradingResult = {
-      pass: true,
-      score: 1,
-      reason: 'rubricPrompt object stringified',
-    };
-
-    mockMatchesLlmRubric.mockResolvedValue(expectedResult);
-
-    await handleLlmRubric(params);
-
-    expect(params.test.options?.rubricPrompt).toBe(JSON.stringify(rubricPromptObj));
-  });
-
-  it('should not re-stringify rubricPrompt if it is already a string', async () => {
-    const rubricPromptStr = '[{"role":"system","content":"already stringified"}]';
-    const params: AssertionParams = {
-      ...defaultParams,
-      test: createRubricPromptOptions(rubricPromptStr),
-      renderedValue: undefined,
-    };
-
-    const expectedResult: GradingResult = {
-      pass: true,
-      score: 1,
-      reason: 'rubricPrompt already stringified',
-    };
-
-    mockMatchesLlmRubric.mockResolvedValue(expectedResult);
-
-    await handleLlmRubric(params);
-
-    expect(params.test.options?.rubricPrompt).toBe(rubricPromptStr);
-  });
-
-  it('should work if test.options is undefined', async () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      test: {
-        vars: {},
-        // options is undefined
-      },
-      renderedValue: undefined,
-    };
-
-    const expectedResult: GradingResult = {
-      pass: true,
-      score: 1,
-      reason: 'no options',
-    };
-
-    mockMatchesLlmRubric.mockResolvedValue(expectedResult);
-
-    const result = await handleLlmRubric(params);
-
-    expect(result).toEqual(expectedResult);
-  });
-
-  // Additional edge case: rubricPrompt is an empty object
-  it('should stringify rubricPrompt if it is an empty object', async () => {
-    // rubricPrompt as empty array of objects (valid for type)
-    const rubricPromptObj: { role: string; content: string }[] = [];
-    const params: AssertionParams = {
-      ...defaultParams,
-      test: createRubricPromptOptions(rubricPromptObj),
-      renderedValue: undefined,
-    };
-
-    const expectedResult: GradingResult = {
-      pass: true,
-      score: 1,
-      reason: 'rubricPrompt empty object stringified',
-    };
-
-    mockMatchesLlmRubric.mockResolvedValue(expectedResult);
-
-    await handleLlmRubric(params);
-
-    expect(params.test.options?.rubricPrompt).toBe(JSON.stringify(rubricPromptObj));
-  });
-
-  // Additional: assertion.value and test.options.rubricPrompt are both undefined
-  it('should set assertion.value to undefined if both assertion.value and test.options.rubricPrompt are undefined', async () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'llm-rubric',
-        value: undefined,
-      } as Assertion,
-      test: {
-        vars: {},
-        // options is undefined
-      },
-      renderedValue: undefined,
-    };
-
-    const expectedResult: GradingResult = {
-      pass: true,
-      score: 3,
-      reason: 'assertion.value and rubricPrompt undefined',
-    };
-
-    mockMatchesLlmRubric.mockResolvedValue(expectedResult);
-
-    const result = await handleLlmRubric(params);
-
-    expect(result).toEqual(expectedResult);
-    expect(params.assertion.value).toBeUndefined();
-  });
-
-  // New test: rubricPrompt is a plain object (not an array), should stringify as object
-  it('should stringify rubricPrompt if it is a plain object (not an array)', async () => {
-    const rubricPromptObj: any = { foo: 'bar', baz: 3 };
-    const params: AssertionParams = {
-      ...defaultParams,
-      test: createRubricPromptOptions(rubricPromptObj),
-      renderedValue: undefined,
-    };
-
-    const expectedResult: GradingResult = {
-      pass: true,
-      score: 1,
-      reason: 'rubricPrompt plain object stringified',
-    };
-
-    mockMatchesLlmRubric.mockResolvedValue(expectedResult);
-
-    await handleLlmRubric(params);
-
-    expect(params.test.options?.rubricPrompt).toBe(JSON.stringify(rubricPromptObj));
-  });
-
-  // New test: renderedValue is an array (should be allowed, since typeof [] === 'object')
-  it('should handle renderedValue as an array', async () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      renderedValue: ['foo', 'bar'] as unknown as string,
-    };
-
-    const expectedResult: GradingResult = {
-      pass: true,
-      score: 4,
-      reason: 'renderedValue is array',
-    };
-
-    mockMatchesLlmRubric.mockResolvedValue(expectedResult);
-
-    const result = await handleLlmRubric(params);
-
-    expect(result).toEqual(expectedResult);
-    expect(mockMatchesLlmRubric).toHaveBeenCalledWith(
-      ['foo', 'bar'],
-      'test output string',
-      undefined,
-      {},
-      params.assertion,
-      undefined,
-      undefined,
-    );
-  });
-
-  it('should pass through renderedGradingPrompt metadata from matchesLlmRubric', async () => {
-    const params = {
-      ...defaultParams,
-      renderedValue: 'test rubric',
-    };
-
-    const expectedResult: GradingResult = {
-      pass: true,
-      score: 1,
-      reason: 'test reason',
-      metadata: {
-        renderedGradingPrompt: '[{"role":"system","content":"grading instructions"}]',
-      },
-    };
-
-    mockMatchesLlmRubric.mockResolvedValue(expectedResult);
-
-    const result = await handleLlmRubric(params);
-
-    expect(result.metadata?.renderedGradingPrompt).toBe(
-      '[{"role":"system","content":"grading instructions"}]',
-    );
   });
 });
