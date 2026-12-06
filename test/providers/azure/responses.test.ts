@@ -606,6 +606,24 @@ describe('AzureResponsesProvider', () => {
       expect(result.tokenUsage).toMatchObject({ prompt: 2_000, completion: 1_000, cached: 500 });
     });
 
+    it.each([
+      ['conv_1', false, true],
+      [undefined, false, false],
+      [undefined, true, true],
+    ] as const)(
+      'selects the local cache for conversation %s and bustCache=%s',
+      async (conversation, bustCache, expected) => {
+        mockFetchWithCache.mockResolvedValue(createMockFetchResponse(createCachedTokenResponse()));
+        const provider = new AzureResponsesProvider('gpt-4.1');
+        await provider.callApi('Hello', {
+          vars: {},
+          prompt: { raw: 'Hello', label: 'test', config: { passthrough: { conversation } } },
+          bustCache,
+        });
+        expect(mockFetchWithCache.mock.calls[0][4]).toBe(expected);
+      },
+    );
+
     it('preserves full cached usage when the Responses result comes from disk cache', async () => {
       mockFetchWithCache.mockResolvedValue({
         data: {
