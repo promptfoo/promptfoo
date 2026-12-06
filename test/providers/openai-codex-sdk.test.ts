@@ -4388,6 +4388,18 @@ describe('OpenAICodexSDKProvider', () => {
       });
     });
 
+    it('should treat a null item error as success', () => {
+      const provider = new OpenAICodexSDKProvider({
+        env: { OPENAI_API_KEY: 'test-api-key' },
+      });
+      const item = { type: 'mcp_tool_call', status: 'completed', error: null };
+
+      expect((provider as any).isStreamingItemError(item)).toBe(false);
+      expect(
+        (provider as any).isStreamingItemError({ ...item, error: { message: 'tool failed' } }),
+      ).toBe(true);
+    });
+
     it('should redact sensitive MCP tool input before tracing', () => {
       const provider = new OpenAICodexSDKProvider({
         env: { OPENAI_API_KEY: 'test-api-key' },

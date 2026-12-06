@@ -1497,7 +1497,8 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     return (
       item.status === 'failed' ||
       item.type === 'error' ||
-      item.error !== undefined ||
+      // The SDK sends `error: null` on successful items.
+      item.error != null ||
       (item.type === 'command_execution' &&
         typeof item.exit_code === 'number' &&
         item.exit_code !== 0)
