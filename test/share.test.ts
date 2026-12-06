@@ -1,1851 +1,831 @@
-import { randomUUID } from 'node:crypto';
-
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createRemoteBlobUploadCache, uploadBlobRefsForShare } from '../src/blobs/shareUpload';
-import * as constants from '../src/constants';
+import input from '@inquirer/input';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { storeBlob } from '../src/blobs';
 import * as envars from '../src/envars';
-import { getUserEmail } from '../src/globalConfig/accounts';
+import { setUserEmail } from '../src/globalConfig/accounts';
 import { cloudConfig } from '../src/globalConfig/cloud';
+import logger from '../src/logger';
+import { runDbMigrations } from '../src/migrate';
+import Eval from '../src/models/eval';
+import EvalResult from '../src/models/evalResult';
+import ModelAudit from '../src/models/modelAudit';
 import {
   createShareableModelAuditUrl,
   createShareableUrl,
-  determineShareDomain,
   hasEvalBeenShared,
-  hasModelAuditBeenShared,
-  isSharingEnabled,
   stripAuthFromUrl,
 } from '../src/share';
-import { makeRequest } from '../src/util/cloud';
-import { inlineBlobRefsForShare } from '../src/util/inlineBlobsForShare';
+import { TraceStore } from '../src/tracing/store';
+import { prepareBlobStore } from './blobs/localStore';
+import { createCompletedPrompt, createEvaluateResult } from './factories/eval';
+import { mockHttp } from './providers/mockHttp';
+import { clearEvalTables } from './util/evalDb';
+import { readUpload } from './util/shareHttp';
+import { createDeferred } from './util/utils';
 
-import type Eval from '../src/models/eval';
-import type EvalResult from '../src/models/evalResult';
-import type ModelAudit from '../src/models/modelAudit';
+vi.mock('@inquirer/input');
 
-function buildMockEval(): Partial<Eval> {
-  return {
-    config: {},
-    author: 'test@example.com',
-    prompts: [
-      { provider: 'openai:gpt-4', raw: 'prompt1', label: 'prompt1' },
-      { provider: 'openai:gpt-4', raw: 'prompt2', label: 'prompt2' },
-    ],
-    useOldResults: vi.fn().mockReturnValue(false),
-    loadResults: vi.fn().mockResolvedValue(undefined),
-    results: [{ id: '1' }, { id: '2' }] as EvalResult[],
-    save: vi.fn().mockResolvedValue(undefined),
-    toEvaluateSummary: vi.fn().mockResolvedValue({}),
-    getTable: vi.fn().mockResolvedValue([]),
-    getTraces: vi.fn().mockResolvedValue([]),
-    id: randomUUID(),
-    getResultsCount: vi.fn().mockResolvedValue(2),
-    getTotalResultRowCount: vi.fn().mockResolvedValue(2),
-    fetchResultsBatched: vi.fn().mockImplementation(() => {
-      const iterator = {
-        called: false,
-        next: async () => {
-          if (!iterator.called) {
-            iterator.called = true;
-            return { done: false, value: [{ id: '1' }, { id: '2' }] as EvalResult[] };
-          }
-          return { done: true, value: undefined };
-        },
-        [Symbol.asyncIterator]() {
-          return this;
-        },
-      };
-      return iterator;
-    }),
-  };
+const api = 'https://api.example.com';
+const app = 'https://app.example.com';
+const cloudResults = api + '/api/v1/results';
+const localResults = api + '/api/eval';
+const send = mockHttp('PROMPTFOO_CLOUD_');
+
+const blobUrl = api + '/api/blobs';
+const link = 'https://promptfoo.app/eval/remote';
+
+function storeImage(text: string, evalId = 'local') {
+  return storeBlob(Buffer.from(text), 'image/png', { evalId, kind: 'image' });
 }
 
-const mockFetch = vi.fn();
-const originalIsTTY = process.stdout.isTTY;
+const savedTrace = {
+  traceId: 'trace',
+  evaluationId: 'local',
+  testCaseId: 'case',
+  metadata: { note: 'private-trace-note' },
+};
+const savedSpan = {
+  name: 'Generate',
+  spanId: 'span',
+  startTime: 1000,
+  endTime: 2000,
+  attributes: {
+    'promptfoo.request.body': 'private-trace-request',
+    'promptfoo.response.body': 'private-trace-response',
+    operation: 'provider-call',
+  },
+};
 
-vi.mock('../src/globalConfig/cloud', () => {
-  const cloudConfig = {
-    isEnabled: vi.fn(),
-    getApiHost: vi.fn(),
-    getApiKey: vi.fn(),
-    getCurrentTeamId: vi.fn(),
-    getCurrentOrganizationId: vi.fn(),
-    getAppUrl: vi.fn(),
-    getAuthHeaders: vi.fn(() => {
-      const apiKey = cloudConfig.getApiKey();
-      return apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined;
-    }),
-  };
+async function saveTrace() {
+  const saved = await Eval.create({}, [], { id: 'local' });
+  onTestFinished(async () => {
+    await saved.delete();
+  });
+  const store = new TraceStore();
+  await store.createTrace(savedTrace);
+  await store.addSpans('trace', [{ ...savedSpan, statusCode: 1 }]);
+}
 
-  return { cloudConfig };
+let evaluation: Eval;
+
+function useCloud() {
+  cloudConfig.setApiHost(api);
+  cloudConfig.setAppUrl(app);
+  cloudConfig.setApiKey('token');
+  cloudConfig.setAuthHeaderName('X-Auth');
+  cloudConfig.setCurrentOrganization('org');
+}
+
+function rows(values: object[]) {
+  evaluation.results = values as EvalResult[];
+}
+
+function share(record = evaluation) {
+  return createShareableUrl(record, { silent: true });
+}
+
+function body(index: number) {
+  return readUpload(send.mock.calls[index][0]);
+}
+
+function requests() {
+  return send.mock.calls.map(([{ method, url }]) => [method, url]);
+}
+
+async function expectUploadsToExclude(pattern: RegExp) {
+  for (const [request] of send.mock.calls) {
+    expect(JSON.stringify(await readUpload(request))).not.toMatch(pattern);
+  }
+}
+
+beforeAll(async () => {
+  await runDbMigrations();
 });
-vi.mock('../src/blobs/shareUpload', () => ({
-  createRemoteBlobUploadCache: vi.fn(),
-  uploadBlobRefsForShare: vi.fn(),
-}));
-vi.mock('../src/util/inlineBlobsForShare', () => ({
-  createBlobInlineCache: vi.fn(() => new Map()),
-  inlineBlobRefsForShare: vi.fn(async (value: unknown) => value),
-}));
-vi.mock('../src/util/fetch/index.ts', () => ({
-  fetchWithProxy: vi.fn((...args) => mockFetch(...args)),
-  fetchWithTimeout: vi.fn().mockResolvedValue({ ok: true }),
-}));
-
-vi.mock('../src/globalConfig/accounts', () => ({
-  getUserEmail: vi.fn(),
-  setUserEmail: vi.fn(),
-  getAuthor: vi.fn().mockReturnValue('test-author@example.com'),
-  getUserId: vi.fn(),
-}));
-
-vi.mock('../src/util/cloud', () => ({
-  makeRequest: vi.fn(),
-  checkCloudPermissions: vi.fn().mockResolvedValue(undefined),
-  getOrgContext: vi.fn().mockResolvedValue(null),
-}));
-
-vi.mock('../src/envars', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../src/envars')>()),
-  getEnvBool: vi.fn(),
-  getEnvInt: vi.fn(),
-  getEnvString: vi.fn().mockReturnValue(''),
-  getEnvFloat: vi.fn(),
-  isCI: vi.fn(),
-}));
-
-vi.mock('../src/constants', async () => {
-  const actual = await vi.importActual<typeof import('../src/constants')>('../src/constants');
-  return {
-    ...actual,
-    DEFAULT_API_BASE_URL: 'https://api.promptfoo.app',
-    getShareApiBaseUrl: vi.fn().mockReturnValue('https://api.promptfoo.app'),
-    getDefaultShareViewBaseUrl: vi.fn().mockReturnValue('https://promptfoo.app'),
-    getShareViewBaseUrl: vi.fn().mockReturnValue('https://promptfoo.app'),
-  };
-});
-
-describe('stripAuthFromUrl', () => {
-  it('removes username and password from URL', () => {
-    const input = 'https://user:pass@example.com/path?query=value#hash';
-    const expected = 'https://example.com/path?query=value#hash';
-    expect(stripAuthFromUrl(input)).toBe(expected);
-  });
-
-  it('handles URLs without auth info', () => {
-    const input = 'https://example.com/path?query=value#hash';
-    expect(stripAuthFromUrl(input)).toBe(input);
-  });
-
-  it('handles URLs with only username', () => {
-    const input = 'https://user@example.com/path';
-    const expected = 'https://example.com/path';
-    expect(stripAuthFromUrl(input)).toBe(expected);
-  });
-
-  it('handles URLs with special characters in auth', () => {
-    const input = 'https://user%40:p@ss@example.com/path';
-    const expected = 'https://example.com/path';
-    expect(stripAuthFromUrl(input)).toBe(expected);
-  });
-
-  it('returns original string for invalid URLs', () => {
-    const input = 'not a valid url';
-    expect(stripAuthFromUrl(input)).toBe(input);
-  });
-
-  it('handles URLs with IP addresses', () => {
-    const input = 'http://user:pass@192.168.1.1:8080/path';
-    const expected = 'http://192.168.1.1:8080/path';
-    expect(stripAuthFromUrl(input)).toBe(expected);
-  });
+beforeEach(async () => {
+  cloudConfig.delete();
+  vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', api);
+  await clearEvalTables();
+  evaluation = new Eval({}, { id: 'local', author: 'author', prompts: [createCompletedPrompt()] });
+  rows([{ id: 'first' }, { id: 'second' }]);
+  send.mockImplementation(async () => Response.json({ id: 'remote' }));
 });
 
 afterEach(() => {
-  vi.resetAllMocks();
-  process.stdout.isTTY = originalIsTTY;
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
-describe('isSharingEnabled', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-    // Reset the mock to default value for each test
-    vi.mocked(constants.getShareApiBaseUrl).mockReturnValue('https://api.promptfoo.app');
-  });
-
-  it('returns true when sharing config is set in eval record', () => {
-    const mockEval: Partial<Eval> = {
-      config: {
-        sharing: {
-          apiBaseUrl: 'https://custom-api.example.com',
-        },
-      },
-    };
-
-    expect(isSharingEnabled(mockEval as Eval)).toBe(true);
-  });
-
-  it('returns true when sharing env URL is set and not api.promptfoo.app', () => {
-    vi.mocked(constants.getShareApiBaseUrl).mockReturnValue('https://custom-api.example.com');
-
-    const mockEval: Partial<Eval> = {
-      config: {},
-    };
-
-    expect(isSharingEnabled(mockEval as Eval)).toBe(true);
-  });
-
-  it('returns true when cloud sharing is enabled', () => {
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-    vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://cloud-api.example.com');
-
-    const mockEval: Partial<Eval> = {
-      config: {},
-    };
-
-    expect(isSharingEnabled(mockEval as Eval)).toBe(true);
-  });
-
-  it('returns false when no sharing options are enabled', () => {
-    // Explicitly ensure we're using the default mock return value
-    vi.mocked(constants.getShareApiBaseUrl).mockReturnValue('https://api.promptfoo.app');
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-
-    const mockEval: Partial<Eval> = {
-      config: {},
-    };
-
-    expect(isSharingEnabled(mockEval as Eval)).toBe(false);
-  });
-
-  it('returns false when sharing config is not an object', () => {
-    // Explicitly ensure we're using the default mock return value
-    vi.mocked(constants.getShareApiBaseUrl).mockReturnValue('https://api.promptfoo.app');
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-
-    const mockEval: Partial<Eval> = {
-      config: {
-        sharing: true,
-      },
-    };
-
-    expect(isSharingEnabled(mockEval as Eval)).toBe(false);
-  });
+it.each([
+  [
+    'https://user%40:p@ss@example.com/path?query=value#hash',
+    'https://example.com/path?query=value#hash',
+  ],
+  ['invalid', 'invalid'],
+])('removes only login credentials from %s', (input, expected) => {
+  expect(stripAuthFromUrl(input)).toBe(expected);
 });
 
-describe('determineShareDomain', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(envars.getEnvString).mockImplementation((_key: string) => '');
-    vi.mocked(constants.getDefaultShareViewBaseUrl).mockReturnValue('https://promptfoo.app');
-  });
-
-  it('should use DEFAULT_SHARE_VIEW_BASE_URL when no custom domain is specified', () => {
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-
-    const mockEval: Partial<Eval> = {
-      config: {},
-      id: 'test-eval-id',
-    };
-
-    const result = determineShareDomain(mockEval as Eval);
-    expect(result.domain).toBe('https://promptfoo.app');
-  });
-
-  it('should use PROMPTFOO_REMOTE_APP_BASE_URL when specified', () => {
-    const customDomain = 'https://my-custom-instance.com';
-    vi.mocked(envars.getEnvString).mockImplementation((key: string) => {
-      if (key === 'PROMPTFOO_REMOTE_APP_BASE_URL') {
-        return customDomain;
-      }
-      return '';
-    });
-
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-
-    const mockEval: Partial<Eval> = {
-      config: {},
-      id: 'test-eval-id',
-    };
-
-    const result = determineShareDomain(mockEval as Eval);
-    expect(result.domain).toBe(customDomain);
-  });
-
-  it('should use config sharing.appBaseUrl when provided', () => {
-    const configAppBaseUrl = 'https://config-specified-domain.com';
-
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-
-    const mockEval: Partial<Eval> = {
-      config: {
-        sharing: {
-          appBaseUrl: configAppBaseUrl,
-        },
-      },
-      id: 'test-eval-id',
-    };
-
-    const result = determineShareDomain(mockEval as Eval);
-    expect(result.domain).toBe(configAppBaseUrl);
-  });
-
-  it('should prioritize config sharing.appBaseUrl over environment variables', () => {
-    const configAppBaseUrl = 'https://config-specified-domain.com';
-    const envAppBaseUrl = 'https://env-specified-domain.com';
-
-    vi.mocked(envars.getEnvString).mockImplementation((key: string) => {
-      if (key === 'PROMPTFOO_REMOTE_APP_BASE_URL') {
-        return envAppBaseUrl;
-      }
-      return '';
-    });
-
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-
-    const mockEval: Partial<Eval> = {
-      config: {
-        sharing: {
-          appBaseUrl: configAppBaseUrl,
-        },
-      },
-      id: 'test-eval-id',
-    };
-
-    const result = determineShareDomain(mockEval as Eval);
-    expect(result.domain).toBe(configAppBaseUrl);
-  });
+it('returns the self-hosted query link for the configured remote app', async () => {
+  vi.stubEnv('PROMPTFOO_REMOTE_APP_BASE_URL', 'http://user@192.168.1.1:8080/path');
+  expect(await share()).toBe('http://192.168.1.1:8080/path/eval/?evalId=remote');
 });
 
-describe('model audit sharing', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(envars.getEnvBool).mockReset();
-    vi.mocked(cloudConfig.isEnabled).mockReset();
-    vi.mocked(cloudConfig.getApiHost).mockReset();
-    vi.mocked(cloudConfig.getAppUrl).mockReset();
-    vi.mocked(cloudConfig.getApiKey).mockReset();
-    vi.mocked(cloudConfig.getCurrentOrganizationId).mockReset();
-    vi.mocked(cloudConfig.getCurrentTeamId).mockReset();
-    vi.mocked(envars.getEnvBool).mockReturnValue(false);
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-    vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://api.example.com');
-    vi.mocked(cloudConfig.getAppUrl).mockReturnValue('https://app.example.com');
-    vi.mocked(cloudConfig.getApiKey).mockReturnValue('mock-api-key');
-    vi.mocked(cloudConfig.getCurrentOrganizationId).mockReturnValue('org-123');
-    vi.mocked(cloudConfig.getCurrentTeamId).mockReturnValue('team-456');
-  });
-
-  const mockAudit = {
-    id: 'scan-123',
-    createdAt: 1,
-    updatedAt: 2,
-    name: 'Audit',
-    author: 'test@example.com',
-    modelPath: '/tmp/model.pkl',
-    modelType: null,
-    results: {},
-    checks: [],
-    issues: [],
-    hasErrors: false,
-    totalChecks: 1,
-    passedChecks: 1,
-    failedChecks: 0,
-    metadata: {},
-    modelId: 'owner/model',
-    revisionSha: 'abc123',
-    contentHash: 'sha256:def456',
-    modelSource: 'huggingface',
-    sourceLastModified: 123,
-    scannerVersion: '0.2.30',
-  } as unknown as ModelAudit;
-
-  it('does not upload when sharing is disabled', async () => {
-    vi.mocked(envars.getEnvBool).mockImplementation((key) => key === 'PROMPTFOO_DISABLE_SHARING');
-
-    const result = await createShareableModelAuditUrl(mockAudit);
-
-    expect(result).toBeNull();
-    expect(mockFetch).not.toHaveBeenCalled();
-  });
-
-  it('includes selected team context in share uploads', async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ id: 'scan-123' }),
-    });
-
-    const result = await createShareableModelAuditUrl(mockAudit);
-
-    expect(result).toBe('https://app.example.com/model-audit/scan-123');
-    const requestBody = JSON.parse(mockFetch.mock.calls[0][1].body);
-    expect(requestBody.teamId).toBe('team-456');
-  });
-
-  it('scopes prior-share lookup to the selected team', async () => {
-    vi.mocked(makeRequest).mockResolvedValueOnce(new Response(null, { status: 200 }));
-
-    const result = await hasModelAuditBeenShared(mockAudit);
-
-    expect(result).toBe(true);
-    expect(makeRequest).toHaveBeenCalledWith('model-audits/scan-123?teamId=team-456', 'GET');
-  });
+it('does not read blobs or send either kind of share when disabled', async () => {
+  useCloud();
+  vi.stubEnv('PROMPTFOO_DISABLE_SHARING', 'true');
+  const store = await prepareBlobStore();
+  const { ref } = await storeImage('image');
+  const read = vi.spyOn(store, 'getByHash');
+  rows([{ response: { output: ref.uri } }]);
+  const audit = new ModelAudit({ id: 'scan', modelPath: 'model.pkl' });
+  expect(await createShareableModelAuditUrl(audit)).toBeNull();
+  expect(await share()).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
 });
 
-describe('createShareableUrl', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(envars.getEnvString).mockImplementation((_key: string) => '');
-    vi.mocked(envars.isCI).mockReturnValue(false);
-    vi.mocked(envars.getEnvBool).mockReturnValue(false);
-    vi.mocked(constants.getShareApiBaseUrl).mockReturnValue('https://api.promptfoo.app');
-    vi.mocked(constants.getDefaultShareViewBaseUrl).mockReturnValue('https://promptfoo.app');
-    vi.mocked(constants.getShareViewBaseUrl).mockReturnValue('https://promptfoo.app');
-    vi.mocked(createRemoteBlobUploadCache).mockReturnValue(new Map());
-    vi.mocked(uploadBlobRefsForShare).mockResolvedValue(undefined);
-    mockFetch.mockReset();
-    // Mock process.stdout.isTTY
-    process.stdout.isTTY = false;
-  });
+it.each([
+  [{ configId: 'template', teamId: 'verified' }, 'verified'],
+  [{ teamId: 'unverified' }, 'selected'],
+  [{}, 'selected'],
+])('scopes lookup and eval upload for metadata %j', async (metadata, expected) => {
+  useCloud();
+  cloudConfig.setCurrentTeamId('selected', 'org');
+  cloudConfig.setCurrentTeamId('foreign', 'other');
+  evaluation.config.metadata = metadata;
+  expect(await hasEvalBeenShared(evaluation)).toBe(true);
+  expect(await share()).toBe(app + '/eval/remote');
+  expect(requests()).toEqual([
+    ['GET', cloudResults + '/local?teamId=' + expected],
+    ['POST', cloudResults],
+    ['POST', cloudResults + '/remote/results'],
+  ]);
+  expect((await body(1)).config.metadata).toEqual({ ...metadata, teamId: expected });
+  for (const [request] of send.mock.calls) {
+    expect(request.headers.get('x-auth')).toBe('Bearer token');
+  }
+});
 
-  it('does not initialize remote blob uploads when sharing is globally disabled', async () => {
-    vi.mocked(envars.getEnvBool).mockImplementation((key) => key === 'PROMPTFOO_DISABLE_SHARING');
-
-    await expect(createShareableUrl(buildMockEval() as Eval)).resolves.toBeNull();
-
-    expect(createRemoteBlobUploadCache).not.toHaveBeenCalled();
-    expect(uploadBlobRefsForShare).not.toHaveBeenCalled();
-    expect(mockFetch).not.toHaveBeenCalled();
-  });
-
-  it('creates correct URL for cloud config and updates author', async () => {
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-    vi.mocked(cloudConfig.getAppUrl).mockReturnValue('https://app.example.com');
-    vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://api.example.com');
-    vi.mocked(cloudConfig.getApiKey).mockReturnValue('mock-api-key');
-    vi.mocked(cloudConfig.getCurrentTeamId).mockReturnValue(undefined);
-    vi.mocked(getUserEmail).mockReturnValue('logged-in@example.com');
-
-    const mockEval = buildMockEval();
-    mockEval.author = 'original@example.com';
-
-    // Mock the initial eval send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ id: 'mock-eval-id' }),
-    });
-    // Mock the chunk send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({}),
-    });
-
-    const result = await createShareableUrl(mockEval as Eval);
-    expect(result).toBe(`https://app.example.com/eval/mock-eval-id`);
-    expect(mockEval.useOldResults).toHaveBeenCalled();
-  });
-
-  it('preserves the runtime team from a server-issued unified config', async () => {
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-    vi.mocked(cloudConfig.getAppUrl).mockReturnValue('https://app.example.com');
-    vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://api.example.com');
-    vi.mocked(cloudConfig.getApiKey).mockReturnValue('mock-api-key');
-    vi.mocked(cloudConfig.getCurrentOrganizationId).mockReturnValue('org-123');
-    vi.mocked(cloudConfig.getCurrentTeamId).mockReturnValue('current-team');
-
-    const mockEval = buildMockEval();
-    mockEval.config = {
-      ...(mockEval.config ?? {}),
-      metadata: {
-        configId: 'org-scoped-template',
-        teamId: 'provider-team',
-      },
-    };
-
-    mockFetch
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: 'mock-eval-id' }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({}),
-      });
-
-    await createShareableUrl(mockEval as Eval);
-
-    const requestBody = JSON.parse(mockFetch.mock.calls[0][1].body);
-    expect(requestBody.config.metadata).toMatchObject({
-      configId: 'org-scoped-template',
-      teamId: 'provider-team',
-    });
-  });
-
-  it('uses the current CLI team when runtime metadata is absent', async () => {
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-    vi.mocked(cloudConfig.getAppUrl).mockReturnValue('https://app.example.com');
-    vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://api.example.com');
-    vi.mocked(cloudConfig.getApiKey).mockReturnValue('mock-api-key');
-    vi.mocked(cloudConfig.getCurrentOrganizationId).mockReturnValue('org-123');
-    vi.mocked(cloudConfig.getCurrentTeamId).mockReturnValue('current-team');
-
-    const mockEval = buildMockEval();
-    mockFetch
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: 'mock-eval-id' }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({}),
-      });
-
-    await createShareableUrl(mockEval as Eval);
-
-    const requestBody = JSON.parse(mockFetch.mock.calls[0][1].body);
-    expect(requestBody.config.metadata.teamId).toBe('current-team');
-  });
-
-  it('Cloud: creates correct URL (uses server-assigned ID for idempotency)', async () => {
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-    vi.mocked(cloudConfig.getAppUrl).mockReturnValue('https://app.example.com');
-    vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://api.example.com');
-    vi.mocked(cloudConfig.getApiKey).mockReturnValue('mock-api-key');
-    vi.mocked(cloudConfig.getCurrentTeamId).mockReturnValue(undefined);
-
-    const originalId = randomUUID();
-    const newId = randomUUID();
-    const mockEval = buildMockEval();
-    mockEval.id = originalId;
-
-    // Mock the initial eval send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ id: newId }),
-    });
-    // Mock the chunk send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({}),
-    });
-
-    const result = await createShareableUrl(mockEval as Eval);
-    expect(result).toBe(`https://app.example.com/eval/${newId}`);
-
-    // Verify idempotency
-    // Mock the calls again for the second attempt
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ id: newId }),
-    });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({}),
-    });
-    const result2 = await createShareableUrl(mockEval as Eval);
-    expect(result2).toEqual(result);
-  });
-
-  it('Self-Hosted: creates unique URL for each share call', async () => {
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-    const originalId = randomUUID();
-    const newId = randomUUID();
-    const mockEval = buildMockEval();
-    mockEval.id = originalId;
-
-    // Mock the initial eval send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ id: newId }),
-    });
-    // Mock the chunk send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({}),
-    });
-
-    const result = await createShareableUrl(mockEval as Eval);
-    expect(result).toBe(`https://promptfoo.app/eval/${newId}`);
-
-    // Mock for second call
-    const newId2 = randomUUID();
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ id: newId2 }),
-    });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({}),
-    });
-    const result2 = await createShareableUrl(mockEval as Eval);
-    expect(result2).not.toEqual(result);
-  });
-
-  it('skips email collection when author is already set', async () => {
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
+it.each(['preset@example.com', null])(
+  'shares the saved author %s or backfills a missing author in a terminal',
+  async (author) => {
+    const original = process.stdout.isTTY;
     process.stdout.isTTY = true;
-    vi.mocked(envars.isCI).mockReturnValue(false);
-    vi.mocked(envars.getEnvBool).mockReturnValue(false);
-
-    const mockEval = buildMockEval();
-    mockEval.author = 'preset-author@example.com';
-
-    // Mock the initial eval send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ id: mockEval.id }),
+    onTestFinished(() => {
+      process.stdout.isTTY = original;
     });
-    // Mock the chunk send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({}),
+    vi.spyOn(envars, 'isCI').mockReturnValue(false);
+    setUserEmail(author ? '' : 'stored@example.com');
+    vi.mocked(input).mockResolvedValue('unexpected@example.com');
+    const record = await Eval.create({}, [], { id: 'saved', author });
+    await record.addResult(createEvaluateResult());
+    expect(await share(record)).toBe(link);
+    expect(input).not.toHaveBeenCalled();
+    const expected = author ?? 'stored@example.com';
+    expect((await body(0)).author).toBe(expected);
+    expect((await Eval.findById(record.id))?.author).toBe(expected);
+  },
+);
+
+async function restrictedMedia() {
+  const copied = await storeImage('another image', 'other');
+  const unclassified = await storeBlob(Buffer.from('unclassified'), 'audio/ogg', {
+    evalId: 'local',
+  });
+  return [copied.ref.uri, unclassified.ref.uri];
+}
+
+it('uploads repeated media once per distinct coordinate and shares it again under a new remote ID (#9749)', async () => {
+  useCloud();
+  cloudConfig.setAuthHeaderName('Authorization');
+  vi.stubEnv('PROMPTFOO_SHARE_CHUNK_SIZE', '2');
+  const store = await prepareBlobStore();
+  const { ref } = await storeBlob(Buffer.from('clip'), 'audio/ogg', {
+    evalId: 'local',
+    kind: 'audio',
+  });
+  const read = vi.spyOn(store, 'getByHash');
+  const zero = { testIdx: 0, promptIdx: 0 };
+  const coordinates = [zero, {}, { testIdx: 0 }, { promptIdx: 0 }, { testIdx: 3, promptIdx: 2 }];
+  const response = { output: ref.uri, images: [{ blobRef: ref }] };
+  // Repeat zero concurrently in the first chunk and once in a later chunk.
+  rows([zero, ...coordinates, zero].map((position) => ({ ...position, response })));
+  for (const evalId of ['remote', 'second-remote']) {
+    read.mockClear();
+    send
+      .mockClear()
+      .mockImplementation(async (req) =>
+        Response.json(req.url === blobUrl ? { ref } : { id: evalId }),
+      );
+    expect(await share()).toBe(app + '/eval/' + evalId);
+    const uploads = send.mock.calls.map(([req]) => req).filter((req) => req.url === blobUrl);
+    expect(uploads).toHaveLength(coordinates.length);
+    expect(read.mock.calls.length).toBeLessThanOrEqual(coordinates.length);
+    for (const req of uploads) {
+      expect(req.method).toBe('POST');
+      expect(req.headers.get('authorization')).toBe('Bearer token');
+      expect(req.headers.get('content-type')).toBe('application/json');
+    }
+    expect(await Promise.all(uploads.map((req) => req.json()))).toEqual(
+      expect.arrayContaining(
+        coordinates.map((position) => ({
+          data: 'Y2xpcA==',
+          mimeType: 'audio/ogg',
+          context: { evalId, ...position, kind: 'audio', location: 'share' },
+        })),
+      ),
+    );
+  }
+});
+
+it('waits for cloud media with the remote row coordinates on a manual share', async () => {
+  useCloud();
+  evaluation.config.sharing = false;
+  const store = await prepareBlobStore();
+  const { ref } = await storeImage('image');
+  const media = [ref.uri, ...(await restrictedMedia())];
+  const read = vi.spyOn(store, 'getByHash');
+  const row = { id: 'with-media', testIdx: 1, promptIdx: 2, response: { output: media } };
+  rows([row]);
+  const pending = createDeferred<Response>();
+  send.mockImplementation(async (request) =>
+    request.url === blobUrl ? pending.promise : Response.json({ id: 'remote' }),
+  );
+  const sharing = share();
+  try {
+    await vi.waitFor(() => expect(requests()).toContainEqual(['POST', blobUrl]));
+    expect(requests()).toEqual([
+      ['POST', cloudResults],
+      ['POST', blobUrl],
+    ]);
+    const headers = send.mock.calls[1][0].headers;
+    expect(headers.get('x-auth')).toBe('Bearer token');
+    expect(headers.has('authorization')).toBe(false);
+    expect(await body(1)).toEqual({
+      data: 'aW1hZ2U=',
+      mimeType: 'image/png',
+      context: { evalId: 'remote', testIdx: 1, promptIdx: 2, location: 'share', kind: 'image' },
     });
+  } finally {
+    pending.resolve(Response.json({ ref }));
+    await sharing;
+  }
+  expect(await sharing).toBe(app + '/eval/remote');
+  expect(read.mock.calls).toEqual([[ref.hash]]);
+  expect(await body(2)).toEqual([row]);
+});
 
-    await createShareableUrl(mockEval as Eval);
+it('inlines imported audio and preserves explicit bytes and copied references', async () => {
+  const store = await prepareBlobStore();
+  const { ref } = await storeBlob(Buffer.from('clip'), 'audio/ogg', {
+    evalId: 'local',
+    location: 'import',
+  });
+  const missing = await storeImage('missing');
+  await store.deleteByHash(missing.ref.hash);
+  const references = [...(await restrictedMedia()), missing.ref.uri];
+  const read = vi.spyOn(store, 'getByHash');
+  const output = {
+    text: 'listen promptfoo://blob/' + ref.hash.toUpperCase() + ' here',
+    clips: [
+      { blobRef: { hash: ref.hash }, transcript: 'words' },
+      { blobRef: ref, data: 'inline', format: 'opus' },
+    ],
+    references,
+  };
+  rows([{ response: { output } }, { response: { output: ref.uri } }]);
+  expect(await share()).toBe(link);
+  const [message, clip] = await body(1);
+  expect(clip.response.output).toBe('data:audio/ogg;base64,Y2xpcA==');
+  expect(message.response.output).toEqual({
+    text: 'listen data:audio/ogg;base64,Y2xpcA== here',
+    clips: [
+      { data: 'Y2xpcA==', format: 'ogg', transcript: 'words' },
+      { data: 'inline', format: 'opus' },
+    ],
+    references,
+  });
+  expect(read.mock.calls.map(([hash]) => hash).sort()).toEqual([ref.hash, missing.ref.hash].sort());
+  expect(send).toHaveBeenCalledTimes(2);
+});
 
-    // getUserEmail should not have been called since author was already set
-    expect(getUserEmail).not.toHaveBeenCalled();
-    // The author should remain unchanged
-    expect(mockEval.author).toBe('preset-author@example.com');
+it('reports each failed cloud media upload while sharing the complete row', async () => {
+  useCloud();
+  const store = await prepareBlobStore();
+  const names = ['ok', 'missing', 'unsupported', 'unavailable', 'invalid', 'lost'];
+  const refs = await Promise.all(names.map(async (name) => (await storeImage(name)).ref));
+  const [ok, missing] = refs;
+  await store.deleteByHash(missing.hash);
+  const media = refs.map((ref) => ref.uri);
+  rows([{ response: { output: media } }]);
+  const attempts: string[] = [];
+  send.mockImplementation(async (request) => {
+    if (request.url !== blobUrl) {
+      return Response.json({ id: 'remote' });
+    }
+    const data = Buffer.from((await readUpload(request)).data, 'base64').toString();
+    attempts.push(data);
+    if (data === 'lost') {
+      throw new TypeError('fetch failed');
+    }
+    if (data === 'invalid') {
+      return Response.json({ ref: {} });
+    }
+    const status = data === 'unsupported' ? 404 : data === 'unavailable' ? 503 : 200;
+    return Response.json({ ref: ok }, { status });
+  });
+  const warn = vi.spyOn(logger, 'warn');
+  expect(await share()).toBe(app + '/eval/remote');
+  expect(attempts.sort()).toEqual(['invalid', 'lost', 'ok', 'unavailable', 'unsupported']);
+  expect((await body(6))[0].response.output).toEqual(media);
+  for (const ref of refs.slice(1)) {
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('unavailable'),
+      expect.objectContaining({ evalId: 'remote', hash: ref.hash }),
+    );
+  }
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('5 of 6'));
+});
+
+describe('privacy of the shared snapshot and result rows', () => {
+  it.each([false, true])(
+    'strips response media before blob handling (cloud: %s)',
+    async (cloud) => {
+      if (cloud) {
+        useCloud();
+      }
+      const store = await prepareBlobStore();
+      const { uri: outputUri, hash: outputHash } = (await storeImage('private')).ref;
+      const { ref: input } = await storeImage('input');
+      const read = vi.spyOn(store, 'getByHash');
+      send.mockImplementation(async (request) =>
+        Response.json(request.url === blobUrl ? { ref: input } : { id: 'remote' }),
+      );
+      const dataUrl = 'data:image/png;base64,cHJpdmF0ZSBvdXRwdXQ=';
+      const svgUrl = 'data:image/svg+xml,%3Csvg%3Eprivate%20output%3C%2Fsvg%3E';
+      const preview = { samples: [outputUri, dataUrl, svgUrl], caption: 'data:ready' };
+      const conversationOutput = [
+        { text: 'native-conversation-private', thoughtSignature: 'private-signature' },
+        { inlineData: { mimeType: 'image/png', data: 'bmF0aXZlLXByaXZhdGU=' } },
+        { fileData: { mimeType: 'image/png', fileUri: outputUri } },
+      ];
+      const metadata = {
+        audio: { data: outputUri },
+        blobUris: [outputUri],
+        preview,
+        note: 'keep metadata',
+      };
+      const row = {
+        id: 'media-row',
+        testCase: { vars: { input: input.uri } },
+        metadata,
+        response: {
+          output: outputUri,
+          providerTransformedOutput: outputUri,
+          conversationOutput,
+          audio: { data: outputUri },
+          video: { url: outputUri },
+          images: [{ url: outputUri }],
+          metadata,
+        },
+      };
+      evaluation.config = { env: { PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'true' } };
+      rows([row]);
+
+      const before = structuredClone(row);
+      await share();
+
+      expect(row).toEqual(before);
+      expect(read.mock.calls.map(([hash]) => hash)).toContain(input.hash);
+      expect(read.mock.calls.map(([hash]) => hash)).not.toContain(outputHash);
+      if (cloud) {
+        expect(await body(1)).toMatchObject({ data: 'aW5wdXQ=' });
+      }
+      const [uploaded] = await body(cloud ? 2 : 1);
+      expect(uploaded.testCase.vars.input).toBe(
+        cloud ? input.uri : 'data:image/png;base64,aW5wdXQ=',
+      );
+      expect(uploaded.response).toEqual({
+        output: '[output stripped]',
+        metadata: {
+          note: 'keep metadata',
+          preview: {
+            samples: ['[output stripped]', '[output stripped]', '[output stripped]'],
+            caption: 'data:ready',
+          },
+        },
+      });
+      expect(uploaded.metadata).toEqual(uploaded.response.metadata);
+    },
+  );
+
+  it('preserves user media metadata except fields overwritten by the provider', async () => {
+    const kept = {
+      blobUris: ['ordinary user value'],
+      preview: 'data:image/png;base64,dXNlciBpbnB1dA==',
+    };
+    const metadata = { ...kept, audio: { language: 'English' } };
+    const output = 'private-output';
+    const media = { audio: { data: 'private-audio' } };
+    const first = { testCase: { metadata }, metadata, response: { output } };
+    const second = {
+      testCase: { metadata },
+      metadata: { ...metadata, ...media },
+      response: { output, metadata: media },
+    };
+    const before = structuredClone([first, second]);
+    evaluation.config = { env: { PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'true' } };
+    rows([first, second]);
+    await share();
+    await expectUploadsToExclude(/private-/);
+    const [plain, overridden] = await body(1);
+    expect(plain.metadata).toEqual(metadata);
+    expect(overridden.metadata).toEqual(kept);
+    for (const row of [plain, overridden]) {
+      expect(row.testCase.metadata).toEqual(metadata);
+      expect(row.response.output).toBe('[output stripped]');
+    }
+    expect([first, second]).toEqual(before);
   });
 
-  it('still backfills author from stored email when author is null in a TTY', async () => {
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-    process.stdout.isTTY = true;
-    vi.mocked(envars.isCI).mockReturnValue(false);
-    vi.mocked(envars.getEnvBool).mockReturnValue(false);
-    vi.mocked(getUserEmail).mockReturnValue('stored@example.com');
+  it('omits the duplicate legacy results from the initial share payload', async () => {
+    const oldResults = { results: [{ response: { output: 'private-legacy-output' } }] };
+    Object.assign(evaluation, { oldResults });
 
-    const mockEval = buildMockEval();
-    mockEval.author = null as any;
+    await share();
 
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ id: mockEval.id }),
-    });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({}),
-    });
-
-    await createShareableUrl(mockEval as Eval);
-
-    // getUserEmail must have been consulted since no author was set.
-    expect(getUserEmail).toHaveBeenCalled();
-    expect(mockEval.author).toBe('stored@example.com');
-    expect(mockEval.save).toHaveBeenCalled();
+    expect(await body(0)).not.toHaveProperty('oldResults');
+    expect(evaluation.oldResults?.results[0].response?.output).toBe('private-legacy-output');
   });
 
-  describe('chunked sending', () => {
-    let mockEval: Partial<Eval>;
-
-    beforeEach(() => {
-      mockEval = buildMockEval();
-
-      vi.mocked(getUserEmail).mockReturnValue('test@example.com');
-      vi.mocked(cloudConfig.getApiKey).mockReturnValue('mock-api-key');
-      vi.mocked(envars.getEnvString).mockImplementation((_key: string) => '');
-
-      mockFetch.mockReset();
-    });
-
-    it('sends chunked eval to cloud', async () => {
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(cloudConfig.getAppUrl).mockReturnValue('https://app.example.com');
-      vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://api.example.com');
-      vi.mocked(cloudConfig.getCurrentTeamId).mockReturnValue(undefined);
-
-      // Set up mock responses
-      mockFetch
-        .mockImplementationOnce((_url, _options) => {
-          // Initial eval data
-          return Promise.resolve({
-            ok: true,
-            json: () => Promise.resolve({ id: 'mock-eval-id' }),
-          });
-        })
-        .mockImplementationOnce((_url, _options) => {
-          // Chunk of results
-          return Promise.resolve({
-            ok: true,
-            json: () => Promise.resolve({}),
-          });
-        });
-
-      await createShareableUrl(mockEval as Eval);
-
-      expect(mockFetch).toHaveBeenCalledWith(
-        'https://api.example.com/api/v1/results',
-        expect.objectContaining({
-          method: 'POST',
-          body: expect.stringContaining('"results":[]'),
-        }),
-      );
-      expect(mockFetch).toHaveBeenCalledWith(
-        'https://api.example.com/api/v1/results/mock-eval-id/results',
-        expect.objectContaining({
-          method: 'POST',
-          body: expect.stringContaining('[{"id":"1"},{"id":"2"}]'),
-        }),
-      );
-    });
-
-    it('uploads local blob refs before manually sharing a previously unshared eval', async () => {
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(cloudConfig.getAppUrl).mockReturnValue('https://app.example.com');
-      vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://api.example.com');
-      vi.mocked(cloudConfig.getCurrentTeamId).mockReturnValue(undefined);
-
-      const hash = 'a'.repeat(64);
-      const result = {
-        id: 'result-1',
-        promptIdx: 2,
-        response: { output: `promptfoo://blob/${hash}` },
-        testIdx: 1,
-      } as EvalResult;
-      mockEval.config = { sharing: false };
-      mockEval.fetchResultsBatched = vi.fn().mockImplementation(() => {
-        const iterator = {
-          called: false,
-          next: async () => {
-            if (!iterator.called) {
-              iterator.called = true;
-              return { done: false, value: [result] };
-            }
-            return { done: true, value: undefined };
-          },
-          [Symbol.asyncIterator]() {
-            return this;
-          },
-        };
-        return iterator;
-      });
-      mockEval.getTotalResultRowCount = vi.fn().mockResolvedValue(1);
-
-      let releaseUpload: (() => void) | undefined;
-      const uploadGate = new Promise<void>((resolve) => {
-        releaseUpload = resolve;
-      });
-      let markUploadStarted: (() => void) | undefined;
-      const uploadStarted = new Promise<void>((resolve) => {
-        markUploadStarted = resolve;
-      });
-      vi.mocked(uploadBlobRefsForShare).mockImplementation(async () => {
-        markUploadStarted?.();
-        await uploadGate;
-      });
-
-      mockFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({ id: 'manual-share-id' }),
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({}),
-        });
-
-      const sharePromise = createShareableUrl(mockEval as Eval);
-      await uploadStarted;
-
-      expect(mockFetch).toHaveBeenCalledTimes(1);
-      releaseUpload?.();
-
-      await expect(sharePromise).resolves.toBe('https://app.example.com/eval/manual-share-id');
-      expect(uploadBlobRefsForShare).toHaveBeenCalledWith(result, expect.any(Map), {
-        localEvalId: mockEval.id,
-        promptIdx: 2,
-        remoteEvalId: 'manual-share-id',
-        testIdx: 1,
-      });
-      expect(mockFetch).toHaveBeenCalledTimes(2);
-    });
-
-    it('sends chunked eval when open source self hosted', async () => {
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-
-      mockFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({ id: mockEval.id }),
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({}),
-        });
-
-      const result = await createShareableUrl(mockEval as Eval);
-
-      expect(mockFetch).toHaveBeenCalledWith(
-        expect.stringContaining('/api/eval'),
-        expect.objectContaining({
-          method: 'POST',
-          body: expect.stringContaining('"results":[]'),
-        }),
-      );
-      expect(mockFetch).toHaveBeenCalledWith(
-        expect.stringMatching(`/api/eval/${mockEval.id}/results`),
-        expect.objectContaining({
-          method: 'POST',
-          body: expect.stringContaining('[{"id":"1"},{"id":"2"}]'),
-        }),
-      );
-      expect(uploadBlobRefsForShare).not.toHaveBeenCalled();
-      expect(result).toBe(`https://promptfoo.app/eval/${mockEval.id}`);
-    });
-
-    it('inlines blob refs scoped to the local eval for default self-hosted shares', async () => {
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-      // Honor env-var defaults so PROMPTFOO_SHARE_INLINE_BLOBS falls back to its
-      // self-hosted default (true) instead of the flat-false mock used elsewhere.
-      vi.mocked(envars.getEnvBool).mockImplementation((_key, defaultValue) =>
-        Boolean(defaultValue),
-      );
-
-      mockFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({ id: mockEval.id }),
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({}),
-        });
-
-      const result = await createShareableUrl(mockEval as Eval);
-
-      expect(result).toBe(`https://promptfoo.app/eval/${mockEval.id}`);
-      expect(inlineBlobRefsForShare).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.any(Map),
-        mockEval.id,
-      );
-      expect(uploadBlobRefsForShare).not.toHaveBeenCalled();
-    });
-
-    it.each([false, true])(
-      'strips response media before blob handling (cloud: %s)',
-      async (cloud) => {
-        vi.mocked(cloudConfig.isEnabled).mockReturnValue(cloud);
-        vi.mocked(envars.getEnvBool).mockImplementation((_key, defaultValue) =>
-          Boolean(defaultValue),
-        );
-        const outputUri = `promptfoo://blob/${'b'.repeat(64)}`;
-        const inputUri = `promptfoo://blob/${'c'.repeat(64)}`;
-        const dataUrl = 'data:image/png;base64,cHJpdmF0ZSBvdXRwdXQ=';
-        const svgUrl = 'data:image/svg+xml,%3Csvg%3Eprivate%20output%3C%2Fsvg%3E';
-        const preview = { samples: [outputUri, dataUrl, svgUrl], caption: 'data:ready' };
-        const conversationOutput = [
-          { text: 'native-conversation-private', thoughtSignature: 'private-signature' },
-          { inlineData: { mimeType: 'image/png', data: 'bmF0aXZlLXByaXZhdGU=' } },
-          { fileData: { mimeType: 'image/png', fileUri: outputUri } },
-        ];
-        const row = {
-          id: 'media-row',
-          testCase: { vars: { input: inputUri } },
-          metadata: {
-            audio: { data: outputUri },
-            blobUris: [outputUri],
-            preview,
-            note: 'keep metadata',
-          },
-          response: {
-            output: outputUri,
-            providerTransformedOutput: outputUri,
-            conversationOutput,
-            audio: { data: outputUri },
-            video: { url: outputUri },
-            images: [{ url: outputUri }],
-            metadata: {
-              blobUris: [outputUri],
-              audio: { data: outputUri },
-              preview,
-              note: 'keep metadata',
-            },
-          },
-        };
-        mockEval.config = { env: { PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'true' } };
-        mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-          yield [row];
-        });
-        mockFetch
-          .mockResolvedValueOnce({ ok: true, json: async () => ({ id: mockEval.id }) })
-          .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
-
-        await createShareableUrl(mockEval as Eval);
-
-        expect(row.response.conversationOutput).toBe(conversationOutput);
-        expect(row.response.conversationOutput[0]).toEqual({
-          text: 'native-conversation-private',
-          thoughtSignature: 'private-signature',
-        });
-
-        const scans = cloud
-          ? vi.mocked(uploadBlobRefsForShare).mock.calls
-          : vi.mocked(inlineBlobRefsForShare).mock.calls;
-        expect(scans.length).toBeGreaterThan(0);
-        for (const [value] of scans) {
-          expect(JSON.stringify(value)).not.toContain(outputUri);
-          expect(JSON.stringify(value)).not.toContain(dataUrl);
-          expect(JSON.stringify(value)).not.toContain(svgUrl);
-          expect(JSON.stringify(value)).not.toContain('native-conversation-private');
-          expect(JSON.stringify(value)).not.toContain('bmF0aXZlLXByaXZhdGU=');
-          expect(JSON.stringify(value)).toContain(inputUri);
-        }
-        const [uploaded] = JSON.parse(mockFetch.mock.calls[1][1].body);
-        expect(uploaded.response).toEqual({
-          output: '[output stripped]',
-          metadata: {
-            note: 'keep metadata',
-            preview: {
-              samples: ['[output stripped]', '[output stripped]', '[output stripped]'],
-              caption: 'data:ready',
-            },
-          },
-        });
-        expect(uploaded.metadata).toEqual(uploaded.response.metadata);
-        expect(row.response.metadata.blobUris).toEqual([outputUri]);
-      },
-    );
-
-    it.each([false, true])(
-      'preserves test metadata when stripping response output (override: %s)',
-      async (override) => {
-        const testMetadata = {
-          audio: { language: 'English' },
-          blobUris: ['ordinary user value'],
-          preview: 'data:image/png;base64,dXNlciBpbnB1dA==',
-        };
-        const responseMetadata = override ? { audio: { data: 'private audio bytes' } } : undefined;
-        const row = {
-          id: 'metadata-row',
-          testCase: { metadata: testMetadata },
-          metadata: { ...testMetadata, ...responseMetadata },
-          response: { output: 'private-output', metadata: responseMetadata },
-        };
-        mockEval.config = { env: { PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'true' } };
-        mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-          yield [row];
-        });
-        mockFetch
-          .mockResolvedValueOnce({ ok: true, json: async () => ({ id: mockEval.id }) })
-          .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
-
-        await createShareableUrl(mockEval as Eval);
-
-        const [uploaded] = JSON.parse(mockFetch.mock.calls[1][1].body);
-        expect(uploaded.testCase.metadata).toEqual(testMetadata);
-        expect(uploaded.metadata).toEqual({
-          ...testMetadata,
-          ...(override && { audio: undefined }),
-        });
-        expect(uploaded.response.output).toBe('[output stripped]');
-        expect(row.metadata.audio).toEqual(responseMetadata?.audio ?? testMetadata.audio);
-      },
-    );
-
-    it('omits the duplicate legacy results from the initial share payload', async () => {
-      const oldResults = { results: [{ response: { output: 'private-legacy-output' } }] };
-      Object.assign(mockEval, { oldResults });
-      mockFetch
-        .mockResolvedValueOnce({ ok: true, json: async () => ({ id: mockEval.id }) })
-        .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
-
-      await createShareableUrl(mockEval as Eval);
-
-      expect(JSON.parse(mockFetch.mock.calls[0][1].body)).not.toHaveProperty('oldResults');
-      expect(mockEval.oldResults).toBe(oldResults);
-    });
-
-    it.each([false, true])(
-      'omits runtime provider paths from uploads (strip data: %s)',
-      async (stripData) => {
-        vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-        vi.mocked(envars.getEnvBool).mockImplementation(
-          (key) =>
-            stripData &&
-            [
-              'PROMPTFOO_STRIP_TEST_VARS',
-              'PROMPTFOO_STRIP_METADATA',
-              'PROMPTFOO_STRIP_RESPONSE_OUTPUT',
-            ].includes(key),
-        );
-        const row = {
-          id: 'source-row',
-          provider: {
-            id: 'file:///home/alice/project/target.js',
-            config: {
-              basePath: '/home/alice/project',
-              temperature: 0,
-              tools: 'file:///home/alice/project/tools.json',
-              nested: [{ schema: 'file://C:\\Users\\alice\\project\\schema.json' }],
-            },
-          },
-          prompt: {
-            raw: 'public',
-            label: 'public',
-            config: { provider: { id: 'echo', config: { basePath: '/home/alice/project' } } },
-          },
-          testCase: {
-            provider: 'file:///home/alice/project/target.js',
-            options: {
-              provider: {
-                text: {
-                  id: 'openai:chat:test',
-                  config: { basePath: '/home/alice/project', temperature: 0 },
-                },
-                embedding: 'file:///home/alice/project/embedding.js',
-                classification: 'file://C:\\Users\\alice\\project\\classifier.js',
-              },
-            },
-            assert: [
-              {
-                type: 'assert-set' as const,
-                assert: [
-                  {
-                    type: 'llm-rubric' as const,
-                    provider: {
-                      id: 'file:///home/alice/project/grader.js',
-                      config: { basePath: '/home/alice/project' },
-                    },
-                  },
-                ],
-              },
-            ],
-            vars: {
-              basePath: 'user-variable',
-              nested: {
-                files: [
-                  'file:///home/alice/project/input.txt',
-                  'file://C:\\Users\\alice\\project\\image.png',
-                ],
-              },
-              literal: '/ordinary/user/data',
-            },
-            metadata: {
-              note: 'private-note',
-              __promptfoo: { providerBasePath: '/home/alice/project/tests' },
-            },
-            providerOutput: 'private-output',
-          },
-        };
-        mockEval.config = {
-          basePath: '/home/alice/project',
-          providers: [row.provider],
-          tests: [
-            row.testCase,
-            {
-              provider: 'echo',
-              metadata: {
-                ...row.testCase.metadata,
-                __promptfoo: { ...row.testCase.metadata.__promptfoo, remote: true },
-              },
-            },
-          ],
-          defaultTest: row.testCase,
-          scenarios: [{ config: [row.testCase], tests: [row.testCase] }],
-        };
-        const resultRow = { ...row, metadata: row.testCase.metadata };
-        mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-          yield [resultRow];
-        });
-        mockFetch
-          .mockResolvedValueOnce({ ok: true, json: async () => ({ id: mockEval.id }) })
-          .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
-
-        await createShareableUrl(mockEval as Eval);
-
-        const sharedConfig = JSON.parse(mockFetch.mock.calls[0][1].body).config;
-        expect(sharedConfig.tests[1].metadata.__promptfoo).toEqual({ remote: true });
-        const [uploaded] = JSON.parse(mockFetch.mock.calls[1][1].body);
-        for (const [, options] of mockFetch.mock.calls) {
-          expect(options.body).not.toContain('/home/alice');
-          expect(options.body).not.toContain('Users');
-        }
-        expect(uploaded.provider.id).toBe('file://target.js');
-        expect(uploaded.provider.config).toEqual({
-          temperature: 0,
-          tools: 'file://tools.json',
-          nested: [{ schema: 'file://schema.json' }],
-        });
-        expect(uploaded.testCase.options.provider.text.config).toEqual({ temperature: 0 });
-        expect(uploaded.testCase.options.provider.classification).toBe('file://classifier.js');
-        expect(row.provider.config.basePath).toBe('/home/alice/project');
-        expect(row.testCase.metadata.__promptfoo.providerBasePath).toBe(
-          '/home/alice/project/tests',
-        );
-        if (stripData) {
-          expect(JSON.stringify(uploaded)).not.toContain('private-');
-          expect(uploaded.testCase.vars).toBeUndefined();
-        } else {
-          expect(uploaded.metadata.note).toBe('private-note');
-          expect(resultRow.metadata).toBe(row.testCase.metadata);
-          expect(uploaded.testCase.vars.basePath).toBe('user-variable');
-          expect(uploaded.testCase.vars.nested.files).toEqual([
-            'file://input.txt',
-            'file://image.png',
-          ]);
-          expect(uploaded.testCase.vars.literal).toBe('/ordinary/user/data');
-          expect(row.testCase.vars.nested.files[0]).toBe('file:///home/alice/project/input.txt');
-        }
-      },
-    );
-
-    it('removes prompt file roots without losing map entries with matching filenames', async () => {
-      const prompts = {
-        'file:///home/alice/project/first/prompt.txt': 'first',
-        'file:///home/alice/project/second/prompt.txt': 'second',
-        'literal prompt': 'literal',
-      };
-      mockEval.config = { prompts };
+  it.each([false, true])(
+    'omits runtime provider paths from uploads (strip data: %s)',
+    async (stripData) => {
+      if (stripData) {
+        vi.stubEnv('PROMPTFOO_STRIP_TEST_VARS', 'true');
+        vi.stubEnv('PROMPTFOO_STRIP_METADATA', 'true');
+        vi.stubEnv('PROMPTFOO_STRIP_RESPONSE_OUTPUT', 'true');
+      }
+      const basePath = '/home/alice/project';
+      const file = 'file:///home/alice/project/';
+      const windows = 'file://C:\\Users\\alice\\project\\';
+      const origin = { providerBasePath: basePath + '/tests' };
+      const grader = { id: file + 'grader.js', config: { basePath } };
+      const assertion = { type: 'llm-rubric', provider: grader } as const;
       const prompt = {
-        id: 'file:///home/alice/project/first/prompt.txt',
-        raw: 'content',
-        label: 'first',
-        provider: 'echo',
-      };
-      mockEval.prompts = [prompt];
-      mockFetch
-        .mockResolvedValueOnce({ ok: true, json: async () => ({ id: mockEval.id }) })
-        .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
-
-      await createShareableUrl(mockEval as Eval);
-
-      const uploaded = JSON.parse(mockFetch.mock.calls[0][1].body);
-      expect(uploaded.config.prompts).toEqual([
-        { raw: 'file://prompt.txt', label: 'first' },
-        { raw: 'file://prompt.txt', label: 'second' },
-        { raw: 'literal prompt', label: 'literal' },
-      ]);
-      expect(uploaded.prompts[0]).toEqual({ ...prompt, id: 'file://prompt.txt' });
-      expect(mockFetch.mock.calls[0][1].body).not.toContain('/home/alice');
-      expect(mockEval.config.prompts).toEqual(prompts);
-      expect(prompt.id).toBe('file:///home/alice/project/first/prompt.txt');
-    });
-
-    it('preserves literal file URLs in processed prompt content and labels', async () => {
-      const prompt = {
-        id: 'file:///home/alice/project/prompt.txt',
+        id: file + 'prompt.txt',
         raw: 'file:///literal/prompt.txt',
         label: 'file:///literal/label.txt',
         provider: 'echo',
-      };
-      mockEval.config = { prompts: [prompt] };
-      mockEval.prompts = [prompt];
-      mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-        yield [{ id: 'row', prompt }];
-      });
-      mockFetch
-        .mockResolvedValueOnce({ ok: true, json: async () => ({ id: mockEval.id }) })
-        .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
-
-      await createShareableUrl(mockEval as Eval);
-
-      const config = JSON.parse(mockFetch.mock.calls[0][1].body);
-      const [row] = JSON.parse(mockFetch.mock.calls[1][1].body);
-      for (const projected of [config.config.prompts[0], config.prompts[0], row.prompt]) {
-        expect(projected).toMatchObject({ ...prompt, id: 'file://prompt.txt' });
-      }
-      expect(prompt.id).toBe('file:///home/alice/project/prompt.txt');
-    });
-
-    it('honors saved strip flags when sharing outside the evaluation scope', async () => {
-      const { getEnvBool } = await vi.importActual<typeof import('../src/envars')>('../src/envars');
-      vi.mocked(envars.getEnvBool).mockImplementation(getEnvBool);
-      vi.stubEnv('PROMPTFOO_STRIP_TEST_VARS', 'false');
-      vi.stubEnv('PROMPTFOO_STRIP_METADATA', 'false');
-      vi.stubEnv('PROMPTFOO_STRIP_RESPONSE_OUTPUT', 'false');
-      const grader = { id: 'echo', prompts: ['private-nested-selector'] };
-      const testCase = {
-        options: { provider: { text: grader } },
-        vars: { input: 'private-input' },
-        metadata: { note: 'private-note' },
-        providerOutput: 'private-output',
+        config: { provider: grader },
       };
       const provider = {
-        id: () => 'echo',
-        callApi: vi.fn(),
-        prompts: ['private-provider-selector'],
-      };
-      const providerPromptMap = { echo: ['private-explicit-selector'] };
-      const config = {
-        providerPromptMap,
-        providers: [{ id: provider.id(), prompts: [...provider.prompts] }],
-        env: {
-          PROMPTFOO_STRIP_PROMPT_TEXT: 'true',
-          PROMPTFOO_STRIP_TEST_VARS: 'true',
-          PROMPTFOO_STRIP_METADATA: 'true',
-          PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'true',
+        id: file + 'target.js',
+        config: {
+          basePath,
+          temperature: 0,
+          tools: file + 'tools.json',
+          nested: [{ schema: windows + 'schema.json' }],
         },
-        tests: [testCase],
       };
-      mockEval.config = config;
-      mockEval.getTraces = vi.fn().mockResolvedValue([
-        {
-          metadata: { note: 'private-trace-note' },
-          spans: [
-            {
-              attributes: {
-                'promptfoo.request.body': 'private-trace-request',
-                'promptfoo.response.body': 'private-trace-response',
-                operation: 'provider-call',
-              },
-            },
-          ],
-        },
-      ]);
-      mockEval.prompts = [{ raw: 'private-prompt', label: 'public', provider: 'echo' }];
-      mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-        yield [
-          {
-            id: 'row',
-            testCase,
-            provider,
-            prompt: { raw: 'Hello', label: 'Greeting', config: { provider: grader } },
-            gradingResult: {
-              pass: true,
-              score: 1,
-              reason: 'ok',
-              assertion: { type: 'equals', value: 'ok', provider: grader },
-            },
+      const testCase = {
+        provider: provider.id,
+        options: {
+          provider: {
+            text: { id: 'openai:chat:test', config: { basePath, temperature: 0 } },
+            embedding: file + 'embedding.js',
+            classification: windows + 'classifier.js',
           },
-        ];
-      });
-      mockFetch
-        .mockResolvedValueOnce({ ok: true, json: async () => ({ id: mockEval.id }) })
-        .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
-      try {
-        await createShareableUrl(mockEval as Eval);
-        expect(mockFetch).toHaveBeenCalledTimes(2);
-        for (const [, options] of mockFetch.mock.calls) {
-          expect(options.body).not.toContain('private-');
-        }
-        expect(JSON.parse(mockFetch.mock.calls[0][1].body).traces).toEqual([
-          { spans: [{ attributes: { operation: 'provider-call' } }] },
-        ]);
-        expect(grader.prompts).toEqual(['private-nested-selector']);
-        expect(provider.prompts).toEqual(['private-provider-selector']);
-        expect(mockEval.config).toMatchObject({ providerPromptMap });
-        expect(
-          JSON.parse(mockFetch.mock.calls[0][1].body).config.providerPromptMap,
-        ).toBeUndefined();
-        expect(mockEval.config.providers).toEqual([
-          { id: 'echo', prompts: ['private-provider-selector'] },
-        ]);
-        expect(testCase.vars.input).toBe('private-input');
-        expect(getEnvBool('PROMPTFOO_STRIP_TEST_VARS')).toBe(false);
-      } finally {
-        vi.unstubAllEnvs();
-      }
-    });
-
-    it('redacts gateway URL credentials from shared config without changing the live provider', async () => {
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-      const gateway = 'https://gateway.example/v1?tenantClientSecret=short-private-value';
-      mockEval.config = {
-        basePath: '/home/alice/private-project',
-        providers: [{ id: 'openai:chat:test', config: { apiBaseUrl: gateway } }],
-        metadata: { documentationUrl: 'HTTPS://Docs.Example?version=2' },
+        },
+        assert: [{ type: 'assert-set' as const, assert: [assertion] }],
+        vars: {
+          basePath: 'user-variable',
+          nested: { files: [file + 'input.txt', windows + 'image.png'] },
+          literal: '/ordinary/user/data',
+        },
+        metadata: { note: 'private-note', __promptfoo: origin },
+        providerOutput: 'private-output',
       };
-      mockFetch
-        .mockResolvedValueOnce({ ok: true, json: async () => ({ id: mockEval.id }) })
-        .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
-      await createShareableUrl(mockEval as Eval);
-      const request = JSON.parse(mockFetch.mock.calls[0][1].body);
-      expect(JSON.stringify(request.config)).not.toContain('short-private-value');
-      expect(request.config.providers[0].config.apiBaseUrl).toContain('%5BREDACTED%5D');
-      expect(request.config.metadata.documentationUrl).toBe('HTTPS://Docs.Example?version=2');
-      expect(request.config).not.toHaveProperty('basePath');
-      expect(mockEval.config.basePath).toBe('/home/alice/private-project');
-      expect(JSON.stringify(mockEval.config)).toContain(gateway);
-    });
-
-    it('redacts Azure Blob SAS tokens from the shared eval config', async () => {
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-      mockEval.config = {
-        tests: 'az://account/container/tests.yaml?sp=r&sig=azure-secret',
+      evaluation.prompts = [prompt];
+      evaluation.config = {
+        basePath,
+        providers: [provider],
+        prompts: [prompt],
+        defaultTest: testCase,
+        tests: [
+          testCase,
+          { provider: 'echo', metadata: { __promptfoo: { ...origin, remote: true } } },
+        ],
+        scenarios: [{ config: [testCase], tests: [testCase] }],
       };
+      const row = { id: 'source-row', provider, prompt, testCase, metadata: testCase.metadata };
+      const before = structuredClone(row);
+      rows([row]);
+      await share();
 
-      mockFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({ id: mockEval.id }),
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({}),
+      await expectUploadsToExclude(/home\/alice|Users/);
+      const snapshot = await body(0);
+      const [uploaded] = await body(1);
+      expect(snapshot.config.tests[1].metadata.__promptfoo).toEqual({ remote: true });
+      for (const projected of [snapshot.config.prompts[0], snapshot.prompts[0], uploaded.prompt]) {
+        expect(projected).toMatchObject({
+          id: 'file://prompt.txt',
+          provider: 'echo',
+          raw: prompt.raw,
+          label: prompt.label,
         });
+      }
+      expect(uploaded.provider).toEqual({
+        id: 'file://target.js',
+        config: {
+          temperature: 0,
+          tools: 'file://tools.json',
+          nested: [{ schema: 'file://schema.json' }],
+        },
+      });
+      expect(uploaded.testCase.options.provider).toEqual({
+        text: { id: 'openai:chat:test', config: { temperature: 0 } },
+        embedding: 'file://embedding.js',
+        classification: 'file://classifier.js',
+      });
+      if (stripData) {
+        expect(JSON.stringify(uploaded)).not.toContain('private-');
+        expect(uploaded.testCase.vars).toBeUndefined();
+      } else {
+        expect(uploaded.metadata.note).toBe('private-note');
+        expect(uploaded.testCase.vars).toEqual({
+          basePath: 'user-variable',
+          literal: '/ordinary/user/data',
+          nested: { files: ['file://input.txt', 'file://image.png'] },
+        });
+      }
+      expect(row).toEqual(before);
+    },
+  );
 
-      await createShareableUrl(mockEval as Eval);
+  it('removes prompt file roots without losing map entries with matching filenames', async () => {
+    const prompts = {
+      'file:///home/alice/project/first/prompt.txt': 'first',
+      'file:///home/alice/project/second/prompt.txt': 'second',
+      'literal prompt': 'literal',
+    };
+    evaluation.config = { prompts };
+    const prompt = {
+      id: 'file:///home/alice/project/first/prompt.txt',
+      raw: 'content',
+      label: 'first',
+      provider: 'echo',
+    };
+    evaluation.prompts = [prompt];
 
-      const requestBody = JSON.parse(mockFetch.mock.calls[0][1].body);
-      expect(requestBody.config.tests).toBe(
-        'az://account/container/tests.yaml?sp=r&sig=%5BREDACTED%5D',
-      );
-      expect(mockFetch.mock.calls[0][1].body).not.toContain('azure-secret');
-    });
+    await share();
 
-    it.each([false, true])(
-      'removes in-memory tracing credentials before sharing with cloud enabled: %s',
-      async (cloudEnabled) => {
-        vi.mocked(cloudConfig.isEnabled).mockReturnValue(cloudEnabled);
-        vi.mocked(cloudConfig.getAppUrl).mockReturnValue('https://app.example.com');
-        vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://api.example.com');
-        vi.mocked(cloudConfig.getCurrentTeamId).mockReturnValue('team-456');
-        mockEval.config = {
-          env: { TEMPO_REFERENCE: 'nested-secret', SAFE_REGION: 'us-west-2' },
-          tracing: {
-            enabled: true,
-            provider: {
-              id: 'tempo',
-              endpoint: 'https://tempo.example.com/tempo?opaque=endpoint-secret',
-              auth: {
-                username: 'trace-reader',
-                password: 'runtime-password',
-                token: 'runtime-token',
-              },
-              headers: {
-                Authorization: 'Bearer runtime-header',
-                'X-Tempo-Reader': 'tiny',
-                'X-Honeycomb-Team': '{{ env.TEMPO_REFERENCE }}',
-                'X-Scope-OrgID': 'tenant-a',
-              },
-            },
-          },
-        };
-        mockFetch
-          .mockResolvedValueOnce({
-            ok: true,
-            json: () => Promise.resolve({ id: mockEval.id }),
-          })
-          .mockResolvedValueOnce({
-            ok: true,
-            json: () => Promise.resolve({}),
-          });
+    const uploaded = await body(0);
+    expect(uploaded.config.prompts).toEqual([
+      { raw: 'file://prompt.txt', label: 'first' },
+      { raw: 'file://prompt.txt', label: 'second' },
+      { raw: 'literal prompt', label: 'literal' },
+    ]);
+    expect(uploaded.prompts[0]).toEqual({ ...prompt, id: 'file://prompt.txt' });
+    await expectUploadsToExclude(/home\/alice/);
+    expect(evaluation.config.prompts).toEqual(prompts);
+    expect(prompt.id).toBe('file:///home/alice/project/first/prompt.txt');
+  });
 
-        await createShareableUrl(mockEval as Eval);
+  it('honors saved strip flags when sharing outside the evaluation scope', async () => {
+    vi.stubEnv('PROMPTFOO_STRIP_TEST_VARS', 'false');
+    vi.stubEnv('PROMPTFOO_STRIP_METADATA', 'false');
+    vi.stubEnv('PROMPTFOO_STRIP_RESPONSE_OUTPUT', 'false');
+    const grader = { id: 'echo', prompts: ['private-nested-selector'] };
+    const testCase = {
+      options: { provider: { text: grader } },
+      vars: { input: 'private-input' },
+      metadata: { note: 'private-note' },
+      providerOutput: 'private-output',
+    };
+    const provider = { id: () => 'echo', callApi: vi.fn(), prompts: ['private-provider-selector'] };
+    const config = {
+      providerPromptMap: { echo: ['private-explicit-selector'] },
+      providers: [{ id: 'echo', prompts: provider.prompts }],
+      env: {
+        PROMPTFOO_STRIP_PROMPT_TEXT: 'true',
+        PROMPTFOO_STRIP_TEST_VARS: 'true',
+        PROMPTFOO_STRIP_METADATA: 'true',
+        PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'true',
+      },
+      tests: [testCase],
+    };
+    evaluation.config = config;
+    const before = structuredClone(config);
+    await saveTrace();
+    evaluation.prompts = [{ raw: 'private-prompt', label: 'public', provider: 'echo' }];
+    rows([
+      {
+        id: 'row',
+        testCase,
+        provider,
+        prompt: { raw: 'Hello', label: 'Greeting', config: { provider: grader } },
+        gradingResult: {
+          pass: true,
+          score: 1,
+          reason: 'ok',
+          assertion: { type: 'equals', value: 'ok', provider: grader },
+        },
+      },
+    ]);
 
-        const requestBody = mockFetch.mock.calls[0][1].body;
-        const sharedConfig = JSON.parse(requestBody).config;
-        expect(sharedConfig.tracing.provider).toEqual({
+    await share();
+    await expectUploadsToExclude(/private-/);
+    expect(await body(1)).toHaveLength(1);
+    const [trace] = (await body(0)).traces;
+    expect(trace.metadata).toBeUndefined();
+    expect(trace.spans).toMatchObject([
+      { name: 'Generate', attributes: { operation: 'provider-call' } },
+    ]);
+    expect((await body(0)).config.providerPromptMap).toBeUndefined();
+    expect(evaluation.config).toEqual(before);
+    expect(provider.prompts).toEqual(['private-provider-selector']);
+    expect(envars.getEnvBool('PROMPTFOO_STRIP_TEST_VARS')).toBe(false);
+  });
+
+  it('redacts SAS and gateway URL credentials from shared config without changing the live provider', async () => {
+    const gateway = 'https://gateway.example/v1?tenantClientSecret=short-private-value';
+    evaluation.config = {
+      basePath: '/home/alice/private-project',
+      providers: [{ id: 'openai:chat:test', config: { apiBaseUrl: gateway } }],
+      tests: 'az://account/container/tests.yaml?sp=r&sig=private-azure-secret',
+      metadata: { documentationUrl: 'HTTPS://Docs.Example?version=2' },
+    };
+
+    await share();
+    const request = await body(0);
+    await expectUploadsToExclude(/private-/);
+    expect(request.config.tests).toBe('az://account/container/tests.yaml?sp=r&sig=%5BREDACTED%5D');
+    expect(request.config.providers[0].config.apiBaseUrl).toContain('%5BREDACTED%5D');
+    expect(request.config.metadata.documentationUrl).toBe('HTTPS://Docs.Example?version=2');
+    expect(request.config).not.toHaveProperty('basePath');
+    expect(evaluation.config.basePath).toBe('/home/alice/private-project');
+    expect(JSON.stringify(evaluation.config)).toContain(gateway);
+  });
+
+  it('removes in-memory tracing credentials before sharing to a cloud team', async () => {
+    useCloud();
+    cloudConfig.setCurrentTeamId('selected', 'org');
+    evaluation.config = {
+      env: { TEMPO_REFERENCE: 'nested-secret', SAFE_REGION: 'us-west-2' },
+      tracing: {
+        enabled: true,
+        provider: {
           id: 'tempo',
-          endpoint: 'https://tempo.example.com/tempo',
-          auth: { username: 'trace-reader' },
+          endpoint: 'https://tempo.example.com/tempo?opaque=endpoint-secret',
+          auth: {
+            username: 'trace-reader',
+            password: 'runtime-password',
+            token: 'runtime-token',
+          },
           headers: {
+            Authorization: 'Bearer runtime-header',
+            'X-Tempo-Reader': 'tiny',
             'X-Honeycomb-Team': '{{ env.TEMPO_REFERENCE }}',
             'X-Scope-OrgID': 'tenant-a',
           },
-        });
-        expect(sharedConfig.env).toEqual({ SAFE_REGION: 'us-west-2' });
-        for (const secret of [
-          'endpoint-secret',
-          'runtime-password',
-          'runtime-token',
-          'runtime-header',
-          'nested-secret',
-          '"tiny"',
-        ]) {
-          expect(requestBody).not.toContain(secret);
+        },
+      },
+    };
+
+    await share();
+
+    const sharedConfig = (await body(0)).config;
+    expect(sharedConfig.tracing.provider).toEqual({
+      id: 'tempo',
+      endpoint: 'https://tempo.example.com/tempo',
+      auth: { username: 'trace-reader' },
+      headers: {
+        'X-Honeycomb-Team': '{{ env.TEMPO_REFERENCE }}',
+        'X-Scope-OrgID': 'tenant-a',
+      },
+    });
+    expect(sharedConfig.env).toEqual({ SAFE_REGION: 'us-west-2' });
+    await expectUploadsToExclude(
+      /endpoint-secret|runtime-password|runtime-token|runtime-header|nested-secret|"tiny"/,
+    );
+    expect(evaluation.config.tracing?.provider?.headers?.['X-Tempo-Reader']).toBe('tiny');
+  });
+});
+
+it('sends tags and trace spans with the cloud snapshot and keeps results in the chunk', async () => {
+  useCloud();
+  const tags = { 'ci.run-id': '123', 'git.sha': 'abc123' };
+  evaluation.config.tags = tags;
+  await saveTrace();
+  await share();
+  expect(await body(0)).toMatchObject({
+    config: { tags },
+    results: [],
+    traces: [{ ...savedTrace, spans: [{ ...savedSpan, status: { code: 'ok' } }] }],
+  });
+  expect(await body(1)).toEqual([{ id: 'first' }, { id: 'second' }]);
+});
+
+it('does not create a snapshot without any result rows', async () => {
+  rows([]);
+  expect(await share()).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('uses each server-assigned ID for a fresh self-hosted share', async () => {
+  for (const id of ['one', 'two']) {
+    send.mockResolvedValueOnce(Response.json({ id }));
+    expect(await share()).toBe('https://promptfoo.app/eval/' + id);
+    expect(requests().at(-1)).toEqual(['POST', localResults + '/' + id + '/results']);
+  }
+});
+
+it.each([403, 200])(
+  'stops before sending rows when snapshot status %i yields no ID',
+  async (status) => {
+    send.mockResolvedValueOnce(Response.json({}, { status }));
+    expect(await share()).toBeNull();
+    expect(requests()).toEqual([['POST', localResults]]);
+  },
+);
+
+describe('adaptive result upload', () => {
+  const chunkUrl = localResults + '/remote/results';
+  const uploadedIds = () =>
+    Promise.all(
+      send.mock.calls
+        .filter(([request]) => request.url === chunkUrl)
+        .map(async ([request]) => (await readUpload(request)).map((row: { id: string }) => row.id)),
+    );
+
+  it('uploads multiple prompts per case in configured chunks and counts every result in progress', async () => {
+    vi.stubEnv('PROMPTFOO_SHARE_CHUNK_SIZE', '2');
+    const prompts = [createCompletedPrompt('left'), createCompletedPrompt('right')];
+    const saved = await Eval.create({}, prompts, { author: 'author' });
+    const [left, right, last] = await EvalResult.createManyFromEvaluateResult(
+      [{}, { promptIdx: 1 }, { testIdx: 5 }].map(createEvaluateResult),
+      saved.id,
+    );
+    const progress = vi.spyOn(logger, 'info');
+    expect(await share(saved)).toBe(link);
+    expect(await body(0)).toMatchObject({ results: [], traces: [] });
+    expect((await uploadedIds()).map((ids) => ids.sort())).toEqual([
+      [left.id, right.id].sort(),
+      [last.id],
+    ]);
+    expect(progress).toHaveBeenCalledWith(expect.stringContaining('3/3 results shared'));
+  });
+
+  it.each(['413', 'network'])(
+    'splits after %s and sends every accepted row once',
+    async (reason) => {
+      rows([{ id: 'a' }, { id: 'b' }, { id: 'c' }]);
+      const accepted: string[] = [];
+      send.mockImplementation(async (request) => {
+        const { url } = request;
+        if (url === localResults) {
+          return Response.json({ id: 'remote' });
         }
-        expect(mockEval.config.tracing?.provider?.headers?.['X-Tempo-Reader']).toBe('tiny');
-      },
-    );
-
-    it('includes eval tags in the shared config payload', async () => {
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-      mockEval.config = {
-        tags: {
-          'ci.run-id': '123',
-          'git.sha': 'abc123',
-        },
-      };
-
-      mockFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({ id: mockEval.id }),
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({}),
-        });
-
-      await createShareableUrl(mockEval as Eval);
-
-      const requestBody = JSON.parse(mockFetch.mock.calls[0][1].body);
-      expect(requestBody.config.tags).toEqual({
-        'ci.run-id': '123',
-        'git.sha': 'abc123',
+        if (url !== chunkUrl) {
+          throw new Error('unexpected URL: ' + url);
+        }
+        const batch = (await readUpload(request)) as Array<{ id: string }>;
+        if (batch.length > 1) {
+          if (reason === 'network') {
+            throw new TypeError('fetch failed');
+          }
+          return new Response(null, { status: 413 });
+        }
+        accepted.push(batch[0].id);
+        return new Response(null, { status: 204 });
       });
-    });
+      expect(await share()).toBe(link);
+      expect((await uploadedIds())[0]).toEqual(['a', 'b', 'c']);
+      expect(accepted).toEqual(['a', 'b', 'c']);
+    },
+  );
 
-    it('sends eval with trace data when traces are available', async () => {
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(cloudConfig.getAppUrl).mockReturnValue('https://app.example.com');
-      vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://api.example.com');
-      vi.mocked(cloudConfig.getApiKey).mockReturnValue('mock-api-key');
-      vi.mocked(cloudConfig.getCurrentTeamId).mockReturnValue(undefined);
-
-      const mockEvalWithTraces = buildMockEval();
-      const mockTraces = [
-        {
-          traceId: 'trace-123',
-          evaluationId: mockEvalWithTraces.id as string,
-          testCaseId: 'test-case-1',
-          metadata: { test: 'metadata' },
-          spans: [
-            {
-              spanId: 'span-1',
-              name: 'Test Span',
-              startTime: 1000,
-              endTime: 2000,
-              statusCode: 1,
-            },
-          ],
-        },
-      ];
-      mockEvalWithTraces.getTraces = vi.fn().mockResolvedValue(mockTraces);
-
-      // Mock the initial eval send
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: 'mock-eval-id' }),
-      });
-      // Mock the chunk send
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({}),
-      });
-
-      await createShareableUrl(mockEvalWithTraces as Eval);
-
-      // Verify traces are included in the initial request
-      expect(mockFetch).toHaveBeenCalledWith(
-        'https://api.example.com/api/v1/results',
-        expect.objectContaining({
-          method: 'POST',
-          body: expect.stringContaining('"traces":['),
-        }),
-      );
-
-      // Verify trace data structure is correct
-      const firstCall = mockFetch.mock.calls[0];
-      const requestBody = JSON.parse(firstCall[1].body);
-      expect(requestBody.traces).toHaveLength(1);
-      expect(requestBody.traces[0]).toMatchObject({
-        traceId: 'trace-123',
-        evaluationId: mockEvalWithTraces.id,
-        testCaseId: 'test-case-1',
-        metadata: { test: 'metadata' },
-      });
-      expect(requestBody.traces[0].spans).toHaveLength(1);
-      expect(requestBody.traces[0].spans[0]).toMatchObject({
-        spanId: 'span-1',
-        name: 'Test Span',
-        startTime: 1000,
-        endTime: 2000,
-        statusCode: 1,
-      });
-    });
-
-    it('sends eval with empty traces array when no traces are available', async () => {
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(cloudConfig.getAppUrl).mockReturnValue('https://app.example.com');
-      vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://api.example.com');
-      vi.mocked(cloudConfig.getApiKey).mockReturnValue('mock-api-key');
-      vi.mocked(cloudConfig.getCurrentTeamId).mockReturnValue(undefined);
-
-      const mockEvalNoTraces = buildMockEval();
-      mockEvalNoTraces.getTraces = vi.fn().mockResolvedValue([]);
-
-      // Mock the initial eval send
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: 'mock-eval-id' }),
-      });
-      // Mock the chunk send
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({}),
-      });
-
-      await createShareableUrl(mockEvalNoTraces as Eval);
-
-      // Verify empty traces array is included
-      expect(mockFetch).toHaveBeenCalledWith(
-        'https://api.example.com/api/v1/results',
-        expect.objectContaining({
-          method: 'POST',
-          body: expect.stringContaining('"traces":[]'),
-        }),
-      );
-
-      const firstCall = mockFetch.mock.calls[0];
-      const requestBody = JSON.parse(firstCall[1].body);
-      expect(requestBody.traces).toEqual([]);
-    });
-
-    it('handles getTraces errors gracefully', async () => {
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-      vi.mocked(cloudConfig.getAppUrl).mockReturnValue('https://app.example.com');
-      vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://api.example.com');
-      vi.mocked(cloudConfig.getApiKey).mockReturnValue('mock-api-key');
-      vi.mocked(cloudConfig.getCurrentTeamId).mockReturnValue(undefined);
-
-      const mockEvalTracesError = buildMockEval();
-      mockEvalTracesError.getTraces = vi
-        .fn()
-        .mockRejectedValue(new Error('Failed to fetch traces'));
-
-      const result = await createShareableUrl(mockEvalTracesError as Eval);
-
-      // Should return null when an error occurs
-      expect(result).toBeNull();
-    });
+  it('rolls back the remote eval after a split when its last row is still too large', async () => {
+    send
+      .mockResolvedValueOnce(Response.json({ id: 'remote' }))
+      .mockResolvedValueOnce(new Response(null, { status: 413 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 413 }));
+    expect(await share()).toBeNull();
+    expect(await uploadedIds()).toEqual([['first', 'second'], ['first'], ['second']]);
+    expect(requests().slice(4)).toEqual([['DELETE', localResults + '/remote']]);
   });
 
-  it('creates URL with custom domain from environment variables', async () => {
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-
-    const customDomain = 'https://my-custom-instance.com';
-    vi.mocked(envars.getEnvString).mockImplementation((key: string) => {
-      if (key === 'PROMPTFOO_REMOTE_APP_BASE_URL') {
-        return customDomain;
-      }
-      return '';
-    });
-
-    const mockEval = buildMockEval();
-
-    // Mock the initial eval send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ id: mockEval.id }),
-    });
-    // Mock the chunk send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({}),
-    });
-
-    const result = await createShareableUrl(mockEval as Eval);
-
-    expect(result).toBe(`${customDomain}/eval/?evalId=${mockEval.id}`);
-  });
-});
-
-describe('adaptive chunk retry', () => {
-  let mockEval: Partial<Eval>;
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(envars.getEnvString).mockImplementation((_key: string) => '');
-    vi.mocked(envars.isCI).mockReturnValue(false);
-    vi.mocked(envars.getEnvBool).mockReturnValue(false);
-    mockFetch.mockReset();
-    process.stdout.isTTY = false;
-
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-    vi.mocked(cloudConfig.getAppUrl).mockReturnValue('https://app.example.com');
-    vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://api.example.com');
-    vi.mocked(cloudConfig.getApiKey).mockReturnValue('mock-api-key');
-    vi.mocked(cloudConfig.getCurrentTeamId).mockReturnValue(undefined);
-    vi.mocked(getUserEmail).mockReturnValue('test@example.com');
-  });
-
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('splits chunk on 413 Payload Too Large and retries', async () => {
-    // Create an eval with 4 results
-    const results = [{ id: '1' }, { id: '2' }, { id: '3' }, { id: '4' }] as EvalResult[];
-    mockEval = {
-      ...buildMockEval(),
-      results,
-      getTotalResultRowCount: vi.fn().mockResolvedValue(4),
-      fetchResultsBatched: vi.fn().mockImplementation(() => {
-        let called = false;
-        return {
-          next: async () => {
-            if (!called) {
-              called = true;
-              return { done: false, value: results };
-            }
-            return { done: true, value: undefined };
-          },
-          [Symbol.asyncIterator]() {
-            return this;
-          },
-        };
-      }),
-    };
-
-    // Mock responses:
-    // 1. Initial eval send - success
-    // 2. First chunk (4 results) - 413 error
-    // 3. First half (2 results) - success
-    // 4. Second half (2 results) - success
-    mockFetch
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: 'mock-eval-id' }),
-      })
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 413,
-        statusText: 'Payload Too Large',
-        text: () => Promise.resolve('Payload too large'),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({}),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({}),
-      });
-
-    const result = await createShareableUrl(mockEval as Eval);
-
-    expect(result).toBe('https://app.example.com/eval/mock-eval-id');
-    // 1 initial + 3 chunk attempts (1 failed + 2 successful splits)
-    expect(mockFetch).toHaveBeenCalledTimes(4);
-  });
-
-  it('splits chunk on network timeout (fetch failed) and retries', async () => {
-    const results = [{ id: '1' }, { id: '2' }] as EvalResult[];
-    mockEval = {
-      ...buildMockEval(),
-      results,
-      getTotalResultRowCount: vi.fn().mockResolvedValue(2),
-      fetchResultsBatched: vi.fn().mockImplementation(() => {
-        let called = false;
-        return {
-          next: async () => {
-            if (!called) {
-              called = true;
-              return { done: false, value: results };
-            }
-            return { done: true, value: undefined };
-          },
-          [Symbol.asyncIterator]() {
-            return this;
-          },
-        };
-      }),
-    };
-
-    // Mock responses:
-    // 1. Initial eval send - success
-    // 2. First chunk (2 results) - network timeout
-    // 3. First half (1 result) - success
-    // 4. Second half (1 result) - success
-    mockFetch
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: 'mock-eval-id' }),
-      })
-      .mockRejectedValueOnce(new TypeError('fetch failed'))
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({}),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({}),
-      });
-
-    const result = await createShareableUrl(mockEval as Eval);
-
-    expect(result).toBe('https://app.example.com/eval/mock-eval-id');
-    expect(mockFetch).toHaveBeenCalledTimes(4);
-  });
-
-  it('fails when single result is too large', async () => {
-    const results = [{ id: '1' }] as EvalResult[];
-    mockEval = {
-      ...buildMockEval(),
-      results,
-      getTotalResultRowCount: vi.fn().mockResolvedValue(1),
-      fetchResultsBatched: vi.fn().mockImplementation(() => {
-        let called = false;
-        return {
-          next: async () => {
-            if (!called) {
-              called = true;
-              return { done: false, value: results };
-            }
-            return { done: true, value: undefined };
-          },
-          [Symbol.asyncIterator]() {
-            return this;
-          },
-        };
-      }),
-    };
-
-    // Initial eval send succeeds, but single result is too large, then rollback
-    mockFetch
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: 'mock-eval-id' }),
-      })
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 413,
-        statusText: 'Payload Too Large',
-        text: () => Promise.resolve('Payload too large'),
-      })
-      .mockResolvedValueOnce({
-        ok: true, // rollback succeeds
-      });
-
-    // Should return null (rollback is attempted)
-    const result = await createShareableUrl(mockEval as Eval);
-    expect(result).toBeNull();
-  });
-
-  it('throws on unknown errors without retry', async () => {
-    const results = [{ id: '1' }, { id: '2' }] as EvalResult[];
-    mockEval = {
-      ...buildMockEval(),
-      results,
-      getTotalResultRowCount: vi.fn().mockResolvedValue(2),
-      fetchResultsBatched: vi.fn().mockImplementation(() => {
-        let called = false;
-        return {
-          next: async () => {
-            if (!called) {
-              called = true;
-              return { done: false, value: results };
-            }
-            return { done: true, value: undefined };
-          },
-          [Symbol.asyncIterator]() {
-            return this;
-          },
-        };
-      }),
-    };
-
-    // Initial success, then server error (not 413), then rollback
-    mockFetch
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: 'mock-eval-id' }),
-      })
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 500,
-        statusText: 'Internal Server Error',
-        text: () => Promise.resolve('Server error'),
-      })
-      .mockResolvedValueOnce({
-        ok: true, // rollback succeeds
-      });
-
-    const result = await createShareableUrl(mockEval as Eval);
-
-    // Should fail without retrying (unknown error type)
-    expect(result).toBeNull();
-    // 3 calls: initial + one failed chunk + rollback (no retry for 500)
-    expect(mockFetch).toHaveBeenCalledTimes(3);
-  });
-});
-
-describe('hasEvalBeenShared', () => {
-  beforeAll(() => {
-    mockFetch.mockReset();
-  });
-
-  beforeEach(() => {
-    // Setup cloudConfig mocks for team-scoped checking
-    vi.mocked(cloudConfig.getCurrentOrganizationId).mockReturnValue('org-123');
-    vi.mocked(cloudConfig.getCurrentTeamId).mockReturnValue('team-456');
-  });
-
-  it('returns true if the server does not return 404', async () => {
-    const mockEval: Partial<Eval> = {
-      config: {},
-      id: randomUUID(),
-    };
-
-    vi.mocked(makeRequest).mockResolvedValue({ status: 200 } as Response);
-
-    const result = await hasEvalBeenShared(mockEval as Eval);
-    expect(result).toBe(true);
-    // Verify teamId is passed in the request URL
-    expect(makeRequest).toHaveBeenCalledWith(expect.stringContaining('teamId=team-456'), 'GET');
-  });
-
-  it('checks the runtime team for a server-issued unified config', async () => {
-    const mockEval: Partial<Eval> = {
-      config: {
-        metadata: {
-          configId: 'org-scoped-template',
-          teamId: 'runtime-team',
-        },
-      },
-      id: randomUUID(),
-    };
-
-    vi.mocked(makeRequest).mockResolvedValue({ status: 200 } as Response);
-
-    const result = await hasEvalBeenShared(mockEval as Eval);
-
-    expect(result).toBe(true);
-    expect(makeRequest).toHaveBeenCalledWith(expect.stringContaining('teamId=runtime-team'), 'GET');
-    expect(makeRequest).not.toHaveBeenCalledWith(expect.stringContaining('teamId=team-456'), 'GET');
-  });
-
-  it('ignores unverified metadata team context', async () => {
-    const mockEval: Partial<Eval> = {
-      config: {
-        metadata: {
-          teamId: 'unverified-team',
-        },
-      },
-      id: randomUUID(),
-    };
-
-    vi.mocked(makeRequest).mockResolvedValue({ status: 200 } as Response);
-
-    const result = await hasEvalBeenShared(mockEval as Eval);
-
-    expect(result).toBe(true);
-    expect(makeRequest).toHaveBeenCalledWith(expect.stringContaining('teamId=team-456'), 'GET');
-    expect(makeRequest).not.toHaveBeenCalledWith(
-      expect.stringContaining('teamId=unverified-team'),
-      'GET',
-    );
-  });
-
-  it('returns false if the server returns 404', async () => {
-    const mockEval: Partial<Eval> = {
-      config: {},
-      id: randomUUID(),
-    };
-
-    vi.mocked(makeRequest).mockResolvedValue({ status: 404 } as Response);
-
-    const result = await hasEvalBeenShared(mockEval as Eval);
-    expect(result).toBe(false);
-  });
-
-  it('makes request without teamId when no current team is set', async () => {
-    vi.mocked(cloudConfig.getCurrentTeamId).mockReturnValue(undefined);
-
-    const mockEval: Partial<Eval> = {
-      config: {},
-      id: randomUUID(),
-    };
-
-    vi.mocked(makeRequest).mockResolvedValue({ status: 200 } as Response);
-
-    const result = await hasEvalBeenShared(mockEval as Eval);
-    expect(result).toBe(true);
-    // Verify request is made without teamId
-    expect(makeRequest).toHaveBeenCalledWith(expect.not.stringContaining('teamId='), 'GET');
+  it('rolls back without splitting a multi-row upload after a server error', async () => {
+    send
+      .mockResolvedValueOnce(Response.json({ id: 'remote' }))
+      .mockResolvedValueOnce(new Response(null, { status: 500 }));
+    expect(await share()).toBeNull();
+    expect(requests()).toEqual([
+      ['POST', localResults],
+      ['POST', chunkUrl],
+      ['DELETE', localResults + '/remote'],
+    ]);
   });
 });
