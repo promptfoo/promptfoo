@@ -2,18 +2,24 @@ import type { ComponentProps } from 'react';
 
 import { TooltipProvider } from '@app/components/ui/tooltip';
 import { mockBrowserProperty, restoreBrowserMocks } from '@app/tests/browserMocks';
+import { renderWithProviders } from '@app/utils/testutils';
+import { Severity } from '@promptfoo/redteam/constants';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { parse } from 'csv-parse/browser/esm/sync';
+import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import FrameworkCompliance from './FrameworkCompliance';
 import FrameworkExporter from './FrameworkExporter';
 import ReportDownloadButton from './ReportDownloadButton';
+import { useReportStore } from './store';
+import TestSuites from './TestSuites';
 
 type ResultsFile = ComponentProps<typeof ReportDownloadButton>['evalData'];
 
 const { recordEvent } = vi.hoisted(() => ({ recordEvent: vi.fn() }));
 vi.mock('@app/hooks/useTelemetry', () => ({ useTelemetry: () => ({ recordEvent }) }));
-vi.mock('@app/hooks/useCustomPoliciesMap', () => ({ useCustomPoliciesMap: () => ({}) }));
+vi.mock('idb-keyval');
 
 function readBlob(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -123,27 +129,61 @@ describe('report exports', () => {
     },
   );
 
+  it('exports a vulnerable policy with its full quoted and multiline description', async () => {
+    const policy = {
+      id: 'abcdef123456',
+      name: 'Account access',
+      text: 'Block "admin", guest\nand service accounts.',
+    };
+    renderWithProviders(
+      <MemoryRouter>
+        <TestSuites
+          evalId="scan"
+          plugins={[{ id: 'policy', severity: Severity.Medium, config: { policy } }]}
+          categoryStats={{ [policy.id]: { pass: 8, total: 10, passWithFilter: 9, failCount: 2 } }}
+          vulnerabilitiesDataGridRef={{ current: null }}
+        />
+      </MemoryRouter>,
+    );
+    await screen.findByText('Policy: Account access');
+    await userEvent.click(screen.getByRole('button', { name: 'Export vulnerabilities to CSV' }));
+    expect(downloadedName).toMatch(/^vulnerability-report-scan-.*\.csv$/);
+    expect(parse(await readBlob(exportedBlob), { columns: true })).toMatchObject([
+      {
+        Type: 'Policy: Account access',
+        Description: policy.text,
+        'Successful Attacks': '2',
+        'Total Tests': '10',
+        'Attack Success Rate': '20.00%',
+        Severity: 'Medium',
+      },
+    ]);
+  });
+
   it('exports filtered AIUC control results and coverage gaps to CSV and JSON', async () => {
     const user = userEvent.setup();
-    const pass = { pass: 1, total: 1, failCount: 0 };
-    render(
-      <FrameworkExporter
-        categoryStats={{
-          'pii:direct': { pass: 1, total: 2, failCount: 1 },
-          hallucination: pass,
-          'rag-source-attribution': pass,
-          'unverifiable-claims': pass,
-        }}
-        pluginPassRateThreshold={0.9}
-        frameworksToShow={['aiuc:1']}
-      />,
+    const pass = { pass: 1, total: 1, passWithFilter: 1, failCount: 0 };
+    useReportStore.setState({ pluginPassRateThreshold: 1, showUntestedPlugins: false });
+    renderWithProviders(
+      <MemoryRouter>
+        <FrameworkCompliance
+          evalId="scan"
+          config={{ redteam: { frameworks: ['aiuc:1'] } }}
+          categoryStats={{
+            'pii:direct': { pass: 9, total: 10, passWithFilter: 9, failCount: 1 },
+            hallucination: pass,
+            'rag-source-attribution': pass,
+            'unverifiable-claims': pass,
+          }}
+        />
+      </MemoryRouter>,
     );
     await user.click(screen.getByRole('button', { name: 'Export framework results to CSV' }));
     const csv: Record<string, string>[] = parse(await readBlob(exportedBlob), { columns: true });
     expect(csv.every((row) => row.Framework === 'AIUC-1')).toBe(true);
     expect(csv.find((row) => row.Status === 'Fail')).toMatchObject({
       Category: 'A009. Data and privacy',
-      'Tests Run': '2',
+      'Tests Run': '10',
     });
     expect(csv.find((row) => row.Category === 'D004. Reliability (Tool execution)')).toMatchObject({
       Plugin: '',
@@ -164,7 +204,7 @@ describe('report exports', () => {
         categoryId: 'aiuc:1:a009',
         pluginId: 'pii:direct',
         status: 'Fail',
-        testsRun: 2,
+        testsRun: 10,
       }),
     );
     expect(json).toContainEqual(
