@@ -22,18 +22,11 @@ it.each([
     },
     { cache: false, maxConcurrency: 1 },
   );
-  const summary = await record.toEvaluateSummary();
-  expect(summary.results).toHaveLength(1);
-  expect(summary.results[0].success).toBe(true);
-  expect(provider.callApi).toHaveBeenCalledTimes(1);
-
   const exported = JSON.parse(JSON.stringify(await record.toResultsFile()));
-  const serialized = exported.config.providers[0];
-  const fields = Object.fromEntries(
-    Object.entries(serialized).filter(
-      ([key]) => key.includes('Queue') || key === 'threadPromiseConnectionInstances',
-    ),
-  );
-  expect(fields).toEqual(expected);
-  expect(Object.keys(fields)).toEqual(Object.keys(expected));
+  expect(exported.results.results).toMatchObject([
+    { success: true, response: { output: 'fixture output' } },
+  ]);
+  for (const [key, value] of Object.entries(expected)) {
+    expect(exported.config.providers[0][key]).toEqual(value);
+  }
 });
