@@ -1,15 +1,9 @@
 import React from 'react';
 
 import { render, screen, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import CodeScanningPage from '../pages/code-scanning';
 import GitHubActionPage from '../pages/code-scanning/github-action';
-
-// Docusaurus provides Link at build time. Preserve its destination in the test DOM.
-vi.mock('@docusaurus/Link', () => ({
-  default: ({ to, children }: { to?: string; children?: React.ReactNode }) =>
-    to ? <a href={to}>{children}</a> : children,
-}));
 
 describe('shared code-scanning sections', () => {
   it.each([
