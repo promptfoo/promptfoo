@@ -20,7 +20,11 @@ export function textResponse(text = 'ok', input = 10, output = 5) {
   return message([{ type: 'text', text }], 'end_turn', input, output);
 }
 
-export function streamed(message: WireMessage, trailingDelta = false) {
+export function streamed(
+  message: WireMessage,
+  trailingDelta = false,
+  toolInputFragments?: string[],
+) {
   const { content, stop_reason, stop_details, container, usage } = message;
   const events: { type: string; [key: string]: unknown }[] = [
     {
@@ -45,7 +49,9 @@ export function streamed(message: WireMessage, trailingDelta = false) {
       deltas.push({ type: 'text_delta', text: block.text });
     } else if (block.type === 'tool_use' || block.type === 'server_tool_use') {
       initial = { ...block, input: {} };
-      deltas.push({ type: 'input_json_delta', partial_json: JSON.stringify(block.input) });
+      for (const partial_json of toolInputFragments ?? [JSON.stringify(block.input)]) {
+        deltas.push({ type: 'input_json_delta', partial_json });
+      }
     } else if (block.type === 'thinking') {
       initial = { ...block, thinking: '', signature: '' };
       deltas.push(

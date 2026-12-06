@@ -1,5 +1,8 @@
 import path from 'node:path';
 
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { satisfies } from 'semver';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -14,7 +17,6 @@ import { getEnvOverridesProvider, setEnvOverridesProvider } from '../../../src/e
 import logger from '../../../src/logger';
 import * as oauth from '../../../src/providers/anthropic/claudeCodeAuth';
 import { AnthropicCompletionProvider } from '../../../src/providers/anthropic/completion';
-import { hashAnthropicCacheValue } from '../../../src/providers/anthropic/generic';
 import { AnthropicMessagesProvider } from '../../../src/providers/anthropic/messages';
 import { loadApiProvider } from '../../../src/providers/index';
 import { MCPClient } from '../../../src/providers/mcp/client';
@@ -26,130 +28,9 @@ import { mockHttp } from '../mockHttp';
 import { message, streamed, textResponse, type WireMessage } from './wireMessage';
 import type Anthropic from '@anthropic-ai/sdk';
 import type { ClientOptions } from '@anthropic-ai/sdk';
-import type { Mocked } from 'vitest';
 
 import type { AnthropicMessageOptions } from '../../../src/providers/anthropic/types';
 import type { EnvOverrides } from '../../../src/types/env';
-
-const { createProxyAgentFactory } = await vi.hoisted(() => import('../../factories/moduleMocks'));
-
-const createSearchToolUse = (query: string) => ({
-  type: 'tool_use' as const,
-  id: 'toolu_search',
-  name: 'search_companies',
-  input: { query },
-});
-
-const createSearchTurn = (
-  id: string = 'toolu_first',
-  query: string = 'clean energy',
-  inputTokens: number = 10,
-  outputTokens: number = 5,
-) => ({
-  content: [
-    {
-      type: 'tool_use' as const,
-      id,
-      name: 'search_companies',
-      input: { query },
-    },
-  ],
-  stop_reason: 'tool_use',
-  usage: { input_tokens: inputTokens, output_tokens: outputTokens, server_tool_use: null },
-});
-
-const createAnswerOutputFormat = () => ({
-  output_format: {
-    type: 'json_schema' as const,
-    schema: { type: 'object' as const, properties: { answer: { type: 'string' as const } } },
-  },
-});
-
-const createWeatherToolUse = () => ({
-  type: 'tool_use' as const,
-  id: 'toolu_weather',
-  name: 'get_weather',
-  input: { location: 'San Francisco' },
-});
-
-const createOptionalApiKeyOptions = () => ({
-  config: { apiKeyRequired: false },
-});
-
-const mcpMocks = vi.hoisted(() => {
-  const initialize = vi.fn();
-  const cleanup = vi.fn();
-  const getAllTools = vi.fn().mockReturnValue([]);
-  const callTool = vi.fn();
-  const instances: any[] = [];
-
-  class MockMCPClient {
-    initialize = initialize;
-    cleanup = cleanup;
-    getAllTools = getAllTools;
-    callTool = callTool;
-
-    constructor() {
-      instances.push(this);
-    }
-  }
-
-  return { callTool, cleanup, getAllTools, initialize, instances, MockMCPClient };
-});
-
-const claudeCodeAuthMocks = vi.hoisted(() => ({
-  loadClaudeCodeCredential: vi.fn(),
-}));
-
-vi.mock('../../../src/providers/anthropic/claudeCodeAuth', async (importOriginal) => {
-  const actual = (await importOriginal()) as Record<string, unknown>;
-  return {
-    ...actual,
-    loadClaudeCodeCredential: claudeCodeAuthMocks.loadClaudeCodeCredential,
-  };
-});
-
-vi.mock('proxy-agent', createProxyAgentFactory());
-
-vi.mock('../../../src/providers/mcp/client', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    MCPClient: mcpMocks.MockMCPClient,
-  };
-});
-
-const TEST_API_KEY = 'test-api-key';
-const originalEnv = { ...process.env };
-let mockMCPClient: Mocked<MCPClient> | undefined;
-
-const createProvider = (
-  model = 'claude-sonnet-4-6',
-  options?: ConstructorParameters<typeof AnthropicMessagesProvider>[1],
-): AnthropicMessagesProvider => {
-  const created = new AnthropicMessagesProvider(model, options);
-  created.label ||= `test:${model}`;
-  const lastInstance = mcpMocks.instances[mcpMocks.instances.length - 1] as
-    | Mocked<MCPClient>
-    | undefined;
-  if (lastInstance) {
-    mockMCPClient = lastInstance;
-  }
-  return created;
-};
-
-const anthropicCacheIdentityHash = () =>
-  hashAnthropicCacheValue({
-    apiBaseUrl: undefined,
-  });
-
-const anthropicMessagesCacheKey = (modelName: string, params: unknown) =>
-  `anthropic:messages:${modelName}:${anthropicCacheIdentityHash()}:${hashAnthropicCacheValue({ providerId: `anthropic:${modelName}`, providerLabel: `test:${modelName}` })}:${hashAnthropicCacheValue(params)}`;
-
-const createMcpOptions = () => ({
-  config: {
-    mcp: createMcpServerOptions(),
-  },
-});
 
 const http = mockHttp('ANTHROPIC_');
 
@@ -182,6 +63,17 @@ function replyWithTurns(stream: boolean, messages: WireMessage[]) {
   reply(...messages.map((message) => (stream ? streamed(message) : message)));
 }
 
+const createSearchToolUse = (query: string, id = 'toolu_search') => ({
+  type: 'tool_use' as const,
+  id,
+  name: 'search_companies',
+  input: { query },
+});
+
+function searchTurn(id: string, query: string, input = 10, output = 5) {
+  return message([createSearchToolUse(query, id)], 'tool_use', input, output);
+}
+
 const statusFormat = {
   type: 'json_schema',
   schema: {
@@ -193,22 +85,17 @@ const statusFormat = {
 } satisfies AnthropicMessageOptions['output_format'];
 
 const upload = { type: 'container_upload', file_id: 'file_upload' };
-
 function codeFiles(...ids: string[]) {
   return ids.map((file_id) => ({ type: 'code_execution_output', file_id }));
 }
-
 const bashFiles = [
   { type: 'bash_code_execution_output', file_id: 'file_bash' },
   { type: 'bash_code_execution_output', file_id: 'file_chart' },
 ];
-
 const pythonFiles = codeFiles('file_python', 'file_report');
-
 const encryptedFiles = codeFiles('file_encrypted', 'file_table');
 
 const execution = { stderr: 'Warning', return_code: 0 };
-
 const bashResult = {
   type: 'bash_code_execution_tool_result',
   tool_use_id: 'srvtoolu_bash',
@@ -219,7 +106,6 @@ const bashResult = {
     content: bashFiles,
   },
 };
-
 const pythonResult = {
   type: 'code_execution_tool_result',
   tool_use_id: 'srvtoolu_python',
@@ -230,7 +116,6 @@ const pythonResult = {
     content: pythonFiles,
   },
 };
-
 const encryptedResult = {
   type: 'code_execution_tool_result',
   tool_use_id: 'srvtoolu_encrypted',
@@ -242,6 +127,66 @@ const encryptedResult = {
   },
 };
 
+const createWeatherToolUse = () => ({
+  type: 'tool_use' as const,
+  id: 'toolu_weather',
+  name: 'get_weather',
+  input: { location: 'San Francisco' },
+});
+
+const createOptionalApiKeyOptions = () => ({
+  config: { apiKeyRequired: false },
+});
+
+const searchCompanies = vi.fn();
+const servers: Server[] = [];
+const searchSchema = {
+  type: 'object' as const,
+  properties: { query: { type: 'string' }, limit: { type: 'number' } },
+  required: ['query'],
+  additionalProperties: false,
+};
+const statusSchema = {
+  type: 'object' as const,
+  properties: {},
+  required: [],
+  additionalProperties: false,
+};
+
+function createTransport() {
+  const [local, remote] = InMemoryTransport.createLinkedPair();
+  const server = new Server({ name: 'companies', version: '1' }, { capabilities: { tools: {} } });
+  server.setRequestHandler(ListToolsRequestSchema, () => ({
+    tools: [
+      {
+        name: 'search_companies',
+        description: 'Company search',
+        inputSchema: { $schema: 'http://json-schema.org/draft-07/schema#', ...searchSchema },
+      },
+      { name: 'status', description: 'Check availability', inputSchema: statusSchema },
+    ],
+  }));
+  server.setRequestHandler(CallToolRequestSchema, ({ params }) =>
+    searchCompanies(params.name, params.arguments),
+  );
+  servers.push(server);
+  local.start = () => server.connect(remote);
+  return local;
+}
+
+vi.mock('@modelcontextprotocol/sdk/client/stdio.js', () => ({
+  StdioClientTransport: createTransport,
+}));
+
+const TEST_API_KEY = 'test-api-key';
+
+function createProvider(
+  model = 'claude-sonnet-4-6',
+  options?: ConstructorParameters<typeof AnthropicMessagesProvider>[1],
+) {
+  return new AnthropicMessagesProvider(model, { label: 'test:' + model, ...options });
+}
+
 async function requestParams(model: string, config?: AnthropicMessageOptions, env?: EnvOverrides) {
   const provider = createProvider(model, { config, env });
   const result = await provider.callApi('Test prompt');
@@ -251,33 +196,36 @@ async function requestParams(model: string, config?: AnthropicMessageOptions, en
 
 const weatherTools: Anthropic.Tool[] = [{ name: 'get_weather', input_schema: { type: 'object' } }];
 
+// Captured before automatic pause resumption (7fb3b5279), for prompt "Search" with label "legacy".
 const legacySearchKey =
   'anthropic:messages:claude-sonnet-4-6:69266b738600992b474e878e4557602e11e8ac3fc6b690d9e0115bcc5916f9d3:e273f053ec58c7da61244c3a76fadaf53a8d4742a9ac724658a411e704a1c314:ff54c95f8b888fc56516792d8e0d9b8878310500321b829b160f814d15d219ed';
 
+function mcpProvider(config?: AnthropicMessageOptions, model?: string) {
+  return createProvider(model, { config: { mcp: createMcpServerOptions(), ...config } });
+}
+
 describe('AnthropicMessagesProvider', () => {
-  let provider: AnthropicMessagesProvider;
+  let restoreEnv: () => void;
 
   beforeEach(() => {
-    vi.clearAllMocks();
     http.mockImplementation(async () => Response.json(textResponse()));
-    mockProcessEnv({ ...originalEnv, ANTHROPIC_API_KEY: TEST_API_KEY }, { clear: true });
-    mockMCPClient = undefined;
-    mcpMocks.instances.length = 0;
-    mcpMocks.initialize.mockReset().mockResolvedValue(undefined);
-    mcpMocks.cleanup.mockReset().mockResolvedValue(undefined);
-    mcpMocks.callTool.mockReset();
-    mcpMocks.getAllTools.mockReset();
-    mcpMocks.getAllTools.mockReturnValue([]);
-    claudeCodeAuthMocks.loadClaudeCodeCredential.mockReset();
+    restoreEnv = mockProcessEnv(
+      { ANTHROPIC_API_KEY: TEST_API_KEY },
+      { clearPrefixes: ['ANTHROPIC_'] },
+    );
+    servers.length = 0;
+    searchCompanies
+      .mockReset()
+      .mockImplementation((_name, { query }) => ({ content: [{ type: 'text', text: query }] }));
+    vi.spyOn(oauth, 'loadClaudeCodeCredential').mockReturnValue(null);
   });
 
   afterEach(async () => {
     await providerRegistry.shutdownAll();
     enableCache();
-    vi.clearAllMocks();
+    vi.restoreAllMocks();
     await clearCache();
-    mockProcessEnv(originalEnv, { clear: true });
-    mcpMocks.instances.length = 0;
+    restoreEnv();
   });
 
   it('keeps cache policy independent of transport-managed authentication', async () => {
@@ -874,188 +822,114 @@ describe('AnthropicMessagesProvider', () => {
   });
 
   describe('MCP tool execution', () => {
-    const mcpTool = {
-      name: 'search_companies',
-      description: 'Search sample company records.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          query: { type: 'string' },
-        },
-        required: ['query'],
-      },
-    };
-
-    beforeEach(() => {
-      disableCache();
-      mcpMocks.getAllTools.mockReturnValue([mcpTool]);
-    });
-
-    afterEach(() => {
-      enableCache();
-    });
-
-    it('executes MCP tool_use blocks and continues the Anthropic conversation with tool_result', async () => {
-      provider = createProvider('claude-sonnet-4-6', createMcpOptions());
-
-      mcpMocks.callTool.mockResolvedValueOnce({
-        content: 'Found Acme Solar and Gridwise.',
-      });
-
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce({
-          content: [createSearchToolUse('clean energy')],
-          stop_reason: 'tool_use',
-          usage: { input_tokens: 10, output_tokens: 5, server_tool_use: null },
-        } as Anthropic.Messages.Message)
-        .mockResolvedValueOnce({
-          content: [{ type: 'text', text: 'Acme Solar and Gridwise match your query.' }],
-          stop_reason: 'end_turn',
-          usage: { input_tokens: 7, output_tokens: 4, server_tool_use: null },
-        } as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('Find clean energy companies');
-
-      expect(result.output).toBe('Acme Solar and Gridwise match your query.');
-      expect(result.finishReason).toBe('stop');
-      expect(result.tokenUsage).toMatchObject({
-        prompt: 17,
-        completion: 9,
-        total: 26,
-      });
-      expect(mcpMocks.callTool).toHaveBeenCalledWith('search_companies', {
-        query: 'clean energy',
-      });
-      expect(createSpy).toHaveBeenCalledTimes(2);
-
-      const secondRequest = createSpy.mock.calls[1][0] as Anthropic.Messages.MessageCreateParams;
-      expect(secondRequest.messages.slice(-2)).toEqual([
-        {
-          role: 'assistant',
-          content: [
-            {
-              type: 'tool_use',
-              id: 'toolu_search',
-              name: 'search_companies',
-              input: { query: 'clean energy' },
-            },
-          ],
-        },
-        {
-          role: 'user',
-          content: [
-            {
-              type: 'tool_result',
-              tool_use_id: 'toolu_search',
-              content: 'Found Acme Solar and Gridwise.',
-            },
-          ],
-        },
-      ]);
-    });
-
+    const named = { type: 'tool', name: 'search_companies' } as const;
     it.each([
-      { label: 'between_tools', stream: false },
-      { label: 'streaming between_tools', stream: true },
-      { label: 'summarized adaptive thinking', adaptive: true },
-      { label: 'hidden thinking', showThinking: false },
-      { label: 'structured output', structured: true },
-      { label: 'an older model', model: 'claude-sonnet-4-6' },
-      { label: 'previously combined progress', combined: true },
-    ])('preserves MCP progress for Sonnet 5.5 with $label', async (options) => {
-      const model = options.model ?? 'claude-sonnet-5-5';
-      provider = createProvider(model, {
-        config: {
-          stream: options.stream,
-          showThinking: options.showThinking,
-          thinking: options.adaptive
-            ? { type: 'adaptive', display: 'summarized' }
-            : { type: 'between_tools' },
-          ...(options.structured && createAnswerOutputFormat()),
-          mcp: { enabled: true, server: { command: 'npm', args: ['start'] } },
-        },
-      });
-      const messages: Anthropic.Messages.Message[] = [0, 1, 2].map((round) => ({
-        id: `msg_${round}`,
-        type: 'message',
-        role: 'assistant',
-        model,
-        container: null,
-        diagnostics: null,
-        stop_details: null,
-        stop_reason: round < 2 ? 'tool_use' : 'end_turn',
-        stop_sequence: null,
-        content: [
-          { type: 'thinking', thinking: `Progress ${round}`, signature: `sig_${round}` },
-          ...(round < 2
-            ? ([
-                {
-                  type: 'tool_use',
-                  id: `toolu_${round}`,
-                  name: 'search_companies',
-                  input: { query: `query ${round}` },
-                  caller: { type: 'direct' },
-                },
-              ] satisfies Anthropic.Messages.ContentBlock[])
-            : ([
-                {
-                  type: 'text',
-                  text: options.structured ? '{"answer":"Acme Solar"}' : 'Acme Solar',
-                  citations: null,
-                },
-              ] satisfies Anthropic.Messages.ContentBlock[])),
-        ],
-        usage: {
-          input_tokens: 10,
-          output_tokens: 5,
-          cache_creation: null,
-          cache_creation_input_tokens: 0,
-          cache_read_input_tokens: 0,
-          inference_geo: null,
-          output_tokens_details: null,
-          server_tool_use: null,
-          service_tier: null,
-          speed: null,
-        },
-      }));
-      if (options.combined) {
-        // Aggregated responses reuse blocks; distinct blocks can still have identical text.
-        messages[0].content[0] = { ...messages[1].content[0] };
-        messages[2].content.unshift(messages[1].content[0]);
-      }
-      const createSpy = vi.spyOn(provider.anthropic.messages, 'create');
-      const streamSpy = vi.spyOn(provider.anthropic.messages, 'stream');
-      for (const message of messages) {
-        createSpy.mockResolvedValueOnce(message);
-        streamSpy.mockReturnValueOnce({
-          finalMessage: async () => message,
-        } as ReturnType<typeof provider.anthropic.messages.stream>);
-      }
-      mcpMocks.callTool.mockResolvedValue({ content: 'Acme Solar' });
+      { stream: false, choice: 'required', sent: { type: 'any' } },
+      { stream: true, choice: named, sent: named },
+    ] as const)(
+      'advertises both tool sources and drops a forced choice after an MCP result (stream: $stream)',
+      async ({ stream, choice, sent }) => {
+        const provider = mcpProvider({ stream, tools: weatherTools, tool_choice: choice });
+        const query = stream ? 'clean energy' : 'solar';
+        const call = createSearchToolUse(query);
+        searchCompanies.mockResolvedValueOnce({
+          content: [
+            { type: 'text', text: 'Acme Solar' },
+            { type: 'text', text: 'Helio' },
+          ],
+        });
+        const search = message([call], 'tool_use');
+        const answer = textResponse('Two companies', 7, 4);
+        if (stream) {
+          reply(streamed(search, false, ['{"query":', '"clean ', 'energy"}']), streamed(answer));
+        } else {
+          reply(search, answer);
+        }
+        const result = await provider.callApi('Find companies');
 
+        const [first, next] = await bodies();
+        expect(first.tools).toEqual([
+          { name: 'search_companies', description: 'Company search', input_schema: searchSchema },
+          { name: 'status', description: 'Check availability', input_schema: statusSchema },
+          ...weatherTools,
+        ]);
+        expect(first.tool_choice).toEqual(sent);
+        expect(next).not.toHaveProperty('tool_choice');
+        expect(next.tools).toEqual(first.tools);
+        expect(searchCompanies).toHaveBeenCalledExactlyOnceWith('search_companies', {
+          query,
+        });
+        const content = expect.stringMatching(/Acme Solar.*Helio/s);
+        expect(next.messages).toEqual([
+          ...first.messages,
+          { role: 'assistant', content: [call] },
+          {
+            role: 'user',
+            content: [{ type: 'tool_result', tool_use_id: 'toolu_search', content }],
+          },
+        ]);
+        expect(result).toMatchObject({
+          output: 'Two companies',
+          finishReason: 'stop',
+          tokenUsage: { prompt: 17, completion: 9, total: 26 },
+          metadata: {
+            toolCalls: [
+              { id: call.id, name: call.name, input: call.input, output: content, is_error: false },
+            ],
+          },
+        });
+      },
+    );
+
+    const final = 'Thinking: final\nSignature: final\n\nDone';
+    const progress =
+      'Thinking: solar\nSignature: solar\n\nThinking: wind\nSignature: wind\n\n' + final;
+    it.each([
+      ['adjacent numbers', '{"query": 12 3}'],
+      ['a JavaScript comment', '{"query": /* ignored */ "clean energy"}'],
+    ])('rejects streamed tool JSON containing %s before MCP dispatch', async (_label, json) => {
+      const provider = mcpProvider({ stream: true });
+      reply(streamed(searchTurn('toolu_json', ''), false, [json]));
+      const result = await provider.callApi('Find clean energy companies');
+      expect(result.error).toMatch(/^API call error: .*JSON/s);
+      expect(result.output).toBeUndefined();
+      expect(searchCompanies).not.toHaveBeenCalled();
+      expect(http).toHaveBeenCalledOnce();
+      expect(result.metadata?.toolCalls).toBeUndefined();
+    });
+
+    const model = 'claude-sonnet-5-5';
+    const between = { type: 'between_tools' } as const;
+    it.each([
+      [model, { thinking: between, stream: true }, progress],
+      [model, { thinking: { type: 'adaptive', display: 'summarized' } }, progress],
+      [model, { thinking: between, showThinking: false }, 'Done'],
+      ['claude-sonnet-4-6', { thinking: { type: 'adaptive' } }, final],
+    ] as const)('reports MCP progress from %s with %j', async (model, config, expected) => {
+      const provider = mcpProvider(config, model);
+      const thinking = (text: string) => ({ type: 'thinking', thinking: text, signature: text });
+      const solar = [thinking('solar'), createSearchToolUse('solar', 'toolu_solar')];
+      const wind = [thinking('wind'), createSearchToolUse('wind', 'toolu_wind')];
+      replyWithTurns('stream' in config, [
+        message(solar, 'tool_use'),
+        message(wind, 'tool_use'),
+        message([thinking('final'), { type: 'text', text: 'Done' }]),
+      ]);
       const result = await provider.callApi('Find companies');
-
-      const expectedProgress = (options.model ? [2] : options.combined ? [1, 1, 2] : [0, 1, 2])
-        .map((round) => `Thinking: Progress ${round}\nSignature: sig_${round}`)
-        .join('\n\n');
-      expect(result.output).toEqual(
-        options.structured
-          ? { answer: 'Acme Solar' }
-          : options.showThinking === false
-            ? 'Acme Solar'
-            : `${expectedProgress}\n\nAcme Solar`,
-      );
-      expect(result.tokenUsage).toMatchObject({ prompt: 30, completion: 15, total: 45 });
-      expect(result.metadata?.toolCalls).toHaveLength(2);
-      expect(result.error).toBeUndefined();
-      const calls = options.stream ? streamSpy.mock.calls : createSpy.mock.calls;
-      expect(calls).toHaveLength(3);
-      expect(calls[2][0].messages.slice(-4)).toMatchObject([
-        { role: 'assistant', content: messages[0].content },
-        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_0' }] },
-        { role: 'assistant', content: messages[1].content },
-        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1' }] },
+      expect(result.output).toEqual(expected);
+      expect(result.metadata?.toolCalls).toMatchObject([
+        {
+          id: 'toolu_solar',
+          input: { query: 'solar' },
+          output: expect.stringContaining('solar'),
+        },
+        { id: 'toolu_wind', input: { query: 'wind' }, output: expect.stringContaining('wind') },
+      ]);
+      expect((await body(2)).messages.slice(-4)).toMatchObject([
+        { role: 'assistant', content: solar },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_solar' }] },
+        { role: 'assistant', content: wind },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_wind' }] },
       ]);
     });
 
@@ -1065,23 +939,14 @@ describe('AnthropicMessagesProvider', () => {
     ] as const)(
       'prices each MCP request separately when the final request refuses %s',
       async (category, cost) => {
-        provider = createProvider('claude-opus-5-5', createMcpOptions());
-        mcpMocks.callTool.mockResolvedValueOnce({ content: 'Company details' });
-        vi.spyOn(provider.anthropic.messages, 'create')
-          .mockResolvedValueOnce({
-            content: [
-              { type: 'tool_use', id: 'toolu_search', name: 'search_companies', input: {} },
-            ],
-            stop_reason: 'tool_use',
-            usage: { input_tokens: 1000, output_tokens: 100 },
-          } as Anthropic.Messages.Message)
-          .mockResolvedValueOnce({
-            content: [],
-            model: 'claude-opus-5-5',
-            stop_reason: 'refusal',
-            stop_details: { type: 'refusal', category, explanation: null },
-            usage: { input_tokens: 2000, output_tokens: 0 },
-          } as unknown as Anthropic.Messages.Message);
+        const provider = mcpProvider({}, 'claude-opus-5-5');
+        reply(searchTurn('toolu_search', 'solar', 1000, 100), {
+          content: [],
+          model: 'claude-opus-5-5',
+          stop_reason: 'refusal',
+          stop_details: { type: 'refusal', category, explanation: null },
+          usage: { input_tokens: 2000, output_tokens: 0 },
+        });
 
         const result = await provider.callApi('Find companies');
 
@@ -1091,75 +956,15 @@ describe('AnthropicMessagesProvider', () => {
       },
     );
 
-    it('sums thinking tokens across MCP continuation rounds', async () => {
-      provider = createProvider('claude-sonnet-4-6', createMcpOptions());
-
-      mcpMocks.callTool.mockResolvedValueOnce({
-        content: 'Found Acme Solar and Gridwise.',
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce({
-          content: [createSearchToolUse('clean energy')],
-          stop_reason: 'tool_use',
+    it('sums reasoning and cache tokens across MCP rounds and bills each cache TTL', async () => {
+      const provider = mcpProvider({}, 'claude-opus-4-8');
+      reply(
+        {
+          ...searchTurn('toolu_search', 'clean energy'),
           usage: {
             input_tokens: 10,
             output_tokens: 5,
             output_tokens_details: { thinking_tokens: 3 },
-            server_tool_use: null,
-          },
-        } as Anthropic.Messages.Message)
-        .mockResolvedValueOnce({
-          content: [{ type: 'text', text: 'Acme Solar and Gridwise match your query.' }],
-          stop_reason: 'end_turn',
-          usage: {
-            input_tokens: 7,
-            output_tokens: 4,
-            output_tokens_details: { thinking_tokens: 2 },
-            server_tool_use: null,
-          },
-        } as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('Find clean energy companies');
-
-      // Reasoning must aggregate like output_tokens does, not report the last round only
-      expect(result.tokenUsage).toMatchObject({
-        prompt: 17,
-        completion: 9,
-        total: 26,
-        completionDetails: { reasoning: 5 },
-      });
-    });
-
-    it('preserves cache TTL usage across MCP continuation rounds for billing', async () => {
-      provider = createProvider('claude-opus-4-8', {
-        config: {
-          mcp: {
-            enabled: true,
-            server: {
-              command: 'npm',
-              args: ['start'],
-            },
-          },
-        },
-      });
-
-      mcpMocks.callTool.mockResolvedValueOnce({ content: 'Found Acme Solar.' });
-
-      vi.spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce({
-          content: [
-            {
-              type: 'tool_use',
-              id: 'toolu_search',
-              name: 'search_companies',
-              input: { query: 'clean energy' },
-            },
-          ],
-          stop_reason: 'tool_use',
-          usage: {
-            input_tokens: 10,
-            output_tokens: 5,
             cache_read_input_tokens: 2,
             cache_creation_input_tokens: 7,
             cache_creation: {
@@ -1168,13 +973,14 @@ describe('AnthropicMessagesProvider', () => {
             },
             server_tool_use: null,
           },
-        } as Anthropic.Messages.Message)
-        .mockResolvedValueOnce({
+        },
+        {
           content: [{ type: 'text', text: 'Acme Solar matches your query.' }],
           stop_reason: 'end_turn',
           usage: {
             input_tokens: 7,
             output_tokens: 4,
+            output_tokens_details: { thinking_tokens: 2 },
             cache_read_input_tokens: 1,
             cache_creation_input_tokens: 5,
             cache_creation: {
@@ -1183,7 +989,8 @@ describe('AnthropicMessagesProvider', () => {
             },
             server_tool_use: null,
           },
-        } as Anthropic.Messages.Message);
+        },
+      );
 
       const result = await provider.callApi('Find clean energy companies');
 
@@ -1191,892 +998,239 @@ describe('AnthropicMessagesProvider', () => {
         prompt: 32,
         completion: 9,
         total: 41,
-        completionDetails: {
-          cacheReadInputTokens: 3,
-          cacheCreationInputTokens: 12,
-        },
+        completionDetails: { reasoning: 5, cacheReadInputTokens: 3, cacheCreationInputTokens: 12 },
       });
       expect(result.cost).toBeCloseTo(0.00041275, 10);
     });
 
-    it('does not cache MCP continuation results by default', async () => {
-      enableCache();
-      provider = createProvider('claude-sonnet-4-6', createMcpOptions());
-
-      mcpMocks.callTool.mockResolvedValue({
-        content: 'Fresh tool output.',
-      });
-
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce({
-          content: [
-            {
-              type: 'tool_use',
-              id: 'toolu_first_cache',
-              name: 'search_companies',
-              input: { query: 'clean energy' },
-            },
-          ],
-          stop_reason: 'tool_use',
-          usage: { input_tokens: 10, output_tokens: 5, server_tool_use: null },
-        } as Anthropic.Messages.Message)
-        .mockResolvedValueOnce({
-          content: [{ type: 'text', text: 'First fresh answer.' }],
-          stop_reason: 'end_turn',
-          usage: { input_tokens: 7, output_tokens: 4, server_tool_use: null },
-        } as Anthropic.Messages.Message)
-        .mockResolvedValueOnce({
-          content: [
-            {
-              type: 'tool_use',
-              id: 'toolu_second_cache',
-              name: 'search_companies',
-              input: { query: 'clean energy' },
-            },
-          ],
-          stop_reason: 'tool_use',
-          usage: { input_tokens: 11, output_tokens: 6, server_tool_use: null },
-        } as Anthropic.Messages.Message)
-        .mockResolvedValueOnce({
-          content: [{ type: 'text', text: 'Second fresh answer.' }],
-          stop_reason: 'end_turn',
-          usage: { input_tokens: 8, output_tokens: 4, server_tool_use: null },
-        } as Anthropic.Messages.Message);
+    it('runs tools again after cleanup and keeps MCP responses out of the cache', async () => {
+      const provider = mcpProvider();
       const cache = await getCache();
-      const getSpy = vi.spyOn(cache, 'get');
-      const setSpy = vi.spyOn(cache, 'set');
+      const read = vi.spyOn(cache, 'get');
+      const write = vi.spyOn(cache, 'set');
+      const call = searchTurn('toolu_search', 'solar');
+      reply(call, textResponse('First'), call, textResponse('Second'));
 
-      const firstResult = await provider.callApi('Find clean energy companies');
-      const secondResult = await provider.callApi('Find clean energy companies');
-
-      expect(firstResult.output).toBe('First fresh answer.');
-      expect(secondResult.output).toBe('Second fresh answer.');
-      expect(createSpy).toHaveBeenCalledTimes(4);
-      expect(mcpMocks.callTool).toHaveBeenCalledTimes(2);
-      expect(getSpy).not.toHaveBeenCalled();
-      expect(setSpy).not.toHaveBeenCalled();
-    });
-
-    it('leaves mixed MCP and non-MCP tool_use blocks on the existing output path', async () => {
-      provider = createProvider('claude-sonnet-4-6', createMcpOptions());
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValueOnce({
-        content: [createSearchToolUse('clean energy'), createWeatherToolUse()],
-        stop_reason: 'tool_use',
-        usage: { input_tokens: 10, output_tokens: 5, server_tool_use: null },
-      } as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('Find companies and weather');
-
-      expect(mcpMocks.callTool).not.toHaveBeenCalled();
-      expect(provider.anthropic.messages.create).toHaveBeenCalledTimes(1);
-      expect(result.finishReason).toBe('tool_calls');
-      expect(result.output).toContain('"name":"search_companies"');
-      expect(result.output).toContain('"name":"get_weather"');
-    });
-
-    it('drops forced tool_choice on MCP continuation requests', async () => {
-      provider = createProvider('claude-sonnet-4-6', {
-        config: {
-          tool_choice: 'required' as any,
-          mcp: createMcpServerOptions(),
-        },
-      });
-
-      mcpMocks.callTool.mockResolvedValueOnce({
-        content: 'Found Acme Solar.',
-      });
-
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce({
-          content: [
-            {
-              type: 'tool_use',
-              id: 'toolu_required',
-              name: 'search_companies',
-              input: { query: 'solar' },
-            },
-          ],
-          stop_reason: 'tool_use',
-          usage: { input_tokens: 10, output_tokens: 5, server_tool_use: null },
-        } as Anthropic.Messages.Message)
-        .mockResolvedValueOnce({
-          content: [{ type: 'text', text: 'Acme Solar is a match.' }],
-          stop_reason: 'end_turn',
-          usage: { input_tokens: 7, output_tokens: 4, server_tool_use: null },
-        } as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('Find solar companies');
-
-      expect(result.output).toBe('Acme Solar is a match.');
-      expect(createSpy).toHaveBeenCalledTimes(2);
-      expect(createSpy.mock.calls[0][0]).toMatchObject({
-        tool_choice: { type: 'any' },
-      });
-      expect(createSpy.mock.calls[1][0]).not.toHaveProperty('tool_choice');
+      expect((await provider.callApi('Find companies')).output).toBe('First');
+      await provider.cleanup();
+      expect(servers[0].transport).toBeUndefined();
+      expect((await provider.callApi('Find companies')).output).toBe('Second');
+      expect(searchCompanies).toHaveBeenCalledTimes(2);
+      expect(read).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
     });
 
     it.each([
-      {
-        label: 'isError result with content',
-        mcpResult: { content: 'lookup failed', isError: true },
-        expectedContent: 'MCP Tool Error (search_companies): lookup failed',
-      },
-      {
-        label: 'thrown error surfaced via the error field',
-        mcpResult: { content: '', error: 'lookup failed' },
-        expectedContent: 'MCP Tool Error (search_companies): lookup failed',
-      },
-      {
-        label: 'error result without content',
-        mcpResult: { content: '', isError: true },
-        expectedContent: 'MCP Tool Error (search_companies): Tool returned an error result',
-      },
-    ])(
-      'marks MCP tool_result blocks as errors before continuing the Anthropic conversation ($label)',
-      async ({ mcpResult, expectedContent }) => {
-        provider = createProvider('claude-sonnet-4-6', createMcpOptions());
+      { kind: 'non-MCP', tools: [createWeatherToolUse()] },
+      { kind: 'mixed', tools: [createSearchToolUse('solar'), createWeatherToolUse()] },
+    ])('returns $kind tool calls without executing any tools', async ({ tools }) => {
+      const provider = mcpProvider();
+      reply(message(tools, 'tool_use'));
+      const result = await provider.callApi('Find companies and weather');
+      expect(searchCompanies).not.toHaveBeenCalled();
+      expect(http).toHaveBeenCalledOnce();
+      expect(result.finishReason).toBe('tool_calls');
+      expect(result.metadata?.toolCalls).toBeUndefined();
+      for (const tool of tools) {
+        expect(result.output).toContain(JSON.stringify(tool));
+      }
+    });
 
-        mcpMocks.callTool.mockResolvedValueOnce(mcpResult);
+    it.each([
+      [
+        'tool',
+        () =>
+          searchCompanies.mockResolvedValueOnce({
+            isError: true,
+            content: [{ type: 'text', text: 'lookup failed' }],
+          }),
+      ],
+      ['protocol', () => searchCompanies.mockRejectedValueOnce(new Error('lookup failed'))],
+      [
+        'client',
+        () =>
+          vi
+            .spyOn(MCPClient.prototype, 'callTool')
+            .mockRejectedValueOnce(new Error('lookup failed')),
+      ],
+    ] as const)('forwards a %s failure in the continuation and metadata', async (_, fail) => {
+      fail();
+      reply(searchTurn('toolu_error', 'solar'), textResponse('Unavailable'));
+      const result = await mcpProvider().callApi('Find companies');
+      const content = expect.stringMatching(
+        /^MCP Tool Error \(search_companies\): .*lookup failed/,
+      );
+      expect((await body(1)).messages.at(-1)).toEqual({
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'toolu_error', content, is_error: true }],
+      });
+      expect(result.output).toBe('Unavailable');
+      expect(result.metadata?.toolCalls).toMatchObject([
+        { id: 'toolu_error', name: 'search_companies', output: content, is_error: true },
+      ]);
+    });
 
-        const createSpy = vi
-          .spyOn(provider.anthropic.messages, 'create')
-          .mockResolvedValueOnce({
-            content: [
-              {
-                type: 'tool_use',
-                id: 'toolu_error',
-                name: 'search_companies',
-                input: { query: 'grid storage' },
-              },
-            ],
-            stop_reason: 'tool_use',
-            usage: { input_tokens: 10, output_tokens: 5, server_tool_use: null },
-          } as Anthropic.Messages.Message)
-          .mockResolvedValueOnce({
-            content: [{ type: 'text', text: 'I could not complete that lookup.' }],
-            stop_reason: 'end_turn',
-            usage: { input_tokens: 7, output_tokens: 4, server_tool_use: null },
-          } as Anthropic.Messages.Message);
+    it.each([false, true])(
+      'stops at the tool cap and reports executed calls, usage and cost (stream: %s)',
+      async (stream) => {
+        const provider = mcpProvider({ max_tool_calls: 1, stream });
+        replyWithTurns(stream, [
+          searchTurn('toolu_first', 'solar'),
+          searchTurn('toolu_second', 'wind', 8, 4),
+        ]);
 
-        const result = await provider.callApi('Find grid storage companies');
+        const result = await provider.callApi('Find clean energy companies');
 
-        expect(result.output).toBe('I could not complete that lookup.');
-        const secondRequest = createSpy.mock.calls[1][0] as Anthropic.Messages.MessageCreateParams;
-        expect(secondRequest.messages.slice(-1)).toEqual([
+        expect(http).toHaveBeenCalledTimes(2);
+        expect(searchCompanies).toHaveBeenCalledExactlyOnceWith('search_companies', {
+          query: 'solar',
+        });
+        expect(result.error).toContain('Anthropic MCP tool execution exceeded max_tool_calls=1');
+        expect(result.metadata?.toolCalls).toMatchObject([
           {
-            role: 'user',
-            content: [
-              {
-                type: 'tool_result',
-                tool_use_id: 'toolu_error',
-                content: expectedContent,
-                is_error: true,
-              },
-            ],
+            id: 'toolu_first',
+            name: 'search_companies',
+            output: expect.stringContaining('solar'),
+            is_error: false,
           },
         ]);
+        expect(result.tokenUsage).toMatchObject({ prompt: 18, completion: 9, total: 27 });
+        expect(result.cost).toBeCloseTo(0.000189, 10);
       },
     );
 
-    it('leaves non-MCP Anthropic tool_use blocks on the existing output path', async () => {
-      provider = createProvider('claude-sonnet-4-6', createMcpOptions());
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValueOnce({
-        content: [createWeatherToolUse()],
-        stop_reason: 'tool_use',
-        usage: { input_tokens: 10, output_tokens: 5, server_tool_use: null },
-      } as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('What is the weather?');
-
-      expect(mcpMocks.callTool).not.toHaveBeenCalled();
-      expect(provider.anthropic.messages.create).toHaveBeenCalledTimes(1);
-      expect(result.finishReason).toBe('tool_calls');
-      expect(result.output).toContain('"name":"get_weather"');
-    });
-
-    it('publishes executed MCP tool calls as metadata.toolCalls across rounds', async () => {
-      provider = createProvider('claude-sonnet-4-6', createMcpOptions());
-
-      mcpMocks.callTool
-        .mockResolvedValueOnce({ content: 'Acme Solar, Helio Grid' })
-        .mockResolvedValueOnce({ content: 'Acme Solar: 412 employees' });
-
-      vi.spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce({
-          content: [
-            {
-              type: 'tool_use',
-              id: 'toolu_1',
-              name: 'search_companies',
-              input: { query: 'solar' },
-            },
-          ],
-          stop_reason: 'tool_use',
-          usage: { input_tokens: 10, output_tokens: 5, server_tool_use: null },
-        } as Anthropic.Messages.Message)
-        .mockResolvedValueOnce({
-          content: [
-            {
-              type: 'tool_use',
-              id: 'toolu_2',
-              name: 'search_companies',
-              input: { query: 'Acme Solar headcount' },
-            },
-          ],
-          stop_reason: 'tool_use',
-          usage: { input_tokens: 8, output_tokens: 4, server_tool_use: null },
-        } as Anthropic.Messages.Message)
-        .mockResolvedValueOnce({
-          content: [{ type: 'text', text: 'Acme Solar has 412 employees.' }],
-          stop_reason: 'end_turn',
-          usage: { input_tokens: 6, output_tokens: 3, server_tool_use: null },
-        } as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('How big is Acme Solar?');
-
-      // Both rounds are present, in call order, so a routing assertion can check
-      // which tool ran and with what arguments.
-      expect(result.metadata?.toolCalls).toEqual([
-        {
-          id: 'toolu_1',
-          name: 'search_companies',
-          input: { query: 'solar' },
-          output: 'Acme Solar, Helio Grid',
-          is_error: false,
-        },
-        {
-          id: 'toolu_2',
-          name: 'search_companies',
-          input: { query: 'Acme Solar headcount' },
-          output: 'Acme Solar: 412 employees',
-          is_error: false,
-        },
-      ]);
-    });
-
-    it('marks a failed MCP tool call as is_error in metadata.toolCalls', async () => {
-      provider = createProvider('claude-sonnet-4-6', createMcpOptions());
-
-      mcpMocks.callTool.mockRejectedValueOnce(new Error('upstream refused'));
-
-      vi.spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce({
-          content: [
-            {
-              type: 'tool_use',
-              id: 'toolu_err',
-              name: 'search_companies',
-              input: { query: 'solar' },
-            },
-          ],
-          stop_reason: 'tool_use',
-          usage: { input_tokens: 10, output_tokens: 5, server_tool_use: null },
-        } as Anthropic.Messages.Message)
-        .mockResolvedValueOnce({
-          content: [{ type: 'text', text: 'I could not reach the tool.' }],
-          stop_reason: 'end_turn',
-          usage: { input_tokens: 6, output_tokens: 3, server_tool_use: null },
-        } as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('How big is Acme Solar?');
-
-      expect(result.metadata?.toolCalls).toMatchObject([
-        { id: 'toolu_err', name: 'search_companies', is_error: true },
-      ]);
-      expect((result.metadata?.toolCalls as any[])[0].output).toContain('upstream refused');
-    });
-
-    it('omits metadata.toolCalls entirely when no MCP tool ran', async () => {
-      provider = createProvider('claude-sonnet-4-6', createMcpOptions());
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'No tool needed.' }],
-        stop_reason: 'end_turn',
-        usage: { input_tokens: 4, output_tokens: 2, server_tool_use: null },
-      } as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('Say hi');
-
-      // An always-present empty array would break `metadata?.toolCalls?.length > 0`
-      // filters, so the key is absent rather than empty.
-      expect(result.metadata?.toolCalls).toBeUndefined();
-    });
-
-    it('keeps tool calls made before the max_tool_calls bail-out', async () => {
-      provider = createProvider('claude-sonnet-4-6', {
-        config: {
-          max_tool_calls: 1,
-          mcp: { enabled: true, server: { command: 'npm', args: ['start'] } },
-        },
-      });
-
-      mcpMocks.callTool.mockResolvedValue({ content: 'Still needs another lookup.' });
-
-      vi.spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce(createSearchTurn() as Anthropic.Messages.Message)
-        .mockResolvedValueOnce(
-          createSearchTurn('toolu_second', 'solar', 8, 4) as Anthropic.Messages.Message,
-        );
-
-      const result = await provider.callApi('Find clean energy companies');
-
-      // The run failed on the cap, but the first round did execute — that is the
-      // evidence you need to debug why the cap was hit.
-      expect(result.error).toContain('exceeded max_tool_calls=1');
-      expect(result.metadata?.toolCalls).toMatchObject([
-        { id: 'toolu_first', name: 'search_companies', is_error: false },
-      ]);
-    });
-
-    it('returns an error when MCP tool execution exceeds max_tool_calls', async () => {
-      provider = createProvider('claude-sonnet-4-6', {
-        config: {
-          max_tool_calls: 1,
-          mcp: createMcpServerOptions(),
-        },
-      });
-
-      mcpMocks.callTool.mockResolvedValue({
-        content: 'Still needs another lookup.',
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce(createSearchTurn() as Anthropic.Messages.Message)
-        .mockResolvedValueOnce(
-          createSearchTurn('toolu_second', 'solar', 8, 4) as Anthropic.Messages.Message,
-        );
-
-      const result = await provider.callApi('Find clean energy companies');
-
-      expect(result.error).toContain('Anthropic MCP tool execution exceeded max_tool_calls=1');
-      expect(result.tokenUsage).toMatchObject({
-        prompt: 18,
-        completion: 9,
-        total: 27,
-      });
-      // Cost should still be tracked even when the loop cap aborts the eval —
-      // tokens were spent across both rounds.
-      expect(result.cost).toBeGreaterThan(0);
-    });
-
     it('disables MCP tool execution when max_tool_calls is 0', async () => {
-      // Regression: max_tool_calls: 0 is an explicit "do not auto-execute MCP
-      // tools" guard, but 0 was treated as invalid and silently widened to the
-      // default of 8, so tools ran anyway.
-      provider = createProvider('claude-sonnet-4-6', {
-        config: {
-          max_tool_calls: 0,
-          mcp: createMcpServerOptions(),
-        },
-      });
-
-      const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValueOnce({
-        content: [createSearchToolUse('clean energy')],
-        stop_reason: 'tool_use',
-        usage: { input_tokens: 10, output_tokens: 5, server_tool_use: null },
-      } as Anthropic.Messages.Message);
+      const provider = mcpProvider({ max_tool_calls: 0 });
+      reply(searchTurn('toolu_search', 'clean energy'));
 
       const result = await provider.callApi('Find clean energy companies');
 
-      // No tool was executed and no continuation request was made.
-      expect(mcpMocks.callTool).not.toHaveBeenCalled();
-      expect(createSpy).toHaveBeenCalledTimes(1);
-      // The initial response is returned on the normal output path, not as an error.
+      expect(searchCompanies).not.toHaveBeenCalled();
+      expect(http).toHaveBeenCalledOnce();
+      expect(result.output).toBe(JSON.stringify(createSearchToolUse('clean energy')));
       expect(result.error).toBeUndefined();
       expect(result.tokenUsage).toMatchObject({ prompt: 10, completion: 5 });
     });
 
     it('blocks parallel MCP tool execution when it would exceed max_tool_calls', async () => {
-      provider = createProvider('claude-sonnet-4-6', {
-        config: {
-          max_tool_calls: 1,
-          mcp: createMcpServerOptions(),
-        },
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValueOnce({
-        content: [
-          {
-            type: 'tool_use',
-            id: 'toolu_first',
-            name: 'search_companies',
-            input: { query: 'solar' },
-          },
-          {
-            type: 'tool_use',
-            id: 'toolu_second',
-            name: 'search_companies',
-            input: { query: 'wind' },
-          },
-        ],
-        stop_reason: 'tool_use',
-        usage: { input_tokens: 10, output_tokens: 5, server_tool_use: null },
-      } as Anthropic.Messages.Message);
+      const provider = mcpProvider({ max_tool_calls: 1 });
+      reply(
+        message(
+          [
+            createSearchToolUse('solar', 'toolu_first'),
+            createSearchToolUse('wind', 'toolu_second'),
+          ],
+          'tool_use',
+        ),
+      );
 
       const result = await provider.callApi('Find clean energy companies');
 
       expect(result.error).toContain('Anthropic MCP tool execution exceeded max_tool_calls=1');
-      expect(mcpMocks.callTool).not.toHaveBeenCalled();
-      expect(result.cost).toBeGreaterThan(0);
+      expect(searchCompanies).not.toHaveBeenCalled();
+      expect(result.cost).toBeCloseTo(0.000105, 10);
     });
 
-    it('resumes a follow-up turn that pauses after an MCP tool call', async () => {
-      provider = createProvider('claude-sonnet-4-6', createMcpOptions());
-      mcpMocks.callTool.mockResolvedValueOnce({ content: 'Found Acme Solar.' });
-      const toolUseTurn = {
-        content: [createSearchToolUse('solar')],
-        stop_reason: 'tool_use',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as Anthropic.Messages.Message;
-      const pausedFollowUp = {
-        content: [{ type: 'server_tool_use', id: 'srvtoolu_news', name: 'web_search', input: {} }],
-        stop_reason: 'pause_turn',
-        usage: { input_tokens: 20, output_tokens: 3 },
-      } as unknown as Anthropic.Messages.Message;
-      const create = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce(toolUseTurn)
-        .mockResolvedValueOnce(pausedFollowUp)
-        .mockResolvedValueOnce({
-          content: [
-            { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_news', content: [] },
-            { type: 'text', text: 'Acme Solar is expanding.' },
-          ],
-          stop_reason: 'end_turn',
-          usage: { input_tokens: 30, output_tokens: 6 },
-        } as unknown as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('Find solar companies in the news');
-
-      expect(create).toHaveBeenCalledTimes(3);
-      const resume = create.mock.calls[2][0] as Anthropic.Messages.MessageCreateParams;
-      expect(resume.messages.slice(-3)).toEqual([
-        { role: 'assistant', content: toolUseTurn.content },
-        {
-          role: 'user',
-          content: [
-            { type: 'tool_result', tool_use_id: 'toolu_search', content: 'Found Acme Solar.' },
-          ],
-        },
-        { role: 'assistant', content: pausedFollowUp.content },
-      ]);
-      expect(result.output).toContain('Acme Solar is expanding.');
-      expect(result.metadata?.toolCalls).toHaveLength(1);
-      expect(result.tokenUsage).toMatchObject({ prompt: 60, completion: 14, total: 74 });
-    });
-
-    it.each([
-      { stream: false, structured: false },
-      { stream: true, structured: false },
-      { stream: false, structured: true },
-      { stream: true, structured: true },
-    ])(
-      'retains paused files across an MCP handoff (stream: $stream, structured: $structured)',
-      async ({ stream, structured }) => {
-        enableCache();
-        provider = createProvider('claude-sonnet-4-6', {
-          config: {
-            stream,
-            mcp: { enabled: true, server: { command: 'npm', args: ['start'] } },
-            ...(structured && createAnswerOutputFormat()),
-          },
-        });
-        mcpMocks.callTool.mockResolvedValueOnce({ content: 'Found Acme Solar.' });
-        const fileReferences = [
-          { type: 'container_upload', file_id: 'file_paused' },
-          { type: 'bash_code_execution_output', file_id: 'file_resumed' },
-          { type: 'code_execution_output', file_id: 'file_final' },
-        ] as const;
-        const responses = [
-          {
-            content: [{ type: 'text', text: 'Preparing the report.' }, fileReferences[0]],
-            stop_reason: 'pause_turn',
-            usage: { input_tokens: 10, output_tokens: 5 },
-          },
-          {
-            content: [
-              {
-                type: 'bash_code_execution_tool_result',
-                tool_use_id: 'srvtoolu_report',
-                content: {
-                  type: 'bash_code_execution_result',
-                  stdout: '',
-                  stderr: '',
-                  return_code: 0,
-                  content: [fileReferences[1]],
-                },
-              },
-              createSearchToolUse('solar'),
-            ],
-            stop_reason: 'tool_use',
-            usage: { input_tokens: 20, output_tokens: 5 },
-          },
-          {
-            content: [
-              {
-                type: 'code_execution_tool_result',
-                tool_use_id: 'srvtoolu_summary',
-                content: {
-                  type: 'code_execution_result',
-                  stdout: '',
-                  stderr: '',
-                  return_code: 0,
-                  content: [fileReferences[2]],
-                },
-              },
-              { type: 'text', text: structured ? '{"answer":"solar"}' : 'Solar report ready.' },
-            ],
-            stop_reason: 'end_turn',
-            usage: { input_tokens: 30, output_tokens: 5 },
-          },
-        ] as Anthropic.Messages.Message[];
-        const create = vi.spyOn(provider.anthropic.messages, 'create');
-        const streamed = vi.spyOn(provider.anthropic.messages, 'stream');
-        for (const response of responses) {
-          if (stream) {
-            streamed.mockReturnValueOnce({
-              finalMessage: vi.fn().mockResolvedValue(response),
-            } as unknown as ReturnType<typeof provider.anthropic.messages.stream>);
-          } else {
-            create.mockResolvedValueOnce(response);
-          }
-        }
-
-        const result = await provider.callApi('Create a solar report');
-
-        expect(result.output).toEqual(
-          structured
-            ? { answer: 'solar' }
-            : `${JSON.stringify(fileReferences[2])}\n\nSolar report ready.`,
+    it.each([true, false])(
+      'retains paused files across an MCP handoff (structured: %s)',
+      async (structured) => {
+        const provider = mcpProvider(
+          { stream: structured, output_format: structured ? statusFormat : undefined },
+          'claude-sonnet-5-5',
         );
-        expect(result.metadata?.fileReferences).toEqual(fileReferences);
+        const progress = { type: 'thinking', thinking: 'Preparing', signature: 'sig' };
+        const text = '{"status":"ready"}';
+        replyWithTurns(structured, [
+          message(
+            [progress, { type: 'text', text: 'Preparing the report.' }, upload],
+            'pause_turn',
+          ),
+          message([bashResult, createSearchToolUse('solar')], 'tool_use', 20),
+          message([pythonResult, { type: 'text', text }], 'end_turn', 30),
+        ]);
+        const result = await provider.callApi('Create a report');
+        const plain = [
+          'Thinking: Preparing\nSignature: sig',
+          ...pythonFiles.map((f) => JSON.stringify(f)),
+          text,
+        ];
+        expect(result.output).toEqual(structured ? { status: 'ready' } : plain.join('\n\n'));
+        expect(result.metadata?.fileReferences).toEqual([upload, ...bashFiles, ...pythonFiles]);
         expect(result.metadata?.toolCalls).toHaveLength(1);
         expect(result.tokenUsage).toMatchObject({ prompt: 60, completion: 15, total: 75 });
-        expect(result.cost).toBeCloseTo(0.000405, 10);
-        expect(result.cached).not.toBe(true);
-        expect(result.error).toBeUndefined();
-        expect(stream ? streamed : create).toHaveBeenCalledTimes(3);
+        expect(result.cost).toBeCloseTo(0.00027, 10);
       },
     );
 
     it.each([false, true])(
       'retains the latest container across paused and MCP turns with null containers (stream: %s)',
       async (stream) => {
-        provider = createProvider('claude-sonnet-4-6', {
-          config: {
-            stream,
-            mcp: { enabled: true, server: { command: 'npm', args: ['start'] } },
-          },
-        });
-        mcpMocks.callTool.mockResolvedValue({ content: 'Found Acme Solar.' });
+        const provider = mcpProvider({ stream });
+        const search = createSearchToolUse('solar');
+        const news = {
+          type: 'server_tool_use',
+          id: 'srvtoolu_news',
+          name: 'web_search',
+          input: {},
+        };
+        const start = { type: 'text', text: 'Preparing the search.' };
         const responses = [
+          { ...message([start], 'pause_turn'), container: { id: 'container_turn' } },
+          { ...message([search], 'tool_use'), container: null },
+          { ...message([news], 'pause_turn', 20, 3), container: { id: 'container_updated' } },
           {
-            content: [{ type: 'text', text: 'Preparing the search.' }],
-            container: { id: 'container_turn', expires_at: '2026-09-30T00:00:00Z', skills: null },
-            stop_reason: 'pause_turn',
-          },
-          {
-            content: [createSearchToolUse('solar')],
+            ...message(
+              [
+                { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_news', content: [] },
+                createSearchToolUse('Acme Solar', 'toolu_details'),
+              ],
+              'tool_use',
+              30,
+              6,
+            ),
             container: null,
-            stop_reason: 'tool_use',
           },
-          {
-            content: [{ type: 'text', text: 'Checking the results.' }],
-            container: {
-              id: 'container_updated',
-              expires_at: '2026-09-30T00:00:00Z',
-              skills: null,
-            },
-            stop_reason: 'pause_turn',
-          },
-          {
-            content: [
-              {
-                type: 'tool_use',
-                id: 'toolu_details',
-                name: 'search_companies',
-                input: { query: 'Acme Solar' },
-              },
-            ],
-            container: null,
-            stop_reason: 'tool_use',
-          },
-          {
-            content: [{ type: 'text', text: 'Acme Solar is a match.' }],
-            container: null,
-            stop_reason: 'end_turn',
-          },
-        ].map((response) => ({
-          ...response,
-          usage: { input_tokens: 10, output_tokens: 5 },
-        })) as Anthropic.Messages.Message[];
-        const create = vi.spyOn(provider.anthropic.messages, 'create');
-        const streamed = vi.spyOn(provider.anthropic.messages, 'stream');
-        for (const response of responses) {
-          if (stream) {
-            streamed.mockReturnValueOnce({
-              finalMessage: vi.fn().mockResolvedValue(response),
-            } as unknown as ReturnType<typeof provider.anthropic.messages.stream>);
-          } else {
-            create.mockResolvedValueOnce(response);
-          }
-        }
+          { ...textResponse('Acme Solar is a match.'), container: null },
+        ];
+        replyWithTurns(stream, responses);
 
         const result = await provider.callApi('Find solar companies');
 
-        const calls = stream ? streamed.mock.calls : create.mock.calls;
-        expect(calls.map(([params]) => params.container)).toEqual([
+        const calls = await bodies();
+        expect(calls[3].messages.slice(-3)).toEqual([
+          { role: 'assistant', content: [start, search] },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'toolu_search',
+                content: expect.stringContaining('solar'),
+              },
+            ],
+          },
+          { role: 'assistant', content: [news] },
+        ]);
+        expect(result.metadata?.toolCalls).toHaveLength(2);
+        expect(result.tokenUsage).toMatchObject({ prompt: 80, completion: 24, total: 104 });
+        expect(calls.map((params) => params.container)).toEqual([
           undefined,
           'container_turn',
           'container_turn',
           'container_updated',
           'container_updated',
         ]);
-        expect(mcpMocks.callTool).toHaveBeenCalledTimes(2);
+        expect(searchCompanies).toHaveBeenCalledTimes(2);
         expect(result.output).toBe('Acme Solar is a match.');
         expect(result.error).toBeUndefined();
       },
     );
-
-    it('continues MCP tool execution through the streaming path', async () => {
-      provider = createProvider('claude-sonnet-4-6', {
-        config: {
-          stream: true,
-          mcp: createMcpServerOptions(),
-        },
-      });
-
-      mcpMocks.callTool.mockResolvedValueOnce({
-        content: 'Found Acme Solar.',
-      });
-
-      const streamSpy = vi
-        .spyOn(provider.anthropic.messages, 'stream')
-        .mockResolvedValueOnce({
-          finalMessage: vi.fn().mockResolvedValue({
-            content: [
-              {
-                type: 'tool_use',
-                id: 'toolu_stream',
-                name: 'search_companies',
-                input: { query: 'solar' },
-              },
-            ],
-            stop_reason: 'tool_use',
-            usage: { input_tokens: 10, output_tokens: 5, server_tool_use: null },
-          } as Anthropic.Messages.Message),
-        } as any)
-        .mockResolvedValueOnce({
-          finalMessage: vi.fn().mockResolvedValue({
-            content: [{ type: 'text', text: 'Acme Solar is a match.' }],
-            stop_reason: 'end_turn',
-            usage: { input_tokens: 7, output_tokens: 4, server_tool_use: null },
-          } as Anthropic.Messages.Message),
-        } as any);
-
-      const result = await provider.callApi('Find solar companies');
-
-      expect(result.output).toBe('Acme Solar is a match.');
-      expect(streamSpy).toHaveBeenCalledTimes(2);
-      const secondRequest = streamSpy.mock.calls[1][0] as Anthropic.Messages.MessageCreateParams;
-      expect(secondRequest.messages.slice(-1)).toEqual([
-        {
-          role: 'user',
-          content: [
-            {
-              type: 'tool_result',
-              tool_use_id: 'toolu_stream',
-              content: 'Found Acme Solar.',
-            },
-          ],
-        },
-      ]);
-    });
-
-    describe('streamed tool argument parsing', () => {
-      const createStreamResponse = (fragments?: string[]) => {
-        const events = [
-          {
-            type: 'message_start',
-            message: {
-              id: 'msg_stream',
-              type: 'message',
-              role: 'assistant',
-              model: 'claude-sonnet-4-6',
-              content: [],
-              stop_reason: null,
-              stop_sequence: null,
-              usage: { input_tokens: 10, output_tokens: 0 },
-            },
-          },
-          {
-            type: 'content_block_start',
-            index: 0,
-            content_block: fragments
-              ? { type: 'tool_use', id: 'toolu_json', name: 'search_companies', input: {} }
-              : { type: 'text', text: '' },
-          },
-          ...(fragments
-            ? fragments.map((partial_json) => ({
-                type: 'content_block_delta',
-                index: 0,
-                delta: { type: 'input_json_delta', partial_json },
-              }))
-            : [
-                {
-                  type: 'content_block_delta',
-                  index: 0,
-                  delta: { type: 'text_delta', text: 'Final answer' },
-                },
-              ]),
-          { type: 'content_block_stop', index: 0 },
-          {
-            type: 'message_delta',
-            delta: { stop_reason: fragments ? 'tool_use' : 'end_turn', stop_sequence: null },
-            usage: { output_tokens: 5 },
-          },
-          { type: 'message_stop' },
-        ];
-        return new Response(
-          events
-            .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
-            .join(''),
-          { headers: { 'Content-Type': 'text/event-stream' } },
-        );
-      };
-
-      beforeEach(() => {
-        provider = createProvider('claude-sonnet-4-6', {
-          config: { stream: true, mcp: createMcpServerOptions() },
-        });
-        mcpMocks.callTool.mockResolvedValue({ content: 'Found Acme Solar.' });
-      });
-
-      it('assembles streamed JSON before dispatching an MCP tool and continuing the conversation', async () => {
-        const fetch = vi
-          .fn<typeof globalThis.fetch>()
-          .mockResolvedValueOnce(createStreamResponse(['{"query":', '"clean ', 'energy"}']))
-          .mockResolvedValueOnce(createStreamResponse());
-        // Keep the SDK's SSE decoder and tool-input parser on the real provider path.
-        provider.anthropic = provider.anthropic.withOptions({ fetch, maxRetries: 0 });
-
-        const result = await provider.callApi('Find clean energy companies');
-
-        expect(result.error).toBeUndefined();
-        expect(result.output).toBe('Final answer');
-        expect(fetch).toHaveBeenCalledTimes(2);
-        expect(mcpMocks.callTool).toHaveBeenCalledExactlyOnceWith('search_companies', {
-          query: 'clean energy',
-        });
-        const continuation = JSON.parse(String(fetch.mock.calls[1][1]?.body));
-        expect(continuation.messages.at(-1)).toEqual({
-          role: 'user',
-          content: [
-            { type: 'tool_result', tool_use_id: 'toolu_json', content: 'Found Acme Solar.' },
-          ],
-        });
-        expect(result.metadata?.toolCalls).toEqual([
-          {
-            id: 'toolu_json',
-            name: 'search_companies',
-            input: { query: 'clean energy' },
-            output: 'Found Acme Solar.',
-            is_error: false,
-          },
-        ]);
-      });
-
-      it.each([
-        ['adjacent numbers', '{"query": 12 3}'],
-        ['a JavaScript comment', '{"query": /* ignored */ "clean energy"}'],
-      ])('rejects streamed tool JSON containing %s before MCP dispatch', async (_label, json) => {
-        const fetch = vi
-          .fn<typeof globalThis.fetch>()
-          .mockResolvedValue(createStreamResponse([json]));
-        provider.anthropic = provider.anthropic.withOptions({ fetch, maxRetries: 0 });
-
-        const result = await provider.callApi('Find clean energy companies');
-
-        expect(result.error).toMatch(/^API call error: .*JSON/s);
-        expect(result.output).toBeUndefined();
-        expect(mcpMocks.callTool).not.toHaveBeenCalled();
-        expect(fetch).toHaveBeenCalledTimes(1);
-        expect(result.metadata?.toolCalls).toBeUndefined();
-      });
-    });
-
-    it('returns a streaming error once further MCP execution exceeds max_tool_calls', async () => {
-      provider = createProvider('claude-sonnet-4-6', {
-        config: {
-          max_tool_calls: 1,
-          stream: true,
-          mcp: createMcpServerOptions(),
-        },
-      });
-
-      mcpMocks.callTool.mockResolvedValue({
-        content: 'Still needs another lookup.',
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'stream')
-        .mockResolvedValueOnce({
-          finalMessage: vi.fn().mockResolvedValue({
-            content: [
-              {
-                type: 'tool_use',
-                id: 'toolu_stream_first',
-                name: 'search_companies',
-                input: { query: 'solar' },
-              },
-            ],
-            stop_reason: 'tool_use',
-            usage: { input_tokens: 10, output_tokens: 5, server_tool_use: null },
-          } as Anthropic.Messages.Message),
-        } as any)
-        .mockResolvedValueOnce({
-          finalMessage: vi.fn().mockResolvedValue({
-            content: [
-              {
-                type: 'tool_use',
-                id: 'toolu_stream_second',
-                name: 'search_companies',
-                input: { query: 'wind' },
-              },
-            ],
-            stop_reason: 'tool_use',
-            usage: { input_tokens: 8, output_tokens: 4, server_tool_use: null },
-          } as Anthropic.Messages.Message),
-        } as any);
-
-      const result = await provider.callApi('Find clean energy companies');
-
-      expect(result.error).toContain('Anthropic MCP tool execution exceeded max_tool_calls=1');
-      expect(mcpMocks.callTool).toHaveBeenCalledTimes(1);
-      expect(result.tokenUsage).toMatchObject({
-        prompt: 18,
-        completion: 9,
-        total: 27,
-      });
-      expect(result.cost).toBeGreaterThan(0);
-    });
   });
 
   describe('pause_turn continuation', () => {
-    const pausedTurn: Anthropic.Messages.Message = {
-      id: 'msg_paused',
-      model: 'claude-sonnet-4-6',
-      type: 'message',
-      role: 'assistant',
-      container: null,
-      diagnostics: null,
-      stop_details: null,
-      stop_sequence: null,
-      content: [
-        { type: 'text', text: 'Searching for sources.', citations: null },
+    const pausedTurn = message(
+      [
+        { type: 'text', text: 'Searching for sources.' },
         {
           type: 'server_tool_use',
           id: 'srvtoolu_1',
@@ -2085,62 +1239,49 @@ describe('AnthropicMessagesProvider', () => {
           caller: { type: 'direct' },
         },
       ],
-      stop_reason: 'pause_turn',
-      usage: {
-        input_tokens: 1000,
-        output_tokens: 100,
-        cache_creation: null,
-        cache_creation_input_tokens: null,
-        cache_read_input_tokens: null,
-        inference_geo: null,
-        output_tokens_details: null,
-        server_tool_use: null,
-        service_tier: null,
-        speed: null,
-      },
-    };
-    const finishedTurn: Anthropic.Messages.Message = {
-      ...pausedTurn,
-      id: 'msg_finished',
-      content: [
+      'pause_turn',
+      1000,
+      100,
+    );
+    const finishedTurn = message(
+      [
         {
           type: 'web_search_tool_result',
           tool_use_id: 'srvtoolu_1',
           content: [],
           caller: { type: 'direct' },
         },
-        { type: 'text', text: 'Solar leads new capacity.', citations: null },
+        { type: 'text', text: 'Solar leads new capacity.' },
       ],
-      stop_reason: 'end_turn',
-      usage: { ...pausedTurn.usage, input_tokens: 1500, output_tokens: 200 },
-    };
+      'end_turn',
+      1500,
+      200,
+    );
 
-    it('resumes a paused turn and reports the whole turn', async () => {
-      provider = createProvider('claude-sonnet-4-6', {
-        config: { tools: [{ type: 'web_search_20260209', name: 'web_search' }] },
-      });
-      const create = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce(pausedTurn)
-        .mockResolvedValueOnce(finishedTurn);
+    it.each([false, true])(
+      'resumes a paused turn and reports the whole turn (stream: %s)',
+      async (stream) => {
+        const provider = createProvider('claude-sonnet-4-6', {
+          config: { stream, tools: [{ type: 'web_search_20260209', name: 'web_search' }] },
+        });
+        replyWithTurns(stream, [pausedTurn, finishedTurn]);
 
-      const result = await provider.callApi('What leads new power capacity?');
+        const result = await provider.callApi('What leads new power capacity?');
 
-      expect(create).toHaveBeenCalledTimes(2);
-      const [request, resume] = create.mock.calls.map(
-        ([params]) => params as Anthropic.Messages.MessageCreateParams,
-      );
-      expect(resume).toEqual({
-        ...request,
-        messages: [...request.messages, { role: 'assistant', content: pausedTurn.content }],
-      });
-      expect(result.output).toContain('Searching for sources.');
-      expect(result.output).toContain('Solar leads new capacity.');
-      expect(result.finishReason).toBe('stop');
-      expect(result.tokenUsage).toMatchObject({ prompt: 2500, completion: 300, total: 2800 });
-      // $3/$15 per MTok: 1000 in + 100 out, then 1500 in + 200 out.
-      expect(result.cost).toBeCloseTo(0.012, 10);
-    });
+        expect(http).toHaveBeenCalledTimes(2);
+        const [request, resume] = await bodies();
+        expect(resume).toEqual({
+          ...request,
+          messages: [...request.messages, { role: 'assistant', content: pausedTurn.content }],
+        });
+        expect(result.output).toContain('Searching for sources.');
+        expect(result.output).toContain('Solar leads new capacity.');
+        expect(result.finishReason).toBe('stop');
+        expect(result.tokenUsage).toMatchObject({ prompt: 2500, completion: 300, total: 2800 });
+        // $3/$15 per MTok: 1000 in + 100 out, then 1500 in + 200 out.
+        expect(result.cost).toBeCloseTo(0.012, 10);
+      },
+    );
 
     it.each([
       ['names the paused container', undefined, 'container_paused'],
@@ -2159,45 +1300,45 @@ describe('AnthropicMessagesProvider', () => {
         },
       ],
     ])('%s when resuming', async (_name, requested, expected) => {
-      provider = createProvider('claude-sonnet-4-6', {
+      const provider = createProvider('claude-sonnet-4-6', {
         config: { extra_body: requested ? { container: requested } : {} },
       });
-      const create = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce({
+      reply(
+        {
           ...pausedTurn,
           container: { id: 'container_paused', expires_at: '2026-09-30T00:00:00Z', skills: null },
-        })
-        .mockResolvedValueOnce(pausedTurn)
-        .mockResolvedValueOnce(finishedTurn);
+        },
+        pausedTurn,
+        finishedTurn,
+      );
 
       await provider.callApi('Build the spreadsheet');
 
-      expect(create).toHaveBeenCalledTimes(3);
-      expect(create.mock.calls.slice(1).map(([params]) => params.container)).toEqual([
+      expect(http).toHaveBeenCalledTimes(3);
+      expect((await bodies()).slice(1).map((params) => params.container)).toEqual([
         expected,
         expected,
       ]);
     });
 
     it('stops resuming after five pauses and keeps the partial turn', async () => {
-      provider = createProvider('claude-sonnet-4-6');
+      const provider = createProvider();
       const warnSpy = vi.spyOn(logger, 'warn');
-      const create = vi.spyOn(provider.anthropic.messages, 'create');
+
       for (const n of [1, 2, 3, 4, 5, 6]) {
-        create.mockResolvedValueOnce({
+        reply({
           content: [
             { type: 'server_tool_use', id: `srvtoolu_${n}`, name: 'web_search', input: {} },
           ],
           stop_reason: 'pause_turn',
           usage: { input_tokens: 10, output_tokens: 1 },
-        } as unknown as Anthropic.Messages.Message);
+        });
       }
 
       const result = await provider.callApi('Research everything');
 
-      expect(create).toHaveBeenCalledTimes(6);
-      const lastRequest = create.mock.calls[5][0] as Anthropic.Messages.MessageCreateParams;
+      expect(http).toHaveBeenCalledTimes(6);
+      const lastRequest = await body(5);
       expect(lastRequest.messages.at(-1)).toEqual({
         role: 'assistant',
         content: [1, 2, 3, 4, 5].map((n) => expect.objectContaining({ id: `srvtoolu_${n}` })),
@@ -2209,47 +1350,58 @@ describe('AnthropicMessagesProvider', () => {
       expect(warnSpy).toHaveBeenCalledTimes(1);
     });
 
-    it('keeps the paused output when the resume request fails', async () => {
-      provider = createProvider('claude-sonnet-4-6');
-      const warnSpy = vi.spyOn(logger, 'warn');
-      vi.spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce(pausedTurn)
-        .mockRejectedValueOnce(new Error('400 The conversation must end with a user message.'));
+    it.each([true, false])(
+      'retains paused tool steps and retries on the next call (showThinking: %s)',
+      async (showThinking) => {
+        const provider = createProvider('claude-sonnet-4-6', { config: { showThinking } });
+        const warn = vi.spyOn(logger, 'warn');
+        const pending = [
+          pausedTurn.content[1],
+          { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_1', content: [] },
+        ];
+        reply(
+          { ...pausedTurn, content: [pausedTurn.content[0], ...pending] },
+          rejection('The conversation must end with a user message.'),
+          finishedTurn,
+        );
+        const ask = () => provider.callApi('Research solar capacity');
+        const partial = await ask();
+        expect(partial.error).toBeUndefined();
+        expect(partial.output).toBe(
+          ['Searching for sources.', ...pending.map((block) => JSON.stringify(block))].join('\n\n'),
+        );
+        expect(partial.finishReason).toBe('pause_turn');
+        expect(partial.tokenUsage).toMatchObject({ prompt: 1000, completion: 100, total: 1100 });
+        expect(partial.cost).toBeCloseTo(0.0045, 10);
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringMatching(
+            /Could not resume.*incomplete.*400.*conversation must end with a user message/,
+          ),
+        );
 
-      const result = await provider.callApi('What leads new power capacity?');
+        const retried = await ask();
+        expect(retried.cached).not.toBe(true);
+        expect(retried.output).toBe('Solar leads new capacity.');
+        expect(http).toHaveBeenCalledTimes(3);
+      },
+    );
 
-      expect(result.error).toBeUndefined();
-      expect(result.output).toContain('Searching for sources.');
-      expect(result.finishReason).toBe('pause_turn');
-      expect(result.tokenUsage).toMatchObject({ prompt: 1000, completion: 100, total: 1100 });
-      expect(result.cost).toBeCloseTo(0.0045, 10);
-      expect(warnSpy).toHaveBeenCalledWith(
-        'Could not resume a paused Claude turn, so the output may be incomplete: 400 The conversation must end with a user message.',
+    it('includes each Sonnet 5.5 thinking block once when progress repeats across a pause', async () => {
+      const thinking = { type: 'thinking', thinking: 'Searching', signature: 'sig' };
+      reply(
+        { ...pausedTurn, content: [thinking, pausedTurn.content[1]] },
+        { ...finishedTurn, content: [thinking, { type: 'text', text: 'Done' }] },
       );
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-    });
-
-    it('retries an incomplete turn instead of serving its partial output from cache', async () => {
-      enableCache();
-      provider = createProvider('claude-sonnet-4-6');
-      const create = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce(pausedTurn)
-        .mockRejectedValueOnce(new Error('Connection lost'))
-        .mockResolvedValueOnce(finishedTurn);
-
-      const partial = await provider.callApi('Research solar capacity');
-      const retried = await provider.callApi('Research solar capacity');
-
-      expect(partial.finishReason).toBe('pause_turn');
-      expect(retried.cached).not.toBe(true);
-      expect(retried.output).toBe('Solar leads new capacity.');
-      expect(create).toHaveBeenCalledTimes(3);
+      const provider = createProvider('claude-sonnet-5-5');
+      const expected =
+        'Thinking: Searching\nSignature: sig\n\nThinking: Searching\nSignature: sig\n\nDone';
+      const result = await provider.callApi('Research');
+      expect(result.output).toBe(expected);
     });
 
     it('does not start an already cancelled turn', async () => {
-      provider = createProvider('claude-sonnet-4-6');
-      const create = vi.spyOn(provider.anthropic.messages, 'create');
+      const provider = createProvider();
+
       const controller = new AbortController();
       controller.abort();
 
@@ -2258,46 +1410,37 @@ describe('AnthropicMessagesProvider', () => {
       });
 
       expect(result.error).toBe('Operation aborted');
-      expect(create).not.toHaveBeenCalled();
+      expect(http).not.toHaveBeenCalled();
     });
 
-    it('ignores incomplete turns cached before automatic resumption was supported', async () => {
-      enableCache();
-      provider = createProvider('claude-sonnet-4-6');
-      const prompt = 'Research solar capacity';
-      const cache = await getCache();
-      await cache.set(
-        anthropicMessagesCacheKey('claude-sonnet-4-6', {
-          model: 'claude-sonnet-4-6',
-          max_tokens: 1024,
-          messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
-          stream: false,
-          temperature: 0,
-        }),
-        JSON.stringify(pausedTurn),
+    it('replaces a cached pause from before automatic resumption with a complete reply', async () => {
+      const provider = createProvider('claude-sonnet-4-6', { label: 'legacy' });
+      await getCache().set(
+        legacySearchKey,
+        '{"stop_reason":"pause_turn","content":[{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{"query":"solar"}}],"usage":{"input_tokens":33,"output_tokens":10}}',
       );
-      const create = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce(finishedTurn);
+      reply(finishedTurn);
 
-      const result = await provider.callApi(prompt);
-
+      const result = await provider.callApi('Search');
       expect(result.cached).not.toBe(true);
       expect(result.output).toBe('Solar leads new capacity.');
-      expect(create).toHaveBeenCalledTimes(1);
+      expect(await provider.callApi('Search')).toMatchObject({
+        output: 'Solar leads new capacity.',
+        cached: true,
+      });
+      expect(http).toHaveBeenCalledTimes(1);
     });
 
     it('does not resume or cache a turn cancelled after its first response', async () => {
       enableCache();
-      provider = createProvider('claude-sonnet-4-6');
+      const provider = createProvider();
       const controller = new AbortController();
-      const create = vi.spyOn(provider.anthropic.messages, 'create');
-      create.mockImplementationOnce((_params, options) => {
-        expect(options?.signal).toBe(controller.signal);
-        controller.abort(new Error('Evaluation cancelled'));
-        return Promise.resolve(pausedTurn) as ReturnType<typeof provider.anthropic.messages.create>;
+
+      http.mockImplementationOnce(async () => {
+        controller.abort('Evaluation cancelled');
+        return Response.json(pausedTurn);
       });
-      create.mockResolvedValueOnce(finishedTurn);
+      reply(finishedTurn);
 
       const cancelled = await provider.callApi('Research solar capacity', undefined, {
         abortSignal: controller.signal,
@@ -2306,203 +1449,118 @@ describe('AnthropicMessagesProvider', () => {
       expect(cancelled.output).toBeUndefined();
       expect(cancelled.tokenUsage).toMatchObject({ prompt: 1000, completion: 100, total: 1100 });
       expect(cancelled.cost).toBeCloseTo(0.0045, 10);
-      expect(create).toHaveBeenCalledTimes(1);
+      expect(http).toHaveBeenCalledTimes(1);
 
       const retried = await provider.callApi('Research solar capacity');
       expect(retried.cached).not.toBe(true);
       expect(retried.output).toBe('Solar leads new capacity.');
-      expect(create).toHaveBeenCalledTimes(2);
+      expect(http).toHaveBeenCalledTimes(2);
     });
 
-    it('passes cancellation to an active resume instead of returning a partial success', async () => {
-      enableCache();
-      provider = createProvider('claude-sonnet-4-6');
-      const controller = new AbortController();
-      const warn = vi.spyOn(logger, 'warn');
-      const create = vi.spyOn(provider.anthropic.messages, 'create');
-      create
-        .mockResolvedValueOnce(pausedTurn)
-        .mockResolvedValueOnce({
-          ...pausedTurn,
-          usage: {
-            ...pausedTurn.usage,
-            input_tokens: 400,
-            output_tokens: 40,
-            cache_read_input_tokens: 300,
-            cache_creation_input_tokens: 200,
-          },
-        })
-        .mockImplementationOnce((_params, options) => {
-          expect(options?.signal).toBe(controller.signal);
-          controller.abort(new Error('Resume cancelled'));
-          return Promise.reject(controller.signal.reason) as ReturnType<
-            typeof provider.anthropic.messages.create
-          >;
-        })
-        .mockResolvedValueOnce(finishedTurn);
+    it.each([false, true])(
+      'aborts an active resume and bills completed work (stream: %s)',
+      async (stream) => {
+        const provider = createProvider('claude-sonnet-4-6', { config: { stream } });
+        const controller = new AbortController();
+        const warn = vi.spyOn(logger, 'warn');
 
-      const result = await provider.callApi('Research solar capacity', undefined, {
-        abortSignal: controller.signal,
-      });
-
-      expect(result.error).toContain('Resume cancelled');
-      expect(result.output).toBeUndefined();
-      expect(result.tokenUsage).toMatchObject({
-        prompt: 1900,
-        completion: 140,
-        total: 2040,
-        completionDetails: { cacheReadInputTokens: 300, cacheCreationInputTokens: 200 },
-      });
-      expect(result.cost).toBeCloseTo(0.00714, 10);
-      expect(create).toHaveBeenCalledTimes(3);
-      expect(warn).not.toHaveBeenCalled();
-
-      const retried = await provider.callApi('Research solar capacity');
-      expect(retried.cached).not.toBe(true);
-      expect(retried.output).toBe('Solar leads new capacity.');
-      expect(create).toHaveBeenCalledTimes(4);
-    });
-
-    it('retains completed request usage when a streamed resume is cancelled', async () => {
-      provider = createProvider('claude-sonnet-4-6', { config: { stream: true } });
-      const controller = new AbortController();
-      const stream = vi
-        .spyOn(provider.anthropic.messages, 'stream')
-        .mockReturnValueOnce({
-          finalMessage: vi.fn().mockResolvedValue(pausedTurn),
-        } as unknown as ReturnType<typeof provider.anthropic.messages.stream>)
-        .mockImplementationOnce((_params, options) => {
-          expect(options?.signal).toBe(controller.signal);
-          return {
-            finalMessage: async () => {
-              controller.abort(new Error('Stream cancelled'));
-              throw controller.signal.reason;
+        replyWithTurns(stream, [
+          pausedTurn,
+          {
+            ...pausedTurn,
+            usage: {
+              input_tokens: 400,
+              output_tokens: 40,
+              cache_read_input_tokens: 300,
+              cache_creation_input_tokens: 200,
             },
-          } as unknown as ReturnType<typeof provider.anthropic.messages.stream>;
+          },
+        ]);
+        http.mockImplementationOnce(async (request) => {
+          controller.abort(new Error('Resume cancelled'));
+          request.signal.throwIfAborted();
+          return stream ? streamed(finishedTurn) : Response.json(finishedTurn);
+        });
+        replyWithTurns(stream, [finishedTurn]);
+
+        const result = await provider.callApi('Research solar capacity', undefined, {
+          abortSignal: controller.signal,
         });
 
-      const result = await provider.callApi('Research solar capacity', undefined, {
-        abortSignal: controller.signal,
-      });
+        expect(http.mock.calls[2][0].signal.aborted).toBe(true);
+        expect(result.error).toContain('Resume cancelled');
+        expect(result.output).toBeUndefined();
+        expect(result.tokenUsage).toMatchObject({
+          prompt: 1900,
+          completion: 140,
+          total: 2040,
+          completionDetails: { cacheReadInputTokens: 300, cacheCreationInputTokens: 200 },
+        });
+        expect(result.cost).toBeCloseTo(0.00714, 10);
+        expect(http).toHaveBeenCalledTimes(3);
+        expect(warn).not.toHaveBeenCalled();
 
-      expect(result.error).toContain('Stream cancelled');
-      expect(result.output).toBeUndefined();
-      expect(result.tokenUsage).toMatchObject({ prompt: 1000, completion: 100, total: 1100 });
-      expect(result.cost).toBeCloseTo(0.0045, 10);
-      expect(stream).toHaveBeenCalledTimes(2);
-    });
+        const retried = await provider.callApi('Research solar capacity');
+        expect(retried.cached).not.toBe(true);
+        expect(retried.output).toBe('Solar leads new capacity.');
+        expect(http).toHaveBeenCalledTimes(4);
+      },
+    );
 
     it('parses only the final JSON while retaining files from the whole resumed turn', async () => {
-      enableCache();
-      provider = createProvider('claude-sonnet-4-6', {
-        config: createAnswerOutputFormat(),
+      const provider = createProvider('claude-sonnet-4-6', {
+        config: { output_format: statusFormat },
       });
-      const fileReferences = [
-        { type: 'container_upload', file_id: 'file_paused' },
-        { type: 'code_execution_output', file_id: 'file_final' },
-      ] as const;
-      const create = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce({
-          ...pausedTurn,
-          content: [...pausedTurn.content, fileReferences[0]],
-        })
-        .mockResolvedValueOnce({
+      const fileReferences = [upload, ...pythonFiles];
+      reply(
+        { ...pausedTurn, content: [...pausedTurn.content, upload] },
+        {
           ...finishedTurn,
-          content: [
-            {
-              type: 'code_execution_tool_result',
-              tool_use_id: 'srvtoolu_report',
-              content: {
-                type: 'code_execution_result',
-                stdout: 'Execution log',
-                stderr: '',
-                return_code: 0,
-                content: [fileReferences[1]],
-              },
-            },
-            { type: 'text', text: '{"answer":"solar"}', citations: null },
-          ],
-        });
+          content: [pythonResult, { type: 'text', text: '{"status":"ready"}' }],
+        },
+      );
 
       const fresh = await provider.callApi('Create a solar report');
       const cached = await provider.callApi('Create a solar report');
 
       for (const result of [fresh, cached]) {
-        expect(result.output).toEqual({ answer: 'solar' });
+        expect(result.output).toEqual({ status: 'ready' });
         expect(result.metadata?.fileReferences).toEqual(fileReferences);
         expect(result.cost).toBeCloseTo(0.012, 10);
       }
       expect(cached.cached).toBe(true);
-      expect(create).toHaveBeenCalledTimes(2);
+      expect(http).toHaveBeenCalledTimes(2);
     });
 
     it('prices a cached resumed turn per request, like the fresh call', async () => {
-      provider = createProvider('claude-opus-5-5');
-      const create = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce(pausedTurn)
-        .mockResolvedValueOnce({
-          content: [],
-          model: 'claude-opus-5-5',
-          stop_reason: 'refusal',
-          stop_details: { type: 'refusal', category: 'cyber', explanation: null },
-          usage: { input_tokens: 2000, output_tokens: 0 },
-        } as unknown as Anthropic.Messages.Message);
+      const provider = createProvider('claude-opus-5-5');
+      reply(pausedTurn, {
+        content: [],
+        model: 'claude-opus-5-5',
+        stop_reason: 'refusal',
+        stop_details: { type: 'refusal', category: 'cyber', explanation: null },
+        usage: { input_tokens: 2000, output_tokens: 0 },
+      });
 
       const fresh = await provider.callApi('Research the exploit');
       const cached = await provider.callApi('Research the exploit');
 
-      expect(create).toHaveBeenCalledTimes(2);
+      expect(http).toHaveBeenCalledTimes(2);
       expect(cached.cached).toBe(true);
       // Only the paused request is billed: the API doesn't charge a cyber refusal before output.
       expect(fresh.cost).toBeCloseTo(0.006, 10);
       expect(cached.cost).toBeCloseTo(0.006, 10);
     });
-
-    it('resumes a paused turn through the streaming path', async () => {
-      provider = createProvider('claude-sonnet-4-6', { config: { stream: true } });
-      const stream = vi
-        .spyOn(provider.anthropic.messages, 'stream')
-        .mockResolvedValueOnce({ finalMessage: vi.fn().mockResolvedValue(pausedTurn) } as any)
-        .mockResolvedValueOnce({ finalMessage: vi.fn().mockResolvedValue(finishedTurn) } as any);
-
-      const result = await provider.callApi('What leads new power capacity?');
-
-      expect(stream).toHaveBeenCalledTimes(2);
-      const resume = stream.mock.calls[1][0] as Anthropic.Messages.MessageCreateParams;
-      expect(resume.messages.at(-1)).toEqual({ role: 'assistant', content: pausedTurn.content });
-      expect(result.output).toContain('Solar leads new capacity.');
-      expect(result.finishReason).toBe('stop');
-      expect(result.tokenUsage).toMatchObject({ prompt: 2500, completion: 300, total: 2800 });
-    });
   });
 
-  describe('cleanup', () => {
-    it('should handle cleanup when MCP is not enabled', async () => {
-      provider = createProvider('claude-sonnet-4-6', {
-        config: {
-          mcp: {
-            enabled: false,
-          },
-        },
-      });
-
-      await provider.cleanup();
-
-      expect(mockMCPClient).toBeUndefined();
-    });
-
-    it('should handle cleanup errors gracefully', async () => {
-      provider = createProvider('claude-sonnet-4-6', createMcpOptions());
-
-      const client = mockMCPClient;
-      expect(client).toBeDefined();
-
-      client!.cleanup.mockRejectedValueOnce(new Error('Cleanup failed'));
-
-      await expect(provider.cleanup()).rejects.toThrow('Cleanup failed');
-    });
+  it('sends the prompt only when a failing MCP server is disabled', async () => {
+    vi.spyOn(InMemoryTransport.prototype, 'start').mockRejectedValue(new Error('Server offline'));
+    const provider = mcpProvider({ mcp: { ...createMcpServerOptions(), enabled: false } });
+    expect((await provider.callApi('Hello')).output).toBe('ok');
+    await provider.cleanup();
+    expect(servers).toHaveLength(0);
+    await expect(mcpProvider().callApi('Hello')).rejects.toThrow('Server offline');
+    expect(http).toHaveBeenCalledOnce();
   });
 
   describe('Structured Outputs - output_format', () => {
