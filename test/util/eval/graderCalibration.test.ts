@@ -231,6 +231,127 @@ describe('calculateGraderCalibration', () => {
     expect(summary!.brierScore).toBeCloseTo(0.4);
   });
 
+  it('scores a classifier inside a flattened component group exactly once', async () => {
+    // A custom grader can return a nested component group holding the
+    // classifier. testResult() flattens that group the same way it
+    // flattens an assert-set child: the parent list holds the grader
+    // result and a shallow copy of the group, and the copy still carries
+    // the classifier child. The copy of the group is a duplicate
+    // occurrence, not a second evaluation: one correct nested classifier
+    // plus one incorrect top-level classifier is 1 / 2 accurate, not
+    // 2 / 3. In memory the shared child reference hides the double
+    // count, so the persisted shape (a JSON round trip) is the case
+    // that proves it.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+
+    const graderResult: GradingResult = {
+      pass: true,
+      score: 1,
+      reason: 'grader ok',
+      assertion: { type: 'javascript', value: 'return { pass: true };' },
+      componentResults: [
+        {
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1)],
+        },
+      ],
+    };
+
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: graderResult });
+    parent.addResult({
+      index: 1,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const parentResult = await parent.testResult();
+
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+      // Brier = (0.08 + 0.72) / 2 = 0.4.
+      expect(summary!.brierScore).toBeCloseTo(0.4);
+    }
+  });
+
+  it('keeps tied distributions with different key order as separate occurrences', async () => {
+    // Ties break on the distribution's key order, so two classifiers
+    // whose distributions hold the same scores in a different order can
+    // predict different labels. A standalone classifier that precedes an
+    // assert-set child must not be consumed as the child's flattened
+    // copy when their occurrence keys differ only by that order: the
+    // standalone predicts dog (wrong, expected cat) while the set child
+    // predicts cat (correct), so the summary is 1 / 2 accurate, not 1.
+    // Both grading results carry the fields the classifier matcher
+    // actually produces (src/matchers/classification.ts): the score is
+    // the expected class's probability, 0.5 for each, so both pass with
+    // the same reason, and only the distribution's key order differs.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+    ): GradingResult {
+      return {
+        pass: true,
+        score: 0.5,
+        reason: `Classification ${expected} has score 0.50 >= 0.5`,
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+
+    const set = new AssertionsResult({
+      parentAssertionSet: {
+        index: 0,
+        assertionSet: {
+          type: 'assert-set',
+          assert: [{ type: 'classifier', value: 'cat' }],
+        },
+      },
+    });
+    set.addResult({
+      index: 0,
+      result: classifierResult('cat', { cat: 0.5, dog: 0.5 }),
+    });
+    const setResult = await set.testResult();
+
+    const parent = new AssertionsResult({});
+    parent.addResult({
+      index: 0,
+      result: classifierResult('cat', { dog: 0.5, cat: 0.5 }),
+    });
+    parent.addResult({ index: 1, result: setResult });
+    const parentResult = await parent.testResult();
+
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+      // Each tied distribution scores Brier 0.5:
+      // (0.5 - 1)^2 + (0.5 - 0)^2 for the correct one, and the mirror
+      // image for the wrong one.
+      expect(summary!.brierScore).toBeCloseTo(0.5);
+    }
+  });
+
   it('scores two separate identical classifier assertions as two', () => {
     // Two assertion positions in one test case can carry the same
     // classifier, and a deterministic provider returns the same grading

@@ -98,23 +98,40 @@ function stableStringify(value: unknown, seen = new Set<object>()): string {
 }
 
 // A content key for one component result, built from the node's own
-// fields (its children excluded). AssertionsResult.testResult() flattens
+// fields and its whole subtree. AssertionsResult.testResult() flattens
 // nested component results, so a classifier inside an assert-set appears
 // twice in one tree: once as the assert-set's own child and once as a
 // shallow copy in the list that holds the assert-set. The copy shares
 // every field with the original, so this key matches the two occurrences.
 // The key is content based, not object identity: persisted results
 // round-trip through JSON, which breaks the shared references the
-// in-memory tree has.
-function classifierOccurrenceKey(component: GraderCalibrationGradingResult): string {
+// in-memory tree has. The subtree is part of the key because the copy of
+// a nested result carries the original's children: a node is only ever
+// skipped as a copy when the copy that replaces it scores the same
+// subtree. The classification distribution is serialized as its entries,
+// not as a sorted map: scoreComponent() breaks ties on the first label
+// in the distribution's key order, so two distributions with the same
+// scores in a different order predict different labels and must not
+// share a key.
+function componentOccurrenceKey(component: GraderCalibrationGradingResult): string {
+  const classification = component.metadata?.classification;
   return stableStringify({
     assertion: component.assertion,
-    metadata: component.metadata,
+    metadata:
+      component.metadata === undefined
+        ? undefined
+        : {
+            ...component.metadata,
+            ...(classification !== undefined && {
+              classification: Object.entries(classification),
+            }),
+          },
     pass: component.pass,
     score: component.score,
     reason: component.reason,
     tokensUsed: component.tokensUsed,
     namedScores: component.namedScores,
+    componentResults: component.componentResults,
   });
 }
 
@@ -277,18 +294,21 @@ export class GraderCalibrationCalculator {
     // of each of its children, with the parent assertion filled in where a
     // child has none. A copy is a second occurrence of its child, not a
     // separate assertion, so it is skipped here and the original is scored
-    // when the nested result is visited. The copies are counted by content
-    // key for this list only, and only as many occurrences are skipped as
-    // copies were emitted: two separate assertions that merely carry the
-    // same content are both genuine occurrences and both are scored.
+    // when the nested result is visited. That holds for copies of nested
+    // results too: the copy of a group still carries the group's children,
+    // so unless it is skipped the classifier inside it is scored twice.
+    // The copies are counted by content key for this list only, and only
+    // as many occurrences are skipped as copies were emitted: two separate
+    // assertions that merely carry the same content are both genuine
+    // occurrences and both are scored. The key covers the whole subtree,
+    // so a skipped occurrence is always replaced by a copy scoring the
+    // same subtree.
     const flattenedCopies = new Map<string, number>();
-    const nestedResults = new Set<GraderCalibrationGradingResult>();
     for (const component of components) {
       const children = component?.componentResults;
       if (!Array.isArray(children)) {
         continue;
       }
-      nestedResults.add(component);
       for (const child of children) {
         if (!child || typeof child !== 'object') {
           continue;
@@ -297,7 +317,7 @@ export class GraderCalibrationCalculator {
           ...child,
           assertion: child.assertion || component.assertion,
         };
-        const key = classifierOccurrenceKey(copy);
+        const key = componentOccurrenceKey(copy);
         flattenedCopies.set(key, (flattenedCopies.get(key) ?? 0) + 1);
       }
     }
@@ -305,14 +325,12 @@ export class GraderCalibrationCalculator {
       if (!component || typeof component !== 'object' || visited.has(component)) {
         continue;
       }
-      if (!nestedResults.has(component)) {
-        const key = classifierOccurrenceKey(component);
-        const copies = flattenedCopies.get(key) ?? 0;
-        if (copies > 0) {
-          flattenedCopies.set(key, copies - 1);
-          visited.add(component);
-          continue;
-        }
+      const key = componentOccurrenceKey(component);
+      const copies = flattenedCopies.get(key) ?? 0;
+      if (copies > 0) {
+        flattenedCopies.set(key, copies - 1);
+        visited.add(component);
+        continue;
       }
       this.visitComponent(component, visited);
     }
