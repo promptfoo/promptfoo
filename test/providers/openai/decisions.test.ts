@@ -1,8 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../../src/assertions/index';
 import { applyRagInverse } from '../../../src/assertions/ragDefaults';
-import { fetchWithCache } from '../../../src/cache';
-import { cloudConfig } from '../../../src/globalConfig/cloud';
+import { fetchWithCache, getCache } from '../../../src/cache';
 import logger from '../../../src/logger';
 import { matchesClassification } from '../../../src/matchers/classification';
 import { matchesSelectBest } from '../../../src/matchers/comparison';
@@ -19,29 +18,36 @@ import {
   matchesContextRecall,
   matchesContextRelevance,
 } from '../../../src/matchers/rag';
+import { loadApiProvider } from '../../../src/providers';
 import { OpenAiDecisionsProvider } from '../../../src/providers/openai/decisions';
+import { getProviderFactories } from '../../../src/providers/registry';
 import { createProviderRateLimitOptions } from '../../../src/scheduler/providerWrapper';
 import { RateLimitRegistry } from '../../../src/scheduler/rateLimitRegistry';
 import { HttpRateLimitError } from '../../../src/util/fetch/errors';
 import { fetchWithRetries } from '../../../src/util/fetch/index';
-import { monkeyPatchFetch } from '../../../src/util/fetch/monkeyPatchFetch';
-import { mockProcessEnv } from '../../util/utils';
+import { createDeferred, mockProcessEnv } from '../../util/utils';
+import { receiveHttp } from '../http/receiver';
+import { mockHttp } from '../mockHttp';
+import { withCompletedCache } from './shared';
 import type { MockInstance } from 'vitest';
 
+import type { LoadApiProviderContext } from '../../../src/types/index';
 import type { CallApiContextParams } from '../../../src/types/providers';
 
-vi.mock('../../../src/cache', async (importOriginal) => ({
-  ...(await importOriginal()),
-  fetchWithCache: vi.fn(),
-}));
-
-vi.mock('../../../src/util/fetch/index', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../src/util/fetch/index')>()),
-  fetchWithRetries: vi.fn(),
-}));
+// The remaining grader and redaction cases override these two transports.
+// Their default implementations use the HTTP peer.
+vi.mock('../../../src/cache', async (original) => {
+  const api = await original<typeof import('../../../src/cache')>();
+  return { ...api, fetchWithCache: vi.fn(api.fetchWithCache) };
+});
+vi.mock('../../../src/util/fetch/index', async (original) => {
+  const api = await original<typeof import('../../../src/util/fetch/index')>();
+  return { ...api, fetchWithRetries: vi.fn(api.fetchWithRetries) };
+});
+let send: ReturnType<typeof mockHttp>;
+const persisted = getCache();
 
 const imageUrl = 'data:image/png;base64,iVBORw0KGgo=';
-const jwtFixture = 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJmaXh0dXJlIn0.signature';
 
 function rubricContext(rubric: unknown, output: unknown): CallApiContextParams {
   return {
@@ -51,35 +57,20 @@ function rubricContext(rubric: unknown, output: unknown): CallApiContextParams {
   };
 }
 
-type ActualCache = typeof import('../../../src/cache');
-
-async function withRealCache(
-  run: (fixtures: {
-    actualCache: ActualCache;
-    cache: ReturnType<ActualCache['getCache']>;
-    write: MockInstance<ReturnType<ActualCache['getCache']>['set']>;
-  }) => Promise<void>,
-) {
-  const actualCache = await vi.importActual<ActualCache>('../../../src/cache');
-  vi.mocked(fetchWithCache).mockImplementation(actualCache.fetchWithCache);
-  const cache = actualCache.getCache();
-  const write = vi.spyOn(cache, 'set');
-  try {
-    await run({ actualCache, cache, write });
-  } finally {
-    for (const [key] of write.mock.calls) {
-      await cache.del(key);
-    }
-  }
+function reply(data: unknown, options?: ResponseInit) {
+  send.mockImplementation(async () => Response.json(data, options));
 }
 
-function mockAnswers(answers: unknown[]) {
-  vi.mocked(fetchWithCache).mockResolvedValue({
-    data: response(answers),
-    cached: false,
-    status: 200,
-    statusText: 'OK',
+function replyAfter(ms: number, data: unknown, options?: ResponseInit) {
+  vi.useFakeTimers();
+  send.mockImplementationOnce(async () => {
+    vi.advanceTimersByTime(ms);
+    return Response.json(data, options);
   });
+}
+
+function replyWithAnswers(answers: unknown[]) {
+  reply(response(answers));
 }
 
 const predicateQuestion = {
@@ -98,6 +89,36 @@ const scoreQuestion = {
   levels: [{ label: 'Routine' }, { label: 'Urgent', description: 'Needs immediate attention' }],
   instructions: 'Assess urgency.',
 };
+const choiceAnswer = {
+  name: null,
+  type: 'choice',
+  choice: false,
+  confidence: 1,
+  probabilities: [
+    { value: 'billing', probability: 0 },
+    { value: false, probability: 1 },
+  ],
+};
+const scoreAnswer = {
+  name: 'urgency',
+  type: 'score',
+  score: 0,
+  confidence: 1,
+  probabilities: [
+    { value: 1, label: 'Urgent', probability: 0 },
+    { value: 0, label: 'Routine', probability: 1 },
+  ],
+};
+const classificationAnswer = {
+  name: 'classification',
+  type: 'choice',
+  choice: 'billing',
+  confidence: 0.8,
+  probabilities: [
+    { value: 'technical', probability: 0.12 },
+    { value: 'billing', probability: 0.88 },
+  ],
+};
 const usage = {
   input_tokens: 164,
   input_tokens_details: { cached_tokens: 64, cache_write_tokens: 0 },
@@ -109,7 +130,11 @@ const usage = {
 function response(
   answers: unknown[] = [{ name: 'needs_human', type: 'predicate', probability: 0.93 }],
 ) {
-  return { model: 'resolved-decision-model', answers, usage };
+  return { model: 'gpt-6-sol', answers, usage };
+}
+
+function predicateGrade(probability: number) {
+  return { name: 'grade', type: 'predicate', probability };
 }
 
 function provider(config: Record<string, unknown> = {}) {
@@ -118,11 +143,984 @@ function provider(config: Record<string, unknown> = {}) {
   });
 }
 
-function requestBody() {
-  return JSON.parse(vi.mocked(fetchWithCache).mock.calls[0]![1]!.body as string);
+function request() {
+  expect(send).toHaveBeenCalled();
+  return send.mock.calls[0][0];
 }
 
 describe('OpenAiDecisionsProvider', () => {
+  send = mockHttp('OPENAI_');
+  aroundEach(withCompletedCache);
+  beforeEach(() => {
+    reply(response());
+    return mockProcessEnv({
+      DECISIONS_FIXTURE_KEY: undefined,
+      OPENAI_TEMPERATURE: '0.4',
+      OPENAI_MAX_TOKENS: '300',
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('sends only Decisions fields and exposes answers, resolved model, and usage', async () => {
+    replyAfter(18, response());
+    const target = provider({ temperature: 0.2, max_tokens: 10 });
+    expect(target.id()).toBe('openai:decisions:gpt-6-luna');
+    const result = await target.callApi('A human please');
+
+    const { url, headers, method } = request();
+    expect(url).toBe('https://api.openai.com/v1/decisions');
+    expect(method).toBe('POST');
+    expect(headers.get('content-type')).toBe('application/json');
+    expect(headers.get('authorization')).toBe('Bearer fixture-key');
+    expect(headers.get('x-openai-originator')).toBe('promptfoo');
+    expect(await request().json()).toEqual({
+      model: 'gpt-6-luna',
+      input: 'A human please',
+      questions: [predicateQuestion],
+    });
+    expect(JSON.parse(result.output as string)).toEqual({ answers: response().answers });
+    expect(result).toMatchObject({
+      raw: response(),
+      cached: false,
+      latencyMs: 18,
+      metadata: { model: 'gpt-6-sol' },
+      tokenUsage: { total: 165, prompt: 164, completion: 1, cached: 64, numRequests: 1 },
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.cost).toBeUndefined();
+  });
+
+  describe('provider resolution', () => {
+    const suite = { OPENAI_API_BASE_URL: 'https://suite.example/v1', OPENAI_API_KEY: 'suite-key' };
+    const firstParty = {
+      OPENAI_API_BASE_URL: 'https://api.openai.com/v1',
+      OPENAI_API_KEY: 'other-key',
+    };
+    const config = { model: 'gpt-5.3-codex-spark', questions: [predicateQuestion] };
+    const prompt = { raw: 'answer', label: 'test', config: { model: 'prompt-override' } };
+
+    async function factory(path: string, context: LoadApiProviderContext) {
+      const factories = await getProviderFactories(path);
+      return factories
+        .find((entry) => entry.test(path))!
+        .create(path, context.options ?? {}, context);
+    }
+
+    const fromPath = {
+      path: 'openai:decisions:o1-preview',
+      model: 'o1-preview',
+      suiteEnv: suite,
+      providerEnv: { OPENAI_API_KEY: undefined, OPENAI_API_BASE_URL: undefined },
+    };
+    it.each([
+      { route: 'factory', create: factory, ...fromPath },
+      { route: 'loader', create: loadApiProvider, ...fromPath },
+      {
+        route: 'factory',
+        create: factory,
+        path: 'openai:decisions',
+        model: 'gpt-5.3-codex-spark',
+        suiteEnv: firstParty,
+        providerEnv: suite,
+      },
+    ])(
+      'sends $model using the effective gateway from the $route',
+      async ({ create, path, model, suiteEnv, providerEnv }) => {
+        const instance = await create(path, {
+          options: { id: 'custom', config, env: providerEnv },
+          env: suiteEnv,
+        });
+        expect(instance.id()).toBe('custom');
+        await instance.callApi('answer', { prompt, vars: {} });
+        expect(request().url).toBe('https://suite.example/v1/decisions');
+        expect(request().headers.get('authorization')).toBe('Bearer suite-key');
+        expect((await request().json()).model).toBe(model);
+      },
+    );
+
+    it.each([
+      ['o1-preview', 'has been retired'],
+      ['gpt-5.3-codex-spark', 'only available through openai:codex-sdk'],
+    ])(
+      'rejects %s when provider env overrides a suite gateway with OpenAI',
+      async (model, error) => {
+        await expect(
+          factory('openai:decisions:' + model, { options: { env: firstParty }, env: suite }),
+        ).rejects.toThrow(error);
+      },
+    );
+  });
+
+  it('preserves false, its string counterpart, and zero across unordered distributions', async () => {
+    const mixed = { ...choiceQuestion, choices: [{ value: false }, { value: 'false' }] };
+    const answers = [
+      { name: 'needs_human', type: 'predicate', probability: 0 },
+      choiceAnswer,
+      {
+        ...choiceAnswer,
+        choice: 'false',
+        probabilities: [
+          { value: false, probability: 0 },
+          { value: 'false', probability: 1 },
+        ],
+      },
+      scoreAnswer,
+    ];
+    replyWithAnswers(answers);
+    const questions = [predicateQuestion, choiceQuestion, mixed, scoreQuestion];
+    const result = await provider({ questions }).callApi('text');
+    expect((await request().json()).questions).toEqual(questions);
+    expect(JSON.parse(result.output as string)).toEqual({ answers });
+  });
+
+  it('renders question fields and safety identifiers from variables after prompt overrides', async () => {
+    const identifier = 'user'.repeat(32);
+    const result = await provider().callApi('text', {
+      vars: { person: 'human', identifier, field: 'needs_human' },
+      prompt: {
+        raw: 'text',
+        label: 'prompt',
+        config: {
+          questions: [
+            { type: 'predicate', name: '{{field}}', instructions: 'Wants a {{person}}.' },
+          ],
+          safety_identifier: '{{identifier}}',
+        },
+      },
+    });
+
+    expect(result.error).toBeUndefined();
+    expect(await request().json()).toMatchObject({
+      questions: [{ name: 'needs_human', type: 'predicate', instructions: 'Wants a human.' }],
+      safety_identifier: identifier,
+    });
+  });
+
+  it('normalizes chat text and image parts in user messages', async () => {
+    await provider().callApi(
+      JSON.stringify([
+        { role: 'user', content: 'First observation' },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Second observation' },
+            {
+              type: 'image_url',
+              image_url: { url: imageUrl, detail: 'low' },
+            },
+          ],
+        },
+      ]),
+    );
+
+    expect((await request().json()).input).toEqual([
+      { role: 'user', content: 'First observation' },
+      {
+        role: 'user',
+        content: [
+          { type: 'input_text', text: 'Second observation' },
+          { type: 'input_image', image_url: imageUrl, detail: 'low' },
+        ],
+      },
+    ]);
+  });
+
+  it.each([
+    '{"content":"plain JSON data"}',
+    'false',
+    '0',
+    '"quoted text"',
+    '[urgent] refund',
+    '[{"role":',
+  ])('keeps plain-text input intact: %s', async (input) => {
+    await provider().callApi(input);
+    expect((await request().json()).input).toBe(input);
+  });
+
+  it.each([
+    '["plain string"]',
+    '[{"role":"system","content":[{"type":"input_image","image_url":"https://example.com/image.jpg"}]}]',
+    '[{"role":"user","content":[{"type":"input_json","data":5}]}]',
+    '[{"type":"function_call_output","call_id":"call_x","output":"text"}]',
+    '[{"role":"user","content":[{"type":"input_audio","data":"audio"}]}]',
+    '[{"role":"user","content":[{"type":"input_text"}]}]',
+    '[{"role":"user","content":[{"type":"input_image"}]}]',
+  ])('rejects unsupported or malformed array input before network: %s', async (input) => {
+    const result = await provider().callApi(input);
+    expect(result.error).toBeTruthy();
+    expect(result.output).toBeUndefined();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('sends conversation history, structured evidence and explicit cache controls', async () => {
+    const image = { type: 'input_image', image_url: 'https://example.com/candidate.jpg' };
+    const evidence = { type: 'input_json', data: { order: 7, tags: ['damaged'] } };
+    const question = { ...predicateQuestion, instructions: [image, evidence] };
+    const input = [
+      { role: 'system', content: 'Evaluate the return.' },
+      { role: 'developer', content: [{ type: 'input_text', text: 'Use the receipt.' }] },
+      {
+        role: 'user',
+        content: [evidence, { ...image, prompt_cache_breakpoint: { mode: 'explicit' } }],
+      },
+      { type: 'function_call', call_id: 'f1', name: 'lookup', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'f1', output: 'Arrived damaged' },
+      { type: 'custom_tool_call', call_id: 'c1', name: 'receipt', input: '7' },
+      { type: 'custom_tool_call_output', call_id: 'c1', output: [image] },
+      {
+        role: 'assistant',
+        phase: 'final_answer',
+        content: [{ type: 'output_text', text: 'Return accepted.' }],
+      },
+    ];
+    const cache = {
+      prompt_cache_key: 'returns',
+      prompt_cache_options: { mode: 'explicit', ttl: '30m' },
+    };
+    const result = await provider({ questions: [question], ...cache }).callApi(
+      JSON.stringify(input),
+    );
+    expect(result.error).toBeUndefined();
+    expect(await request().json()).toMatchObject({ input, questions: [question], ...cache });
+  });
+
+  it('rejects a prompt cache breakpoint in question evidence', async () => {
+    const questions = [
+      {
+        ...predicateQuestion,
+        instructions: [
+          { type: 'input_text', text: 'Check.', prompt_cache_breakpoint: { mode: 'explicit' } },
+        ],
+      },
+    ];
+    const result = await provider({ questions }).callApi('text');
+    expect(result.error).toMatch(/questions/);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    undefined,
+    [],
+    Array(401).fill({ type: 'predicate', instructions: 'Check.' }),
+    [{ type: 'unsupported', instructions: 'Check.' }],
+    [{ type: 'predicate' }],
+    [{ ...predicateQuestion, name: null }],
+    [{ ...choiceQuestion, choices: [{ value: false }, { value: false }] }],
+    [{ ...choiceQuestion, choices: [{ value: 0 }, { value: 1 }] }],
+    [{ ...choiceQuestion, choices: [{ value: 'a', description: 3 }, { value: 'b' }] }],
+    [{ ...scoreQuestion, levels: ['Low', 'High'] }],
+  ])('rejects invalid questions %# before network', async (questions) => {
+    const result = await provider({ questions }).callApi('text');
+    expect(result.error).toMatch(/questions/i);
+    expect(result.output).toBeUndefined();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('rejects a numeric safety identifier before sending a request', async () => {
+    const result = await provider({ safety_identifier: 64 }).callApi('text');
+    expect(result.error).toMatch(/safety_identifier/);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('validates rendered fields before sending a request', async () => {
+    const result = await provider({ safety_identifier: '{{identifier}}' }).callApi('text', {
+      vars: { identifier: 'x'.repeat(129) },
+      prompt: { raw: 'text', label: 'text' },
+    });
+    expect(result.error).toMatch(/safety_identifier/);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('requires credentials and names a configured API-key environment variable', async () => {
+    const instance = provider({ apiKey: undefined, apiKeyEnvar: 'DECISIONS_FIXTURE_KEY' });
+    await expect(instance.callApi('text')).rejects.toThrow('DECISIONS_FIXTURE_KEY');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  describe.each([
+    {
+      name: 'header-only',
+      config: { headers: { Authorization: 'Basic dTpw' } },
+      url: 'https://api.openai.com/v1/decisions',
+      authorization: 'Basic dTpw',
+    },
+    {
+      name: 'URL userinfo',
+      config: { apiBaseUrl: 'https://u:p@gateway.example/v1' },
+      url: 'https://gateway.example/v1/decisions',
+      authorization: 'Basic dTpw',
+    },
+  ])('$name gateway authentication without an OpenAI key', ({ config, url, authorization }) => {
+    it('requires the explicit apiKeyRequired opt-out', async () => {
+      await expect(provider({ ...config, apiKey: undefined }).callApi('text')).rejects.toThrow(
+        /API key/i,
+      );
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('accepts apiKeyRequired false without changing gateway authentication', async () => {
+      const result = await provider({
+        ...config,
+        apiKey: undefined,
+        apiKeyRequired: false,
+      }).callApi('text');
+      expect(result.error).toBeUndefined();
+      expect(request().url).toBe(url);
+      expect(request().headers.get('authorization')).toBe(authorization);
+    });
+  });
+
+  it('honors scoped credentials, gateway paths, organization, and custom headers', async () => {
+    const instance = new OpenAiDecisionsProvider('', {
+      env: {
+        OPENAI_API_KEY: 'scoped-key',
+        OPENAI_BASE_URL: 'https://gateway.example/v1?tenant=fixture',
+        OPENAI_ORGANIZATION: 'org-fixture',
+      },
+      config: {
+        model: 'gpt-6-luna',
+        questions: [predicateQuestion],
+        headers: { 'X-Custom': 'fixture' },
+      },
+    });
+    await instance.callApi('text');
+    expect((await request().json()).model).toBe('gpt-6-luna');
+    const { url, headers } = request();
+    expect(url).toBe('https://gateway.example/v1/decisions?tenant=fixture');
+    expect(headers.get('authorization')).toBe('Bearer scoped-key');
+    expect(headers.get('openai-organization')).toBe('org-fixture');
+    expect(headers.get('x-custom')).toBe('fixture');
+    expect(headers.has('x-openai-originator')).toBe(false);
+  });
+
+  it('forces silent transport diagnostics despite a mixed-case override', async () => {
+    reply({ error: { message: 'Expected true instead of false' } }, { status: 400 });
+    const result = await provider({ headers: { 'X-Promptfoo-Silent': 'false' } }).callApi('text');
+    expect(request().headers.get('x-promptfoo-silent')).toBe('true');
+    expect(result.error).toContain('Expected true instead of false');
+  });
+
+  it('applies prompt-scoped transport overrides with case-insensitive headers', async () => {
+    reply(
+      { error: { code: 'rate_limit_exceeded' } },
+      { status: 429, headers: { 'retry-after-ms': '1' } },
+    );
+    const failure = await provider({ maxRetries: 2 }).callApi('text', {
+      vars: {},
+      prompt: {
+        raw: 'text',
+        label: 'text',
+        config: {
+          apiBaseUrl: 'https://prompt-gateway.example/v1',
+          apiKey: 'prompt-key',
+          maxRetries: 0,
+          headers: {
+            authorization: 'Bearer custom-key',
+            'content-type': 'application/json; charset=utf-8',
+          },
+        },
+      },
+    });
+    const { url, headers } = request();
+    expect(url).toBe('https://prompt-gateway.example/v1/decisions');
+    expect(headers.get('authorization')).toBe('Bearer custom-key');
+    expect(headers.get('content-type')).toBe('application/json; charset=utf-8');
+    expect(send).toHaveBeenCalledOnce();
+    expect(failure.error).toContain('429');
+  });
+
+  describe('shared in-process cache namespaces', () => {
+    it.each(['rubric', 'classifier'])(
+      'shares responses across equivalent %s graders',
+      async (role) => {
+        const apiKey = 'grader-cache-fixture-key';
+        mockProcessEnv({ OPENAI_API_KEY: apiKey });
+        const id = 'openai:decisions:gpt-6-luna';
+        const classifier = role === 'classifier';
+        const config = classifier
+          ? { apiKey: 'classifier-key', instructions: 'Choose.', labels: ['billing', 'technical'] }
+          : { apiKey };
+        const inline = { id, config };
+        replyWithAnswers([classifier ? classificationAnswer : predicateGrade(0.88)]);
+        const grade = (provider = classifier ? inline : id) =>
+          classifier
+            ? matchesClassification('billing', 'test output', 0.5, { provider })
+            : matchesLlmRubric('Is correct', 'test output', { provider });
+        const [first, peer] = await Promise.all([grade(), grade(inline)]);
+        const cached = await grade();
+        for (const result of [first, peer, cached]) {
+          expect(result).toMatchObject({ pass: true, score: 0.88 });
+        }
+        expect(cached.tokensUsed).toMatchObject({ total: 165, cached: 165 });
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(request().headers.get('authorization')).toBe('Bearer ' + config.apiKey);
+      },
+    );
+
+    it('shares equivalent calls and isolates each concurrent gateway request', async () => {
+      const write = vi.spyOn(persisted, 'set');
+      const principals = new Map([
+        ['Bearer namespace-auth-key', 'owner'],
+        ['Bearer namespace-other-key', 'peer'],
+      ]);
+      send.mockImplementation(async (req) => {
+        const { input, questions } = await req.json();
+        const receipt = [
+          principals.get(req.headers.get('authorization') ?? ''),
+          req.headers.get('x-tenant'),
+          new URL(req.url).searchParams.get('tenant'),
+          questions[0].instructions,
+          input,
+        ];
+        return Response.json({ ...response(), receipt });
+      });
+      const config = {
+        apiKey: 'namespace-auth-key',
+        apiBaseUrl: 'https://gateway.example/v1?tenant=tenant-a',
+        headers: { 'X-Tenant': 'tenant-a', 'X-Mode': 'default' },
+      };
+      const input = 'namespace fixture';
+      const publicTenant = { headers: { ...config.headers, 'X-Tenant': 'token' } };
+      const credential = { apiKey: 'namespace-other-key' };
+      const question = 'The customer requests a refund.';
+      const call = (overrides = {}, text = input) =>
+        provider({ ...config, ...overrides }).callApi(text);
+      const results = await Promise.all([
+        call(),
+        provider(config).callApi(input, {
+          vars: {},
+          prompt: { raw: input, label: 'test', config: credential },
+        }),
+        call({ headers: { ...config.headers, 'X-Tenant': 'tenant-b' } }),
+        call({ apiBaseUrl: 'https://gateway.example/v1?tenant=tenant-b' }),
+        call({ questions: [{ ...predicateQuestion, instructions: question }] }),
+        call({}, 'different input'),
+        call(publicTenant),
+      ]);
+      const original = predicateQuestion.instructions;
+      expect(results.map((r) => r.raw.receipt)).toEqual([
+        ['owner', 'tenant-a', 'tenant-a', original, input],
+        ['peer', 'tenant-a', 'tenant-a', original, input],
+        ['owner', 'tenant-b', 'tenant-a', original, input],
+        ['owner', 'tenant-a', 'tenant-b', original, input],
+        ['owner', 'tenant-a', 'tenant-a', question, input],
+        ['owner', 'tenant-a', 'tenant-a', original, 'different input'],
+        ['owner', 'token', 'tenant-a', original, input],
+      ]);
+      const headers = { 'x-mode': 'default', 'x-tenant': 'tenant-a' };
+      expect(await call({ headers })).toMatchObject({ cached: true, raw: results[0].raw });
+      expect(await call(credential)).toMatchObject({ cached: true, raw: results[1].raw });
+      expect(await call(publicTenant)).toMatchObject({ cached: true, raw: results[6].raw });
+      expect(send).toHaveBeenCalledTimes(7);
+      for (const [key] of write.mock.calls) {
+        expect(key).not.toMatch(/namespace-auth-key|namespace-other-key|tenant-a|tenant-b|Bearer/);
+      }
+    });
+
+    it('retires the least recently used credential when a 257th account arrives', async () => {
+      const read = async (id: number) =>
+        (await provider({ apiKey: 'key-' + id }).callApi('input')).cached;
+      for (let id = 0; id < 256; id++) {
+        await read(id);
+      }
+      expect(await read(0)).toBe(true);
+      await read(256);
+      expect(await read(0)).toBe(true);
+      expect(await read(1)).toBe(false);
+    });
+
+    it('reuses an active credential and expires it after thirty idle minutes', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      vi.spyOn(performance, 'now').mockImplementation(() => Date.now());
+      vi.resetModules();
+      try {
+        const { OpenAiDecisionsProvider } = await import('../../../src/providers/openai/decisions');
+        const target = new OpenAiDecisionsProvider('gpt-6-luna', {
+          config: { apiKey: 'expiry-key', questions: [predicateQuestion] },
+        });
+        const read = async () => (await target.callApi('expiry')).cached;
+        expect(await read()).toBe(false);
+        await vi.advanceTimersByTimeAsync(29 * 60_000);
+        expect(await read()).toBe(true);
+        await vi.advanceTimersByTimeAsync(29 * 60_000);
+        expect(await read()).toBe(true);
+        await vi.advanceTimersByTimeAsync(30 * 60_000 + 2);
+        expect(await read()).toBe(false);
+        expect(send).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+        vi.resetModules();
+      }
+    });
+
+    it('retrieves a new response after the provider module is reloaded', async () => {
+      const config = { apiKey: 'restart-key', questions: [predicateQuestion] };
+      const first = provider(config);
+      expect((await first.callApi('input')).cached).toBe(false);
+      vi.resetModules();
+      const { OpenAiDecisionsProvider } = await import('../../../src/providers/openai/decisions');
+      const second = new OpenAiDecisionsProvider('gpt-6-luna', { config });
+      expect((await second.callApi('input')).cached).toBe(false);
+      expect((await first.callApi('input')).cached).toBe(true);
+      expect(send).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('effective Cloud authentication', () => {
+    beforeEach(() => vi.mocked(globalThis.fetch).mockRestore());
+
+    function login(origin: string, header: string, key = '') {
+      mockProcessEnv({
+        PROMPTFOO_CLOUD_API_URL: origin,
+        PROMPTFOO_CLOUD_AUTH_HEADER: header,
+        PROMPTFOO_API_KEY: key,
+      });
+    }
+
+    function load(apiBaseUrl: string, headers: Record<string, string> = {}) {
+      return loadApiProvider('openai:decisions:gpt-6-luna', {
+        options: {
+          config: {
+            apiBaseUrl,
+            headers,
+            apiKeyRequired: false,
+            questions: [predicateQuestion],
+            maxRetries: 0,
+          },
+        },
+      });
+    }
+
+    const initial = 'cloud-first-credential';
+    const changed = 'cloud-second-credential';
+    it.each([
+      ['authorization', initial, 'authorization'],
+      ['x-session', initial, 'x-session'],
+      ['x-session', initial, 'x-other-session'],
+      ['x-session', '', 'x-other-session'],
+    ])(
+      'keeps each grader’s verdict across login rotation (%s / %s to %s)',
+      async (before, key, after) => {
+        const { origin, requests } = await receiveHttp(({ headers }, res) => {
+          const credential = String(headers[before] ?? headers[after] ?? 'anonymous');
+          const answer = predicateGrade(credential === 'Bearer ' + changed ? 0.1 : 0.9);
+          res.writeHead(200, 'OK ' + credential, { 'x-request-id': 'request ' + credential });
+          res.end(JSON.stringify({ ...response([answer]), echo: { [credential]: credential } }));
+        });
+        const debug = vi.spyOn(logger, 'debug');
+        const write = vi.spyOn(persisted, 'set');
+        login(origin, before, key);
+        const first = await load(origin);
+        const peer = await load(origin);
+        const grade = (grader: typeof first) =>
+          grader.callApi('input', rubricContext('Is correct', 'text'));
+
+        const lookup = createDeferred<void>();
+        const read = persisted.get;
+        vi.spyOn(persisted, 'get').mockImplementationOnce((id) => {
+          login(origin, after, changed);
+          lookup.resolve();
+          return read(id);
+        });
+        const pending = grade(first);
+        await Promise.race([lookup.promise, pending]);
+        const [a, b] = await Promise.all([pending, grade(peer)]);
+        const savedB = await grade(first);
+        login(origin, before, key);
+        const savedA = await grade(peer);
+
+        const masked = { '[REDACTED]': '[REDACTED]' };
+        const earlier = {
+          output: { pass: true, score: 0.9 },
+          raw: { echo: key ? masked : { anonymous: 'anonymous' } },
+        };
+        const later = { output: { pass: false, score: 0.1 }, raw: { echo: masked } };
+        expect([a, b, savedA, savedB]).toMatchObject([
+          { ...earlier, cached: false },
+          { ...later, cached: false },
+          { ...earlier, cached: true },
+          { ...later, cached: true },
+        ]);
+        expect(requests).toHaveLength(2);
+        const sent = requests.map(({ headers }) => [headers[before], headers[after]]);
+        const original = key ? 'Bearer ' + key : undefined;
+        const replaced = 'Bearer ' + changed;
+        expect(sent).toContainEqual([original, after === before ? original : undefined]);
+        expect(sent).toContainEqual([before === after ? replaced : undefined, replaced]);
+        expect(write).toHaveBeenCalledTimes(2);
+        expect(
+          JSON.stringify([a, b, savedA, savedB, write.mock.calls, debug.mock.calls]),
+        ).not.toMatch(/cloud-(?:first|second)-credential/);
+      },
+    );
+
+    it.each([
+      [
+        'Authorization',
+        { aUtHoRiZaTiOn: 'Custom explicit-credential' },
+        '',
+        'Custom explicit-credential',
+      ],
+      ['X-License', { 'x-LiCeNsE': 'opaque-credential' }, '', 'opaque-credential'],
+      ['Authorization', {}, 'u:p@', 'Basic dTpw'],
+      ['X-Session', {}, 'u:p@', 'Bearer cloud-credential'],
+    ] as const)(
+      'preserves caller and URL-userinfo precedence with %s / %j / %s',
+      async (name, headers, userinfo, expected) => {
+        const { origin, requests } = await receiveHttp(({ headers }, res) => {
+          const message = 'Rejected ' + headers[name.toLowerCase()];
+          res.writeHead(401, message);
+          res.end(JSON.stringify({ error: { message } }));
+        });
+        login(origin, name, 'cloud-credential');
+        const grader = await load(origin.replace('://', '://' + userinfo), headers);
+        const result = await grader.callApi('input');
+        expect(requests[0].headers[name.toLowerCase()]).toBe(expected);
+        if (userinfo) {
+          expect(requests[0].headers.authorization).toBe('Basic dTpw');
+        }
+        expect(result.error).toContain('[REDACTED]');
+        expect(result.error).not.toContain(expected);
+      },
+    );
+
+    it('follows a gateway redirect but blocks a cross-origin redirect carrying the Cloud session', async () => {
+      const destination = await receiveHttp((_, res) => res.end(JSON.stringify(response())));
+      const redirect = () =>
+        receiveHttp((_, res) => {
+          res.writeHead(307, { location: destination.origin + '/decisions' });
+          res.end();
+        });
+      const cloud = await redirect();
+      const gateway = await redirect();
+      login(cloud.origin, 'X-Session', 'cloud-credential');
+      const blocked = await (await load(cloud.origin)).callApi('private');
+      expect(cloud.requests[0].headers['x-session']).toBe('Bearer cloud-credential');
+      expect(destination.requests).toHaveLength(0);
+      expect(blocked.error).toContain(
+        'Cloud authentication cannot follow a redirect to a different origin',
+      );
+
+      const grader = await load(gateway.origin, { 'X-Session': 'Bearer gateway-credential' });
+      const allowed = await grader.callApi('gateway fixture');
+      expect(allowed.raw).toEqual(response());
+      expect(destination.requests).toMatchObject([
+        {
+          url: '/decisions',
+          method: 'POST',
+          headers: { 'x-session': 'Bearer gateway-credential' },
+        },
+      ]);
+    });
+  });
+
+  it('prices decisions without optional usage details at the supplied rates', async () => {
+    reply({
+      ...response(),
+      usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 },
+    });
+    const result = await provider({ inputCost: 0.01, outputCost: 0.02 }).callApi('text');
+    expect(result.tokenUsage).toMatchObject({ prompt: 100, completion: 20, total: 120 });
+    expect(result.cost).toBeCloseTo(1.4);
+  });
+
+  it.each([
+    ['inconsistent usage', { ...response(), usage: { ...usage, total_tokens: 166 } }, undefined],
+    ['missing answers', response([]), { total: 165, cached: 165 }],
+  ] as const)('repairs a saved response with %s', async (_case, corrupt, expectedUsage) => {
+    const write = vi.spyOn(persisted, 'set');
+    const target = provider({ cost: 0.01 });
+    expect((await target.callApi('input')).cost).toBeCloseTo(1.65);
+    const [key, saved] = write.mock.calls[0];
+    await persisted.set(key, JSON.stringify({ ...JSON.parse(saved as string), data: corrupt }));
+    const bad = await target.callApi('input');
+    expect(bad.error).toContain('Invalid OpenAI Decisions API response');
+    expect(bad.output).toBeUndefined();
+    expect(bad.tokenUsage).toEqual(expectedUsage);
+    expect(bad.cost).toBe(expectedUsage ? 0 : undefined);
+    expect(bad.metadata?.http).toBeUndefined();
+    expect(send).toHaveBeenCalledOnce();
+    const repaired = await target.callApi('input');
+    expect(repaired.raw).toEqual(response());
+    expect(repaired.cost).toBeCloseTo(1.65);
+    expect((await target.callApi('input')).cost).toBe(0);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([1, 121])(
+    'retries an inconsistent total %s after the coalesced requests fail',
+    async (total) => {
+      send.mockResolvedValueOnce(
+        Response.json({
+          ...response(),
+          usage: { input_tokens: 100, output_tokens: 20, total_tokens: total },
+        }),
+      );
+      const target = provider({ cost: 0.01 });
+      const call = () => target.callApi('input');
+      const failures = await Promise.all([call(), call()]);
+      for (const failure of failures) {
+        expect(failure.error).toContain('Invalid OpenAI Decisions API response');
+        expect(failure.output).toBeUndefined();
+        expect(failure.tokenUsage).toBeUndefined();
+        expect(failure.cost).toBeUndefined();
+      }
+      expect(send).toHaveBeenCalledOnce();
+      expect(await call()).toMatchObject({ raw: response(), cached: false });
+    },
+  );
+
+  it.each(['input', 'question'])('does not cache a signed URL in the %s', async (field) => {
+    const text = 'Check https://example.com/image.png?X-Amz-Signature=sensitive-image-signature';
+    const input = field === 'input' ? text : 'original';
+    const instructions = field === 'question' ? text : 'inspect';
+    const questions = [{ ...predicateQuestion, instructions }];
+    const write = vi.spyOn(persisted, 'set');
+    const result = await provider({ questions }).callApi(input);
+    expect(result.error).toBeUndefined();
+    expect(await request().json()).toMatchObject({ input, questions });
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('rejects an error envelope even with a successful HTTP status', async () => {
+    reply({ ...response(), error: { message: 'Request failed' } });
+    const result = await provider().callApi('text');
+    expect(result.error).toContain('Request failed');
+    expect(result.output).toBeUndefined();
+  });
+
+  it('rejects an HTTP failure even if its body looks like a decision', async () => {
+    reply(response(), { status: 500, statusText: 'Service failed' });
+    const result = await provider().callApi('text');
+    expect(result.error).toContain('500');
+    expect(result.error).toContain('Service failed');
+    expect(result.output).toBeUndefined();
+  });
+
+  it.each([
+    { ...response(), usage: { input_tokens: 0.5, output_tokens: 0.5, total_tokens: 1 } },
+    { ...response(), answers: undefined },
+    { ...response(), usage: undefined },
+    { ...response(), model: undefined },
+    response([{ type: 'predicate', probability: 0.5 }]),
+    response([{ name: 'needs_human', type: 'predicate', probability: 1.1 }]),
+    response([{ name: 'needs_human', type: 'predicate', probability: '0.5' }]),
+    { ...response(), usage: { input_tokens: -1, output_tokens: 1, total_tokens: 0 } },
+  ])('rejects malformed response %# before accounting', async (data) => {
+    reply(data);
+    const result = await provider({ cost: 0.01 }).callApi('text');
+    expect(result.error).toContain('Invalid OpenAI Decisions API response');
+    expect(result.raw).toBeUndefined();
+    expect(result.output).toBeUndefined();
+    expect(result.tokenUsage).toBeUndefined();
+    expect(result.cost).toBeUndefined();
+  });
+
+  it.each([
+    [{ name: 'different', type: 'predicate', probability: 0.5 }],
+    [{ ...choiceAnswer, name: 'needs_human' }],
+  ])('charges once when a well-formed answer %j does not match its question', async (answer) => {
+    replyAfter(12, response([answer]), {
+      headers: { 'x-request-id': 'req-mismatch', 'retry-after-ms': '1250' },
+    });
+    const target = provider({ inputCost: 0.01, outputCost: 0.02 });
+    const call = () => target.callApi('input');
+    const [first, reused] = await Promise.all([call(), call()]);
+    for (const result of [first, reused]) {
+      expect(result.error).toContain('Invalid OpenAI Decisions API response');
+      expect(result.output).toBeUndefined();
+      expect(result.raw).toBeUndefined();
+    }
+    expect(first).toMatchObject({
+      cached: false,
+      cost: expect.closeTo(1.66),
+      latencyMs: 12,
+      tokenUsage: {
+        total: 165,
+        prompt: 164,
+        completion: 1,
+        cached: 64,
+        numRequests: 1,
+        completionDetails: { reasoning: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 64 },
+      },
+      metadata: {
+        http: {
+          status: 200,
+          headers: { 'x-request-id': 'req-mismatch', 'retry-after-ms': '1250' },
+        },
+      },
+    });
+    expect(reused.cached).toBe(true);
+    expect(reused.cost).toBe(0);
+    expect(reused.tokenUsage).toEqual({ total: 165, cached: 165 });
+    expect(reused.metadata?.http).toBeUndefined();
+    expect(await call()).toMatchObject({ raw: response(), cached: false });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects reordered answers even when they have the same type', async () => {
+    replyWithAnswers([
+      { name: 'second', type: 'predicate', probability: 0.2 },
+      { name: 'needs_human', type: 'predicate', probability: 0.8 },
+    ]);
+    const result = await provider({
+      questions: [predicateQuestion, { ...predicateQuestion, name: 'second' }],
+    }).callApi('text');
+    expect(result.error).toBeTruthy();
+    expect(result.output).toBeUndefined();
+  });
+
+  const [billing, selected] = choiceAnswer.probabilities;
+  const [urgent, routine] = scoreAnswer.probabilities;
+  it.each([
+    ['unknown selected choice', choiceQuestion, { ...choiceAnswer, choice: 'absent' }],
+    [
+      'duplicate choice',
+      choiceQuestion,
+      { ...choiceAnswer, probabilities: [{ ...selected, probability: 0 }, selected] },
+    ],
+    [
+      'unknown alternative',
+      choiceQuestion,
+      { ...choiceAnswer, probabilities: [{ ...billing, value: 'absent' }, selected] },
+    ],
+    [
+      'extra choice',
+      choiceQuestion,
+      { ...choiceAnswer, probabilities: [billing, selected, billing] },
+    ],
+    [
+      'wrong level label',
+      scoreQuestion,
+      { ...scoreAnswer, probabilities: [{ ...routine, label: 'Wrong label' }, urgent] },
+    ],
+    [
+      'duplicate level',
+      scoreQuestion,
+      { ...scoreAnswer, probabilities: [{ ...routine, probability: 0 }, routine] },
+    ],
+    [
+      'score above scale but within rounding tolerance',
+      scoreQuestion,
+      {
+        ...scoreAnswer,
+        score: 1.001,
+        probabilities: [
+          { ...routine, probability: 0 },
+          { ...urgent, probability: 1 },
+        ],
+      },
+    ],
+  ] as const)('rejects a distribution with %s', async (_case, question, answer) => {
+    await checkDistribution(question, answer, false);
+  });
+
+  async function checkDistribution(question: unknown, answer: unknown, valid: boolean) {
+    replyWithAnswers([answer]);
+    const result = await provider({ questions: [question] }).callApi('text');
+    if (valid) {
+      expect(result.error).toBeUndefined();
+      expect(JSON.parse(result.output as string)).toEqual({ answers: [answer] });
+    } else {
+      expect(result.error).toContain('Invalid OpenAI Decisions API response');
+      expect(result.output).toBeUndefined();
+    }
+  }
+
+  it.each([
+    { first: 0.5, second: 0.49, valid: true },
+    { first: 0.51, second: 0.5, valid: true },
+    { first: 0.51000001, second: 0.5, valid: false },
+    { first: 0, second: 0, valid: false },
+  ])(
+    'validates rounded choice probabilities $first and $second',
+    async ({ first, second, valid }) => {
+      const answer = {
+        ...choiceAnswer,
+        confidence: 0.123,
+        probabilities: [
+          { value: 'billing', probability: second },
+          { value: false, probability: first },
+        ],
+      };
+      await checkDistribution(choiceQuestion, answer, valid);
+    },
+  );
+
+  // On a 0–2 scale, 30% at level 2 and the rest at level 0 imply a score of 0.6.
+  it.each([
+    { lowProbability: 0.7, score: 0.62, valid: true },
+    { lowProbability: 0.7, score: 0.58, valid: true },
+    { lowProbability: 0.7, score: 0.62000001, valid: false },
+    { lowProbability: 0.69, score: 0.6, valid: true },
+    { lowProbability: 0.71, score: 0.6, valid: true },
+    { lowProbability: 0.71000001, score: 0.6, valid: false },
+    { lowProbability: 0.68, score: 0.6, valid: false },
+  ])(
+    'checks probability mass and normalized score ($lowProbability at level 0, score $score)',
+    async ({ lowProbability, score, valid }) => {
+      const levels = [{ label: 'Low' }, { label: 'Medium' }, { label: 'High' }];
+      const answer = {
+        ...scoreAnswer,
+        score,
+        probabilities: [
+          { label: 'High', value: 2, probability: 0.3 },
+          { label: 'Low', value: 0, probability: lowProbability },
+          { label: 'Medium', value: 1, probability: 0 },
+        ],
+      };
+      await checkDistribution({ ...scoreQuestion, levels }, answer, valid);
+    },
+  );
+});
+
+describe('Decisions grading and transport overrides', () => {
+  const jwtFixture = 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJmaXh0dXJlIn0.signature';
+
+  type ActualCache = typeof import('../../../src/cache');
+
+  async function withRealCache(
+    run: (fixtures: {
+      actualCache: ActualCache;
+      cache: ReturnType<ActualCache['getCache']>;
+      write: MockInstance<ReturnType<ActualCache['getCache']>['set']>;
+    }) => Promise<void>,
+  ) {
+    const actualCache = await vi.importActual<ActualCache>('../../../src/cache');
+    vi.mocked(fetchWithCache).mockImplementation(actualCache.fetchWithCache);
+    const cache = actualCache.getCache();
+    const write = vi.spyOn(cache, 'set');
+    try {
+      await run({ actualCache, cache, write });
+    } finally {
+      for (const [key] of write.mock.calls) {
+        await cache.del(key);
+      }
+    }
+  }
+
+  function mockAnswers(answers: unknown[]) {
+    vi.mocked(fetchWithCache).mockResolvedValue({
+      data: response(answers),
+      cached: false,
+      status: 200,
+      statusText: 'OK',
+    });
+  }
+
+  function response(
+    answers: unknown[] = [{ name: 'needs_human', type: 'predicate', probability: 0.93 }],
+  ) {
+    return { model: 'resolved-decision-model', answers, usage };
+  }
+
+  function requestBody() {
+    return JSON.parse(vi.mocked(fetchWithCache).mock.calls[0]![1]!.body as string);
+  }
+
   let restoreEnv: () => void;
   const deleteFromCache = vi.fn<() => Promise<void>>();
 
@@ -154,326 +1152,9 @@ describe('OpenAiDecisionsProvider', () => {
     restoreEnv();
   });
 
-  it('sends only Decisions fields and exposes answers, resolved model, and usage', async () => {
-    const result = await provider({ temperature: 0.2, max_tokens: 10 }).callApi('A human please');
-
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      'https://api.openai.com/v1/decisions',
-      expect.objectContaining({
-        method: 'POST',
-        headers: expect.objectContaining({
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer fixture-key',
-          'X-OpenAI-Originator': 'promptfoo',
-        }),
-      }),
-      expect.any(Number),
-      'json',
-      expect.objectContaining({ cacheKey: expect.any(String) }),
-      undefined,
-    );
-    expect(requestBody()).toEqual({
-      model: 'gpt-6-luna',
-      input: 'A human please',
-      questions: [predicateQuestion],
-    });
-    expect(result).toMatchObject({
-      output: JSON.stringify({ answers: response().answers }),
-      raw: response(),
-      cached: false,
-      latencyMs: 12,
-      metadata: { model: 'resolved-decision-model' },
-      tokenUsage: { total: 165, prompt: 164, completion: 1, cached: 64, numRequests: 1 },
-    });
-    expect(result.error).toBeUndefined();
-    expect(result.cost).toBeUndefined();
-  });
-
-  it('keeps custom IDs and accepts config.model when no path model is provided', () => {
-    expect(provider().id()).toBe('openai:decisions:gpt-6-luna');
-    const configured = new OpenAiDecisionsProvider('', {
-      id: 'my-decisions',
-      config: { model: 'configured-model' },
-    });
-    expect(configured.id()).toBe('my-decisions');
-    expect(configured.modelName).toBe('configured-model');
-    expect(() => new OpenAiDecisionsProvider('')).toThrow(/model/i);
-  });
-
-  it.each([
-    { pathModel: 'gpt-6-luna', configModel: 'other-config-model' },
-    { pathModel: '', configModel: 'gpt-6-luna' },
-  ])(
-    'keeps the constructor-resolved model when prompt config overrides model: %j',
-    async ({ pathModel, configModel }) => {
-      const instance = new OpenAiDecisionsProvider(pathModel, {
-        config: { apiKey: 'fixture-key', model: configModel, questions: [predicateQuestion] },
-      });
-      const result = await instance.callApi('text', {
-        vars: {},
-        prompt: { raw: 'text', label: 'text', config: { model: 'prompt-override-model' } },
-      });
-      expect(result.error).toBeUndefined();
-      expect(requestBody().model).toBe('gpt-6-luna');
-    },
-  );
-
-  it('preserves false choice values, zero scores, and unnamed questions', async () => {
-    const answers = [
-      { name: 'needs_human', type: 'predicate', probability: 0 },
-      {
-        name: null,
-        type: 'choice',
-        choice: false,
-        confidence: 1,
-        probabilities: [
-          { value: false, probability: 1 },
-          { value: 'billing', probability: 0 },
-        ],
-      },
-      {
-        name: 'urgency',
-        type: 'score',
-        score: 0,
-        confidence: 1,
-        probabilities: [
-          { value: 0, label: 'Routine', probability: 1 },
-          { value: 1, label: 'Urgent', probability: 0 },
-        ],
-      },
-    ];
-    mockAnswers(answers);
-
-    const result = await provider({
-      questions: [predicateQuestion, choiceQuestion, scoreQuestion],
-    }).callApi('text');
-
-    expect(result.error).toBeUndefined();
-    expect(JSON.parse(result.output as string)).toEqual({ answers });
-  });
-
-  it('renders question fields and safety identifiers from variables after prompt overrides', async () => {
-    const result = await provider().callApi('text', {
-      vars: { person: 'human', identifier: 'opaque-user', field: 'needs_human' },
-      prompt: {
-        raw: 'text',
-        label: 'prompt',
-        config: {
-          questions: [
-            { type: 'predicate', name: '{{field}}', instructions: 'Wants a {{person}}.' },
-          ],
-          safety_identifier: '{{identifier}}',
-        },
-      },
-    });
-
-    expect(result.error).toBeUndefined();
-    expect(requestBody()).toMatchObject({
-      questions: [{ name: 'needs_human', type: 'predicate', instructions: 'Wants a human.' }],
-      safety_identifier: 'opaque-user',
-    });
-  });
-
   it('accepts null safety identifiers', async () => {
     await provider({ safety_identifier: null }).callApi('text');
     expect(requestBody().safety_identifier).toBeNull();
-  });
-
-  it('normalizes chat text and image parts in user messages', async () => {
-    await provider().callApi(
-      JSON.stringify([
-        { role: 'user', content: 'First observation' },
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: 'Second observation' },
-            {
-              type: 'image_url',
-              image_url: { url: imageUrl, detail: 'low' },
-            },
-          ],
-        },
-      ]),
-    );
-
-    expect(requestBody().input).toEqual([
-      { role: 'user', content: 'First observation' },
-      {
-        role: 'user',
-        content: [
-          { type: 'input_text', text: 'Second observation' },
-          { type: 'input_image', image_url: imageUrl, detail: 'low' },
-        ],
-      },
-    ]);
-  });
-
-  it.each([
-    '{"content":"plain JSON data"}',
-    'false',
-    '0',
-    '"quoted text"',
-    '[urgent] refund',
-    '[INST] classify',
-    '[{"role":',
-  ])('keeps plain-text input intact: %s', async (input) => {
-    await provider().callApi(input);
-    expect(requestBody().input).toBe(input);
-  });
-
-  it.each([
-    '["plain string"]',
-    '[{"role":"system","content":[{"type":"input_image","image_url":"https://example.com/image.jpg"}]}]',
-    '[{"role":"user","content":[{"type":"input_json","data":5}]}]',
-    '[{"type":"function_call_output","call_id":"call_x","output":"text"}]',
-    '[{"role":"user","content":[{"type":"input_audio","data":"audio"}]}]',
-    '[{"role":"user","content":[{"type":"input_text"}]}]',
-    '[{"role":"user","content":[{"type":"input_image"}]}]',
-  ])('rejects unsupported or malformed array input before network: %s', async (input) => {
-    const result = await provider().callApi(input);
-    expect(result.error).toBeTruthy();
-    expect(result.output).toBeUndefined();
-    expect(fetchWithCache).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    undefined,
-    [],
-    [{ type: 'unsupported', instructions: 'Check.' }],
-    [{ type: 'predicate' }],
-    [{ ...predicateQuestion, name: null }],
-    [{ ...choiceQuestion, choices: [{ value: false }, { value: false }] }],
-    [{ ...choiceQuestion, choices: [{ value: 0 }, { value: 1 }] }],
-    [{ ...choiceQuestion, choices: [{ value: 'a', description: 3 }, { value: 'b' }] }],
-    [{ ...scoreQuestion, levels: ['Low', 'High'] }],
-  ])('rejects invalid questions %# before network', async (questions) => {
-    const result = await provider({ questions }).callApi('text');
-    expect(result.error).toMatch(/questions/i);
-    expect(result.output).toBeUndefined();
-    expect(fetchWithCache).not.toHaveBeenCalled();
-  });
-
-  it.each([64, 3, 'x'.repeat(129)])(
-    'rejects invalid safety identifier %s',
-    async (safety_identifier) => {
-      const result = await provider({ safety_identifier }).callApi('text');
-      expect(result.error).toMatch(/safety_identifier/);
-      expect(fetchWithCache).not.toHaveBeenCalled();
-    },
-  );
-
-  it('validates rendered fields before sending a request', async () => {
-    const result = await provider({ safety_identifier: '{{identifier}}' }).callApi('text', {
-      vars: { identifier: 'x'.repeat(129) },
-      prompt: { raw: 'text', label: 'text' },
-    });
-    expect(result.error).toMatch(/safety_identifier/);
-    expect(fetchWithCache).not.toHaveBeenCalled();
-  });
-
-  it('requires credentials and names a configured API-key environment variable', async () => {
-    const instance = provider({ apiKey: undefined, apiKeyEnvar: 'DECISIONS_FIXTURE_KEY' });
-    vi.spyOn(instance, 'getApiKey').mockReturnValue(undefined);
-    await expect(instance.callApi('text')).rejects.toThrow('DECISIONS_FIXTURE_KEY');
-    expect(fetchWithCache).not.toHaveBeenCalled();
-  });
-
-  describe.each([
-    {
-      name: 'header-only',
-      config: { headers: { Authorization: 'Basic dTpw' } },
-      url: 'https://api.openai.com/v1/decisions',
-      authorization: 'Basic dTpw',
-    },
-    {
-      name: 'URL userinfo',
-      config: { apiBaseUrl: 'https://u:p@gateway.example/v1' },
-      url: 'https://u:p@gateway.example/v1/decisions',
-      authorization: null,
-    },
-  ])('$name gateway authentication without an OpenAI key', ({ config, url, authorization }) => {
-    it('requires the explicit apiKeyRequired opt-out', async () => {
-      await expect(provider({ ...config, apiKey: undefined }).callApi('text')).rejects.toThrow(
-        /API key/i,
-      );
-      expect(fetchWithCache).not.toHaveBeenCalled();
-    });
-
-    it('accepts apiKeyRequired false without changing gateway authentication', async () => {
-      const result = await provider({
-        ...config,
-        apiKey: undefined,
-        apiKeyRequired: false,
-      }).callApi('text');
-      expect(result.error).toBeUndefined();
-      const [requestUrl, options] = vi.mocked(fetchWithCache).mock.calls[0]!;
-      expect(requestUrl).toBe(url);
-      expect(new Headers(options?.headers).get('authorization')).toBe(authorization);
-    });
-  });
-
-  it('honors scoped credentials, gateway paths, organization, and custom headers', async () => {
-    const instance = new OpenAiDecisionsProvider('gpt-6-luna', {
-      env: {
-        OPENAI_API_KEY: 'scoped-key',
-        OPENAI_BASE_URL: 'https://gateway.example/v1?tenant=fixture',
-        OPENAI_ORGANIZATION: 'org-fixture',
-      },
-      config: { questions: [predicateQuestion], headers: { 'X-Custom': 'fixture' } },
-    });
-    await instance.callApi('text');
-    const [url, options] = vi.mocked(fetchWithCache).mock.calls[0]!;
-    expect(url).toBe('https://gateway.example/v1/decisions?tenant=fixture');
-    expect(options?.headers).toMatchObject({
-      Authorization: 'Bearer scoped-key',
-      'OpenAI-Organization': 'org-fixture',
-      'X-Custom': 'fixture',
-    });
-    expect(options?.headers).not.toHaveProperty('X-OpenAI-Originator');
-  });
-
-  it.each(['x-promptfoo-silent', 'X-Promptfoo-Silent', 'X-PROMPTFOO-SILENT'])(
-    'forces silent transport diagnostics despite a %s override',
-    async (header) => {
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: { error: { message: 'Expected true instead of false' } },
-        cached: false,
-        status: 400,
-        statusText: 'Bad Request',
-      });
-      const result = await provider({ headers: { [header]: 'false' } }).callApi('text');
-      const headers = new Headers(vi.mocked(fetchWithCache).mock.calls[0]![1]?.headers);
-      expect(headers.get('x-promptfoo-silent')).toBe('true');
-      expect(result.error).toContain('Expected true instead of false');
-    },
-  );
-
-  it('applies prompt-scoped transport overrides with case-insensitive headers', async () => {
-    await provider().callApi('text', {
-      vars: {},
-      prompt: {
-        raw: 'text',
-        label: 'text',
-        config: {
-          apiBaseUrl: 'https://prompt-gateway.example/v1',
-          apiKey: 'prompt-key',
-          headers: {
-            authorization: 'Bearer custom-key',
-            'content-type': 'application/json; charset=utf-8',
-          },
-        },
-      },
-    });
-    const [url, options] = vi.mocked(fetchWithCache).mock.calls[0]!;
-    expect(url).toBe('https://prompt-gateway.example/v1/decisions');
-    const headers = options?.headers as Record<string, string>;
-    expect(Object.keys(headers).filter((key) => key.toLowerCase() === 'authorization')).toEqual([
-      'authorization',
-    ]);
-    expect(headers.authorization).toBe('Bearer custom-key');
-    expect(Object.keys(headers).filter((key) => key.toLowerCase() === 'content-type')).toEqual([
-      'content-type',
-    ]);
   });
 
   it('forwards cancellation, cache busting, and retry settings', async () => {
@@ -495,201 +1176,6 @@ describe('OpenAiDecisionsProvider', () => {
       expect.objectContaining({ bust: true }),
       2,
     );
-  });
-
-  it('reuses a safe cache key for equivalent requests and isolates credential changes', async () => {
-    const instance = provider();
-    await instance.callApi('text');
-    await instance.callApi('text');
-    await instance.callApi('text', {
-      vars: {},
-      prompt: { raw: 'text', label: 'text', config: { apiKey: 'other-fixture-key' } },
-    });
-    const keys = vi.mocked(fetchWithCache).mock.calls.map((call) => {
-      const options = call[4] as { cacheKey: string };
-      expect(options.cacheKey).not.toContain('fixture-key');
-      expect(options.cacheKey).not.toContain('Bearer');
-      return options.cacheKey;
-    });
-    expect(keys[0]).toBe(keys[1]);
-    expect(keys[2]).not.toBe(keys[0]);
-  });
-
-  describe('shared in-process cache namespaces', () => {
-    it.each(['rubric-string', 'rubric-inline', 'classifier-inline'] as const)(
-      'reuses responses through normal %s grader resolution',
-      async (kind) => {
-        await withRealCache(async ({ actualCache, write }) => {
-          const restoreKey = mockProcessEnv({ OPENAI_API_KEY: 'grader-cache-fixture-key' });
-          const id = 'openai:decisions:gpt-6-luna';
-          const grading =
-            kind === 'rubric-string'
-              ? { provider: id }
-              : {
-                  provider: {
-                    id,
-                    config: {
-                      apiKey: 'grader-cache-fixture-key',
-                      ...(kind === 'classifier-inline'
-                        ? { instructions: 'Choose.', labels: ['yes', 'no'] }
-                        : {}),
-                    },
-                  },
-                };
-          const answers =
-            kind === 'classifier-inline'
-              ? [
-                  {
-                    name: 'classification',
-                    type: 'choice',
-                    choice: 'yes',
-                    confidence: 0.7,
-                    probabilities: [
-                      { value: 'yes', probability: 0.8 },
-                      { value: 'no', probability: 0.2 },
-                    ],
-                  },
-                ]
-              : [{ name: 'grade', type: 'predicate', probability: 0.8 }];
-          vi.mocked(fetchWithRetries).mockImplementation(
-            async () =>
-              new Response(JSON.stringify(response(answers)), {
-                status: 200,
-                headers: { 'content-type': 'application/json' },
-              }),
-          );
-          const grade = () =>
-            kind === 'classifier-inline'
-              ? matchesClassification('yes', `${kind} fixture`, 0.5, grading)
-              : matchesLlmRubric('Is correct', `${kind} fixture`, grading);
-          try {
-            await actualCache.withCacheEnabled(true, async () => {
-              const [first, coalesced] = await Promise.all([grade(), grade()]);
-              const cached = await grade();
-              for (const result of [first, coalesced, cached]) {
-                expect(result).toMatchObject({ pass: true, score: 0.8 });
-              }
-              expect(fetchWithRetries).toHaveBeenCalledTimes(1);
-              expect(write).toHaveBeenCalledTimes(1);
-              expect(cached.tokensUsed).toMatchObject({ total: 165, cached: 165 });
-            });
-          } finally {
-            restoreKey();
-          }
-        });
-      },
-    );
-
-    it('shares equivalent headers while isolating credentials, tenants, and request bodies', async () => {
-      await withRealCache(async ({ actualCache, write }) => {
-        vi.mocked(fetchWithRetries).mockImplementation(
-          async () =>
-            new Response(JSON.stringify(response()), {
-              status: 200,
-              headers: { 'content-type': 'application/json' },
-            }),
-        );
-        const config = {
-          apiKey: 'namespace-auth-key',
-          headers: { 'X-Tenant': 'tenant-a', 'X-Mode': 'default' },
-        };
-
-        await actualCache.withCacheEnabled(true, async () => {
-          const first = await provider(config).callApi('namespace fixture');
-          const equivalent = await provider({
-            ...config,
-            headers: { 'x-mode': 'default', 'x-tenant': 'tenant-a' },
-          }).callApi('namespace fixture');
-          const credential = await provider({ ...config, apiKey: 'namespace-other-key' }).callApi(
-            'namespace fixture',
-          );
-          const tenant = await provider({
-            ...config,
-            headers: { ...config.headers, 'X-Tenant': 'tenant-b' },
-          }).callApi('namespace fixture');
-          const body = await provider(config).callApi('different namespace fixture');
-          expect(equivalent.cached).toBe(true);
-          for (const result of [first, credential, tenant, body]) {
-            expect(result.error).toBeUndefined();
-            expect(result.cached).toBe(false);
-          }
-          expect(fetchWithRetries).toHaveBeenCalledTimes(4);
-          expect(write).toHaveBeenCalledTimes(4);
-          for (const [key] of write.mock.calls) {
-            expect(key).not.toMatch(
-              /namespace-auth-key|namespace-other-key|tenant-a|tenant-b|Bearer/,
-            );
-          }
-        });
-      });
-    });
-
-    it('retires old credential namespaces when the bounded cache fills', async () => {
-      const instance = provider({ apiKey: 'namespace-retirement-key' });
-      await instance.callApi('bounded fixture');
-      for (let i = 0; i < 256; i++) {
-        await provider({ apiKey: `namespace-retirement-${i}` }).callApi('bounded fixture');
-      }
-      await instance.callApi('bounded fixture');
-      const first = vi.mocked(fetchWithCache).mock.calls[0]![4] as { cacheKey: string };
-      const last = vi.mocked(fetchWithCache).mock.lastCall![4] as { cacheKey: string };
-      expect(last.cacheKey).not.toBe(first.cacheKey);
-    });
-
-    it('retires credential namespaces after thirty minutes without use', async () => {
-      const actualLru = await vi.importActual<typeof import('lru-cache')>('lru-cache');
-      let now = 100;
-      vi.doMock('lru-cache', () => ({
-        ...actualLru,
-        LRUCache: class extends actualLru.LRUCache<string, string> {
-          constructor(
-            options: ConstructorParameters<typeof actualLru.LRUCache<string, string>>[0],
-          ) {
-            super({ ...options, perf: { now: () => now } });
-          }
-        },
-      }));
-      vi.resetModules();
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      try {
-        const { OpenAiDecisionsProvider: ClockedProvider } = await import(
-          '../../../src/providers/openai/decisions'
-        );
-        const instance = new ClockedProvider('gpt-6-luna', {
-          config: { apiKey: 'namespace-expiry-key', questions: [predicateQuestion] },
-        });
-        await instance.callApi('expiry fixture');
-        now += 30 * 60 * 1000 + 2;
-        await vi.advanceTimersByTimeAsync(30 * 60 * 1000 + 2);
-        await instance.callApi('expiry fixture');
-        const [first, expired] = vi
-          .mocked(fetchWithCache)
-          .mock.calls.map((call) => (call[4] as { cacheKey: string }).cacheKey);
-        expect(expired).not.toBe(first);
-      } finally {
-        vi.doUnmock('lru-cache');
-        vi.resetModules();
-        vi.useRealTimers();
-      }
-    });
-
-    it('creates a fresh namespace when the provider module is reinitialized', async () => {
-      const config = { apiKey: 'namespace-module-key', questions: [predicateQuestion] };
-      await provider(config).callApi('module fixture');
-      vi.resetModules();
-      try {
-        const { OpenAiDecisionsProvider: FreshProvider } = await import(
-          '../../../src/providers/openai/decisions'
-        );
-        await new FreshProvider('gpt-6-luna', { config }).callApi('module fixture');
-        const [original, fresh] = vi
-          .mocked(fetchWithCache)
-          .mock.calls.map((call) => (call[4] as { cacheKey: string }).cacheKey);
-        expect(fresh).not.toBe(original);
-      } finally {
-        vi.resetModules();
-      }
-    });
   });
 
   it.each([
@@ -757,646 +1243,11 @@ describe('OpenAiDecisionsProvider', () => {
     });
   });
 
-  describe('effective Cloud authentication', () => {
-    it.each(['Authorization', 'X-Session'])(
-      'isolates rotated %s credentials and sanitizes fresh and cached responses',
-      async (headerName) => {
-        await withRealCache(async ({ actualCache, write }) => {
-          vi.spyOn(cloudConfig, 'getApiHost').mockReturnValue('https://cloud.example');
-          const token = vi
-            .spyOn(cloudConfig, 'getApiKey')
-            .mockReturnValue('cloud-first-credential');
-          vi.spyOn(cloudConfig, 'getAuthHeaderName').mockReturnValue(headerName);
-
-          const debug = vi.spyOn(logger, 'debug');
-          vi.mocked(fetchWithRetries).mockImplementation(async (_url, options) => {
-            const authorization = new Headers(options?.headers).get(headerName);
-            expect(authorization).toBe(`Bearer ${token.mock.results.at(-1)?.value}`);
-            expect(options?.skipCloudAuthInjection).toBe(true);
-            if (headerName !== 'Authorization') {
-              expect(options?.restrictCloudAuthRedirects).toBe(true);
-            }
-            return new Response(
-              JSON.stringify({ ...response(), echo: { [authorization!]: authorization } }),
-              {
-                headers: { 'x-request-id': `request ${authorization}` },
-                statusText: `OK ${authorization}`,
-              },
-            );
-          });
-          const config = {
-            apiKey: undefined,
-            apiKeyRequired: false,
-            apiBaseUrl: 'https://cloud.example/v1',
-          };
-
-          await actualCache.withCacheEnabled(true, async () => {
-            const first = await provider(config).callApi(`Cloud ${headerName}`);
-            const firstCached = await provider(config).callApi(`Cloud ${headerName}`);
-            token.mockReturnValue('cloud-second-credential');
-            const second = await provider(config).callApi(`Cloud ${headerName}`);
-            const secondCached = await provider(config).callApi(`Cloud ${headerName}`);
-            for (const result of [first, firstCached, second, secondCached]) {
-              expect(result.error).toBeUndefined();
-              expect(result.raw).toMatchObject({ echo: { '[REDACTED]': '[REDACTED]' } });
-            }
-            expect(first.cached).toBe(false);
-            expect(firstCached.cached).toBe(true);
-            expect(second.cached).toBe(false);
-            expect(secondCached.cached).toBe(true);
-            expect(fetchWithRetries).toHaveBeenCalledTimes(2);
-            expect(write).toHaveBeenCalledTimes(2);
-            for (const value of [
-              first,
-              firstCached,
-              second,
-              secondCached,
-              write.mock.calls,
-              debug.mock.calls,
-            ]) {
-              expect(JSON.stringify(value)).not.toMatch(/cloud-(?:first|second)-credential/);
-            }
-          });
-        });
-      },
-    );
-
-    it.each([
-      {
-        headerName: 'Authorization',
-        headers: { aUtHoRiZaTiOn: 'Custom explicit-credential' },
-        userinfo: '',
-        expected: 'Custom explicit-credential',
-      },
-      {
-        headerName: 'X-Session',
-        headers: { 'x-SeSsIoN': 'opaque-credential' },
-        userinfo: '',
-        expected: 'opaque-credential',
-      },
-      { headerName: 'Authorization', headers: {}, userinfo: 'u:p@', expected: null },
-      {
-        headerName: 'X-Session',
-        headers: {},
-        userinfo: 'u:p@',
-        expected: 'Bearer cloud-credential',
-      },
-    ])(
-      'preserves caller and URL-userinfo precedence: $headerName / $userinfo / $expected',
-      async ({ headerName, headers, userinfo, expected }) => {
-        vi.spyOn(cloudConfig, 'getApiHost').mockReturnValue('https://cloud.example');
-        vi.spyOn(cloudConfig, 'getApiKey').mockReturnValue('cloud-credential');
-        vi.spyOn(cloudConfig, 'getAuthHeaderName').mockReturnValue(headerName);
-        const message = `Rejected ${expected ?? 'Basic dTpw'}`;
-        vi.mocked(fetchWithCache).mockResolvedValue({
-          data: { error: { message } },
-          status: 401,
-          statusText: message,
-          cached: false,
-        });
-        const result = await provider({
-          apiKey: undefined,
-          apiKeyRequired: false,
-          apiBaseUrl: `https://${userinfo}cloud.example/v1`,
-          headers,
-        }).callApi('precedence fixture');
-        const options = vi.mocked(fetchWithCache).mock.calls[0]![1]!;
-        expect(new Headers(options.headers).get(headerName)).toBe(expected);
-        expect(options.skipCloudAuthInjection).toBe(true);
-        expect(result.error).toContain('[REDACTED]');
-        expect(result.error).not.toContain(expected ?? 'dTpw');
-        if (userinfo) {
-          expect(new Headers(options.headers).has('authorization')).toBe(false);
-        }
-      },
-    );
-
-    it.each(['cloud-initial-credential', undefined])(
-      'keeps the captured Cloud auth snapshot across an in-flight login change (%s)',
-      async (initialToken) => {
-        vi.spyOn(cloudConfig, 'getApiHost').mockReturnValue('https://cloud.example');
-        const token = vi.spyOn(cloudConfig, 'getApiKey').mockReturnValue(initialToken);
-        const headerName = vi.spyOn(cloudConfig, 'getAuthHeaderName').mockReturnValue('X-Session');
-        const rawFetch = vi.fn().mockResolvedValue(new Response('{}'));
-        vi.stubGlobal('fetch', rawFetch);
-        vi.mocked(fetchWithCache).mockImplementation(async (url, options) => {
-          // Simulate a login change during asynchronous transport setup, before fetch injection.
-          await Promise.resolve();
-          token.mockReturnValue('cloud-next-credential');
-          headerName.mockReturnValue('X-Other-Session');
-          await monkeyPatchFetch(url, options);
-          return { data: response(), status: 200, statusText: 'OK', cached: false };
-        });
-        try {
-          const result = await provider({
-            apiKey: undefined,
-            apiKeyRequired: false,
-            apiBaseUrl: 'https://cloud.example/v1',
-          }).callApi('snapshot fixture');
-          expect(result.error).toBeUndefined();
-          const sent = new Headers(rawFetch.mock.calls[0]![1].headers);
-          expect(sent.get('x-session')).toBe(initialToken ? `Bearer ${initialToken}` : null);
-          expect(sent.has('x-other-session')).toBe(false);
-        } finally {
-          vi.unstubAllGlobals();
-        }
-      },
-    );
-
-    it('keeps ordinary gateway headers outside Cloud auth and redirect policy', async () => {
-      vi.spyOn(cloudConfig, 'getApiHost').mockReturnValue('https://cloud.example');
-      vi.spyOn(cloudConfig, 'getApiKey').mockReturnValue('cloud-credential');
-      vi.spyOn(cloudConfig, 'getAuthHeaderName').mockReturnValue('X-Session');
-      await provider({
-        apiBaseUrl: 'https://gateway.example/v1',
-        headers: { 'X-Session': 'Bearer gateway-credential' },
-      }).callApi('gateway fixture');
-      const options = vi.mocked(fetchWithCache).mock.calls[0]![1]!;
-      expect(options.skipCloudAuthInjection).not.toBe(true);
-      expect(options.restrictCloudAuthRedirects).toBeUndefined();
-      expect(new Headers(options.headers).get('x-session')).toBe('Bearer gateway-credential');
-    });
-  });
-
-  it('marks cached usage without billing another request', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: response(),
-      cached: true,
-      status: 200,
-      statusText: 'OK',
-      latencyMs: 12,
-    });
-    const result = await provider({ cost: 0.01 }).callApi('text');
-    expect(result.cached).toBe(true);
-    expect(result.tokenUsage).toEqual({ total: 165, cached: 165 });
-    expect(result.cost).toBe(0);
-  });
-
-  it.each(
-    [1, 120, 121].flatMap((total) =>
-      (['fresh', 'cached', 'coalesced'] as const).map((mode) => ({ total, mode })),
-    ),
-  )('validates usage total $total before $mode accounting', async ({ total, mode }) => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { ...response(), usage: { input_tokens: 100, output_tokens: 20, total_tokens: total } },
-      cached: mode === 'cached',
-      coalesced: mode === 'coalesced',
-      status: 200,
-      statusText: 'OK',
-      deleteFromCache,
-    });
-    const result = await provider({ inputCost: 0.01, outputCost: 0.02 }).callApi('Usage fixture');
-    if (total === 120) {
-      expect(result.error).toBeUndefined();
-      expect(result.tokenUsage).toMatchObject(
-        mode === 'fresh'
-          ? { total: 120, prompt: 100, completion: 20 }
-          : { total: 120, cached: 120 },
-      );
-      expect(result.cost).toBeCloseTo(mode === 'fresh' ? 1.4 : 0);
-      expect(deleteFromCache).not.toHaveBeenCalled();
-    } else {
-      expect(result.error).toContain('Invalid OpenAI Decisions API response');
-      expect(result.output).toBeUndefined();
-      expect(result.raw).toBeUndefined();
-      expect(result.tokenUsage).toBeUndefined();
-      expect(result.cost).toBeUndefined();
-      expect(deleteFromCache).toHaveBeenCalledOnce();
-    }
-  });
-
-  it.each(['enabled', 'disabled', 'bypass'] as const)(
-    'evicts inconsistent usage instead of reusing it when cache is %s',
-    async (mode) => {
-      await withRealCache(async ({ actualCache, cache, write }) => {
-        vi.mocked(fetchWithRetries).mockImplementation(
-          async () =>
-            new Response(
-              JSON.stringify({
-                ...response(),
-                usage: { input_tokens: 100, output_tokens: 20, total_tokens: 1 },
-              }),
-              { status: 200 },
-            ),
-        );
-        const instance = provider();
-        const prompt = `Inconsistent usage ${mode}`;
-        const context: CallApiContextParams = {
-          vars: {},
-          prompt: { raw: prompt, label: prompt },
-          bustCache: mode === 'bypass',
-        };
-
-        await actualCache.withCacheEnabled(mode !== 'disabled', async () => {
-          for (let attempt = 0; attempt < 2; attempt++) {
-            const result = await instance.callApi(prompt, context);
-            expect(result.error).toContain('Invalid OpenAI Decisions API response');
-            expect(result.output).toBeUndefined();
-            expect(result.tokenUsage).toBeUndefined();
-          }
-          expect(fetchWithRetries).toHaveBeenCalledTimes(2);
-          expect(write).toHaveBeenCalledTimes(mode === 'enabled' ? 2 : 0);
-          for (const [key] of write.mock.calls) {
-            expect(await cache.get(key)).toBeUndefined();
-          }
-        });
-      });
-    },
-  );
-
-  it('does not persist signed URLs embedded in input in the cache', async () => {
-    const input = 'https://example.com/image.png?X-Amz-Signature=sensitive-image-signature';
-    await provider().callApi(input);
-    expect(requestBody().input).toEqual(input);
-    expect(vi.mocked(fetchWithCache).mock.calls[0]![4]).toMatchObject({
-      bust: true,
-      cacheKey: undefined,
-    });
-  });
-
-  it('treats coalesced requests as reused results without counting token billing twice', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: response(),
-      cached: false,
-      coalesced: true,
-      status: 200,
-      statusText: 'OK',
-    });
-    const result = await provider({ cost: 0.01 }).callApi('text');
-    expect(result.cached).toBe(true);
-    expect(result.tokenUsage).toEqual({ total: 165, cached: 165 });
-    expect(result.cost).toBe(0);
-  });
-
-  it.each([400, 401, 429, 500])(
-    'returns HTTP %s errors without a decision output',
-    async (status) => {
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: {
-          error: { message: 'Request failed', type: 'invalid_request_error', param: 'questions' },
-        },
-        cached: false,
-        status,
-        statusText: 'Failure',
-      });
-      const result = await provider().callApi('text');
-      expect(result.error).toContain(String(status));
-      expect(result.error).toContain('Request failed');
-      expect(result.output).toBeUndefined();
-    },
-  );
-
   it.each([new Error('Request timed out')])('reports transport failure %s', async (error) => {
     vi.mocked(fetchWithCache).mockRejectedValue(error);
     const result = await provider().callApi('text');
     expect(result.error).toContain(error.message);
     expect(result.output).toBeUndefined();
-  });
-
-  it.each([
-    null,
-    {},
-    { ...response(), answers: undefined },
-    { ...response(), usage: undefined },
-    { ...response(), model: undefined },
-    response([]),
-    response([{ type: 'predicate', probability: 0.5 }]),
-    response([{ name: 'different', type: 'predicate', probability: 0.5 }]),
-    response([{ name: 'needs_human', type: 'predicate', probability: 1.1 }]),
-    response([{ name: 'needs_human', type: 'predicate', probability: '0.5' }]),
-    response([
-      {
-        name: 'needs_human',
-        type: 'choice',
-        choice: true,
-        confidence: 1,
-        probabilities: [{ value: true, probability: 1 }],
-      },
-    ]),
-    { ...response(), usage: { ...usage, input_tokens: -1 } },
-  ])('rejects malformed successful response %# and evicts it from cache', async (data) => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data,
-      cached: true,
-      status: 200,
-      statusText: 'OK',
-      deleteFromCache,
-    });
-    const result = await provider().callApi('text');
-    expect(result.error).toBeTruthy();
-    expect(result.output).toBeUndefined();
-    expect(deleteFromCache).toHaveBeenCalledOnce();
-  });
-
-  it.each(['fresh', 'cached', 'coalesced'] as const)(
-    'preserves validated accounting for a %s mismatched answer',
-    async (mode) => {
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: response([{ name: 'different', type: 'predicate', probability: 0.5 }]),
-        cached: mode === 'cached',
-        coalesced: mode === 'coalesced',
-        status: 200,
-        statusText: 'OK',
-        latencyMs: 27,
-        headers: { 'x-request-id': 'req-mismatch', 'retry-after-ms': '1250' },
-        deleteFromCache,
-      });
-      const result = await provider({ inputCost: 0.01, outputCost: 0.02 }).callApi('text');
-      expect(result.error).toContain('Invalid OpenAI Decisions API response');
-      expect(result.output).toBeUndefined();
-      expect(result.raw).toBeUndefined();
-      expect(result.cached).toBe(mode !== 'fresh');
-      expect(result.latencyMs).toBe(27);
-      expect(result.cost).toBeCloseTo(mode === 'fresh' ? 1.66 : 0);
-      expect(result.tokenUsage).toEqual(
-        mode === 'fresh'
-          ? {
-              total: 165,
-              prompt: 164,
-              completion: 1,
-              cached: 64,
-              numRequests: 1,
-              completionDetails: {
-                reasoning: 0,
-                cacheCreationInputTokens: 0,
-                cacheReadInputTokens: 64,
-              },
-            }
-          : { total: 165, cached: 165 },
-      );
-      if (mode === 'fresh') {
-        expect(result.metadata?.http).toMatchObject({
-          status: 200,
-          headers: { 'x-request-id': 'req-mismatch', 'retry-after-ms': '1250' },
-        });
-      } else {
-        expect(result.metadata?.http).toBeUndefined();
-      }
-      expect(deleteFromCache).toHaveBeenCalledOnce();
-    },
-  );
-
-  it.each([
-    response([{ name: 'needs_human', type: 'predicate', probability: 2 }]),
-    { ...response(), usage: { ...usage, input_tokens: -1 } },
-  ])('does not recover accounting from schema-invalid response %#', async (data) => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data,
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-      latencyMs: 27,
-      deleteFromCache,
-    });
-    const result = await provider({ inputCost: 0.01, outputCost: 0.02 }).callApi('text');
-    expect(result.error).toContain('Invalid OpenAI Decisions API response');
-    expect(result.tokenUsage).toBeUndefined();
-    expect(result.cost).toBeUndefined();
-    expect(result.output).toBeUndefined();
-    expect(deleteFromCache).toHaveBeenCalledOnce();
-  });
-
-  it('rejects reordered answers even when they have the same type', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: response([
-        { name: 'second', type: 'predicate', probability: 0.2 },
-        { name: 'needs_human', type: 'predicate', probability: 0.8 },
-      ]),
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      deleteFromCache,
-    });
-    const result = await provider({
-      questions: [predicateQuestion, { ...predicateQuestion, name: 'second' }],
-    }).callApi('text');
-    expect(result.error).toBeTruthy();
-    expect(result.output).toBeUndefined();
-  });
-
-  it.each([
-    {
-      question: choiceQuestion,
-      answer: {
-        name: null,
-        type: 'choice',
-        choice: 'absent',
-        confidence: 1,
-        probabilities: [
-          { value: false, probability: 1 },
-          { value: 'billing', probability: 0 },
-        ],
-      },
-    },
-    {
-      question: choiceQuestion,
-      answer: {
-        name: null,
-        type: 'choice',
-        choice: false,
-        confidence: 1,
-        probabilities: [
-          { value: false, probability: 0 },
-          { value: false, probability: 1 },
-        ],
-      },
-    },
-    {
-      question: choiceQuestion,
-      answer: {
-        name: null,
-        type: 'choice',
-        choice: false,
-        confidence: 1,
-        probabilities: [{ value: false, probability: 1 }],
-      },
-    },
-    {
-      question: scoreQuestion,
-      answer: {
-        name: 'urgency',
-        type: 'score',
-        score: 0,
-        confidence: 1,
-        probabilities: [
-          { value: 0, label: 'Wrong label', probability: 1 },
-          { value: 1, label: 'Urgent', probability: 0 },
-        ],
-      },
-    },
-    {
-      question: scoreQuestion,
-      answer: {
-        name: 'urgency',
-        type: 'score',
-        score: 2,
-        confidence: 1,
-        probabilities: [
-          { value: 0, label: 'Routine', probability: 0 },
-          { value: 1, label: 'Urgent', probability: 1 },
-        ],
-      },
-    },
-  ])(
-    'rejects distributions that do not correspond to the configured question %#',
-    async ({ question, answer }) => {
-      vi.mocked(fetchWithCache).mockResolvedValue({
-        data: response([answer]),
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        deleteFromCache,
-      });
-      const result = await provider({ questions: [question] }).callApi('text');
-      expect(result.error).toBeTruthy();
-      expect(result.output).toBeUndefined();
-      expect(deleteFromCache).toHaveBeenCalledOnce();
-    },
-  );
-
-  describe.each(['choice', 'score'] as const)('%s probability mass policy', (type) => {
-    it.each([
-      { probabilities: [0.33, 0.33, 0.33], valid: true },
-      { probabilities: [0.2, 0.3, 0.51], valid: true },
-      { probabilities: [0.2, 0.3, 0.49], valid: true },
-      { probabilities: [0.2, 0.3, 0.51000001], valid: false },
-      { probabilities: [0.4, 0.5, 0.5], valid: false },
-      { probabilities: [0, 0, 0], valid: false },
-    ])(
-      'validates rounded distribution $probabilities (valid: $valid)',
-      async ({ probabilities, valid }) => {
-        const labels = ['Low', 'Middle', 'High'];
-        const question = {
-          name: 'numeric',
-          type,
-          instructions: 'Assess the response.',
-          ...(type === 'choice'
-            ? { choices: labels.map((value) => ({ value })) }
-            : { levels: labels.map((label) => ({ label })) }),
-        };
-        const answer = {
-          name: 'numeric',
-          type,
-          confidence: 0.123,
-          ...(type === 'choice'
-            ? { choice: labels[probabilities.indexOf(Math.max(...probabilities))] }
-            : {
-                score: probabilities.reduce(
-                  (sum, probability, value) => sum + value * probability,
-                  0,
-                ),
-              }),
-          probabilities: [2, 0, 1].map((value) => ({
-            ...(type === 'choice' ? { value: labels[value] } : { value, label: labels[value] }),
-            probability: probabilities[value],
-          })),
-        };
-        vi.mocked(fetchWithCache).mockResolvedValue({
-          data: response([answer]),
-          cached: true,
-          status: 200,
-          statusText: 'OK',
-          deleteFromCache,
-        });
-        const result = await provider({ questions: [question] }).callApi('text');
-        if (valid) {
-          expect(result.error).toBeUndefined();
-          expect(JSON.parse(result.output as string)).toEqual({ answers: [answer] });
-          expect(deleteFromCache).not.toHaveBeenCalled();
-        } else {
-          expect(result.error).toContain('Invalid OpenAI Decisions API response');
-          expect(result.output).toBeUndefined();
-          expect(deleteFromCache).toHaveBeenCalledOnce();
-        }
-      },
-    );
-  });
-
-  describe.each([2, 10])('normalized score consistency policy with %s levels', (count) => {
-    it.each([
-      { difference: 0.01, valid: true },
-      { difference: -0.01, valid: true },
-      { difference: 0.01000001, valid: false },
-    ])(
-      'allows one percentage point of error: $difference (valid: $valid)',
-      async ({ difference, valid }) => {
-        const levels = Array.from({ length: count }, (_, i) => ({ label: String(i) }));
-        const answer = {
-          name: 'urgency',
-          type: 'score',
-          score: (0.3 + difference) * (count - 1),
-          confidence: 0.91,
-          probabilities: levels
-            .map(({ label }, value) => ({
-              label,
-              value,
-              probability: value === 0 ? 0.7 : value === count - 1 ? 0.3 : 0,
-            }))
-            .reverse(),
-        };
-        vi.mocked(fetchWithCache).mockResolvedValue({
-          data: response([answer]),
-          cached: false,
-          status: 200,
-          statusText: 'OK',
-          deleteFromCache,
-        });
-        const result = await provider({ questions: [{ ...scoreQuestion, levels }] }).callApi(
-          'text',
-        );
-        if (valid) {
-          expect(result.error).toBeUndefined();
-          expect(JSON.parse(result.output as string)).toEqual({ answers: [answer] });
-          expect(deleteFromCache).not.toHaveBeenCalled();
-        } else {
-          expect(result.error).toContain('Invalid OpenAI Decisions API response');
-          expect(result.output).toBeUndefined();
-          expect(deleteFromCache).toHaveBeenCalledOnce();
-        }
-      },
-    );
-  });
-
-  it('preserves fractional expected scores', async () => {
-    const answer = {
-      name: 'urgency',
-      type: 'score',
-      score: 0.75,
-      confidence: 0.5,
-      probabilities: [
-        { value: 0, label: 'Routine', probability: 0.25 },
-        { value: 1, label: 'Urgent', probability: 0.75 },
-      ],
-    };
-    mockAnswers([answer]);
-    const result = await provider({ questions: [scoreQuestion] }).callApi('text');
-    expect(result.error).toBeUndefined();
-    expect(JSON.parse(result.output as string)).toEqual({ answers: [answer] });
-  });
-
-  it('preserves unnamed questions and distinguishes boolean and string choice values', async () => {
-    const questions = [
-      { type: 'predicate', instructions: 'First check.' },
-      { type: 'choice', instructions: 'Choose.', choices: [{ value: false }, { value: 'false' }] },
-    ];
-    const answers = [
-      { type: 'predicate', name: null, probability: 1 },
-      {
-        type: 'choice',
-        name: null,
-        choice: 'false',
-        confidence: 1,
-        probabilities: [
-          { value: false, probability: 0 },
-          { value: 'false', probability: 1 },
-        ],
-      },
-    ];
-    mockAnswers(answers);
-    const result = await provider({ questions }).callApi('text');
-    expect(result.error).toBeUndefined();
-    expect(requestBody().questions).toEqual(questions);
-    expect(JSON.parse(result.output as string)).toEqual({ answers });
   });
 
   it('redacts credentials echoed by API errors', async () => {
@@ -2855,10 +2706,6 @@ describe('OpenAiDecisionsProvider', () => {
     },
     { questions: [predicateQuestion, predicateQuestion], field: 'Question names must be unique' },
     {
-      questions: Array(401).fill({ type: 'predicate', instructions: 'Check.' }),
-      field: 'questions',
-    },
-    {
       questions: [
         { ...predicateQuestion, name: '' },
         { ...scoreQuestion, name: '' },
@@ -2931,52 +2778,6 @@ describe('OpenAiDecisionsProvider', () => {
     },
   );
 
-  it('sends conversation history, structured evidence and explicit cache controls', async () => {
-    const image = { type: 'input_image', image_url: 'https://example.com/candidate.jpg' };
-    const evidence = { type: 'input_json', data: { order: 7, tags: ['damaged'] } };
-    const question = { ...predicateQuestion, instructions: [image, evidence] };
-    const input = [
-      { role: 'system', content: 'Evaluate the return.' },
-      { role: 'developer', content: [{ type: 'input_text', text: 'Use the receipt.' }] },
-      {
-        role: 'user',
-        content: [evidence, { ...image, prompt_cache_breakpoint: { mode: 'explicit' } }],
-      },
-      { type: 'function_call', call_id: 'f1', name: 'lookup', arguments: '{}' },
-      { type: 'function_call_output', call_id: 'f1', output: 'Arrived damaged' },
-      { type: 'custom_tool_call', call_id: 'c1', name: 'receipt', input: '7' },
-      { type: 'custom_tool_call_output', call_id: 'c1', output: [image] },
-      {
-        role: 'assistant',
-        phase: 'final_answer',
-        content: [{ type: 'output_text', text: 'Return accepted.' }],
-      },
-    ];
-    const cache = {
-      prompt_cache_key: 'returns',
-      prompt_cache_options: { mode: 'explicit', ttl: '30m' },
-    };
-    const result = await provider({ questions: [question], ...cache }).callApi(
-      JSON.stringify(input),
-    );
-    expect(result.error).toBeUndefined();
-    expect(requestBody()).toMatchObject({ input, questions: [question], ...cache });
-  });
-
-  it('rejects a prompt cache breakpoint in question evidence', async () => {
-    const questions = [
-      {
-        ...predicateQuestion,
-        instructions: [
-          { type: 'input_text', text: 'Check.', prompt_cache_breakpoint: { mode: 'explicit' } },
-        ],
-      },
-    ];
-    const result = await provider({ questions }).callApi('text');
-    expect(result.error).toMatch(/questions/);
-    expect(fetchWithCache).not.toHaveBeenCalled();
-  });
-
   it('checks question name uniqueness after rendering variables', async () => {
     const result = await provider({
       questions: [predicateQuestion, { ...predicateQuestion, name: '{{name}}' }],
@@ -3004,6 +2805,18 @@ describe('OpenAiDecisionsProvider', () => {
     const result = await provider({
       questions: [{ ...predicateQuestion, instructions: [image] }],
     }).callApi(JSON.stringify([{ role: 'user', content: Array(128).fill(image) }]));
+    expect(result.error).toContain('128 images');
+    expect(fetchWithCache).not.toHaveBeenCalled();
+  });
+
+  it('rejects more than 128 images across messages', async () => {
+    const image = { type: 'input_image', image_url: imageUrl };
+    const result = await provider().callApi(
+      JSON.stringify([
+        { role: 'user', content: Array(64).fill(image) },
+        { role: 'user', content: Array(65).fill(image) },
+      ]),
+    );
     expect(result.error).toContain('128 images');
     expect(fetchWithCache).not.toHaveBeenCalled();
   });
