@@ -123,11 +123,11 @@ export async function insertEval(
     const { rowsAffected } = await db
       .insert(evalsTable)
       .values({ ...values, id })
-      .onConflictDoNothing({ target: evalsTable.id })
-      .run();
-    if (rowsAffected > 0) {
-      return id;
+      .onConflictDoNothing({ target: evalsTable.id });
+    if (rowsAffected === 0) {
+      continue;
     }
+    return id;
   }
   throw new Error(
     `Could not generate a unique evaluation ID after ${MAX_EVAL_ID_ATTEMPTS} attempts`,
