@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -28,7 +28,7 @@ vi.mock('../../src/esm', async (original) => ({
 
 beforeEach(() => {
   vi.resetModules();
-  directory = createTempDir();
+  directory = realpathSync(createTempDir());
   removeOnImport = undefined;
   const root = pathToFileURL(directory + '/').href;
   // Vitest resolves external SDKs to absolute development paths. Let Node import

@@ -5,7 +5,7 @@ import '@app/index.css';
 
 import { TooltipProvider } from '@app/components/ui/tooltip';
 import { useTestTimers } from '@app/tests/timers';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
@@ -67,8 +67,13 @@ function expectTouchTarget(element: Element) {
 
 async function replayPreview() {
   const audio = document.querySelector('audio')!;
+  // Vitest ticks fake timers during Playwright actions. Send clicks in this
+  // frame so the fade clock only advances at the checkpoints below.
+  function click(name: string) {
+    fireEvent.click(button(name).element());
+  }
   async function play() {
-    await button('Play audio preview').click();
+    click('Play audio preview');
     // Vitest advances the fake fade clock by the interval on each retry.
     const readNextFrame = () => new Promise(requestAnimationFrame).then(() => audio.currentTime);
     await expect.poll(readNextFrame, { interval: 0, timeout: 5000 }).toBeGreaterThan(0);
@@ -82,7 +87,7 @@ async function replayPreview() {
     const preview = button('Pause audio preview').element().parentElement!;
     expect(preview.querySelectorAll('.animate-pulse')).toHaveLength(7);
     timers.advanceBy(2500);
-    await button('Pause audio preview').click();
+    click('Pause audio preview');
     expect(preview.querySelectorAll('.animate-pulse')).toHaveLength(0);
     expect(audio.paused).toBe(true);
     expect(audio.currentTime).toBe(0);
