@@ -175,6 +175,41 @@ function dockerNpmCommands(dockerfile: string) {
   );
 }
 
+function rejectedDockerCommands(commands: string[][]) {
+  const npm = process.env.npm_execpath?.endsWith('npm-cli.js')
+    ? process.env.npm_execpath
+    : execSync('npm exec --offline --call "node -p process.env.npm_execpath"', {
+        encoding: 'utf8',
+        stdio: 'pipe',
+      }).trim();
+  return commands
+    .filter(([command, ...args]) => {
+      if (command === 'ci') {
+        // Let npm interpret negation, abbreviations and repeated options just as it does for ci.
+        const enabled = execFileSync(
+          process.execPath,
+          [npm, 'config', 'get', 'ignore-scripts', ...args],
+          {
+            encoding: 'utf8',
+            env: { ...process.env, npm_config_ignore_scripts: 'false' },
+            stdio: 'pipe',
+          },
+        );
+        return enabled.trim() !== 'true';
+      }
+      if (command === 'rebuild') {
+        // Package names and globs can rebuild untrusted nested dependencies.
+        return args.length !== 1 || args[0] !== './node_modules/esbuild';
+      }
+      if (command === 'pkg') {
+        return args.length !== 2 || args[0] !== 'delete' || args[1] !== 'devDependencies';
+      }
+      // Require global options to follow a recognized subcommand.
+      return command !== 'run';
+    })
+    .map((args) => ['npm', ...args].join(' '));
+}
+
 const SOURCE_FILES = '**/*.{ts,tsx,mts,cts,js,mjs,cjs}';
 const TYPESCRIPT_SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts']);
 // Advisory fixes and compromised publishes Promptfoo has already moved past. CI does not gate
@@ -574,37 +609,28 @@ describe('package manifests', () => {
 
   it('blocks dependency install scripts in the Docker build', () => {
     const commands = dockerNpmCommands(fs.readFileSync('Dockerfile', 'utf8'));
-    // Let npm interpret negation, abbreviations and repeated options just as it does for ci.
-    const npm = process.env.npm_execpath?.endsWith('npm-cli.js')
-      ? process.env.npm_execpath
-      : execSync('npm exec --offline --call "node -p process.env.npm_execpath"', {
-          encoding: 'utf8',
-          stdio: 'pipe',
-        }).trim();
     expect(commands.some(([command]) => command === 'ci')).toBe(true);
     expect(commands.some(([command]) => command === 'rebuild')).toBe(true);
-    for (const [command, ...args] of commands) {
-      // Keep Docker npm commands auditable: global options must follow the subcommand.
-      // Reject unsupported shapes instead of silently skipping a hidden install.
-      expect(['ci', 'rebuild', 'run', 'pkg']).toContain(command);
-      if (command === 'ci') {
-        const enabled = execFileSync(
-          process.execPath,
-          [npm, 'config', 'get', 'ignore-scripts', ...args],
-          {
-            encoding: 'utf8',
-            env: { ...process.env, npm_config_ignore_scripts: 'false' },
-            stdio: 'pipe',
-          },
-        );
-        expect(enabled.trim(), ['npm ci', ...args].join(' ')).toBe('true');
-      } else if (command === 'rebuild') {
-        // Package names and globs can rebuild untrusted nested dependencies.
-        expect(args).toEqual(['./node_modules/esbuild']);
-      } else if (command === 'pkg') {
-        expect(args).toEqual(['delete', 'devDependencies']);
-      }
-    }
+    expect(rejectedDockerCommands(commands)).toEqual([]);
+  });
+
+  it('rejects script-enabled installs and rebuilds beyond the reviewed directory', () => {
+    const rejected = [
+      'npm ci',
+      'npm ci --ignore-scripts --no-ignore-scripts',
+      'npm ci --ignore-scripts=false',
+      'npm rebuild esbuild',
+      'npm rebuild ./node_modules/*',
+      'npm --silent install',
+    ];
+    const commands = dockerNpmCommands(
+      [
+        'RUN npm ci --no-ignore-scripts --ignore-scripts',
+        'npm rebuild ./node_modules/esbuild',
+        ...rejected,
+      ].join(' && '),
+    );
+    expect(rejectedDockerCommands(commands)).toEqual(rejected);
   });
 
   it('finds npm invocations embedded in paths, quotes, substitutions and heredocs', () => {
