@@ -105,11 +105,11 @@ function setup(
     const { signal } = init;
     return signal
       ? Promise.race([
-          response,
           new Promise<never>((_resolve, reject) => {
             const abort = () => reject(new DOMException('aborted', 'AbortError'));
             signal.aborted ? abort() : signal.addEventListener('abort', abort);
           }),
+          response,
         ])
       : response;
   };
@@ -397,7 +397,6 @@ describe('AnthropicManagedAgentsProvider', () => {
       {
         'POST /v1/agents': async () => {
           controller.abort();
-          await new Promise((resolve) => setTimeout(resolve, 10));
           return json({ id: 'agent_new' });
         },
       },
