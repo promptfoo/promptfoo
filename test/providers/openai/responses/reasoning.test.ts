@@ -508,7 +508,7 @@ describe('OpenAiResponsesProvider reasoning models', () => {
     });
   });
 
-  it('should handle reasoning items with summary correctly', async () => {
+  it('includes reasoning summaries unless the prompt requests only the final answer', async () => {
     const mockData = {
       output: [
         {
@@ -527,5 +527,11 @@ describe('OpenAiResponsesProvider reasoning models', () => {
     const result = await provider.callApi('Test prompt');
     expect(result.error).toBeUndefined();
     expect(result.output).toBe('Reasoning: Valid reasoning summary\nFinal answer');
+
+    const answer = await provider.callApi('Test prompt', {
+      prompt: { raw: 'Test prompt', label: 'Test', config: { showThinking: false } },
+      vars: {},
+    });
+    expect(answer.output).toBe('Final answer');
   });
 });

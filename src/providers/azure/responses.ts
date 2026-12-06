@@ -394,10 +394,10 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
       (config.passthrough as { model?: string } | undefined)?.model ??
       config.modelName ??
       body.model;
-    const { cost, inputCost, outputCost } = config;
+    const { cost, inputCost, outputCost, showThinking } = config;
     const result = await this.processor.processResponseOutput(
       data,
-      { ...body, model, cost, inputCost, outputCost },
+      { ...body, model, cost, inputCost, outputCost, showThinking },
       cached,
       { multiAgent: body.multi_agent?.enabled === true },
     );
