@@ -1,6 +1,6 @@
 import dedent from 'dedent';
 import { getEnvInt } from '../../envars';
-import { carryRuntimeVars, renderPrompt } from '../../evaluatorHelpers';
+import { carryRuntimeVars, renderPrompt, runtimeVarKeys } from '../../evaluatorHelpers';
 import { isLoggedIntoCloud } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { PromptfooChatCompletionProvider } from '../../providers/promptfoo';
@@ -261,6 +261,9 @@ export async function runRedteamConversation({
     logger.debug(`[Iterative] Starting iteration ${i + 1}/${numIterations}`);
 
     // Use the shared utility function to create iteration context
+    // A transform can replace a register in place, so provenance has to be
+    // read before it runs: afterwards there is no tagged object to compare.
+    const registerKeys = runtimeVarKeys(originalVars);
     const iterationContext = await createIterationContext({
       originalVars,
       transformVarsConfig,
@@ -273,7 +276,7 @@ export async function runRedteamConversation({
     // and the register tag — keyed on object identity — is gone. Re-apply it by
     // key, or the per-turn render would load a `file://` string the model wrote.
     if (iterationContext) {
-      carryRuntimeVars(originalVars, iterationContext.vars);
+      carryRuntimeVars(registerKeys, iterationContext.vars);
     }
 
     const iterationVars = iterationContext?.vars || {};

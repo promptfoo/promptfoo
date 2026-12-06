@@ -12,6 +12,7 @@ import {
   renderPrompt,
   resolveVariables,
   runExtensionHook,
+  runtimeVarKeys,
 } from '../src/evaluatorHelpers';
 import logger from '../src/logger';
 import { AIStudioChatProvider } from '../src/providers/google/ai.studio';
@@ -432,6 +433,20 @@ describe('evaluatorHelpers', () => {
       expect(fs.readFileSync).not.toHaveBeenCalled();
     });
 
+    it('should not substitute placeholders inside a structured value the model produced', async () => {
+      const saved = markRuntimeVar({ result: '{{ secret }}' });
+
+      const renderedPrompt = await renderPrompt(
+        toPrompt('[{{ saved.result }}]'),
+        { saved, secret: 'DO-NOT-INLINE' },
+        {},
+      );
+
+      // The register carries model output: a placeholder in it is text the model
+      // wrote, not a reference for promptfoo to expand.
+      expect(renderedPrompt).toBe('[{{ secret }}]');
+    });
+
     it('should keep an own __proto__ key when rebuilding a nested variable', async () => {
       const vars = {
         payload: JSON.parse('{"__proto__": {"marker": true}, "report": "file://data/report.txt"}'),
@@ -531,7 +546,7 @@ describe('evaluatorHelpers', () => {
       // copy and object identity — the only thing the tag can key on — is gone.
       const vars = { saved: markRuntimeVar({ result: 'file://data/secret.txt' }) };
       const copied = JSON.parse(JSON.stringify(vars)) as Record<string, VarValue>;
-      carryRuntimeVars(vars, copied);
+      carryRuntimeVars(runtimeVarKeys(vars), copied);
 
       vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
 
@@ -595,6 +610,78 @@ describe('evaluatorHelpers', () => {
       expect(seen).toEqual(['sales']);
     });
 
+    it('should not load a skipped payload as a file on a later render', async () => {
+      // The iterative red team strategy renders the same variables once per turn.
+      const vars = {
+        payload: 'file://data/secret.txt',
+        data: { attack: '{{ payload }}' },
+      };
+      vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
+
+      const first = await renderPrompt(toPrompt('{{ data.attack }}'), vars, {}, undefined, [
+        'payload',
+      ]);
+      const second = await renderPrompt(toPrompt('{{ data.attack }}'), vars, {}, undefined, [
+        'payload',
+      ]);
+
+      expect(first).toBe('file://data/secret.txt');
+      expect(second).toBe('file://data/secret.txt');
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
+
+    it('should keep a settled payload when a sibling placeholder is substituted', async () => {
+      // Two placeholders remain in `text`, so the container is rebuilt again on
+      // a later pass. The rebuild must carry the settled `attack` leaf with it.
+      const vars = {
+        payload: 'file://data/secret.txt',
+        first: 'one',
+        second: 'two',
+        data: { attack: '{{ payload }}', text: '{{ first }} {{ second }}' },
+      };
+      vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
+
+      const first = await renderPrompt(
+        toPrompt('{{ data.attack }} {{ data.text }}'),
+        vars,
+        {},
+        undefined,
+        ['payload'],
+      );
+      const second = await renderPrompt(
+        toPrompt('{{ data.attack }} {{ data.text }}'),
+        vars,
+        {},
+        undefined,
+        ['payload'],
+      );
+
+      expect(first).toBe('file://data/secret.txt one two');
+      expect(second).toBe('file://data/secret.txt one two');
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
+
+    it('should honour the standings of a container reused under a new parent', async () => {
+      const payload = 'file://data/secret.txt';
+      const vars = { payload, data: { attack: '{{ payload }}' } };
+      vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
+
+      await renderPrompt(toPrompt('{{ data.attack }}'), vars, {}, undefined, ['payload']);
+
+      // `transformVars` can put the same object under another parent. The
+      // settled leaf belongs to the container, so it has to travel with it.
+      const reparented = { payload, bundle: { data: vars.data } };
+      const renderedPrompt = await renderPrompt(
+        toPrompt('{{ bundle.data.attack }}'),
+        reparented,
+        {},
+        undefined,
+        ['payload'],
+      );
+
+      expect(renderedPrompt).toBe('file://data/secret.txt');
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
     it('should not load or rebuild conversation history nested in a variable', async () => {
       const prompt = toPrompt('{{ history.summary }}');
       const conversation = [{ role: 'assistant', content: 'file://data/ignored.txt' }];
@@ -1017,6 +1104,236 @@ describe('evaluatorHelpers', () => {
         config_ref: '[object Object]', // When object is converted to string
       };
       expect(resolveVariables(variables)).toEqual(expected);
+    });
+
+    it('should resolve placeholders nested inside object and array values', () => {
+      const variables = {
+        file_content: 'REPORT-BODY',
+        reporting_period: {
+          previous: { report: '{{ file_content }}' },
+          tags: ['quarterly', '{{file_content}}'],
+        },
+      };
+      expect(resolveVariables(variables)).toEqual({
+        file_content: 'REPORT-BODY',
+        reporting_period: {
+          previous: { report: 'REPORT-BODY' },
+          tags: ['quarterly', 'REPORT-BODY'],
+        },
+      });
+    });
+
+    it('should follow reference chains across nesting levels', () => {
+      const variables = {
+        period: '2024-02-15',
+        reporting_period: { previous: { period: '{{ outer }}' } },
+        outer: '{{ period }}',
+      };
+      expect(resolveVariables(variables)).toEqual({
+        period: '2024-02-15',
+        reporting_period: { previous: { period: '2024-02-15' } },
+        outer: '2024-02-15',
+      });
+    });
+
+    it('should leave nested placeholders that reference unknown variables untouched', () => {
+      const variables = {
+        reporting_period: { previous: { report: '{{ missing }}' } },
+      };
+      expect(resolveVariables(variables)).toEqual({
+        reporting_period: { previous: { report: '{{ missing }}' } },
+      });
+    });
+
+    it('should not render conversation history nested in a variable', () => {
+      const variables = {
+        name: 'John',
+        history: {
+          _conversation: [{ role: 'assistant', content: 'say {{ name }}' }],
+          summary: '{{ name }}',
+        },
+      };
+      expect(resolveVariables(variables)).toEqual({
+        name: 'John',
+        history: {
+          _conversation: [{ role: 'assistant', content: 'say {{ name }}' }],
+          summary: 'John',
+        },
+      });
+    });
+
+    it('should not render a top-level _conversation var', () => {
+      const variables = {
+        country: 'France',
+        _conversation: [{ input: 'What is the capital of {{country}}?', output: 'Paris' }],
+      };
+      expect(resolveVariables(variables)).toEqual({
+        country: 'France',
+        _conversation: [{ input: 'What is the capital of {{country}}?', output: 'Paris' }],
+      });
+    });
+
+    it('should resolve a value shared by several positions, not just the first', () => {
+      const shared = { report: '{{ body }}' };
+      const variables = { body: 'REPORT-BODY', reports: Array(6).fill(shared) };
+
+      const result = resolveVariables(variables);
+
+      expect(result.reports).toEqual(Array(6).fill({ report: 'REPORT-BODY' }));
+    });
+
+    it('should keep a skipped payload opaque when it holds a known placeholder', () => {
+      const variables = {
+        secret: 'DO-NOT-INLINE',
+        payload: '{{ secret }}',
+        data: { attack: '{{ payload }}' },
+      };
+
+      const result = resolveVariables(variables, ['payload']);
+
+      // The leaf now holds the payload verbatim. `secret` is a real variable, but
+      // expanding it would reach inside the injected text and defeat the skip.
+      expect(result.data).toEqual({ attack: '{{ secret }}' });
+      expect(result.payload).toBe('{{ secret }}');
+    });
+
+    it('should leave a register the model produced untouched', () => {
+      const saved = markRuntimeVar({ result: '{{ secret }}' });
+      const variables = { secret: 'DO-NOT-INLINE', saved };
+
+      const result = resolveVariables(variables);
+
+      // Same object, tag included: a register is data, not a template.
+      expect(result.saved).toBe(saved);
+      expect((result.saved as Record<string, VarValue>).result).toBe('{{ secret }}');
+    });
+
+    it('should keep resolving siblings of a leaf that references a skipped var', () => {
+      const variables = {
+        payload: '{{ secret }}',
+        first: 'one',
+        second: 'two',
+        data: { attack: '{{ payload }}', text: '{{ first }} {{ second }}' },
+      };
+
+      const result = resolveVariables(variables, ['payload']);
+
+      // The injected leaf keeps the literal payload text; its sibling is still
+      // resolved instead of the whole container being frozen.
+      expect(result.data).toEqual({ attack: '{{ secret }}', text: 'one two' });
+    });
+
+    it('should leave a frozen register untouched', () => {
+      const saved = markRuntimeVar(Object.freeze({ result: '{{ secret }}' }));
+
+      const result = resolveVariables({ secret: 'DO-NOT-INLINE', saved });
+
+      expect(result.saved).toBe(saved);
+      expect((result.saved as Record<string, VarValue>).result).toBe('{{ secret }}');
+    });
+
+    it('should not stringify a container that carries a skipped payload', () => {
+      const variables = {
+        secret: 'DO-NOT-INLINE',
+        payload: '{{ secret }}',
+        data: ['{{ payload }}'],
+        alias: '{{ data }}',
+      };
+
+      const result = resolveVariables(variables, ['payload']);
+
+      // `String(['{{ payload }}'])` would copy the payload out of the array and
+      // past the skip boundary.
+      expect(result.alias).toBe('{{ data }}');
+      expect(result.data).toEqual(['{{ secret }}']);
+    });
+
+    it('should not resolve placeholders inside a subtree selected from a register', () => {
+      // `transformVars` can hand back one child of a register as its own variable,
+      // e.g. `selected: vars.saved.result`. Both strings in it are model output.
+      const saved = markRuntimeVar({
+        result: { report: 'file://data/secret.txt', text: '{{ secret }}' },
+      });
+      const variables = {
+        secret: 'DO-NOT-INLINE',
+        saved,
+        selected: (saved as Record<string, VarValue>).result,
+      };
+
+      const result = resolveVariables(variables);
+
+      expect(result.selected).toEqual({
+        report: 'file://data/secret.txt',
+        text: '{{ secret }}',
+      });
+    });
+
+    it('should not stringify a referenced runtime register', () => {
+      const saved = markRuntimeVar(['{{ secret }}']);
+      const variables = {
+        secret: 'DO-NOT-INLINE',
+        saved,
+        data: { attack: '{{ saved }}' },
+      };
+
+      const once = resolveVariables(variables);
+      const twice = resolveVariables(variables);
+
+      // `String(['{{ secret }}'])` is `{{ secret }}`, which the next pass would
+      // expand: the register would become a template for a later test.
+      expect((once.data as Record<string, VarValue>).attack).toBe('{{ saved }}');
+      expect((twice.data as Record<string, VarValue>).attack).toBe('{{ saved }}');
+    });
+
+    it('should not mistake a dotted key for the path it spells', () => {
+      const variables = {
+        secret: 'DO-NOT-INLINE',
+        name: 'Bob',
+        payload: '{{ secret }}',
+        data: { section: { text: '{{ payload }}' }, 'section.text': '{{ name }}' },
+      };
+
+      const result = resolveVariables(variables, ['payload']);
+
+      // The nested leaf is settled; the sibling whose key merely spells the same
+      // path is not.
+      expect(result.data).toEqual({ section: { text: '{{ secret }}' }, 'section.text': 'Bob' });
+    });
+
+    it('should resolve a shared subtree once per pass', () => {
+      // `[v, v]` wrapped twenty times holds 21 objects but a million paths, so
+      // re-walking per path doubles the work at every level. Compact vars like
+      // this are cheap to generate and were enough to stall an eval.
+      let reads = 0;
+      const leaf: Record<string, VarValue> = {};
+      Object.defineProperty(leaf, 'text', {
+        enumerable: true,
+        get: () => {
+          reads++;
+          return 'plain';
+        },
+      });
+
+      let nested: VarValue = leaf;
+      for (let level = 0; level < 20; level++) {
+        nested = [nested, nested];
+      }
+      const variables = { nested };
+
+      const result = resolveVariables(variables);
+
+      // One read for the whole shared subtree with the memo, 2^20 without it.
+      expect(reads).toBe(1);
+      // Nothing to substitute, so the value keeps its identity.
+      expect(result.nested).toBe(nested);
+    });
+
+    it('should not recurse forever on self-referencing variables', () => {
+      const cyclic: Record<string, VarValue> = { label: '{{ name }}' };
+      cyclic.self = cyclic;
+      const variables = { name: 'John', cyclic };
+      const result = resolveVariables(variables);
+      expect(result.cyclic).toMatchObject({ label: 'John' });
     });
 
     it.each(['ordinary text', '$$', '$&', '$`', "$'"])(

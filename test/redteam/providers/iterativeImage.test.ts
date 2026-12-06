@@ -27,6 +27,7 @@ vi.mock('../../../src/envars', async (importOriginal) => ({
 
 vi.mock('../../../src/evaluatorHelpers', () => ({
   carryRuntimeVars: vi.fn(),
+  runtimeVarKeys: vi.fn().mockReturnValue([]),
   renderPrompt: vi.fn().mockResolvedValue('rendered prompt'),
 }));
 

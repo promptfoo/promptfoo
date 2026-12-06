@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { isRuntimeVarTagged } from '../../../src/evaluatorHelpers';
 import Eval from '../../../src/models/eval';
 import { ResultFailureReason } from '../../../src/types/index';
 import { filterTestsByResults } from '../../../src/util/eval/filterTestsUtil';
@@ -763,6 +764,55 @@ describe('filterTestsUtil', () => {
         _conversation: [{ role: 'user', content: 'new conversation' }],
         sessionId: 'new-session-456',
       });
+    });
+
+    it('should keep a restored register opaque', async () => {
+      // `_saved` is written by `storeOutputAs` and survives in the result file as
+      // JSON, so re-running a failed consumer must not treat a `file://` string
+      // the model produced as a source to load.
+      const { resultIsForTestCase: realResultIsForTestCase } =
+        await vi.importActual<typeof import('../../../src/util/index')>('../../../src/util/index');
+      vi.mocked(util.resultIsForTestCase).mockImplementation(realResultIsForTestCase);
+
+      const testSuite: TestSuite = {
+        prompts: [],
+        providers: [],
+        tests: [{ vars: { prompt: 'hello' }, assert: [] }],
+      };
+
+      const failedResult = {
+        vars: { prompt: 'hello', _saved: { result: 'file:///path/to/secret.txt' } },
+        success: false,
+        failureReason: ResultFailureReason.ASSERT,
+        provider: { id: 'test-provider' },
+        prompt: { raw: 'test', display: 'test', label: 'Test' },
+        response: { output: 'response', tokenUsage: { total: 0, prompt: 0, completion: 0 } },
+        promptIdx: 0,
+        testIdx: 0,
+        testCase: { vars: { prompt: 'hello' } },
+        promptId: 'test',
+        latencyMs: 0,
+        score: 0,
+        namedScores: {},
+      } as EvaluateResult;
+
+      vi.mocked(util.readOutput).mockResolvedValue({
+        evalId: null,
+        results: {
+          version: 2,
+          timestamp: new Date().toISOString(),
+          results: [failedResult],
+          table: { head: { prompts: [], vars: [] }, body: [] },
+          stats: createFailedStats(),
+        },
+        config: {},
+        shareableUrl: null,
+      });
+
+      const result = await filterTestsByResults(testSuite, 'results.json', (r) => !r.success);
+
+      expect(result).toHaveLength(1);
+      expect(isRuntimeVarTagged(result[0]?.vars?._saved as never)).toBe(true);
     });
 
     it('should prefer matching results that have runtime vars when multiple match', async () => {
