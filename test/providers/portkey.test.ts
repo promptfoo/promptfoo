@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCache } from '../../src/cache';
+import { VERSION } from '../../src/constants';
 import { loadApiProvider } from '../../src/providers/index';
 import { PortkeyChatCompletionProvider } from '../../src/providers/portkey';
 import { mockHttp } from './mockHttp';
@@ -43,8 +44,9 @@ describe('Portkey headers', () => {
     );
     expect((await p.callApi('Hi')).output).toBe('ok');
     expect(sent().url).toBe('https://proxy.example/v1/chat/completions');
-    const headers = Object.fromEntries(sent().headers);
-    expect(headers).toMatchObject({
+    expect(Object.fromEntries(sent().headers)).toEqual({
+      'content-type': 'application/json',
+      'x-promptfoo-version': VERSION,
       'x-portkey-api-key': 'provider-key',
       authorization: 'Bearer upstream-key',
       'x-portkey-custom-host': 'proxy.example',
@@ -55,18 +57,6 @@ describe('Portkey headers', () => {
       'x-flag': 'true',
       'x-obj': '{"a":1}',
     });
-    for (const key of [
-      'x-portkey-api-base-url',
-      'x-portkey-missing',
-      'x-portkey-null',
-      'x-skip',
-      'basepath',
-      'max_tokens',
-      'apikey',
-      'instructions',
-    ]) {
-      expect(headers).not.toHaveProperty(key);
-    }
   });
 
   const overrides = {
