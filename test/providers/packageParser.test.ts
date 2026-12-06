@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -11,7 +11,7 @@ let basePath: string;
 let entry: string;
 
 beforeAll(async () => {
-  basePath = await mkdtemp(path.join(tmpdir(), 'promptfoo-package-provider-'));
+  basePath = await mkdtemp(path.join(await realpath(tmpdir()), 'promptfoo-package-provider-'));
   const directory = path.join(basePath, 'node_modules', '@fixture', 'providers');
   entry = path.join(directory, 'providers.mjs');
   await mkdir(directory, { recursive: true });
