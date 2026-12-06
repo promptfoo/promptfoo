@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -32,7 +33,7 @@ beforeAll(() => {
 });
 afterAll(() => removeTempDir(installDir));
 
-function installedConverter(kind: Skill) {
+export function installedConverter(kind: Skill) {
   const skill = path.join(installDir, 'promptfoo/skills', `promptfoo-${kind}-setup`);
   const instructions = fs.readFileSync(path.join(skill, 'SKILL.md'), 'utf8');
   const script = instructions.match(/[`(](scripts\/openapi-[\w-]+\.mjs)[`)]/)?.[1];
@@ -42,6 +43,10 @@ function installedConverter(kind: Skill) {
   const file = path.join(skill, script);
   expect(fs.existsSync(file), file).toBe(true);
   return file;
+}
+
+export function tempConfigPath() {
+  return path.join(installDir, randomUUID() + '.yaml');
 }
 
 export function generateConfig(

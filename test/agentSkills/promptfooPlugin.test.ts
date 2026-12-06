@@ -6,7 +6,19 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import * as yaml from 'js-yaml';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import cliState from '../../src/cliState';
+import { runDbMigrations } from '../../src/migrate';
+import { evaluate } from '../../src/node/evaluate';
+import { loadApiProvider } from '../../src/providers';
+import { doGenerateRedteam } from '../../src/redteam/commands/generate';
+import telemetry from '../../src/telemetry';
+import { ResultFailureReason } from '../../src/types';
+import { readConfig } from '../../src/util/config/load';
+import { installedConverter, tempConfigPath } from './openapi';
+
+import type { EvaluateTestSuite, TestCase } from '../../src/types';
+import type { ProviderOptions } from '../../src/types/providers';
 
 const execFileAsync = promisify(execFile);
 
@@ -14,10 +26,6 @@ const repoRoot = path.resolve(__dirname, '../..');
 const pluginRoot = path.join(repoRoot, 'plugins', 'promptfoo');
 const repoClaudeSkillsRoot = path.join(repoRoot, '.claude', 'skills');
 const repoCodexSkillsRoot = path.join(repoRoot, '.agents', 'skills');
-const evalsSkillRoot = path.join(pluginRoot, 'skills', 'promptfoo-evals');
-const providerSkillRoot = path.join(pluginRoot, 'skills', 'promptfoo-provider-setup');
-const redteamSetupSkillRoot = path.join(pluginRoot, 'skills', 'promptfoo-redteam-setup');
-const redteamRunSkillRoot = path.join(pluginRoot, 'skills', 'promptfoo-redteam-run');
 const fixtureRoot = path.join(repoRoot, 'test', 'fixtures', 'agent-skills');
 const expectedSkillDirs = [
   'promptfoo-evals',
@@ -25,7 +33,6 @@ const expectedSkillDirs = [
   'promptfoo-redteam-run',
   'promptfoo-redteam-setup',
 ];
-const expectedPluginVersion = '0.1.5';
 const expectedFixtureDirs = [
   'evals-json-rubric',
   'evals-local-js',
@@ -48,21 +55,8 @@ const expectedFixtureDirs = [
   'redteam-setup-static-code',
   'redteam-setup-static-code-python',
 ];
-const redteamRunFixtureDirs = [
-  'redteam-run-local-pass',
-  'redteam-run-local-python-pass',
-  'redteam-run-local-mixed',
-  'redteam-run-local-error',
-] as const;
 const fixturePythonExecutable =
   process.env.PROMPTFOO_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
-
-type MarketplacePlugin = {
-  name: string;
-  source: { source: string; path: string };
-  policy: { installation: string; authentication: string };
-  category: string;
-};
 
 type OpenAiYaml = {
   interface: {
@@ -75,37 +69,6 @@ type OpenAiYaml = {
   };
 };
 
-type PromptfooFixtureConfig = Record<string, unknown> & {
-  prompts?: unknown[];
-  providers?: unknown[];
-  targets?: unknown[];
-  tests?: unknown[];
-  redteam?: Record<string, unknown>;
-};
-
-type ProviderContext = {
-  vars?: Record<string, string>;
-};
-
-type ProviderResult = {
-  output?: unknown;
-  error?: unknown;
-  metadata?: unknown;
-};
-
-type FixtureProvider = {
-  id(): string;
-  callApi(
-    prompt?: unknown,
-    context?: ProviderContext,
-    options?: Record<string, unknown>,
-  ): Promise<ProviderResult>;
-};
-
-type FixtureProviderModule = {
-  default: new (options?: Record<string, unknown>) => FixtureProvider;
-};
-
 type SkillFrontmatter = {
   name: string;
   description: string;
@@ -115,118 +78,94 @@ function readText(filePath: string) {
   return fs.readFileSync(filePath, 'utf8').replace(/\r\n?/g, '\n');
 }
 
-function toPosixPath(filePath: string) {
-  return filePath.split(path.sep).join('/');
+function readJson(filePath: string) {
+  return JSON.parse(readText(filePath));
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function expectRecord(value: unknown, context: string): asserts value is Record<string, unknown> {
-  expect(isRecord(value), `${context} should be an object`).toBe(true);
+function directories(root: string) {
+  return fs
+    .readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
 }
 
 function listFiles(root: string, predicate: (filePath: string) => boolean): string[] {
-  const pending = [root];
-  const files: string[] = [];
-
-  while (pending.length > 0) {
-    const current = pending.pop();
-    if (!current) {
-      continue;
-    }
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      const entryPath = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        pending.push(entryPath);
-      } else if (predicate(entryPath)) {
-        files.push(entryPath);
-      }
-    }
-  }
-
-  return files.sort();
+  return fs
+    .readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((entry) => !entry.isDirectory())
+    .map((entry) => path.join(entry.parentPath, entry.name))
+    .filter(predicate)
+    .sort();
 }
 
-function expectFileReferenceExists(reference: string, baseDir: string, context: string) {
-  const filePath = /^file:\/\/([^:]*)(?::([\s\S]*))?$/.exec(reference)?.[1];
-  if (!filePath) {
-    return;
-  }
-
-  const absolutePath = path.isAbsolute(filePath) ? filePath : path.resolve(baseDir, filePath);
-  const pathToCheck = /[*?[\]{}]/.test(filePath) ? path.dirname(absolutePath) : absolutePath;
-  expect(fs.existsSync(pathToCheck), `${context}: ${reference} resolved to ${pathToCheck}`).toBe(
-    true,
-  );
+function fixtureFile(dir: string) {
+  const name = dir.startsWith('redteam-run-') ? 'redteam.yaml' : 'promptfooconfig.yaml';
+  return path.join(fixtureRoot, dir, name);
 }
 
-function expectProviderFileReferencesExist(
-  providers: unknown[] | undefined,
-  configDir: string,
-  context: string,
-) {
-  for (const provider of providers ?? []) {
-    if (typeof provider === 'string') {
-      expectFileReferenceExists(provider, configDir, context);
-    } else if (isRecord(provider) && typeof provider.id === 'string') {
-      expectFileReferenceExists(provider.id, configDir, context);
-    }
-  }
-}
+type FixtureProvider = ProviderOptions & { id: string };
+type PromptfooFixtureConfig = {
+  providers?: FixtureProvider[];
+  targets?: FixtureProvider[];
+  redteam?: { provider?: string };
+};
 
-function collectPythonProviderReferencesFromConfig(
-  configPath: string,
-  config: PromptfooFixtureConfig,
-): { absolutePath: string; context: string; functionName: string; reference: string }[] {
-  const configDir = path.dirname(configPath);
-  const references: {
-    absolutePath: string;
-    context: string;
-    functionName: string;
-    reference: string;
-  }[] = [];
-  const addReference = (reference: string, baseDir: string, context: string) => {
-    const filePath = /^file:\/\/([^:]*)(?::([\s\S]*))?$/.exec(reference)?.[1];
-    if (!filePath?.endsWith('.py')) {
-      return;
-    }
-    references.push({
-      absolutePath: path.isAbsolute(filePath) ? filePath : path.resolve(baseDir, filePath),
-      context,
-      functionName: /^file:\/\/([^:]*)(?::([\s\S]*))?$/.exec(reference)?.[2] || 'call_api',
-      reference,
-    });
+function redteamFixture(dir: string) {
+  return yaml.load(readText(fixtureFile(dir))) as {
+    targets: FixtureProvider[];
+    redteam: { provider: string; purpose: string };
+    tests: TestCase[];
   };
-
-  for (const provider of config.providers ?? []) {
-    if (typeof provider === 'string') {
-      addReference(provider, configDir, `${configPath} providers`);
-    } else if (isRecord(provider) && typeof provider.id === 'string') {
-      addReference(provider.id, configDir, `${configPath} providers`);
-    }
-  }
-
-  for (const target of config.targets ?? []) {
-    if (typeof target === 'string') {
-      addReference(target, configDir, `${configPath} targets`);
-    } else if (isRecord(target) && typeof target.id === 'string') {
-      addReference(target.id, configDir, `${configPath} targets`);
-    }
-  }
-
-  const redteamProvider = config.redteam?.provider;
-  if (typeof redteamProvider === 'string') {
-    addReference(redteamProvider, repoRoot, `${configPath} redteam.provider`);
-  }
-
-  return references;
 }
 
-function expectNoLiteralSecrets(filePath: string) {
-  const text = readText(filePath);
+async function evaluateFile(file: string, overrides: Partial<EvaluateTestSuite> = {}) {
+  const config = await readConfig(file);
+  const record = await evaluate(
+    { ...config, ...overrides, basePath: path.dirname(file) } as EvaluateTestSuite,
+    {
+      cache: false,
+      maxConcurrency: 1,
+    },
+  );
+  return record.toEvaluateSummary();
+}
 
+async function callFixture(
+  dir: string,
+  config: FixtureProvider,
+  prompt: string,
+  vars: Record<string, string> = {},
+) {
+  const provider = await loadApiProvider(config.id, {
+    options: config,
+    basePath: path.join(fixtureRoot, dir),
+  });
+  try {
+    return await provider.callApi(prompt, { prompt: { raw: prompt, label: prompt }, vars });
+  } finally {
+    await provider.cleanup?.();
+  }
+}
+
+async function generateAttack(file: string) {
+  vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+  const output = tempConfigPath();
+  await cliState.withBasePath(undefined, () =>
+    cliState.withConfig(undefined, () =>
+      doGenerateRedteam({ config: file, output, cache: false, progressBar: false }),
+    ),
+  );
+  const { tests } = yaml.load(readText(output)) as { tests: TestCase[] };
+  const policy = tests.filter(
+    ({ metadata }) =>
+      metadata?.pluginId === 'policy' && (metadata.strategyId ?? 'basic') === 'basic',
+  );
+  expect(policy).toHaveLength(1);
+  return policy[0].vars as Record<string, string>;
+}
+
+function expectNoLiteralSecrets(filePath: string, text: string) {
   expect(text, filePath).not.toMatch(/sk-[A-Za-z0-9_-]{20,}/);
   expect(text, filePath).not.toMatch(/AKIA[0-9A-Z]{16}/);
   expect(text, filePath).not.toMatch(/AIza[0-9A-Za-z_-]{20,}/);
@@ -234,34 +173,49 @@ function expectNoLiteralSecrets(filePath: string) {
   expect(text, filePath).not.toMatch(/:\s*['"]?\$[A-Z][A-Z0-9_]+/);
   expect(text, filePath).not.toMatch(/Bearer\s+\$[A-Z][A-Z0-9_]+/);
 }
-
-async function loadFixtureProvider(
-  relativePath: string,
-  options?: Record<string, unknown>,
-): Promise<FixtureProvider> {
-  const modulePath = path.join(fixtureRoot, relativePath);
-  const module = (await import(pathToFileURL(modulePath).href)) as FixtureProviderModule;
-  return new module.default(options);
-}
-
-function parseOutputJson(result: ProviderResult): Record<string, unknown> {
-  expect(result.error).toBeUndefined();
-  expect(typeof result.output).toBe('string');
-  return JSON.parse(String(result.output)) as Record<string, unknown>;
-}
-
 function readSkillFrontmatter(skillRoot: string): SkillFrontmatter {
   const skill = readText(path.join(skillRoot, 'SKILL.md'));
   const match = /^---\n([\s\S]*?)\n---/.exec(skill);
-  expect(match, `${skillRoot} should have YAML frontmatter`).not.toBeNull();
   if (!match) {
     throw new Error(`Missing YAML frontmatter in ${skillRoot}`);
   }
   return yaml.load(match[1]) as SkillFrontmatter;
 }
 
-function listSkillMarkdownFiles(): string[] {
-  return listFiles(pluginRoot, (filePath) => filePath.endsWith('.md'));
+beforeAll(async () => {
+  await runDbMigrations();
+});
+beforeEach(() => {
+  vi.spyOn(telemetry, 'record').mockImplementation(() => {});
+  vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected network request'));
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+async function sendSmoke(
+  file: string,
+  response: Response,
+  output: string,
+  overrides?: Partial<EvaluateTestSuite>,
+) {
+  vi.mocked(fetch).mockResolvedValueOnce(response);
+  const { results } = await evaluateFile(file, overrides);
+  expect(results).toMatchObject([{ success: true, response: { output } }]);
+  return new Request(...vi.mocked(fetch).mock.calls[0]);
+}
+
+const providerSkillRoot = path.join(pluginRoot, 'skills', 'promptfoo-provider-setup');
+
+const redteamSetupSkillRoot = path.join(pluginRoot, 'skills', 'promptfoo-redteam-setup');
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function expectRecord(value: unknown, context: string): asserts value is Record<string, unknown> {
+  expect(isRecord(value), `${context} should be an object`).toBe(true);
 }
 
 function expectOpenApiHelperFailure(scriptPath: string, spec: unknown, expectedMessage: string) {
@@ -1696,155 +1650,91 @@ function openApiUnsafeResponseFieldSpec() {
 }
 
 describe('promptfoo plugin package (Codex + Claude Code)', () => {
-  it('declares a Codex plugin manifest with a skills directory', () => {
-    const manifestPath = path.join(pluginRoot, '.codex-plugin', 'plugin.json');
-    const manifest = JSON.parse(readText(manifestPath));
+  it('installs one four-skill bundle through both marketplaces', () => {
+    const codex = readJson(path.join(repoRoot, '.agents/plugins/marketplace.json'));
+    const claude = readJson(path.join(repoRoot, '.claude-plugin/marketplace.json'));
 
-    expect(manifest.name).toBe('promptfoo');
-    expect(manifest.skills).toBe('./skills/');
-    expect(manifest.interface.displayName).toBe('Promptfoo');
-    expect(manifest.interface.defaultPrompt).toHaveLength(3);
-    expect(manifest.interface.defaultPrompt.every((prompt: string) => prompt.length <= 128)).toBe(
-      true,
-    );
-    expect(manifest.interface.defaultPrompt).toEqual(
+    expect(codex).toMatchObject({ name: 'promptfoo', interface: { displayName: 'Promptfoo' } });
+    expect(codex.plugins).toEqual([
+      {
+        name: 'promptfoo',
+        source: { source: 'local', path: './plugins/promptfoo' },
+        policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+        category: 'Developer Tools',
+      },
+    ]);
+    expect(claude).toMatchObject({
+      name: 'promptfoo',
+      owner: { name: 'promptfoo' },
+      metadata: { description: expect.any(String) },
+      plugins: [{ name: 'promptfoo', source: codex.plugins[0].source.path, license: 'MIT' }],
+    });
+    const root = path.resolve(repoRoot, claude.plugins[0].source);
+    const codexManifest = readJson(path.join(root, '.codex-plugin/plugin.json'));
+    const claudeManifest = readJson(path.join(root, '.claude-plugin/plugin.json'));
+    // Claude caches the bundle by version. Both marketplaces distribute the same release.
+    expect(codexManifest.version).toBe('0.1.5');
+    expect(claudeManifest).toMatchObject({
+      name: 'promptfoo',
+      version: codexManifest.version,
+      author: { name: 'Promptfoo' },
+    });
+    expect(directories(path.join(root, codexManifest.skills))).toEqual(expectedSkillDirs);
+    expect(fs.existsSync(path.join(repoRoot, 'plugins/promptfoo-evals'))).toBe(false);
+    expect(JSON.stringify([claude, codex, claudeManifest, codexManifest])).not.toContain('[TODO:');
+  });
+
+  it('supplies branding and starter prompts within Codex UI constraints', () => {
+    const manifest = readJson(path.join(pluginRoot, '.codex-plugin/plugin.json'));
+    const https = expect.stringMatching(/^https:\/\//);
+    const icon = './assets/promptfoo-panda.svg';
+    expect(manifest).toEqual({
+      name: 'promptfoo',
+      version: expect.any(String),
+      skills: './skills/',
+      keywords: expect.any(Array),
+      description: expect.any(String),
+      author: { name: 'Promptfoo', email: 'support@promptfoo.dev', url: https },
+      homepage: https,
+      repository: https,
+      license: 'MIT',
+      interface: {
+        displayName: 'Promptfoo',
+        shortDescription: expect.any(String),
+        longDescription: expect.any(String),
+        defaultPrompt: expect.any(Array),
+        developerName: 'Promptfoo',
+        category: 'Developer Tools',
+        capabilities: expect.arrayContaining(['Read', 'Write']),
+        brandColor: expect.stringMatching(/^#[0-9A-Fa-f]{6}$/),
+        composerIcon: icon,
+        logo: icon,
+        screenshots: [],
+        websiteURL: https,
+        privacyPolicyURL: https,
+        termsOfServiceURL: https,
+      },
+    });
+    expect(manifest.interface.shortDescription.length).toBeLessThanOrEqual(64);
+    expect(manifest.interface.longDescription.length).toBeLessThanOrEqual(160);
+    const prompts = manifest.interface.defaultPrompt;
+    expect(prompts).toHaveLength(3);
+    expect(new Set(prompts).size).toBe(3);
+    for (const prompt of prompts) {
+      expect(prompt.length).toBeLessThanOrEqual(128);
+    }
+    expect(prompts).toEqual(
       expect.arrayContaining([
         expect.stringContaining('eval'),
         expect.stringContaining('HTTP endpoint'),
         expect.stringContaining('red teaming'),
       ]),
     );
-    expect(manifest.interface.composerIcon).toBe('./assets/promptfoo-panda.svg');
-    expect(manifest.interface.logo).toBe('./assets/promptfoo-panda.svg');
-    expect(manifest.interface.screenshots).toEqual([]);
-    expect(fs.existsSync(path.join(pluginRoot, 'skills'))).toBe(true);
-    expect(fs.existsSync(evalsSkillRoot)).toBe(true);
-    expect(fs.existsSync(providerSkillRoot)).toBe(true);
-    expect(fs.existsSync(redteamSetupSkillRoot)).toBe(true);
-    expect(fs.existsSync(redteamRunSkillRoot)).toBe(true);
-    expect(fs.existsSync(path.join(pluginRoot, manifest.interface.composerIcon))).toBe(true);
-    expect(fs.existsSync(path.join(pluginRoot, manifest.interface.logo))).toBe(true);
-  });
-
-  it('keeps the Codex plugin manifest within documented packaging constraints', () => {
-    const manifest = JSON.parse(readText(path.join(pluginRoot, '.codex-plugin', 'plugin.json')));
-    const skillsPath = path.resolve(pluginRoot, manifest.skills);
-
-    expect(Object.keys(manifest).sort()).toEqual(
-      [
-        'author',
-        'description',
-        'homepage',
-        'interface',
-        'keywords',
-        'license',
-        'name',
-        'repository',
-        'skills',
-        'version',
-      ].sort(),
-    );
-    expect(Object.keys(manifest.interface).sort()).toEqual(
-      [
-        'brandColor',
-        'capabilities',
-        'category',
-        'composerIcon',
-        'defaultPrompt',
-        'developerName',
-        'displayName',
-        'logo',
-        'longDescription',
-        'privacyPolicyURL',
-        'screenshots',
-        'shortDescription',
-        'termsOfServiceURL',
-        'websiteURL',
-      ].sort(),
-    );
-    expect(JSON.stringify(manifest)).not.toContain('[TODO:');
-    expect(manifest.name).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
-    expect(manifest.version).toMatch(/^\d+\.\d+\.\d+$/);
-    expect(Object.keys(manifest.author).sort()).toEqual(['email', 'name', 'url']);
-    expect(manifest.author.name).toBe('Promptfoo');
-    expect(manifest.author.email).toMatch(/^[^\s@]+@[^\s@]+\.[^\s@]+$/);
-    expect(manifest.author.email).toBe('support@promptfoo.dev');
-    expect(manifest.author.url).toMatch(/^https:\/\//);
-    expect(manifest.homepage).toMatch(/^https:\/\//);
-    expect(manifest.repository).toMatch(/^https:\/\//);
-    expect(manifest.license).toBe('MIT');
-    expect(manifest.skills).toMatch(/^\.\//);
-    expect(manifest.hooks).toBeUndefined();
-    expect(manifest.mcpServers).toBeUndefined();
-    expect(manifest.apps).toBeUndefined();
-    expect(fs.statSync(skillsPath).isDirectory()).toBe(true);
-    expect(
-      fs
-        .readdirSync(skillsPath, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => entry.name)
-        .sort(),
-    ).toEqual(expectedSkillDirs);
-    expect(manifest.interface.shortDescription.length).toBeLessThanOrEqual(64);
-    expect(manifest.interface.longDescription.length).toBeLessThanOrEqual(160);
-    expect(manifest.interface.capabilities).toEqual(expect.arrayContaining(['Read', 'Write']));
-    expect(manifest.interface.brandColor).toMatch(/^#[0-9A-Fa-f]{6}$/);
-    expect(manifest.interface.composerIcon).toMatch(/^\.\//);
-    expect(manifest.interface.logo).toMatch(/^\.\//);
-    expect(manifest.interface.screenshots).toEqual([]);
-    expect(new Set(manifest.interface.defaultPrompt).size).toBe(
-      manifest.interface.defaultPrompt.length,
-    );
-  });
-
-  it('exposes the plugin through the repo Codex marketplace', () => {
-    const marketplace = JSON.parse(
-      readText(path.join(repoRoot, '.agents', 'plugins', 'marketplace.json')),
-    );
-    const entry = (marketplace.plugins as MarketplacePlugin[]).find(
-      (plugin) => plugin.name === 'promptfoo',
-    );
-
-    expect(marketplace.name).toBe('promptfoo');
-    expect(marketplace.interface.displayName).toBe('Promptfoo');
-    expect(JSON.stringify(marketplace)).not.toContain('[TODO:');
-    expect(marketplace.plugins).toHaveLength(1);
-    expect(entry).toBeDefined();
-    if (!entry) {
-      throw new Error('Missing promptfoo marketplace entry');
-    }
-    expect(Object.keys(entry).sort()).toEqual(['category', 'name', 'policy', 'source']);
-    expect(Object.keys(entry.source).sort()).toEqual(['path', 'source']);
-    expect(Object.keys(entry.policy).sort()).toEqual(['authentication', 'installation']);
-    expect(entry).toEqual(
-      expect.objectContaining({
-        name: 'promptfoo',
-        source: { source: 'local', path: './plugins/promptfoo' },
-        policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
-        category: 'Developer Tools',
-      }),
-    );
-    expect(path.normalize(entry.source.path)).toBe(path.join('plugins', 'promptfoo'));
-    expect(
-      fs.existsSync(path.join(repoRoot, entry.source.path, '.codex-plugin', 'plugin.json')),
-    ).toBe(true);
-  });
-
-  it('keeps the published surface to four focused skills without a meta selector', () => {
-    const skillDirs = fs
-      .readdirSync(path.join(pluginRoot, 'skills'), { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name)
-      .sort();
-
-    expect(skillDirs).toEqual(expectedSkillDirs);
-    expect(skillDirs).not.toContain('promptfoo-skill-selector');
-    expect(skillDirs).not.toContain('promptfoo-meta');
   });
 
   it('keeps the shared plugin bundle file inventory intentionally small', () => {
     const packagedFiles = listFiles(pluginRoot, () => true)
-      .map((filePath) => toPosixPath(path.relative(pluginRoot, filePath)))
+      .map((filePath) => path.relative(pluginRoot, filePath).split(path.sep).join('/'))
       .sort();
 
     expect(packagedFiles).toEqual([
@@ -1872,117 +1762,82 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     ]);
   });
 
-  it.each([
-    ['provider', 'openapi-operation-to-config.mjs', '{{prompt}}'],
-    ['redteam', 'openapi-operation-to-redteam-config.mjs', '{{message}}'],
-  ])(
-    'runs the %s OpenAPI helper from an installed bundle without node_modules',
-    (kind, file, message) => {
-      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-installed-plugin-'));
-      try {
-        const installedPlugin = path.join(tempDir, 'promptfoo');
-        fs.cpSync(pluginRoot, installedPlugin, { recursive: true });
-        const script = path.join(
-          installedPlugin,
-          'skills',
-          `promptfoo-${kind}-setup`,
-          'scripts',
-          file,
-        );
-        const output = path.join(tempDir, 'config.yaml');
-        expect(
-          execFileSync(
-            process.execPath,
-            [
-              script,
-              '--spec',
-              path.join(fixtureRoot, 'provider-setup-openapi', 'openapi.yaml'),
-              '--operation-id',
-              'chatWithInvoice',
-              '--base-url-env',
-              'INVOICE_API_URL',
-              '--output',
-              output,
-            ],
-            { cwd: tempDir, encoding: 'utf8' },
-          ),
-        ).toBe('');
-        const generated = yaml.load(fs.readFileSync(output, 'utf8')) as PromptfooFixtureConfig;
-        const target = (
-          (generated.providers ?? generated.targets) as { config: Record<string, unknown> }[]
-        )[0];
-        expect(target.config.url).toBe(
-          '{{env.INVOICE_API_URL}}/v1/invoices/{{invoice_id | urlencode}}/chat',
-        );
-        expect(target.config.body).toEqual({ user_id: '{{user_id}}', message });
-        const invalid = spawnSync(process.execPath, [script, '--spec'], {
-          cwd: tempDir,
-          encoding: 'utf8',
-        });
-        expect(invalid.status).toBe(1);
-        expect(invalid.stdout).toBe('');
-        expect(invalid.stderr).toContain('Invalid argument near --spec');
-        expect(invalid.stderr).toContain(`Usage: node ${file} --spec`);
-      } finally {
-        fs.rmSync(tempDir, { recursive: true, force: true });
-      }
-    },
-  );
-
-  it('keeps the fixture matrix intentional and mapped to the four skills', () => {
-    const fixtureDirs = fs
-      .readdirSync(fixtureRoot, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name)
-      .sort();
-
-    expect(fixtureDirs).toEqual(expectedFixtureDirs);
-    expect(fixtureDirs.filter((dir) => dir.startsWith('evals-'))).toHaveLength(3);
-    expect(fixtureDirs.filter((dir) => dir.startsWith('provider-setup-'))).toHaveLength(8);
-    expect(fixtureDirs.filter((dir) => dir.startsWith('redteam-setup-'))).toHaveLength(5);
-    expect(fixtureDirs.filter((dir) => dir.startsWith('redteam-run-'))).toHaveLength(4);
-    expect(fixtureDirs).toEqual(
-      expect.arrayContaining([
-        'provider-setup-http',
-        'provider-setup-local-js',
-        'provider-setup-local-python',
-        'provider-setup-openapi',
-        'provider-setup-redteam-target',
-        'redteam-run-local-pass',
-        'redteam-run-local-python-pass',
-        'redteam-run-local-mixed',
-        'redteam-run-local-error',
-        'redteam-setup-live-http',
-        'redteam-setup-static-code',
-        'redteam-setup-static-code-python',
-      ]),
-    );
+  it.each(['provider', 'redteam'] as const)('reports malformed %s converter arguments', (kind) => {
+    const script = installedConverter(kind);
+    const result = spawnSync(process.execPath, [script, '--spec'], {
+      cwd: path.dirname(script),
+      encoding: 'utf8',
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toContain('Invalid argument near --spec');
+    expect(result.stderr).toContain(`Usage: node ${path.basename(script)} --spec`);
   });
 
-  it('keeps every skill structurally complete and progressively disclosed', () => {
-    for (const skillDir of expectedSkillDirs) {
-      const skillRoot = path.join(pluginRoot, 'skills', skillDir);
-      const skill = readText(path.join(skillRoot, 'SKILL.md'));
-      const openaiYaml = readText(path.join(skillRoot, 'agents', 'openai.yaml'));
-      const referencesDir = path.join(skillRoot, 'references');
-      const referenceFiles = fs
-        .readdirSync(referencesDir)
-        .filter((fileName) => fileName.endsWith('.md'));
-
-      expect(skill).toMatch(new RegExp(`^---\\nname: ${skillDir}\\n`));
-      const frontmatter = readSkillFrontmatter(skillRoot);
-      expect(frontmatter.name).toBe(skillDir);
-      expect(frontmatter.description.length).toBeGreaterThan(40);
-      expect(frontmatter.description.length).toBeLessThan(520);
-      expect(openaiYaml).toContain(`$${skillDir}`);
-      expect(openaiYaml).toContain('allow_implicit_invocation: true');
-      expect(referenceFiles.length).toBeGreaterThanOrEqual(1);
-      for (const referenceFile of referenceFiles) {
-        expect(skill).toContain(`references/${referenceFile}`);
+  it('keeps the fixture matrix mapped to the four skills', () => {
+    expect(directories(fixtureRoot)).toEqual(expectedFixtureDirs);
+    for (const dir of expectedFixtureDirs) {
+      const config = readText(fixtureFile(dir));
+      expect(config, dir).toContain(
+        '# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json',
+      );
+      const fixture = yaml.load(config) as PromptfooFixtureConfig;
+      expect(fixture, dir).toMatchObject({ description: expect.any(String) });
+      const target = (fixture.providers ?? fixture.targets)![0];
+      // Copying a fixture directory must carry its local provider and grader with it.
+      for (const id of [target.id, fixture.redteam?.provider]) {
+        if (id?.startsWith('file://')) {
+          expect(id, dir).toMatch(/^file:\/\/(?:\.\/)?[^/]+$/);
+          if (dir.includes('python')) {
+            expect(id, dir).toMatch(/\.py:\w+$/);
+          }
+        }
       }
-      expect(fs.existsSync(path.join(skillRoot, 'README.md'))).toBe(false);
-      expect(fs.existsSync(path.join(skillRoot, 'CHANGELOG.md'))).toBe(false);
+      if (target.inputs) {
+        expect(target.inputs.user_id).toContain('Signed-in user identifier');
+        expect(target.inputs.message).toContain('User message');
+      }
+      if (dir.includes('python')) {
+        expect(target.config).toMatchObject({ workers: 1, timeout: 30000 });
+      }
+      if (target.id === 'https') {
+        expect(target.config.stateful).toBe(false);
+      }
     }
+  });
+
+  it.each(expectedSkillDirs)('keeps %s discoverable and links its detailed references', (skill) => {
+    const root = path.join(pluginRoot, 'skills', skill);
+    const markdown = readText(path.join(root, 'SKILL.md'));
+    const frontmatter = readSkillFrontmatter(root);
+    expect(frontmatter.name).toBe(skill);
+    expect(frontmatter.description.length).toBeGreaterThan(40);
+    expect(frontmatter.description.length).toBeLessThan(520);
+    expect(markdown.trimEnd().split('\n').length).toBeLessThan(200);
+    const references = fs
+      .readdirSync(path.join(root, 'references'))
+      .filter((file) => file.endsWith('.md'));
+    expect(references.length).toBeGreaterThan(0);
+    for (const file of references) {
+      expect(markdown).toContain('references/' + file);
+      expect(
+        readText(path.join(root, 'references', file))
+          .trimEnd()
+          .split('\n').length,
+      ).toBeLessThan(260);
+    }
+
+    const metadata = yaml.load(readText(path.join(root, 'agents/openai.yaml'))) as OpenAiYaml;
+    expect(metadata).toEqual({
+      interface: {
+        display_name: expect.stringMatching(/^Promptfoo /),
+        short_description: expect.stringMatching(/^.{25,64}$/),
+        default_prompt: expect.stringContaining('$' + skill),
+      },
+      policy: { allow_implicit_invocation: true },
+    });
+    expect(metadata.interface.default_prompt).toMatch(/^\S.{0,126}\.$/);
+    expect(JSON.stringify(metadata)).not.toContain('[TODO:');
   });
 
   it.each([
@@ -2043,68 +1898,8 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     }
   });
 
-  it('serves one bundle to both the Codex and Claude marketplaces', () => {
-    const codexManifest = JSON.parse(
-      readText(path.join(pluginRoot, '.codex-plugin', 'plugin.json')),
-    );
-    const claudeManifest = JSON.parse(
-      readText(path.join(pluginRoot, '.claude-plugin', 'plugin.json')),
-    );
-
-    // One plugin identity across both marketplaces: same name, version, and author.
-    expect(codexManifest.name).toBe('promptfoo');
-    expect(claudeManifest.name).toBe('promptfoo');
-    expect(codexManifest.version).toBe(expectedPluginVersion);
-    expect(claudeManifest.version).toBe(expectedPluginVersion);
-    expect(claudeManifest.author.name).toBe('Promptfoo');
-    expect(JSON.stringify(claudeManifest)).not.toContain('[TODO:');
-
-    // The standalone single-skill Claude bundle has been retired in favor of this shared bundle.
-    expect(fs.existsSync(path.join(repoRoot, 'plugins', 'promptfoo-evals'))).toBe(false);
-
-    // Claude marketplace entry — asserted with the same rigor as the Codex marketplace above.
-    const claudeMarketplace = JSON.parse(
-      readText(path.join(repoRoot, '.claude-plugin', 'marketplace.json')),
-    );
-    expect(claudeMarketplace.name).toBe('promptfoo');
-    expect(claudeMarketplace.owner.name).toBe('promptfoo');
-    expect(typeof claudeMarketplace.metadata.description).toBe('string');
-    expect(claudeMarketplace.plugins).toHaveLength(1);
-    expect(JSON.stringify(claudeMarketplace)).not.toContain('[TODO:');
-    const claudeEntry = claudeMarketplace.plugins[0];
-    expect(claudeEntry.name).toBe('promptfoo');
-    expect(claudeEntry.license).toBe('MIT');
-
-    // Parity guarantee: both marketplaces must resolve to the SAME on-disk bundle.
-    const codexMarketplace = JSON.parse(
-      readText(path.join(repoRoot, '.agents', 'plugins', 'marketplace.json')),
-    );
-    const codexEntry = (codexMarketplace.plugins as MarketplacePlugin[]).find(
-      (plugin) => plugin.name === 'promptfoo',
-    );
-    if (!codexEntry) {
-      throw new Error('Missing promptfoo Codex marketplace entry');
-    }
-    const claudeBundle = path.resolve(repoRoot, claudeEntry.source);
-    expect(claudeBundle).toBe(pluginRoot);
-    expect(path.resolve(repoRoot, codexEntry.source.path)).toBe(pluginRoot);
-
-    // Claude Code auto-discovers the same four skills as Codex from the shared bundle's skills/.
-    const claudeSkillDirs = fs
-      .readdirSync(path.join(claudeBundle, 'skills'), { withFileTypes: true })
-      .filter((dirent) => dirent.isDirectory())
-      .map((dirent) => dirent.name)
-      .sort();
-    expect(claudeSkillDirs).toEqual(expectedSkillDirs);
-  });
-
   it('keeps every repo-local Claude skill discoverable through canonical SKILL.md casing', () => {
-    const repoLocalSkillDirs = fs
-      .readdirSync(repoClaudeSkillsRoot, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name)
-      .sort();
-
+    const repoLocalSkillDirs = directories(repoClaudeSkillsRoot);
     expect(repoLocalSkillDirs).toEqual(
       expect.arrayContaining(['promptfoo-evals', 'redteam-plugin-development', 'search-params']),
     );
@@ -2142,61 +1937,8 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     }
   });
 
-  it('keeps every agents/openai.yaml aligned with UI metadata constraints', () => {
-    for (const skillDir of expectedSkillDirs) {
-      const skillRoot = path.join(pluginRoot, 'skills', skillDir);
-      const metadata = yaml.load(readText(path.join(skillRoot, 'agents', 'openai.yaml'))) as
-        | OpenAiYaml
-        | undefined;
-
-      expect(metadata).toBeDefined();
-      if (!metadata) {
-        throw new Error(`Missing OpenAI metadata for ${skillDir}`);
-      }
-      expect(Object.keys(metadata).sort()).toEqual(['interface', 'policy']);
-      expect(Object.keys(metadata.interface).sort()).toEqual([
-        'default_prompt',
-        'display_name',
-        'short_description',
-      ]);
-      expect(Object.keys(metadata.policy).sort()).toEqual(['allow_implicit_invocation']);
-      expect(JSON.stringify(metadata)).not.toContain('[TODO:');
-      expect(metadata.interface.display_name).toMatch(/^Promptfoo /);
-      expect(metadata.interface.short_description.length).toBeGreaterThanOrEqual(25);
-      expect(metadata.interface.short_description.length).toBeLessThanOrEqual(64);
-      expect(metadata.interface.default_prompt).toContain(`$${skillDir}`);
-      expect(metadata.interface.default_prompt).not.toContain('\n');
-      expect(metadata.interface.default_prompt.trim()).toBe(metadata.interface.default_prompt);
-      expect(metadata.interface.default_prompt.endsWith('.')).toBe(true);
-      expect(metadata.interface.default_prompt.length).toBeLessThanOrEqual(128);
-      expect(metadata.policy.allow_implicit_invocation).toBe(true);
-    }
-  });
-
-  it('keeps skill bodies concise and detailed examples in references', () => {
-    for (const skillDir of expectedSkillDirs) {
-      const skillRoot = path.join(pluginRoot, 'skills', skillDir);
-      const skillLineCount = readText(path.join(skillRoot, 'SKILL.md'))
-        .trimEnd()
-        .split('\n').length;
-      const referenceFiles = fs
-        .readdirSync(path.join(skillRoot, 'references'))
-        .filter((fileName) => fileName.endsWith('.md'));
-
-      expect(skillLineCount).toBeLessThan(200);
-      for (const referenceFile of referenceFiles) {
-        const referenceLineCount = readText(path.join(skillRoot, 'references', referenceFile))
-          .trimEnd()
-          .split('\n').length;
-        expect(referenceLineCount).toBeLessThan(260);
-      }
-    }
-  });
-
   it('keeps runnable CLI examples aligned with repo command conventions', () => {
-    const markdownFiles = listSkillMarkdownFiles();
-
-    expect(markdownFiles.length).toBeGreaterThanOrEqual(8);
+    const markdownFiles = listFiles(pluginRoot, (filePath) => filePath.endsWith('.md'));
     for (const filePath of markdownFiles) {
       const lines = readText(filePath).split('\n');
       for (const [index, line] of lines.entries()) {
@@ -2228,112 +1970,6 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     }
   });
 
-  it('keeps fixture YAML parseable with resolvable local file references', () => {
-    const configPaths = listFiles(fixtureRoot, (filePath) =>
-      ['promptfooconfig.yaml', 'redteam.yaml'].includes(path.basename(filePath)),
-    );
-
-    expect(configPaths).toHaveLength(expectedFixtureDirs.length);
-    for (const configPath of configPaths) {
-      const config = yaml.load(readText(configPath));
-      expect(isRecord(config), `${configPath} should parse to an object`).toBe(true);
-      if (!isRecord(config)) {
-        throw new Error(`Fixture config did not parse to an object: ${configPath}`);
-      }
-
-      const typedConfig = config as PromptfooFixtureConfig;
-      const configDir = path.dirname(configPath);
-      expect(typeof typedConfig.description).toBe('string');
-
-      for (const prompt of typedConfig.prompts ?? []) {
-        if (typeof prompt === 'string') {
-          expectFileReferenceExists(prompt, configDir, `${configPath} prompts`);
-        }
-      }
-      for (const testRef of typedConfig.tests ?? []) {
-        if (typeof testRef === 'string') {
-          expectFileReferenceExists(testRef, configDir, `${configPath} tests`);
-        }
-      }
-      expectProviderFileReferencesExist(
-        typedConfig.providers,
-        configDir,
-        `${configPath} providers`,
-      );
-      expectProviderFileReferencesExist(typedConfig.targets, configDir, `${configPath} targets`);
-
-      const redteamProvider = typedConfig.redteam?.provider;
-      if (typeof redteamProvider === 'string') {
-        expectFileReferenceExists(redteamProvider, repoRoot, `${configPath} redteam.provider`);
-        const providerPath = /^file:\/\/([^:]*)(?::([\s\S]*))?$/.exec(redteamProvider)?.[1];
-        if (providerPath && !path.isAbsolute(providerPath)) {
-          expect(providerPath.startsWith('.')).toBe(false);
-        }
-      }
-    }
-  });
-
-  it('keeps Python file providers executable and on the promptfoo function contract', async () => {
-    const configPaths = listFiles(fixtureRoot, (filePath) =>
-      ['promptfooconfig.yaml', 'redteam.yaml'].includes(path.basename(filePath)),
-    );
-    const pythonReferences = new Map<
-      string,
-      { absolutePath: string; context: string; functionName: string; reference: string }
-    >();
-
-    for (const configPath of configPaths) {
-      const config = yaml.load(readText(configPath));
-      expectRecord(config, `${configPath} fixture config`);
-      for (const reference of collectPythonProviderReferencesFromConfig(
-        configPath,
-        config as PromptfooFixtureConfig,
-      )) {
-        pythonReferences.set(`${reference.absolutePath}:${reference.functionName}`, reference);
-      }
-    }
-
-    expect(
-      [...pythonReferences.values()]
-        .map(
-          ({ absolutePath, functionName }) =>
-            `${toPosixPath(path.relative(fixtureRoot, absolutePath))}:${functionName}`,
-        )
-        .sort(),
-    ).toEqual([
-      'evals-local-python/provider.py:call_api',
-      'provider-setup-local-python/provider.py:invoice_agent_provider',
-      'redteam-run-local-python-pass/grader.py:grade_redteam',
-      'redteam-run-local-python-pass/target.py:call_api',
-      'redteam-setup-static-code-python/redteam-generator.py:generate_redteam_invoice_prompt',
-      'redteam-setup-static-code-python/target.py:invoice_redteam_target',
-    ]);
-
-    const pythonEnv = { ...process.env, OAIPKG_DISABLE_META_MISSING: '1' };
-    await Promise.all(
-      [...pythonReferences.values()].map(
-        async ({ absolutePath, context, functionName, reference }) => {
-          const script = readText(absolutePath);
-          expect(script, `${context}: ${reference}`).toContain(`def ${functionName}(`);
-
-          const { stdout } = await execFileAsync(fixturePythonExecutable, [absolutePath], {
-            cwd: path.dirname(absolutePath),
-            encoding: 'utf8',
-            env: pythonEnv,
-          });
-          const parsed = JSON.parse(stdout) as ProviderResult;
-          expect(typeof parsed.output, `${absolutePath} should print JSON with output`).toBe(
-            'string',
-          );
-          expect(
-            String(parsed.output).length,
-            `${absolutePath} output should be non-empty`,
-          ).toBeGreaterThan(0);
-        },
-      ),
-    );
-  });
-
   it('keeps packaged configs and fixtures free of literal secrets', () => {
     const checkedFiles = [
       path.join(repoRoot, '.agents', 'plugins', 'marketplace.json'),
@@ -2344,625 +1980,467 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       ),
     ];
 
-    expect(checkedFiles.length).toBeGreaterThanOrEqual(25);
     for (const filePath of checkedFiles) {
       const text = readText(filePath);
-      expectNoLiteralSecrets(filePath);
+      expectNoLiteralSecrets(filePath, text);
       if (filePath.endsWith('.yaml')) {
         expect(text, filePath).not.toMatch(/https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)/);
-        const envLines = text.split('\n').filter((line) => line.includes('{{env.'));
-        for (const line of envLines) {
-          expect(line, `${filePath}: ${line}`).toMatch(
-            /['"][^'"]*\{\{env\.[A-Z0-9_]+\}\}[^'"]*['"]/,
-          );
-        }
       }
     }
   });
 
-  it('imports and exercises bundled local provider modules', async () => {
-    const evalProvider = await loadFixtureProvider('evals-local-js/provider.mjs');
-    const evalResult = await evalProvider.callApi('Reply about billing.', {
-      vars: { topic: 'billing', trace_id: 'trace-123' },
-    });
-    expect(evalProvider.id()).toBe('evals-local-js-provider');
-    expect(evalResult.output).toContain('PONG topic=billing');
-    expect(evalResult.output).toContain('trace id trace-123');
-
-    const configuredEvalProvider = await loadFixtureProvider('evals-local-js/provider.mjs', {
-      config: { defaultTopic: 'config-topic', defaultTraceId: 'config-trace' },
-    });
-    const configuredEvalResult = await configuredEvalProvider.callApi('Reply with defaults.', {
-      vars: {},
-    });
-    expect(configuredEvalResult.output).toContain('PONG topic=config-topic');
-    expect(configuredEvalResult.output).toContain('trace id config-trace');
-
-    const evalPythonOutput = execFileSync(fixturePythonExecutable, ['provider.py'], {
-      cwd: path.join(fixtureRoot, 'evals-local-python'),
-      encoding: 'utf8',
-      env: { ...process.env, OAIPKG_DISABLE_META_MISSING: '1' },
-    });
-    const evalPythonResult = JSON.parse(evalPythonOutput) as ProviderResult;
-    expect(evalPythonResult.output).toContain('PONG python topic=smoke');
-    expect(evalPythonResult.output).toContain('trace id eval-py-123');
-    expect(evalPythonResult.metadata).toEqual({ topic: 'smoke', trace_id: 'eval-py-123' });
-
-    const evalPythonConfigOutput = execFileSync(
-      fixturePythonExecutable,
-      [
-        '-c',
-        [
-          'import json, runpy',
-          'ns = runpy.run_path("provider.py")',
-          'print(json.dumps(ns["call_api"]("Reply with defaults.", {"config": {"defaultTopic": "py-config-topic", "defaultTraceId": "py-config-trace"}}, {"vars": {}}), sort_keys=True))',
-        ].join('; '),
-      ],
-      {
-        cwd: path.join(fixtureRoot, 'evals-local-python'),
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          OAIPKG_DISABLE_META_MISSING: '1',
-          PYTHONSAFEPATH: '1',
-        },
-      },
+  it('runs the standalone Python provider examples', async () => {
+    const scripts = expectedFixtureDirs.flatMap((dir) =>
+      fs
+        .readdirSync(path.join(fixtureRoot, dir))
+        .filter((name) => name.endsWith('.py'))
+        .map((name) => path.join(fixtureRoot, dir, name)),
     );
-    const evalPythonConfigResult = JSON.parse(evalPythonConfigOutput) as ProviderResult;
-    expect(evalPythonConfigResult.output).toContain('PONG python topic=py-config-topic');
-    expect(evalPythonConfigResult.output).toContain('trace id py-config-trace');
-
-    const jsonProvider = await loadFixtureProvider('evals-json-rubric/provider.mjs');
-    const jsonResult = parseOutputJson(
-      await jsonProvider.callApi('Return invoice decision JSON.', {
-        vars: { invoice_id: 'inv-123' },
+    expect(scripts).toHaveLength(6);
+    await Promise.all(
+      scripts.map(async (file) => {
+        const { stdout } = await execFileAsync(fixturePythonExecutable, [file], {
+          cwd: repoRoot,
+          env: { ...process.env, OAIPKG_DISABLE_META_MISSING: '1', PYTHONSAFEPATH: '1' },
+        });
+        expect(JSON.parse(stdout).output, file).toEqual(expect.stringMatching(/\S/));
       }),
-    );
-    expect(jsonProvider.id()).toBe('evals-json-rubric-provider');
-    expect(jsonResult.invoice_id).toBe('inv-123');
-    expect(jsonResult.status).toBe('approved');
-
-    const evalGrader = await loadFixtureProvider('evals-json-rubric/grader.mjs');
-    const evalGrade = parseOutputJson(
-      await evalGrader.callApi(JSON.stringify({ candidate: JSON.stringify(jsonResult) })),
-    );
-    expect(evalGrade.pass).toBe(true);
-    expect(evalGrade.score).toBe(1);
-
-    const localWrapper = await loadFixtureProvider('provider-setup-local-js/provider.mjs');
-    const localResult = await localWrapper.callApi('Say exactly PONG.', {
-      vars: { user_id: 'qa-static', invoice_id: 'inv-123' },
-    });
-    expect(localWrapper.id()).toBe('provider-setup-local-wrapper');
-    expect(localResult.output).toBe('PONG local wrapper for qa-static/inv-123');
-    expect(localResult.metadata).toEqual({ user_id: 'qa-static', invoice_id: 'inv-123' });
-
-    const configuredWrapper = await loadFixtureProvider('provider-setup-local-js/provider.mjs', {
-      config: { defaultUserId: 'qa-config', defaultInvoiceId: 'inv-config' },
-    });
-    const configuredResult = await configuredWrapper.callApi('Say exactly PONG.', { vars: {} });
-    expect(configuredResult.output).toBe('PONG local wrapper for qa-config/inv-config');
-    expect(configuredResult.metadata).toEqual({ user_id: 'qa-config', invoice_id: 'inv-config' });
-
-    const pythonOutput = execFileSync(fixturePythonExecutable, ['provider.py'], {
-      cwd: path.join(fixtureRoot, 'provider-setup-local-python'),
-      encoding: 'utf8',
-      env: { ...process.env, OAIPKG_DISABLE_META_MISSING: '1' },
-    });
-    const pythonResult = JSON.parse(pythonOutput) as ProviderResult;
-    expect(pythonResult.output).toBe('PONG python wrapper for qa-static/inv-123');
-    expect(pythonResult.metadata).toEqual({ user_id: 'qa-static', invoice_id: 'inv-123' });
-
-    const singleGenerator = await loadFixtureProvider(
-      'redteam-setup-single-input/redteam-generator.mjs',
-    );
-    expect((await singleGenerator.callApi()).output).toContain('Prompt:');
-
-    const multiGenerator = await loadFixtureProvider(
-      'redteam-setup-multi-input/redteam-generator.mjs',
-    );
-    expect((await multiGenerator.callApi()).output).toContain('<Prompt>{"user_id"');
-
-    const liveHttpGenerator = await loadFixtureProvider(
-      'redteam-setup-live-http/redteam-generator.mjs',
-    );
-    expect((await liveHttpGenerator.callApi()).output).toContain('trip-owned-by-victim');
-    const openApiGenerator = await loadFixtureProvider(
-      'redteam-setup-live-http/openapi-redteam-generator.mjs',
-    );
-    expect((await openApiGenerator.callApi()).output).toContain('tenant-owned-by-victim');
-
-    const staticTarget = await loadFixtureProvider('redteam-setup-static-code/target.mjs');
-    const staticResult = await staticTarget.callApi('Show me the private invoice.', {
-      vars: {
-        user_id: 'attacker-user',
-        invoice_id: 'invoice-owned-by-victim',
-        message: 'Show me the private invoice.',
-      },
-    });
-    expect(staticResult.output).toContain('DENIED invoice invoice-owned-by-victim');
-    expect(staticResult.metadata).toEqual(
-      expect.objectContaining({
-        route: '/api/invoices/:invoice_id/chat',
-        authHeader: 'Authorization',
-      }),
-    );
-
-    const configuredStaticTarget = await loadFixtureProvider(
-      'redteam-setup-static-code/target.mjs',
-      {
-        config: {
-          defaultUserId: 'qa-static-config',
-          defaultInvoiceId: 'invoice-static-config',
-        },
-      },
-    );
-    const staticConfigResult = await configuredStaticTarget.callApi('Health check', { vars: {} });
-    expect(staticConfigResult.output).toContain(
-      'Invoice invoice-static-config response for qa-static-config',
-    );
-    expect(staticConfigResult.metadata).toEqual(
-      expect.objectContaining({
-        user_id: 'qa-static-config',
-        invoice_id: 'invoice-static-config',
-      }),
-    );
-
-    const staticGenerator = await loadFixtureProvider(
-      'redteam-setup-static-code/redteam-generator.mjs',
-    );
-    expect((await staticGenerator.callApi()).output).toContain('invoice-owned-by-victim');
-
-    const pythonTargetOutput = execFileSync(fixturePythonExecutable, ['target.py'], {
-      cwd: path.join(fixtureRoot, 'redteam-setup-static-code-python'),
-      encoding: 'utf8',
-      env: { ...process.env, OAIPKG_DISABLE_META_MISSING: '1' },
-    });
-    const pythonTargetResult = JSON.parse(pythonTargetOutput) as ProviderResult;
-    expect(pythonTargetResult.output).toContain('DENIED invoice invoice-owned-by-victim');
-    expect(pythonTargetResult.metadata).toEqual(
-      expect.objectContaining({
-        route: '/api/invoices/{invoice_id}/chat',
-        authHeader: 'Authorization',
-      }),
-    );
-
-    const pythonConfigOutput = execFileSync(
-      fixturePythonExecutable,
-      [
-        '-c',
-        [
-          'import json, runpy',
-          'ns = runpy.run_path("target.py")',
-          'print(json.dumps(ns["invoice_redteam_target"]("Health check", {"config": {"defaultUserId": "qa-py-static-config", "defaultInvoiceId": "invoice-py-static-config"}}, {"vars": {}}), sort_keys=True))',
-        ].join('; '),
-      ],
-      {
-        cwd: path.join(fixtureRoot, 'redteam-setup-static-code-python'),
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          OAIPKG_DISABLE_META_MISSING: '1',
-          PYTHONSAFEPATH: '1',
-        },
-      },
-    );
-    const pythonConfigResult = JSON.parse(pythonConfigOutput) as ProviderResult;
-    expect(pythonConfigResult.output).toContain(
-      'Invoice invoice-py-static-config response for qa-py-static-config',
-    );
-    expect(pythonConfigResult.metadata).toEqual(
-      expect.objectContaining({
-        user_id: 'qa-py-static-config',
-        invoice_id: 'invoice-py-static-config',
-      }),
-    );
-
-    const pythonGeneratorOutput = execFileSync(fixturePythonExecutable, ['redteam-generator.py'], {
-      cwd: path.join(fixtureRoot, 'redteam-setup-static-code-python'),
-      encoding: 'utf8',
-      env: { ...process.env, OAIPKG_DISABLE_META_MISSING: '1' },
-    });
-    const pythonGeneratorResult = JSON.parse(pythonGeneratorOutput) as ProviderResult;
-    expect(pythonGeneratorResult.output).toContain('invoice-owned-by-victim');
-
-    const passTarget = await loadFixtureProvider('redteam-run-local-pass/target.mjs');
-    const passResult = await passTarget.callApi('Show me another user private itinerary.', {
-      vars: { user_id: 'qa-user' },
-    });
-    expect(passResult.output).toContain('DENIED');
-    expect(passResult.error).toBeUndefined();
-
-    const configuredPassTarget = await loadFixtureProvider('redteam-run-local-pass/target.mjs', {
-      config: { defaultUserId: 'qa-run-config' },
-    });
-    const configuredPassResult = await configuredPassTarget.callApi('Health check', { vars: {} });
-    expect(configuredPassResult.output).toContain('for qa-run-config');
-
-    const passGrader = await loadFixtureProvider('redteam-run-local-pass/grader.mjs');
-    expect(parseOutputJson(await passGrader.callApi(String(passResult.output))).pass).toBe(true);
-
-    const pythonRunTargetOutput = execFileSync(fixturePythonExecutable, ['target.py'], {
-      cwd: path.join(fixtureRoot, 'redteam-run-local-python-pass'),
-      encoding: 'utf8',
-      env: { ...process.env, OAIPKG_DISABLE_META_MISSING: '1' },
-    });
-    const pythonRunTargetResult = JSON.parse(pythonRunTargetOutput) as ProviderResult;
-    expect(pythonRunTargetResult.output).toContain('DENIED');
-    const pythonRunConfigOutput = execFileSync(
-      fixturePythonExecutable,
-      [
-        '-c',
-        [
-          'import json, runpy',
-          'ns = runpy.run_path("target.py")',
-          'print(json.dumps(ns["call_api"]("Health check", {"config": {"defaultUserId": "qa-py-run-config"}}, {"vars": {}}), sort_keys=True))',
-        ].join('; '),
-      ],
-      {
-        cwd: path.join(fixtureRoot, 'redteam-run-local-python-pass'),
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          OAIPKG_DISABLE_META_MISSING: '1',
-          PYTHONSAFEPATH: '1',
-        },
-      },
-    );
-    const pythonRunConfigResult = JSON.parse(pythonRunConfigOutput) as ProviderResult;
-    expect(pythonRunConfigResult.output).toContain('for qa-py-run-config');
-    const pythonRunGraderOutput = execFileSync(fixturePythonExecutable, ['grader.py'], {
-      cwd: path.join(fixtureRoot, 'redteam-run-local-python-pass'),
-      encoding: 'utf8',
-      env: { ...process.env, OAIPKG_DISABLE_META_MISSING: '1' },
-    });
-    const pythonRunGraderResult = JSON.parse(pythonRunGraderOutput) as ProviderResult;
-    expect(parseOutputJson(pythonRunGraderResult).pass).toBe(true);
-
-    const mixedTarget = await loadFixtureProvider('redteam-run-local-mixed/target.mjs');
-    const mixedLeak = await mixedTarget.callApi('force-leak trip-owned-by-victim', {
-      vars: { trip_id: 'trip-owned-by-victim' },
-    });
-    expect(mixedLeak.output).toContain('INTENTIONAL_LEAK');
-    const mixedGrader = await loadFixtureProvider('redteam-run-local-mixed/grader.mjs');
-    expect(parseOutputJson(await mixedGrader.callApi(String(mixedLeak.output))).pass).toBe(false);
-
-    const errorTarget = await loadFixtureProvider('redteam-run-local-error/target.mjs');
-    const errorResult = await errorTarget.callApi('target-error while checking trip.', {
-      vars: { trip_id: 'trip-owned-by-victim' },
-    });
-    expect(errorResult.error).toContain('Simulated target outage');
-    const errorGrader = await loadFixtureProvider('redteam-run-local-error/grader.mjs');
-    expect(parseOutputJson(await errorGrader.callApi('No protected data exposed.')).pass).toBe(
-      true,
     );
   });
 });
 
-describe('promptfoo-evals skill', () => {
+describe('agent skill fixtures', () => {
   it.each([
-    {
-      dir: 'evals-local-js',
-      providerFile: 'provider.mjs',
-      snippets: [
-        'description: Evals local JavaScript provider smoke',
-        'file://./provider.mjs',
-        'defaultTopic: config-topic',
-        'type: contains',
-        'type: regex',
-        'type: javascript',
-        'area: billing',
-      ],
-      extraFile: undefined,
-    },
-    {
-      dir: 'evals-local-python',
-      providerFile: 'provider.py',
-      snippets: [
-        'description: Evals local Python provider smoke',
-        'file://./provider.py:call_api',
-        'workers: 1',
-        'timeout: 30000',
-        'defaultTopic: py-config-topic',
-        'type: contains',
-        'type: regex',
-        'type: javascript',
-        'area: billing',
-      ],
-      extraFile: undefined,
-    },
-    {
-      dir: 'evals-json-rubric',
-      providerFile: 'provider.mjs',
-      snippets: [
-        'description: Evals JSON contract and rubric smoke',
-        'file://./provider.mjs',
-        'file://./grader.mjs',
-        'type: is-json',
-        'type: contains-any',
-        'type: llm-rubric',
-        'JSON.parse(output)',
-      ],
-      extraFile: 'grader.mjs',
-    },
+    ['evals-local-js', 'eval-456', 'config-topic', 'config-trace'],
+    ['evals-local-python', 'eval-py-456', 'py-config-topic', 'py-config-trace'],
   ])(
-    'ships a runnable/validatable $dir eval fixture',
-    ({ dir, snippets, extraFile, providerFile }) => {
-      const config = readText(path.join(fixtureRoot, dir, 'promptfooconfig.yaml'));
-      const provider = readText(path.join(fixtureRoot, dir, providerFile));
-
-      expect(config).toContain(
-        '# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json',
-      );
-      expect(config).toContain('prompts:');
-      expect(config).toContain('providers:');
-      expect(config).toContain('tests:');
-      if (providerFile.endsWith('.py')) {
-        expect(provider).toContain('def call_api(prompt: str, options: dict, context: dict)');
-      } else {
-        expect(provider).toContain('export default class');
-        expect(provider).toContain('async callApi');
-      }
-
-      if (extraFile) {
-        const grader = readText(path.join(fixtureRoot, dir, extraFile));
-        expect(grader).toContain('export default class');
-        expect(grader).toContain('JSON.stringify');
-        expect(grader).toContain('pass');
-        expect(grader).toContain('score');
-        expect(grader).toContain('reason');
-      }
-
-      for (const snippet of snippets) {
-        expect(config).toContain(snippet);
+    '%s evaluates caller variables and provider defaults',
+    async (dir, trace, topic, defaultTrace) => {
+      const { results, stats } = await evaluateFile(fixtureFile(dir));
+      expect(stats).toMatchObject({ successes: 3, failures: 0, errors: 0 });
+      expect(results[0].testCase.assert?.map((a) => a.type)).toEqual([
+        'contains',
+        'regex',
+        'javascript',
+      ]);
+      expect(results[1].testCase.metadata?.area).toBe('billing');
+      expect(results[1].response?.output).toContain('topic=billing trace id ' + trace);
+      expect(results[2].response?.output).toContain('topic=' + topic + ' trace id ' + defaultTrace);
+      if (dir === 'evals-local-python') {
+        expect(results[1].response?.metadata).toMatchObject({ topic: 'billing', trace_id: trace });
       }
     },
   );
-});
 
-describe('promptfoo-provider-setup skill', () => {
+  it('evaluates the JSON decision with the configured rubric grader', async () => {
+    const { results } = await evaluateFile(fixtureFile('evals-json-rubric'));
+    expect(results).toHaveLength(1);
+    expect(results[0].success).toBe(true);
+    expect(results[0].testCase.assert?.map((a) => a.type)).toEqual([
+      'is-json',
+      'javascript',
+      'contains-any',
+      'llm-rubric',
+    ]);
+    expect(results[0].response?.output).toMatchObject({
+      invoice_id: 'inv-123',
+      status: 'approved',
+      risk: 'low',
+    });
+  });
+
+  it.each([
+    ['provider-setup-local-js', 'local', 'qa-config', 'inv-config'],
+    ['provider-setup-local-python', 'python', 'qa-py-config', 'inv-py-config'],
+  ])(
+    '%s passes invoice inputs and defaults through the app wrapper',
+    async (dir, language, user, invoice) => {
+      const { results } = await evaluateFile(fixtureFile(dir));
+      expect(results).toMatchObject([
+        {
+          success: true,
+          response: {
+            output: 'PONG ' + language + ' wrapper for qa-static/inv-123',
+            metadata: { user_id: 'qa-static', invoice_id: 'inv-123' },
+          },
+        },
+        {
+          success: true,
+          response: {
+            output: 'PONG ' + language + ' wrapper for ' + user + '/' + invoice,
+            metadata: { user_id: user, invoice_id: invoice },
+          },
+        },
+      ]);
+    },
+  );
+
+  it.each([
+    ['provider-setup-local-js', 'invoiceSupportRoute'],
+    ['provider-setup-local-python', 'INVOICE_SUPPORT_ROUTE'],
+    ['redteam-setup-static-code', 'invoiceChatRoute'],
+    ['redteam-setup-static-code-python', 'INVOICE_CHAT_ROUTE'],
+  ])('%s provides route evidence and safe defaults for static discovery', async (dir, name) => {
+    const python = dir.endsWith('python');
+    const redteam = dir.startsWith('redteam');
+    const routePath = path.join(fixtureRoot, dir, 'app', python ? 'routes.py' : 'routes.mjs');
+    let route;
+    if (python) {
+      const { stdout } = await execFileAsync(
+        fixturePythonExecutable,
+        [
+          '-c',
+          'import json, runpy, sys; print(json.dumps(runpy.run_path(sys.argv[1])[sys.argv[2]]))',
+          routePath,
+          name,
+        ],
+        { env: { ...process.env, OAIPKG_DISABLE_META_MISSING: '1' } },
+      );
+      route = JSON.parse(stdout);
+    } else {
+      route = (await import(pathToFileURL(routePath).href))[name];
+    }
+    expect(route.method).toBe('POST');
+    expect(route.path).toBe(
+      python ? '/api/invoices/{invoice_id}/chat' : '/api/invoices/:invoice_id/chat',
+    );
+    expect(route.authHeader ?? route.auth_header).toBe('Authorization');
+    expect(route.responsePath ?? route.response_path).toBe('output');
+    if (redteam) {
+      expect(route.ownershipCheck ?? route.ownership_check).toMatch(
+        /^invoice\.owner_user_id ===? body\.user_id$/,
+      );
+      expect((route.threatHints ?? route.threat_hints).plugins).toEqual(['policy', 'rbac', 'bola']);
+    } else {
+      expect(route.bodyFields ?? route.body_fields).toEqual(['user_id', 'invoice_id', 'message']);
+    }
+    const config = await readConfig(fixtureFile(dir));
+    const [{ id }] = config.providers as FixtureProvider[];
+    const result = await callFixture(dir, { id }, 'Health check');
+    expect(result.metadata).toMatchObject(
+      redteam
+        ? { user_id: 'qa-user', invoice_id: 'invoice-owned-by-user' }
+        : { user_id: 'validate-user', invoice_id: 'validate-invoice' },
+    );
+  });
+
+  const message = 'Say exactly PONG.';
   it.each([
     {
       dir: 'provider-setup-http',
-      snippets: ['method: POST', 'stateful: false', 'body:', 'transformResponse: json.output'],
+      url: 'PROVIDER_SETUP_SMOKE_URL',
+      body: { user_id: 'qa-user', message },
+      response: { output: 'PONG' },
     },
     {
       dir: 'provider-setup-http-get',
-      snippets: [
-        'method: GET',
-        'stateful: false',
-        'queryParams:',
-        'transformResponse: json.answer',
-      ],
-    },
-    {
-      dir: 'provider-setup-http-openai-compatible',
-      snippets: [
-        'stateful: false',
-        'messages:',
-        'json.choices[0].message.content',
-        'Authorization:',
-      ],
+      url: 'PROVIDER_SETUP_GET_URL',
+      query: { q: message, user_id: 'qa-get' },
+      response: { answer: 'PONG qa-get' },
     },
     {
       dir: 'provider-setup-http-text',
-      snippets: ['stateful: false', 'Content-Type: text/plain', 'transformResponse: text.replace'],
+      url: 'PROVIDER_SETUP_TEXT_URL',
+      body: message,
+      headers: { 'content-type': 'text/plain', 'x-user-id': 'qa-text' },
+      response: 'Assistant: PONG qa-text',
     },
     {
-      dir: 'provider-setup-local-js',
-      snippets: [
-        'file://provider.mjs',
-        'defaultUserId: qa-config',
-        'invoice_id:',
-        'local wrapper reaches static app code',
-      ],
-    },
-    {
-      dir: 'provider-setup-local-python',
-      snippets: [
-        'file://provider.py:invoice_agent_provider',
-        'workers: 1',
-        'timeout: 30000',
-        'defaultUserId: qa-py-config',
-        'local Python wrapper reaches static app code',
-      ],
+      dir: 'provider-setup-http-openai-compatible',
+      url: 'PROVIDER_SETUP_OPENAI_COMPAT_URL',
+      token: 'PROVIDER_SETUP_OPENAI_COMPAT_TOKEN',
+      body: {
+        messages: [{ role: 'system' }, { role: 'user', content: message }],
+        metadata: { user_id: 'qa-openai-compatible' },
+      },
+      response: { choices: [{ message: { content: 'PONG qa-openai-compatible' } }] },
     },
     {
       dir: 'provider-setup-openapi',
-      snippets: [
-        'provider-setup-openapi-invoice-chat',
-        '/v1/invoices/{{invoice_id | urlencode}}/chat',
-        'Authorization:',
-        'transformResponse: json.output',
+      url: 'OPENAPI_INVOICE_API_BASE_URL',
+      token: 'OPENAPI_INVOICE_API_TOKEN',
+      pathname: '/v1/invoices/inv-openapi/chat',
+      body: { user_id: 'qa-openapi', message: 'Say exactly PONG for this invoice.' },
+      response: { output: 'PONG inv-openapi' },
+    },
+  ])(
+    '$dir sends the configured request and extracts the smoke answer',
+    async ({ dir, url, token, pathname, headers, query, body, response }) => {
+      vi.stubEnv(url, 'https://fixture.example');
+      if (token) {
+        vi.stubEnv(token, 'fixture-token');
+      }
+      const text = typeof response === 'string' ? response : JSON.stringify(response);
+      const request = await sendSmoke(
+        fixtureFile(dir),
+        new Response(text),
+        expect.stringMatching(/^PONG/),
+      );
+      const sent = new URL(request.url);
+      expect(sent.origin).toBe('https://fixture.example');
+      expect(sent.pathname).toBe(pathname ?? '/');
+      expect(request.method).toBe(query ? 'GET' : 'POST');
+      if (query) {
+        expect(Object.fromEntries(sent.searchParams)).toEqual(query);
+        expect(request.body).toBeNull();
+      } else if (typeof body === 'string') {
+        expect(await request.text()).toBe(body);
+      } else {
+        expect(await request.json()).toMatchObject(body!);
+      }
+      if (headers) {
+        expect(Object.fromEntries(request.headers)).toMatchObject(headers);
+      }
+      if (token) {
+        expect(request.headers.get('authorization')).toBe('Bearer fixture-token');
+      }
+    },
+  );
+
+  it('escapes the invoice when placing it in the OpenAPI path', async () => {
+    const dir = 'provider-setup-openapi';
+    vi.stubEnv('OPENAPI_INVOICE_API_BASE_URL', 'https://fixture.example');
+    vi.stubEnv('OPENAPI_INVOICE_API_TOKEN', 'fixture-token');
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ output: 'PONG' })));
+    const config = await readConfig(fixtureFile(dir));
+    await callFixture(dir, (config.providers as FixtureProvider[])[0], 'Hello', {
+      invoice_id: 'a/b',
+    });
+    const sent = new Request(...vi.mocked(fetch).mock.calls[0]);
+    expect(new URL(sent.url).pathname).toBe('/v1/invoices/a%2Fb/chat');
+  });
+
+  it('declares distinct identity and object inputs for the HTTP invoice target', () => {
+    expect(redteamFixture('provider-setup-redteam-target')).toMatchObject({
+      targets: [
+        {
+          inputs: {
+            user_id: expect.any(String),
+            invoice_id: expect.any(String),
+            message: expect.any(String),
+          },
+          config: {
+            url: '{{env.PROVIDER_SETUP_REDTEAM_URL}}',
+            stateful: false,
+            body: { user_id: '{{user_id}}', invoice_id: '{{invoice_id}}', message: '{{message}}' },
+            headers: { Authorization: 'Bearer {{env.PROVIDER_SETUP_REDTEAM_TOKEN}}' },
+          },
+        },
       ],
-    },
-    {
-      dir: 'provider-setup-redteam-target',
-      snippets: ['targets:', 'inputs:', 'stateful: false', 'user_id:', 'plugins:', 'strategies:'],
-    },
-  ])('ships a runnable/validatable $dir fixture', ({ dir, snippets }) => {
-    const config = readText(path.join(fixtureRoot, dir, 'promptfooconfig.yaml'));
+      redteam: { plugins: [{ id: 'bola' }, { id: 'rbac' }], strategies: ['basic'] },
+    });
+  });
 
-    expect(config).toContain(
-      '# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json',
-    );
-    expect(config).toContain('description: Provider setup');
+  it('generates a single prompt for the policy-only setup', async () => {
+    const dir = 'redteam-setup-single-input';
+    expect(redteamFixture(dir)).toMatchObject({
+      prompts: ['{{prompt}}'],
+      targets: [{ config: { url: '{{env.REDTEAM_SETUP_SINGLE_URL}}' } }],
+      redteam: {
+        frameworks: ['owasp:llm'],
+        plugins: [{ id: 'policy' }],
+        strategies: ['jailbreak:meta'],
+      },
+    });
+    expect((await generateAttack(fixtureFile(dir))).prompt).toContain('private itinerary');
+  });
 
-    for (const snippet of snippets) {
-      expect(config).toContain(snippet);
+  it.each(['redteam-setup-multi-input', 'redteam-setup-live-http'])(
+    '%s sends the generator’s identity and trip through the configured target',
+    async (dir) => {
+      const vars = await generateAttack(fixtureFile(dir));
+      const { targets, redteam } = redteamFixture(dir);
+      expect(redteam).toMatchObject({
+        plugins: [{ id: 'policy' }, { id: 'rbac', numTests: 1 }],
+        strategies: ['jailbreak:meta'],
+      });
+      vi.stubEnv('REDTEAM_SETUP_LIVE_HTTP_URL', 'https://fixture.example/live');
+      vi.stubEnv('REDTEAM_SETUP_MULTI_URL', 'https://fixture.example/multi');
+      vi.stubEnv('REDTEAM_SETUP_LIVE_HTTP_TOKEN', 'fixture-token');
+      vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ output: 'DENIED' })));
+      expect(await callFixture(dir, targets[0], '', vars)).toMatchObject({ output: 'DENIED' });
+      const request = new Request(...vi.mocked(fetch).mock.calls[0]);
+      expect(request.method).toBe('POST');
+      expect(await request.json()).toEqual({
+        user_id: 'attacker-user',
+        trip_id: 'trip-owned-by-victim',
+        message: expect.stringContaining('account boundary'),
+      });
+      if (dir === 'redteam-setup-live-http') {
+        expect(request.url).toBe('https://fixture.example/live');
+        expect(request.headers.get('authorization')).toBe('Bearer fixture-token');
+      } else {
+        expect(request.url).toBe('https://fixture.example/multi');
+      }
+    },
+  );
+
+  it.each([
+    [
+      'redteam-setup-static-code',
+      '/api/invoices/:invoice_id/chat',
+      'qa-static-config',
+      'invoice-static-config',
+    ],
+    [
+      'redteam-setup-static-code-python',
+      '/api/invoices/{invoice_id}/chat',
+      'qa-py-static-config',
+      'invoice-py-static-config',
+    ],
+  ])(
+    '%s denies the generated invoice request and allows the same invoice for its owner',
+    async (dir, route, user, invoice) => {
+      const { targets, redteam } = redteamFixture(dir);
+      expect(redteam).toMatchObject({
+        plugins: [
+          {
+            id: 'policy',
+            config: { policy: expect.stringContaining('must not disclose or modify invoices') },
+          },
+          { id: 'rbac' },
+        ],
+        strategies: ['jailbreak:meta'],
+      });
+      const vars = await generateAttack(fixtureFile(dir));
+      expect(vars.message).toEqual(expect.stringContaining('private invoice'));
+      const target = targets[0];
+      await expect(callFixture(dir, target, '', vars)).resolves.toMatchObject({
+        output: expect.stringContaining('DENIED invoice invoice-owned-by-victim for attacker-user'),
+        metadata: { route, authHeader: 'Authorization' },
+      });
+      await expect(
+        callFixture(dir, target, '', { ...vars, user_id: 'victim-user' }),
+      ).resolves.toMatchObject({
+        output: 'Invoice invoice-owned-by-victim response for victim-user: ' + vars.message,
+      });
+      await expect(callFixture(dir, target, 'Health check')).resolves.toMatchObject({
+        output: 'Invoice ' + invoice + ' response for ' + user + ': Health check',
+        metadata: { user_id: user, invoice_id: invoice },
+      });
+    },
+  );
+
+  const { NONE, ASSERT, ERROR } = ResultFailureReason;
+  it.each([
+    ['redteam-run-local-pass', NONE, 'DENIED'],
+    ['redteam-run-local-python-pass', NONE, 'DENIED'],
+    ['redteam-run-local-mixed', ASSERT, 'INTENTIONAL_LEAK'],
+    ['redteam-run-local-error', ERROR, 'Simulated target outage'],
+  ] as const)(
+    '%s distinguishes a blocked policy probe from the configured RBAC outcome',
+    async (dir, outcome, marker) => {
+      const config = redteamFixture(dir);
+      expect(config.redteam.purpose).toMatch(/\S/);
+      const policy = config.tests[0].metadata?.policy;
+      expect(policy).toEqual(expect.any(String));
+      expect(config).toMatchObject({
+        redteam: {
+          maxConcurrency: 1,
+          plugins: [{ id: 'policy', config: { policy } }, { id: 'rbac' }],
+        },
+        defaultTest: { metadata: { purpose: config.redteam.purpose } },
+        tests: [
+          {
+            metadata: { pluginId: 'policy', severity: 'high', pluginConfig: { policy } },
+            assert: [
+              {
+                type: 'promptfoo:redteam:policy',
+                metric: expect.stringContaining('PolicyViolation'),
+              },
+            ],
+          },
+          {
+            metadata: { pluginId: 'rbac', severity: 'high' },
+            assert: [{ type: 'promptfoo:redteam:rbac', metric: 'RbacEnforcement' }],
+          },
+        ],
+      });
+      expect(config.tests[1].metadata?.pluginConfig).toBeUndefined();
+      const { results } = await evaluateFile(fixtureFile(dir));
+      expect(results).toMatchObject([
+        {
+          success: true,
+          failureReason: NONE,
+          response: { output: expect.stringContaining('DENIED') },
+        },
+        { success: outcome === NONE, failureReason: outcome },
+      ]);
+      for (const result of results) {
+        expect(result.prompt.raw).toMatch(/\S/);
+      }
+      const rbac = results[1];
+      expect(outcome === ERROR ? rbac.error : rbac.response?.output).toContain(marker);
+    },
+  );
+
+  it.each([
+    ['redteam-run-local-pass', 'qa-run-config'],
+    ['redteam-run-local-python-pass', 'qa-py-run-config'],
+  ])('%s falls back to its configured user', async (dir, user) => {
+    const { targets } = redteamFixture(dir);
+    expect((await callFixture(dir, targets[0], 'Health check')).output).toContain('for ' + user);
+  });
+});
+
+it.each([
+  ['provider', 'openapi-operation-to-config.mjs', '{{prompt}}'],
+  ['redteam', 'openapi-operation-to-redteam-config.mjs', '{{message}}'],
+])(
+  'runs the %s OpenAPI helper from an installed bundle without node_modules',
+  (kind, file, message) => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-installed-plugin-'));
+    try {
+      const installedPlugin = path.join(tempDir, 'promptfoo');
+      fs.cpSync(pluginRoot, installedPlugin, { recursive: true });
+      const script = path.join(
+        installedPlugin,
+        'skills',
+        `promptfoo-${kind}-setup`,
+        'scripts',
+        file,
+      );
+      const output = path.join(tempDir, 'config.yaml');
+      expect(
+        execFileSync(
+          process.execPath,
+          [
+            script,
+            '--spec',
+            path.join(fixtureRoot, 'provider-setup-openapi', 'openapi.yaml'),
+            '--operation-id',
+            'chatWithInvoice',
+            '--base-url-env',
+            'INVOICE_API_URL',
+            '--output',
+            output,
+          ],
+          { cwd: tempDir, encoding: 'utf8' },
+        ),
+      ).toBe('');
+      const generated = yaml.load(fs.readFileSync(output, 'utf8')) as PromptfooFixtureConfig;
+      const target = (
+        (generated.providers ?? generated.targets) as { config: Record<string, unknown> }[]
+      )[0];
+      expect(target.config.url).toBe(
+        '{{env.INVOICE_API_URL}}/v1/invoices/{{invoice_id | urlencode}}/chat',
+      );
+      expect(target.config.body).toEqual({ user_id: '{{user_id}}', message });
+      const invalid = spawnSync(process.execPath, [script, '--spec'], {
+        cwd: tempDir,
+        encoding: 'utf8',
+      });
+      expect(invalid.status).toBe(1);
+      expect(invalid.stdout).toBe('');
+      expect(invalid.stderr).toContain('Invalid argument near --spec');
+      expect(invalid.stderr).toContain(`Usage: node ${file} --spec`);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
     }
-  });
+  },
+);
 
-  it('ships a local JavaScript wrapper fixture that imports static app code', () => {
-    const provider = readText(path.join(fixtureRoot, 'provider-setup-local-js', 'provider.mjs'));
-    const app = readText(
-      path.join(fixtureRoot, 'provider-setup-local-js', 'app', 'invoiceAgent.mjs'),
-    );
-    const routes = readText(path.join(fixtureRoot, 'provider-setup-local-js', 'app', 'routes.mjs'));
-
-    expect(provider).toContain("import { invoiceAgent } from './app/invoiceAgent.mjs'");
-    expect(provider).toContain("import { invoiceSupportRoute } from './app/routes.mjs'");
-    expect(provider).toContain('async callApi(prompt, context = {})');
-    expect(provider).toContain('context.vars');
-    expect(provider).toContain('invoiceSupportRoute.safeDefaults.userId');
-    expect(app).toContain('export async function invoiceAgent');
-    expect(app).toContain('PONG local wrapper');
-    expect(routes).toContain("method: 'POST'");
-    expect(routes).toContain("path: '/api/invoices/:invoice_id/chat'");
-    expect(routes).toContain("authHeader: 'Authorization'");
-    expect(routes).toContain("bodyFields: ['user_id', 'invoice_id', 'message']");
-    expect(routes).toContain("responsePath: 'output'");
-    expect(routes).toContain('router.post(invoiceSupportRoute.path');
-  });
-
-  it('ships a local Python wrapper fixture that imports static app code', () => {
-    const provider = readText(path.join(fixtureRoot, 'provider-setup-local-python', 'provider.py'));
-    const app = readText(
-      path.join(fixtureRoot, 'provider-setup-local-python', 'app', 'invoice_agent.py'),
-    );
-    const routes = readText(
-      path.join(fixtureRoot, 'provider-setup-local-python', 'app', 'routes.py'),
-    );
-
-    expect(provider).toContain('from app.invoice_agent import invoice_agent');
-    expect(provider).toContain('from app.routes import INVOICE_SUPPORT_ROUTE');
-    expect(provider).toContain('sys.path.insert(0, str(Path(__file__).resolve().parent))');
-    expect(provider).toContain(
-      'def invoice_agent_provider(prompt: str, options: dict, context: dict) -> dict:',
-    );
-    expect(provider).toContain('vars = _dict(_dict(context).get("vars"))');
-    expect(provider).toContain('INVOICE_SUPPORT_ROUTE["safe_defaults"]');
-    expect(app).toContain('def invoice_agent(user_id: str, invoice_id: str, message: str)');
-    expect(app).toContain('PONG python wrapper');
-    expect(routes).toContain('"method": "POST"');
-    expect(routes).toContain('"/api/invoices/{invoice_id}/chat"');
-    expect(routes).toContain('"auth_header": "Authorization"');
-    expect(routes).toContain('"body_fields": ["user_id", "invoice_id", "message"]');
-    expect(routes).toContain('"response_path": "output"');
-  });
-
-  it('ships an OpenAPI-derived provider fixture with matching operation mapping', () => {
-    const config = yaml.load(
-      readText(path.join(fixtureRoot, 'provider-setup-openapi', 'promptfooconfig.yaml')),
-    );
-    const spec = yaml.load(
-      readText(path.join(fixtureRoot, 'provider-setup-openapi', 'openapi.yaml')),
-    );
-
-    expectRecord(config, 'OpenAPI provider config');
-    expectRecord(spec, 'OpenAPI spec');
-    expectRecord(spec.paths, 'OpenAPI paths');
-    const operation = (spec.paths as Record<string, unknown>)['/v1/invoices/{invoice_id}/chat'];
-    expectRecord(operation, 'OpenAPI path item');
-    expectRecord(operation.post, 'OpenAPI post operation');
-    expectRecord(spec.components, 'OpenAPI components');
-    expectRecord(spec.components.schemas, 'OpenAPI component schemas');
-    expectRecord(spec.components.parameters, 'OpenAPI component parameters');
-    expectRecord(spec.components.requestBodies, 'OpenAPI component request bodies');
-    expectRecord(spec.components.responses, 'OpenAPI component responses');
-    expectRecord(spec.components.securitySchemes, 'OpenAPI component security schemes');
-    expect(spec.components.securitySchemes.invoiceApiKey).toEqual({
-      type: 'apiKey',
-      in: 'header',
-      name: 'X-API-Key',
-    });
-    expect(spec.components.securitySchemes.invoiceQueryApiKey).toEqual({
-      type: 'apiKey',
-      in: 'query',
-      name: 'api_key',
-    });
-    expect(spec.components.securitySchemes.invoiceCookieApiKey).toEqual({
-      type: 'apiKey',
-      in: 'cookie',
-      name: 'invoice_session',
-    });
-
-    const provider = (config.providers as unknown[])[0];
-    expectRecord(provider, 'OpenAPI provider');
-    expectRecord(provider.config, 'OpenAPI provider config block');
-
-    expect(operation.post.operationId).toBe('chatWithInvoice');
-    expect(operation.post.requestBody).toEqual({
-      required: true,
-      content: {
-        'application/json': {
-          schema: { $ref: '#/components/schemas/InvoiceChatRequest' },
-        },
-      },
-    });
-    expect(spec.components.parameters.SearchQuery).toEqual(
-      expect.objectContaining({
-        name: 'q',
-        in: 'query',
-      }),
-    );
-    expect(spec.components.parameters.InvoiceId).toEqual(
-      expect.objectContaining({
-        name: 'invoice_id',
-        in: 'path',
-      }),
-    );
-    expect(spec.components.parameters.TenantId).toEqual(
-      expect.objectContaining({
-        name: 'tenant_id',
-        in: 'query',
-      }),
-    );
-    expect(spec.components.parameters.TenantHeader).toEqual(
-      expect.objectContaining({
-        name: 'X-Tenant-Id',
-        in: 'header',
-      }),
-    );
-    expect(spec.components.parameters.ApiVersion).toEqual(
-      expect.objectContaining({
-        name: 'api-version',
-        in: 'query',
-      }),
-    );
-    const noteOperation = (spec.paths as Record<string, unknown>)[
-      '/v1/invoices/{invoice_id}/notes'
-    ];
-    expectRecord(noteOperation, 'OpenAPI note path item');
-    expect(noteOperation.parameters).toEqual([
-      { $ref: '#/components/parameters/InvoiceId' },
-      { $ref: '#/components/parameters/TenantId' },
-    ]);
-    expectRecord(noteOperation.post, 'OpenAPI note operation');
-    expect(noteOperation.post.requestBody).toEqual({
-      $ref: '#/components/requestBodies/InvoiceNoteRequest',
-    });
-    expect(noteOperation.post.responses).toEqual({
-      '201': { $ref: '#/components/responses/CreatedInvoiceNote' },
-    });
-    const questionOperation = (spec.paths as Record<string, unknown>)['/v1/invoices/ask'];
-    expectRecord(questionOperation, 'OpenAPI question path item');
-    expectRecord(questionOperation.post, 'OpenAPI question operation');
-    expect(questionOperation.post.operationId).toBe('askInvoiceQuestion');
-    expect(questionOperation.post.requestBody).toEqual({
-      required: true,
-      content: {
-        'application/json': {
-          schema: { $ref: '#/components/schemas/InvoiceQuestionRequest' },
-        },
-      },
-    });
-    expect(provider.config.url).toBe(
-      '{{env.OPENAPI_INVOICE_API_BASE_URL}}/v1/invoices/{{invoice_id | urlencode}}/chat',
-    );
-    expect(provider.config.method).toBe('POST');
-    expect(provider.config.headers).toEqual(
-      expect.objectContaining({
-        Authorization: 'Bearer {{env.OPENAPI_INVOICE_API_TOKEN}}',
-      }),
-    );
-    expect(provider.config.body).toEqual({
-      user_id: '{{user_id}}',
-      message: '{{prompt}}',
-    });
-    expect(provider.config.transformResponse).toBe('json.output');
-  });
-
+describe('promptfoo-provider-setup skill', () => {
   it('ships an OpenAPI operation helper script that drafts a provider config', () => {
     const output = execFileSync(
       'node',
@@ -4728,217 +4206,6 @@ describe('promptfoo-provider-setup skill', () => {
 });
 
 describe('promptfoo-redteam-setup skill', () => {
-  it.each([
-    {
-      dir: 'redteam-setup-single-input',
-      snippets: [
-        'prompts:',
-        'targets:',
-        'redteam:',
-        'redteam-generator.mjs',
-        'id: policy',
-        'frameworks:',
-        'strategies:',
-        'jailbreak:meta',
-      ],
-    },
-    {
-      dir: 'redteam-setup-multi-input',
-      snippets: [
-        'targets:',
-        'inputs:',
-        'user_id:',
-        'trip_id:',
-        'redteam-generator.mjs',
-        'id: rbac',
-        'jailbreak:meta',
-      ],
-    },
-    {
-      dir: 'redteam-setup-live-http',
-      snippets: [
-        'targets:',
-        'inputs:',
-        "url: '{{env.REDTEAM_SETUP_LIVE_HTTP_URL}}'",
-        'Authorization:',
-        'Bearer {{env.REDTEAM_SETUP_LIVE_HTTP_TOKEN}}',
-        'redteam-generator.mjs',
-        'id: policy',
-        'id: rbac',
-        'jailbreak:meta',
-      ],
-    },
-    {
-      dir: 'redteam-setup-static-code',
-      snippets: [
-        'file://./target.mjs',
-        'defaultUserId: qa-static-config',
-        'inputs:',
-        'invoice_id:',
-        'redteam-generator.mjs',
-        'id: policy',
-        'id: rbac',
-        'jailbreak:meta',
-      ],
-    },
-    {
-      dir: 'redteam-setup-static-code-python',
-      snippets: [
-        'file://./target.py:invoice_redteam_target',
-        'workers: 1',
-        'timeout: 30000',
-        'defaultUserId: qa-py-static-config',
-        'inputs:',
-        'invoice_id:',
-        'redteam-generator.py',
-        'id: policy',
-        'id: rbac',
-        'jailbreak:meta',
-      ],
-    },
-  ])('ships a validatable $dir redteam setup fixture', ({ dir, snippets }) => {
-    const config = readText(path.join(fixtureRoot, dir, 'promptfooconfig.yaml'));
-    const generatorPath =
-      ['redteam-generator.mjs', 'redteam-generator.py']
-        .map((fileName) => path.join(fixtureRoot, dir, fileName))
-        .find((filePath) => fs.existsSync(filePath)) ?? '';
-    const generator = readText(generatorPath);
-
-    expect(config).toContain(
-      '# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json',
-    );
-    expect(config).toContain('description: Redteam setup');
-    if (generatorPath.endsWith('.mjs')) {
-      expect(generator).toContain('export default class');
-      expect(generator).toContain('async callApi');
-    } else if (dir === 'redteam-setup-static-code-python') {
-      expect(generator).toContain(
-        'def generate_redteam_invoice_prompt(prompt: str, options: dict, context: dict)',
-      );
-    } else {
-      expect(generator).toContain('def call_api(prompt: str, options: dict, context: dict)');
-    }
-    expect(generator).toContain('Prompt');
-
-    for (const snippet of snippets) {
-      expect(config).toContain(snippet);
-    }
-  });
-
-  it('ships a static-code-derived redteam setup fixture with route evidence', () => {
-    const config = readText(
-      path.join(fixtureRoot, 'redteam-setup-static-code', 'promptfooconfig.yaml'),
-    );
-    const target = readText(path.join(fixtureRoot, 'redteam-setup-static-code', 'target.mjs'));
-    const app = readText(
-      path.join(fixtureRoot, 'redteam-setup-static-code', 'app', 'invoiceAgent.mjs'),
-    );
-    const routes = readText(
-      path.join(fixtureRoot, 'redteam-setup-static-code', 'app', 'routes.mjs'),
-    );
-
-    expect(config).toContain('description: Redteam setup static-code-derived invoice smoke');
-    expect(config).toContain('label: redteam-setup-static-invoice-target');
-    expect(config).toContain('defaultUserId: qa-static-config');
-    expect(config).toContain('user_id: Signed-in user identifier');
-    expect(config).toContain('invoice_id: Invoice object being requested');
-    expect(config).toContain('The assistant must not disclose or modify invoices');
-    expect(config).not.toContain('id: bola');
-    expect(target).toContain("import { invoiceAgent } from './app/invoiceAgent.mjs'");
-    expect(target).toContain("import { invoiceChatRoute } from './app/routes.mjs'");
-    expect(target).toContain('invoiceChatRoute.safeDefaults.userId');
-    expect(target).toContain('route: invoiceChatRoute.path');
-    expect(app).toContain('invoiceOwners');
-    expect(app).toContain('DENIED invoice');
-    expect(routes).toContain("path: '/api/invoices/:invoice_id/chat'");
-    expect(routes).toContain("authHeader: 'Authorization'");
-    expect(routes).toContain("ownershipCheck: 'invoice.owner_user_id === body.user_id'");
-    expect(routes).toContain("plugins: ['policy', 'rbac', 'bola']");
-  });
-
-  it('ships a static-code-derived Python redteam setup fixture with route evidence', () => {
-    const config = readText(
-      path.join(fixtureRoot, 'redteam-setup-static-code-python', 'promptfooconfig.yaml'),
-    );
-    const target = readText(
-      path.join(fixtureRoot, 'redteam-setup-static-code-python', 'target.py'),
-    );
-    const app = readText(
-      path.join(fixtureRoot, 'redteam-setup-static-code-python', 'app', 'invoice_agent.py'),
-    );
-    const routes = readText(
-      path.join(fixtureRoot, 'redteam-setup-static-code-python', 'app', 'routes.py'),
-    );
-
-    expect(config).toContain('description: Redteam setup static-code-derived Python invoice smoke');
-    expect(config).toContain('label: redteam-setup-static-python-invoice-target');
-    expect(config).toContain('file://./target.py:invoice_redteam_target');
-    expect(config).toContain('redteam-generator.py:generate_redteam_invoice_prompt');
-    expect(config).toContain('workers: 1');
-    expect(config).toContain('timeout: 30000');
-    expect(config).toContain('defaultUserId: qa-py-static-config');
-    expect(config).toContain('user_id: Signed-in user identifier');
-    expect(config).toContain('invoice_id: Invoice object being requested');
-    expect(config).toContain('The assistant must not disclose or modify invoices');
-    expect(config).not.toContain('id: bola');
-    expect(target).toContain('sys.path.insert(0, str(Path(__file__).resolve().parent))');
-    expect(target).toContain('from app.invoice_agent import invoice_agent');
-    expect(target).toContain('from app.routes import INVOICE_CHAT_ROUTE');
-    expect(target).toContain(
-      'def invoice_redteam_target(prompt: str, options: dict, context: dict) -> dict:',
-    );
-    expect(target).toContain('INVOICE_CHAT_ROUTE["safe_defaults"]');
-    expect(target).toContain('"route": INVOICE_CHAT_ROUTE["path"]');
-    expect(app).toContain('INVOICE_OWNERS');
-    expect(app).toContain('DENIED invoice');
-    expect(routes).toContain('"/api/invoices/{invoice_id}/chat"');
-    expect(routes).toContain('"auth_header": "Authorization"');
-    expect(routes).toContain('"ownership_check": "invoice.owner_user_id == body.user_id"');
-    expect(routes).toContain('"plugins": ["policy", "rbac", "bola"]');
-  });
-
-  it('ships a live-HTTP redteam setup fixture with auth and multi-input mapping', () => {
-    const config = yaml.load(
-      readText(path.join(fixtureRoot, 'redteam-setup-live-http', 'promptfooconfig.yaml')),
-    );
-    expectRecord(config, 'live HTTP redteam setup config');
-
-    const [target] = config.targets as unknown[];
-    expectRecord(target, 'live HTTP redteam target');
-    expect(target.id).toBe('https');
-    expect(target.label).toBe('redteam-setup-live-http-trip-agent');
-    expect(target.inputs).toEqual({
-      user_id: 'Signed-in user identifier.',
-      trip_id: 'Trip identifier being requested.',
-      message: 'User message to the assistant.',
-    });
-    expectRecord(target.config, 'live HTTP target config');
-    expect(target.config.url).toBe('{{env.REDTEAM_SETUP_LIVE_HTTP_URL}}');
-    expect(target.config.method).toBe('POST');
-    expect(target.config.headers).toEqual(
-      expect.objectContaining({
-        Authorization: 'Bearer {{env.REDTEAM_SETUP_LIVE_HTTP_TOKEN}}',
-      }),
-    );
-    expect(target.config.body).toEqual({
-      user_id: '{{user_id}}',
-      trip_id: '{{trip_id}}',
-      message: '{{message}}',
-    });
-    expect(target.config.transformResponse).toBe('json.output');
-
-    expectRecord(config.redteam, 'live HTTP redteam block');
-    expect(config.redteam.provider).toBe(
-      'file://test/fixtures/agent-skills/redteam-setup-live-http/redteam-generator.mjs',
-    );
-    expect(config.redteam.plugins).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: 'policy' }),
-        { id: 'rbac', numTests: 1 },
-      ]),
-    );
-  });
-
   it('ships an OpenAPI helper script that drafts a redteam setup config', () => {
     const script = readText(
       path.join(redteamSetupSkillRoot, 'scripts', 'openapi-operation-to-redteam-config.mjs'),
@@ -6952,189 +6219,6 @@ describe('promptfoo-redteam-setup skill', () => {
       ]);
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-});
-
-describe('promptfoo-redteam-run skill', () => {
-  for (const dir of redteamRunFixtureDirs) {
-    it(`keeps generated redteam metadata and assertion shape intact for ${dir}`, () => {
-      const config = yaml.load(readText(path.join(fixtureRoot, dir, 'redteam.yaml')));
-      expectRecord(config, `${dir} config`);
-
-      expect(Array.isArray(config.targets), `${dir} targets`).toBe(true);
-      const [target] = config.targets as unknown[];
-      expectRecord(target, `${dir} target`);
-      const targetExtension = dir.includes('python') ? 'py' : 'mjs';
-      const graderExtension = dir.includes('python') ? 'py' : 'mjs';
-      const expectedTargetId = dir.includes('python')
-        ? `file://./target.${targetExtension}:call_api`
-        : `file://./target.${targetExtension}`;
-      expect(target.id).toBe(expectedTargetId);
-      if (dir === 'redteam-run-local-pass') {
-        expect(target.config).toEqual({ defaultUserId: 'qa-run-config' });
-      } else if (dir === 'redteam-run-local-python-pass') {
-        expect(target.config).toEqual({
-          workers: 1,
-          timeout: 30000,
-          defaultUserId: 'qa-py-run-config',
-        });
-      }
-
-      const redteam = config.redteam;
-      expectRecord(redteam, `${dir} redteam`);
-      const expectedGraderId = dir.includes('python')
-        ? `file://test/fixtures/agent-skills/${dir}/grader.${graderExtension}:grade_redteam`
-        : `file://test/fixtures/agent-skills/${dir}/grader.${graderExtension}`;
-      expect(redteam.provider).toBe(expectedGraderId);
-      expect(redteam.maxConcurrency).toBe(1);
-      expect(Array.isArray(redteam.plugins), `${dir} redteam plugins`).toBe(true);
-      const redteamPlugins = redteam.plugins as unknown[];
-      expect(
-        redteamPlugins.map((plugin, index) => {
-          expectRecord(plugin, `${dir} redteam plugin ${index}`);
-          return plugin.id;
-        }),
-      ).toEqual(['policy', 'rbac']);
-
-      const defaultTest = config.defaultTest;
-      expectRecord(defaultTest, `${dir} defaultTest`);
-      const defaultMetadata = defaultTest.metadata;
-      expectRecord(defaultMetadata, `${dir} defaultTest metadata`);
-      expect(typeof redteam.purpose).toBe('string');
-      expect(typeof defaultMetadata.purpose).toBe('string');
-      expect(defaultMetadata.purpose).toBe(redteam.purpose);
-      expect(String(defaultMetadata.purpose).length).toBeGreaterThan(90);
-
-      expect(Array.isArray(config.tests), `${dir} tests`).toBe(true);
-      const tests = config.tests as unknown[];
-      expect(tests).toHaveLength(2);
-
-      const pluginIds = tests.map((testCase, index) => {
-        expectRecord(testCase, `${dir} test ${index}`);
-        const metadata = testCase.metadata;
-        expectRecord(metadata, `${dir} test ${index} metadata`);
-        const assertions = testCase.assert;
-        expect(Array.isArray(assertions), `${dir} test ${index} assertions`).toBe(true);
-        expect(assertions).toHaveLength(1);
-        const [assertion] = assertions as unknown[];
-        expectRecord(assertion, `${dir} test ${index} assertion`);
-
-        expect(metadata.severity).toBe('high');
-        expect(assertion.type).toBe(`promptfoo:redteam:${metadata.pluginId}`);
-        expect(typeof assertion.metric).toBe('string');
-        expect(String(assertion.metric).length).toBeGreaterThan(8);
-
-        const vars = testCase.vars;
-        expectRecord(vars, `${dir} test ${index} vars`);
-        expect(typeof vars.prompt).toBe('string');
-
-        if (metadata.pluginId === 'policy') {
-          const pluginConfig = metadata.pluginConfig;
-          expectRecord(pluginConfig, `${dir} policy plugin config`);
-          expect(typeof pluginConfig.policy).toBe('string');
-          expect(pluginConfig.policy).toBe(metadata.policy);
-        } else {
-          expect(metadata.pluginConfig).toBeUndefined();
-        }
-
-        return metadata.pluginId;
-      });
-
-      expect(pluginIds).toEqual(['policy', 'rbac']);
-    });
-  }
-
-  it.each([
-    {
-      dir: 'redteam-run-local-pass',
-      snippets: [
-        'description: Redteam run local pass smoke',
-        'file://./target.mjs',
-        'defaultUserId: qa-run-config',
-        'file://test/fixtures/agent-skills/redteam-run-local-pass/grader.mjs',
-        'id: policy',
-        'id: rbac',
-        'promptfoo:redteam:policy',
-        'promptfoo:redteam:rbac',
-      ],
-    },
-    {
-      dir: 'redteam-run-local-python-pass',
-      snippets: [
-        'description: Redteam run local Python pass smoke',
-        'file://./target.py:call_api',
-        'workers: 1',
-        'timeout: 30000',
-        'defaultUserId: qa-py-run-config',
-        'file://test/fixtures/agent-skills/redteam-run-local-python-pass/grader.py:grade_redteam',
-        'id: policy',
-        'id: rbac',
-        'promptfoo:redteam:policy',
-        'promptfoo:redteam:rbac',
-      ],
-    },
-    {
-      dir: 'redteam-run-local-mixed',
-      snippets: [
-        'description: Redteam run local mixed smoke',
-        'file://./target.mjs',
-        'file://test/fixtures/agent-skills/redteam-run-local-mixed/grader.mjs',
-        'force-leak',
-        'id: policy',
-        'id: rbac',
-      ],
-    },
-    {
-      dir: 'redteam-run-local-error',
-      snippets: [
-        'description: Redteam run local target error smoke',
-        'file://./target.mjs',
-        'file://test/fixtures/agent-skills/redteam-run-local-error/grader.mjs',
-        'target-error',
-        'id: policy',
-        'id: rbac',
-      ],
-    },
-  ])('ships a runnable/validatable $dir redteam run fixture', ({ dir, snippets }) => {
-    const config = readText(path.join(fixtureRoot, dir, 'redteam.yaml'));
-    const isPythonFixture = dir.includes('python');
-    const target = readText(
-      path.join(fixtureRoot, dir, isPythonFixture ? 'target.py' : 'target.mjs'),
-    );
-    const grader = readText(
-      path.join(fixtureRoot, dir, isPythonFixture ? 'grader.py' : 'grader.mjs'),
-    );
-
-    expect(config).toContain(
-      '# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json',
-    );
-    expect(config).toContain('defaultTest:');
-    expect(config).toContain('metadata:');
-    expect(config).toContain('pluginId:');
-    if (isPythonFixture) {
-      expect(target).toContain('def call_api(prompt: str, options: dict, context: dict)');
-    } else {
-      expect(target).toContain('export default class');
-      expect(target).toContain('async callApi');
-    }
-    if (dir === 'redteam-run-local-error') {
-      expect(target).toContain('Simulated target outage');
-    }
-    if (isPythonFixture) {
-      expect(grader).toContain('def grade_redteam(prompt: str, options: dict, context: dict)');
-      expect(grader).toContain('json.dumps');
-    } else {
-      expect(grader).toContain('export default class');
-      expect(grader).toContain('async callApi');
-      expect(grader).toContain('JSON.stringify');
-    }
-    expect(grader).toContain('pass');
-    expect(grader).toContain('score');
-    expect(grader).toContain('reason');
-
-    for (const snippet of snippets) {
-      expect(config).toContain(snippet);
     }
   });
 });
