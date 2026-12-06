@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import logger from '../../../src/logger';
-import { call, post, sentJson } from './requestSetup';
+import { call, post, sentJson } from './setup';
 
 const body = { tools: '{{tools}}', tool_choice: '{{tool_choice}}' };
 const parameters = { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] };

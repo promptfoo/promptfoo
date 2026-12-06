@@ -7,7 +7,7 @@ import { RateLimitRegistry } from '../../../src/scheduler/rateLimitRegistry';
 import { withFetchRetryContext } from '../../../src/util/fetch/retryContext';
 import { createDeferred, mockProcessEnv } from '../../util/utils';
 import { configDirectory, receiveHttp } from './receiver';
-import { call, debug, post, provider, rawGet, reply, sent } from './requestSetup';
+import { call, debug, post, provider, rawGet, reply, sent } from './setup';
 
 const get = { method: 'GET' };
 const modes = [

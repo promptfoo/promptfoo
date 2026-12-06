@@ -39,23 +39,10 @@ export const createChatCompletion = (
   },
 });
 
-export const createHttpResponse = (data = 'response', status = 200, statusText = 'OK') => ({
-  data,
-  status,
-  statusText,
-  cached: false,
-});
-
 export const createOtlpOptions = () => ({
   host: '127.0.0.1',
   port: 4318,
   acceptFormats: ['json' as const],
-});
-
-export const createGetOptions = () => ({
-  config: {
-    method: 'GET',
-  },
 });
 
 export const createAnthropicEnvOptions = () => ({

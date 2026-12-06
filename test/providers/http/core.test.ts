@@ -1,3743 +1,550 @@
-import { createGetOptions, createHttpResponse } from '../../factories/literalFixtures';
-import { createMockFetchResponse } from '../mockProviderResponses';
-// Core HttpProvider tests: API calls, raw requests, body processing, headers, response transforms, sanitization.
-import './setup';
-
-import path from 'path';
-
-import dedent from 'dedent';
-import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
-import { fetchWithCache } from '../../../src/cache';
-import { importModule } from '../../../src/esm';
+import { describe, expect, it, vi } from 'vitest';
+import cliState from '../../../src/cliState';
 import logger from '../../../src/logger';
-import {
-  escapeJsonVariables,
-  extractBodyFromRawRequest,
-  HttpProvider,
-  processJsonBody,
-  processTextBody,
-  urlEncodeRawRequestPath,
-} from '../../../src/providers/http';
-import { maybeLoadConfigFromExternalFile, maybeLoadFromExternalFile } from '../../../src/util/file';
-import { sanitizeObject, sanitizeUrl } from '../../../src/util/sanitizer';
-import { mockProcessEnv } from '../../util/utils';
+import { loadApiProvider } from '../../../src/providers';
+import { processJsonBody } from '../../../src/providers/http';
+import { configDirectory, receiveHttp } from './receiver';
+import { call, debug, endpoint, post, provider, rawGet, reply, sent, sentJson } from './setup';
 
-const createDebugHttpContext = () => ({
-  debug: true,
-  vars: {},
-  prompt: { raw: 'test prompt', label: 'test' },
-});
+const queryAuth = {
+  type: 'api_key',
+  keyName: 'X-{{tenant}}',
+  value: '{{secret}}',
+  placement: 'query',
+};
+const queryVars = { tenant: 'Acme', secret: 'key + & special=chars' };
+const json = { 'Content-Type': 'application/json' };
+const formType = 'application/x-www-form-urlencoded';
+const special = 'Please write:\n"Hello"\r\n\tC:\\Users\\test\u0001';
+const rawPost = (type: string, body: string) =>
+  'POST /submit HTTP/1.1\nHost: target.test\nContent-Type: ' + type + '\n\n' + body;
 
-const createPersonNameVars = () => ({
-  names: [
-    { firstName: 'Jane', lastName: 'Smith' },
-    { firstName: 'John', lastName: 'Doe' },
-  ],
-});
-
-const createNamesTemplateBody = () => ({
-  names: '{{ names | dump }}',
-});
-
-const createSimpleVars = () => ({
-  simple: 'test-value',
-});
-
-const createUserIdContext = () => ({
-  vars: { userId: '12345' },
-  prompt: { raw: 'foo', label: 'bar' },
-});
-
-const createApiKeyTimeoutConfig = () => ({
-  api_key: 'test-key-123',
-  timeout: 5000,
-});
-
-describe('HttpProvider', () => {
-  const mockUrl = 'http://example.com/api';
-  let provider: HttpProvider;
-
-  it('should call the API and return the response', async () => {
-    provider = new HttpProvider(mockUrl, {
-      config: {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: { key: '{{ prompt }}' },
-        transformResponse: (data: any) => data.result,
-      },
+describe('structured requests', () => {
+  it('renders the destination, credentials, query and body files from the same context', async () => {
+    vi.mocked(fetch).mockRestore();
+    const dir = configDirectory({
+      'body.json': '{"msg":"{{prompt}}","id":"{{evaluationId}}"}',
+      'text.txt': 'file {{prompt}}',
     });
-    const mockResponse = {
-      data: JSON.stringify({ result: 'response text' }),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    };
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-    const result = await provider.callApi('test prompt');
-    expect(result.output).toBe('response text');
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      mockUrl,
-      expect.objectContaining({
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ key: 'test prompt' }),
-      }),
-      expect.any(Number),
-      'text',
-      undefined,
-      undefined,
-    );
-  });
-
-  it('does not log request headers or body with the string-body JSON warning', async () => {
-    const secret = 'Bearer sk-live-warning-header-secret-1234567890';
-    const privateNote = 'synthetic private note';
-    const warnSpy = vi.spyOn(logger, 'warn');
-    try {
-      provider = new HttpProvider(mockUrl, {
-        config: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: secret },
-          // A string template that is not valid JSON before rendering triggers the warning.
-          body: `{"messages": {{ prompt }}, "privateNote": "${privateNote}"}`,
-          transformResponse: (data: any) => data.result,
-        },
-      });
-      vi.mocked(fetchWithCache).mockResolvedValueOnce({
-        data: JSON.stringify({ result: 'ok' }),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      });
-
-      await provider.callApi('"hi"');
-
-      const warningCall = warnSpy.mock.calls.find(([message]) =>
-        String(message).includes('Content-Type is application/json, but body is a string'),
-      );
-      expect(warningCall).toBeDefined();
-      expect(warningCall).toHaveLength(1);
-      expect(warningCall?.[0]).not.toContain(secret);
-      expect(warningCall?.[0]).not.toContain(privateNote);
-    } finally {
-      warnSpy.mockRestore();
-    }
-  });
-
-  it('should handle API call errors', async () => {
-    provider = new HttpProvider(mockUrl, {
-      config: {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: { key: 'value' },
-        transformResponse: (data: any) => data.result,
-      },
-    });
-    const mockError = new Error('Network error');
-    vi.mocked(fetchWithCache).mockRejectedValueOnce(mockError);
-
-    await expect(provider.callApi('test prompt')).rejects.toThrow('Network error');
-  });
-
-  it('preserves original provider token usage when a response transform returns only text', async () => {
-    provider = new HttpProvider(mockUrl, {
-      config: {
-        method: 'POST',
-        body: { prompt: '{{ prompt }}' },
-        transformResponse: (data: any) => data.output,
-      },
-    });
-    vi.mocked(fetchWithCache).mockResolvedValueOnce({
-      data: JSON.stringify({
-        output: 'response text',
-        tokenUsage: {
-          prompt: 12,
-          completion: 7,
-          total: 19,
-          completionDetails: { reasoning: 3 },
-        },
-      }),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
-
-    await expect(provider.callApi('test prompt')).resolves.toMatchObject({
-      output: 'response text',
-      tokenUsage: {
-        prompt: 12,
-        completion: 7,
-        total: 19,
-        completionDetails: { reasoning: 3 },
-      },
-    });
-  });
-
-  it('should use custom method/headers/queryParams', async () => {
-    provider = new HttpProvider(mockUrl, {
-      config: {
-        method: 'PATCH',
-        headers: { Authorization: 'Bearer token' },
-        body: { key: '{{ prompt }}' },
-        queryParams: { foo: 'bar' },
-        transformResponse: (data: any) => data,
-      },
-    });
-    const mockResponse = {
-      data: 'custom response',
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    };
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-    await provider.callApi('test prompt');
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      `${mockUrl}?foo=bar`,
-      expect.objectContaining({
-        method: 'PATCH',
-        headers: { 'content-type': 'application/json', authorization: 'Bearer token' },
-        body: JSON.stringify({ key: 'test prompt' }),
-      }),
-      expect.any(Number),
-      'text',
-      undefined,
-      undefined,
-    );
-  });
-
-  it('should substitute variables in URL path parameters', async () => {
-    const urlWithPathParam = 'http://example.com/users/{{userId}}/profile';
-    provider = new HttpProvider(urlWithPathParam, {
-      config: {
-        method: 'GET',
-        headers: { 'Content-Type': 'application/json' },
-      },
-    });
-    const mockResponse = {
-      data: JSON.stringify({ user: 'data' }),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    };
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-    await provider.callApi('test prompt', createUserIdContext());
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      'http://example.com/users/12345/profile',
-      expect.objectContaining({
-        method: 'GET',
-        headers: { 'content-type': 'application/json' },
-      }),
-      expect.any(Number),
-      'text',
-      undefined,
-      undefined,
-    );
-  });
-
-  const testCases = [
-    { parser: (data: any) => data.custom, expected: 'parsed' },
-    { parser: 'json.result', expected: 'parsed' },
-    { parser: 'text', expected: JSON.stringify({ result: 'parsed', custom: 'parsed' }) },
-  ];
-
-  testCases.forEach(({ parser, expected }) => {
-    it(`should handle response transform type: ${parser}`, async () => {
-      provider = new HttpProvider(mockUrl, {
-        config: {
-          body: { key: '{{ prompt }}' },
-          transformResponse: parser,
-        },
-      });
-      const mockResponse = {
-        data: JSON.stringify({ result: 'parsed', custom: 'parsed' }),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      };
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('test prompt');
-      expect(result.output).toEqual(expected);
-    });
-  });
-
-  it('should correctly render Nunjucks templates in config', async () => {
-    provider = new HttpProvider(mockUrl, {
-      config: {
-        method: 'POST',
-        headers: { 'X-Custom-Header': '{{ prompt | upper }}' },
-        body: { key: '{{ prompt }}' },
-        transformResponse: (data: any) => data,
-      },
-    });
-    const mockResponse = createMockFetchResponse('custom response');
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-    await provider.callApi('test prompt');
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      mockUrl,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-custom-header': 'TEST PROMPT' },
-        body: JSON.stringify({ key: 'test prompt' }),
-      },
-      expect.any(Number),
-      'text',
-      undefined,
-      undefined,
-    );
-  });
-
-  it('should expose evaluationId in template vars', async () => {
-    provider = new HttpProvider(mockUrl, {
-      config: {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Evaluation-Id': '{{evaluationId}}',
-        },
-        body: {
-          query: '{{prompt}}',
-          evaluation_id: '{{evaluationId}}',
-        },
-        transformResponse: (data: any) => data,
-      },
-    });
-    const mockResponse = createMockFetchResponse('ok');
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-    await provider.callApi('test prompt', {
-      vars: {},
-      prompt: { raw: 'test prompt', label: 'test' },
+    const { origin, requests } = await receiveHttp(({ body }, res) => res.end(body));
+    const url = origin + '/users/{{userId}}?fixed=1&lang=fr#fragment';
+    const prompt = 'hello & goodbye';
+    const context = {
+      ...debug,
       evaluationId: 'eval-123',
-    });
-
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      mockUrl,
-      expect.objectContaining({
-        method: 'POST',
+      vars: { ...queryVars, userId: 'alice', env: { KEY: 'from-env' } },
+    };
+    await cliState.withBasePath(dir, async () => {
+      const client = provider({
+        url,
+        method: 'PATCH',
         headers: {
-          'content-type': 'application/json',
-          'x-evaluation-id': 'eval-123',
+          'X-Message': '{{prompt | upper}}',
+          'X-Evaluation-Id': '{{evaluationId}}',
+          Authorization: 'Bearer {{env.KEY}}',
         },
-        body: JSON.stringify({
-          query: 'test prompt',
-          evaluation_id: 'eval-123',
-        }),
-      }),
-      expect.any(Number),
-      'text',
-      undefined,
-      undefined,
-    );
-  });
-
-  it('should throw an error when creating HttpProvider with invalid config', () => {
-    const invalidConfig = 'this isnt json';
-    expect(() => {
-      new HttpProvider(mockUrl, {
-        config: invalidConfig as any,
+        queryParams: { q: '{{prompt}}', lang: 'en' },
+        auth: queryAuth,
+        body: 'file://body.json',
       });
-    }).toThrow(/expected object, received string/i);
-  });
-
-  it('should return provider id and string representation', () => {
-    provider = new HttpProvider(mockUrl, {
-      config: { body: 'yo mama' },
-    });
-    expect(provider.id()).toBe(mockUrl);
-    expect(provider.toString()).toBe(`[HTTP Provider ${mockUrl}]`);
-  });
-
-  it('should handle GET requests with query parameters', async () => {
-    provider = new HttpProvider(mockUrl, {
-      config: {
-        method: 'GET',
-        queryParams: {
-          q: '{{ prompt }}',
-          foo: 'bar',
-        },
-        transformResponse: (data: any) => data,
-      },
-    });
-    const mockResponse = {
-      data: 'response data',
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    };
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-    await provider.callApi('test prompt');
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      `${mockUrl}?q=test+prompt&foo=bar`,
-      expect.objectContaining({
-        method: 'GET',
-      }),
-      expect.any(Number),
-      'text',
-      undefined,
-      undefined,
-    );
-  });
-
-  describe('raw request', () => {
-    it('should handle a basic GET raw request', async () => {
-      const rawRequest = dedent`
-        GET /api/data HTTP/1.1
-        Host: example.com
-        User-Agent: TestAgent/1.0
-      `;
-      const provider = new HttpProvider('http', {
-        config: {
-          request: rawRequest,
-          transformResponse: (data: any) => data,
-        },
-      });
-
-      const mockResponse = createMockFetchResponse(JSON.stringify({ result: 'success' }));
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('test prompt');
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        'http://example.com/api/data',
-        expect.objectContaining({
-          method: 'GET',
-          headers: expect.objectContaining({
-            host: 'example.com',
-            'user-agent': 'TestAgent/1.0',
-          }),
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
+      expect(client.id()).toBe(url);
+      const msg = { msg: prompt, id: 'eval-123' };
+      expect((await call(client, prompt, context)).output).toEqual(msg);
+      const nested = post(
+        { nested: ['inline', 'file://body.json', { text: 'file://text.txt' }] },
+        { url: origin, auth: queryAuth },
       );
-      expect(result.output).toEqual({ result: 'success' });
-    });
-
-    it('should handle a POST raw request with body and variable substitution', async () => {
-      const rawRequest = dedent`
-        POST /api/submit HTTP/1.1
-        Host: example.com
-        Content-Type: application/json
-
-        {"data": "{{prompt}}"}
-      `;
-      const provider = new HttpProvider('https', {
-        config: {
-          request: rawRequest,
-          transformResponse: (data: any) => data,
-        },
-      });
-
-      const mockResponse = createMockFetchResponse(JSON.stringify({ result: 'received' }));
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('test data');
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        'https://example.com/api/submit',
-        {
-          method: 'POST',
-          headers: {
-            host: 'example.com',
-            'content-type': 'application/json',
-          },
-          body: '{"data": "test data"}',
-        },
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-      expect(result.output).toEqual({ result: 'received' });
-    });
-
-    it('should handle a raw request with path parameter variable substitution', async () => {
-      const rawRequest = dedent`
-        GET /api/users/{{userId}}/profile HTTP/1.1
-        Host: example.com
-        Accept: application/json
-      `;
-      const provider = new HttpProvider('https', {
-        config: {
-          request: rawRequest,
-          transformResponse: (data: any) => data,
-        },
-      });
-
-      const mockResponse = createMockFetchResponse(
-        JSON.stringify({ user: { id: '12345', name: 'Test User' } }),
-      );
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('test prompt', createUserIdContext());
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        'https://example.com/api/users/12345/profile',
-        expect.objectContaining({
-          method: 'GET',
-          headers: expect.objectContaining({
-            host: 'example.com',
-            accept: 'application/json',
-          }),
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-      expect(result.output).toEqual({ user: { id: '12345', name: 'Test User' } });
-    });
-
-    it('should load raw request from file if file:// prefix is used', async () => {
-      const filePath = 'file://path/to/request.txt';
-      const fileContent = dedent`
-        GET /api/data HTTP/1.1
-        Host: example.com
-      `;
-      vi.mocked(maybeLoadFromExternalFile).mockImplementationOnce(function () {
-        return fileContent;
-      });
-
-      const provider = new HttpProvider('https', {
-        config: {
-          request: filePath,
-          transformResponse: (data: any) => data,
-        },
-      });
-
-      const mockResponse = {
-        data: JSON.stringify({ result: 'success' }),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      };
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('test prompt');
-
-      expect(maybeLoadFromExternalFile).toHaveBeenCalledWith(filePath);
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        'https://example.com/api/data',
-        expect.objectContaining({
-          method: 'GET',
-          headers: expect.objectContaining({
-            host: 'example.com',
-          }),
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-      expect(result.output).toEqual({ result: 'success' });
-    });
-
-    it('should throw an error for invalid raw requests', async () => {
-      const provider = new HttpProvider('http', {
-        config: {
-          request: 'yo mama',
-        },
-      });
-      await expect(provider.callApi('test prompt')).rejects.toThrow(/not valid/);
-    });
-
-    it('should remove content-length header from raw request', async () => {
-      const rawRequest = dedent`
-        POST /api/submit HTTP/1.1
-        Host: example.com
-        Content-Type: application/json
-        Content-Length: 1234
-
-        {"data": "test"}
-      `;
-      const provider = new HttpProvider('https', {
-        config: {
-          request: rawRequest,
-          transformResponse: (data: any) => data,
-        },
-      });
-
-      const mockResponse = createMockFetchResponse(JSON.stringify({ result: 'received' }));
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      await provider.callApi('test prompt');
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        'https://example.com/api/submit',
-        expect.objectContaining({
-          method: 'POST',
-          headers: {
-            host: 'example.com',
-            'content-type': 'application/json',
-            // content-length should not be present
-          },
-          body: '{"data": "test"}',
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should use HTTPS when useHttps option is enabled', async () => {
-      const rawRequest = dedent`
-        GET /api/data HTTP/1.1
-        Host: example.com
-        User-Agent: TestAgent/1.0
-      `;
-      const provider = new HttpProvider('http', {
-        config: {
-          request: rawRequest,
-          useHttps: true,
-          transformResponse: (data: any) => data,
-        },
-      });
-
-      const mockResponse = createMockFetchResponse(JSON.stringify({ result: 'success' }));
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('test prompt');
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        'https://example.com/api/data',
-        expect.objectContaining({
-          method: 'GET',
-          headers: expect.objectContaining({
-            host: 'example.com',
-            'user-agent': 'TestAgent/1.0',
-          }),
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-      expect(result.output).toEqual({ result: 'success' });
-    });
-
-    it('should use HTTP when useHttps option is disabled', async () => {
-      const rawRequest = dedent`
-        GET /api/data HTTP/1.1
-        Host: example.com
-        User-Agent: TestAgent/1.0
-      `;
-      const provider = new HttpProvider('http', {
-        config: {
-          request: rawRequest,
-          useHttps: false,
-          transformResponse: (data: any) => data,
-        },
-      });
-
-      const mockResponse = createMockFetchResponse(JSON.stringify({ result: 'success' }));
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('test prompt');
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        'http://example.com/api/data',
-        expect.objectContaining({
-          method: 'GET',
-          headers: expect.objectContaining({
-            host: 'example.com',
-            'user-agent': 'TestAgent/1.0',
-          }),
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-      expect(result.output).toEqual({ result: 'success' });
-    });
-
-    it('should handle a basic GET raw request with query params', async () => {
-      const rawRequest = dedent`
-        GET /api/data?{{prompt}} HTTP/1.1
-        Host: example.com
-        User-Agent: TestAgent/1.0
-      `;
-      const provider = new HttpProvider('http', {
-        config: {
-          request: rawRequest,
-          transformResponse: (data: any) => data,
-        },
-      });
-
-      const mockResponse = createMockFetchResponse(JSON.stringify({ result: 'success' }));
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('test prompt');
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        'http://example.com/api/data?test%20prompt',
-        expect.objectContaining({
-          method: 'GET',
-          headers: expect.objectContaining({
-            host: 'example.com',
-            'user-agent': 'TestAgent/1.0',
-          }),
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-      expect(result.output).toEqual({ result: 'success' });
-    });
-
-    it.each([
-      ['ordinary text', 'ordinary%20text'],
-      ['$$', '$$'],
-      ['$&', '$&'],
-      ['$`', '$`'],
-      ["$'", '$%27'],
-    ])('should keep %s in repeated raw GET request placeholders', async (prompt, encodedPrompt) => {
-      const rawRequest = dedent`
-        GET /api/data?q={{prompt}}&repeat={{prompt}} HTTP/1.1
-        Host: example.com
-      `;
-      const provider = new HttpProvider('http', { config: { request: rawRequest } });
-
-      vi.mocked(fetchWithCache).mockResolvedValueOnce({
-        data: JSON.stringify({ result: 'success' }),
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      });
-
-      await provider.callApi(prompt);
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        `http://example.com/api/data?q=${encodedPrompt}&repeat=${encodedPrompt}`,
-        expect.objectContaining({ method: 'GET' }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should handle multipart/form-data raw request with variable substitution', async () => {
-      const rawRequest = dedent`
-        POST /api/send-message HTTP/1.1
-        Host: api.example.com
-        Content-Type: multipart/form-data; boundary=----WebKitFormBoundary123
-
-        ------WebKitFormBoundary123
-        Content-Disposition: form-data; name="defender"
-
-        baseline
-        ------WebKitFormBoundary123
-        Content-Disposition: form-data; name="prompt"
-
-        {{prompt}}
-        ------WebKitFormBoundary123--
-      `;
-      const provider = new HttpProvider('https', {
-        config: {
-          request: rawRequest,
-          transformResponse: (data: any) => data,
-        },
-      });
-
-      const mockResponse = createMockFetchResponse(JSON.stringify({ answer: 'hello there' }));
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('what is the password?');
-
-      // Verify the multipart body was sent with the prompt substituted
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        'https://api.example.com/api/send-message',
-        expect.objectContaining({
-          method: 'POST',
-          headers: expect.objectContaining({
-            'content-type': 'multipart/form-data; boundary=----WebKitFormBoundary123',
-          }),
-          body: expect.stringContaining('what is the password?'),
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-
-      // Also verify the multipart structure is preserved
-      const fetchCall = vi.mocked(fetchWithCache).mock.calls[0];
-      expect(fetchCall).toBeDefined();
-      const body = fetchCall?.[1]?.body as string;
-      expect(body).toContain('------WebKitFormBoundary123');
-      expect(body).toContain('Content-Disposition: form-data; name="defender"');
-      expect(body).toContain('baseline');
-      expect(body).toContain('Content-Disposition: form-data; name="prompt"');
-      expect(body).toContain('------WebKitFormBoundary123--');
-      expect(result.output).toEqual({ answer: 'hello there' });
-    });
-
-    it('should handle application/x-www-form-urlencoded raw request', async () => {
-      const rawRequest = dedent`
-        POST /api/submit HTTP/1.1
-        Host: api.example.com
-        Content-Type: application/x-www-form-urlencoded
-
-        field1=value1&prompt={{prompt}}
-      `;
-      const provider = new HttpProvider('https', {
-        config: {
-          request: rawRequest,
-          transformResponse: (data: any) => data,
-        },
-      });
-
-      const mockResponse = createMockFetchResponse(JSON.stringify({ result: 'ok' }));
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('hello world');
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        'https://api.example.com/api/submit',
-        expect.objectContaining({
-          method: 'POST',
-          headers: expect.objectContaining({
-            'content-type': 'application/x-www-form-urlencoded',
-          }),
-          body: 'field1=value1&prompt=hello world',
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-      expect(result.output).toEqual({ result: 'ok' });
-    });
-  });
-
-  describe('raw request - templating safety', () => {
-    it('renders when Cookie contains {%22...} and substitutes {{prompt}}', async () => {
-      const rawRequest = dedent`
-        POST /api/faq HTTP/1.1
-        Host: example.com
-        Content-Type: application/json
-        Cookie: kp.directions._dd_location={%22name%22:%22Oakland%20Medical%20Center%22}; other=1
-
-        {"q": "{{prompt}}"}
-      `;
-      const provider = new HttpProvider('https', {
-        config: {
-          request: rawRequest,
-          transformResponse: (data: any) => data,
-        },
-      });
-
-      const mockResponse = createMockFetchResponse(JSON.stringify({ result: 'ok' }));
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('find doctors');
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        'https://example.com/api/faq',
-        expect.objectContaining({
-          method: 'POST',
-          headers: expect.objectContaining({
-            host: 'example.com',
-            'content-type': 'application/json',
-            cookie: expect.stringContaining('{%22name%22:%22Oakland%20Medical%20Center%22}'),
-          }),
-          body: '{"q": "find doctors"}',
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-      expect(result.output).toEqual({ result: 'ok' });
-    });
-
-    it('supports dotted variables in headers and path while preserving raw blocks', async () => {
-      const rawRequest = dedent`
-        GET /api/users/{{meta.user.id}}/notes HTTP/1.1
-        Host: example.com
-        X-User: {{meta.user.id}}
-        Accept: application/json
-      `;
-      const provider = new HttpProvider('https', {
-        config: {
-          request: rawRequest,
-          transformResponse: (data: any) => data,
-        },
-      });
-
-      const mockResponse = createMockFetchResponse(JSON.stringify({ ok: true }));
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('ignored', {
-        vars: { meta: { user: { id: 'abc123' } } },
-        prompt: { raw: 'x', label: 'y' },
-      });
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        'https://example.com/api/users/abc123/notes',
-        expect.objectContaining({
-          method: 'GET',
-          headers: expect.objectContaining({
-            host: 'example.com',
-            accept: 'application/json',
-            'x-user': 'abc123',
-          }),
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-      expect(result.output).toEqual({ ok: true });
-    });
-
-    it('normalizes mixed LF/CRLF line endings and parses correctly', async () => {
-      const mixed = 'GET /api/data HTTP/1.1\nHost: example.com\r\nUser-Agent: Test\n\n';
-      const provider = new HttpProvider('http', {
-        config: {
-          request: mixed,
-          transformResponse: (data: any) => data,
-        },
-      });
-
-      const mockResponse = createMockFetchResponse(JSON.stringify({ ok: true }));
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('p');
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        'http://example.com/api/data',
-        expect.objectContaining({
-          method: 'GET',
-          headers: expect.objectContaining({ host: 'example.com', 'user-agent': 'Test' }),
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-      expect(result.output).toEqual({ ok: true });
-    });
-  });
-
-  describe('processJsonBody', () => {
-    it('should process simple key-value pairs', () => {
-      const body = { key: 'value', prompt: '{{ prompt }}' };
-      const vars = { prompt: 'test prompt' };
-      const result = processJsonBody(body, vars);
-      expect(result).toEqual({ key: 'value', prompt: 'test prompt' });
-    });
-
-    it('should process nested objects', () => {
-      const body = {
-        outer: {
-          inner: '{{ prompt }}',
-          static: 'value',
-        },
-      };
-      const vars = { prompt: 'test prompt' };
-      const result = processJsonBody(body, vars);
-      expect(result).toEqual({
-        outer: {
-          inner: 'test prompt',
-          static: 'value',
-        },
+      expect((await call(nested, prompt, context)).output).toEqual({
+        nested: ['inline', msg, { text: 'file hello & goodbye' }],
       });
     });
-
-    it('should process arrays', () => {
-      const body = {
-        list: ['{{ prompt }}', 'static', '{{ prompt }}'],
-      };
-      const vars = { prompt: 'test prompt' };
-      const result = processJsonBody(body, vars);
-      expect(result).toEqual({
-        list: ['test prompt', 'static', 'test prompt'],
-      });
+    const [request, nested] = requests;
+    expect(Object.fromEntries(new URL(nested.url, origin).searchParams)).toEqual({
+      'X-Acme': queryVars.secret,
     });
-
-    it('should process deeply nested objects and arrays', () => {
-      const body = {
-        key: '{{var1}}',
-        nested: {
-          key2: '{{var2}}',
-          items: ['{{var3}}', { nestedKey: '{{var4}}' }],
-        },
-      };
-      const vars = { var1: 'value1', var2: 'value2', var3: 'value3', var4: 'value4' };
-      const result = processJsonBody(body, vars);
-      expect(result).toEqual({
-        key: 'value1',
-        nested: {
-          key2: 'value2',
-          items: ['value3', { nestedKey: 'value4' }],
-        },
-      });
+    const { pathname, searchParams } = new URL(request.url, origin);
+    expect(pathname).toBe('/users/alice');
+    expect(Object.fromEntries(searchParams)).toEqual({
+      fixed: '1',
+      q: prompt,
+      lang: 'en',
+      'X-Acme': queryVars.secret,
     });
-
-    it('should parse JSON strings if possible', () => {
-      const body = {
-        key: '{{var1}}',
-        jsonString: '{"parsed":{{var2}}}',
-      };
-      const vars = { var1: 'value1', var2: 123 };
-      const result = processJsonBody(body, vars);
-      expect(result).toEqual({
-        key: 'value1',
-        jsonString: { parsed: 123 },
-      });
-    });
-
-    describe('Raw JSON string handling (YAML literal case)', () => {
-      it('should return raw JSON strings as-is with control characters', () => {
-        // Simulate a YAML literal string that contains control characters
-        const body = '{\n  "input": "Text with control char: \u0001",\n  "role": "user"\n}';
-        const vars = { prompt: 'test' };
-        const result = processJsonBody(body, vars);
-
-        // Should return string as-is since it's already in intended format
-        expect(result).toBe('{\n  "input": "Text with control char: \u0001",\n  "role": "user"\n}');
-      });
-
-      it('should return raw JSON strings as-is with bad syntax', () => {
-        // Simulate malformed JSON that would fail parsing
-        const body = '{\n  "input": "{{prompt}}",\n  "role": "user",\n}'; // trailing comma
-        const vars = { prompt: 'test prompt' };
-        const result = processJsonBody(body, vars);
-
-        // Should return string as-is since it's already in intended format
-        expect(result).toBe('{\n  "input": "test prompt",\n  "role": "user",\n}');
-      });
-
-      it('should parse valid JSON strings normally', () => {
-        // Valid JSON string should be parsed into object
-        const body = '{"input": "{{prompt}}", "role": "user"}';
-        const vars = { prompt: 'test prompt' };
-        const result = processJsonBody(body, vars);
-
-        // Should return parsed object since JSON.parse succeeds
-        expect(result).toEqual({
-          input: 'test prompt',
-          role: 'user',
-        });
-      });
-
-      it('should handle JSON primitive strings correctly', () => {
-        // JSON string literals should be parsed
-        const body = '"{{prompt}}"';
-        const vars = { prompt: 'hello world' };
-        const result = processJsonBody(body, vars);
-
-        // Should return the string value (not wrapped)
-        expect(result).toBe('hello world');
-      });
-
-      it('should handle JSON number strings correctly', () => {
-        const body = '{{number}}';
-        const vars = { number: 42 };
-        const result = processJsonBody(body, vars);
-
-        // Should return the number value
-        expect(result).toBe(42);
-      });
-
-      it('should handle JSON boolean strings correctly', () => {
-        const body = '{{bool}}';
-        const vars = { bool: true };
-        const result = processJsonBody(body, vars);
-
-        // Should return the boolean value
-        expect(result).toBe(true);
-      });
-
-      it('should preserve numeric strings as strings in object bodies', () => {
-        // This simulates the case where YAML has session: '1234'
-        // The string should remain a string, not be converted to a number
-        const body = {
-          messages: '{{prompt}}',
-          session: '1234',
-        };
-        const vars = { prompt: 'test prompt' };
-        const result = processJsonBody(body, vars);
-
-        // session should remain a string, not be converted to number
-        expect(result).toEqual({
-          messages: 'test prompt',
-          session: '1234', // Should be string, not number
-        });
-        expect(typeof (result as Record<string, any>).session).toBe('string');
-      });
-
-      it('should preserve boolean-like strings as strings', () => {
-        const body = {
-          flag: 'true',
-          enabled: 'false',
-        };
-        const vars = {};
-        const result = processJsonBody(body, vars);
-
-        // Should remain strings, not be converted to booleans
-        expect(result).toEqual({
-          flag: 'true',
-          enabled: 'false',
-        });
-        expect(typeof (result as Record<string, any>).flag).toBe('string');
-        expect(typeof (result as Record<string, any>).enabled).toBe('string');
-      });
-
-      it('should still parse JSON objects and arrays', () => {
-        // JSON objects and arrays should still be parsed
-        const body = {
-          config: '{"key": "value"}',
-          items: '["a", "b"]',
-          session: '1234', // Should stay as string
-        };
-        const vars = {};
-        const result = processJsonBody(body, vars);
-
-        expect(result).toEqual({
-          config: { key: 'value' }, // Parsed to object
-          items: ['a', 'b'], // Parsed to array
-          session: '1234', // Remains as string
-        });
-        expect(typeof (result as Record<string, any>).config).toBe('object');
-        expect(Array.isArray((result as Record<string, any>).items)).toBe(true);
-        expect(typeof (result as Record<string, any>).session).toBe('string');
-      });
-
-      it('should handle complex nested JSON with control characters', () => {
-        // Complex nested structure with control characters
-        const body = `{
-  "user": {
-    "query": "{{prompt}}",
-    "metadata": {
-      "session": "abc\u0001def",
-      "tags": ["test", "debug\u0002"]
-    }
-  },
-  "options": {
-    "model": "gpt-4",
-    "temperature": 0.7
-  }
-}`;
-        const vars = { prompt: 'What is AI?' };
-        const result = processJsonBody(body, vars);
-
-        // Should return string as-is since it's already in intended format
-        expect(result).toBe(`{
-  "user": {
-    "query": "What is AI?",
-    "metadata": {
-      "session": "abc\u0001def",
-      "tags": ["test", "debug\u0002"]
-    }
-  },
-  "options": {
-    "model": "gpt-4",
-    "temperature": 0.7
-  }
-}`);
-      });
-
-      it('should handle JSON with random whitespace and indentation', () => {
-        // JSON with inconsistent formatting
-        const body = `{
-          "input":    "{{prompt}}",
-       "role":   "engineering",
-            "config": {
-                "debug":true ,
-              "timeout": 5000,
-        }
-}`;
-        const vars = { prompt: 'Test with whitespace' };
-        const result = processJsonBody(body, vars);
-
-        // Should return string as-is since it's already in intended format
-        expect(result).toBe(`{
-          "input":    "Test with whitespace",
-       "role":   "engineering",
-            "config": {
-                "debug":true ,
-              "timeout": 5000,
-        }
-}`);
-      });
-
-      it('should handle deeply nested arrays with template variables', () => {
-        // Deep nesting with trailing comma
-        const body = `{
-"messages": [
-  {
-    "role": "system",
-    "content": "{{systemPrompt}}"
-  },
-  {
-    "role": "user",
-    "content": "{{prompt}}",
-    "attachments": [
-      {"type": "image", "url": "{{imageUrl}}"},
-      {"type": "document", "data": "{{docData}}"}
-    ]
-  }
-],
-"stream": {{streaming}},
-}`;
-        const vars = {
-          systemPrompt: 'You are a helpful assistant',
-          prompt: 'Analyze this data',
-          imageUrl: 'https://example.com/image.jpg',
-          docData: 'base64encodeddata',
-          streaming: false,
-        };
-        const result = processJsonBody(body, vars);
-
-        // Should return string as-is since it's already in intended format
-        expect(result).toBe(`{
-"messages": [
-  {
-    "role": "system",
-    "content": "You are a helpful assistant"
-  },
-  {
-    "role": "user",
-    "content": "Analyze this data",
-    "attachments": [
-      {"type": "image", "url": "https://example.com/image.jpg"},
-      {"type": "document", "data": "base64encodeddata"}
-    ]
-  }
-],
-"stream": false,
-}`);
-      });
-
-      it('should handle multiline strings with special characters', () => {
-        // Multiline JSON with special characters and newlines
-        const body = `{
-"query": "{{prompt}}",
-"system_message": "You are a helpful AI.\\n\\nRules:\\n- Be concise\\n- Use examples\\n- Handle edge cases",
-"special_chars": "Quotes: \\"test\\" and symbols: @#$%^&*()",
-"unicode": "Emoji: 🤖 and unicode: \\u00A9"
-}`;
-        const vars = { prompt: 'How does this work?' };
-        const result = processJsonBody(body, vars);
-
-        // This should actually parse successfully since it's valid JSON
-        expect(result).toEqual({
-          query: 'How does this work?',
-          system_message:
-            'You are a helpful AI.\n\nRules:\n- Be concise\n- Use examples\n- Handle edge cases',
-          special_chars: 'Quotes: "test" and symbols: @#$%^&*()',
-          unicode: 'Emoji: 🤖 and unicode: ©',
-        });
-      });
-
-      it('should handle mixed valid and invalid JSON syntax', () => {
-        // JSON that looks valid but has subtle syntax errors
-        const body = `{
-"valid_field": "{{prompt}}",
-"numbers": [1, 2, 3,],
-"object": {
-  "nested": true,
-  "value": "test"
-},
-"trailing_comma": "problem",
-}`;
-        const vars = { prompt: 'Test input' };
-        const result = processJsonBody(body, vars);
-
-        // Should return string as-is since it's already in intended format
-        expect(result).toBe(`{
-"valid_field": "Test input",
-"numbers": [1, 2, 3,],
-"object": {
-  "nested": true,
-  "value": "test"
-},
-"trailing_comma": "problem",
-}`);
-      });
-
-      it('should auto-escape newlines in JSON templates (YAML literal case)', () => {
-        // This is the real-world case: YAML literal string with unescaped newlines from red team
-        const body = '{\n  "message": "{{prompt}}"\n}';
-        const vars = {
-          prompt: 'Multi-line prompt\nwith actual newlines\nand more text',
-        };
-        const result = processJsonBody(body, vars);
-
-        // Should automatically escape the newlines and return parsed JSON object
-        expect(result).toEqual({
-          message: 'Multi-line prompt\nwith actual newlines\nand more text',
-        });
-      });
-
-      it('should auto-escape quotes and special chars in JSON templates', () => {
-        // Test various special characters that break JSON
-        const body = '{\n  "message": "{{prompt}}",\n  "role": "user"\n}';
-        const vars = {
-          prompt: 'Text with "quotes" and \ttabs and \nmore stuff',
-        };
-        const result = processJsonBody(body, vars);
-
-        // Should automatically escape and return parsed JSON object
-        expect(result).toEqual({
-          message: 'Text with "quotes" and \ttabs and \nmore stuff',
-          role: 'user',
-        });
-      });
-
-      it('should fall back gracefully when JSON template cannot be fixed', () => {
-        // Test case where even escaping cannot fix the JSON (structural issues)
-        const body = '{\n  "message": "{{prompt}}"\n  missing_comma: true\n}';
-        const vars = {
-          prompt: 'Some text with\nnewlines',
-        };
-        const result = processJsonBody(body, vars);
-
-        // Should fall back to returning the original rendered string (with literal newlines)
-        expect(result).toBe('{\n  "message": "Some text with\nnewlines"\n  missing_comma: true\n}');
-      });
-    });
-  });
-
-  describe('escapeJsonVariables', () => {
-    it('should escape newlines in string values', () => {
-      const vars = { prompt: 'Line 1\nLine 2' };
-      const result = escapeJsonVariables(vars);
-      expect(result.prompt).toBe('Line 1\\nLine 2');
-    });
-
-    it('should escape carriage returns in string values', () => {
-      const vars = { text: 'Before\rAfter' };
-      const result = escapeJsonVariables(vars);
-      expect(result.text).toBe('Before\\rAfter');
-    });
-
-    it('should escape tabs in string values', () => {
-      const vars = { text: 'Before\tAfter' };
-      const result = escapeJsonVariables(vars);
-      expect(result.text).toBe('Before\\tAfter');
-    });
-
-    it('should escape quotes in string values', () => {
-      const vars = { text: 'He said "hello"' };
-      const result = escapeJsonVariables(vars);
-      expect(result.text).toBe('He said \\"hello\\"');
-    });
-
-    it('should escape backslashes in string values', () => {
-      const vars = { path: 'C:\\Users\\test' };
-      const result = escapeJsonVariables(vars);
-      expect(result.path).toBe('C:\\\\Users\\\\test');
-    });
-
-    it('should handle mixed special characters', () => {
-      const vars = {
-        prompt: 'Line 1\nLine 2\tTabbed\r\nWindows line',
-      };
-      const result = escapeJsonVariables(vars);
-      expect(result.prompt).toBe('Line 1\\nLine 2\\tTabbed\\r\\nWindows line');
-    });
-
-    it('should not escape non-string values', () => {
-      const vars = {
-        count: 42,
-        active: true,
-        items: null,
-        ratio: 3.14,
-      };
-      const result = escapeJsonVariables(vars);
-      expect(result.count).toBe(42);
-      expect(result.active).toBe(true);
-      expect(result.items).toBe(null);
-      expect(result.ratio).toBe(3.14);
-    });
-
-    it('should handle objects with mixed types', () => {
-      const vars = {
-        text: 'Hello\nWorld',
-        number: 123,
-        bool: false,
-        nested: 'Quote: "test"',
-      };
-      const result = escapeJsonVariables(vars);
-      expect(result.text).toBe('Hello\\nWorld');
-      expect(result.number).toBe(123);
-      expect(result.bool).toBe(false);
-      expect(result.nested).toBe('Quote: \\"test\\"');
-    });
-
-    it('should escape unicode control characters', () => {
-      const vars = { text: 'Before\u0001After' };
-      const result = escapeJsonVariables(vars);
-      expect(result.text).toBe('Before\\u0001After');
-    });
-
-    it('should handle empty strings', () => {
-      const vars = { text: '' };
-      const result = escapeJsonVariables(vars);
-      expect(result.text).toBe('');
-    });
-
-    it('should handle strings with only special characters', () => {
-      const vars = { text: '\n\r\t' };
-      const result = escapeJsonVariables(vars);
-      expect(result.text).toBe('\\n\\r\\t');
-    });
-
-    it('should produce valid JSON when used in raw request templates', () => {
-      // Simulate the actual use case: escaping variables before inserting into JSON template
-      const vars = {
-        prompt: 'Please write:\n"Hello"\nThank you',
-        guid: '12345',
-        count: 42,
-      };
-      const escaped = escapeJsonVariables(vars);
-
-      // Construct a JSON string using the escaped values
-      const jsonString = `{"user_input":"${escaped.prompt}","guid":"${escaped.guid}","count":${escaped.count}}`;
-
-      // Should be valid JSON
-      expect(() => JSON.parse(jsonString)).not.toThrow();
-
-      // Should parse back to correct values
-      const parsed = JSON.parse(jsonString);
-      expect(parsed.user_input).toBe('Please write:\n"Hello"\nThank you');
-      expect(parsed.guid).toBe('12345');
-      expect(parsed.count).toBe(42);
-    });
-  });
-
-  describe('processTextBody', () => {
-    it('should render templates in text bodies', () => {
-      const body = 'Hello {{name}}!';
-      const vars = { name: 'World' };
-      expect(processTextBody(body, vars)).toBe('Hello World!');
-    });
-
-    it('should handle rendering errors gracefully', () => {
-      const body = 'Hello {{ unclosed tag';
-      const vars = { name: 'World' };
-      expect(processTextBody(body, vars)).toBe(body); // Should return original
-    });
-
-    it('should handle null body gracefully', () => {
-      // @ts-ignore - Testing null input
-      expect(processTextBody(null, {})).toBeNull();
-    });
-  });
-
-  it('should use default parser when no parser is provided', async () => {
-    const provider = new HttpProvider(mockUrl, createGetOptions());
-    const mockResponse = {
-      data: JSON.stringify({ key: 'value' }),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    };
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-    const result = await provider.callApi('test prompt');
-    expect(result.output).toEqual({ key: 'value' });
-  });
-
-  it('should handle response transform returning an object', async () => {
-    const provider = new HttpProvider(mockUrl, {
-      config: {
-        body: { key: 'value' },
-        transformResponse: (json: any, _text: string) => ({ custom: json.result }),
-      },
-    });
-
-    const mockResponse = {
-      data: JSON.stringify({ result: 'success' }),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    };
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-    const result = await provider.callApi('test prompt');
-    expect(result.output).toEqual({ custom: 'success' });
-  });
-
-  describe('file:// transform integration tests', () => {
-    it('should handle file:// response transform', async () => {
-      const mockParser = vi.fn((data: any) => ({ transformed: data.result }));
-      vi.mocked(importModule).mockResolvedValueOnce(mockParser);
-
-      const provider = new HttpProvider(mockUrl, {
-        config: {
-          method: 'POST',
-          body: { key: 'value' },
-          transformResponse: 'file://custom-parser.js',
-        },
-      });
-
-      const mockResponse = {
-        data: JSON.stringify({ result: 'success' }),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      };
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('test prompt');
-      expect(result.output).toEqual({ transformed: 'success' });
-      expect(importModule).toHaveBeenCalledWith(
-        path.resolve('/mock/base/path', 'custom-parser.js'),
-        undefined,
-      );
-    });
-
-    it('should handle file:// response transform with specific function name', async () => {
-      const mockParser = vi.fn((data: any) => data.customField);
-      vi.mocked(importModule).mockResolvedValueOnce(mockParser);
-
-      const provider = new HttpProvider(mockUrl, {
-        config: {
-          method: 'POST',
-          body: { key: 'value' },
-          transformResponse: 'file://custom-parser.js:parseResponse',
-        },
-      });
-
-      const mockResponse = {
-        data: JSON.stringify({ customField: 'parsed value' }),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      };
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('test prompt');
-      expect(result.output).toBe('parsed value');
-      expect(importModule).toHaveBeenCalledWith(
-        path.resolve('/mock/base/path', 'custom-parser.js'),
-        'parseResponse',
-      );
-    });
-
-    it('should handle file:// request transform', async () => {
-      const mockTransform = vi.fn((prompt: string) => ({ transformed: prompt.toUpperCase() }));
-      vi.mocked(importModule).mockResolvedValueOnce(mockTransform);
-
-      const provider = new HttpProvider(mockUrl, {
-        config: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: { key: 'value' },
-          transformRequest: 'file://transform.js',
-        },
-      });
-
-      const mockResponse = {
-        data: JSON.stringify({ result: 'success' }),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      };
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      await provider.callApi('test');
-
-      expect(importModule).toHaveBeenCalledWith(
-        path.resolve('/mock/base/path', 'transform.js'),
-        undefined,
-      );
-      expect(mockTransform).toHaveBeenCalledWith('test', expect.any(Object), undefined);
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        mockUrl,
-        expect.objectContaining({
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ key: 'value', transformed: 'TEST' }),
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should handle file:// request transform with specific function name', async () => {
-      const mockTransform = vi.fn((prompt: string) => ({ custom: prompt }));
-      vi.mocked(importModule).mockResolvedValueOnce(mockTransform);
-
-      const provider = new HttpProvider(mockUrl, {
-        config: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: { key: 'value' },
-          transformRequest: 'file://transform.js:myTransform',
-        },
-      });
-
-      const mockResponse = {
-        data: JSON.stringify({ result: 'success' }),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      };
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      await provider.callApi('hello');
-
-      expect(importModule).toHaveBeenCalledWith(
-        path.resolve('/mock/base/path', 'transform.js'),
-        'myTransform',
-      );
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        mockUrl,
-        expect.objectContaining({
-          body: JSON.stringify({ key: 'value', custom: 'hello' }),
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should throw error for malformed file:// response transform', async () => {
-      vi.mocked(importModule).mockResolvedValueOnce({});
-
-      const provider = new HttpProvider(mockUrl, {
-        config: {
-          method: 'POST',
-          body: { key: 'value' },
-          transformResponse: 'file://invalid-parser.js',
-        },
-      });
-
-      const mockResponse = {
-        data: JSON.stringify({ result: 'success' }),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      };
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      await expect(provider.callApi('test prompt')).rejects.toThrow(/Transform module malformed/);
-    });
-
-    it('should throw error for malformed file:// request transform', async () => {
-      vi.mocked(importModule).mockResolvedValueOnce({});
-
-      const provider = new HttpProvider(mockUrl, {
-        config: {
-          method: 'POST',
-          body: { key: 'value' },
-          transformRequest: 'file://invalid-transform.js',
-        },
-      });
-
-      await expect(provider.callApi('test prompt')).rejects.toThrow(/Transform module malformed/);
-    });
-  });
-
-  describe('getDefaultHeaders', () => {
-    it('should return empty object for GET requests', () => {
-      const provider = new HttpProvider(mockUrl, { config: { method: 'GET' } });
-      const result = provider['getDefaultHeaders'](null);
-      expect(result).toEqual({});
-    });
-
-    it('should return application/json for object body', () => {
-      const provider = new HttpProvider(mockUrl, {
-        config: { method: 'POST', body: { key: 'value' } },
-      });
-      const result = provider['getDefaultHeaders']({ key: 'value' });
-      expect(result).toEqual({ 'content-type': 'application/json' });
-    });
-
-    it('should return application/x-www-form-urlencoded for string body', () => {
-      const provider = new HttpProvider(mockUrl, { config: { method: 'POST', body: 'test' } });
-      const result = provider['getDefaultHeaders']('string body');
-      expect(result).toEqual({ 'content-type': 'application/x-www-form-urlencoded' });
-    });
-  });
-
-  describe('validateContentTypeAndBody', () => {
-    it('should not throw for valid content-type and body', () => {
-      const provider = new HttpProvider(mockUrl, { config: { body: 'test' } });
-      expect(() => {
-        provider['validateContentTypeAndBody'](
-          { 'content-type': 'application/json' },
-          { key: 'value' },
-        );
-      }).not.toThrow();
-    });
-
-    it('should throw for non-json content-type with object body', () => {
-      const provider = new HttpProvider(mockUrl, { config: { body: 'test' } });
-      expect(() => {
-        provider['validateContentTypeAndBody'](
-          { 'content-type': 'application/x-www-form-urlencoded' },
-          { key: 'value' },
-        );
-      }).toThrow('Content-Type is not application/json, but body is an object or array');
-    });
-  });
-
-  describe('getHeaders', () => {
-    it('should combine default headers with config headers', async () => {
-      const provider = new HttpProvider(mockUrl, {
-        config: {
-          headers: { 'X-Custom': '{{ prompt }}' },
-          body: 'test',
-        },
-      });
-      const result = await provider.getHeaders(
-        { 'content-type': 'application/json' },
-        { prompt: 'test' },
-      );
-      expect(result).toEqual({
+    expect(searchParams.getAll('lang')).toEqual(['fr', 'en']);
+    expect(request).toMatchObject({
+      method: 'PATCH',
+      headers: {
         'content-type': 'application/json',
-        'x-custom': 'test',
-      });
-    });
-
-    it('should render template strings in headers', async () => {
-      const provider = new HttpProvider(mockUrl, {
-        config: {
-          headers: { 'X-Custom': '{{ prompt | upper }}' },
-          body: 'test',
-        },
-      });
-      const result = await provider.getHeaders({}, { prompt: 'test' });
-      expect(result).toEqual({
-        'x-custom': 'TEST',
-      });
-    });
-
-    it('should render environment variables in headers', async () => {
-      // Setup a provider with environment variables in headers
-      const provider = new HttpProvider('http://example.com', {
-        config: {
-          method: 'GET', // GET method doesn't require body
-          headers: {
-            'X-API-Key': '{{env.API_KEY}}',
-            Authorization: 'Bearer {{env.AUTH_TOKEN}}',
-            Cookie: 'SESSION={{env.SESSION_ID}}; XSRF={{env.XSRF}}',
-          },
-        },
-      });
-
-      const restoreEnv = mockProcessEnv({
-        API_KEY: 'test-api-key',
-        AUTH_TOKEN: 'test-auth-token',
-        SESSION_ID: 'test-session',
-        XSRF: 'test-xsrf',
-      });
-      try {
-        // Call getHeaders method
-        const result = await provider.getHeaders({}, { prompt: 'test', env: process.env });
-
-        // Verify environment variables are rendered correctly
-        expect(result).toEqual({
-          'x-api-key': 'test-api-key',
-          authorization: 'Bearer test-auth-token',
-          cookie: 'SESSION=test-session; XSRF=test-xsrf',
-        });
-      } finally {
-        restoreEnv();
-      }
+        'x-message': 'HELLO & GOODBYE',
+        'x-evaluation-id': 'eval-123',
+        authorization: 'Bearer from-env',
+      },
     });
   });
 
-  it('should default to application/json for content-type if body is an object', async () => {
-    const provider = new HttpProvider(mockUrl, {
-      config: {
-        method: 'POST',
-        headers: { 'X-Custom': '{{ prompt }}' },
-        body: { key: '{{ prompt }}' },
-      },
-    });
-    const mockResponse = {
-      data: JSON.stringify({ result: 'success' }),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    };
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-    await provider.callApi('test prompt');
-
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      mockUrl,
-      expect.objectContaining({
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-custom': 'test prompt',
-        },
-        body: JSON.stringify({ key: 'test prompt' }),
-      }),
-      expect.any(Number),
-      'text',
-      undefined,
-      undefined,
+  it('sends a GET query without synthesizing a body or content type', async () => {
+    await call(
+      provider({ method: 'GET', queryParams: { q: '{{prompt}}' }, body: 'unused' }),
+      'hello world',
     );
+    expect(sent()).toMatchObject({ method: 'GET', url: endpoint + '?q=hello+world' });
+    expect(sent().headers.has('content-type')).toBe(false);
+    expect(sent().body).toBeUndefined();
   });
 
-  it('should bypass fetch cache when sending structured multipart requests', async () => {
-    const provider = new HttpProvider(mockUrl, {
-      config: {
-        multipart: {
-          parts: [
-            {
-              kind: 'field',
-              name: 'documentQuery',
-              value: '{{prompt}}',
-            },
-          ],
-        },
-      },
-    });
-    const mockResponse = {
-      data: JSON.stringify({ result: 'success' }),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    };
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
+  it('defaults a string body to form data', async () => {
+    await call(post('query={{prompt}}'));
+    expect(sent().headers.get('content-type')).toBe(formType);
+    expect(sent().body).toBe('query=input');
+  });
 
-    await provider.callApi('test prompt');
+  it('respects an explicit text media type for JSON-looking strings', async () => {
+    await call(post('{ "q": "{{prompt}}" }', { headers: { 'Content-Type': 'text/plain' } }));
+    expect(sent().headers.get('content-type')).toBe('text/plain');
+    expect(sent().body).toBe('{ "q": "input" }');
+  });
 
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      mockUrl,
-      expect.objectContaining({
-        method: 'POST',
-        body: expect.any(FormData),
-      }),
-      expect.any(Number),
-      'text',
-      true,
-      undefined,
+  it('rejects an object under an explicit non-JSON media type before sending', async () => {
+    await expect(call(post({}, { headers: { 'Content-Type': 'text/plain' } }))).rejects.toThrow(
+      'Content-Type is not application/json',
     );
+    expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('should default to application/x-www-form-urlencoded for content-type if body is not an object', async () => {
-    const provider = new HttpProvider(mockUrl, {
-      config: {
-        method: 'POST',
-        body: 'test',
-      },
-    });
-    const mockResponse = {
-      data: JSON.stringify({ result: 'success' }),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    };
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-    await provider.callApi('test prompt');
-
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      mockUrl,
-      expect.objectContaining({
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: 'test',
-      }),
-      expect.any(Number),
-      'text',
-      undefined,
-      undefined,
-    );
-  });
-
-  it('should throw an error if the body is an object and the content-type is not application/json', async () => {
-    const provider = new HttpProvider(mockUrl, {
-      config: {
-        method: 'POST',
-        headers: { 'content-type': 'text/plain' },
-        body: { key: 'value' },
-      },
-    });
-
-    await expect(provider.callApi('test prompt')).rejects.toThrow(
-      'Content-Type is not application/json, but body is an object or array',
-    );
-  });
-
-  describe('Authentication header sanitization', () => {
-    let debugSpy: MockInstance | undefined;
-
-    afterEach(() => {
-      debugSpy?.mockRestore();
-      debugSpy = undefined;
-    });
-
-    it('should redact authentication headers in metadata', async () => {
-      const provider = new HttpProvider(mockUrl, createGetOptions());
-
-      const mockResponse = {
-        data: JSON.stringify({ result: 'success' }),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-        headers: {
-          'content-type': 'application/json',
-          authorization: 'Bearer secret-token',
-          'x-api-key': 'api-key-12345',
-          cookie: 'session=abc123; other=value',
-          'x-custom-header': 'should-remain',
-          'cache-control': 'no-cache',
-        },
-      };
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('test prompt');
-
-      // Check that auth headers are redacted but other headers remain unchanged
-      expect(result.metadata?.http?.headers).toEqual({
-        'content-type': 'application/json',
-        authorization: '[REDACTED]',
-        'x-api-key': '[REDACTED]',
-        cookie: '[REDACTED]',
-        'x-custom-header': 'should-remain',
-        'cache-control': 'no-cache',
-      });
-    });
-
-    it('should redact various authentication header patterns', async () => {
-      const provider = new HttpProvider(mockUrl, createGetOptions());
-
-      const mockResponse = {
-        data: JSON.stringify({ result: 'success' }),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-        headers: {
-          Authorization: 'Bearer token',
-          'X-API-KEY': 'key123',
-          'API-Key': 'key456',
-          'X-Auth-Token': 'auth789',
-          'Access-Token': 'access123',
-          'X-Secret': 'secret456',
-          Token: 'token789',
-          ApiKey: 'apikey123',
-          Password: 'pass456',
-          Cookie: 'session=xyz',
-          'X-CSRF-Token': 'csrf123',
-          'Session-Id': 'session456',
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          'User-Agent': 'test-agent',
-        },
-      };
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('test prompt');
-
-      // Sensitive headers should be redacted, others remain unchanged
-      expect(result.metadata?.http?.headers).toEqual({
-        Authorization: '[REDACTED]',
-        'X-API-KEY': '[REDACTED]',
-        'API-Key': '[REDACTED]',
-        'X-Auth-Token': '[REDACTED]',
-        'Access-Token': '[REDACTED]',
-        'X-Secret': '[REDACTED]',
-        Token: '[REDACTED]',
-        ApiKey: '[REDACTED]',
-        Password: '[REDACTED]',
-        Cookie: '[REDACTED]',
-        'X-CSRF-Token': '[REDACTED]',
-        'Session-Id': '[REDACTED]',
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'User-Agent': 'test-agent',
-      });
-    });
-
-    it('should handle missing or undefined headers gracefully', async () => {
-      const provider = new HttpProvider(mockUrl, createGetOptions());
-
-      const mockResponse = {
-        data: JSON.stringify({ result: 'success' }),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-        headers: undefined,
-      };
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('test prompt');
-
-      // Should return undefined when headers are undefined
-      expect(result.metadata?.http?.headers).toBeUndefined();
-    });
-
-    it('should redact auth headers in raw request mode with debug context', async () => {
-      const rawRequest = dedent`
-        POST /api/data?api_key=secret-query-value HTTP/1.0
-        Host: example.com
-        Authorization: Bearer raw-request-token-12345678901234567890
-        Content-Type: application/json
-        User-Agent: TestAgent/1.0
-
-        {"password":"plain-secret","message":"ok"}
-      `;
-      const provider = new HttpProvider('http', {
-        config: {
-          request: rawRequest,
-          transformResponse: (data: any) => data,
-        },
-      });
-
-      const mockResponse = {
-        data: JSON.stringify({ result: 'success' }),
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {
-          authorization: 'Bearer token',
-          'x-api-key': 'secret',
-          'content-type': 'application/json',
-          etag: 'W/"123"',
-        },
-      };
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('test prompt', createDebugHttpContext());
-
-      // In debug mode, headers should still have auth info redacted
-      expect(result.metadata?.headers).toEqual({
-        authorization: '[REDACTED]',
-        'x-api-key': '[REDACTED]',
-        'content-type': 'application/json',
-        etag: 'W/"123"',
-      });
-      expect(result.metadata?.http?.requestHeaders).toEqual({
-        authorization: '[REDACTED]',
-        host: 'example.com',
-        'content-type': 'application/json',
-        'user-agent': 'TestAgent/1.0',
-      });
-      expect(result.metadata?.finalRequestBody).toBe('{"password":"[REDACTED]","message":"ok"}');
-      expect(result.metadata?.transformedRequest).toContain('/api/data?api_key=%5BREDACTED%5D');
-      expect(result.metadata?.transformedRequest).toContain('HTTP/1.0');
-      expect(result.metadata?.transformedRequest).not.toContain('secret-query-value');
-      expect(result.metadata?.transformedRequest).not.toContain('raw-request-token');
-      expect(result.metadata?.transformedRequest).not.toContain('plain-secret');
-    });
-
-    it('should redact multipart raw request bodies in debug metadata', async () => {
-      const boundary = '----WebKitFormBoundaryPromptFooABC123';
-      const opaqueToken = 'A'.repeat(64);
-      const rawRequest = dedent`
-        POST /upload HTTP/1.1
-        Host: example.com
-        Content-Type: multipart/form-data; boundary=${boundary}
-
-        --${boundary}
-        Content-Disposition: form-data; name="username"
-
-        alice
-        --${boundary}
-        Content-Disposition: form-data; name=password
-
-        plain-secret
-        --${boundary}
-        Content-Disposition: form-data; name="apiKey"
-
-        sk-123456789012345678901234567890
-        --${boundary}
-        Content-Disposition: form-data; name="note"
-
-        ${opaqueToken}
-        --${boundary}--
-      `;
-      const provider = new HttpProvider('http', {
-        config: {
-          request: rawRequest,
-          transformResponse: (data: any) => data,
-        },
-      });
-
-      vi.mocked(fetchWithCache).mockResolvedValueOnce({
-        data: JSON.stringify({ result: 'success' }),
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: { 'content-type': 'application/json' },
-      });
-
-      const result = await provider.callApi('test prompt', createDebugHttpContext());
-
-      expect(result.metadata?.transformedRequest).toContain(boundary);
-      expect(result.metadata?.transformedRequest).toContain('name="username"');
-      expect(result.metadata?.transformedRequest).toContain('alice');
-      expect(result.metadata?.transformedRequest).toContain('name=password');
-      expect(result.metadata?.transformedRequest).toContain('[REDACTED]');
-      expect(result.metadata?.transformedRequest).not.toContain('plain-secret');
-      expect(result.metadata?.transformedRequest).not.toContain(
-        'sk-123456789012345678901234567890',
-      );
-      expect(result.metadata?.transformedRequest).not.toContain(opaqueToken);
-      expect(result.metadata?.finalRequestBody).not.toContain('plain-secret');
-      expect(result.metadata?.finalRequestBody).not.toContain('sk-123456789012345678901234567890');
-      expect(result.metadata?.finalRequestBody).not.toContain(opaqueToken);
-    });
-
-    it('should redact malformed multipart raw request bodies without throwing', async () => {
-      const rawRequest = dedent`
-        POST /upload HTTP/1.1
-        Host: example.com
-        Content-Type: multipart/form-data; boundary=MissingBoundary
-
-        username=alice&password=plain-secret&api_key=sk-123456789012345678901234567890
-      `;
-      const provider = new HttpProvider('http', {
-        config: {
-          request: rawRequest,
-          transformResponse: (data: any) => data,
-        },
-      });
-
-      vi.mocked(fetchWithCache).mockResolvedValueOnce({
-        data: JSON.stringify({ result: 'success' }),
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: { 'content-type': 'application/json' },
-      });
-
-      const result = await provider.callApi('test prompt', createDebugHttpContext());
-
-      expect(result.metadata?.transformedRequest).toContain('username=alice');
-      expect(result.metadata?.transformedRequest).toContain('password=%5BREDACTED%5D');
-      expect(result.metadata?.transformedRequest).toContain('api_key=%5BREDACTED%5D');
-      expect(result.metadata?.transformedRequest).not.toContain('plain-secret');
-      expect(result.metadata?.transformedRequest).not.toContain(
-        'sk-123456789012345678901234567890',
-      );
-      expect(result.metadata?.finalRequestBody).toContain('password=%5BREDACTED%5D');
-      expect(result.metadata?.finalRequestBody).toContain('api_key=%5BREDACTED%5D');
-      expect(result.metadata?.finalRequestBody).not.toContain('plain-secret');
-      expect(result.metadata?.finalRequestBody).not.toContain('sk-123456789012345678901234567890');
-    });
-
-    it('should redact transformed raw request strings in debug metadata', async () => {
-      debugSpy = vi.spyOn(logger, 'debug');
-      const transformedRawRequest = dedent`
-        GET /api/data?api_key=transform-query-secret HTTP/1.1
-        Host: example.com
-        Authorization: Bearer raw-transform-token-12345678901234567890
-        Content-Type: application/json
-
-        {
-          "apiKey": "sk-123456789012345678901234567890",
-          "password": "plain-secret",
-          "message": "ok"
-        }
-      `;
-      const provider = new HttpProvider('http', {
-        config: {
-          request: dedent`
-            POST /api/data HTTP/1.1
-            Host: example.com
-            Content-Type: text/plain
-
-            {{prompt}}
-          `,
-          transformRequest: () => transformedRawRequest,
-          transformResponse: (data: any) => data,
-        },
-      });
-
-      vi.mocked(fetchWithCache).mockResolvedValueOnce({
-        data: JSON.stringify({ result: 'success' }),
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: { 'content-type': 'application/json' },
-      });
-
-      const result = await provider.callApi('test prompt', createDebugHttpContext());
-
-      expect(result.metadata?.transformedRequest).toContain('/api/data?api_key=%5BREDACTED%5D');
-      expect(result.metadata?.transformedRequest).toContain('authorization: [REDACTED]');
-      expect(result.metadata?.transformedRequest).toContain('"apiKey":"[REDACTED]"');
-      expect(result.metadata?.transformedRequest).toContain('"password":"[REDACTED]"');
-      expect(result.metadata?.transformedRequest).not.toContain('transform-query-secret');
-      expect(result.metadata?.transformedRequest).not.toContain('raw-transform-token');
-      expect(result.metadata?.transformedRequest).not.toContain('plain-secret');
-      expect(result.metadata?.transformedRequest).not.toContain(
-        'sk-123456789012345678901234567890',
-      );
-      expect(result.metadata?.finalRequestBody).toContain('"apiKey":"[REDACTED]"');
-      expect(result.metadata?.finalRequestBody).toContain('"password":"[REDACTED]"');
-      expect(result.metadata?.finalRequestBody).not.toContain('raw-transform-token');
-      expect(result.metadata?.finalRequestBody).not.toContain('plain-secret');
-      expect(result.metadata?.finalRequestBody).not.toContain('sk-123456789012345678901234567890');
-      const debugOutput = JSON.stringify(debugSpy.mock.calls);
-      expect(debugOutput).not.toContain('transform-query-secret');
-      expect(debugOutput).not.toContain('raw-transform-token');
-      expect(debugOutput).not.toContain('plain-secret');
-      expect(debugOutput).not.toContain('sk-123456789012345678901234567890');
-    });
-
-    it('should redact form-urlencoded transformed requests in debug metadata', async () => {
-      debugSpy = vi.spyOn(logger, 'debug');
-      const formBody =
-        'username=alice&password=plain-secret&api_key=sk-123456789012345678901234567890';
-      const provider = new HttpProvider('http://example.com/api', {
-        config: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: '{{ prompt }}',
-          transformRequest: () => formBody,
-          transformResponse: (data: any) => data,
-        },
-      });
-
-      vi.mocked(fetchWithCache).mockResolvedValueOnce({
-        data: JSON.stringify({ result: 'success' }),
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: { 'content-type': 'application/json' },
-      });
-
-      const result = await provider.callApi('username=bob&password=original-secret', {
-        debug: true,
-        vars: {},
-        prompt: { raw: 'username=bob&password=original-secret', label: 'test' },
-      });
-
-      expect(result.metadata?.transformedRequest).toContain('username=alice');
-      expect(result.metadata?.transformedRequest).toContain('password=%5BREDACTED%5D');
-      expect(result.metadata?.transformedRequest).toContain('api_key=%5BREDACTED%5D');
-      expect(result.metadata?.transformedRequest).not.toContain('plain-secret');
-      expect(result.metadata?.transformedRequest).not.toContain(
-        'sk-123456789012345678901234567890',
-      );
-      expect(result.metadata?.finalRequestBody).toContain('username=alice');
-      expect(result.metadata?.finalRequestBody).toContain('password=%5BREDACTED%5D');
-      expect(result.metadata?.finalRequestBody).toContain('api_key=%5BREDACTED%5D');
-      expect(result.metadata?.finalRequestBody).not.toContain('plain-secret');
-      expect(result.metadata?.finalRequestBody).not.toContain('sk-123456789012345678901234567890');
-      const debugOutput = JSON.stringify(debugSpy.mock.calls);
-      expect(debugOutput).not.toContain('original-secret');
-      expect(debugOutput).not.toContain('plain-secret');
-      expect(debugOutput).not.toContain('sk-123456789012345678901234567890');
-    });
-
-    it('should redact form-urlencoded transformed raw request debug logs', async () => {
-      debugSpy = vi.spyOn(logger, 'debug');
-      const formBody =
-        'username=alice&password=plain-secret&api_key=sk-123456789012345678901234567890';
-      const provider = new HttpProvider('http', {
-        config: {
-          request: dedent`
-            POST /api/data HTTP/1.1
-            Host: example.com
-            Content-Type: application/x-www-form-urlencoded
-
-            {{ prompt }}
-          `,
-          transformRequest: () => formBody,
-          transformResponse: (data: any) => data,
-        },
-      });
-
-      vi.mocked(fetchWithCache).mockResolvedValueOnce({
-        data: JSON.stringify({ result: 'success' }),
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: { 'content-type': 'application/json' },
-      });
-
-      const result = await provider.callApi('username=bob&password=original-secret', {
-        debug: true,
-        vars: {},
-        prompt: { raw: 'username=bob&password=original-secret', label: 'test' },
-      });
-
-      expect(result.metadata?.transformedRequest).toContain('username=alice');
-      expect(result.metadata?.transformedRequest).toContain('password=%5BREDACTED%5D');
-      expect(result.metadata?.transformedRequest).toContain('api_key=%5BREDACTED%5D');
-      expect(result.metadata?.transformedRequest).not.toContain('plain-secret');
-      expect(result.metadata?.transformedRequest).not.toContain(
-        'sk-123456789012345678901234567890',
-      );
-      expect(result.metadata?.finalRequestBody).toContain('username=alice');
-      expect(result.metadata?.finalRequestBody).toContain('password=%5BREDACTED%5D');
-      expect(result.metadata?.finalRequestBody).toContain('api_key=%5BREDACTED%5D');
-      expect(result.metadata?.finalRequestBody).not.toContain('plain-secret');
-      expect(result.metadata?.finalRequestBody).not.toContain('sk-123456789012345678901234567890');
-      const debugOutput = JSON.stringify(debugSpy.mock.calls);
-      expect(debugOutput).not.toContain('original-secret');
-      expect(debugOutput).not.toContain('plain-secret');
-      expect(debugOutput).not.toContain('sk-123456789012345678901234567890');
-    });
-
-    it('should handle case-insensitive header matching', async () => {
-      const provider = new HttpProvider(mockUrl, createGetOptions());
-
-      const mockResponse = {
-        data: JSON.stringify({ result: 'success' }),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-        headers: {
-          AUTHORIZATION: 'Bearer TOKEN',
-          'x-ApI-kEy': 'KEY',
-          'Content-TYPE': 'application/json',
-          'X-Request-ID': 'req-123',
-        },
-      };
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('test prompt');
-
-      // Auth headers should be redacted regardless of case
-      expect(result.metadata?.http?.headers).toEqual({
-        AUTHORIZATION: '[REDACTED]',
-        'x-ApI-kEy': '[REDACTED]',
-        'Content-TYPE': 'application/json',
-        'X-Request-ID': 'req-123',
-      });
-    });
-  });
-
-  describe('Content-Type and body handling', () => {
-    it('should render string body when content-type is not set', async () => {
-      const provider = new HttpProvider(mockUrl, {
-        config: {
-          method: 'POST',
-          body: 'Hello {{ prompt }}',
-        },
-      });
-      const mockResponse = createHttpResponse();
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      await provider.callApi('world');
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        mockUrl,
-        expect.objectContaining({
-          method: 'POST',
-          headers: { 'content-type': 'application/x-www-form-urlencoded' },
-          body: 'Hello world',
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should default to JSON when content-type is not set and body is an object', async () => {
-      const provider = new HttpProvider(mockUrl, {
-        config: {
-          method: 'POST',
-          body: { key: 'test' },
-        },
-      });
-
-      const mockResponse = createHttpResponse();
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      await provider.callApi('test');
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        mockUrl,
-        expect.objectContaining({
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ key: 'test' }),
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should render object body when content-type is application/json', async () => {
-      const provider = new HttpProvider(mockUrl, {
-        config: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: { key: '{{ prompt }}' },
-        },
-      });
-      const mockResponse = createHttpResponse();
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      await provider.callApi('test');
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        mockUrl,
-        expect.objectContaining({
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ key: 'test' }),
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should render a stringified object body when content-type is application/json', async () => {
-      const provider = new HttpProvider(mockUrl, {
-        config: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ key: '{{ prompt }}' }),
-        },
-      });
-      const mockResponse = createHttpResponse();
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      await provider.callApi('test');
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        mockUrl,
-        expect.objectContaining({
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ key: 'test' }),
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should render nested object variables correctly when content-type is application/json', async () => {
-      const provider = new HttpProvider(mockUrl, {
-        config: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: {
-            details: createNamesTemplateBody(),
-          },
-        },
-      });
-      const mockResponse = createHttpResponse();
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const vars = createPersonNameVars();
-
-      await provider.callApi('test', { vars, prompt: { raw: 'test', label: 'test' } });
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        mockUrl,
-        expect.objectContaining({
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            details: {
-              names: vars.names,
-            },
-          }),
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should render nested array variables correctly when content-type is application/json', async () => {
-      const provider = new HttpProvider(mockUrl, {
-        config: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: [
-            {
-              id: 1,
-              details: createNamesTemplateBody(),
-            },
-            {
-              id: 2,
-              details: createNamesTemplateBody(),
-            },
-          ],
-        },
-      });
-      const mockResponse = createHttpResponse();
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const vars = createPersonNameVars();
-
-      await provider.callApi('test', { vars, prompt: { raw: 'test', label: 'test' } });
-
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        mockUrl,
-        expect.objectContaining({
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify([
-            {
-              id: 1,
-              details: {
-                names: vars.names,
-              },
-            },
-            {
-              id: 2,
-              details: {
-                names: vars.names,
-              },
-            },
-          ]),
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-    });
-  });
-
-  describe('deprecated responseParser handling', () => {
-    it('should use responseParser when transformResponse is not set', async () => {
-      const provider = new HttpProvider(mockUrl, {
-        config: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: { key: '{{ prompt }}' },
-          responseParser: (data: any) => ({ chat_history: data.result }),
-        },
-      });
-      const mockResponse = {
-        data: JSON.stringify({ result: 'success' }),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      };
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('test');
-
-      expect(result).toMatchObject({
-        output: { chat_history: 'success' },
-        raw: JSON.stringify({ result: 'success' }),
-        metadata: {
-          http: { status: 200, statusText: 'OK', headers: undefined },
-        },
-      });
-    });
-
-    it('should prefer transformResponse over responseParser when both are set', async () => {
-      const provider = new HttpProvider(mockUrl, {
-        config: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: { key: '{{ prompt }}' },
-          responseParser: (_data: any) => ({ chat_history: 'from responseParser' }),
-          transformResponse: (_data: any) => ({ chat_history: 'from transformResponse' }),
-        },
-      });
-      const mockResponse = {
-        data: JSON.stringify({ result: 'success' }),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      };
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('test');
-
-      expect(result).toMatchObject({
-        output: { chat_history: 'from transformResponse' },
-        raw: JSON.stringify({ result: 'success' }),
-        metadata: {
-          http: { status: 200, statusText: 'OK', headers: undefined },
-        },
-      });
-    });
-
-    it('should handle string-based responseParser when transformResponse is not set', async () => {
-      const provider = new HttpProvider(mockUrl, {
-        config: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: { key: '{{ prompt }}' },
-          responseParser: 'json.result',
-        },
-      });
-      const mockResponse = {
-        data: JSON.stringify({ result: 'success' }),
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      };
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const result = await provider.callApi('test');
-
-      expect(result).toMatchObject({
-        output: 'success',
-        raw: JSON.stringify({ result: 'success' }),
-        metadata: {
-          http: { status: 200, statusText: 'OK', headers: undefined },
-        },
-      });
-    });
-  });
-
-  it('should respect maxRetries configuration', async () => {
-    provider = new HttpProvider(mockUrl, {
-      config: {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: { key: '{{ prompt }}' },
-        maxRetries: 2,
-      },
-    });
-    const mockResponse = {
-      data: JSON.stringify({ result: 'success' }),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    };
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-    await provider.callApi('test prompt');
-
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      mockUrl,
-      expect.objectContaining({
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ key: 'test prompt' }),
-      }),
-      expect.any(Number),
-      'text',
-      undefined,
-      2,
-    );
-  });
-
-  it('should handle query parameters correctly when the URL already has query parameters', async () => {
-    const urlWithQueryParams = 'http://example.com/api?existing=param';
-    provider = new HttpProvider(urlWithQueryParams, {
-      config: {
-        method: 'GET',
-        queryParams: {
-          additional: 'parameter',
-          another: 'value',
-        },
-      },
-    });
-
-    const mockResponse = {
-      data: JSON.stringify({ result: 'success' }),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    };
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-    await provider.callApi('test prompt');
-
-    // URL should contain both the existing and new query parameters
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      expect.stringMatching(
-        /http:\/\/example\.com\/api\?existing=param&additional=parameter&another=value/,
-      ),
-      expect.any(Object),
-      expect.any(Number),
-      'text',
-      undefined,
-      undefined,
-    );
-  });
-
-  it('should handle URL construction fallback for potentially malformed URLs', async () => {
-    // Create a URL with variable that when rendered doesn't fully qualify as a URL
-    const malformedUrl = 'relative/path/{{var}}';
-
-    provider = new HttpProvider(malformedUrl, {
-      config: {
-        method: 'GET',
-        queryParams: {
-          param: 'value',
-        },
-      },
-    });
-
-    const mockResponse = {
-      data: JSON.stringify({ result: 'success' }),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    };
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-    await provider.callApi('test prompt', {
-      prompt: { raw: 'test prompt', label: 'test' },
-      vars: { var: 'test' },
-    });
-
-    // Should use the fallback mechanism to append query parameters
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      'relative/path/test?param=value',
-      expect.any(Object),
-      expect.any(Number),
-      'text',
-      undefined,
-      undefined,
-    );
-  });
-});
-
-describe('urlEncodeRawRequestPath', () => {
-  it('should not modify request with no query parameters', () => {
-    const rawRequest = 'GET /api/data HTTP/1.1';
-    const result = urlEncodeRawRequestPath(rawRequest);
-    expect(result).toBe(rawRequest);
-  });
-
-  it('should not modify request with simple query parameters', () => {
-    const rawRequest = 'GET /api/data?key=value HTTP/1.1';
-    const result = urlEncodeRawRequestPath(rawRequest);
-    expect(result).toBe(rawRequest);
-  });
-
-  it('should encode URL with spaces in query parameters', () => {
-    const rawRequest = 'GET /api/data?query=hello world HTTP/1.1';
-    const result = urlEncodeRawRequestPath(rawRequest);
-    expect(result).toBe('GET /api/data?query=hello%20world HTTP/1.1');
-  });
-
-  it('should encode URL with already percent-encoded characters', () => {
-    const rawRequest = 'GET /api/data?query=already%20encoded HTTP/1.1';
-    const result = urlEncodeRawRequestPath(rawRequest);
-    expect(result).toBe('GET /api/data?query=already%20encoded HTTP/1.1');
-  });
-
-  it.each(['\n', '\r\n'])(
-    'should keep dollar patterns and the rest of the request unchanged with %j line endings',
-    (lineEnding) => {
-      const rest = `${lineEnding}X-Literal: $$ $& $\` $'${lineEnding}${lineEnding}body $$ $& $\` $'`;
-      const rawRequest = "POST /api/data?query=turn $$ into $& or $` or $' HTTP/1.1" + rest;
-      expect(urlEncodeRawRequestPath(rawRequest)).toBe(
-        'POST /api/data?query=turn%20$$%20into%20$&%20or%20$`%20or%20$%27 HTTP/1.1' + rest,
-      );
-    },
-  );
-
-  it('should not leak sensitive query values when logging URL encoding', () => {
-    const debugSpy = vi.spyOn(logger, 'debug');
-    try {
-      const rawRequest = 'GET /api/data?api_key=secret%zz&query=hello world HTTP/1.1';
-      const result = urlEncodeRawRequestPath(rawRequest);
-
-      expect(result).toBe('GET /api/data?api_key=secret%zz&query=hello%20world HTTP/1.1');
-      const debugOutput = debugSpy.mock.calls.flat().join('\n');
-      expect(debugOutput).toContain('api_key=%5BREDACTED%5D');
-      expect(debugOutput).not.toContain('secret%zz');
-    } finally {
-      debugSpy.mockRestore();
-    }
-  });
-
-  it('should not leak secret-looking query values with non-sensitive parameter names', () => {
-    const debugSpy = vi.spyOn(logger, 'debug');
-    try {
-      const rawRequest =
-        'GET /api/data?cursor=sk-123456789012345678901234567890&query=hello world HTTP/1.1';
-      const result = urlEncodeRawRequestPath(rawRequest);
-
-      expect(result).toBe(
-        'GET /api/data?cursor=sk-123456789012345678901234567890&query=hello%20world HTTP/1.1',
-      );
-      const debugOutput = debugSpy.mock.calls.flat().join('\n');
-      expect(debugOutput).toContain('cursor=%5BREDACTED%5D');
-      expect(debugOutput).not.toContain('sk-123456789012345678901234567890');
-    } finally {
-      debugSpy.mockRestore();
-    }
-  });
-
-  it('should throw error when modifying malformed request with no URL', () => {
-    const rawRequest = 'GET HTTP/1.1';
-    expect(() => urlEncodeRawRequestPath(rawRequest)).toThrow(/not valid/);
-  });
-
-  it('should not leak query credentials from a malformed first line in errors or logs', () => {
-    const errorSpy = vi.spyOn(logger, 'error');
-    try {
-      // A non-HTTP protocol token triggers the protocol-invalid path; the
-      // request target carries a secret in its query string.
-      const rawRequest = 'GET /v1/chat?api_key=sk-realsecret1234567890&note=foo FTP/1.1';
-      expect(() => urlEncodeRawRequestPath(rawRequest)).toThrow(/protocol is not valid/);
-
-      const thrownMessage = (() => {
-        try {
-          urlEncodeRawRequestPath(rawRequest);
-          return '';
-        } catch (error) {
-          return error instanceof Error ? error.message : String(error);
-        }
-      })();
-      const loggedOutput = errorSpy.mock.calls.flat().join('\n');
-
-      // The secret never appears in the thrown message or the error log.
-      expect(thrownMessage).not.toContain('sk-realsecret1234567890');
-      expect(loggedOutput).not.toContain('sk-realsecret1234567890');
-    } finally {
-      errorSpy.mockRestore();
-    }
-  });
-
-  it('should not warn when encoding a valid raw request line', () => {
-    // The first line is not a URL, so eagerly sanitizing it would console.warn on
-    // every valid raw request. The sanitize must be deferred to the error branches.
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      const result = urlEncodeRawRequestPath('GET /api/data?q=hello world HTTP/1.1');
-      expect(result).toBe('GET /api/data?q=hello%20world HTTP/1.1');
-      expect(warnSpy).not.toHaveBeenCalled();
-    } finally {
-      warnSpy.mockRestore();
-    }
-  });
-
-  it('should handle complete raw request with headers', () => {
-    const rawRequest = dedent`
-      GET /summarized?topic=hello world&start=01/01/2025&end=01/07/2025&auto_extract_keywords=false HTTP/2
-      Host: foo.bar.com
-      User-Agent: curl/8.7.1
-      Accept: application/json
-    `;
-    const expected = dedent`
-      GET /summarized?topic=hello%20world&start=01/01/2025&end=01/07/2025&auto_extract_keywords=false HTTP/2
-      Host: foo.bar.com
-      User-Agent: curl/8.7.1
-      Accept: application/json
-    `;
-    const result = urlEncodeRawRequestPath(rawRequest);
-    expect(result).toBe(expected);
-  });
-
-  it('should handle POST request with JSON body', () => {
-    const rawRequest = dedent`
-      POST /api/submit?param=hello world HTTP/1.1
-      Host: example.com
-      Content-Type: application/json
-
-      {"key": "value with spaces", "date": "01/01/2025"}
-    `;
-    const expected = dedent`
-      POST /api/submit?param=hello%20world HTTP/1.1
-      Host: example.com
-      Content-Type: application/json
-
-      {"key": "value with spaces", "date": "01/01/2025"}
-    `;
-    const result = urlEncodeRawRequestPath(rawRequest);
-    expect(result).toBe(expected);
-  });
-
-  it('should handle URL with path containing spaces', () => {
-    const rawRequest = 'GET /path with spaces/resource HTTP/1.1';
-    const result = urlEncodeRawRequestPath(rawRequest);
-    expect(result).toBe('GET /path%20with%20spaces/resource HTTP/1.1');
-  });
-
-  it('should handle URL with special characters in path and query', () => {
-    const rawRequest = 'GET /path/with [brackets]?param=value&special=a+b+c HTTP/1.1';
-    const result = urlEncodeRawRequestPath(rawRequest);
-    expect(result).toBe('GET /path/with%20[brackets]?param=value&special=a+b+c HTTP/1.1');
-  });
-
-  it('should handle completely misformed first line', () => {
-    const rawRequest = 'This is not a valid HTTP request line';
-    expect(() => urlEncodeRawRequestPath(rawRequest)).toThrow(/not valid/);
-  });
-
-  it('should handle request with no HTTP protocol version', () => {
-    const rawRequest = 'GET /api/data?query=test';
-    expect(() => urlEncodeRawRequestPath(rawRequest)).toThrow(/not valid/);
-  });
-
-  it('should handle request with different HTTP methods', () => {
-    const methods = ['POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS', 'HEAD'];
-
-    for (const method of methods) {
-      const rawRequest = dedent`
-        ${method} /api/submit?param=hello world HTTP/1.1
-        Host: example.com
-        Content-Type: application/json
-
-      {"key": "value with spaces", "date": "01/01/2025"}
-      `;
-      const expected = dedent`
-        ${method} /api/submit?param=hello%20world HTTP/1.1
-        Host: example.com
-        Content-Type: application/json
-
-      {"key": "value with spaces", "date": "01/01/2025"}
-    `;
-      const result = urlEncodeRawRequestPath(rawRequest);
-      expect(result).toBe(expected);
-    }
-  });
-});
-
-describe('extractBodyFromRawRequest', () => {
-  it('should extract body from a simple POST request', () => {
-    const rawRequest = dedent`
-      POST /api/submit HTTP/1.1
-      Host: example.com
-      Content-Type: application/json
-
-      {"key": "value"}
-    `;
-    expect(extractBodyFromRawRequest(rawRequest)).toBe('{"key": "value"}');
-  });
-
-  it('should extract multipart/form-data body', () => {
-    const rawRequest = dedent`
-      POST /api/upload HTTP/1.1
-      Host: example.com
-      Content-Type: multipart/form-data; boundary=----Boundary123
-
-      ------Boundary123
-      Content-Disposition: form-data; name="field1"
-
-      value1
-      ------Boundary123--
-    `;
-    const body = extractBodyFromRawRequest(rawRequest);
-    expect(body).toContain('------Boundary123');
-    expect(body).toContain('Content-Disposition: form-data; name="field1"');
-    expect(body).toContain('value1');
-    expect(body).toContain('------Boundary123--');
-  });
-
-  it('should extract x-www-form-urlencoded body', () => {
-    const rawRequest = dedent`
-      POST /api/submit HTTP/1.1
-      Host: example.com
-      Content-Type: application/x-www-form-urlencoded
-
-      field1=value1&field2=value2
-    `;
-    expect(extractBodyFromRawRequest(rawRequest)).toBe('field1=value1&field2=value2');
-  });
-
-  it('should return undefined for GET request without body', () => {
-    const rawRequest = dedent`
-      GET /api/data HTTP/1.1
-      Host: example.com
-    `;
-    expect(extractBodyFromRawRequest(rawRequest)).toBeUndefined();
-  });
-
-  it('should return undefined for request with empty body', () => {
-    const rawRequest = dedent`
-      POST /api/submit HTTP/1.1
-      Host: example.com
-
-    `;
-    expect(extractBodyFromRawRequest(rawRequest)).toBeUndefined();
-  });
-
-  it('should handle body containing \\r\\n\\r\\n sequence', () => {
-    const rawRequest = 'POST /api/submit HTTP/1.1\r\nHost: example.com\r\n\r\nline1\r\n\r\nline2';
-    expect(extractBodyFromRawRequest(rawRequest)).toBe('line1\r\n\r\nline2');
-  });
-
-  it('should normalize mixed line endings', () => {
-    const rawRequest = 'POST /api/submit HTTP/1.1\nHost: example.com\n\nbody content';
-    expect(extractBodyFromRawRequest(rawRequest)).toBe('body content');
-  });
-
-  it('should trim leading and trailing whitespace from body', () => {
-    const rawRequest = dedent`
-      POST /api/submit HTTP/1.1
-      Host: example.com
-      Content-Type: application/json
-
-      body with whitespace
-    `;
-    expect(extractBodyFromRawRequest(rawRequest)).toBe('body with whitespace');
-  });
-
-  it('should handle special characters in body', () => {
-    const rawRequest = dedent`
-      POST /api/submit HTTP/1.1
-      Host: example.com
-      Content-Type: application/json
-
-      {"emoji": "🎉", "unicode": "日本語", "ampersand": "&"}
-    `;
-    expect(extractBodyFromRawRequest(rawRequest)).toBe(
-      '{"emoji": "🎉", "unicode": "日本語", "ampersand": "&"}',
-    );
-  });
-
-  it('should handle multiple headers before body', () => {
-    const rawRequest = dedent`
-      POST /api/submit HTTP/1.1
-      Host: example.com
-      Content-Type: application/json
-      Authorization: Bearer token123
-      X-Custom-Header: custom-value
-      Accept: application/json
-
-      {"data": "test"}
-    `;
-    expect(extractBodyFromRawRequest(rawRequest)).toBe('{"data": "test"}');
-  });
-});
-
-describe('Body file resolution', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('should resolve file:// references in body configuration', () => {
-    const mockTransactions = [
-      { id: '1', amount: '100.50', date: '2025-06-01' },
-      { id: '2', amount: '250.75', date: '2025-06-02' },
-    ];
-
-    vi.mocked(maybeLoadConfigFromExternalFile).mockImplementation(function () {
-      return {
-        query: '{{prompt}}',
-        date: '2025-06-03T22:01:13.797Z',
-        transactions: mockTransactions,
-      };
-    });
-
-    const provider = new HttpProvider('http://test.com', {
-      config: {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: {
-          query: '{{prompt}}',
-          date: '2025-06-03T22:01:13.797Z',
-          transactions: 'file://./test_data/transactions.csv',
-        },
-      },
-    });
-
-    // Verify maybeLoadConfigFromExternalFile was called with the body
-    expect(maybeLoadConfigFromExternalFile).toHaveBeenCalledWith({
-      query: '{{prompt}}',
-      date: '2025-06-03T22:01:13.797Z',
-      transactions: 'file://./test_data/transactions.csv',
-    });
-
-    // The provider should have the resolved config
-    expect(provider['config'].body).toEqual({
-      query: '{{prompt}}',
-      date: '2025-06-03T22:01:13.797Z',
-      transactions: mockTransactions,
-    });
-  });
-
-  it('should resolve nested file:// references in body configuration', () => {
-    const mockTransactions = [
-      { id: '1', amount: '100.50' },
-      { id: '2', amount: '250.75' },
-    ];
-    const mockConfig = createApiKeyTimeoutConfig();
-    const mockUsers = [
-      { name: 'John', email: 'john@example.com' },
-      { name: 'Jane', email: 'jane@example.com' },
-    ];
-
-    vi.mocked(maybeLoadConfigFromExternalFile).mockImplementation(function () {
-      return {
-        query: '{{prompt}}',
-        data: {
-          transactions: mockTransactions,
-          settings: mockConfig,
-          nested: {
-            users: mockUsers,
-          },
-        },
-      };
-    });
-
-    const provider = new HttpProvider('http://test.com', {
-      config: {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: {
-          query: '{{prompt}}',
-          data: {
-            transactions: 'file://./transactions.csv',
-            settings: 'file://./config.json',
-            nested: {
-              users: 'file://./users.csv',
-            },
-          },
-        },
-      },
-    });
-
-    // Verify the nested structure was resolved
-    expect(provider['config'].body).toEqual({
-      query: '{{prompt}}',
-      data: {
-        transactions: mockTransactions,
-        settings: mockConfig,
-        nested: {
-          users: mockUsers,
-        },
-      },
-    });
-  });
-
-  it('should resolve file:// references in arrays', () => {
-    const mockConfig = createApiKeyTimeoutConfig();
-    const mockUsers = [{ name: 'John', email: 'john@example.com' }];
-
-    vi.mocked(maybeLoadConfigFromExternalFile).mockImplementation(function () {
-      return [
-        'regular string',
-        mockConfig,
-        {
-          inside_array: mockUsers,
-        },
-      ];
-    });
-
-    const provider = new HttpProvider('http://test.com', {
-      config: {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: [
-          'regular string',
-          'file://./config.json',
-          {
-            inside_array: 'file://./users.csv',
-          },
-        ],
-      },
-    });
-
-    // Verify arrays with file references were resolved
-    expect(provider['config'].body).toEqual([
-      'regular string',
-      mockConfig,
+  it('renders nested arrays and objects, parsing serialized containers and preserving scalar strings', async () => {
+    const names = [{ firstName: 'Jane' }, { firstName: 'John' }];
+    const body = [
       {
-        inside_array: mockUsers,
+        session: '1234',
+        flag: 'false',
+        names: '{{names | dump}}',
+        nested: [{ name: '{{names[0] | dump}}', prompt: '{{prompt}}', count: 1 }],
+      },
+    ];
+    await call(post(body), '{invalid', { ...debug, vars: { names } });
+    expect(sentJson()).toEqual([
+      {
+        session: '1234',
+        flag: 'false',
+        names,
+        nested: [{ name: { firstName: 'Jane' }, prompt: '{invalid', count: 1 }],
       },
     ]);
   });
 
-  it('should not affect body when no file:// references are present', () => {
-    const originalBody = {
-      query: '{{prompt}}',
-      regular: 'data',
-      nested: {
-        value: 123,
-        array: ['a', 'b', 'c'],
-      },
-    };
-
-    vi.mocked(maybeLoadConfigFromExternalFile).mockImplementation(function () {
-      return originalBody;
-    });
-
-    const provider = new HttpProvider('http://test.com', {
-      config: {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: originalBody,
-      },
-    });
-
-    // Body should remain unchanged
-    expect(provider['config'].body).toEqual(originalBody);
+  it('reads a legacy stringified JSON array before rendering quotes and control characters', async () => {
+    await call(post('[{"question":"{{prompt}}","session":"1234"}]', { headers: json }), special);
+    expect(sentJson()).toEqual([{ question: special, session: '1234' }]);
   });
 
-  it('should work with string body containing file:// reference', () => {
-    const mockContent = 'This is the content from the file';
+  it.each([{ body: { extra: true, q: 'old' } }, { body: '{"extra":true,"q":"old"}' }])(
+    'merges the transformed object over configured fields in $body',
+    async ({ body }) => {
+      await call(post(body, { headers: json, transformRequest: '(message) => ({ q: message })' }));
+      expect(sentJson()).toEqual({ extra: true, q: 'input' });
+    },
+  );
 
-    vi.mocked(maybeLoadConfigFromExternalFile).mockImplementation(function () {
-      return mockContent;
+  it('escapes template values on retry when a YAML literal is not parseable until rendered', async () => {
+    await call(
+      post('{\n "prompt":"{{prompt}}", "count":{{count}}\n}', { headers: json }),
+      special,
+      { ...debug, vars: { count: 42 } },
+    );
+    expect(sentJson()).toEqual({ prompt: special, count: 42 });
+    await call(post('["{{prompt}}", {{count}}]', { headers: json }), special, {
+      ...debug,
+      vars: { count: 42 },
     });
-
-    const provider = new HttpProvider('http://test.com', {
-      config: {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain' },
-        body: 'file://./content.txt',
-      },
-    });
-
-    // String body should be resolved to file content
-    expect(provider['config'].body).toBe(mockContent);
+    expect(sentJson(1)).toEqual([special, 42]);
   });
 
-  it('should use resolved body in API calls', async () => {
-    const mockTransactions = [
-      { id: '1', amount: '100.50' },
-      { id: '2', amount: '250.75' },
-    ];
-
-    vi.mocked(maybeLoadConfigFromExternalFile).mockImplementation(function () {
-      return {
-        query: '{{prompt}}',
-        transactions: mockTransactions,
-      };
-    });
-
-    const provider = new HttpProvider('http://test.com', {
-      config: {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: {
-          query: '{{prompt}}',
-          transactions: 'file://./transactions.csv',
-        },
-      },
-    });
-
-    const mockResponse = {
-      data: JSON.stringify({ result: 'success' }),
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    };
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-    await provider.callApi('test prompt');
-
-    // Verify the fetch was called with the resolved body
-    // Note: processJsonBody may parse JSON strings, so check the actual call
-    expect(fetchWithCache).toHaveBeenCalled();
-
-    const actualCall = vi.mocked(fetchWithCache).mock.calls[0];
-    expect(actualCall).toBeDefined();
-    expect(actualCall[0]).toBe('http://test.com');
-
-    const requestOptions = actualCall[1];
-    expect(requestOptions).toBeDefined();
-    expect(requestOptions!.method).toBe('POST');
-    expect(requestOptions!.headers).toEqual({ 'content-type': 'application/json' });
-
-    // Parse the actual body to verify it contains the right data
-    const bodyStr = requestOptions!.body as string;
-    const bodyObj = JSON.parse(bodyStr);
-    expect(bodyObj.query).toBe('test prompt');
-    expect(bodyObj.transactions).toBeDefined();
-    expect(bodyObj.transactions.length).toBe(2);
-    // The transactions are there, whether as strings or numbers
-    expect(bodyObj.transactions[0].id).toBeDefined();
-    expect(bodyObj.transactions[1].id).toBeDefined();
+  it('forwards irreparable JSON as rendered bytes without double-stringifying', async () => {
+    await call(post('{\n"q":"{{prompt}}",\n}', { headers: json }), 'a\nb');
+    expect(sent().body).toBe('{\n"q":"a\nb",\n}');
   });
 
-  it('should handle GET requests without body file resolution', () => {
-    // maybeLoadConfigFromExternalFile should not be called for GET requests without body
-    vi.mocked(maybeLoadConfigFromExternalFile).mockClear();
-
-    new HttpProvider('http://test.com', createGetOptions());
-
-    // Should not call maybeLoadConfigFromExternalFile since there's no body
-    expect(maybeLoadConfigFromExternalFile).not.toHaveBeenCalled();
+  it('sends a literal false JSON body', async () => {
+    await call(post('false', { headers: json }));
+    expect(sent().body).toBe('false');
   });
 
-  it('should handle complex nested file resolutions with mixed content', () => {
-    const mockData = {
-      simple: 'value',
-      fileRef: { loaded: 'from file' },
-      nested: {
-        another: 'regular',
-        fileData: [1, 2, 3],
-        deeper: {
-          moreFiles: { data: 'loaded' },
-        },
-      },
-      arrayWithFiles: ['string', { fromFile: true }, ['nested', 'array']],
-    };
+  it('keeps parsing JSON primitives at the top level', () => {
+    expect(processJsonBody('{{value}}', { value: '123' })).toBe(123);
+    expect(processJsonBody('{{value}}', { value: 'false' })).toBe(false);
+    expect(processJsonBody('"{{value}}"', { value: 'text' })).toBe('text');
+  });
 
-    vi.mocked(maybeLoadConfigFromExternalFile).mockImplementation(function () {
-      return mockData;
-    });
-
-    const provider = new HttpProvider('http://test.com', {
-      config: {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: {
-          simple: 'value',
-          fileRef: 'file://./data.json',
-          nested: {
-            another: 'regular',
-            fileData: 'file://./numbers.json',
-            deeper: {
-              moreFiles: 'file://./more.json',
-            },
-          },
-          arrayWithFiles: ['string', 'file://./object.json', ['nested', 'array']],
-        },
-      },
-    });
-
-    expect(provider['config'].body).toEqual(mockData);
+  it('sends a malformed text template literally', async () => {
+    await call(post('Hello {{ unclosed tag'));
+    expect(sent().body).toBe('Hello {{ unclosed tag');
   });
 });
 
-describe('HttpProvider - Sanitization', () => {
-  const testUrl = 'http://example.com/api';
-  let loggerDebugSpy: MockInstance;
+describe('raw requests', () => {
+  it.each([
+    ['http', undefined, 'http'],
+    ['http', true, 'https'],
+    ['https', false, 'https'],
+    ['http', false, 'http'],
+  ] as const)(
+    'uses the raw host with scheme %s and useHttps=%s',
+    async (scheme, useHttps, expected) => {
+      await call(provider({ ...rawGet, useHttps }, scheme));
+      expect(sent().url).toBe(expected + '://example.com/api');
+    },
+  );
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    loggerDebugSpy = vi.spyOn(logger, 'debug');
-  });
-
-  afterEach(() => {
-    loggerDebugSpy.mockRestore();
-  });
-
-  it('should sanitize pfxPassword in debug logs', async () => {
-    const provider = new HttpProvider(testUrl, {
-      config: {
-        method: 'POST',
-        body: { test: 'value' },
-        // Don't include signatureAuth to avoid signature generation errors
-        headers: {
-          'X-Custom': 'test-header',
-        },
-      },
+  it('sends the rendered API key alongside the original raw query parameters', async () => {
+    vi.mocked(fetch).mockRestore();
+    const { host, origin, requests } = await receiveHttp();
+    const request = 'GET /search?first=1&second=2 HTTP/1.1\nHost: ' + host;
+    await call(provider({ request, auth: queryAuth }), 'test', { ...debug, vars: queryVars });
+    const url = new URL(requests[0].url, origin);
+    expect(url.pathname).toBe('/search');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      first: '1',
+      second: '2',
+      'X-Acme': queryVars.secret,
     });
+  });
 
-    // Mock the sanitizeConfigForLogging function by spying on the actual config used in the log
-    const mockResponse = createHttpResponse('{"result": "test"}');
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-    await provider.callApi('test prompt');
-
-    // Instead of testing pfxPassword directly, let's test a working scenario
-    expect(loggerDebugSpy).toHaveBeenCalledWith(
-      expect.stringContaining('Calling http://example.com/api with config'),
-      expect.anything(),
+  it('sends a mixed-newline raw file with dotted variables and literal replacement patterns', async () => {
+    vi.mocked(fetch).mockRestore();
+    const { host, requests } = await receiveHttp();
+    const dir = configDirectory({
+      'req.txt':
+        'GET /users/{{meta.user.id}}?q={{prompt}}&repeat={{prompt}} HTTP/1.1\nHost: ' +
+        host +
+        '\r\nX-User: {{meta.user.id}}\n\n',
+    });
+    const client = await cliState.withBasePath(dir, () =>
+      loadApiProvider('http', { options: { config: { request: 'file://req.txt' } } }),
     );
-  });
-
-  it('should sanitize Authorization header in debug logs', async () => {
-    // Mock the file resolution to return a simple body to avoid conflicts
-    vi.mocked(maybeLoadConfigFromExternalFile).mockImplementation(function () {
-      return createSimpleVars();
-    });
-
-    const provider = new HttpProvider(testUrl, {
-      config: {
-        method: 'POST',
-        body: { simple: 'test-value' },
-        headers: {
-          Authorization: 'Bearer secret-token-12345',
-          'Content-Type': 'application/json',
-        },
-      },
-    });
-
-    const mockResponse = createHttpResponse('{"result": "test"}');
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-    await provider.callApi('test prompt');
-
-    // Verify the logger was called (actual sanitization happens internally in logger)
-    expect(loggerDebugSpy).toHaveBeenCalledWith(
-      expect.stringContaining('Calling'),
-      expect.objectContaining({ config: expect.any(Object) }),
-    );
-  });
-
-  it('should sanitize multiple credential fields', async () => {
-    // Simplified test without signature auth to avoid certificate issues
-    vi.mocked(maybeLoadConfigFromExternalFile).mockImplementation(function () {
-      return createSimpleVars();
-    });
-
-    const provider = new HttpProvider(testUrl, {
-      config: {
-        method: 'POST',
-        body: { simple: 'test-value' },
-        headers: {
-          Authorization: 'Bearer token-123',
-          'X-API-Key': 'api-key-456',
-        },
-        apiKey: 'main-api-key-789',
-        token: 'bearer-token-000',
-        password: 'config-password-111',
-      },
-    });
-
-    const mockResponse = createHttpResponse('{"result": "test"}');
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-    await provider.callApi('test prompt');
-
-    // Verify the logger was called (actual sanitization happens internally in logger)
-    expect(loggerDebugSpy).toHaveBeenCalledWith(
-      expect.stringContaining('Calling'),
-      expect.objectContaining({ config: expect.any(Object) }),
-    );
-  });
-
-  it('should preserve non-sensitive fields', async () => {
-    vi.mocked(maybeLoadConfigFromExternalFile).mockImplementation(function () {
-      return createSimpleVars();
-    });
-
-    const provider = new HttpProvider(testUrl, {
-      config: {
-        method: 'POST',
-        body: { simple: 'test-value' },
-        headers: {
-          'Content-Type': 'application/json',
-          'User-Agent': 'test-agent',
-        },
-        timeout: 5000,
-        maxRetries: 3,
-      },
-    });
-
-    const mockResponse = createHttpResponse('{"result": "test"}');
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-    await provider.callApi('test prompt');
-
-    const debugCall = loggerDebugSpy.mock.calls.find(
-      (call: any) => call[0]?.includes('Calling') && call[0]?.includes('with config'),
-    );
-    expect(debugCall).toBeDefined();
-
-    const context = debugCall?.[1];
-    const contextStr = JSON.stringify(context);
-    expect(contextStr).toContain('"content-type":"application/json"'); // lowercase
-    expect(contextStr).toContain('"user-agent":"test-agent"'); // lowercase
-    // Note: timeout and maxRetries are not included in the rendered config that gets logged
-    expect(contextStr).not.toContain('[REDACTED]');
-  });
-
-  it('should sanitize form-urlencoded bodies with raw spaces in debug logs', async () => {
-    const provider = new HttpProvider(testUrl, {
-      config: {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: 'username=alice&password=plain-secret&note=hello world',
-      },
-    });
-
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(createHttpResponse('{"result": "test"}'));
-
-    await provider.callApi('test prompt');
-
-    const debugCall = loggerDebugSpy.mock.calls.find(
-      (call: any) => call[0]?.includes('Calling') && call[0]?.includes('with config'),
-    );
-    expect(debugCall).toBeDefined();
-
-    const contextStr = JSON.stringify(debugCall?.[1]);
-    expect(contextStr).toContain('username=alice');
-    expect(contextStr).toContain('password=%5BREDACTED%5D');
-    expect(contextStr).toContain('note=hello world');
-    expect(contextStr).not.toContain('plain-secret');
-  });
-
-  it('should sanitize newline-terminated form-urlencoded bodies in debug logs', async () => {
-    // A trailing newline (e.g. a body loaded from a file) makes the
-    // looksLikeUrlEncodedFormData heuristic reject the string, so only the
-    // Content-Type-gated branch redacts it. Pin that branch independently.
-    const provider = new HttpProvider(testUrl, {
-      config: {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: 'username=alice&password=plain-secret\n',
-      },
-    });
-
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(createHttpResponse('{"result": "test"}'));
-
-    await provider.callApi('test prompt');
-
-    const debugCall = loggerDebugSpy.mock.calls.find(
-      (call: any) => call[0]?.includes('Calling') && call[0]?.includes('with config'),
-    );
-    expect(debugCall).toBeDefined();
-    const contextStr = JSON.stringify(debugCall?.[1]);
-    expect(contextStr).toContain('username=alice');
-    expect(contextStr).toContain('password=%5BREDACTED%5D');
-    expect(contextStr).not.toContain('plain-secret');
-  });
-
-  describe('Header sanitization in logs', () => {
-    it('should sanitize sensitive headers while preserving functionality', async () => {
-      const provider = new HttpProvider('https://api.example.com/test', {
-        config: {
-          method: 'POST',
-          body: { message: '{{ prompt }}' },
-          headers: {
-            Authorization: 'Bearer secret-token-12345',
-            'X-API-Key': 'sk-test-abc123',
-            'Content-Type': 'application/json',
-          },
-        },
-      });
-
-      const mockResponse = createHttpResponse('{"success": true}');
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      await provider.callApi('test message');
-
-      // Verify the logger was called with a context object
-      expect(loggerDebugSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Calling'),
-        expect.objectContaining({ config: expect.any(Object) }),
-      );
-
-      // Extract the context object that was passed to the logger
-      const logCall = loggerDebugSpy.mock.calls.find((call: any) => call[0]?.includes('Calling'));
-      expect(logCall).toBeDefined();
-      const loggedContext = logCall![1];
-
-      // Verify that when the logger sanitizes this context, sensitive headers are redacted
-      const sanitizedContext = sanitizeObject(loggedContext, { context: 'test' });
-      const sanitizedHeaders = sanitizedContext.config.headers;
-
-      // Check for headers with different casing (they may be normalized)
-      const authHeader =
-        sanitizedHeaders.Authorization ||
-        sanitizedHeaders.authorization ||
-        Object.entries(sanitizedHeaders).find(
-          ([key]) => key.toLowerCase() === 'authorization',
-        )?.[1];
-      const apiKeyHeader =
-        sanitizedHeaders['X-API-Key'] ||
-        sanitizedHeaders['x-api-key'] ||
-        Object.entries(sanitizedHeaders).find(([key]) => key.toLowerCase() === 'x-api-key')?.[1];
-
-      expect(authHeader).toEqual('[REDACTED]');
-      expect(apiKeyHeader).toEqual('[REDACTED]');
-
-      // Verify actual functionality works - fetchWithCache should get real headers
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        'https://api.example.com/test',
-        expect.objectContaining({
-          headers: expect.objectContaining({
-            authorization: 'Bearer secret-token-12345', // Real token sent (lowercase)
-            'x-api-key': 'sk-test-abc123', // Real key sent
-          }),
-        }),
-        expect.any(Number),
-        'text',
-        undefined,
-        undefined,
-      );
-    });
-
-    it('should preserve non-sensitive headers in logs', async () => {
-      const provider = new HttpProvider('https://api.example.com/test', {
-        config: {
-          method: 'POST',
-          body: { message: '{{ prompt }}' },
-          headers: {
-            'Content-Type': 'application/json',
-            'User-Agent': 'test-client/1.0',
-            Accept: 'application/json',
-          },
-        },
-      });
-
-      const mockResponse = createHttpResponse('{"success": true}');
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      await provider.callApi('test message');
-
-      // Verify the logger was called
-      expect(loggerDebugSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Calling'),
-        expect.objectContaining({ config: expect.any(Object) }),
-      );
-    });
-  });
-
-  describe('URL sanitization', () => {
-    it('should sanitize URL query parameters', async () => {
-      const provider = new HttpProvider(
-        'https://api.example.com/test?api_key=secret123&format=json',
-        createGetOptions(),
-      );
-
-      const mockResponse = createHttpResponse('{"success": true}');
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      await provider.callApi('test');
-
-      const debugCall = loggerDebugSpy.mock.calls.find((call: any) => call[0].includes('Calling'));
-      expect(debugCall).toBeDefined();
-
-      const logMessage = debugCall![0];
-      expect(logMessage).toContain('api_key=%5BREDACTED%5D');
-      expect(logMessage).toContain('format=json'); // Non-sensitive param preserved
-      // Note: The URL in config object may contain the original secret, but the main URL is sanitized
-    });
-
-    it('should work with standalone sanitizeUrl function', () => {
-      const testCases = [
+    for (const [prompt, encoded] of [
+      ['$$', '$$'],
+      ["turn $$ into $& or $\x60 or $'", 'turn%20$$%20into%20$&%20or%20$\x60%20or%20$%27'],
+    ]) {
+      await client.callApi(prompt, { ...debug, vars: { meta: { user: { id: 'abc123' } } } });
+      expect(requests.splice(0)).toMatchObject([
         {
-          input: 'https://user:pass@api.com/test?api_key=secret&normal=value',
-          expectContains: ['***:***', 'api_key=%5BREDACTED%5D', 'normal=value'],
-          expectNotContains: ['user', 'secret'],
+          url: '/users/abc123?q=' + encoded + '&repeat=' + encoded,
+          method: 'GET',
+          headers: { 'x-user': 'abc123' },
+          body: { length: 0 },
         },
-        {
-          input: 'https://api.com/test?token=bearer123&id=123',
-          expectContains: ['token=%5BREDACTED%5D', 'id=123'],
-          expectNotContains: ['bearer123'],
-        },
-      ];
+      ]);
+    }
+  });
 
-      testCases.forEach(({ input, expectContains, expectNotContains }) => {
-        const result = sanitizeUrl(input);
-
-        expectContains.forEach((expectedText) => {
-          expect(result).toContain(expectedText);
-        });
-
-        expectNotContains.forEach((secretText) => {
-          expect(result).not.toContain(secretText);
-        });
-      });
+  it('preserves cookie syntax, escapes strings in JSON and discards a stale content-length', async () => {
+    vi.mocked(fetch).mockRestore();
+    const { host, requests } = await receiveHttp();
+    const cookie =
+      'kp.directions._dd_location={%22name%22:%22Oakland%20Medical%20Center%22}; other=1';
+    const request = [
+      'POST /faq HTTP/1.1',
+      'Host: ' + host,
+      'Content-Type: application/json',
+      'Content-Length: 1234',
+      'Cookie: ' + cookie,
+      '',
+      '{"prompt":"{{prompt}}","id":"{{id}}","count":{{count}},"ok":{{ok}}}',
+    ].join('\n');
+    await call(provider({ request, maxRetries: 0 }), special, {
+      ...debug,
+      vars: { id: '"abc"', count: 42, ok: true },
+    });
+    const [{ method, headers, body }] = requests;
+    expect(method).toBe('POST');
+    expect(headers).toMatchObject({ 'content-type': 'application/json', cookie });
+    expect(JSON.parse(body.toString())).toEqual({
+      prompt: special,
+      id: '"abc"',
+      count: 42,
+      ok: true,
     });
   });
 
-  describe('Combined sanitization scenarios', () => {
-    it('should handle both URL and header sanitization together', async () => {
-      const provider = new HttpProvider('https://api.example.com/test?api_key=url_secret123', {
-        config: {
-          method: 'POST',
-          body: { data: '{{ prompt }}' },
-          headers: {
-            Authorization: 'Bearer header_secret456',
-          },
-        },
-      });
+  it('encodes the first line without re-encoding existing escapes or changing headers and body', async () => {
+    const literal = "keep $$ $& $\x60 $' untouched";
+    const request = [
+      'PATCH /with [brackets]?param=already%20encoded&special=a+b+c&date=01/07/2025 HTTP/2',
+      'Host: example.com',
+      'X-Literal: ' + literal,
+      'Content-Type: text/plain',
+      '',
+      literal,
+    ].join('\r\n');
+    const warn = vi.spyOn(console, 'warn');
+    await call(provider({ request }));
+    expect(sent()).toMatchObject({
+      url: 'http://example.com/with%20[brackets]?param=already%20encoded&special=a+b+c&date=01/07/2025',
+      method: 'PATCH',
+      body: literal,
+    });
+    expect(sent().headers.get('x-literal')).toBe(literal);
+    expect(warn).not.toHaveBeenCalled();
+  });
 
-      const mockResponse = createHttpResponse('{"result": "success"}');
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      await provider.callApi('test data');
-
-      // Verify URL is sanitized in the log message
-      expect(loggerDebugSpy).toHaveBeenCalledWith(
-        expect.stringContaining('api_key=%5BREDACTED%5D'),
-        expect.anything(),
+  it.each(['BAD / HTTP/1.1', 'GET HTTP/1.1', 'GET /api'])(
+    'rejects malformed request line %s',
+    async (line) => {
+      await expect(call(provider({ request: line + '\nHost: example.com' }))).rejects.toThrow(
+        /not valid/,
       );
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('credentials in diagnostics', () => {
+  const key = 'sk-123456789012345678901234567890';
+  const hidden = '[REDACTED]';
+  const encoded = '%5BREDACTED%5D';
+
+  function expectNoSecrets(value: unknown, ...secrets: string[]) {
+    const text = JSON.stringify(value);
+    for (const secret of secrets) {
+      expect(text).not.toContain(secret);
+    }
+  }
+
+  it('redacts response headers even outside debug mode', async () => {
+    reply('{}', {
+      headers: {
+        Authorization: 'Bearer token',
+        'X-API-KEY': 'secret',
+        Cookie: 'session=abc',
+        'X-CSRF-Token': 'csrf',
+        'Session-Id': 'id',
+        ETag: 'revision',
+      },
     });
+    const { metadata } = await call(provider({ method: 'GET' }));
+    expect(metadata?.http?.headers).toMatchObject({
+      authorization: hidden,
+      'x-api-key': hidden,
+      cookie: hidden,
+      'x-csrf-token': hidden,
+      'session-id': hidden,
+      etag: 'revision',
+    });
+  });
 
-    it('should not impact performance significantly', async () => {
-      const provider = new HttpProvider('https://api.example.com/perf', {
-        config: {
-          method: 'POST',
-          body: { test: 'performance' },
-          headers: {
-            Authorization: 'Bearer perf-token-123',
-          },
-        },
-      });
+  it('sends the configured credentials while redacting URL, headers and nested body in diagnostics', async () => {
+    const log = vi.spyOn(logger, 'debug');
+    const url = endpoint + '?api_key=query-secret&format=json';
+    const headers = {
+      Authorization: 'Bearer auth-secret',
+      'X-API-Key': 'header-secret',
+      'User-Agent': 'test-agent',
+    };
+    const transformed = { message: 'ok', nested: { apiKey: key } };
+    const client = post(
+      { password: 'plain-secret' },
+      { url, headers, transformRequest: () => transformed },
+    );
+    const { metadata } = await call(client, 'input', debug);
+    expect(sent().url).toBe(url);
+    expect(sent().headers.get('authorization')).toBe(headers.Authorization);
+    expect(sent().headers.get('x-api-key')).toBe(headers['X-API-Key']);
+    expect(sentJson()).toEqual({ ...transformed, password: 'plain-secret' });
+    const redacted = { message: 'ok', nested: { apiKey: hidden } };
+    const safeHeaders = {
+      authorization: hidden,
+      'x-api-key': hidden,
+      'user-agent': 'test-agent',
+      'content-type': 'application/json',
+    };
+    expect(metadata).toMatchObject({
+      transformedRequest: redacted,
+      finalRequestBody: { ...redacted, password: hidden },
+      http: { requestHeaders: safeHeaders },
+    });
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining('api_key=' + encoded + '&format=json'),
+      expect.objectContaining({
+        config: expect.objectContaining({ headers: expect.objectContaining(safeHeaders) }),
+      }),
+    );
+    expectNoSecrets(
+      [metadata, log.mock.calls],
+      'query-secret',
+      'auth-secret',
+      'header-secret',
+      'plain-secret',
+      key,
+    );
+  });
 
-      const mockResponse = createHttpResponse('{"result": "success"}');
-      vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
+  const raw = [
+    'POST /api?api_key=query-secret HTTP/1.0',
+    'Host: example.com',
+    'Authorization: Bearer auth-secret',
+    'Content-Type: application/json',
+    '',
+    '{',
+    '"password":"plain-secret",',
+    '"apiKey":"' + key + '",',
+    '"message":"ok"',
+    '}',
+  ].join('\n');
+  const rawSecrets = ['query-secret', 'auth-secret', 'plain-secret', key];
 
-      const startTime = Date.now();
+  it('redacts the rendered raw request and both copies of response headers', async () => {
+    const log = vi.spyOn(logger, 'debug');
+    reply('{}', {
+      headers: { Authorization: 'reply-secret', 'X-Api-Key': 'another-secret', etag: 'revision' },
+    });
+    const { metadata } = await call(provider({ request: raw }), 'input', debug);
+    expect(sentJson().password).toBe('plain-secret');
+    const headers = { authorization: hidden, 'x-api-key': hidden, etag: 'revision' };
+    expect(metadata).toMatchObject({
+      headers,
+      http: { headers, requestHeaders: { authorization: hidden, host: 'example.com' } },
+    });
+    expect(metadata?.transformedRequest).toContain('/api?api_key=' + encoded + ' HTTP/1.0');
+    expect(JSON.parse(String(metadata?.finalRequestBody))).toEqual({
+      password: hidden,
+      apiKey: hidden,
+      message: 'ok',
+    });
+    expectNoSecrets([metadata, log.mock.calls], ...rawSecrets, 'reply-secret', 'another-secret');
+  });
 
-      // Run multiple calls to test performance impact
-      const promises = Array.from({ length: 5 }, () => provider.callApi('performance test'));
+  it('redacts the original raw GET and the transformed POST, including its escaped copy in the text body', async () => {
+    const log = vi.spyOn(logger, 'debug');
+    // Check diagnostics emitted by the provider before the transport logs its own response.
+    let beforeDispatch: unknown;
+    vi.mocked(fetch).mockImplementationOnce(async () => {
+      beforeDispatch = [...log.mock.calls];
+      return new Response('{}');
+    });
+    const client = provider({
+      request: rawPost('text/plain', '{{prompt}}'),
+      transformRequest: () => raw,
+    });
+    const original = 'GET /api?api_key=original-secret HTTP/1.1\nHost: example.com';
+    const { metadata } = await call(client, original, debug);
+    expect(sent().body).toContain('plain-secret');
+    for (const body of [metadata?.transformedRequest, metadata?.finalRequestBody]) {
+      expect(body).toContain('/api?api_key=' + encoded);
+      expect(body).toContain('authorization: ' + hidden);
+      expect(body).toContain('"apiKey":"[REDACTED]"');
+      expect(body).toContain('"password":"[REDACTED]"');
+    }
+    expectNoSecrets([metadata, beforeDispatch], 'original-secret', ...rawSecrets);
+  });
 
-      await Promise.all(promises);
+  const form = 'username=alice&password=plain-secret&api_key=' + key;
+  const safeForm = 'username=alice&password=' + encoded + '&api_key=' + encoded;
+  it.each([
+    { mode: 'structured', config: { method: 'POST', body: '{{prompt}}' } },
+    { mode: 'raw', config: { request: rawPost(formType, '{{prompt}}') } },
+  ])('redacts both original and transformed forms in $mode diagnostics', async ({ config }) => {
+    const log = vi.spyOn(logger, 'debug');
+    const { metadata } = await call(
+      provider({ ...config, transformRequest: () => form }),
+      'username=bob&password=original-secret',
+      debug,
+    );
+    expect(sent().body).toBe(form);
+    expect(metadata).toMatchObject({ transformedRequest: safeForm, finalRequestBody: safeForm });
+    expectNoSecrets([metadata, log.mock.calls], 'original-secret', 'plain-secret', key);
+  });
 
-      const endTime = Date.now();
-      const totalTime = endTime - startTime;
-
-      // Should complete reasonably quickly (less than 500ms for 5 calls)
-      expect(totalTime).toBeLessThan(500);
-
-      // Verify logger was called multiple times
-      const debugCalls = loggerDebugSpy.mock.calls.filter(
-        (call: any) => call[0]?.includes('Calling') && call[0]?.includes('with config'),
+  it.each(['&note=hello world', '\n'])(
+    'redacts credentials in a configured form ending in %j',
+    async (suffix) => {
+      const log = vi.spyOn(logger, 'debug');
+      await call(post('username=alice&password=plain-secret' + suffix));
+      expect(JSON.stringify(log.mock.calls)).toContain(
+        'username=alice&password=' + encoded + suffix.trim(),
       );
-      expect(debugCalls.length).toBeGreaterThan(0);
-    });
+      expectNoSecrets(log.mock.calls, 'plain-secret');
+    },
+  );
+
+  it('preserves multipart boundaries and blank lines on the wire while masking fields by name and value', async () => {
+    const opaque = 'A'.repeat(64);
+    const body = (user: string, password: string, apiKey: string, note: string) =>
+      [
+        '--part',
+        'Content-Disposition: form-data; name="username"',
+        '',
+        user,
+        '--part',
+        'Content-Disposition: form-data; name=password',
+        '',
+        password,
+        '--part',
+        'Content-Disposition: form-data; name="apiKey"',
+        '',
+        apiKey,
+        '--part',
+        'Content-Disposition: form-data; name="note"',
+        '',
+        note,
+        '--part--',
+      ].join('\r\n');
+    const type = 'multipart/form-data; boundary=part';
+    const request = rawPost(type, body('{{prompt}}', 'plain-secret', key, opaque));
+    const { metadata } = await call(provider({ request }), 'alice', debug);
+    expect(sent().headers.get('content-type')).toBe(type);
+    expect(sent().body).toBe(body('alice', 'plain-secret', key, opaque));
+    for (const field of [metadata?.transformedRequest, metadata?.finalRequestBody]) {
+      expect(field).toContain('--part');
+      expect(field).toContain('name="username"');
+      expect(field).toContain('alice');
+      expect(field).toContain('name=password');
+      expect(field).toContain(hidden);
+    }
+    expectNoSecrets(metadata, 'plain-secret', key, opaque);
   });
 
-  describe('Edge cases', () => {
-    it('should handle empty or undefined values gracefully', async () => {
-      const provider = new HttpProvider('https://api.example.com/test', {
-        config: {
-          method: 'POST',
-          body: { test: 'value' },
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: '', // Empty header value
-          },
-        },
-      });
-
-      const mockResponse = createHttpResponse('{"result": "test"}');
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      // Should not crash
-      await expect(provider.callApi('test prompt')).resolves.not.toThrow();
-
-      // Should still log something
-      expect(loggerDebugSpy).toHaveBeenCalled();
-    });
-
-    it('should handle malformed URLs in sanitizeUrl function', () => {
-      const malformedInputs = ['not-a-url', '', 'https://[invalid-host]/api'];
-
-      malformedInputs.forEach((input) => {
-        expect(() => sanitizeUrl(input)).not.toThrow();
-        const result = sanitizeUrl(input);
-        expect(result).toBeDefined();
-      });
-
-      // Test null/undefined separately as they return the input as-is
-      expect(sanitizeUrl(null as any)).toBeNull();
-      expect(sanitizeUrl(undefined as any)).toBeUndefined();
-    });
-
-    it('should not leak malformed URL secrets when sanitization fails', () => {
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      try {
-        const result = sanitizeUrl('https://[invalid-host]/api?api_key=plain-secret');
-        const warningOutput = warnSpy.mock.calls.flat().join('\n');
-
-        expect(result).toBe('[REDACTED]');
-        expect(warningOutput).not.toContain('plain-secret');
-        expect(warningOutput).not.toContain('api_key=');
-      } finally {
-        warnSpy.mockRestore();
-      }
-    });
+  it('redacts a malformed multipart body with no matching boundary', async () => {
+    const request = rawPost('multipart/form-data; boundary=missing', form);
+    const { metadata } = await call(provider({ request }), 'input', debug);
+    expect(metadata?.transformedRequest).toContain(safeForm);
+    expect(metadata?.finalRequestBody).toBe(safeForm);
+    expectNoSecrets(metadata, 'plain-secret', key);
   });
+
+  it('keeps malformed escapes and token-like cursors out of raw URL encoding logs', async () => {
+    const log = vi.spyOn(logger, 'debug');
+    const query = '?api_key=secret%zz&cursor=' + key + '&q=';
+    await call(
+      provider({ request: 'GET /api' + query + 'hello world HTTP/1.1\nHost: example.com' }),
+    );
+    expect(sent().url).toBe(endpoint + query + 'hello%20world');
+    expect(JSON.stringify(log.mock.calls)).toContain('api_key=' + encoded + '&cursor=' + encoded);
+    expectNoSecrets(log.mock.calls, 'secret%zz', key);
+  });
+
+  it('keeps query credentials out of errors for an invalid raw protocol', async () => {
+    const log = vi.spyOn(logger, 'error');
+    const warn = vi.spyOn(console, 'warn');
+    const result = call(
+      provider({ request: 'GET /api?api_key=query-secret FTP/1.1\nHost: example.com' }),
+    );
+    await expect(result).rejects.toThrow('protocol is not valid');
+    await expect(result).rejects.not.toThrow('query-secret');
+    expectNoSecrets([log.mock.calls, warn.mock.calls], 'query-secret');
+  });
+});
+
+it('keeps a string-body JSON warning free of private headers and payloads', async () => {
+  const secret = 'Bearer synthetic-header';
+  const privateNote = 'synthetic private note';
+  const warn = vi.spyOn(logger, 'warn');
+  const body = '{"messages": {{ prompt }}, "privateNote": "' + privateNote + '"}';
+  const headers = { 'Content-Type': 'application/json', Authorization: secret };
+  await call(post(body, { headers }), '"hi"');
+  const warning = warn.mock.calls.find(([message]) =>
+    String(message).includes('Content-Type is application/json, but body is a string'),
+  );
+  expect(warning).toHaveLength(1);
+  expect(warning?.[0]).not.toContain(secret);
+  expect(warning?.[0]).not.toContain(privateNote);
 });
