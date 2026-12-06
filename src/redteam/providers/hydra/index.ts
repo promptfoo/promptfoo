@@ -47,7 +47,6 @@ import {
   accumulateGraderResult,
   buildGraderResultAssertion,
   externalizeResponseForRedteamHistory,
-  getGraderAssertionValue,
   getTargetResponse,
   isConversationEndedResponse,
   type Message,
@@ -933,7 +932,7 @@ export class HydraProvider implements ApiProvider {
             targetResponse.output,
             test,
             targetProvider,
-            getGraderAssertionValue(assertToUse),
+            assertToUse,
             undefined, // additionalRubric
             undefined, // skipRefusalCheck
             gradingContext,

@@ -574,14 +574,21 @@ export abstract class RedteamGraderBase {
       typeof cliState.config?.defaultTest === 'object'
         ? (cliState.config.defaultTest as TestCase)
         : undefined;
-    const hasConfiguredGradingProvider = Boolean(
-      cliState.config?.redteam?.provider || defaultTest?.options?.provider,
-    );
+    const providerOption = test.options?.provider;
+    const configuredProvider =
+      typeof providerOption === 'string' || providerOption?.id || providerOption?.text
+        ? providerOption
+        : undefined;
     const grading = {
       ...test.options,
-      provider: await redteamProviderManager.getGradingProvider({ jsonOnly: true }),
+      provider:
+        configuredProvider || (await redteamProviderManager.getGradingProvider({ jsonOnly: true })),
     };
-    if (!hasConfiguredGradingProvider) {
+    if (
+      !configuredProvider &&
+      !cliState.config?.redteam?.provider &&
+      !defaultTest?.options?.provider
+    ) {
       Object.defineProperty(grading, '__promptfooPreferRemote', {
         value: true,
       });
