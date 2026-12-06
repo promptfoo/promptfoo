@@ -3,540 +3,282 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { VERSION } from '../../../src/constants';
+import { cloudConfig } from '../../../src/globalConfig/cloud';
+import { runDbMigrations } from '../../../src/migrate';
+import Eval, * as evaluations from '../../../src/models/eval';
+import * as defaults from '../../../src/providers/defaults';
 import { createApp } from '../../../src/server/server';
-import { promptCacheService } from '../../../src/server/services/promptCacheService';
+import telemetry from '../../../src/telemetry';
+import * as database from '../../../src/util/database';
+import * as transport from '../../../src/util/fetch/index';
+import { createCompletedPrompt, createEvaluateResult } from '../../factories/eval';
+import { createMockProvider } from '../../factories/provider';
+import { clearEvalTables } from '../../util/evalDb';
 import { setupTestServer } from '../../util/testServer';
 
-vi.mock('../../../src/globalConfig/cloud', () => ({
-  cloudConfig: {
-    isEnabled: vi.fn(),
-    getApiHost: vi.fn(),
-    getAppUrl: vi.fn(),
-    validateAndSetApiToken: vi.fn(),
-    delete: vi.fn(),
-  },
-}));
+const api = setupTestServer(createApp, runDbMigrations);
+const results = '/api/results';
+const share = results + '/share';
+const checkDomain = share + '/check-domain';
+const lookup = (id: string) => api.post(share).send({ id });
 
-vi.mock('../../../src/logger', () => ({
-  __esModule: true,
-  default: {
-    debug: vi.fn(),
-    error: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-  },
-}));
+function save(config: Parameters<typeof Eval.create>[0], raw = 'Hello') {
+  const prompt = createCompletedPrompt(raw);
+  return Eval.create(config, [prompt], { completedPrompts: [prompt], author: 'tester' });
+}
 
-vi.mock('../../../src/models/eval', () => ({
-  default: {
-    findById: vi.fn(),
-  },
-  getEvalSummaries: vi.fn(),
-}));
-
-vi.mock('../../../src/redteam/remoteGeneration', () => ({
-  getRemoteHealthUrl: vi.fn(),
-}));
-
-vi.mock('../../../src/share', () => ({
-  createShareableUrl: vi.fn(),
-  determineShareDomain: vi.fn(),
-  stripAuthFromUrl: vi.fn((url: string) => url),
-}));
-
-vi.mock('../../../src/telemetry', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../src/telemetry')>();
-  return {
-    ...actual,
-    default: {
-      record: vi.fn(),
-    },
-  };
+beforeEach(() => clearEvalTables(database.clearStandaloneEvalCache));
+afterEach(() => {
+  cloudConfig.delete();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
-vi.mock('../../../src/testCase/synthesis', () => ({
-  synthesizeFromTestSuite: vi.fn(),
-}));
+it('reports the installed version on the local health endpoint', async () => {
+  await api.get('/health').expect(200, { status: 'OK', version: VERSION });
+});
 
-vi.mock('../../../src/util/apiHealth', () => ({
-  checkRemoteHealth: vi.fn(),
-}));
-
-vi.mock('../../../src/util/database', () => ({
-  getPrompts: vi.fn(),
-  getPromptsForTestCasesHash: vi.fn(),
-  getStandaloneEvals: vi.fn(),
-  getTestCases: vi.fn(),
-  readResult: vi.fn(),
-}));
-
-import { cloudConfig } from '../../../src/globalConfig/cloud';
-import Eval, { getEvalSummaries } from '../../../src/models/eval';
-import { getRemoteHealthUrl } from '../../../src/redteam/remoteGeneration';
-import { createShareableUrl, determineShareDomain } from '../../../src/share';
-import telemetry from '../../../src/telemetry';
-import { synthesizeFromTestSuite } from '../../../src/testCase/synthesis';
-import { checkRemoteHealth } from '../../../src/util/apiHealth';
-import {
-  getPrompts,
-  getPromptsForTestCasesHash,
-  getStandaloneEvals,
-  getTestCases,
-  readResult,
-} from '../../../src/util/database';
-
-const mockedCloudConfig = vi.mocked(cloudConfig);
-const mockedEval = vi.mocked(Eval);
-const mockedGetEvalSummaries = vi.mocked(getEvalSummaries);
-const mockedGetRemoteHealthUrl = vi.mocked(getRemoteHealthUrl);
-const mockedCreateShareableUrl = vi.mocked(createShareableUrl);
-const mockedDetermineShareDomain = vi.mocked(determineShareDomain);
-const mockedTelemetry = vi.mocked(telemetry);
-const mockedSynthesizeFromTestSuite = vi.mocked(synthesizeFromTestSuite);
-const mockedCheckRemoteHealth = vi.mocked(checkRemoteHealth);
-const mockedGetPrompts = vi.mocked(getPrompts);
-const mockedGetPromptsForTestCasesHash = vi.mocked(getPromptsForTestCasesHash);
-const mockedGetStandaloneEvals = vi.mocked(getStandaloneEvals);
-const mockedGetTestCases = vi.mocked(getTestCases);
-const mockedReadResult = vi.mocked(readResult);
-
-describe('inline server API DTO validation', () => {
-  const api = setupTestServer(createApp);
-
-  beforeEach(() => {
-    vi.resetAllMocks();
-    // promptCacheService is a module-level singleton; clear its cache so a prompt list cached
-    // by one test cannot leak into another.
-    promptCacheService.invalidate();
+it('reports the configured remote health failure only when generation is enabled', async () => {
+  const remote = vi
+    .spyOn(transport, 'fetchWithTimeout')
+    .mockResolvedValue(new Response(null, { status: 503, statusText: 'Unavailable' }));
+  vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', 'https://remote.example/generate');
+  vi.stubEnv('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION', 'false');
+  vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+  await api.get('/api/remote-health').expect(200, {
+    status: 'DISABLED',
+    message: 'remote generation and grading are disabled',
   });
-
-  afterEach(() => {
-    promptCacheService.invalidate();
-    vi.resetAllMocks();
+  expect(remote).not.toHaveBeenCalled();
+  vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'false');
+  await api.get('/api/remote-health').expect(200, {
+    status: 'ERROR',
+    message: 'Failed to connect: 503 Unavailable',
   });
+  expect(remote.mock.calls[0][0]).toBe('https://remote.example/health');
+});
 
-  it('validates and parses remote health responses', async () => {
-    mockedGetRemoteHealthUrl.mockReturnValue('https://api.example.test/health');
-    mockedCheckRemoteHealth.mockResolvedValue({ status: 'OK', message: 'healthy' });
+it('filters results by type and dataset and includes provider labels only for a literal true', async () => {
+  const summaries = vi.spyOn(evaluations, 'getEvalSummaries');
+  for (const query of [{ type: 'sideways' }, { datasetId: '' }]) {
+    const rejected = await api.get(results).query(query).expect(400);
+    expect(rejected.body.error).toContain(Object.keys(query)[0]);
+  }
+  expect(summaries).not.toHaveBeenCalled();
 
-    const response = await api.get('/api/remote-health');
+  const tests = [{ description: 'shared dataset' }];
+  const providers = [{ id: 'echo', label: 'First' }];
+  const selected = await save({ tests, providers, redteam: {} });
+  await save({ tests, providers });
+  await save({ redteam: {}, providers });
+  const datasetId = (await Eval.findById(selected.id))!.datasetId;
+  const filtered = await api
+    .get(results)
+    .query({ type: 'redteam', datasetId, includeProviders: 'true' })
+    .expect(200);
+  expect(filtered.body.data).toMatchObject([{ evalId: selected.id, datasetId, providers }]);
+  for (const includeProviders of ['false', '1', 'yes', undefined]) {
+    const all = await api.get(results).query({ includeProviders }).expect(200);
+    expect(all.body.data).toMatchObject([{ providers: [] }, { providers: [] }, { providers: [] }]);
+  }
+});
 
-    expect(response.status).toBe(200);
-    expect(response.body).toEqual({ status: 'OK', message: 'healthy' });
-  });
+it('returns an error envelope for a missing result', async () => {
+  await api.get(results + '/missing-eval').expect(404, { error: 'Result not found' });
+});
 
-  it('returns the disabled remote health DTO when remote generation is disabled', async () => {
-    mockedGetRemoteHealthUrl.mockReturnValue(null);
+it('redacts the SAS token in both result and dataset views and resolves the listed dataset to its prompts', async () => {
+  const selected = await save({ tests: 'az://account/container/tests.yaml?sp=r&sig=azure-secret' });
+  await save({ tests: 'other.yaml' }, 'Other');
+  const redacted = 'az://account/container/tests.yaml?sp=r&sig=%5BREDACTED%5D';
+  const result = await api.get(results + '/' + selected.id).expect(200);
+  expect(result.body.data.config.tests).toBe(redacted);
+  const datasets = await api.get('/api/datasets').expect(200);
+  const dataset = datasets.body.data.find(
+    (d: { recentEvalId: string }) => d.recentEvalId === selected.id,
+  );
+  expect(dataset.testCases).toBe(redacted);
+  const found = await api.get('/api/prompts/' + dataset.id).expect(200);
+  expect(found.body.data).toMatchObject([
+    { prompt: { raw: 'Hello' }, evals: [{ id: selected.id, datasetId: dataset.id }] },
+  ]);
+});
 
-    const response = await api.get('/api/remote-health');
+it('rejects malformed prompt hashes before querying storage', async () => {
+  const fetch = vi.spyOn(database, 'getPromptsForTestCasesHash');
+  for (const hash of ['a'.repeat(63), 'g'.repeat(64), '../'.padEnd(64, 'a')]) {
+    const invalid = await api.get('/api/prompts/' + encodeURIComponent(hash)).expect(400);
+    expect(invalid.body.error).toContain('sha256hash');
+  }
+  expect(fetch).not.toHaveBeenCalled();
+});
 
-    expect(response.status).toBe(200);
-    expect(response.body).toEqual({
-      status: 'DISABLED',
-      message: 'remote generation and grading are disabled',
-    });
-    expect(mockedCheckRemoteHealth).not.toHaveBeenCalled();
-  });
+it('loads history for the requested description and tag', async () => {
+  const description = 'deployment';
+  const tags = { env: 'prod' };
+  const selected = await save({ description, tags });
+  await save({ description, tags: { region: 'prod' } });
+  await save({ description, tags: { env: 'staging' } });
+  await save({ description: 'backup', tags });
+  const result = await api
+    .get('/api/history?tagName=env&tagValue=prod&description=deployment')
+    .expect(200);
+  expect(result.body.data).toMatchObject([{ evalId: selected.id, description }]);
+});
 
-  it('validates /api/results query params before loading summaries', async () => {
-    mockedGetEvalSummaries.mockResolvedValue([
-      {
-        evalId: 'eval-1',
-        datasetId: 'dataset-1',
-        createdAt: 1,
-        description: 'Redteam report',
-        numTests: 2,
-      } as never,
-    ]);
-
-    const response = await api.get('/api/results?type=redteam&includeProviders=true');
-
-    expect(response.status).toBe(200);
-    expect(response.body.data).toHaveLength(1);
-    expect(mockedGetEvalSummaries).toHaveBeenCalledWith(undefined, 'redteam', true);
-  });
-
-  it('rejects invalid /api/results query params', async () => {
-    const response = await api.get('/api/results?type=sideways');
-
-    expect(response.status).toBe(400);
-    expect(response.body.error).toContain('type');
-    expect(mockedGetEvalSummaries).not.toHaveBeenCalled();
-  });
-
-  it('returns JSON error DTOs for missing result files', async () => {
-    mockedReadResult.mockResolvedValue(undefined);
-
-    const response = await api.get('/api/results/missing-eval');
-
-    expect(response.status).toBe(404);
-    expect(response.body).toEqual({ error: 'Result not found' });
-  });
-
-  it('redacts Azure Blob SAS tokens from result and dataset response DTOs', async () => {
-    const sasUri = 'az://account/container/tests.yaml?sp=r&sig=azure-secret';
-    mockedReadResult.mockResolvedValue({
-      id: 'eval-1',
-      createdAt: new Date(),
-      result: { config: { tests: sasUri } },
-    } as never);
-    mockedGetTestCases.mockResolvedValue([{ testCases: sasUri }] as never);
-
-    const resultResponse = await api.get('/api/results/eval-1');
-    const datasetsResponse = await api.get('/api/datasets');
-
-    expect(resultResponse.status).toBe(200);
-    expect(resultResponse.body.data.config.tests).toBe(
-      'az://account/container/tests.yaml?sp=r&sig=%5BREDACTED%5D',
-    );
-    expect(datasetsResponse.status).toBe(200);
-    expect(datasetsResponse.body.data[0].testCases).toBe(
-      'az://account/container/tests.yaml?sp=r&sig=%5BREDACTED%5D',
-    );
-  });
-
-  it('validates prompt hash params and returns prompt DTOs', async () => {
-    const hash = 'a'.repeat(64);
-    mockedGetPromptsForTestCasesHash.mockResolvedValue([{ raw: 'hello', label: 'hello' }] as never);
-
-    const response = await api.get(`/api/prompts/${hash}`);
-
-    expect(response.status).toBe(200);
-    expect(response.body).toEqual({ data: [{ raw: 'hello', label: 'hello' }] });
-    expect(mockedGetPromptsForTestCasesHash).toHaveBeenCalledWith(hash);
-  });
-
-  it('rejects invalid prompt hash params', async () => {
-    const response = await api.get('/api/prompts/not-a-sha');
-
-    expect(response.status).toBe(400);
-    expect(response.body.error).toContain('sha256hash');
-  });
-
-  it('validates history query params and returns history DTOs', async () => {
-    mockedGetStandaloneEvals.mockResolvedValue([{ id: 'eval-1' }] as never);
-
-    const response = await api.get('/api/history?tagName=env&tagValue=prod');
-
-    expect(response.status).toBe(200);
-    expect(response.body).toEqual({ data: [{ id: 'eval-1' }] });
-    expect(mockedGetStandaloneEvals).toHaveBeenCalledWith({
-      tag: { key: 'env', value: 'prod' },
-      description: undefined,
-    });
-  });
-
-  it('parses prompt and dataset list response DTOs', async () => {
-    mockedGetPrompts.mockResolvedValue([{ raw: 'p', label: 'p' }] as never);
-    mockedGetTestCases.mockResolvedValue([{ vars: { q: 'hello' } }] as never);
-
-    const prompts = await api.get('/api/prompts');
-    const datasets = await api.get('/api/datasets');
-
-    expect(prompts.status).toBe(200);
-    expect(prompts.body).toEqual({ data: [{ raw: 'p', label: 'p' }] });
-    expect(datasets.status).toBe(200);
-    expect(datasets.body).toEqual({ data: [{ vars: { q: 'hello' } }] });
-  });
-
-  it('refreshes the prompt list route after invalidating the singleton cache', async () => {
-    mockedGetPrompts
-      .mockResolvedValueOnce([{ raw: 'first', label: 'first' }] as never)
-      .mockResolvedValueOnce([{ raw: 'second', label: 'second' }] as never);
-
-    const first = await api.get('/api/prompts');
-    promptCacheService.invalidate();
-    const second = await api.get('/api/prompts');
-
-    expect(first.status).toBe(200);
-    expect(first.body).toEqual({ data: [{ raw: 'first', label: 'first' }] });
-    expect(second.status).toBe(200);
-    expect(second.body).toEqual({ data: [{ raw: 'second', label: 'second' }] });
-    expect(mockedGetPrompts).toHaveBeenCalledTimes(2);
-  });
-
-  it('validates share-domain query params', async () => {
-    const response = await api.get('/api/results/share/check-domain');
-
-    expect(response.status).toBe(400);
+it('rejects missing share IDs before a lookup, including a literal undefined query value', async () => {
+  const find = vi.spyOn(Eval, 'findById');
+  for (const invalid of [
+    api.get(checkDomain),
+    api.get(checkDomain + '?id='),
+    api.get(checkDomain + '?id=undefined'),
+    api.post(share).send({}),
+  ]) {
+    const response = await invalid.expect(400);
     expect(response.body.error).toContain('id');
-    expect(mockedEval.findById).not.toHaveBeenCalled();
+  }
+  expect(find).not.toHaveBeenCalled();
+});
+
+it('uploads the selected evaluation to its saved host and returns the authenticated URL', async () => {
+  vi.stubEnv('PROMPTFOO_DISABLE_SHARING', 'false');
+  const domain = 'https://user:pass@view.example';
+  const upload = 'https://upload.example';
+  const selected = await save({ sharing: { appBaseUrl: domain, apiBaseUrl: upload } });
+  const response = { output: 'Selected answer' };
+  await selected.addResult(createEvaluateResult({ response }));
+  await save({ sharing: { appBaseUrl: 'https://other.example' } });
+  const check = () => api.get(checkDomain).query({ id: selected.id });
+  const fallback = 'https://fallback.example';
+  vi.stubEnv('PROMPTFOO_REMOTE_APP_BASE_URL', fallback);
+  const noView = await save({});
+  await api
+    .get(checkDomain)
+    .query({ id: noView.id })
+    .expect(200, { domain: fallback, isCloudEnabled: false });
+  await check().expect(200, { domain, isCloudEnabled: false });
+  vi.stubEnv('PROMPTFOO_REMOTE_APP_BASE_URL', undefined);
+  const send = vi
+    .spyOn(transport, 'fetchWithProxy')
+    .mockImplementation(async () => Response.json({ id: 'remote' }));
+  const find = vi.spyOn(Eval, 'findById');
+  await lookup(selected.id).expect(200, { url: domain + '/eval/remote' });
+  expect(find).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls.map(([url]) => url)).toEqual([
+    upload + '/api/eval',
+    upload + '/api/eval/remote/results',
+  ]);
+  expect(JSON.parse(String(send.mock.calls[1][1]?.body))).toMatchObject([{ response }]);
+  cloudConfig.setAppUrl('https://cloud.example');
+  cloudConfig.setApiKey('test-key');
+  await check().expect(200, { domain: 'https://cloud.example', isCloudEnabled: true });
+});
+
+it('allows bursts of share requests and distinguishes missing records from database failures', async () => {
+  const noEval = { error: 'Eval not found' };
+  const send = vi
+    .spyOn(transport, 'fetchWithProxy')
+    .mockRejectedValue(new Error('unexpected upload'));
+  for (let i = 0; i < 35; i++) {
+    await lookup('missing-' + i).expect(404, noEval);
+  }
+  await api.get(checkDomain + '?id=missing').expect(404, noEval);
+  vi.spyOn(Eval, 'findById').mockRejectedValue(new Error('sqlite: database is locked'));
+  await lookup('eval-1').expect(500, { error: 'Failed to load eval for share' });
+  expect(send).not.toHaveBeenCalled();
+});
+
+const generate = (body: object) => api.post('/api/dataset/generate').send(body);
+it('rejects empty or malformed dataset inputs before loading a model', async () => {
+  const load = vi
+    .spyOn(defaults, 'getDefaultProviders')
+    .mockRejectedValue(new Error('unexpected generation'));
+  for (const [field, body] of [
+    ['prompts', { prompts: [] }],
+    ['prompts', { prompts: 'Prompt' }],
+    ['prompts', { prompts: [null] }],
+    ['tests', { prompts: ['Prompt'], tests: [null] }],
+  ] as const) {
+    const response = await generate(body).expect(400);
+    expect(response.body.error).toContain(field);
+  }
+  expect(load).not.toHaveBeenCalled();
+});
+
+it('generates cases from prompt text with and without seed variables', async () => {
+  const results = Array.from({ length: 15 }, (_, i) => ({ q: 'generated ' + i }));
+  const model = createMockProvider();
+  const providers = await defaults.getDefaultProviders();
+  vi.spyOn(defaults, 'getDefaultProviders').mockResolvedValue({
+    ...providers,
+    synthesizeProvider: model,
   });
-
-  it('returns share-domain DTOs for valid evals', async () => {
-    mockedEval.findById.mockResolvedValue({ id: 'eval-1' } as never);
-    mockedDetermineShareDomain.mockReturnValue({ domain: 'https://app.promptfoo.dev' } as never);
-    mockedCloudConfig.isEnabled.mockReturnValue(true);
-
-    const response = await api.get('/api/results/share/check-domain?id=eval-1');
-
-    expect(response.status).toBe(200);
-    expect(response.body).toEqual({
-      domain: 'https://app.promptfoo.dev',
-      isCloudEnabled: true,
-    });
-  });
-
-  it('validates share request bodies and parses share responses', async () => {
-    mockedEval.findById.mockResolvedValue({ id: 'eval-1' } as never);
-    mockedCreateShareableUrl.mockResolvedValue('https://share.example/eval-1');
-
-    const invalid = await api.post('/api/results/share').send({});
-    const valid = await api.post('/api/results/share').send({ id: 'eval-1' });
-
-    expect(invalid.status).toBe(400);
-    expect(invalid.body.error).toContain('id');
-    expect(valid.status).toBe(200);
-    expect(valid.body).toEqual({ url: 'https://share.example/eval-1' });
-    // The share route intentionally avoids `readResult` because it converts
-    // load failures into `undefined`, which would collapse real DB errors into 404s.
-    expect(mockedReadResult).not.toHaveBeenCalled();
-  });
-
-  it('returns a 404 DTO when sharing a result whose eval row is missing', async () => {
-    mockedEval.findById.mockResolvedValue(null as never);
-
-    const response = await api.post('/api/results/share').send({ id: 'eval-1' });
-
-    expect(response.status).toBe(404);
-    expect(response.body).toEqual({ error: 'Eval not found' });
-    expect(mockedCreateShareableUrl).not.toHaveBeenCalled();
-    // Symmetric to the happy-path assertion above: the 404 branch must also
-    // never reach `readResult`. Otherwise a future refactor that reintroduces
-    // a `readResult` preflight only on the not-found path would silently
-    // resurrect the DB-error-as-404 regression.
-    expect(mockedReadResult).not.toHaveBeenCalled();
-  });
-
-  it('returns a 500 (not 404) when Eval.findById throws on a real DB error', async () => {
-    // This is the regression the PR fixes: pre-fix, `readResult` swallowed
-    // its own DB errors and returned undefined, which the route then
-    // classified as 404 "Eval not found". Routing the lookup through
-    // `Eval.findById` directly preserves the throw, and the route's
-    // try/catch funnels it through `sendError` for a structured 500.
-    mockedEval.findById.mockRejectedValueOnce(new Error('sqlite: database is locked'));
-
-    const response = await api.post('/api/results/share').send({ id: 'eval-1' });
-
-    expect(response.status).toBe(500);
-    expect(response.body).toEqual({ error: 'Failed to load eval for share' });
-    expect(mockedCreateShareableUrl).not.toHaveBeenCalled();
-  });
-
-  it('does not rate-limit share URL creation attempts', async () => {
-    mockedEval.findById.mockResolvedValue(null as never);
-
-    const attempts = 35;
-    for (let i = 0; i < attempts; i++) {
-      const response = await api.post('/api/results/share').send({ id: `eval-${i}` });
-      expect(response.status).toBe(404);
-      expect(response.body).toEqual({ error: 'Eval not found' });
+  const prompts = [
+    { raw: 'First {{q}}' },
+    { raw: 'Second {{q}}', label: 'custom-label', extra: 'kept' },
+  ];
+  for (const [body, inputs] of [
+    [{ prompts, tests: [{ vars: { q: 'existing question' } }] }, ['First {{q}}', 'Second {{q}}']],
+    [{ prompts: ['Only {{q}}'] }, ['Only {{q}}']],
+  ] as const) {
+    model.callApi
+      .mockResolvedValueOnce({ output: { personas: ['Reviewer'] } })
+      .mockResolvedValueOnce({ output: { vars: results } });
+    await generate(body).expect(200, { results });
+    const prompt = model.callApi.mock.lastCall![0];
+    expect(prompt.includes('existing question')).toBe('tests' in body);
+    for (const input of inputs) {
+      expect(prompt).toContain(input);
     }
+  }
+});
 
-    expect(mockedEval.findById).toHaveBeenCalledTimes(attempts);
+const record = (event: string, properties?: object) =>
+  api.post('/api/telemetry').send({ event, properties });
+it('records telemetry primitives and arrays, rejecting unknown events and nested objects', async () => {
+  const spy = vi.spyOn(telemetry, 'record').mockImplementation(() => {});
+  const invalid = await record('not-real').expect(400);
+  expect(invalid.body.error).toContain('event');
+  const nested = await record('webui_action', { nested: { k: 'v' } }).expect(400);
+  expect(nested.body.error).toContain('properties');
+  expect(spy).not.toHaveBeenCalled();
+  const properties = { text: 'hi', count: 3, flag: true, tags: ['a', 'b'] };
+  await record('webui_action', properties).expect(200, { success: true });
+  expect(spy).toHaveBeenCalledWith('webui_action', properties);
+});
+
+it('reports a telemetry failure to the client', async () => {
+  vi.spyOn(telemetry, 'record').mockImplementation(() => {
+    throw new Error('posthog down');
   });
-
-  it('validates dataset generation request bodies', async () => {
-    mockedSynthesizeFromTestSuite.mockResolvedValue([{ vars: { q: 'generated' } }] as never);
-
-    const emptyPrompts = await api.post('/api/dataset/generate').send({ prompts: [], tests: [] });
-    const invalidPrompt = await api
-      .post('/api/dataset/generate')
-      .send({ prompts: [null], tests: [] });
-    const invalidTest = await api
-      .post('/api/dataset/generate')
-      .send({ prompts: ['Prompt'], tests: [null] });
-    const promptOnly = await api.post('/api/dataset/generate').send({ prompts: ['Prompt'] });
-    const valid = await api
-      .post('/api/dataset/generate')
-      .send({ prompts: ['Prompt'], tests: [{ vars: { q: 'seed' } }] });
-
-    expect(emptyPrompts.status).toBe(400);
-    expect(emptyPrompts.body.error).toContain('prompts');
-    expect(invalidPrompt.status).toBe(400);
-    expect(invalidPrompt.body.error).toContain('prompts');
-    expect(invalidTest.status).toBe(400);
-    expect(invalidTest.body.error).toContain('tests');
-    expect(promptOnly.status).toBe(200);
-    expect(promptOnly.body).toEqual({ results: [{ vars: { q: 'generated' } }] });
-    expect(valid.status).toBe(200);
-    expect(valid.body).toEqual({ results: [{ vars: { q: 'generated' } }] });
-    expect(mockedSynthesizeFromTestSuite).toHaveBeenNthCalledWith(
-      1,
-      {
-        prompts: [{ raw: 'Prompt', label: 'Prompt' }],
-        tests: [],
-        providers: [],
-      },
-      {},
-    );
-    expect(mockedSynthesizeFromTestSuite).toHaveBeenNthCalledWith(
-      2,
-      {
-        prompts: [{ raw: 'Prompt', label: 'Prompt' }],
-        tests: [{ vars: { q: 'seed' } }],
-        providers: [],
-      },
-      {},
-    );
+  await record('webui_api', { route: '/api/results' }).expect(500, {
+    error: 'Failed to process telemetry request',
   });
+});
 
-  it('validates telemetry request bodies and parses success DTOs', async () => {
-    mockedTelemetry.record.mockReturnValue(undefined);
-
-    const invalid = await api.post('/api/telemetry').send({ event: 'not-real' });
-    const valid = await api
-      .post('/api/telemetry')
-      .send({ event: 'webui_api', properties: { route: '/api/results' } });
-
-    expect(invalid.status).toBe(400);
-    expect(invalid.body.error).toContain('event');
-    expect(valid.status).toBe(200);
-    expect(valid.body).toEqual({ success: true });
-    expect(mockedTelemetry.record).toHaveBeenCalledWith('webui_api', { route: '/api/results' });
-  });
-
-  it('accepts the full telemetry property value matrix and rejects nested objects', async () => {
-    mockedTelemetry.record.mockReturnValue(undefined);
-
-    const matrix = await api.post('/api/telemetry').send({
-      event: 'webui_action',
-      properties: {
-        text: 'hi',
-        count: 3,
-        flag: true,
-        tags: ['a', 'b'],
-      },
-    });
-    const nested = await api
-      .post('/api/telemetry')
-      .send({ event: 'webui_action', properties: { nested: { k: 'v' } } });
-
-    expect(matrix.status).toBe(200);
-    expect(matrix.body).toEqual({ success: true });
-    expect(mockedTelemetry.record).toHaveBeenCalledWith('webui_action', {
-      text: 'hi',
-      count: 3,
-      flag: true,
-      tags: ['a', 'b'],
-    });
-
-    expect(nested.status).toBe(400);
-    expect(nested.body.error).toContain('properties');
-  });
-
-  it('returns a 500 DTO when telemetry recording throws', async () => {
-    mockedTelemetry.record.mockImplementation(() => {
-      throw new Error('posthog down');
-    });
-
-    const response = await api
-      .post('/api/telemetry')
-      .send({ event: 'webui_api', properties: { route: '/api/results' } });
-
-    expect(response.status).toBe(500);
-    expect(response.body).toEqual({ error: 'Failed to process telemetry request' });
-  });
-
-  it('returns the static health DTO without schema-parsing the response', async () => {
-    const response = await api.get('/health');
-
-    expect(response.status).toBe(200);
-    expect(response.body).toHaveProperty('status', 'OK');
-    expect(typeof response.body.version).toBe('string');
-    expect(response.body.version.length).toBeGreaterThan(0);
-  });
-
-  it('coerces includeProviders only for "true"/true; everything else resolves to false', async () => {
-    mockedGetEvalSummaries.mockResolvedValue([]);
-
-    const cases: { query: string; expected: boolean }[] = [
-      { query: '?includeProviders=true', expected: true },
-      { query: '?includeProviders=false', expected: false },
-      { query: '?includeProviders=1', expected: false },
-      { query: '?includeProviders=yes', expected: false },
-      { query: '', expected: false },
-    ];
-
-    for (const { query, expected } of cases) {
-      mockedGetEvalSummaries.mockClear();
-      const response = await api.get(`/api/results${query}`);
-      expect(response.status).toBe(200);
-      expect(mockedGetEvalSummaries).toHaveBeenCalledWith(undefined, undefined, expected);
-    }
-  });
-
-  it('rejects the literal string "undefined" on share check-domain', async () => {
-    const response = await api.get('/api/results/share/check-domain?id=undefined');
-
-    expect(response.status).toBe(400);
-    expect(response.body.error).toContain('id');
-    expect(mockedEval.findById).not.toHaveBeenCalled();
-  });
-
-  it('returns 404 from share check-domain when the eval is missing', async () => {
-    mockedEval.findById.mockResolvedValue(null as never);
-
-    const response = await api.get('/api/results/share/check-domain?id=eval-1');
-
-    expect(response.status).toBe(404);
-    expect(response.body).toEqual({ error: 'Eval not found' });
-    expect(mockedDetermineShareDomain).not.toHaveBeenCalled();
-  });
-
-  it('normalizes object-form prompts in dataset generation', async () => {
-    mockedSynthesizeFromTestSuite.mockResolvedValue([{ vars: { q: 'generated' } }] as never);
-
-    const labelMissing = await api.post('/api/dataset/generate').send({
-      prompts: [{ raw: 'P1' }],
-      tests: [],
-    });
-    const labelPresent = await api.post('/api/dataset/generate').send({
-      prompts: [{ raw: 'P2', label: 'custom-label', extra: 'kept' }],
-      tests: [],
-    });
-
-    expect(labelMissing.status).toBe(200);
-    expect(labelPresent.status).toBe(200);
-    expect(mockedSynthesizeFromTestSuite).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        prompts: [{ raw: 'P1', label: 'P1' }],
-      }),
-      {},
-    );
-    expect(mockedSynthesizeFromTestSuite).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        prompts: [{ raw: 'P2', label: 'custom-label', extra: 'kept' }],
-      }),
-      {},
-    );
-  });
-
-  it('imports server DTO schemas without mutating the user config directory', () => {
-    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-server-dto-import-'));
-    const importProbe = `
+it('imports server DTO schemas without mutating the user config directory', () => {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-server-dto-import-'));
+  const importProbe = `
       await import('./src/types/api/server.ts');
       await import('./src/telemetryEvents.ts');
     `;
 
-    try {
-      const result = spawnSync(process.execPath, ['--import', 'tsx', '-e', importProbe], {
-        cwd: path.resolve(__dirname, '../../..'),
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          PROMPTFOO_CONFIG_DIR: configDir,
-          PROMPTFOO_DISABLE_TELEMETRY: 'true',
-        },
-      });
+  try {
+    const result = spawnSync(process.execPath, ['--import', 'tsx', '-e', importProbe], {
+      cwd: path.resolve(__dirname, '../../..'),
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PROMPTFOO_CONFIG_DIR: configDir,
+        PROMPTFOO_DISABLE_TELEMETRY: 'true',
+      },
+    });
 
-      expect(result.status, result.stderr || result.stdout).toBe(0);
-      expect(fs.readdirSync(configDir)).toEqual([]);
-    } finally {
-      fs.rmSync(configDir, { recursive: true, force: true });
-    }
-  });
+    expect(result.status, result.stderr || result.stdout).toBe(0);
+    expect(fs.readdirSync(configDir)).toEqual([]);
+  } finally {
+    fs.rmSync(configDir, { recursive: true, force: true });
+  }
 });
