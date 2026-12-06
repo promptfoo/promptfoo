@@ -62,10 +62,6 @@ export const createAnthropicEnvOptions = () => ({
   env: { ANTHROPIC_API_KEY: 'test-api-key' },
 });
 
-export const createTestOutput = (output = 'Test output') => ({
-  output,
-});
-
 export const createResponseMessage = (text: string) => ({
   type: 'message',
   role: 'assistant',

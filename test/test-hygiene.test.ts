@@ -131,7 +131,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'providers/google/live.test.ts',
   'providers/index.test.ts',
   'providers/registry.test.ts',
-  'node/testProvider.test.ts',
 ]);
 
 const hoistedMockPattern = /\bvi\.hoisted\s*\(/;
