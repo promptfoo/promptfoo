@@ -2,10 +2,14 @@ import { createTokenOutput } from '../factories/literalFixtures';
 
 import './setup';
 
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { randomUUID } from 'crypto';
 
 import { expect, it, vi } from 'vitest';
 import { evaluate } from '../../src/evaluator';
+import { markRuntimeVar } from '../../src/evaluatorHelpers';
 import Eval from '../../src/models/eval';
 import { type ApiProvider, type TestSuite } from '../../src/types/index';
 import { mockApiProvider, toPrompt } from './helpers';
@@ -512,5 +516,40 @@ describeEvaluator('evaluator transforms', () => {
 
     // Verify the prompt was rendered with all variables
     expect(summary.results[0].prompt.raw).toBe('Test prompt foo bar BAR');
+  });
+
+  it('keeps a register opaque through the input transform', async () => {
+    // `transformVars` runs before the eval state is cloned and hands back JSON,
+    // so the identity-based register tag is gone by the time the clone happens.
+    // A model-written `file://` string then looks like an ordinary source.
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-input-transform-'));
+    try {
+      const secretBody = 'SECRET BODY';
+      const secretPath = path.join(tempDir, 'secret.txt');
+      fs.writeFileSync(secretPath, secretBody, 'utf8');
+      const fileUrl = `file://${secretPath}`;
+
+      const testSuite: TestSuite = {
+        providers: [mockApiProvider],
+        prompts: [toPrompt('Data: {{ _saved.result }}')],
+        tests: [
+          {
+            vars: { _saved: markRuntimeVar({ result: fileUrl }) },
+            options: { transformVars: 'JSON.parse(JSON.stringify(vars))' },
+          },
+        ],
+      };
+
+      const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
+      await evaluate(testSuite, evalRecord, {});
+      const summary = await evalRecord.toEvaluateSummary();
+
+      const promptSent = vi.mocked(mockApiProvider.callApi).mock.calls[0][0];
+      expect(promptSent).toContain(fileUrl);
+      expect(promptSent).not.toContain(secretBody);
+      expect(summary.stats.successes).toBe(1);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });
