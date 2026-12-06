@@ -713,6 +713,24 @@ describe('GoogleAuthManager', () => {
   });
 
   describe('hasDefaultCredentials', () => {
+    it('probes the credential file of the active scope and honors empty overrides', async () => {
+      const getClient = vi
+        .spyOn(GoogleAuthManager, 'getOAuthClient')
+        .mockRejectedValueOnce(new Error('missing file'))
+        .mockResolvedValue({ client: {}, projectId: 'scoped-project' });
+
+      const probe = (file: string) =>
+        GoogleAuthManager.hasDefaultCredentials({ GOOGLE_APPLICATION_CREDENTIALS: file });
+      await expect(probe('missing.json')).resolves.toBe(false);
+      await expect(probe('scoped.json')).resolves.toBe(true);
+      await expect(probe('')).resolves.toBe(false);
+      expect(getClient.mock.calls).toEqual([
+        [{ keyFilename: 'missing.json' }],
+        [{ keyFilename: 'scoped.json' }],
+      ]);
+      getClient.mockRestore();
+    });
+
     it('should cache successful default credential probes', async () => {
       const getOAuthClientSpy = vi
         .spyOn(GoogleAuthManager, 'getOAuthClient')

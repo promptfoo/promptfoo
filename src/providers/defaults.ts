@@ -1,14 +1,15 @@
-import { getEnvString } from '../envars';
+import { type EnvVarKey, getEnvString } from '../envars';
 import logger from '../logger';
 import { getAnthropicProviders } from './anthropic/defaults';
 import { AzureChatCompletionProvider } from './azure/chat';
 import { AzureEmbeddingProvider } from './azure/embedding';
 import { AzureModerationProvider } from './azure/moderation';
 import { resolveProviderApiKey } from './credentials';
-import { AIStudioEmbeddingProvider, getGoogleAiStudioProviders } from './google/ai.studio';
+import { getGoogleAiStudioEmbeddingProvider, getGoogleAiStudioProviders } from './google/ai.studio';
+import { AI_STUDIO_API_KEYS } from './google/auth';
 import { hasGoogleDefaultCredentials } from './google/util';
 import { getGoogleVertexEmbeddingProvider, getGoogleVertexProviders } from './google/vertex';
-import { MistralEmbeddingProvider as MistralEmbeddingApiProvider } from './mistral';
+import { MistralEmbeddingProvider } from './mistral';
 import { getMistralProviders } from './mistral/defaults';
 import { getCodexDefaultProviders, hasCodexDefaultCredentials } from './openai/codexDefaults';
 import { getOpenAiProviders } from './openai/defaults';
@@ -26,103 +27,55 @@ const COMPLETION_PROVIDERS: (keyof DefaultProviders)[] = [
   'synthesizeProvider',
 ];
 
-const EMBEDDING_PROVIDERS: (keyof DefaultProviders)[] = ['embeddingProvider'];
-
 let defaultCompletionProvider: ApiProvider;
 let defaultEmbeddingProvider: ApiProvider;
 
-async function getEmbeddingProviderForAzureDefaults(env?: EnvOverrides): Promise<ApiProvider> {
-  if (defaultEmbeddingProvider) {
-    return defaultEmbeddingProvider;
-  }
+function getDefaultCredentials(env?: EnvOverrides) {
+  const hasKey = (...keys: string[]) => Boolean(resolveProviderApiKey(undefined, env, keys));
+  const setting = (key: EnvVarKey) => env?.[key] ?? getEnvString(key);
+  const hasAzure =
+    hasKey('AZURE_API_KEY', 'AZURE_OPENAI_API_KEY') ||
+    (setting('AZURE_CLIENT_ID') && setting('AZURE_CLIENT_SECRET') && setting('AZURE_TENANT_ID'));
+  let adc: Promise<boolean> | undefined;
+  return {
+    hasAdc: () => (adc ??= hasGoogleDefaultCredentials(env)),
+    openAi: hasKey('OPENAI_API_KEY'),
+    azureText:
+      hasAzure && setting('AZURE_DEPLOYMENT_NAME') && setting('AZURE_OPENAI_DEPLOYMENT_NAME'),
+    azureEmbedding: hasAzure && setting('AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME'),
+    azureModeration: setting('AZURE_CONTENT_SAFETY_ENDPOINT'),
+    anthropic: hasKey('ANTHROPIC_API_KEY'),
+    aiStudio: hasKey(...AI_STUDIO_API_KEYS),
+    vertexExpress: hasKey('VERTEX_API_KEY'),
+    mistral: hasKey('MISTRAL_API_KEY'),
+    xAI: hasKey('XAI_API_KEY'),
+    voyage: hasKey('VOYAGE_API_KEY'),
+  };
+}
 
-  const embeddingDeploymentName =
-    env?.AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME ??
-    getEnvString('AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME');
-  if (embeddingDeploymentName) {
-    return new AzureEmbeddingProvider(embeddingDeploymentName, { env });
+/** Pick an alternative when the text provider has no native embedding deployment. */
+async function getEmbeddingFallback(
+  env: EnvOverrides | undefined,
+  credentials: ReturnType<typeof getDefaultCredentials>,
+  needsEmbeddings: boolean,
+) {
+  if (credentials.azureEmbedding) {
+    return new AzureEmbeddingProvider(credentials.azureEmbedding, { env });
   }
-
-  // A chat deployment is not an embedding deployment. Prefer configured embedding
-  // API credentials before probing ADC, without changing Azure's chat selection.
-  if (resolveProviderApiKey(undefined, env, ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'PALM_API_KEY'])) {
-    return new AIStudioEmbeddingProvider('gemini-embedding-001', { env });
+  if (credentials.aiStudio) {
+    return getGoogleAiStudioEmbeddingProvider(env);
   }
-  if (resolveProviderApiKey(undefined, env, ['MISTRAL_API_KEY'])) {
-    return new MistralEmbeddingApiProvider({ env });
+  if (credentials.mistral) {
+    return new MistralEmbeddingProvider({ env });
   }
-  if (resolveProviderApiKey(undefined, env, ['VOYAGE_API_KEY'])) {
+  if (credentials.voyage) {
     return new VoyageEmbeddingProvider('voyage-3.5', {}, env);
   }
-  if (await hasGoogleDefaultCredentials()) {
+  // Preserve Azure's ADC fallback. Other text-only consumers can skip the probe.
+  if ((needsEmbeddings || credentials.azureText) && (await credentials.hasAdc())) {
     return getGoogleVertexEmbeddingProvider(env);
   }
-  return getOpenAiProviders(env).embeddingProvider;
-}
-
-interface DefaultProviderPreferences {
-  preferAnthropic: boolean;
-  preferAzure: boolean;
-  useCodexDefaults: boolean;
-  useGoogleAiStudioDefaults: boolean;
-  useGoogleVertexDefaults: boolean;
-  useMistralDefaults: boolean;
-  useXAIDefaults: boolean;
-}
-
-async function getDefaultProviderPreferences(
-  env?: EnvOverrides,
-): Promise<DefaultProviderPreferences> {
-  const hasAnthropicCredentials = Boolean(
-    resolveProviderApiKey(undefined, env, ['ANTHROPIC_API_KEY']),
-  );
-  const hasOpenAiCredentials = Boolean(resolveProviderApiKey(undefined, env, ['OPENAI_API_KEY']));
-  const hasGoogleAiStudioCredentials = Boolean(
-    resolveProviderApiKey(undefined, env, ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'PALM_API_KEY']),
-  );
-  const hasAzureApiKey = resolveProviderApiKey(undefined, env, [
-    'AZURE_API_KEY',
-    'AZURE_OPENAI_API_KEY',
-  ]);
-  const hasAzureClientCreds =
-    (env?.AZURE_CLIENT_ID ?? getEnvString('AZURE_CLIENT_ID')) &&
-    (env?.AZURE_CLIENT_SECRET ?? getEnvString('AZURE_CLIENT_SECRET')) &&
-    (env?.AZURE_TENANT_ID ?? getEnvString('AZURE_TENANT_ID'));
-  const hasMistralCredentials = Boolean(resolveProviderApiKey(undefined, env, ['MISTRAL_API_KEY']));
-  const hasXAICredentials = Boolean(resolveProviderApiKey(undefined, env, ['XAI_API_KEY']));
-
-  const preferAzure = Boolean(
-    !hasOpenAiCredentials &&
-      (hasAzureApiKey || hasAzureClientCreds) &&
-      (env?.AZURE_DEPLOYMENT_NAME ?? getEnvString('AZURE_DEPLOYMENT_NAME')) &&
-      (env?.AZURE_OPENAI_DEPLOYMENT_NAME ?? getEnvString('AZURE_OPENAI_DEPLOYMENT_NAME')),
-  );
-  const preferAnthropic = !hasOpenAiCredentials && hasAnthropicCredentials;
-  const shouldUseFallbackDefaults =
-    !preferAzure &&
-    !hasOpenAiCredentials &&
-    !hasAnthropicCredentials &&
-    !hasGoogleAiStudioCredentials;
-  const useGoogleVertexDefaults = shouldUseFallbackDefaults
-    ? await hasGoogleDefaultCredentials()
-    : false;
-  const useNonGoogleFallbackDefaults = shouldUseFallbackDefaults && !useGoogleVertexDefaults;
-  const hasCodexCredentials =
-    useNonGoogleFallbackDefaults &&
-    !hasMistralCredentials &&
-    !hasXAICredentials &&
-    hasCodexDefaultCredentials(env);
-
-  return {
-    preferAnthropic,
-    preferAzure,
-    useCodexDefaults: hasCodexCredentials,
-    useGoogleAiStudioDefaults:
-      !hasOpenAiCredentials && !hasAnthropicCredentials && hasGoogleAiStudioCredentials,
-    useGoogleVertexDefaults,
-    useMistralDefaults: useNonGoogleFallbackDefaults && hasMistralCredentials,
-    useXAIDefaults: useNonGoogleFallbackDefaults && !hasMistralCredentials && hasXAICredentials,
-  };
+  return undefined;
 }
 
 /**
@@ -137,123 +90,81 @@ export async function setDefaultEmbeddingProviders(provider: ApiProvider) {
   defaultEmbeddingProvider = provider;
 }
 
-export async function getDefaultProviders(env?: EnvOverrides): Promise<DefaultProviders> {
-  const {
-    preferAnthropic,
-    preferAzure,
-    useCodexDefaults,
-    useGoogleAiStudioDefaults,
-    useGoogleVertexDefaults,
-    useMistralDefaults,
-    useXAIDefaults,
-  } = await getDefaultProviderPreferences(env);
+type TextProviders = Omit<DefaultProviders, 'moderationProvider' | 'embeddingProvider'> & {
+  embeddingProvider?: ApiProvider;
+};
 
-  const openAiProviders = getOpenAiProviders(env);
-
-  let providers: Pick<DefaultProviders, keyof DefaultProviders>;
-
-  if (preferAzure) {
-    logger.debug('Using Azure OpenAI default providers');
-    const deploymentName =
-      env?.AZURE_OPENAI_DEPLOYMENT_NAME ?? getEnvString('AZURE_OPENAI_DEPLOYMENT_NAME');
-    if (!deploymentName) {
-      throw new Error('AZURE_OPENAI_DEPLOYMENT_NAME must be set when using Azure OpenAI');
-    }
+async function getTextProviders(
+  env: EnvOverrides | undefined,
+  credentials: ReturnType<typeof getDefaultCredentials>,
+  openAi: TextProviders,
+): Promise<TextProviders> {
+  if (credentials.openAi) {
+    return openAi;
+  }
+  if (credentials.azureText) {
+    const deploymentName = credentials.azureText;
 
     const azureProvider = new AzureChatCompletionProvider(deploymentName, { env });
 
-    providers = {
-      embeddingProvider: await getEmbeddingProviderForAzureDefaults(env),
+    return {
       gradingJsonProvider: azureProvider,
       gradingProvider: azureProvider,
-      moderationProvider: openAiProviders.moderationProvider,
       suggestionsProvider: azureProvider,
       synthesizeProvider: azureProvider,
-      // Azure doesn't have web search by default
-    };
-  } else if (preferAnthropic) {
-    logger.debug('Using Anthropic default providers');
-    const anthropicProviders = getAnthropicProviders(env);
-
-    providers = {
-      embeddingProvider: openAiProviders.embeddingProvider, // TODO(ian): Voyager instead?
-      gradingJsonProvider: anthropicProviders.gradingJsonProvider,
-      gradingProvider: anthropicProviders.gradingProvider,
-      llmRubricProvider: anthropicProviders.llmRubricProvider,
-      moderationProvider: openAiProviders.moderationProvider,
-      suggestionsProvider: anthropicProviders.suggestionsProvider,
-      synthesizeProvider: anthropicProviders.synthesizeProvider,
-      webSearchProvider: anthropicProviders.webSearchProvider,
-    };
-  } else if (useGoogleAiStudioDefaults) {
-    logger.debug('Using Google AI Studio default providers');
-    providers = {
-      embeddingProvider: getGoogleVertexEmbeddingProvider(env), // AI Studio supports embeddings via google:embedding:*, but Vertex is the richer default
-      moderationProvider: openAiProviders.moderationProvider,
-      ...getGoogleAiStudioProviders(env),
-    };
-  } else if (useGoogleVertexDefaults) {
-    logger.debug('Using Google Vertex default providers');
-    providers = {
-      moderationProvider: openAiProviders.moderationProvider,
-      ...getGoogleVertexProviders(env),
-    };
-  } else if (useMistralDefaults) {
-    logger.debug('Using Mistral default providers');
-    const mistralProviders = getMistralProviders(env);
-    providers = {
-      embeddingProvider: mistralProviders.embeddingProvider,
-      gradingJsonProvider: mistralProviders.gradingJsonProvider,
-      gradingProvider: mistralProviders.gradingProvider,
-      moderationProvider: openAiProviders.moderationProvider,
-      suggestionsProvider: mistralProviders.suggestionsProvider,
-      synthesizeProvider: mistralProviders.synthesizeProvider,
-      // Mistral doesn't have web search
-    };
-  } else if (useXAIDefaults) {
-    logger.debug('Using xAI default providers');
-    providers = {
-      embeddingProvider: openAiProviders.embeddingProvider, // xAI doesn't expose an embeddings API
-      moderationProvider: openAiProviders.moderationProvider, // xAI doesn't expose a moderation API
-      ...getXAIProviders(env),
-    };
-  } else if (useCodexDefaults) {
-    logger.debug('Using Codex SDK default providers from ChatGPT/Codex credentials');
-    providers = {
-      embeddingProvider: openAiProviders.embeddingProvider,
-      moderationProvider: openAiProviders.moderationProvider,
-      ...getCodexDefaultProviders(env),
-    };
-  } else {
-    logger.debug('Using OpenAI default providers');
-
-    providers = {
-      embeddingProvider: openAiProviders.embeddingProvider,
-      gradingJsonProvider: openAiProviders.gradingJsonProvider,
-      gradingProvider: openAiProviders.gradingProvider,
-      moderationProvider: openAiProviders.moderationProvider,
-      suggestionsProvider: openAiProviders.suggestionsProvider,
-      synthesizeProvider: openAiProviders.gradingJsonProvider,
-      webSearchProvider: openAiProviders.webSearchProvider,
     };
   }
-
-  // If Azure Content Safety endpoint is available, use it for moderation
-  if (env?.AZURE_CONTENT_SAFETY_ENDPOINT ?? getEnvString('AZURE_CONTENT_SAFETY_ENDPOINT')) {
-    providers.moderationProvider = new AzureModerationProvider('text-content-safety', { env });
+  if (credentials.anthropic) {
+    return getAnthropicProviders(env);
   }
+  if (credentials.aiStudio) {
+    return getGoogleAiStudioProviders(env);
+  }
+  if (credentials.vertexExpress || (await credentials.hasAdc())) {
+    const vertex = getGoogleVertexProviders(env);
+    // Vertex embeddings require OAuth even when text uses an Express key.
+    return credentials.vertexExpress ? { ...vertex, embeddingProvider: undefined } : vertex;
+  }
+  if (credentials.mistral) {
+    return getMistralProviders(env);
+  }
+  if (credentials.xAI) {
+    return getXAIProviders(env);
+  }
+  if (hasCodexDefaultCredentials(env)) {
+    return getCodexDefaultProviders(env);
+  }
+  return { ...openAi, embeddingProvider: undefined };
+}
+
+export async function getDefaultProviders(
+  env?: EnvOverrides,
+  { needsEmbeddings = false }: { needsEmbeddings?: boolean } = {},
+): Promise<DefaultProviders> {
+  const credentials = getDefaultCredentials(env);
+  const openAi = getOpenAiProviders(env);
+  const providers = await getTextProviders(env, credentials, {
+    ...openAi,
+    synthesizeProvider: openAi.gradingJsonProvider,
+  });
+  logger.debug(`Using ${providers.gradingProvider.id()} for default grading`);
+
+  const embeddingProvider =
+    defaultEmbeddingProvider ??
+    providers.embeddingProvider ??
+    (await getEmbeddingFallback(env, credentials, needsEmbeddings)) ??
+    openAi.embeddingProvider;
+  const moderationProvider = credentials.azureModeration
+    ? new AzureModerationProvider('text-content-safety', { env })
+    : openAi.moderationProvider;
+  const defaults: DefaultProviders = { ...providers, embeddingProvider, moderationProvider };
 
   if (defaultCompletionProvider) {
     logger.debug(`Overriding default completion provider: ${defaultCompletionProvider.id()}`);
     COMPLETION_PROVIDERS.forEach((provider) => {
-      providers[provider] = defaultCompletionProvider;
+      defaults[provider] = defaultCompletionProvider;
     });
   }
 
-  if (defaultEmbeddingProvider) {
-    EMBEDDING_PROVIDERS.forEach((provider) => {
-      providers[provider] = defaultEmbeddingProvider;
-    });
-  }
-  return providers;
+  return defaults;
 }
