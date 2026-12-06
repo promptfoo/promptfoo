@@ -4,7 +4,7 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { validateFilePath } from '../../../../src/commands/mcp/lib/security';
 import { registerGenerateDatasetTool } from '../../../../src/commands/mcp/tools/generateDataset';
