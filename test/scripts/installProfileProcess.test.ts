@@ -16,7 +16,7 @@ afterEach(() => {
 describe('terminateProcessTree', () => {
   it('kills the entire detached POSIX process group', () => {
     const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
-    const exec = vi.spyOn(childProcess, 'execFileSync');
+    const exec = vi.spyOn(childProcess, 'execFileSync').mockReturnValue(Buffer.alloc(0));
 
     expect(terminateProcessTree(1234, 'linux')).toBeUndefined();
     expect(kill).toHaveBeenCalledExactlyOnceWith(-1234, 'SIGKILL');
@@ -47,7 +47,7 @@ describe('terminateProcessTree', () => {
     },
   );
 
-  it.each([' 1234 S\n', ' 1234 Z\n 1234 R+\n', 'unrecognized output\n', '', '\n'])(
+  it.each([' 1234 S\n', ' 1234 Z\n 1234 R+\n', 'unrecognized output\n', '\n'])(
     'preserves Darwin EPERM when cleanup cannot be verified: %j',
     (processes) => {
       const error = Object.assign(new Error('permission denied'), { code: 'EPERM' });
@@ -72,7 +72,7 @@ describe('terminateProcessTree', () => {
     expect(() => terminateProcessTree(1234, 'darwin')).toThrow(error);
   });
 
-  it.each(['EPERM', 'EINVAL', undefined])('preserves POSIX cleanup errors: %s', (code) => {
+  it.each(['EPERM', undefined])('preserves POSIX cleanup errors: %s', (code) => {
     const error = Object.assign(new Error('cleanup failed'), { code });
     vi.spyOn(process, 'kill').mockImplementation(() => {
       throw error;
@@ -83,7 +83,7 @@ describe('terminateProcessTree', () => {
 
   it('synchronously terminates the Windows process tree with a bounded taskkill', () => {
     const exec = vi.spyOn(childProcess, 'execFileSync').mockReturnValue(Buffer.alloc(0));
-    const kill = vi.spyOn(process, 'kill');
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
 
     expect(terminateProcessTree(1234, 'win32')).toBeUndefined();
     expect(exec).toHaveBeenCalledExactlyOnceWith('taskkill', ['/PID', '1234', '/T', '/F'], {

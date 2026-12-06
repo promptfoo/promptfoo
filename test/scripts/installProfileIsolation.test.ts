@@ -26,35 +26,20 @@ describe('assertIsolatedConsumerRoot', () => {
     return result;
   }
 
-  it('accepts a fresh external temporary consumer despite checkout dependencies', () => {
-    const consumer = directory('consumer');
-    directory('checkout/node_modules');
-
-    expect(() => assertIsolatedConsumerRoot(consumer, checkout)).not.toThrow();
-  });
-
-  it('rejects the checkout itself', () => {
-    expect(() => assertIsolatedConsumerRoot(checkout, checkout)).toThrow('outside the checkout');
-  });
-
-  it('rejects a TMPDIR nested in the checkout with ancestor dependencies', () => {
-    const consumer = directory('checkout/tmp/consumer');
-    directory('checkout/node_modules');
-
-    expect(() => assertIsolatedConsumerRoot(consumer, checkout)).toThrow('outside the checkout');
-  });
-
-  it('rejects descendants of the checkout even without installed dependencies', () => {
-    const consumer = directory('checkout/tmp/consumer');
-
-    expect(() => assertIsolatedConsumerRoot(consumer, checkout)).toThrow('outside the checkout');
-  });
-
-  it('accepts a sibling sharing the checkout name prefix', () => {
+  it('accepts an installed consumer in a sibling directory sharing the checkout prefix', () => {
     const consumer = directory('checkout-consumer');
-
+    directory('checkout-consumer/node_modules');
+    directory('checkout/node_modules');
     expect(() => assertIsolatedConsumerRoot(consumer, checkout)).not.toThrow();
   });
+
+  it.each(['checkout', 'checkout/tmp/consumer'])(
+    'rejects %s even without a checkout installation',
+    (relative) => {
+      const consumer = directory(relative);
+      expect(() => assertIsolatedConsumerRoot(consumer, checkout)).toThrow('outside the checkout');
+    },
+  );
 
   it('rejects an external ancestor installation beyond the immediate parent', () => {
     const consumer = directory('external/tmp/nested/consumer');
@@ -84,22 +69,13 @@ describe('assertIsolatedConsumerRoot', () => {
     );
   });
 
-  it('resolves a symlinked consumer path before checking checkout containment', () => {
-    const actualConsumer = directory('checkout/tmp/consumer');
+  it('checks containment using both canonical paths', () => {
+    const nested = directory('checkout/tmp/consumer');
     const alias = path.join(temporaryRoot, 'external-alias');
-    fs.symlinkSync(actualConsumer, alias, 'dir');
-
-    expect(() => assertIsolatedConsumerRoot(alias, checkout)).toThrow('outside the checkout');
-  });
-
-  it('resolves a symlinked checkout path before checking containment', () => {
-    const consumer = directory('checkout/tmp/consumer');
     const checkoutAlias = path.join(temporaryRoot, 'checkout-alias');
+    fs.symlinkSync(nested, alias, 'dir');
     fs.symlinkSync(checkout, checkoutAlias, 'dir');
-
-    expect(() => assertIsolatedConsumerRoot(consumer, checkoutAlias)).toThrow(
-      'outside the checkout',
-    );
+    expect(() => assertIsolatedConsumerRoot(alias, checkoutAlias)).toThrow('outside the checkout');
   });
 
   it('checks the real ancestors of a symlinked consumer outside the checkout', () => {
@@ -111,13 +87,6 @@ describe('assertIsolatedConsumerRoot', () => {
     expect(() => assertIsolatedConsumerRoot(alias, checkout)).toThrow(
       'ancestor node_modules entry',
     );
-  });
-
-  it('allows the measured consumer installation itself', () => {
-    const consumer = directory('consumer');
-    directory('consumer/node_modules');
-
-    expect(() => assertIsolatedConsumerRoot(consumer, checkout)).not.toThrow();
   });
 
   it('rejects a consumer path that has not been created', () => {

@@ -20,25 +20,32 @@ const sample = (elapsedMs: number, code: number | null = 0, timedOut = false) =>
   iteration: 0,
 });
 
-const output = (overrides = {}) => ({
-  results: {
-    results: [
-      {
-        success: true,
-        score: 1,
-        failureReason: 0,
-        gradingResult: {
-          pass: true,
-          componentResults: [
-            { pass: true, assertion: { type: 'equals', value: 'install profile fixture' } },
-          ],
-        },
-        response: { output: 'install profile fixture' },
-        ...overrides,
-      },
+const passing = {
+  success: true,
+  score: 1,
+  failureReason: 0,
+  response: { output: 'install profile fixture' },
+  gradingResult: {
+    pass: true,
+    componentResults: [
+      { pass: true, assertion: { type: 'equals', value: 'install profile fixture' } },
     ],
   },
-});
+};
+const mismatch = {
+  ...passing,
+  success: false,
+  score: 0,
+  failureReason: 1,
+  error: 'Expected mismatch',
+  gradingResult: {
+    pass: false,
+    componentResults: [
+      { pass: false, assertion: { type: 'equals', value: 'intentional mismatch' } },
+    ],
+  },
+};
+const output = (...rows: unknown[]) => ({ results: { results: rows } });
 
 describe('install profile measurements', () => {
   it.each([
@@ -87,57 +94,36 @@ describe('install profile measurements', () => {
     expect(summarizeSamples([]).firstMs).toBeNull();
   });
 
-  it('accepts exact passing and intentional assertion-failure exports', () => {
-    expect(validateEvalOutput(output(), true)).toHaveLength(1);
-    expect(
-      validateEvalOutput(
-        output({
-          success: false,
-          score: 0,
-          failureReason: 1,
-          error: 'Expected mismatch',
-          gradingResult: {
-            pass: false,
-            componentResults: [
-              { pass: false, assertion: { type: 'equals', value: 'intentional mismatch' } },
-            ],
-          },
-        }),
-        false,
-      ),
-    ).toHaveLength(1);
+  it('returns the validated rows for passing and intentionally failing evals', () => {
+    expect(validateEvalOutput(output(passing), true)).toEqual([passing]);
+    expect(validateEvalOutput(output(mismatch), false)).toEqual([mismatch]);
+  });
+
+  it.each([undefined, output(), output(passing, passing)])(
+    'requires exactly one row in the artifact %#',
+    (value) => {
+      expect(() => validateEvalOutput(value, true)).toThrow('exactly one exported eval result');
+    },
+  );
+
+  it.each([
+    { success: false },
+    { score: 0 },
+    { error: 'unexpected error' },
+    { response: { output: 'wrong' } },
+    { response: { output: 'install profile fixture', error: 'transport' } },
+  ])('rejects inconsistent passing evidence %j', (field) => {
+    expect(() => validateEvalOutput(output({ ...passing, ...field }), true)).toThrow();
   });
 
   it.each([
-    undefined,
-    {},
-    { results: { results: [] } },
-    output({ success: false }),
-    output({ score: 0 }),
-    output({ error: 'unexpected error' }),
-    output({ response: { error: 'transport failure', output: 'install profile fixture' } }),
-    output({ response: { output: 'wrong' } }),
-  ])('rejects missing or misleading success evidence: %j', (value) => {
-    expect(() => validateEvalOutput(value, true)).toThrow();
-  });
-
-  it('rejects grading exceptions even when the echo provider succeeded', () => {
-    expect(() =>
-      validateEvalOutput(
-        output({ success: false, score: 0, failureReason: 2, error: 'Assertion grading failed' }),
-        false,
-      ),
-    ).toThrow();
-  });
-
-  it('requires assertion failure evidence instead of accepting any failed provider', () => {
-    expect(() => validateEvalOutput(output({ success: false, score: 0 }), false)).toThrow();
-    expect(() =>
-      validateEvalOutput(
-        output({ success: false, score: 0, error: 'transport', response: { error: 'transport' } }),
-        false,
-      ),
-    ).toThrow();
+    { failureReason: 2 },
+    { error: undefined },
+    { error: '' },
+    { gradingResult: { ...mismatch.gradingResult, pass: true } },
+    { gradingResult: { pass: false, componentResults: [] } },
+  ])('requires a graded mismatch to justify exit 100, rejecting %j', (field) => {
+    expect(() => validateEvalOutput(output({ ...mismatch, ...field }), false)).toThrow();
   });
 });
 
