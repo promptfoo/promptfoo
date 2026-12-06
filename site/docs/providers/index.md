@@ -200,6 +200,8 @@ For providers that support `env` overrides, values are resolved in this order:
 provider `env`, evaluation `env`, `--env-file`, then shell variables. Explicit provider
 `config` values take priority. See each provider's documentation for supported settings.
 
+To run a test against a subset of your providers, copy their IDs or labels into that test's `providers` list. [Filtering tests by provider](/docs/configuration/test-cases#filtering-tests-by-provider)
+
 ### Overriding Pricing
 
 For providers with built-in token pricing, you can override promptfoo's cost estimates in
