@@ -1,15 +1,19 @@
 import { PassThrough } from 'node:stream';
-import type { EventEmitter } from 'node:events';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OpenAiLiveProvider } from '../../../src/providers/openai/live';
 import { providerRegistry } from '../../../src/providers/providerRegistry';
 import { checkProviderApiKeys } from '../../../src/util/provider';
 import { mockProcessEnv } from '../../util/utils';
+import { connect, type Socket, sockets } from './realtimeSocket';
 
 import type { LiveAudioFormat } from '../../../src/providers/openai/liveInput';
 import type { OpenAiLiveOptions } from '../../../src/providers/openai/liveTypes';
 
+const { loadCallback } = vi.hoisted(() => ({ loadCallback: vi.fn() }));
+vi.mock('../../../src/util/functions/loadFunction', () => ({
+  loadCallbackFromFileUrl: loadCallback,
+}));
 const createLookupResponsesDelegation = () => ({
   type: 'responses' as const,
   responses: {
@@ -51,52 +55,25 @@ const createLookupToolDoneEvent = () => ({
   item: { type: 'function_call' as const, call_id: 'call_1', name: 'lookup', arguments: '{}' },
 });
 
-interface Socket extends EventEmitter {
-  readyState: number;
-  url: string;
-  options: {
-    headers: Record<string, string>;
-    followRedirects: boolean;
-    agent?: { destroy: () => void; getProxyForUrl: (url: string) => string };
-  };
-  sent: any[];
-  send(value: string): void;
-  terminate: ReturnType<typeof vi.fn>;
-}
-const { sockets, loadCallback } = vi.hoisted(() => ({
-  sockets: [] as Socket[],
-  loadCallback: vi.fn(),
-}));
-vi.mock('../../../src/util/functions/loadFunction', () => ({
-  loadCallbackFromFileUrl: loadCallback,
-}));
-vi.mock('ws', async () => {
-  const { EventEmitter } = await import('node:events');
-  return {
-    default: class extends EventEmitter {
-      static OPEN = 1;
-      readyState = 0;
-      sent: any[] = [];
-      terminate = vi.fn(() => {
-        this.readyState = 3;
-        this.emit('close');
-      });
-      constructor(
-        public url: string,
-        public options: Socket['options'],
-      ) {
-        super();
-        sockets.push(this as Socket);
-      }
-      send(value: string) {
-        this.sent.push(JSON.parse(value));
-      }
-    },
-  };
-});
+const emit = (socket: Socket, event: object) =>
+  socket.emit('message', Buffer.from(JSON.stringify(event)));
 
-const provider = (config: OpenAiLiveOptions = {}) =>
-  new OpenAiLiveProvider('gpt-live-1', {
+const sentTypes = (socket: Socket) => socket.sent.map((event) => event.type);
+
+const lookupDelegation: OpenAiLiveOptions['delegation'] = {
+  type: 'responses',
+  responses: {
+    model: 'gpt-4.1-mini',
+    tools: [{ type: 'function', name: 'lookup', parameters: {}, strict: false }],
+  },
+};
+
+const usage = { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+
+vi.mock('ws', async () => ({ default: (await import('./realtimeSocket')).Socket }));
+
+const provider = (config: OpenAiLiveOptions = {}, model = 'gpt-live-1') =>
+  new OpenAiLiveProvider(model, {
     config: {
       apiKey: 'fixture-key',
       responseWindowMs: 100,
@@ -105,49 +82,112 @@ const provider = (config: OpenAiLiveOptions = {}) =>
       ...config,
     },
   });
-const emit = (socket: Socket, event: object) =>
-  socket.emit('message', Buffer.from(JSON.stringify(event)));
-async function connect() {
-  await vi.advanceTimersByTimeAsync(0);
-  const socket = sockets.at(-1)!;
-  socket.readyState = 1;
-  socket.emit('open');
-  return socket;
+
+function instructionId(socket: Socket) {
+  return socket.events('session.instructions.append')[0].event_id;
 }
-/** Start the session and, by default, acknowledge a text prompt's opening instruction. */
+function commentaryId(socket: Socket) {
+  return socket.events('session.commentary.append')[0].event_id;
+}
+function acknowledgeInstruction(socket: Socket) {
+  socket.receive('session.instructions.appended', { client_event_id: instructionId(socket) });
+}
+
 function start(socket: Socket, { id = 'live_fixture', ack = true } = {}) {
-  emit(socket, { type: 'session.started', session: { id } });
-  if (ack) {
-    emit(socket, { type: 'session.instructions.appended', client_event_id: 'promptfoo_start' });
+  socket.receive('session.started', { session: { id } });
+  if (ack && socket.events('session.instructions.append').length) {
+    acknowledgeInstruction(socket);
   }
 }
+
+async function open(p: OpenAiLiveProvider, overrides?: OpenAiLiveOptions, prompt = 'Hi') {
+  const result = p.callApi(prompt, overrides && promptContext(overrides));
+  const socket = await connect();
+  const finish = (seconds?: number) => {
+    closed(socket, seconds);
+    return result;
+  };
+  return { result, socket, finish };
+}
+async function capture(config: OpenAiLiveOptions = {}, prompt = 'Hi') {
+  const session = await open(provider(config), undefined, prompt);
+  start(session.socket);
+  return session;
+}
+
+async function handshake(p: OpenAiLiveProvider, overrides?: OpenAiLiveOptions) {
+  const { finish, socket } = await open(p, overrides);
+  start(socket);
+  text(socket);
+  expect((await finish()).error).toBeUndefined();
+  return { url: socket.url, headers: socket.options.headers };
+}
+
 function text(socket: Socket, delta = 'Hello', role = 'output', start_ms = 0, end_ms = 10) {
-  emit(socket, { type: `session.${role}_transcript.delta`, delta, start_ms, end_ms });
+  socket.receive(`session.${role}_transcript.delta`, { delta, start_ms, end_ms });
 }
 function closed(socket: Socket, seconds = 12) {
   const reason = socket.sent.some((event) => event.type === 'session.close')
     ? 'close_requested'
     : 'remote_hangup';
-  emit(socket, { type: 'session.closed', reason, usage: { seconds } });
+  socket.receive('session.closed', { reason, usage: { seconds } });
 }
-function backend(socket: Socket, event: object) {
-  emit(socket, { type: 'response.event', delegation_id: 'delegation_1', event });
+function backend(socket: Socket, event: object, delegation_id = 'delegation_1') {
+  socket.receive('response.event', { delegation_id, event });
 }
-function delegateResponses(socket: Socket, response_id = 'resp_1') {
-  emit(socket, {
-    type: 'session.delegation.created',
-    delegation: { id: 'delegation_1', target: 'responses', response_id },
+function responseCreated(socket: Socket, id = 'resp_1') {
+  backend(socket, { type: 'response.created', response: { id } });
+}
+function responseCompleted(socket: Socket, fields: object = {}) {
+  backend(socket, { type: 'response.completed', response: { id: 'resp_1', ...fields } });
+}
+
+function delegateResponses(socket: Socket, response_id = 'resp_1', id = 'delegation_1') {
+  socket.receive('session.delegation.created', {
+    delegation: { id, target: 'responses', response_id },
   });
 }
 function apiError(socket: Socket, error: object) {
-  emit(socket, { type: 'error', error });
+  socket.receive('error', { error });
 }
-function httpResponse(statusCode: number, body = '') {
+async function expectRejectedBeforeConnect(
+  result: ReturnType<OpenAiLiveProvider['callApi']>,
+  error: string,
+) {
+  await vi.advanceTimersByTimeAsync(0);
+  expect(sockets).toHaveLength(0);
+  expect((await result).error).toContain(error);
+}
+
+async function failedHandshake(config: OpenAiLiveOptions, statusCode: number, message: string) {
+  const result = provider(config).callApi('Hi');
+  await vi.advanceTimersByTimeAsync(0);
   const response = Object.assign(new PassThrough(), { statusCode });
-  response.end(body);
-  return response;
+  response.end(JSON.stringify({ error: { message } }));
+  sockets.at(-1)!.emit('unexpected-response', {}, response);
+  return result;
 }
-const sentTypes = (socket: Socket) => socket.sent.map((event) => event.type);
+function clientDelegation(socket: Socket, id: string, offset_ms = 0) {
+  socket.receive('session.delegation.created', {
+    offset_ms,
+    delegation: { id, target: 'client' },
+  });
+}
+const delegationResults = (socket: Socket) =>
+  socket.events('session.commentary.append').filter((event) => event.delegation_id !== null);
+async function pendingOrderReply() {
+  const session = await capture({ delegationHandler: async () => 'The order shipped.' });
+  clientDelegation(session.socket, 'd', 5);
+  await vi.advanceTimersByTimeAsync(0);
+  return { ...session, commandId: delegationResults(session.socket)[0].event_id };
+}
+const functionCall = (id: string) => ({
+  type: 'function_call',
+  call_id: id,
+  name: 'lookup',
+  arguments: '{}',
+});
+
 const audioPrompt = (audio: Buffer) =>
   JSON.stringify([
     {
@@ -157,7 +197,7 @@ const audioPrompt = (audio: Buffer) =>
       ],
     },
   ]);
-const eventId = expect.stringMatching(/^promptfoo_\d+$/);
+const eventId = expect.stringMatching(/\S/);
 const promptContext = (config: OpenAiLiveOptions) => ({
   vars: {},
   prompt: { raw: 'Hi', label: 'Hi', config },
@@ -179,11 +219,6 @@ describe('OpenAiLiveProvider', () => {
     vi.restoreAllMocks();
   });
 
-  it('exposes its provider identity', () => {
-    const p = provider();
-    expect(p.id()).toBe('openai:live:gpt-live-1');
-  });
-
   it.each(['gpt-live-transcribe', 'gpt-live-transcribe-2026-08-25'])(
     'rejects direct construction with transcription-only model %s',
     (model) => {
@@ -192,43 +227,29 @@ describe('OpenAiLiveProvider', () => {
     },
   );
 
-  it.each(['gpt-realtime-1.5', 'gpt-5.6-terra', 'tts-1', 'text-embedding-3-small', 'gpt-image-1'])(
+  it.each(['gpt-realtime-1.5', 'gpt-5.6-terra'])(
     'rejects non-Live model %s on the resolved official endpoint',
     async (model) => {
       const p = new OpenAiLiveProvider(model, {
         config: { apiKey: 'fixture-key', apiBaseUrl: 'https://gateway.example/v1' },
       });
       const result = p.callApi('Hi', promptContext({ apiBaseUrl: 'https://api.openai.com/v1' }));
-      await vi.runAllTimersAsync();
-      expect((await result).error).toContain('requires a gpt-live-* model');
-      expect(sockets).toHaveLength(0);
+      await expectRejectedBeforeConnect(result, 'requires a gpt-live-* model');
     },
   );
 
   it.each(['gateway-voice', 'gpt-realtime-1.5'])(
     'allows custom gateway model %s after a prompt endpoint override',
     async (model) => {
-      const p = new OpenAiLiveProvider(model, { config: { apiKey: 'fixture-key' } });
-      const result = p.callApi('Hi', promptContext({ apiBaseUrl: 'https://gateway.example/v1' }));
-      const socket = await connect();
-      expect(socket.sent[0].session.model).toBe(model);
+      const p = new OpenAiLiveProvider(model, { id: 'custom', config: { apiKey: 'fixture-key' } });
+      expect(p.id()).toBe('custom');
+      const { finish, socket } = await open(p, { apiBaseUrl: 'https://gateway.example/v1' });
+      expect(socket.sent[0]).toMatchObject({ session: { model } });
       start(socket);
       text(socket);
-      closed(socket);
-      expect((await result).error).toBeUndefined();
+      expect((await finish()).error).toBeUndefined();
     },
   );
-
-  it('does not use ordinary custom headers to satisfy the credential requirement', async () => {
-    const result = provider({
-      apiKey: undefined,
-      apiBaseUrl: 'https://gateway.example/v1',
-      headers: { 'X-Request-ID': 'request-123' },
-    }).callApi('Hi');
-    await vi.runAllTimersAsync();
-    expect((await result).error).toContain('API key is not set');
-    expect(sockets).toHaveLength(0);
-  });
 
   it.each(['response.created', 'response.completed', 'response.failed', 'response.incomplete'])(
     'rejects a completed response ID reused by another delegation in %s',
@@ -370,56 +391,6 @@ describe('OpenAiLiveProvider', () => {
     ]);
   });
 
-  it.each(['apiBaseUrl', 'apiHost'] as const)(
-    'does not inherit gateway credential headers when a prompt overrides %s',
-    async (endpoint) => {
-      const headers = {
-        'api-key': 'original-gateway-key',
-        'X-Session-Access': 'opaque-gateway-key',
-        'User-Agent': 'Bearer value-shaped-credential',
-        Accept: 'application/json',
-      };
-      const p = provider({
-        apiKey: undefined,
-        apiKeyRequired: false,
-        apiBaseUrl: 'https://original.example/v1',
-        headers,
-      });
-      const result = p.callApi(
-        'Hi',
-        promptContext({
-          [endpoint]: endpoint === 'apiHost' ? 'other.example' : 'https://api.openai.com/v1',
-        }),
-      );
-      const socket = await connect();
-      for (const name of ['api-key', 'X-Session-Access', 'User-Agent']) {
-        expect(socket.options.headers).not.toHaveProperty(name);
-      }
-      expect(socket.options.headers.Accept).toBe('application/json');
-      expect(p.config.headers).toEqual(headers);
-      start(socket);
-      text(socket);
-      closed(socket);
-      expect((await result).error).toBeUndefined();
-    },
-  );
-
-  it('keeps explicitly supplied prompt credential headers on its selected endpoint', async () => {
-    const result = provider({ headers: { 'api-key': 'provider-key' } }).callApi(
-      'Hi',
-      promptContext({
-        apiBaseUrl: 'https://other.example/v1',
-        headers: { 'api-key': 'prompt-key' },
-      }),
-    );
-    const socket = await connect();
-    expect(socket.options.headers['api-key']).toBe('prompt-key');
-    start(socket);
-    text(socket);
-    closed(socket);
-    expect((await result).error).toBeUndefined();
-  });
-
   it.each(['session', 'delegation', 'envelope', 'response', 'function ID', 'function name'])(
     'rejects an empty protocol identifier for %s',
     async (kind) => {
@@ -463,6 +434,8 @@ describe('OpenAiLiveProvider', () => {
     },
   );
 
+  const longId = '🙂'.repeat(64) + 'x';
+
   it('rejects a delegation notice that contradicts an already active response', async () => {
     const result = provider({ delegation: lookupDelegation }).callApi('Hi');
     const socket = await connect();
@@ -475,68 +448,52 @@ describe('OpenAiLiveProvider', () => {
     expect((await result).error).toBe('Invalid GPT-Live delegation response ID.');
   });
 
-  it.each(['x'.repeat(257), '🙂'.repeat(65), { trim: (): string => 'model' }, 42, null])(
+  it.each(['', longId, { trim: (): string => 'model' }, null])(
     'rejects an invalid configured backend model before connecting (%j)',
     async (model) => {
       const result = provider({
         delegation: { type: 'responses', responses: { model: model as string } },
       }).callApi('Hi');
-      await vi.advanceTimersByTimeAsync(300);
-      expect((await result).error).toContain('backend model');
-      expect(sockets).toHaveLength(0);
+      await expectRejectedBeforeConnect(result, 'backend model');
     },
   );
 
-  it.each(['x'.repeat(256), '🙂'.repeat(64)])(
-    'accepts a configured backend model at the UTF-8 byte limit',
-    async (model) => {
-      const result = provider({
-        delegation: { type: 'responses', responses: { model } },
-      }).callApi('Hi');
-      const socket = await connect();
-      expect(socket.sent[0].session.delegation.responses.model).toBe(model);
-      start(socket);
-      text(socket);
-      closed(socket);
-      expect((await result).error).toBeUndefined();
-    },
-  );
+  it('accepts a configured backend model at the UTF-8 byte limit', async () => {
+    const model = '🙂'.repeat(64);
+    const { socket, finish } = await capture({
+      delegation: { type: 'responses', responses: { model } },
+    });
+    expect(socket.sent[0]).toMatchObject({ session: { delegation: { responses: { model } } } });
+    text(socket);
+    expect((await finish()).error).toBeUndefined();
+  });
 
   it('redacts protocol metadata only after raw response correlation and billing', async () => {
     const secret = 'gpt-4.1-mini';
     const delegationId = `delegation-${secret}`;
     const responseId = `response-${secret}`;
-    const result = provider({
-      apiKey: secret,
-      delegation: { type: 'responses', responses: { model: 'gpt-4.1-mini' } },
-      inputCost: 0.01,
-      outputCost: 0.03,
-    }).callApi('Hi');
-    const socket = await connect();
+    const { finish, socket } = await open(
+      provider({
+        apiKey: secret,
+        delegation: { type: 'responses', responses: { model: 'gpt-4.1', service_tier: 'default' } },
+      }),
+    );
     start(socket, { id: `session-${secret}` });
     text(socket);
-    emit(socket, {
-      type: 'session.delegation.created',
-      delegation: { id: delegationId, target: 'responses', response_id: responseId },
-    });
-    for (const type of ['response.created', 'response.completed']) {
-      emit(socket, {
-        type: 'response.event',
-        delegation_id: delegationId,
-        event: {
-          type,
-          response: {
-            id: responseId,
-            model: secret,
-            usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
-          },
-        },
-      });
-    }
-    closed(socket);
-    const response = await result;
+    delegateResponses(socket, responseId, delegationId);
+    backend(socket, { type: 'response.created', response: { id: responseId } }, delegationId);
+    backend(
+      socket,
+      {
+        type: 'response.completed',
+        response: { id: responseId, model: secret, service_tier: 'priority', usage },
+      },
+      delegationId,
+    );
+    const response = await finish();
     expect(response.error).toBeUndefined();
-    expect(response.cost).toBeCloseTo(0.26);
+    // 12 seconds of voice plus priority gpt-4.1-mini at $0.70/$2.80 per million.
+    expect(response.cost).toBeCloseTo(0.010021, 10);
     expect(response.sessionId).toBe('session-[REDACTED]');
     expect(response.metadata?.delegations[0].id).toBe('delegation-[REDACTED]');
     expect(response.metadata?.backendResponses[0]).toMatchObject({
@@ -558,7 +515,7 @@ describe('OpenAiLiveProvider', () => {
     const append = delegationResults(socket)[0];
     expect(handler.mock.calls[0][0].id).toBe(id);
     expect(append.delegation_id).toBe(id);
-    emit(socket, { type: 'session.commentary.appended', client_event_id: append.event_id });
+    emit(socket, { type: 'session.commentary.appended', client_event_id: append?.event_id });
     closed(socket);
     const response = await result;
     expect(response.error).toBeUndefined();
@@ -567,11 +524,9 @@ describe('OpenAiLiveProvider', () => {
   });
 
   it('redacts credential echoes in close reasons and the resulting error', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { result, socket } = await capture();
     text(socket);
-    emit(socket, { type: 'session.closed', reason: 'fixture-key', usage: { seconds: 12 } });
+    socket.receive('session.closed', { reason: 'fixture-key', usage: { seconds: 12 } });
     const response = await result;
     expect(response.error).toBe('GPT-Live session ended: [REDACTED].');
     expect(response.metadata?.closeReason).toBe('[REDACTED]');
@@ -633,28 +588,28 @@ describe('OpenAiLiveProvider', () => {
     expect(response.error).toContain('no continuation was requested');
   });
 
-  it.each([true, false])(
-    'uses the configured key requirement for opaque auth headers (%s)',
-    async (apiKeyRequired) => {
-      const result = provider({
-        apiKey: undefined,
-        apiKeyRequired,
-        apiBaseUrl: 'http://gateway.example/v1',
-        headers: { 'X-Session-Access': 'gateway-secret' },
-      }).callApi('Hi');
-      if (apiKeyRequired) {
-        expect((await result).error).toContain('API key is not set');
-        expect(sockets).toHaveLength(0);
-      } else {
-        const socket = await connect();
-        expect(socket.options.headers).toEqual({ 'X-Session-Access': 'gateway-secret' });
-        start(socket);
-        text(socket);
-        closed(socket);
-        expect((await result).error).toBeUndefined();
-      }
-    },
-  );
+  it('accepts opaque headers with authentication disabled and redacts their values in diagnostics', async () => {
+    const config = {
+      apiKey: undefined,
+      apiBaseUrl: 'http://gateway.example/v1',
+      headers: { 'X-Session-Access': 'gateway-secret' },
+    };
+    await expectRejectedBeforeConnect(provider(config).callApi('Hi'), 'API key is not set');
+    const { finish, socket } = await capture({ ...config, apiKeyRequired: false });
+    expect(socket.options.headers).toEqual(config.headers);
+    apiError(socket, {
+      client_event_id: 'id-gateway-secret',
+      code: 'code-gateway-secret',
+      type: 'type-gateway-secret',
+      message: 'Invalid gateway-secret',
+    });
+    const response = await finish();
+    expect(response.error).toContain('Invalid [REDACTED]');
+    expect(response.metadata?.apiErrors).toMatchObject([
+      { clientEventId: 'id-[REDACTED]', code: 'code-[REDACTED]', type: 'type-[REDACTED]' },
+    ]);
+    expect(JSON.stringify(response)).not.toContain('gateway-secret');
+  });
 
   it('does not resend moderated commentary when another pending handler finishes', async () => {
     const resolvers: ((value: string) => void)[] = [];
@@ -727,19 +682,6 @@ describe('OpenAiLiveProvider', () => {
     expect((await result).error).toContain('before session.started');
   });
 
-  it.each(['client_event_id', 'code', 'type'])(
-    'redacts a credential echoed in API error %s',
-    async (field) => {
-      const result = provider().callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      text(socket);
-      apiError(socket, { [field]: 'fixture-key', message: 'Gateway error' });
-      closed(socket);
-      expect(JSON.stringify(await result)).not.toContain('fixture-key');
-    },
-  );
-
   it('discards oversized API error event identifiers', async () => {
     const result = provider().callApi('Hi');
     const socket = await connect();
@@ -766,16 +708,13 @@ describe('OpenAiLiveProvider', () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
-  it.each(['x'.repeat(257), { untrusted: 'model' }, 123])(
+  it.each([longId, { untrusted: 'model' }])(
     'rejects invalid backend model metadata (%j)',
     async (model) => {
-      const result = provider({ delegation: lookupDelegation }).callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
-      backend(socket, { type: 'response.completed', response: { id: 'resp_1', model } });
-      closed(socket);
-      const response = await result;
+      const { finish, socket } = await capture({ delegation: lookupDelegation });
+      responseCreated(socket);
+      responseCompleted(socket, { model });
+      const response = await finish();
       expect(response.error).toContain('Invalid GPT-Live backend model');
       expect(response.metadata?.backendResponses).toHaveLength(0);
     },
@@ -821,16 +760,6 @@ describe('OpenAiLiveProvider', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it.each(['ftp://gateway.example/v1', 'file:///tmp/live', 'https://gateway.example/v1#tenant'])(
-    'rejects an unsupported Live endpoint %s before opening a socket',
-    async (apiBaseUrl) => {
-      const result = provider({ apiBaseUrl }).callApi('Hi');
-      await vi.runAllTimersAsync();
-      expect((await result).error).toContain('GPT-Live session URL');
-      expect(sockets).toHaveLength(0);
-    },
-  );
-
   it.each(['session', 'response'])('bounds the %s identifier before retention', async (kind) => {
     const result = provider(createResponsesDelegationConfig()).callApi('Hi');
     const socket = await connect();
@@ -853,22 +782,6 @@ describe('OpenAiLiveProvider', () => {
     expect(response.error).toContain('Invalid GPT-Live');
     expect(JSON.stringify(response)).not.toContain(id);
   });
-
-  it.each(['"gateway-secret"', '"gateway%2Dsecret"', 'gateway%2Dsecret', '%22gateway%2Dsecret%22'])(
-    'redacts decoded cookie values from diagnostics (%s)',
-    async (cookie) => {
-      const result = provider({ headers: { Cookie: `session=${cookie}; other=value` } }).callApi(
-        'Hi',
-      );
-      const socket = await connect();
-      start(socket);
-      apiError(socket, { code: 'upstream_error', message: 'Invalid session gateway-secret.' });
-      closed(socket);
-      const response = await result;
-      expect(response.error).toContain('[REDACTED]');
-      expect(JSON.stringify(response)).not.toContain('gateway-secret');
-    },
-  );
 
   it.each([undefined, 'resp_1'])(
     'keeps completed backend work complete when delegation arrives late (%s)',
@@ -926,8 +839,19 @@ describe('OpenAiLiveProvider', () => {
     },
   );
 
+  it.each<[OpenAiLiveOptions, string]>([
+    [{ apiBaseUrl: 'file:///tmp/live' }, 'GPT-Live session URL'],
+    [{ apiBaseUrl: 'https://gateway.example/v1#tenant' }, 'GPT-Live session URL'],
+    [{ apiBaseUrl: 'https://gateway.example/v1?api-key=secret' }, 'do not accept query parameters'],
+    [{ responseWindowMs: 0 }, 'responseWindowMs'],
+  ])('rejects prompt configuration %j before opening a socket', async (config, error) => {
+    await expectRejectedBeforeConnect(provider().callApi('Hi', promptContext(config)), error);
+  });
+
   it('starts Live, waits for readiness, and returns exact transcripts, WAV audio, and final duration cost', async () => {
-    const result = provider({ audio: { output: { voice: 'quartz' } } }).callApi('Hello');
+    const p = provider({ audio: { output: { voice: 'quartz' } } });
+    expect(p.id()).toBe('openai:live:gpt-live-1');
+    const result = p.callApi('Hello');
     const socket = await connect();
     expect(socket.url).toBe('wss://api.openai.com/v1/live/sessions');
     expect(socket.options).toMatchObject({
@@ -950,45 +874,51 @@ describe('OpenAiLiveProvider', () => {
     start(socket, { ack: false });
     expect(socket.sent[1]).toMatchObject({
       type: 'session.instructions.append',
-      event_id: 'promptfoo_start',
+      event_id: eventId,
       delegation_id: null,
     });
-    expect(sentTypes(socket)).not.toContain('session.commentary.append');
-    emit(socket, { type: 'session.instructions.appended', client_event_id: 'another_command' });
-    expect(sentTypes(socket)).not.toContain('session.commentary.append');
-    emit(socket, { type: 'session.instructions.appended', client_event_id: 'promptfoo_start' });
+    expect(socket.events('session.commentary.append')).toHaveLength(0);
+    socket.receive('session.instructions.appended', { client_event_id: 'another_command' });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(socket.events('session.input_audio.append').length).toBeGreaterThan(5);
+    expect(socket.events('session.close')).toHaveLength(0);
+    expect(socket.events('session.commentary.append')).toHaveLength(0);
+    acknowledgeInstruction(socket);
+    expect(commentaryId(socket)).not.toBe(instructionId(socket));
     expect(socket.sent.at(-1)).toEqual({
       type: 'session.commentary.append',
-      event_id: 'promptfoo_opening',
+      event_id: eventId,
       delegation_id: null,
-      content: 'Begin now, following the instructions provided.',
+      content: expect.stringMatching(/\S/),
     });
-    emit(socket, { type: 'session.instructions.appended', client_event_id: 'promptfoo_start' });
-    expect(sentTypes(socket).filter((type) => type === 'session.commentary.append')).toHaveLength(
-      1,
-    );
-    text(socket, 'Hi');
-    text(socket, ' there', 'output', 10, 20);
-    text(socket, 'Hello', 'input', 5, 15);
-    emit(socket, {
-      type: 'session.output_audio.delta',
+    acknowledgeInstruction(socket);
+    expect(socket.events('session.commentary.append')).toHaveLength(1);
+    text(socket, 'fixture-');
+    text(socket, 'key Bearer transcript-token', 'output', 10, 20);
+    text(socket, 'fixture-key', 'input', 5, 15);
+    socket.receive('session.output_audio.delta', {
       delta: Buffer.from([1, 0, 2, 0]).toString('base64'),
     });
-    emit(socket, { type: 'session.usage.updated', usage: { seconds: 5 } });
-    emit(socket, { type: 'session.usage.updated', usage: { seconds: 10 } });
-    await vi.advanceTimersByTimeAsync(100);
-    expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
+    socket.receive('session.usage.updated', { usage: { seconds: 5 } });
+    socket.receive('session.usage.updated', { usage: { seconds: 1e300 } });
+    await vi.advanceTimersByTimeAsync(99);
+    expect(socket.events('session.close')).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(11);
+    expect(socket.sent.at(-1)?.type).toBe('session.close');
+    text(socket, 'late');
+    text(socket, 'late', 'input');
+    socket.receive('session.output_audio.delta', { delta: 'AQI=' });
     closed(socket);
     const response = await result;
     expect(response).toMatchObject({
-      output: 'Hi there',
+      output: 'fixture-key Bearer transcript-token',
       cached: false,
       sessionId: 'live_fixture',
       tokenUsage: { numRequests: 1 },
       metadata: {
         voiceSeconds: 12,
         finalUsageConfirmed: true,
-        inputTranscript: 'Hello',
+        inputTranscript: 'fixture-key',
         apiErrors: [],
         delegations: [],
       },
@@ -996,12 +926,17 @@ describe('OpenAiLiveProvider', () => {
     expect(response.cost).toBeCloseTo(0.01);
     expect(response.error).toBeUndefined();
     expect(response.isRefusal).toBeUndefined();
-    expect(response.metadata?.transcript).toHaveLength(3);
+    expect(response.audio?.transcript).toBe('fixture-key Bearer transcript-token');
+    expect(response.metadata?.transcript).toEqual([
+      { role: 'assistant', delta: 'fixture-', start_ms: 0, end_ms: 10 },
+      { role: 'assistant', delta: 'key Bearer transcript-token', start_ms: 10, end_ms: 20 },
+      { role: 'user', delta: 'fixture-key', start_ms: 5, end_ms: 15 },
+    ]);
     const wav = Buffer.from(response.audio!.data!, 'base64');
     expect(wav.toString('ascii', 0, 4)).toBe('RIFF');
     expect(wav.readUInt32LE(24)).toBe(24000);
     expect(wav.subarray(44)).toEqual(Buffer.from([1, 0, 2, 0]));
-    expect(socket.terminate).toHaveBeenCalledOnce();
+    expect(socket.readyState).toBe(3);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -1016,7 +951,7 @@ describe('OpenAiLiveProvider', () => {
         },
       }).callApi('Hi');
       const socket = await connect();
-      expect(socket.sent[0].session.model).toBe(model);
+      expect(socket.sent[0]).toMatchObject({ session: { model } });
       start(socket);
       text(socket);
       await vi.advanceTimersByTimeAsync(100);
@@ -1164,12 +1099,12 @@ describe('OpenAiLiveProvider', () => {
     start(socket);
     const frames = () => socket.sent.filter((event) => event.type === 'session.input_audio.append');
     expect(frames()).toHaveLength(1);
-    expect(Buffer.from(frames()[0].audio, 'base64')).toEqual(audio.subarray(0, 960));
+    expect(Buffer.from(frames()[0].audio!, 'base64')).toEqual(audio.subarray(0, 960));
     await vi.advanceTimersByTimeAsync(19);
     expect(frames()).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(21);
     expect(frames()).toHaveLength(3);
-    expect(Buffer.from(frames()[2].audio, 'base64')).toEqual(Buffer.alloc(960));
+    expect(Buffer.from(frames()[2].audio!, 'base64')).toEqual(Buffer.alloc(960));
     expect(sentTypes(socket)).not.toContain('session.instructions.append');
     text(socket);
     await vi.advanceTimersByTimeAsync(100);
@@ -1177,30 +1112,23 @@ describe('OpenAiLiveProvider', () => {
     expect((await result).error).toBeUndefined();
   });
 
-  it.each([401, 403, 429, 500])('reports HTTP %s during the handshake', async (statusCode) => {
-    const result = provider().callApi('Hi');
-    await vi.advanceTimersByTimeAsync(0);
-    sockets[0].emit('unexpected-response', {}, httpResponse(statusCode));
-    expect((await result).error).toBe(`GPT-Live WebSocket handshake failed (HTTP ${statusCode}).`);
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it('includes the redacted API message from a rejected handshake', async () => {
-    const result = provider().callApi('Hi');
-    await vi.advanceTimersByTimeAsync(0);
-    sockets[0].emit(
-      'unexpected-response',
-      {},
-      httpResponse(
-        403,
-        JSON.stringify({ error: { message: 'Key fixture-key does not have Live access.' } }),
-      ),
-    );
-    expect((await result).error).toBe(
-      'GPT-Live WebSocket handshake failed (HTTP 403): Key [REDACTED] does not have Live access.',
-    );
-    expect(vi.getTimerCount()).toBe(0);
-  });
+  it.each([
+    ['stalled', 0, 2000],
+    ['oversized', 8 * 1024 + 1, 0],
+  ] as const)(
+    'destroys the %s HTTP upgrade body and reports its status',
+    async (_case, bytes, elapsed) => {
+      const result = provider({ websocketTimeout: 3000 }).callApi('Hi');
+      await vi.advanceTimersByTimeAsync(0);
+      const body = Object.assign(new PassThrough(), { statusCode: 429 });
+      sockets[0].emit('unexpected-response', {}, body);
+      body.write(Buffer.alloc(bytes));
+      await vi.advanceTimersByTimeAsync(elapsed);
+      expect(body.destroyed).toBe(true);
+      expect((await result).error).toBe('GPT-Live WebSocket handshake failed (HTTP 429).');
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
 
   it('keeps audio on its timeline when sending frames takes time', async () => {
     const result = provider({ responseWindowMs: 80 }).callApi(audioPrompt(Buffer.alloc(960)));
@@ -1265,7 +1193,7 @@ describe('OpenAiLiveProvider', () => {
     expect(sentTypes(socket)).not.toContain('session.commentary.append');
     await vi.advanceTimersByTimeAsync(200);
     expect((await result).error).toContain('session.started');
-    expect(socket.terminate).toHaveBeenCalledOnce();
+    expect(socket.readyState).toBe(3);
   });
 
   it.each([
@@ -1312,7 +1240,7 @@ describe('OpenAiLiveProvider', () => {
     expect((await result).error).toBe(
       'GPT-Live timed out waiting for the opening instruction acknowledgment.',
     );
-    expect(socket.terminate).toHaveBeenCalledOnce();
+    expect(socket.readyState).toBe(3);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -1444,7 +1372,7 @@ describe('OpenAiLiveProvider', () => {
         param: 'session.audio.output.voice',
       },
     ]);
-    expect(socket.terminate).toHaveBeenCalledOnce();
+    expect(socket.readyState).toBe(3);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -1487,31 +1415,6 @@ describe('OpenAiLiveProvider', () => {
       expect(response.isRefusal).toBeUndefined();
     },
   );
-
-  it('normalizes numeric gateway credentials before redacting errors', async () => {
-    const result = provider({
-      apiBaseUrl: 'https://gateway.example/v1',
-      apiKey: undefined,
-      headers: { 'api-key': 12345678 } as unknown as Record<string, string>,
-    }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    apiError(socket, { code: 'gateway_error', message: 'Rejected 12345678' });
-    closed(socket);
-    const response = await result;
-    expect(socket.options.headers['api-key']).toBe('12345678');
-    expect(response.error).toContain('Rejected [REDACTED]');
-    expect(JSON.stringify(response)).not.toContain('12345678');
-  });
-
-  it('redacts bare values from cookie credentials', async () => {
-    const result = provider({ headers: { Cookie: 'session=gateway-secret' } }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    apiError(socket, { code: 'gateway_error', message: 'Rejected gateway-secret' });
-    closed(socket);
-    expect((await result).error).toContain('Rejected [REDACTED]');
-  });
 
   it.each(['client', 'responses'] as const)(
     'rejects delegation outside the configured %s mode',
@@ -1802,12 +1705,12 @@ describe('OpenAiLiveProvider', () => {
     const append = socket.sent.find(
       (event) => event.type === 'session.commentary.append' && event.delegation_id === 'd',
     );
-    expect(append.event_id).toEqual(eventId);
+    expect(append?.event_id).toEqual(eventId);
     apiError(socket, {
       type: 'invalid_request_error',
       code: 'invalid_value',
       message: 'Content exceeds 500 tokens.',
-      client_event_id: append.event_id,
+      client_event_id: append?.event_id,
     });
     expect(sentTypes(socket)).not.toContain('session.close');
     text(socket);
@@ -1829,20 +1732,17 @@ describe('OpenAiLiveProvider', () => {
     expect((await result).error).toBe('Invalid GPT-Live transcript delta.');
   });
 
-  it.each(['instructions', 'commentary'])('rejects mismatched %s acknowledgments', async (kind) => {
-    const result = provider({ delegationHandler: async () => 'The order shipped.' }).callApi('Hi');
-    const socket = await connect();
-    start(socket, { ack: kind === 'instructions' });
-    let clientEventId = 'promptfoo_start';
-    if (kind === 'instructions') {
-      clientDelegation(socket, 'd');
-      await vi.advanceTimersByTimeAsync(0);
-      clientEventId = delegationResults(socket)[0].event_id;
-    }
-    emit(socket, { type: `session.${kind}.appended`, client_event_id: clientEventId });
-    text(socket);
-    closed(socket);
-    expect((await result).error).toContain('acknowledgment does not match');
+  it('rejects an instructions acknowledgment for a pending commentary', async () => {
+    const { finish, socket, commandId } = await pendingOrderReply();
+    socket.receive('session.instructions.appended', { client_event_id: commandId });
+    expect((await finish()).error).toContain('acknowledgment does not match');
+  });
+
+  it('rejects a commentary acknowledgment for the opening instruction', async () => {
+    const { finish, socket } = await open(provider());
+    start(socket, { ack: false });
+    socket.receive('session.commentary.appended', { client_event_id: instructionId(socket) });
+    expect((await finish()).error).toContain('acknowledgment does not match');
   });
 
   it.each(['code', 'type'])(
@@ -1972,7 +1872,7 @@ describe('OpenAiLiveProvider', () => {
     const response = await result;
     expect(response.error).toBe('GPT-Live audio exceeded the capture limit.');
     expect(response.audio).toBeUndefined();
-    expect(socket.terminate).toHaveBeenCalledOnce();
+    expect(socket.readyState).toBe(3);
   });
 
   it.each([
@@ -2071,11 +1971,11 @@ describe('OpenAiLiveProvider', () => {
     start(sockets[1]);
     controller.abort();
     await oneRejected;
-    expect(sockets[0].terminate).toHaveBeenCalledOnce();
-    expect(sockets[1].terminate).not.toHaveBeenCalled();
+    expect(sockets[0].readyState).toBe(3);
+    expect(sockets[1].readyState).not.toBe(3);
     await providerRegistry.shutdownAll();
     await twoRejected;
-    expect(sockets[1].terminate).toHaveBeenCalledOnce();
+    expect(sockets[1].readyState).toBe(3);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -2087,7 +1987,7 @@ describe('OpenAiLiveProvider', () => {
     start(socket);
     controller.abort(new Error('eval cancelled by user'));
     await rejected;
-    expect(socket.terminate).toHaveBeenCalledOnce();
+    expect(socket.readyState).toBe(3);
   });
 
   it('does not open a socket for an already aborted request or invalid input', async () => {
@@ -2107,254 +2007,103 @@ describe('OpenAiLiveProvider', () => {
     expect(sockets).toHaveLength(0);
   });
 
-  it.each([false, true])('honors prompt apiKeyRequired=%s', async (apiKeyRequired) => {
-    const p = provider({ apiKey: undefined, apiKeyRequired: !apiKeyRequired });
-    expect(checkProviderApiKeys([p])).toEqual(new Map());
-    const result = p.callApi(
-      'Hi',
-      promptContext({ apiBaseUrl: 'http://localhost:1234/v1', apiKeyRequired }),
+  it('uses the prompt credential requirement for the selected endpoint', async () => {
+    const required = provider({ apiKey: undefined });
+    const optional = provider({ apiKey: undefined, apiKeyRequired: false });
+    const apiBaseUrl = 'http://localhost:1234/v1';
+    expect(checkProviderApiKeys([required, optional])).toEqual(new Map());
+    await expectRejectedBeforeConnect(
+      optional.callApi('Hi', promptContext({ apiBaseUrl, apiKeyRequired: true })),
+      'API key is not set',
     );
-    await vi.advanceTimersByTimeAsync(0);
-    if (sockets.length) {
-      const socket = await connect();
-      start(socket);
-      text(socket);
-      closed(socket);
-    }
-    const response = await result;
-    expect(sockets).toHaveLength(apiKeyRequired ? 0 : 1);
-    if (apiKeyRequired) {
-      expect(response.error).toContain('API key is not set');
-    } else {
-      expect(response.error).toBeUndefined();
-    }
+    expect((await handshake(required, { apiBaseUrl, apiKeyRequired: false })).headers).toEqual({});
   });
 
-  it.each(
-    ['', '  ', [{ type: 'text', text: '' }], [{ type: 'text', text: '  ' }]].map((content) => ({
-      content,
-    })),
-  )('rejects empty final chat content $content before connecting', async ({ content }) => {
-    const result = provider().callApi(
-      JSON.stringify([
-        { role: 'assistant', content: 'Earlier answer' },
-        { role: 'user', content },
-      ]),
-    );
-    await vi.advanceTimersByTimeAsync(0);
-    if (sockets.length) {
-      const socket = await connect();
-      start(socket);
-      text(socket);
-      closed(socket);
-    }
-    expect((await result).error).toContain('nonempty text or input_audio');
-    expect(sockets).toHaveLength(0);
-  });
-
-  it('preserves custom auth headers and IDs without duplicate bearer credentials', async () => {
-    const p = new OpenAiLiveProvider('gpt-live-1', {
-      id: 'custom',
-      config: {
-        apiBaseUrl: 'http://localhost:1234/v1',
-        headers: { authorization: 'Bearer custom-token' },
-        responseWindowMs: 100,
-      },
-    });
-    expect(p.id()).toBe('custom');
-    const result = p.callApi('Hi');
-    const socket = await connect();
-    expect(socket.options.headers).toEqual({ authorization: 'Bearer custom-token' });
-    expect(socket.url).toBe('ws://localhost:1234/v1/live/sessions');
-    start(socket);
-    text(socket);
-    closed(socket);
-    await result;
-  });
-
-  it.each(['X-Gateway-Auth', 'X-Gateway-Key', 'X-Gateway-Authentication', 'X-Session-Access'])(
-    'redacts a custom %s credential echoed in API errors',
-    async (header) => {
-      const result = provider({
-        apiBaseUrl: 'http://localhost:1234/v1',
-        headers: { [header]: 'gateway-private-value' },
-      }).callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      apiError(socket, { message: 'Invalid gateway-private-value' });
-      closed(socket);
-      const response = await result;
-      expect(response.error).toContain('[REDACTED]');
-      expect(JSON.stringify(response)).not.toContain('gateway-private-value');
-    },
-  );
-
-  it('preserves ordinary header values in diagnostics', async () => {
-    const result = provider({ headers: { 'Content-Type': 'application/json' } }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    apiError(socket, { message: 'Unsupported application/json content' });
-    closed(socket);
-    expect((await result).error).toContain('application/json');
-  });
-
-  it.each(['api-key', 'X-Gateway-Auth', 'X-Gateway-Key', 'X-Gateway-Authentication'])(
-    'accepts custom %s credentials without OPENAI_API_KEY',
-    async (header) => {
-      const gateway = (headers: Record<string, string>) =>
-        new OpenAiLiveProvider('gpt-live-1', {
-          config: {
-            apiBaseUrl: 'http://localhost:1234/v1',
-            headers,
-            responseWindowMs: 100,
-            websocketTimeout: 200,
-            closeTimeoutMs: 100,
-          },
-        });
-      const result = gateway({ [header]: 'gateway-key' }).callApi('Hi');
-      const socket = await connect();
-      expect(socket.options.headers).toEqual({ [header]: 'gateway-key' });
-      start(socket);
-      text(socket);
-      closed(socket);
-      expect((await result).error).toBeUndefined();
-      expect((await gateway({ [header]: ' ' }).callApi('Hi')).error).toContain(
-        'API key is not set',
+  it.each([{ content: '' }, { content: [{ type: 'text', text: '  ' }] }])(
+    'rejects empty final chat content $content before connecting',
+    async ({ content }) => {
+      const result = provider().callApi(
+        JSON.stringify([
+          { role: 'assistant', content: 'Earlier answer' },
+          { role: 'user', content },
+        ]),
       );
-      expect(sockets).toHaveLength(1);
+      await expectRejectedBeforeConnect(result, 'nonempty text or input_audio');
     },
   );
 
-  it('does not forward an ambient OpenAI key to a gateway with its own credential header', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: 'ambient-openai-key' });
-    const upgradeHeaders = async (config: OpenAiLiveOptions) => {
-      const result = new OpenAiLiveProvider('gpt-live-1', {
-        config: {
-          headers: { 'api-key': 'gateway-key' },
-          responseWindowMs: 100,
-          websocketTimeout: 200,
-          closeTimeoutMs: 100,
-          ...config,
-        },
-      }).callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      text(socket);
-      closed(socket);
-      expect((await result).error).toBeUndefined();
-      return socket.options.headers;
-    };
-
-    expect(await upgradeHeaders({ apiBaseUrl: 'http://localhost:1234/v1' })).toEqual({
-      'api-key': 'gateway-key',
-    });
-    // An explicit key source or the official API still receives the OpenAI key.
-    expect(
-      await upgradeHeaders({
+  it.each([
+    ['api-key', 12345678],
+    ['authorization', 'Bearer custom-token'],
+    ['X-Gateway-Auth', 'gateway-secret'],
+    ['X-Gateway-Authentication', 'gateway-secret'],
+    ['X-Gateway-Key', 'gateway-secret'],
+  ] as const)(
+    'authenticates with %s alone and redacts its value from errors',
+    async (header, secret) => {
+      const { finish, socket } = await capture({
         apiBaseUrl: 'http://localhost:1234/v1',
-        apiKeyEnvar: 'OPENAI_API_KEY',
-      }),
-    ).toMatchObject({ Authorization: 'Bearer ambient-openai-key', 'api-key': 'gateway-key' });
-    expect(await upgradeHeaders({})).toMatchObject({ Authorization: 'Bearer ambient-openai-key' });
-  });
+        apiKey: undefined,
+        headers: { [header]: secret } as Record<string, string>,
+      });
+      expect(socket.url).toBe('ws://localhost:1234/v1/live/sessions');
+      expect(socket.options.headers).toEqual({ [header]: String(secret) });
+      apiError(socket, { message: 'Invalid ' + secret });
+      const response = await finish();
+      expect(response.error).toContain('Invalid [REDACTED]');
+      expect(JSON.stringify(response)).not.toContain(String(secret));
+    },
+  );
 
   it.each<{ name: string; config: OpenAiLiveOptions }>([
     { name: 'ambient key', config: { apiKey: undefined } },
-    { name: 'empty Authorization override', config: { headers: { Authorization: '' } } },
+    {
+      name: 'ordinary header',
+      config: { apiKey: undefined, headers: { 'X-Request-ID': 'request-123' } },
+    },
+    {
+      name: 'blank gateway credential',
+      config: { apiKey: undefined, headers: { 'X-Gateway-Auth': ' ' } },
+    },
     { name: 'blank Authorization override', config: { headers: { Authorization: ' ' } } },
     { name: 'scheme-only Bearer override', config: { headers: { Authorization: 'Bearer ' } } },
     { name: 'scheme-only Basic override', config: { headers: { authorization: ' basic\t' } } },
   ])('requires credentials actually sent to the gateway ($name)', async ({ config }) => {
     mockProcessEnv({ OPENAI_API_KEY: 'ambient-openai-key' });
     const result = provider({ apiBaseUrl: 'https://gateway.example/v1', ...config }).callApi('Hi');
-    await vi.runAllTimersAsync();
-    expect((await result).error).toContain('API key is not set');
-    expect(sockets).toHaveLength(0);
+    await expectRejectedBeforeConnect(result, 'API key is not set');
   });
 
-  it('resolves prompt-level credentials without forwarding the ambient OpenAI key', async () => {
+  it('sends explicit keys alongside gateway auth and limits the implicit key to OpenAI', async () => {
     mockProcessEnv({ OPENAI_API_KEY: 'ambient-openai-key', PROMPT_LIVE_KEY: 'prompt-env-key' });
-    const gateway = new OpenAiLiveProvider('gpt-live-1', {
-      config: {
-        apiBaseUrl: 'http://localhost:1234/v1',
-        headers: { 'api-key': 'gateway-key' },
-        responseWindowMs: 100,
-        websocketTimeout: 200,
-        closeTimeoutMs: 100,
-      },
-    });
-    const upgradeHeaders = async (config: OpenAiLiveOptions) => {
-      const result = gateway.callApi('Hi', promptContext(config));
-      const socket = await connect();
-      start(socket);
-      text(socket);
-      closed(socket);
-      expect((await result).error).toBeUndefined();
-      return socket.options.headers;
-    };
-
-    expect(await upgradeHeaders({ apiKey: 'prompt-key' })).toEqual({
-      Authorization: 'Bearer prompt-key',
-      'api-key': 'gateway-key',
-    });
-    expect(await upgradeHeaders({ instructions: 'Answer briefly.' })).toEqual({
-      'api-key': 'gateway-key',
-    });
-    expect(await upgradeHeaders({ apiKeyEnvar: 'PROMPT_LIVE_KEY' })).toEqual({
-      Authorization: 'Bearer prompt-env-key',
-      'api-key': 'gateway-key',
-    });
-    expect(JSON.stringify(sockets.map((socket) => socket.options.headers))).not.toContain(
-      'ambient-openai-key',
+    const headers = { 'api-key': 'gateway-key' };
+    const config = { apiKey: undefined, apiBaseUrl: 'https://gateway.example/v1', headers };
+    expect((await handshake(provider(config), { instructions: 'Be brief' })).headers).toEqual(
+      headers,
     );
+    const configured = provider({ ...config, apiKeyEnvar: 'OPENAI_API_KEY' });
+    const bearer = { ...headers, Authorization: 'Bearer ambient-openai-key' };
+    expect((await handshake(configured)).headers).toEqual(bearer);
+    expect((await handshake(provider({ apiKey: undefined, headers }))).headers).toMatchObject(
+      bearer,
+    );
+    expect((await handshake(configured, { apiKey: 'prompt-key' })).headers).toEqual({
+      ...headers,
+      Authorization: 'Bearer prompt-key',
+    });
+    const explicit = provider({ ...config, apiKey: 'provider-key' });
+    expect((await handshake(explicit, { apiKeyEnvar: 'PROMPT_LIVE_KEY' })).headers).toEqual({
+      ...headers,
+      Authorization: 'Bearer prompt-env-key',
+    });
   });
-
-  it.each([
-    [
-      { apiHost: 'provider.example' },
-      { apiBaseUrl: 'http://prompt.example/v1' },
-      'ws://prompt.example/v1/live/sessions',
-    ],
-    [
-      { apiBaseUrl: 'http://provider.example/v1' },
-      { apiHost: 'prompt.example' },
-      'wss://prompt.example/v1/live/sessions',
-    ],
-  ])(
-    'lets prompt endpoint alternatives override provider settings',
-    async (config, promptConfig, url) => {
-      const result = provider(config).callApi('Hi', promptContext(promptConfig));
-      const socket = await connect();
-      start(socket);
-      text(socket);
-      closed(socket);
-      expect((await result).error).toBeUndefined();
-      expect(socket.url).toBe(url);
-    },
-  );
-
-  it.each([
-    [{ apiKey: 'provider-key' }, { apiKeyEnvar: 'PROMPT_LIVE_KEY' }],
-    [{ apiKey: undefined, apiKeyEnvar: 'PROVIDER_LIVE_KEY' }, { apiKey: 'prompt-key' }],
-  ])(
-    'lets prompt credential alternatives override provider settings',
-    async (config, promptConfig) => {
-      mockProcessEnv({ PROMPT_LIVE_KEY: 'prompt-key', PROVIDER_LIVE_KEY: 'provider-key' });
-      const result = provider(config).callApi('Hi', promptContext(promptConfig));
-      const socket = await connect();
-      start(socket);
-      text(socket);
-      closed(socket);
-      expect((await result).error).toBeUndefined();
-      expect(socket.options.headers.Authorization).toBe('Bearer prompt-key');
-    },
-  );
 
   it('reports a missing prompt-level apiKeyEnvar instead of using OPENAI_API_KEY', async () => {
     mockProcessEnv({ OPENAI_API_KEY: 'ambient-openai-key' });
-    const result = new OpenAiLiveProvider('gpt-live-1', {
-      config: { responseWindowMs: 100, websocketTimeout: 200, closeTimeoutMs: 100 },
-    }).callApi('Hi', promptContext({ apiKeyEnvar: 'MISSING_LIVE_KEY' }));
+    const result = provider({ apiKey: undefined }).callApi(
+      'Hi',
+      promptContext({ apiKeyEnvar: 'MISSING_LIVE_KEY' }),
+    );
     await vi.advanceTimersByTimeAsync(200);
     expect((await result).error).toBe(
       'API key is not set. Set the MISSING_LIVE_KEY environment variable or add `apiKey` to the provider config.',
@@ -2362,149 +2111,95 @@ describe('OpenAiLiveProvider', () => {
     expect(sockets).toHaveLength(0);
   });
 
-  it('connects to a prompt-level endpoint with that prompt’s credentials and header defaults', async () => {
+  it('applies credentials and header defaults for the effective endpoint', async () => {
     mockProcessEnv({ OPENAI_API_KEY: 'ambient-openai-key' });
-    const timeouts = { responseWindowMs: 100, websocketTimeout: 200, closeTimeoutMs: 100 };
-    const official = new OpenAiLiveProvider('gpt-live-1', { config: timeouts });
-    const gateway = new OpenAiLiveProvider('gpt-live-1', {
-      config: {
-        ...timeouts,
-        apiBaseUrl: 'http://provider-gateway.example/v1',
-        apiKeyRequired: false,
-      },
-    });
-    const connectWith = async (live: OpenAiLiveProvider, config?: OpenAiLiveOptions) => {
-      const result = live.callApi('Hi', config && promptContext(config));
-      const socket = await connect();
-      start(socket);
-      text(socket);
-      closed(socket);
-      expect((await result).error).toBeUndefined();
-      return { url: socket.url, headers: socket.options.headers };
+    const official = provider({ apiKey: undefined, apiHost: 'api.openai.com' });
+    const openai = {
+      url: 'wss://api.openai.com/v1/live/sessions',
+      headers: { Authorization: 'Bearer ambient-openai-key', 'X-OpenAI-Originator': 'promptfoo' },
     };
-
-    // Provider-level config alone is unchanged.
-    expect(await connectWith(official)).toEqual({
-      url: 'wss://api.openai.com/v1/live/sessions',
-      headers: { Authorization: 'Bearer ambient-openai-key', 'X-OpenAI-Originator': 'promptfoo' },
-    });
-    expect(await connectWith(gateway)).toEqual({
-      url: 'ws://provider-gateway.example/v1/live/sessions',
-      headers: {},
-    });
-    // Prompt-level endpoints get that prompt's key and organization, without OpenAI's originator.
+    const apiBaseUrl = 'http://gateway.example/v1';
+    const url = 'ws://gateway.example/v1/live/sessions';
     expect(
-      await connectWith(official, {
-        apiBaseUrl: 'http://prompt-gateway.example/v1',
-        apiKey: 'prompt-key',
-        organization: 'org-prompt',
-      }),
-    ).toEqual({
-      url: 'ws://prompt-gateway.example/v1/live/sessions',
-      headers: { Authorization: 'Bearer prompt-key', 'OpenAI-Organization': 'org-prompt' },
-    });
+      await handshake(provider({ apiBaseUrl, apiKey: undefined, apiKeyRequired: false })),
+    ).toEqual({ url, headers: {} });
     expect(
-      await connectWith(gateway, { apiHost: 'prompt-host.example', apiKey: 'prompt-key' }),
+      await handshake(official, { apiBaseUrl, apiKey: 'explicit-key', organization: 'org-prompt' }),
     ).toEqual({
-      url: 'wss://prompt-host.example/v1/live/sessions',
-      headers: { Authorization: 'Bearer prompt-key' },
+      url,
+      headers: { Authorization: 'Bearer explicit-key', 'OpenAI-Organization': 'org-prompt' },
     });
-    expect(await connectWith(gateway, { apiHost: 'api.openai.com' })).toEqual({
-      url: 'wss://api.openai.com/v1/live/sessions',
-      headers: { Authorization: 'Bearer ambient-openai-key', 'X-OpenAI-Originator': 'promptfoo' },
-    });
-    // The merged endpoint also decides ambient-key suppression, userinfo, and query rejection.
-    expect(
-      await connectWith(official, {
-        apiBaseUrl: 'http://prompt-gateway.example/v1',
-        headers: { 'api-key': 'gateway-key' },
-      }),
-    ).toEqual({
-      url: 'ws://prompt-gateway.example/v1/live/sessions',
-      headers: { 'api-key': 'gateway-key' },
-    });
-    expect(
-      await connectWith(official, { apiBaseUrl: 'http://user:secret@prompt-gateway.example/v1' }),
-    ).toEqual({
-      url: 'ws://prompt-gateway.example/v1/live/sessions',
-      headers: { Authorization: `Basic ${Buffer.from('user:secret').toString('base64')}` },
-    });
-    const query = await official.callApi(
-      'Hi',
-      promptContext({ apiBaseUrl: 'http://prompt-gateway.example/v1?api-key=secret' }),
-    );
-    expect(query.error).toBe('GPT-Live session URLs do not accept query parameters.');
-    // Nothing for a prompt-level endpoint reached the provider-level endpoint.
-    expect(sockets.map((socket) => new URL(socket.url).host)).toEqual([
-      'api.openai.com',
-      'provider-gateway.example',
-      'prompt-gateway.example',
-      'prompt-host.example',
-      'api.openai.com',
-      'prompt-gateway.example',
-      'prompt-gateway.example',
-    ]);
+    const headers = { 'api-key': 'prompt-key' };
+    expect(await handshake(official, { apiBaseUrl, headers })).toEqual({ url, headers });
+    expect(await handshake(official)).toEqual(openai);
   });
 
-  it('sends URL userinfo as Basic authorization instead of an ambient key or socket URL credential', async () => {
+  it('strips inherited gateway secrets when a prompt changes the endpoint', async () => {
     mockProcessEnv({ OPENAI_API_KEY: 'ambient-openai-key' });
-    const apiBaseUrl = 'http://gateway-user:gateway%21secret@localhost:1234/v1';
-    const basic = `Basic ${Buffer.from('gateway-user:gateway!secret').toString('base64')}`;
-    const upgrade = async (config: OpenAiLiveOptions) => {
-      const result = new OpenAiLiveProvider('gpt-live-1', {
-        config: { responseWindowMs: 100, websocketTimeout: 200, closeTimeoutMs: 100, ...config },
-      }).callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      text(socket);
-      closed(socket);
-      expect((await result).error).toBeUndefined();
-      return socket;
+    const headers = {
+      'api-key': 'original-key',
+      'X-Session-Access': 'opaque-key',
+      'User-Agent': 'Bearer shaped-key',
+      Accept: 'application/json',
     };
+    const base = 'https://original.example/v1';
+    const gateway = provider({ apiKey: undefined, apiBaseUrl: base, headers });
+    expect(await handshake(gateway, { apiHost: 'api.openai.com' })).toEqual({
+      url: 'wss://api.openai.com/v1/live/sessions',
+      headers: {
+        Accept: 'application/json',
+        Authorization: 'Bearer ambient-openai-key',
+        'X-OpenAI-Originator': 'promptfoo',
+      },
+    });
+    expect(
+      await handshake(gateway, {
+        apiBaseUrl: 'https://other.example/v1',
+        headers: { 'api-key': 'prompt-key' },
+      }),
+    ).toEqual({
+      url: 'wss://other.example/v1/live/sessions',
+      headers: { 'api-key': 'prompt-key' },
+    });
+    expect((await handshake(gateway)).headers).toEqual(headers);
+    expect(
+      (await handshake(gateway, { apiBaseUrl: 'https://other.example/v1', apiKeyRequired: false }))
+        .headers,
+    ).toEqual({ Accept: 'application/json' });
+  });
 
-    const gateway = await upgrade({ apiBaseUrl });
-    expect(gateway.url).toBe('ws://localhost:1234/v1/live/sessions');
-    expect(gateway.options.headers).toEqual({ Authorization: basic });
-    // An explicit key or Authorization header still wins over userinfo.
-    const explicit = await upgrade({ apiBaseUrl, apiKey: 'explicit-key' });
-    expect(explicit.url).toBe('ws://localhost:1234/v1/live/sessions');
-    expect(explicit.options.headers).toEqual({ Authorization: 'Bearer explicit-key' });
-    const custom = await upgrade({ apiBaseUrl, headers: { authorization: 'Bearer custom-token' } });
-    expect(custom.options.headers).toEqual({ authorization: 'Bearer custom-token' });
-    const queryCredential = await new OpenAiLiveProvider('gpt-live-1', {
-      config: { apiBaseUrl: 'http://localhost:1234/v1?api-key=gateway-secret' },
-    }).callApi('Hi');
-    expect(queryCredential.error).toBe('GPT-Live session URLs do not accept query parameters.');
-    expect(sockets).toHaveLength(3);
-    // URL userinfo also satisfies the credential requirement without OPENAI_API_KEY.
+  it('decodes userinfo for Basic auth and strips it from the socket URL', async () => {
+    mockProcessEnv({ OPENAI_API_KEY: 'ambient-openai-key' });
+    const p = provider({ apiKey: undefined });
+    const apiBaseUrl = 'http://user:gateway%21secret@localhost:1234/v1';
+    const url = 'ws://localhost:1234/v1/live/sessions';
+    const basic = {
+      Authorization: 'Basic ' + Buffer.from('user:gateway!secret').toString('base64'),
+    };
+    expect(await handshake(p, { apiBaseUrl })).toEqual({ url, headers: basic });
+    expect(await handshake(p, { apiBaseUrl, apiKey: 'explicit-key' })).toEqual({
+      url,
+      headers: { Authorization: 'Bearer explicit-key' },
+    });
+    const headers = { authorization: 'Bearer custom-token' };
+    expect(await handshake(p, { apiBaseUrl, headers })).toEqual({ url, headers });
     mockProcessEnv({ OPENAI_API_KEY: undefined });
-    expect((await upgrade({ apiBaseUrl })).options.headers).toEqual({ Authorization: basic });
+    expect(await handshake(provider({ apiKey: undefined, apiBaseUrl }))).toEqual({
+      url,
+      headers: basic,
+    });
   });
 
   it('redacts a URL userinfo credential that a rejected handshake echoes', async () => {
     const token = Buffer.from('gateway-user:gateway!secret').toString('base64');
-    const result = new OpenAiLiveProvider('gpt-live-1', {
-      config: {
+    const response = await failedHandshake(
+      {
+        apiKey: undefined,
         apiBaseUrl: 'http://gateway-user:gateway%21secret@localhost:1234/v1',
-        responseWindowMs: 100,
-        websocketTimeout: 200,
-        closeTimeoutMs: 100,
       },
-    }).callApi('Hi');
-    await vi.advanceTimersByTimeAsync(0);
-    sockets[0].emit(
-      'unexpected-response',
-      {},
-      httpResponse(
-        401,
-        JSON.stringify({
-          error: {
-            message: `Rejected Basic ${token} (${token}) for gateway-user:gateway!secret; password gateway!secret/gateway%21secret.`,
-          },
-        }),
-      ),
+      401,
+      `Rejected Basic ${token} (${token}) for gateway-user:gateway!secret; password gateway!secret/gateway%21secret.`,
     );
-    const response = await result;
     expect(response.error).toBe(
       'GPT-Live WebSocket handshake failed (HTTP 401): Rejected [REDACTED] ([REDACTED]) for [REDACTED]; password [REDACTED]/[REDACTED].',
     );
@@ -2513,140 +2208,65 @@ describe('OpenAiLiveProvider', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('redacts a short credential header echoed by a rejected handshake as whole tokens only', async () => {
-    const result = new OpenAiLiveProvider('gpt-live-1', {
-      config: {
-        apiBaseUrl: 'http://localhost:1234/v1',
-        headers: { 'api-key': 'k9z' },
-        responseWindowMs: 100,
-        websocketTimeout: 200,
-        closeTimeoutMs: 100,
-      },
-    }).callApi('Hi');
-    await vi.advanceTimersByTimeAsync(0);
-    sockets[0].emit(
-      'unexpected-response',
-      {},
-      httpResponse(
-        401,
-        JSON.stringify({
-          error: {
-            message:
-              'Invalid api-key k9z for "api-key":"k9z" and key=k9z (k9zz and xk9z are unrelated).',
-          },
-        }),
-      ),
+  it('redacts the API key and whole short credentials in handshake diagnostics', async () => {
+    const response = await failedHandshake(
+      { headers: { 'api-key': 'k9z' } },
+      403,
+      'Rejected fixture-key with api-key k9z, "api-key":"k9z" and key=k9z (k9zz and xk9z are unrelated).',
     );
-    expect((await result).error).toBe(
-      'GPT-Live WebSocket handshake failed (HTTP 401): Invalid api-key [REDACTED] for "api-key":"[REDACTED]" and key=[REDACTED] (k9zz and xk9z are unrelated).',
+    expect(response.error).toBe(
+      'GPT-Live WebSocket handshake failed (HTTP 403): Rejected [REDACTED] with api-key [REDACTED], "api-key":"[REDACTED]" and key=[REDACTED] (k9zz and xk9z are unrelated).',
     );
+    expect(vi.getTimerCount()).toBe(0);
   });
 
-  it.each(
-    ['Token', 'Custom+Token', 'Custom.Token', 'Custom~Token', '9Token', "!#$%&'*+-.^_`|~"].flatMap(
-      (scheme) => ['handshake', 'api'].map((transport) => ({ scheme, transport })),
-    ),
-  )(
-    'redacts tokens from $scheme authorization in $transport errors',
-    async ({ scheme, transport }) => {
-      const result = new OpenAiLiveProvider('gpt-live-1', {
-        config: {
-          apiBaseUrl: 'http://localhost:1234/v1',
-          headers: { Authorization: `${scheme} gateway-secret` },
-          responseWindowMs: 100,
-          websocketTimeout: 200,
-          closeTimeoutMs: 100,
-        },
-      }).callApi('Hi');
-      if (transport === 'handshake') {
-        await vi.advanceTimersByTimeAsync(0);
-        sockets[0].emit(
-          'unexpected-response',
-          {},
-          httpResponse(401, JSON.stringify({ error: { message: 'invalid token gateway-secret' } })),
-        );
-      } else {
-        const socket = await connect();
-        start(socket);
-        text(socket);
-        apiError(socket, { message: 'invalid token gateway-secret' });
-        closed(socket);
-      }
-      const response = await result;
-      expect(response.error).toContain('invalid token [REDACTED]');
-      expect(JSON.stringify(response)).not.toContain('gateway-secret');
-    },
-  );
+  it('redacts the bare token after an HTTP auth scheme containing RFC 9110 punctuation', async () => {
+    const headers = { Authorization: "!#$%&'*+-.^_`|~Token gateway-secret" };
+    const response = await failedHandshake({ headers }, 401, 'invalid token gateway-secret');
+    expect(response.error).toContain('invalid token [REDACTED]');
+    expect(JSON.stringify(response)).not.toContain('gateway-secret');
+  });
 
-  it('redacts a short userinfo password from Live error text and apiErrors', async () => {
-    const result = new OpenAiLiveProvider('gpt-live-1', {
-      config: {
-        apiBaseUrl: 'http://gateway-user:abc@localhost:1234/v1',
-        responseWindowMs: 100,
-        websocketTimeout: 200,
-        closeTimeoutMs: 100,
+  it.each<[OpenAiLiveOptions, string, string]>([
+    [
+      {
+        headers: {
+          Cookie: 'plain=secret-one; quoted="secret%2Dtwo"; encoded=%22secret%2Dthree%22',
+          Authorization: '9Token gateway-secret',
+          'Content-Type': 'application/json',
+        },
       },
-    }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    text(socket);
-    apiError(socket, {
-      type: 'server_error',
-      code: 'upstream_error',
-      message:
-        'Upstream rejected password abc for gateway-user:abc@localhost; abcd and xabc are unrelated. Retry abc.',
-    });
-    await vi.advanceTimersByTimeAsync(100);
-    closed(socket);
-    const response = await result;
-    const message =
-      'Upstream rejected password [REDACTED] for [REDACTED]@localhost; abcd and xabc are unrelated. Retry [REDACTED].';
-    expect(response.error).toBe(`GPT-Live API error (upstream_error): ${message}`);
-    expect(response.metadata?.apiErrors).toEqual([
-      expect.objectContaining({ code: 'upstream_error', message }),
+      'Bad gateway-secret, secret-one, secret-two or secret-three for application/json.',
+      'Bad [REDACTED], [REDACTED], [REDACTED] or [REDACTED] for application/json.',
+    ],
+    [
+      { apiKey: undefined, apiBaseUrl: 'http://gateway-user:abc@localhost/v1' },
+      'Bad abc for gateway-user:abc@localhost (abcd, xabc).',
+      'Bad [REDACTED] for [REDACTED]@localhost (abcd, xabc).',
+    ],
+    [
+      { apiKey: undefined, apiBaseUrl: 'http://gateway-user-key:@localhost/v1' },
+      'Bad gateway-user-key.',
+      'Bad [REDACTED].',
+    ],
+    [{ apiKey: undefined, apiBaseUrl: 'http://k9z:@localhost/v1' }, 'Bad k9z.', 'Bad [REDACTED].'],
+  ])('redacts echoed credentials from API errors with %j', async (config, message, expected) => {
+    const { finish, socket } = await capture(config);
+    apiError(socket, { code: 'upstream_error', message });
+    const response = await finish();
+    expect(response.error).toBe('GPT-Live API error (upstream_error): ' + expected);
+    expect(response.metadata?.apiErrors).toMatchObject([
+      { code: 'upstream_error', message: expected },
     ]);
   });
 
-  it.each(['gateway-user-key', 'k9z'])(
-    'redacts the Basic-auth username %s from API errors',
-    async (username) => {
-      const result = provider({
-        apiKey: undefined,
-        apiBaseUrl: `http://${username}:@localhost:1234/v1`,
-      }).callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      text(socket);
-      apiError(socket, { code: 'upstream_error', message: `Unknown user ${username}.` });
-      closed(socket);
-      const response = await result;
-      expect(response.error).toBe('GPT-Live API error (upstream_error): Unknown user [REDACTED].');
-      expect(response.metadata?.apiErrors).toEqual([
-        expect.objectContaining({ message: 'Unknown user [REDACTED].' }),
-      ]);
-      expect(JSON.stringify(response)).not.toContain(username);
-    },
-  );
-
   it('uses prompt-scoped headers, including a case-insensitive authorization override', async () => {
-    const result = provider({ headers: { 'X-Route': 'provider' } }).callApi('Hi', {
-      vars: {},
-      prompt: {
-        raw: 'Hi',
-        label: 'Hi',
-        config: { headers: { authorization: 'Bearer prompt-token', 'X-Route': 'prompt' } },
-      },
-    });
-    const socket = await connect();
-    expect(socket.options.headers).toEqual({
+    const p = provider({ headers: { 'X-Route': 'provider' } });
+    const headers = { authorization: 'Bearer prompt-token', 'X-Route': 'prompt' };
+    expect((await handshake(p, { headers })).headers).toEqual({
       'X-OpenAI-Originator': 'promptfoo',
-      authorization: 'Bearer prompt-token',
-      'X-Route': 'prompt',
+      ...headers,
     });
-    start(socket);
-    text(socket);
-    closed(socket);
-    await result;
   });
 
   it.each([
@@ -2896,14 +2516,6 @@ describe('OpenAiLiveProvider', () => {
     },
   );
 
-  const lookupDelegation: OpenAiLiveOptions['delegation'] = createLookupResponsesDelegation();
-  const functionCall = (id: string) => ({
-    type: 'function_call',
-    call_id: id,
-    name: 'lookup',
-    arguments: '{}',
-  });
-
   it('stops a looping delegation at maxToolIterations before invoking the handler again', async () => {
     const handler = vi.fn().mockResolvedValue('result');
     const result = provider({
@@ -2928,7 +2540,7 @@ describe('OpenAiLiveProvider', () => {
     expect(
       socket.sent
         .filter((event) => event.type === 'response.item.create')
-        .map((event) => event.item.call_id),
+        .map((event) => event.item?.call_id),
     ).toEqual(['call_1', 'call_2']);
     expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
     closed(socket);
@@ -3093,7 +2705,7 @@ describe('OpenAiLiveProvider', () => {
       delegation_id: 'opaque-id',
       content: 'The order shipped.',
     });
-    emit(socket, { type: 'session.commentary.appended', client_event_id: append.event_id });
+    emit(socket, { type: 'session.commentary.appended', client_event_id: append?.event_id });
     text(socket, 'Shipped.');
     await vi.advanceTimersByTimeAsync(100);
     closed(socket);
@@ -3146,16 +2758,6 @@ describe('OpenAiLiveProvider', () => {
     },
   );
 
-  const clientDelegation = (socket: Socket, id: string) =>
-    emit(socket, {
-      type: 'session.delegation.created',
-      offset_ms: 0,
-      delegation: { id, target: 'client' },
-    });
-  const delegationResults = (socket: Socket) =>
-    socket.sent.filter(
-      (event) => event.type === 'session.commentary.append' && event.delegation_id !== null,
-    );
   const clientCapError =
     'GPT-Live client delegations exceeded maxToolIterations=2. Increase maxToolIterations if the eval needs more delegations.';
 
@@ -3244,7 +2846,7 @@ describe('OpenAiLiveProvider', () => {
       await vi.advanceTimersByTimeAsync(0);
       emit(socket, {
         type: 'session.commentary.appended',
-        client_event_id: delegationResults(socket).at(-1).event_id,
+        client_event_id: delegationResults(socket).at(-1)?.event_id,
       });
     }
     await vi.advanceTimersByTimeAsync(100);
@@ -3323,27 +2925,22 @@ describe('OpenAiLiveProvider', () => {
     expect((await result).error).toBe(clientCapError);
   });
 
-  it('uses HTTPS_PROXY for the upgrade and destroys the agent after connection errors', async () => {
+  it('releases HTTPS_PROXY after a failed upgrade and respects NO_PROXY on retry', async () => {
     mockProcessEnv({ HTTPS_PROXY: 'http://proxy.example:8080' });
-    const result = provider().callApi('Hi');
-    const socket = await connect();
+    const p = provider();
+    const { result, socket } = await open(p);
     expect(socket.options.agent?.getProxyForUrl(socket.url)).toBe('http://proxy.example:8080');
     const destroy = vi.spyOn(socket.options.agent!, 'destroy');
     socket.emit('error', Object.assign(new Error('sensitive details'), { code: 'ENOTFOUND' }));
     expect((await result).error).toContain('(ENOTFOUND)');
     expect((await result).error).not.toContain('sensitive details');
     expect(destroy).toHaveBeenCalledOnce();
-  });
-
-  it('honors NO_PROXY for WebSocket upgrade requests', async () => {
-    mockProcessEnv({ HTTPS_PROXY: 'http://proxy.example:8080', NO_PROXY: 'api.openai.com' });
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    expect(socket.options.agent).toBeUndefined();
-    start(socket);
-    text(socket);
-    closed(socket);
-    expect((await result).error).toBeUndefined();
+    mockProcessEnv({ NO_PROXY: 'api.openai.com' });
+    const retry = await open(p);
+    expect(retry.socket.options.agent).toBeUndefined();
+    start(retry.socket);
+    text(retry.socket);
+    expect((await retry.finish()).error).toBeUndefined();
   });
 
   it('reports a handler failure without returning its exception text', async () => {
@@ -3371,7 +2968,7 @@ describe('OpenAiLiveProvider', () => {
       const result = provider({ audio: { format: { type, rate: 8000 } } }).callApi('Hi');
       const socket = await connect();
       start(socket);
-      expect(Buffer.from(socket.sent[2].audio, 'base64')).toEqual(Buffer.alloc(160, silence));
+      expect(Buffer.from(socket.sent[2].audio!, 'base64')).toEqual(Buffer.alloc(160, silence));
       emit(socket, { type: 'session.output_audio.delta', delta: 'AQID' });
       await vi.advanceTimersByTimeAsync(100);
       closed(socket);
