@@ -399,6 +399,8 @@ assertionTemplates:
 
 HTTP(S) `$ref` downloads are limited to 50 MiB per response, including decompressed content. Private and loopback network destinations are blocked. Use a local reference or split larger documents if a remote reference exceeds this limit.
 
+A document downloaded over HTTP(S) cannot use `$ref` to read local files, including files already loaded by another reference. Changing `$id` does not grant filesystem access; references to resources embedded in that document still work.
+
 :::info
 `tools` and `functions` values in providers config are _not_ dereferenced. This is because they are standalone JSON schemas that may contain their own internal references.
 :::

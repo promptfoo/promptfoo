@@ -1,5 +1,5 @@
 {
-  "app -> contracts": 7,
+  "app -> contracts": 8,
   "app -> legacy-contracts": 103,
   "app -> legacy-runtime": 22,
   "app -> node": 21,
@@ -37,7 +37,7 @@
   "node -> providers": 7,
   "node -> redteam": 10,
   "node -> validation": 2,
-  "providers -> contracts": 24,
+  "providers -> contracts": 28,
   "providers -> core": 1,
   "providers -> legacy-contracts": 284,
   "providers -> legacy-runtime": 305,
