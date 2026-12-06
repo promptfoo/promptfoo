@@ -61,7 +61,6 @@ describe('Google provider factories', () => {
         total_input_tokens: 10,
         total_output_tokens: 3,
         total_thought_tokens: 2,
-        total_tokens: 15,
       },
     };
     const load = (id: string, config = {}, alias?: string) =>

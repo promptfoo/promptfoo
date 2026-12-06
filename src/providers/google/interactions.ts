@@ -10,6 +10,7 @@ import { GoogleAuthManager } from './auth';
 import { GOOGLE_MODELS, getVertexApiHostForRegion } from './shared';
 import {
   calculateGoogleCost,
+  getGoogleApiBaseUrl,
   getGoogleResponseServiceTier,
   getNativeGeminiApiKey,
   mergeGoogleCompletionOptions,
@@ -693,33 +694,6 @@ function getInteractionGroundingMetadata(
   };
 }
 
-function getInteractionsEndpoint(config: CompletionOptions, env?: EnvOverrides): string {
-  const endpointFromHost = (apiHost: string) => {
-    const normalizedHost = /^https?:\/\//i.test(apiHost) ? apiHost : `https://${apiHost}`;
-    return `${normalizedHost.replace(/\/$/, '')}/v1beta/interactions`;
-  };
-
-  if (config.apiHost) {
-    return endpointFromHost(config.apiHost);
-  }
-  if (config.apiBaseUrl) {
-    return `${config.apiBaseUrl.replace(/\/$/, '')}/v1beta/interactions`;
-  }
-
-  const endpoint = resolveProviderEnv(env, [
-    'GOOGLE_API_HOST',
-    'PALM_API_HOST',
-    'GOOGLE_API_BASE_URL',
-  ]);
-  if (endpoint?.name === 'GOOGLE_API_BASE_URL') {
-    return `${endpoint.value.replace(/\/$/, '')}/v1beta/interactions`;
-  }
-  if (endpoint) {
-    return endpointFromHost(endpoint.value);
-  }
-  return 'https://generativelanguage.googleapis.com/v1beta/interactions';
-}
-
 function getVertexInteractionsRegion(config: GoogleProviderConfig, env?: EnvOverrides): string {
   return (
     config.region ||
@@ -730,8 +704,8 @@ function getVertexInteractionsRegion(config: GoogleProviderConfig, env?: EnvOver
 
 function getVertexInteractionsEndpoint(
   config: GoogleProviderConfig,
-  projectId: string,
   env?: EnvOverrides,
+  projectId?: string,
 ): string {
   const region = getVertexInteractionsRegion(config, env);
   const configuredHost =
@@ -740,20 +714,10 @@ function getVertexInteractionsEndpoint(
     resolveProviderEnv(env, ['VERTEX_API_HOST'])?.value ||
     getVertexApiHostForRegion(region);
   const host = /^https?:\/\//i.test(configuredHost) ? configuredHost : `https://${configuredHost}`;
-  return `${host.replace(/\/$/, '')}/v1beta1/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(region)}/interactions`;
-}
-
-function getVertexExpressInteractionsEndpoint(
-  config: GoogleProviderConfig,
-  env?: EnvOverrides,
-): string {
-  const configuredHost =
-    config.apiBaseUrl ||
-    config.apiHost ||
-    resolveProviderEnv(env, ['VERTEX_API_HOST'])?.value ||
-    'aiplatform.googleapis.com';
-  const host = /^https?:\/\//i.test(configuredHost) ? configuredHost : `https://${configuredHost}`;
-  return `${host.replace(/\/$/, '')}/v1beta1/interactions`;
+  const scope = projectId
+    ? `/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(region)}`
+    : '';
+  return `${host.replace(/\/+$/, '')}/v1beta1${scope}/interactions`;
 }
 
 function getVertexInteractionsApiKey(
@@ -1023,7 +987,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
         };
       }
       apiKey = vertexApiKey;
-      endpoint = getVertexExpressInteractionsEndpoint(config, this.env);
+      endpoint = getVertexInteractionsEndpoint(config, this.env);
       headers = {
         'Content-Type': 'application/json',
         ...revisionHeader,
@@ -1059,7 +1023,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
             error: 'Gemini Interactions on Vertex AI could not obtain an OAuth access token.',
           };
         }
-        endpoint = getVertexInteractionsEndpoint(config, projectId, this.env);
+        endpoint = getVertexInteractionsEndpoint(config, this.env, projectId);
         const { authorization, ...authHeaders } =
           typeof client.getRequestHeaders === 'function'
             ? Object.fromEntries((await client.getRequestHeaders(endpoint)).entries())
@@ -1084,7 +1048,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
             'Gemini Interactions API requires an API key. Set GOOGLE_API_KEY, GOOGLE_GENERATIVE_AI_API_KEY, GEMINI_API_KEY, or PALM_API_KEY, or add apiKey to the provider config.',
         };
       }
-      endpoint = getInteractionsEndpoint(config, this.env);
+      endpoint = `${getGoogleApiBaseUrl(config, this.env)}/v1beta/interactions`;
       headers = {
         'Content-Type': 'application/json',
         ...revisionHeader,
@@ -1564,22 +1528,22 @@ export class GoogleInteractionsProvider implements ApiProvider {
     const audioOutputTokens = countModalityTokens(usage?.output_tokens_by_modality, ['audio']);
     const videoTokens = countModalityTokens(usage?.output_tokens_by_modality, ['video']);
     const { fromGenerateContent } = options;
+    const missingCounts = usage?.total_input_tokens == null || usage?.total_output_tokens == null;
     const tokenUsage = {
       prompt: fromGenerateContent && usage?.total_input_tokens == null ? undefined : promptTokens,
       completion: fromGenerateContent ? usage?.total_output_tokens : outputTokens,
       total:
         usage?.total_tokens ??
-        (fromGenerateContent ? undefined : promptTokens + outputTokens + thoughtTokens),
+        (fromGenerateContent && missingCounts
+          ? undefined
+          : promptTokens + outputTokens + thoughtTokens),
       cached: usage?.total_cached_tokens ?? (fromGenerateContent ? undefined : 0),
       numRequests: 1,
       ...(thoughtTokens > 0 ? { completionDetails: { reasoning: thoughtTokens } } : {}),
     };
     // Opaque gateway aliases retain the provider's request capabilities, but their
     // prices must come from explicit configuration rather than an assumed model mapping.
-    const missingUsage =
-      (isTranscriptionModel || fromGenerateContent) &&
-      (usage?.total_input_tokens == null || usage?.total_output_tokens == null);
-    const skipCost = cached || missingUsage;
+    const skipCost = cached || (missingCounts && (isTranscriptionModel || fromGenerateContent));
     const cost = skipCost
       ? undefined
       : hasCatalogModel

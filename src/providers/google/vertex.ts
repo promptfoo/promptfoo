@@ -1644,8 +1644,8 @@ export function getGoogleVertexEmbeddingProvider(env?: EnvOverrides) {
 
 export function getGoogleVertexProviders(env?: EnvOverrides) {
   const gradingProvider = new VertexChatProvider(DEFAULT_VERTEX_MODEL, {
-    env,
     preferInteractions: true,
+    env,
     config: { region: DEFAULT_VERTEX_REGION },
   });
   return {
