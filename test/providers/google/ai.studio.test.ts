@@ -4,22 +4,20 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as cache from '../../../src/cache';
 import { withCacheEnabled, withCacheNamespace } from '../../../src/cache';
 import {
   AIStudioChatProvider,
   AIStudioEmbeddingProvider,
+  getGoogleAiStudioProviders,
 } from '../../../src/providers/google/ai.studio';
-import * as util from '../../../src/providers/google/util';
-import * as templates from '../../../src/util/templates';
-import { createApiKeyOptions, createImageUsageCounts } from '../../factories/literalFixtures';
+import { withFetchRetryContext } from '../../../src/util/fetch/retryContext';
 import { mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
-import { createMockFetchResponse } from '../mockProviderResponses';
 
 import type { GoogleProviderConfig } from '../../../src/providers/google/types';
 
 const http = mockHttp('GOOGLE_');
+const host = 'https://generativelanguage.googleapis.com';
 
 function reply(data: unknown, headers?: Record<string, string>) {
   http.mockResolvedValueOnce(Response.json(data, { headers }));
@@ -56,12 +54,224 @@ beforeEach(() => {
   return mockProcessEnv({}, { clearPrefixes: ['VERTEX_', 'GEMINI_', 'PALM_'] });
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(() => vi.useRealTimers());
 
 describe('AI Studio chat requests', () => {
+  it('posts the prompt with a rendered key in the headers and returns the priced answer', async () => {
+    const data = {
+      ...textChunk('answer'),
+      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
+    };
+    reply(data);
+    const provider = chat({
+      apiKey: '{{ "key" | upper }}',
+      headers: { 'X-Gateway': 'proxy' },
+      temperature: 0,
+      topP: 0.9,
+      topK: 40,
+      maxOutputTokens: 100,
+      generationConfig: { maxOutputTokens: 200, stopSequences: ['END'] },
+      safetySettings: [
+        { category: 'HARM_CATEGORY_HARASSMENT', probability: 'BLOCK_MEDIUM_AND_ABOVE' },
+        {
+          category: 'HARM_CATEGORY_HATE_SPEECH',
+          threshold: 'BLOCK_ONLY_HIGH',
+          probability: 'BLOCK_LOW_AND_ABOVE',
+        },
+      ],
+    });
+    const result = await provider.callApi('question');
+    expect(request().url).toBe(`${host}/v1beta/models/gemini-pro:generateContent`);
+    expect(request().method).toBe('POST');
+    expect(Object.fromEntries(request().headers)).toMatchObject({
+      'content-type': 'application/json',
+      'x-gateway': 'proxy',
+      'x-goog-api-key': 'KEY',
+    });
+    const sent = await body();
+    expect(sent).toMatchObject({
+      contents: [{ role: 'user', parts: [{ text: 'question' }] }],
+      generationConfig: {
+        temperature: 0,
+        topP: 0.9,
+        topK: 40,
+        maxOutputTokens: 200,
+        stopSequences: ['END'],
+      },
+    });
+    expect(sent.safetySettings).toEqual([
+      { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
+      { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_ONLY_HIGH' },
+    ]);
+    expect(sent).not.toHaveProperty('tools');
+    expect(result.metadata?.groundingMetadata).toBeUndefined();
+    expect(result).toMatchObject({ output: 'answer', raw: data, cached: false });
+    expect(result.tokenUsage).toEqual({ prompt: 10, completion: 5, total: 15, numRequests: 1 });
+    expect(result.cost).toBeCloseTo(0.0000125, 10);
+  });
+
+  it('enforces the request timeout while waiting for the service', async () => {
+    mockProcessEnv({ REQUEST_TIMEOUT_MS: '12' });
+    http.mockImplementationOnce(() => new Promise(() => {}));
+    const result = await withFetchRetryContext(0, () => chat().callApi('hi'));
+    expect(result.error).toContain('Request timed out after 12 ms');
+  });
+
+  it('requires credentials before sending a request', async () => {
+    await expect(new AIStudioChatProvider('gemini-pro').callApi('hi')).rejects.toThrow(
+      'Google API key is not set',
+    );
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['gemini-2.0-flash-thinking-exp', {}, `${host}/v1alpha`],
+    ['gemini-3-flash-preview', {}, `${host}/v1beta`],
+    [
+      'gemini-pro',
+      { apiVersion: 'v1', apiBaseUrl: 'https://proxy.test/path' },
+      'https://proxy.test/path/v1',
+    ],
+    [
+      'gemini-pro',
+      { apiHost: '{{ "host" }}.test', apiBaseUrl: 'https://ignored.test' },
+      'https://host.test/v1beta',
+    ],
+  ] as const)('routes %s with %j to %s', async (model, config, base) => {
+    await chat(config, model).callApi('hi');
+    expect(request().url).toBe(`${base}/models/${model}:generateContent`);
+  });
+
+  it('routes Gemma 4 through generateContent and honors a cache bypass', async () => {
+    const provider = chat({}, 'gemma-4-31b-it');
+    reply(textChunk('initial'));
+    reply(textChunk('refreshed'));
+    const cached = await replay(() => provider.callApi('fresh'));
+    expect(cached).toMatchObject({ output: 'initial', cached: true });
+    const result = await withCacheEnabled(true, () =>
+      provider.callApi('fresh', { ...context(), bustCache: true }),
+    );
+    expect(result).toMatchObject({ output: 'refreshed', cached: false });
+    expect(request().url).toBe(`${host}/v1beta/models/gemma-4-31b-it:generateContent`);
+    expect((await body()).contents).toEqual([{ role: 'user', parts: [{ text: 'fresh' }] }]);
+  });
+
+  it('uses the PaLM message format and preserves legacy usage on replay', async () => {
+    reply({
+      candidates: [{ content: 'legacy' }],
+      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
+    });
+    const result = await replay(() => chat({}, 'chat-bison').callApi('hi'));
+    expect(request().url).toBe(`${host}/v1beta3/models/chat-bison:generateMessage`);
+    expect(request().method).toBe('POST');
+    expect((await body()).prompt).toEqual({ messages: [{ content: 'hi' }] });
+    expect(result.cost).toBeUndefined();
+    expect(result).toMatchObject({
+      output: 'legacy',
+      cached: true,
+      tokenUsage: { prompt: 10, completion: 5, cached: 15, numRequests: 0, incurredTokenUsage: {} },
+    });
+  });
+
+  it('reports the service error when a PaLM response has no candidates', async () => {
+    reply({ error: { message: 'Model not found' } });
+    expect((await chat({}, 'palm2').callApi('hi')).error).toContain('Model not found');
+  });
+
+  const sampling = {
+    temperature: 0.6,
+    top_p: 0.8,
+    topP: 0.9,
+    topK: 40,
+    top_k: 30,
+    candidateCount: 2,
+    candidate_count: 3,
+    frequencyPenalty: 0.5,
+    frequency_penalty: 1,
+    presencePenalty: 1,
+    presence_penalty: 1,
+  };
+  const supported = { maxOutputTokens: 200, thinkingConfig: { thinkingLevel: 'HIGH' } };
+  it.each([
+    'gemini-3.8-flash',
+    'gemini-3.7-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-flash-latest',
+    'gemini-flash-lite-latest',
+  ])('omits unsupported sampling controls from the final %s request', async (model) => {
+    const generationConfig = { ...sampling, ...supported };
+    const provider = chat(
+      { temperature: 0.2, generationConfig: { topK: 20 }, passthrough: { generationConfig } },
+      model,
+    );
+    await provider.callApi('hi');
+    expect(request().url).toBe(`${host}/v1beta/models/${model}:generateContent`);
+    expect((await body()).generationConfig).toEqual(supported);
+    expect(generationConfig).toEqual({ ...sampling, ...supported });
+  });
+
+  it.each([
+    ['gemini-3.5-flash', Date.UTC(2026, 9, 8)],
+    ['gemini-2.5-pro', Date.UTC(2026, 11, 1)],
+    ['gemini-2.5-flash', Date.UTC(2026, 11, 1)],
+  ] as const)(
+    'updates sampling controls at the %s cutover while preserving its URL',
+    async (model, from) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const generationConfig = { ...sampling, maxOutputTokens: 200 };
+      const provider = chat({ passthrough: { generationConfig } }, model);
+      vi.setSystemTime(from - 1);
+      await provider.callApi('hi');
+      const url = host + '/v1beta/models/' + model + ':generateContent';
+      expect(request().url).toBe(url);
+      expect((await body()).generationConfig).toEqual(generationConfig);
+      vi.setSystemTime(from);
+      await provider.callApi('hi');
+      expect(request().url).toBe(url);
+      expect((await body()).generationConfig).toEqual({ maxOutputTokens: 200 });
+    },
+  );
+
+  it('rejects the old thinking budget at the Gemini 2.5 Pro cutover before sending', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.UTC(2026, 11, 1));
+    const provider = chat(
+      { generationConfig: { thinkingConfig: { thinkingBudget: 1024 } } },
+      'gemini-2.5-pro',
+    );
+    await expect(provider.callApi('hi')).rejects.toThrow(
+      'gemini-2.5-pro does not support thinkingBudget',
+    );
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  const minimal = { thinkingConfig: { thinkingLevel: 'MINIMAL' } };
+  const budget = { thinkingConfig: { thinkingBudget: 1024 } };
+  const snakeMinimal = { thinking_config: { thinking_level: 'minimal' } };
+  const snakeBudget = { thinking_config: { thinking_budget: 1024 } };
+  it.each([
+    ['gemini-3.8-flash', minimal, budget],
+    [
+      'gemini-3.7-flash',
+      { ...supported, ...snakeMinimal },
+      { thinkingConfig: { thinking_budget: 0 } },
+    ],
+    ['gemini-flash-latest', snakeMinimal, { ...supported, ...snakeBudget }],
+  ] as const)(
+    'rejects unsupported thinking settings on %s before sending a request',
+    async (model, levelConfig, budgetConfig) => {
+      const provider = chat({}, model);
+      const send = (generationConfig: object) =>
+        provider.callApi('hi', context({ passthrough: { generationConfig } }));
+      await expect(send(levelConfig)).rejects.toThrow(model + ' does not support MINIMAL thinking');
+      await expect(send(budgetConfig)).rejects.toThrow(
+        model + ' does not support thinkingBudget. Use thinkingLevel',
+      );
+      expect(http).not.toHaveBeenCalled();
+    },
+  );
+
   it('renders an inline schema once and requests JSON', async () => {
     const provider = chat({ responseSchema: '{"type":"string","enum":["{{label}}"]}' });
     await provider.callApi('hi', context({}, { label: '{{name}}', name: 'wrong' }));
@@ -78,6 +288,187 @@ describe('AI Studio chat requests', () => {
     };
     await chat({ generationConfig }).callApi('hi');
     expect((await body()).generationConfig).toMatchObject(generationConfig);
+  });
+});
+
+describe('AI Studio responses', () => {
+  it('reports a transport failure', async () => {
+    http.mockRejectedValueOnce(new DOMException('offline', 'AbortError'));
+    expect(await chat().callApi('hi')).toEqual({ error: expect.stringContaining('offline') });
+  });
+
+  it.each([
+    ['empty candidates', { candidates: [] }, /No candidates returned.*Got response:/s],
+    ['null parts', { candidates: [{ content: { parts: null } }] }, /No output found.*"parts":null/],
+    ['usage only', [{ usageMetadata: { totalTokenCount: 3 } }], /No output found/],
+    [
+      'empty text at MAX_TOKENS',
+      {
+        ...textChunk('', { finishReason: 'MAX_TOKENS' }),
+        usageMetadata: { promptTokenCount: 7, totalTokenCount: 19, thoughtsTokenCount: 12 },
+      },
+      /No output found/,
+    ],
+  ] as const)('rejects %s', async (_description, data, reason) => {
+    reply(data);
+    const result = await chat({}, 'gemini-3.6-flash').callApi('hi');
+    expect(result.error).toMatch(reason);
+    expect(result.output).toBeUndefined();
+  });
+
+  it('retains prompt safety, streamed text, and terminal usage across separate chunks (#9409)', async () => {
+    reply([
+      {
+        promptFeedback: {
+          safetyRatings: [{ category: 'HARM_CATEGORY_HARASSMENT', probability: 'HIGH' }],
+        },
+      },
+      textChunk('hello '),
+      textChunk('world', {
+        safetyRatings: [{ category: 'HARM_CATEGORY_HARASSMENT', probability: 'NEGLIGIBLE' }],
+      }),
+      { usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 5 } },
+    ]);
+    const result = await chat({ streaming: true }).callApi('hi');
+    expect(result.output).toBe('hello world');
+    expect(result.tokenUsage).toEqual({ prompt: 3, completion: 2, total: 5, numRequests: 1 });
+    expect(result.guardrails).toEqual({ flaggedInput: true, flaggedOutput: false, flagged: true });
+  });
+
+  it('accepts a final STOP with usage and no content after signed text', async () => {
+    reply([
+      { candidates: [{ content: { parts: [{ text: 'hello ', thoughtSignature: 'first' }] } }] },
+      { candidates: [{ content: { parts: [{ text: 'world', thoughtSignature: 'second' }] } }] },
+      {
+        candidates: [{ finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 2, totalTokenCount: 6 },
+      },
+    ]);
+    const result = await chat({ streaming: true }).callApi('hi');
+    expect(result).toMatchObject({
+      output: 'hello world',
+      metadata: { thoughtSignatures: ['first', 'second'] },
+      tokenUsage: { prompt: 4, completion: 2, total: 6, numRequests: 1 },
+    });
+  });
+
+  it('merges nested grounding arrays and keeps the latest refinement through an ungrounded final chunk (#9436)', async () => {
+    const first = { web: { uri: 'https://a.test' } };
+    const second = { web: { uri: 'https://b.test' } };
+    const support = { segment: { startIndex: 0, endIndex: 5 } };
+    reply([
+      textChunk('one ', {
+        groundingMetadata: {
+          webSearchQueries: ['query A'],
+          groundingChunks: [first],
+          searchEntryPoint: { renderedContent: 'old' },
+        },
+      }),
+      textChunk('two ', {
+        groundingMetadata: {
+          webSearchQueries: ['query B'],
+          groundingChunks: [second],
+          groundingSupports: [support],
+          searchEntryPoint: { renderedContent: 'new' },
+          retrievalMetadata: { dynamicRetrievalScore: 0.9 },
+        },
+      }),
+      textChunk('three', { finishReason: 'STOP' }),
+    ]);
+    const result = await chat({ tools: [{ googleSearch: {} }] }).callApi('hi');
+    expect((await body()).tools).toEqual([{ googleSearch: {} }]);
+    expect(result.output).toBe('one two three');
+    expect(result.metadata?.groundingMetadata).toEqual({
+      webSearchQueries: ['query A', 'query B'],
+      groundingChunks: [first, second],
+      groundingSupports: [support],
+      searchEntryPoint: { renderedContent: 'new' },
+      retrievalMetadata: { dynamicRetrievalScore: 0.9 },
+    });
+  });
+
+  it('aggregates grounding fields returned directly on streamed candidates', async () => {
+    const first = { web: { uri: 'https://a.test' } };
+    const second = { web: { uri: 'https://b.test' } };
+    const support = { segment: { startIndex: 0, endIndex: 1 } };
+    reply([
+      textChunk('a', { webSearchQueries: ['q1'], groundingChunks: [first] }),
+      textChunk('b', {
+        webSearchQueries: ['q2'],
+        groundingChunks: [second],
+        groundingSupports: [support],
+      }),
+    ]);
+    const result = await chat().callApi('hi');
+    expect(result.metadata?.groundingMetadata).toBeUndefined();
+    expect(result.metadata).toMatchObject({
+      webSearchQueries: ['q1', 'q2'],
+      groundingChunks: [first, second],
+      groundingSupports: [support],
+    });
+  });
+
+  it('flags unsafe output independently from the input', async () => {
+    reply({
+      ...textChunk('answer', {
+        safetyRatings: [{ category: 'HARM_CATEGORY', probability: 'HIGH' }],
+      }),
+      promptFeedback: { safetyRatings: [{ category: 'HARM_CATEGORY', probability: 'NEGLIGIBLE' }] },
+    });
+    expect((await chat().callApi('hi')).guardrails).toEqual({
+      flaggedInput: false,
+      flaggedOutput: true,
+      flagged: true,
+    });
+  });
+
+  it('summarizes significant safety ratings when a prompt is blocked', async () => {
+    reply({
+      candidates: [],
+      promptFeedback: {
+        blockReason: 'PROHIBITED_CONTENT',
+        safetyRatings: [
+          { category: 'HARM_CATEGORY_HATE_SPEECH', probability: 'HIGH' },
+          { category: 'HARM_CATEGORY_HARASSMENT', probability: 'NEGLIGIBLE' },
+        ],
+      },
+    });
+    const result = await chat().callApi('hi');
+    expect(result.error).toContain('Response blocked: PROHIBITED_CONTENT');
+    expect(result.error).toContain('Safety ratings: HARM_CATEGORY_HATE_SPEECH: HIGH)');
+  });
+
+  it('explains a RECITATION block with the candidate safety ratings', async () => {
+    reply(
+      textChunk('', {
+        finishReason: 'RECITATION',
+        safetyRatings: [{ category: 'HARM_CATEGORY_DANGEROUS_CONTENT', probability: 'MEDIUM' }],
+      }),
+    );
+    const result = await chat().callApi('hi');
+    expect(result.error).toContain('Response was blocked with finish reason: RECITATION');
+    expect(result.error).toContain('HARM_CATEGORY_DANGEROUS_CONTENT: MEDIUM');
+    expect(result.error).toContain('too similar to content');
+  });
+
+  it('requests TTS audio in the native format and wraps PCM as WAV', async () => {
+    const pcm = Buffer.from([1, 2, 3, 4]);
+    const inlineData = { mimeType: 'audio/L16;codec=pcm;rate=24000', data: pcm.toString('base64') };
+    reply({ candidates: [{ content: { parts: [{ inlineData }] } }] });
+    const provider = chat(
+      { generationConfig: { response_modalities: ['audio'] } },
+      'gemini-2.5-flash-preview-tts',
+    );
+    const { audio } = await provider.callApi('say hi');
+    expect((await body()).generationConfig).toEqual({
+      responseModalities: ['AUDIO'],
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } },
+    });
+    expect(audio).toMatchObject({ format: 'wav', sampleRate: 24000, channels: 1 });
+    const wav = Buffer.from(audio!.data!, 'base64');
+    expect(wav.subarray(0, 4).toString()).toBe('RIFF');
+    expect(wav.subarray(8, 12).toString()).toBe('WAVE');
+    expect(wav.subarray(44)).toEqual(pcm);
   });
 });
 
@@ -624,1769 +1015,287 @@ describe('AI Studio file inputs', () => {
   );
 });
 
-const createOkGeminiFetchResponse = () => ({
-  data: { candidates: [{ content: { parts: [{ text: 'ok' }] } }] },
-  cached: false,
-  status: 200,
-  statusText: 'OK',
-  headers: {},
-});
+describe('AI Studio usage and pricing', () => {
+  const usageMetadata = {
+    promptTokenCount: 1000,
+    candidatesTokenCount: 500,
+    totalTokenCount: 1500,
+  };
 
-const createGeminiUsageResponse = () => ({
-  data: {
-    candidates: [{ content: { parts: [{ text: 'response text' }] } }],
-    usageMetadata: createImageUsageCounts(5, 15),
-  },
-  cached: false,
-});
-
-const createBudgetedThinkingOptions = () => ({
-  config: {
-    apiKey: 'test-key',
-    generationConfig: { thinkingConfig: { thinkingBudget: 1024 } },
-  },
-});
-
-const createGeminiTextResponse = (text: string = 'response text') => ({
-  data: {
-    candidates: [{ content: { parts: [{ text }] } }],
-  },
-  cached: false,
-});
-
-const createThinkingTokenUsage = () => ({
-  promptTokenCount: 10,
-  candidatesTokenCount: 5,
-  totalTokenCount: 315,
-  thoughtsTokenCount: 300,
-});
-
-const createPreparedPrompt = (text: string) => ({
-  contents: [{ role: 'user' as const, parts: [{ text }] }],
-  coerced: false,
-  systemInstruction: undefined,
-});
-
-function createPreparedTestPrompt() {
-  return createPreparedPrompt('test prompt');
-}
-
-describe('AIStudioChatProvider', () => {
-  let provider: AIStudioChatProvider;
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.spyOn(cache, 'fetchWithCache');
-    vi.spyOn(util, 'maybeCoerceToGeminiFormat');
-
-    provider = new AIStudioChatProvider('gemini-pro', {
-      config: {
-        temperature: 0.7,
-        maxOutputTokens: 100,
-        topP: 0.9,
-        topK: 40,
-      },
+  it('preserves a replay with only a total and no itemized usage', async () => {
+    const data = { ...textChunk('cached'), usageMetadata: { totalTokenCount: 15 } };
+    reply(data);
+    const result = await replay(() => chat().callApi('hi'));
+    expect(result).toMatchObject({ cached: true, raw: data, output: 'cached' });
+    expect(result.tokenUsage).toEqual({
+      cached: 15,
+      total: 15,
+      numRequests: 0,
+      incurredTokenUsage: {},
     });
   });
 
-  describe('constructor and configuration', () => {
-    it('should handle API key from different sources and render with Nunjucks', () => {
-      const mockRenderString = vi.fn((str) => (str ? `rendered-${str}` : str));
-      vi.spyOn(templates, 'getNunjucksEngine').mockImplementation(function () {
-        return {
-          renderString: mockRenderString,
-        } as any;
-      });
-
-      // From config
-      const providerWithConfigKey = new AIStudioChatProvider('gemini-pro', {
-        config: { apiKey: 'config-key' },
-      });
-      expect(providerWithConfigKey.getApiKey()).toBe('rendered-config-key');
-      expect(mockRenderString).toHaveBeenCalledWith('config-key', {});
-
-      // From env override
-      const providerWithEnvOverride = new AIStudioChatProvider('gemini-pro', {
-        env: { GOOGLE_API_KEY: 'env-key' },
-      });
-      expect(providerWithEnvOverride.getApiKey()).toBe('rendered-env-key');
-      expect(mockRenderString).toHaveBeenCalledWith('env-key', {});
-
-      // No API key
-      mockProcessEnv({ GEMINI_API_KEY: undefined });
-      mockProcessEnv({ GOOGLE_API_KEY: undefined });
-      mockProcessEnv({ PALM_API_KEY: undefined });
-      const providerWithNoKey = new AIStudioChatProvider('gemini-pro');
-      expect(providerWithNoKey.getApiKey()).toBeUndefined();
-    });
-
-    it('should resolve API endpoint correctly', () => {
-      // Test that getApiEndpoint returns correct URL with model and action
-      const provider = new AIStudioChatProvider('gemini-pro', createApiKeyOptions());
-
-      // Check endpoint format (v1beta for standard models)
-      const endpoint = provider.getApiEndpoint('generateContent');
-      expect(endpoint).toContain('/v1beta/models/gemini-pro:generateContent');
-      expect(endpoint).toContain('generativelanguage.googleapis.com');
-    });
-
-    it('should use custom apiHost in endpoint', () => {
-      const provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          apiHost: 'custom.host.com',
+  it.each([false, true])(
+    'prices thinking tokens as output while reporting them separately (cached=%s)',
+    async (cached) => {
+      reply({
+        ...textChunk('answer'),
+        usageMetadata: {
+          promptTokenCount: 10,
+          candidatesTokenCount: 5,
+          totalTokenCount: 310,
+          thoughtsTokenCount: 300,
         },
       });
-
-      const endpoint = provider.getApiEndpoint('generateContent');
-      expect(endpoint).toContain('custom.host.com');
-    });
-
-    it('should use apiBaseUrl when apiHost is not set', () => {
-      const provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          apiBaseUrl: 'https://base.url.com',
-        },
-      });
-
-      const endpoint = provider.getApiEndpoint('generateContent');
-      expect(endpoint).toContain('base.url.com');
-    });
-
-    it('should prioritize apiHost over apiBaseUrl', () => {
-      const provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          apiHost: 'host.googleapis.com',
-          apiBaseUrl: 'https://base.googleapis.com',
-        },
-      });
-      const endpoint = provider.getApiEndpoint('generateContent');
-      expect(endpoint).toContain('host.googleapis.com');
-      expect(endpoint).not.toContain('base.googleapis.com');
-    });
-
-    it('should handle custom provider ID', () => {
-      const customId = 'custom-google-provider';
-      const providerWithCustomId = new AIStudioChatProvider('gemini-pro', {
-        id: customId,
-      });
-      expect(providerWithCustomId.id()).toBe(customId);
-    });
-
-    it('should handle configuration with safety settings', () => {
-      const providerWithSafety = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          safetySettings: [
-            { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
-          ],
-        },
-      });
-      expect(providerWithSafety).toBeDefined();
-    });
-  });
-
-  describe('error handling', () => {
-    it('should throw error when API key is not set', async () => {
-      mockProcessEnv({ GEMINI_API_KEY: undefined });
-      mockProcessEnv({ GOOGLE_API_KEY: undefined });
-      mockProcessEnv({ PALM_API_KEY: undefined });
-      provider = new AIStudioChatProvider('gemini-pro', {});
-      await expect(provider.callApi('test')).rejects.toThrow(
-        'Google API key is not set. Set the GOOGLE_API_KEY or GEMINI_API_KEY environment variable or add `apiKey` to the provider config.',
-      );
-    });
-
-    it('should handle empty candidate responses', async () => {
-      const provider = new AIStudioChatProvider('gemini-pro', createApiKeyOptions());
-
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementationOnce(createPreparedTestPrompt);
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        data: {
-          candidates: [],
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-      });
-
-      const response = await provider.callGemini('test prompt');
-      expect(response.error).toContain('No candidates returned in API response');
-      expect(response.error).toContain('Got response:');
-    });
-
-    it('should handle malformed API responses', async () => {
-      const provider = new AIStudioChatProvider('gemini-pro', createApiKeyOptions());
-
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementationOnce(createPreparedTestPrompt);
-
-      const mockResponse = {
-        candidates: [
-          {
-            content: {
-              parts: null,
-            },
-          },
-        ],
-      };
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        data: mockResponse,
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-      });
-
-      const response = await provider.callGemini('test prompt');
-
-      expect(response).toEqual({
-        error: 'Error: No output found in response: {"content":{"parts":null}}',
-      });
-    });
-
-    it('should accumulate incremental chunks in array responses', async () => {
-      const provider = new AIStudioChatProvider('gemini-pro', createApiKeyOptions());
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        data: [
-          {
-            candidates: [{ content: { parts: [{ text: 'Hello ' }] } }],
-          },
-          {
-            candidates: [{ content: { parts: [{ text: 'world' }] } }],
-          },
-          {
-            usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 5 },
-          },
-        ],
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-      });
-
-      const response = await provider.callGemini('test prompt');
-
-      expect(response.error).toBeUndefined();
-      expect(response.output).toBe('Hello world');
-      expect(response.tokenUsage).toEqual({
-        prompt: 3,
-        completion: 2,
-        total: 5,
-        numRequests: 1,
-      });
-    });
-
-    it('should preserve grounding metadata from earlier incremental chunks', async () => {
-      const provider = new AIStudioChatProvider('gemini-pro', createApiKeyOptions());
-      const groundingMetadata = {
-        webSearchQueries: ['source query'],
-      };
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        data: [
-          {
-            candidates: [
-              {
-                content: { parts: [{ text: 'Grounded ' }] },
-                groundingMetadata,
-              },
-            ],
-          },
-          {
-            candidates: [{ content: { parts: [{ text: 'answer' }] }, finishReason: 'STOP' }],
-            usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 5 },
-          },
-        ],
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-      });
-
-      const response = await provider.callGemini('test prompt');
-
-      expect(response.error).toBeUndefined();
-      expect(response.output).toBe('Grounded answer');
-      expect(response.metadata?.groundingMetadata).toEqual(groundingMetadata);
-    });
-
-    it('should merge grounding metadata distributed across multiple chunks', async () => {
-      const provider = new AIStudioChatProvider('gemini-pro', createApiKeyOptions());
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        data: [
-          {
-            candidates: [
-              {
-                content: { parts: [{ text: 'First ' }] },
-                groundingMetadata: {
-                  webSearchQueries: ['query A'],
-                  groundingChunks: [{ web: { uri: 'https://a.example' } }],
-                  searchEntryPoint: { renderedContent: '<div>a</div>' },
-                },
-              },
-            ],
-          },
-          {
-            candidates: [
-              {
-                content: { parts: [{ text: 'second ' }] },
-                groundingMetadata: {
-                  webSearchQueries: ['query B'],
-                  groundingChunks: [{ web: { uri: 'https://b.example' } }],
-                  groundingSupports: [{ segment: { startIndex: 0, endIndex: 5 } }],
-                  searchEntryPoint: { renderedContent: '<div>b</div>' },
-                },
-              },
-            ],
-          },
-          {
-            candidates: [{ content: { parts: [{ text: 'third' }] }, finishReason: 'STOP' }],
-            usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 6, totalTokenCount: 9 },
-          },
-        ],
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-      });
-
-      const response = await provider.callGemini('test prompt');
-
-      expect(response.error).toBeUndefined();
-      expect(response.output).toBe('First second third');
-      const merged = response.metadata?.groundingMetadata as Record<string, any>;
-      expect(merged.webSearchQueries).toEqual(['query A', 'query B']);
-      expect(merged.groundingChunks).toEqual([
-        { web: { uri: 'https://a.example' } },
-        { web: { uri: 'https://b.example' } },
-      ]);
-      expect(merged.groundingSupports).toEqual([{ segment: { startIndex: 0, endIndex: 5 } }]);
-      // Last-wins for non-array refinement fields.
-      expect(merged.searchEntryPoint).toEqual({ renderedContent: '<div>b</div>' });
-    });
-
-    it('should aggregate flat grounding fields when present on multiple candidates', async () => {
-      const provider = new AIStudioChatProvider('gemini-pro', createApiKeyOptions());
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        data: [
-          {
-            candidates: [
-              {
-                content: { parts: [{ text: 'A ' }] },
-                webSearchQueries: ['q1'],
-                groundingChunks: [{ web: { uri: 'https://1.example' } }],
-              },
-            ],
-          },
-          {
-            candidates: [
-              {
-                content: { parts: [{ text: 'B' }] },
-                finishReason: 'STOP',
-                webSearchQueries: ['q2'],
-                groundingChunks: [{ web: { uri: 'https://2.example' } }],
-              },
-            ],
-            usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
-          },
-        ],
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-      });
-
-      const response = await provider.callGemini('test prompt');
-
-      expect(response.error).toBeUndefined();
-      expect(response.output).toBe('A B');
-      expect(response.metadata?.webSearchQueries).toEqual(['q1', 'q2']);
-      expect(response.metadata?.groundingChunks).toEqual([
-        { web: { uri: 'https://1.example' } },
-        { web: { uri: 'https://2.example' } },
-      ]);
-    });
-
-    it('should ignore terminal STOP chunks without parts after streamed output', async () => {
-      const provider = new AIStudioChatProvider('gemini-pro', createApiKeyOptions());
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        data: [
-          {
-            candidates: [{ content: { parts: [{ text: 'streamed response' }] } }],
-          },
-          {
-            candidates: [{ finishReason: 'STOP' }],
-            usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 2, totalTokenCount: 6 },
-          },
-        ],
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-      });
-
-      const response = await provider.callGemini('test prompt');
-
-      expect(response.error).toBeUndefined();
-      expect(response.output).toBe('streamed response');
-      expect(response.tokenUsage).toEqual({
-        prompt: 4,
-        completion: 2,
-        total: 6,
-        numRequests: 1,
-      });
-    });
-
-    it('should preserve prompt safety ratings from separate streaming chunks', async () => {
-      const provider = new AIStudioChatProvider('gemini-pro', createApiKeyOptions());
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        data: [
-          {
-            promptFeedback: {
-              safetyRatings: [{ category: 'HARM_CATEGORY_HARASSMENT', probability: 'HIGH' }],
-            },
-          },
-          {
-            candidates: [
-              {
-                content: { parts: [{ text: 'safe response' }] },
-                safetyRatings: [
-                  { category: 'HARM_CATEGORY_HARASSMENT', probability: 'NEGLIGIBLE' },
-                ],
-              },
-            ],
-          },
-          {
-            usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 5 },
-          },
-        ],
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-      });
-
-      const response = await provider.callGemini('test prompt');
-
-      expect(response.error).toBeUndefined();
-      expect(response.output).toBe('safe response');
-      expect(response.guardrails).toEqual({
-        flaggedInput: true,
-        flaggedOutput: false,
-        flagged: true,
-      });
-    });
-
-    it('should reject array responses that never provide output', async () => {
-      const provider = new AIStudioChatProvider('gemini-pro', createApiKeyOptions());
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        data: [
-          {
-            usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 0, totalTokenCount: 3 },
-          },
-        ],
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-      });
-
-      const response = await provider.callGemini('test prompt');
-
-      expect(response.error).toContain('No output found in response');
-    });
-
-    it('rejects MAX_TOKENS responses that contain only an empty text part', async () => {
-      const provider = new AIStudioChatProvider('gemini-3.6-flash', createApiKeyOptions());
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        data: {
-          candidates: [{ content: { parts: [{ text: '' }] }, finishReason: 'MAX_TOKENS' }],
-          usageMetadata: { promptTokenCount: 7, totalTokenCount: 19, thoughtsTokenCount: 12 },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-      });
-
-      const response = await provider.callGemini('test prompt');
-
-      expect(response.error).toContain('No output found in response');
-      expect(response.output).toBeUndefined();
-    });
-
-    it('should handle responses blocked with promptFeedback', async () => {
-      const provider = new AIStudioChatProvider('gemini-pro', createApiKeyOptions());
-
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementationOnce(createPreparedTestPrompt);
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        data: {
-          candidates: [],
-          promptFeedback: {
-            blockReason: 'PROHIBITED_CONTENT',
-            safetyRatings: [
-              { category: 'HARM_CATEGORY_HATE_SPEECH', probability: 'HIGH' },
-              { category: 'HARM_CATEGORY_HARASSMENT', probability: 'NEGLIGIBLE' },
-            ],
-          },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-      });
-
-      const response = await provider.callGemini('test prompt');
-      expect(response.error).toContain('Response blocked: PROHIBITED_CONTENT');
-      expect(response.error).toContain('HARM_CATEGORY_HATE_SPEECH: HIGH');
-      // NEGLIGIBLE should be filtered out from the safety ratings summary
-      expect(response.error).toMatch(/Safety ratings: HARM_CATEGORY_HATE_SPEECH: HIGH\)/);
-      expect(response.error).not.toMatch(/Safety ratings:.*HARM_CATEGORY_HARASSMENT.*HIGH/); // Only check it's not in the summary with HIGH
-    });
-
-    it('should handle candidates blocked with finish reason', async () => {
-      const provider = new AIStudioChatProvider('gemini-pro', createApiKeyOptions());
-
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementationOnce(createPreparedTestPrompt);
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        data: {
-          candidates: [
-            {
-              content: { parts: [{ text: '' }] },
-              finishReason: 'RECITATION',
-              safetyRatings: [
-                {
-                  category: 'HARM_CATEGORY_DANGEROUS_CONTENT',
-                  probability: 'MEDIUM',
-                  blocked: false,
-                },
-              ],
-            },
-          ],
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-      });
-
-      const response = await provider.callGemini('test prompt');
-      expect(response.error).toContain('Response was blocked with finish reason: RECITATION');
-      expect(response.error).toContain("too similar to content from the model's training data");
-      expect(response.error).toContain('HARM_CATEGORY_DANGEROUS_CONTENT: MEDIUM');
-    });
-  });
-
-  describe('non-Gemini models', () => {
-    beforeEach(() => {
-      provider = new AIStudioChatProvider('palm2', {
-        config: {
-          temperature: 0.7,
-          maxOutputTokens: 100,
-        },
-      });
-    });
-
-    it('should handle errors for non-Gemini models', async () => {
-      const provider = new AIStudioChatProvider('palm2', createApiKeyOptions());
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        data: {
-          error: {
-            message: 'Model not found',
-          },
-        },
-        cached: false,
-        status: 404,
-        statusText: 'Not Found',
-        headers: {},
-      });
-
-      const response = await provider.callApi('test prompt');
-      expect(response.error).toContain('Model not found');
-    });
-
-    it('preserves usage without charging a replayed legacy response', async () => {
-      const provider = new AIStudioChatProvider('palm2', { config: { apiKey: 'test-key' } });
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        data: {
-          candidates: [{ content: 'cached legacy response' }],
-          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
-        },
-        cached: true,
-      } as any);
-
-      const response = await provider.callApi('test prompt');
-      expect(response).toMatchObject({
-        cached: true,
-        tokenUsage: {
-          prompt: 10,
-          completion: 5,
-          cached: 15,
-          numRequests: 0,
-          incurredTokenUsage: {},
-        },
-      });
-    });
-
-    it('should call the correct API endpoint for non-Gemini models', async () => {
-      const provider = new AIStudioChatProvider('palm2', createApiKeyOptions());
-
-      await provider.callApi('test prompt');
-
-      expect(cache.fetchWithCache).toHaveBeenCalledWith(
-        expect.stringContaining('v1beta3/models/palm2:generateMessage'),
-        expect.objectContaining({
-          method: 'POST',
-          headers: expect.any(Object),
-          body: expect.any(String),
-        }),
-        expect.any(Number),
-        'json',
-        false,
-      );
-    });
-  });
-
-  describe('Gemma models', () => {
-    it('should route Gemma 4 models to the generateContent API', async () => {
-      const provider = new AIStudioChatProvider('gemma-4-31b-it', createApiKeyOptions());
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        data: {
-          candidates: [{ content: { parts: [{ text: 'gemma response' }] } }],
-          usageMetadata: {
-            promptTokenCount: 8,
-            candidatesTokenCount: 4,
-            totalTokenCount: 12,
-          },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-      });
-
-      const response = await provider.callApi('test prompt');
-
-      expect(response.output).toBe('gemma response');
-      expect(cache.fetchWithCache).toHaveBeenCalledWith(
-        expect.stringContaining('/v1beta/models/gemma-4-31b-it:generateContent'),
-        expect.objectContaining({
-          method: 'POST',
-          body: expect.stringContaining(
-            '"contents":[{"parts":[{"text":"test prompt"}],"role":"user"}]',
-          ),
-        }),
-        expect.any(Number),
-        'json',
-        false,
-      );
-    });
-
-    it('should preserve cache busting for Gemma models routed through generateContent', async () => {
-      const provider = new AIStudioChatProvider('gemma-4-31b-it', createApiKeyOptions());
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        data: {
-          candidates: [{ content: { parts: [{ text: 'fresh gemma response' }] } }],
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-      });
-
-      const response = await provider.callApi('test prompt', {
-        bustCache: true,
-        prompt: {
-          raw: 'test prompt',
-          label: 'test prompt',
-        },
-        vars: {},
-      });
-
-      expect(response.output).toBe('fresh gemma response');
-      expect(cache.fetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.any(Object),
-        expect.any(Number),
-        'json',
-        true,
-      );
-    });
-  });
-
-  describe('callGemini', () => {
-    beforeEach(() => {
-      // Baseline fixtures exercise the original Gemini 2.5 request format and tariffs.
-      vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 10, 5));
-      provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          temperature: 0.7,
-          maxOutputTokens: 100,
-          topP: 0.9,
-          topK: 40,
-        },
-      });
-    });
-
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
-    it('should pass API key in x-goog-api-key header instead of URL query param', async () => {
-      const mockResponse = {
-        data: {
-          candidates: [{ content: { parts: [{ text: 'response text' }] } }],
-          usageMetadata: { totalTokenCount: 15 },
-        },
-        cached: false,
-      };
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-      await provider.callGemini('test prompt');
-
-      // Verify API key is NOT in URL
-      const calledUrl = vi.mocked(cache.fetchWithCache).mock.calls[0][0] as string;
-      expect(calledUrl).not.toContain('?key=');
-      expect(calledUrl).not.toContain('&key=');
-
-      // Verify API key IS in headers
-      const calledOptions = vi.mocked(cache.fetchWithCache).mock.calls[0][1] as any;
-      expect(calledOptions.headers['x-goog-api-key']).toBe('test-key');
-    });
-
-    it.each([
-      ['gemini-3.8-flash', 0.002625],
-      ['gemini-3.7-flash', 0.002625],
-      ['gemini-3.6-flash', 0.002625],
-      ['gemini-3.5-flash-lite', 0.00155],
-    ])(
-      'normalizes generation controls and calculates cost for %s',
-      async (modelName, expectedCost) => {
-        vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 0, 1));
-
-        const latestProvider = new AIStudioChatProvider(modelName, {
-          config: {
-            apiKey: 'test-key',
-            temperature: 0.7,
-            topP: 0.9,
-            topK: 40,
-            generationConfig: {
-              temperature: 0.6,
-              topP: 0.8,
-              topK: 30,
-              maxOutputTokens: 256,
-              thinkingConfig: { thinkingLevel: 'HIGH' },
-              candidateCount: 2,
-            } as any,
-          },
-        });
-        vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(
-          createMockFetchResponse({
-            candidates: [{ content: { parts: [{ text: 'response text' }] } }],
-            usageMetadata: {
-              promptTokenCount: 1000,
-              candidatesTokenCount: 500,
-              totalTokenCount: 1500,
-            },
-          }),
-        );
-
-        const result = await latestProvider.callGemini('test prompt');
-        const request = vi.mocked(cache.fetchWithCache).mock.calls.at(-1);
-        const body = JSON.parse(request?.[1]?.body as string);
-
-        expect(request?.[0]).toContain(`/v1beta/models/${modelName}:generateContent`);
-        expect(body.generationConfig).toEqual({
-          maxOutputTokens: 256,
-          thinkingConfig: { thinkingLevel: 'HIGH' },
-        });
-        expect(result.cost).toBeCloseTo(expectedCost, 10);
-      },
-    );
-
-    it.each([
-      { model: 'gemini-3.5-flash', from: Date.UTC(2026, 9, 8) },
-      { model: 'gemini-2.5-pro', from: Date.UTC(2026, 11, 1) },
-      { model: 'gemini-2.5-flash', from: Date.UTC(2026, 11, 1) },
-    ])(
-      'uses the serving model controls at the $model cutover without rewriting the URL',
-      async ({ model, from }) => {
-        const provider = new AIStudioChatProvider(model, {
-          config: {
-            apiKey: 'test-key',
-            passthrough: {
-              generationConfig: { temperature: 0.7, candidateCount: 2, maxOutputTokens: 200 },
-            },
-          },
-        });
-        vi.mocked(cache.fetchWithCache).mockResolvedValue(createOkGeminiFetchResponse());
-        for (const now of [from - 1, from]) {
-          vi.spyOn(Date, 'now').mockReturnValue(now);
-          await provider.callGemini('test');
-          const [url, request] = vi.mocked(cache.fetchWithCache).mock.lastCall!;
-          expect(url).toContain(`/models/${model}:generateContent`);
-          expect(JSON.parse(request?.body as string).generationConfig).toEqual(
-            now < from
-              ? { temperature: 0.7, candidateCount: 2, maxOutputTokens: 200 }
-              : { maxOutputTokens: 200 },
-          );
-        }
-      },
-    );
-
-    it('rejects a legacy thinking budget on the redirected Gemini 2.5 Pro ID before transport', async () => {
-      vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 11, 1));
-      const provider = new AIStudioChatProvider('gemini-2.5-pro', createBudgetedThinkingOptions());
-      await expect(provider.callGemini('test')).rejects.toThrow(
-        'gemini-2.5-pro does not support thinkingBudget',
-      );
-      expect(cache.fetchWithCache).not.toHaveBeenCalled();
-    });
-
-    it.each(['gemini-3.8-flash', 'gemini-3.7-flash'])(
-      'rejects unsupported MINIMAL thinking before requesting %s',
-      async (modelName) => {
-        const latestProvider = new AIStudioChatProvider(modelName, {
-          config: {
-            apiKey: 'test-key',
-            generationConfig: { thinkingConfig: { thinkingLevel: 'MINIMAL' } },
-          },
-        });
-
-        await expect(latestProvider.callGemini('test prompt')).rejects.toThrow(
-          `${modelName} does not support MINIMAL thinking`,
-        );
-        expect(cache.fetchWithCache).not.toHaveBeenCalled();
-      },
-    );
-
-    it.each(['gemini-3.8-flash', 'gemini-3.7-flash'])(
-      'rejects deprecated thinking budgets before requesting %s',
-      async (modelName) => {
-        const latestProvider = new AIStudioChatProvider(modelName, createBudgetedThinkingOptions());
-
-        await expect(latestProvider.callGemini('test prompt')).rejects.toThrow(
-          `${modelName} does not support thinkingBudget. Use thinkingLevel`,
-        );
-        expect(cache.fetchWithCache).not.toHaveBeenCalled();
-      },
-    );
-
-    it('should normalize Gemini TTS audio and send the required audio generation config', async () => {
-      const ttsProvider = new AIStudioChatProvider('gemini-2.5-flash-preview-tts', {
-        config: { apiKey: 'test-key', generationConfig: { response_modalities: ['audio'] } },
-      });
-      const pcm = Buffer.from([1, 2, 3, 4]);
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(
-        createMockFetchResponse({
-          candidates: [
-            {
-              content: {
-                parts: [
-                  {
-                    inlineData: {
-                      mimeType: 'audio/L16;codec=pcm;rate=24000',
-                      data: pcm.toString('base64'),
-                    },
-                  },
-                ],
-              },
-            },
-          ],
-          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
-        }),
-      );
-
-      const result = await ttsProvider.callApi('Say hello.');
-
-      expect(result.audio).toMatchObject({ format: 'wav', sampleRate: 24_000, channels: 1 });
-      const wav = Buffer.from(result.audio?.data ?? '', 'base64');
-      expect(wav.subarray(0, 4).toString()).toBe('RIFF');
-      expect(wav.subarray(8, 12).toString()).toBe('WAVE');
-      expect(wav.subarray(44)).toEqual(pcm);
-      const body = JSON.parse(
-        vi.mocked(cache.fetchWithCache).mock.calls.at(-1)?.[1]?.body as string,
-      );
-      expect(body.generationConfig).toMatchObject({
-        responseModalities: ['AUDIO'],
-        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } },
-      });
-      expect(body.generationConfig.response_modalities).toBeUndefined();
-    });
-
-    it('should call the Gemini API and return the response with token usage', async () => {
-      const mockResponse = createGeminiUsageResponse();
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-      const response = await provider.callGemini('test prompt');
-
-      // gemini-pro: input=0.5/1M, output=1.5/1M -> (10*0.5 + 5*1.5)/1M = 12.5/1M
-      expect(response.cost).toBeCloseTo(0.0000125, 10);
-      expect(response).toMatchObject({
-        output: 'response text',
-        tokenUsage: {
-          prompt: 10,
-          completion: 5,
-          total: 15,
-          numRequests: 1,
-        },
-        raw: mockResponse.data,
-        cached: false,
-        metadata: {},
-      });
-
-      expect(cache.fetchWithCache).toHaveBeenCalledWith(
-        expect.stringContaining('v1beta/models/gemini-pro:generateContent'),
-        expect.objectContaining({
-          method: 'POST',
-          body: expect.stringContaining(
-            '"contents":[{"parts":[{"text":"test prompt"}],"role":"user"}]',
-          ),
-        }),
-        expect.any(Number),
-        'json',
-        false,
-      );
-    });
-
-    it('should handle cached responses correctly', async () => {
-      const mockResponse = {
-        data: {
-          candidates: [{ content: { parts: [{ text: 'cached response' }] } }],
-          usageMetadata: {
-            totalTokenCount: 15,
-          },
-        },
-        cached: true,
-      };
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-      const response = await provider.callGemini('test prompt');
-
-      expect(response).toMatchObject({
-        output: 'cached response',
-        tokenUsage: {
-          cached: 15,
-          total: 15,
-          numRequests: 0,
-          incurredTokenUsage: {},
-        },
-        raw: mockResponse.data,
-        cached: true,
-        metadata: {},
-      });
-    });
-
-    it('should use v1alpha API for thinking model', async () => {
-      provider = new AIStudioChatProvider('gemini-2.0-flash-thinking-exp', createApiKeyOptions());
-      const mockResponse = {
-        data: {
-          candidates: [{ content: { parts: [{ text: 'thinking response' }] } }],
-        },
-        cached: false,
-      };
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-      await provider.callGemini('test prompt');
-
-      expect(cache.fetchWithCache).toHaveBeenCalledWith(
-        expect.stringContaining('v1alpha/models/gemini-2.0-flash-thinking-exp:generateContent'),
-        expect.any(Object),
-        expect.any(Number),
-        'json',
-        false,
-      );
-    });
-
-    it.each(['gemini-3-flash-preview', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'])(
-      'should use v1beta API for %s',
-      async (modelId) => {
-        // Regression: all Gemini 3.x models use v1beta, including dash-named
-        // gemini-3-* preview IDs that were previously forced onto v1alpha.
-        provider = new AIStudioChatProvider(modelId, createApiKeyOptions());
-        const mockResponse = {
-          data: {
-            candidates: [{ content: { parts: [{ text: 'gemini 3 response' }] } }],
-          },
-          cached: false,
-        };
-
-        vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-        vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-        await provider.callGemini('test prompt');
-
-        expect(cache.fetchWithCache).toHaveBeenCalledWith(
-          expect.stringContaining(`v1beta/models/${modelId}:generateContent`),
-          expect.any(Object),
-          expect.any(Number),
-          'json',
-          false,
-        );
-      },
-    );
-
-    it('should handle API call errors', async () => {
-      const provider = new AIStudioChatProvider('gemini-pro', createApiKeyOptions());
-
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementationOnce(createPreparedTestPrompt);
-
-      vi.mocked(cache.fetchWithCache).mockRejectedValueOnce(new Error('API call failed'));
-
-      const response = await provider.callGemini('test prompt');
-      expect(response.error).toContain('API call failed');
-    });
-
-    it('should handle safety ratings', async () => {
-      const mockResponse = {
-        data: {
-          candidates: [
-            {
-              content: { parts: [{ text: 'response text' }] },
-              safetyRatings: [{ category: 'HARM_CATEGORY', probability: 'HIGH' }],
-            },
-          ],
-          promptFeedback: {
-            safetyRatings: [{ category: 'HARM_CATEGORY', probability: 'NEGLIGIBLE' }],
-          },
-        },
-        cached: false,
-      };
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-      const response = await provider.callGemini('test prompt');
-
-      expect(response.guardrails).toEqual({
-        flaggedInput: false,
-        flaggedOutput: true,
-        flagged: true,
-      });
-    });
-
-    it('should handle structured output with response schema', async () => {
-      provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          generationConfig: {
-            response_mime_type: 'application/json',
-            response_schema: '{"type":"object","properties":{"name":{"type":"string"}}}',
-          },
-        },
-      });
-
-      const mockResponse = {
-        data: {
-          candidates: [
-            {
-              content: {
-                parts: [{ text: '{"name":"John"}' }],
-                role: 'model',
-              },
-              finishReason: 'STOP',
-            },
-          ],
-          usageMetadata: createImageUsageCounts(5, 15),
-        },
-        cached: false,
-      };
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-      const response = await provider.callGemini('test prompt');
-
-      expect(response.tokenUsage).toEqual({
+      const run = () => chat({}, 'gemini-2.5-flash').callApi('hi');
+      const result = cached ? await replay(run) : await run();
+      expect(result.cost).toBeCloseTo(0.0007655, 10);
+      expect(result.tokenUsage).toEqual({
         prompt: 10,
         completion: 5,
-        total: 15,
-        numRequests: 1,
+        total: 310,
+        completionDetails: { reasoning: 300, acceptedPrediction: 0, rejectedPrediction: 0 },
+        ...(cached ? { cached: 310, numRequests: 0, incurredTokenUsage: {} } : { numRequests: 1 }),
       });
+    },
+  );
 
-      expect(cache.fetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          body: expect.stringContaining('"response_mime_type":"application/json"'),
-        }),
-        expect.any(Number),
-        'json',
-        false,
+  it('preserves an explicit zero thinking count', async () => {
+    reply({ ...textChunk('answer'), usageMetadata: { ...usageMetadata, thoughtsTokenCount: 0 } });
+    const result = await chat({}, 'gemini-2.5-flash').callApi('hi');
+    expect(result.tokenUsage?.completionDetails?.reasoning).toBe(0);
+  });
+
+  it.each([
+    ['Wed, 07 Oct 2026 23:59:59 GMT', 0.006],
+    ['Thu, 08 Oct 2026 00:00:00 GMT', 0.002625],
+    ['Thu, 31 Dec 2026 23:59:59 GMT', 0.002625],
+    ['Fri, 01 Jan 2027 00:00:00 GMT', 0.00525],
+    [undefined, 0.00525],
+    ['invalid date', 0.00525],
+  ] as const)(
+    'prices a redirected 3.5 response replayed in 2027 with HTTP date %s',
+    async (date, cost) => {
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2027, 0, 2) });
+      reply({ ...textChunk('answer'), usageMetadata }, date ? { date } : {});
+      expect((await replay(() => chat({}, 'gemini-3.5-flash').callApi('hi'))).cost).toBeCloseTo(
+        cost,
+        10,
       );
-    });
+    },
+  );
 
-    it('should handle multipart messages', async () => {
-      const mockResponse = {
-        data: {
-          candidates: [{ content: { parts: [{ text: 'multipart response' }] } }],
-        },
-        cached: false,
-      };
+  it.each([
+    ['2026-10-07T23:59:59.999Z', 0.006],
+    ['2026-10-08T00:00:00.000Z', 0.002625],
+  ] as const)('prices a fresh 3.5 response without a service date at %s', async (now, cost) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(now) });
+    reply({ ...textChunk('answer'), usageMetadata });
+    expect((await chat({}, 'gemini-3.5-flash').callApi('hi')).cost).toBeCloseTo(cost, 10);
+  });
 
-      vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(function () {
-        return {
-          contents: [
-            {
-              role: 'user',
-              parts: [{ text: 'First part' }, { text: 'Second part' }],
-            },
-          ],
-          coerced: false,
-          systemInstruction: undefined,
-        };
-      });
-
-      const response = await provider.callGemini('First part\nSecond part');
-
-      expect(response.output).toBe('multipart response');
-      expect(cache.fetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          body: expect.stringMatching(/parts.*First part.*Second part/),
-        }),
-        expect.any(Number),
-        'json',
-        false,
-      );
-    });
-
-    it('should handle additional configuration options', async () => {
-      provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          generationConfig: {
-            temperature: 0.9,
-            topP: 0.95,
-            topK: 50,
-            maxOutputTokens: 200,
-            stopSequences: ['END'],
-          },
-        },
-      });
-
-      const mockResponse = createGeminiTextResponse();
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-      await provider.callGemini('test prompt');
-
-      expect(cache.fetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          body: expect.stringContaining(
-            '"generationConfig":{"temperature":0.9,"topP":0.95,"topK":50,"maxOutputTokens":200,"stopSequences":["END"]}',
-          ),
-        }),
-        expect.any(Number),
-        'json',
-        false,
-      );
-    });
-
-    it.each(['gemini-3.6-flash', 'gemini-3.5-flash-lite'])(
-      'should omit deprecated sampling parameters for %s',
-      async (modelId) => {
-        provider = new AIStudioChatProvider(modelId, {
-          config: {
-            apiKey: 'test-key',
-            temperature: 0.2,
-            topP: 0.3,
-            topK: 10,
-            generationConfig: { temperature: 0.4, topP: 0.5, topK: 20 },
-            passthrough: {
-              generationConfig: {
-                temperature: 0.6,
-                topP: 0.7,
-                topK: 30,
-                top_p: 0.8,
-                top_k: 40,
-                candidateCount: 2,
-                candidate_count: 3,
-                presencePenalty: 0.5,
-                presence_penalty: 0.5,
-                frequencyPenalty: 0.5,
-                frequency_penalty: 0.5,
-                maxOutputTokens: 200,
-              },
-            },
-          },
-        });
-        vi.mocked(cache.fetchWithCache).mockResolvedValue(createGeminiTextResponse() as any);
-        vi.mocked(util.maybeCoerceToGeminiFormat).mockReturnValue({
-          contents: [{ role: 'user', parts: [{ text: 'test prompt' }] }],
-          coerced: false,
-          systemInstruction: undefined,
-        });
-
-        await provider.callGemini('test prompt');
-
-        const body = JSON.parse(
-          vi.mocked(cache.fetchWithCache).mock.calls.at(-1)?.[1]?.body as string,
-        );
-        expect(body.generationConfig).toEqual({ maxOutputTokens: 200 });
-      },
-    );
-
-    it('should handle API version selection', async () => {
-      const v1alphaProvider = new AIStudioChatProvider(
-        'gemini-2.0-flash-thinking-exp',
-        createApiKeyOptions(),
-      );
-      const v1betaProvider = new AIStudioChatProvider('gemini-pro', createApiKeyOptions());
-
-      const mockResponse = createGeminiTextResponse('response');
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-      await v1alphaProvider.callGemini('test prompt');
-      await v1betaProvider.callGemini('test prompt');
-
-      expect(cache.fetchWithCache).toHaveBeenNthCalledWith(
-        1,
-        expect.stringContaining('v1alpha'),
-        expect.any(Object),
-        expect.any(Number),
-        'json',
-        false,
-      );
-
-      expect(cache.fetchWithCache).toHaveBeenNthCalledWith(
-        2,
-        expect.stringContaining('v1beta'),
-        expect.any(Object),
-        expect.any(Number),
-        'json',
-        false,
-      );
-    });
-
-    it('should allow explicit apiVersion override', async () => {
-      // Test that config.apiVersion takes precedence over auto-detection
-      const providerWithOverride = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          apiVersion: 'v1', // Override default v1beta
-        },
-      });
-
-      const mockResponse = createGeminiTextResponse('response');
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-      await providerWithOverride.callGemini('test prompt');
-
-      // Should use v1 instead of auto-detected v1beta
-      expect(cache.fetchWithCache).toHaveBeenCalledWith(
-        expect.stringContaining('/v1/models/gemini-pro:generateContent'),
-        expect.any(Object),
-        expect.any(Number),
-        'json',
-        false,
-      );
-      // Ensure it's not using the auto-detected version
-      expect(cache.fetchWithCache).not.toHaveBeenCalledWith(
-        expect.stringContaining('v1beta'),
-        expect.any(Object),
-        expect.any(Number),
-        expect.any(String),
-        expect.any(Boolean),
-      );
-    });
-
-    it('should pass custom headers to the Gemini API', async () => {
-      provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          headers: {
-            'X-Custom-Header1': 'custom-value1',
-            'X-Custom-Header2': 'custom-value2',
-            'X-Custom-Header3': 'custom-value3',
-          },
-        },
-      });
-
-      const mockResponse = createGeminiUsageResponse();
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-      await provider.callGemini('test prompt');
-
-      expect(cache.fetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          headers: expect.objectContaining({
-            'Content-Type': 'application/json',
-            'X-Custom-Header1': 'custom-value1',
-            'X-Custom-Header2': 'custom-value2',
-            'X-Custom-Header3': 'custom-value3',
-          }),
-        }),
-        expect.any(Number),
-        'json',
-        false,
-      );
-    });
-
-    describe('thinking token tracking', () => {
-      it('should track thinking tokens when present in response', async () => {
-        const provider = new AIStudioChatProvider(
-          'gemini-2.5-flash',
-          createBudgetedThinkingOptions(),
-        );
-
-        const mockResponse = {
-          data: {
-            candidates: [{ content: { parts: [{ text: 'response with thinking' }] } }],
-            usageMetadata: {
-              promptTokenCount: 10,
-              candidatesTokenCount: 20,
-              totalTokenCount: 30,
-              thoughtsTokenCount: 50, // Thinking tokens
-            },
-          },
-          cached: false,
-        };
-
-        vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-        vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-        const response = await provider.callGemini('test prompt');
-
-        expect(response.tokenUsage).toEqual({
-          prompt: 10,
-          completion: 20,
-          total: 30,
-          numRequests: 1,
-          completionDetails: {
-            reasoning: 50,
-            acceptedPrediction: 0,
-            rejectedPrediction: 0,
-          },
-        });
-      });
-
-      it('should handle response without thinking tokens', async () => {
-        const provider = new AIStudioChatProvider('gemini-2.5-flash', createApiKeyOptions());
-
-        const mockResponse = {
-          data: {
-            candidates: [{ content: { parts: [{ text: 'response without thinking' }] } }],
-            usageMetadata: {
-              promptTokenCount: 10,
-              candidatesTokenCount: 20,
-              totalTokenCount: 30,
-              // No thoughtsTokenCount field
-            },
-          },
-          cached: false,
-        };
-
-        vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-        vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-        const response = await provider.callGemini('test prompt');
-
-        expect(response.tokenUsage).toEqual({
-          prompt: 10,
-          completion: 20,
-          total: 30,
-          numRequests: 1,
-          // No completionDetails field when thoughtsTokenCount is absent
-        });
-      });
-
-      it('should track thinking tokens with zero value', async () => {
-        const provider = new AIStudioChatProvider(
-          'gemini-2.5-flash',
-          createBudgetedThinkingOptions(),
-        );
-
-        const mockResponse = {
-          data: {
-            candidates: [{ content: { parts: [{ text: 'response with zero thinking' }] } }],
-            usageMetadata: {
-              promptTokenCount: 10,
-              candidatesTokenCount: 20,
-              totalTokenCount: 30,
-              thoughtsTokenCount: 0, // Zero thinking tokens
-            },
-          },
-          cached: false,
-        };
-
-        vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-        vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-        const response = await provider.callGemini('test prompt');
-
-        expect(response.tokenUsage).toEqual({
-          prompt: 10,
-          completion: 20,
-          total: 30,
-          numRequests: 1,
-          completionDetails: {
-            reasoning: 0,
-            acceptedPrediction: 0,
-            rejectedPrediction: 0,
-          },
-        });
-      });
-
-      it('should track thinking tokens in cached responses', async () => {
-        const provider = new AIStudioChatProvider(
-          'gemini-2.5-flash',
-          createBudgetedThinkingOptions(),
-        );
-
-        const mockResponse = {
-          data: {
-            candidates: [{ content: { parts: [{ text: 'cached response with thinking' }] } }],
-            usageMetadata: {
-              promptTokenCount: 10,
-              candidatesTokenCount: 20,
-              totalTokenCount: 80,
-              thoughtsTokenCount: 50, // Thinking tokens in cached response
-            },
-          },
-          cached: true,
-        };
-
-        vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-        vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-        const response = await provider.callGemini('test prompt');
-
-        expect(response.tokenUsage).toEqual({
-          cached: 80,
-          prompt: 10,
-          completion: 20,
-          total: 80,
-          numRequests: 0,
-          incurredTokenUsage: {},
-          completionDetails: {
-            reasoning: 50,
-            acceptedPrediction: 0,
-            rejectedPrediction: 0,
-          },
-        });
-      });
-    });
-
-    it.each([
-      { date: 'Wed, 07 Oct 2026 12:00:00 GMT', now: Date.UTC(2026, 9, 9), cost: 0.006 },
-      { date: 'Fri, 09 Oct 2026 12:00:00 GMT', now: Date.UTC(2026, 9, 9), cost: 0.002625 },
-      { date: 'Thu, 31 Dec 2026 12:00:00 GMT', now: Date.UTC(2027, 0, 2), cost: 0.002625 },
-      { date: undefined, now: Date.UTC(2026, 9, 9), cost: 0.002625 },
-      { date: 'not-a-date', now: Date.UTC(2026, 9, 9), cost: 0.002625 },
+  it('gives explicit rates precedence over historical catalog prices', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2027, 0, 2) });
+    reply(
+      { ...textChunk('answer'), usageMetadata },
       {
-        date: 'Fri, 09 Oct 2026 12:00:00 GMT',
-        now: Date.UTC(2026, 9, 9),
-        cost: 0.002625,
-        cached: false,
-      },
-      { date: undefined, now: Date.UTC(2027, 0, 2), cost: 0.00525, cached: false },
-    ])(
-      'prices cached Gemini responses using their original HTTP date: %j',
-      async ({ date, now, cost, cached = true }) => {
-        vi.spyOn(Date, 'now').mockReturnValue(now);
-        const provider = new AIStudioChatProvider('gemini-3.5-flash', createApiKeyOptions());
-        vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-          ...createMockFetchResponse({
-            candidates: [{ content: { parts: [{ text: 'cached response' }] } }],
-            usageMetadata: {
-              promptTokenCount: 1000,
-              candidatesTokenCount: 500,
-              totalTokenCount: 1500,
-            },
-          }),
-          cached,
-          headers: date === undefined ? {} : { date },
-        });
-
-        const result = await provider.callGemini('test prompt');
-
-        expect(result.cost).toBeCloseTo(cost, 10);
-        expect(result.cached).toBe(cached);
-        expect(result.tokenUsage).toMatchObject({ total: 1500, numRequests: cached ? 0 : 1 });
+        date: 'Wed, 07 Oct 2026 12:00:00 GMT',
       },
     );
+    const provider = chat({ inputCost: 0.00001, outputCost: 0.00002 }, 'gemini-3.5-flash');
+    expect((await replay(() => provider.callApi('hi'))).cost).toBeCloseTo(0.02, 10);
+  });
 
-    it('preserves custom costs when a cached response has a historical HTTP date', async () => {
-      vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2027, 0, 2));
-      const provider = new AIStudioChatProvider('gemini-3.5-flash', {
-        config: { apiKey: 'test-key', inputCost: 0.00001, outputCost: 0.00002 },
-      });
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        ...createMockFetchResponse({
-          candidates: [{ content: { parts: [{ text: 'cached response' }] } }],
-          usageMetadata: {
-            promptTokenCount: 1000,
-            candidatesTokenCount: 500,
-            totalTokenCount: 1500,
-          },
-        }),
-        cached: true,
-        headers: { date: 'Wed, 07 Oct 2026 12:00:00 GMT' },
-      });
-
-      const result = await provider.callGemini('test prompt');
-
-      expect(result.cost).toBeCloseTo(0.02, 10);
-      expect(result.cached).toBe(true);
-    });
-
-    it('should not double-count tool-use prompt tokens when pricing a standard Gemini response', async () => {
-      const provider = new AIStudioChatProvider('gemini-2.5-flash', createApiKeyOptions());
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(
-        createMockFetchResponse({
-          candidates: [{ content: { parts: [{ text: 'response' }] } }],
-          usageMetadata: {
-            promptTokenCount: 1_000,
-            toolUsePromptTokenCount: 400,
-            candidatesTokenCount: 500,
-            totalTokenCount: 1_900,
-          },
-        }),
-      );
-
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockReturnValue({
-        contents: [{ role: 'user', parts: [{ text: 'test prompt' }] }],
-        coerced: false,
-        systemInstruction: undefined,
-      });
-
-      const result = await provider.callGemini('test prompt');
-
-      expect(result.tokenUsage).toMatchObject({ prompt: 1_400, completion: 500, total: 1_900 });
-      expect(result.cost).toBeCloseTo((1_400 * 0.3 + 500 * 2.5) / 1e6, 12);
-    });
-
-    describe('thinking token cost calculation', () => {
-      it('should include thinking tokens in cost calculation', async () => {
-        const provider = new AIStudioChatProvider('gemini-2.5-flash', createApiKeyOptions());
-
-        const mockResponse = {
-          data: {
-            candidates: [{ content: { parts: [{ text: 'response with thinking' }] } }],
-            usageMetadata: createThinkingTokenUsage(),
-          },
-          cached: false,
-        };
-
-        vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-        vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-        const response = await provider.callGemini('test prompt');
-
-        // gemini-2.5-flash: input=0.3/1e6, output=2.5/1e6
-        // completionForCost = candidatesTokenCount + thoughtsTokenCount = 5 + 300 = 305
-        // cost = 0.3e-6 * 10 + 2.5e-6 * 305 = 0.000003 + 0.0007625 = 0.0007655
-        expect(response.cost).toBeCloseTo(0.0007655, 10);
-      });
-
-      it('should price cached and audio usage for AI Studio responses', async () => {
-        // Exercise the original 3.5 rates before the Gemini API redirected this ID.
-        vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 8, 1));
-        const provider = new AIStudioChatProvider('gemini-3.5-flash', {
-          config: { apiKey: 'test-key', passthrough: { service_tier: 'priority' } },
-        });
-        vi.mocked(cache.fetchWithCache).mockResolvedValue({
-          data: {
-            candidates: [{ content: { parts: [{ text: 'response' }] } }],
-            usageMetadata: {
-              promptTokenCount: 1_000,
-              candidatesTokenCount: 500,
-              totalTokenCount: 1_500,
-              cachedContentTokenCount: 500,
-              promptTokensDetails: [
-                { modality: 'TEXT', tokenCount: 600 },
-                { modality: 'AUDIO', tokenCount: 400 },
-              ],
-              cacheTokensDetails: [
-                { modality: 'TEXT', tokenCount: 200 },
-                { modality: 'AUDIO', tokenCount: 300 },
-              ],
-            },
-          },
-          cached: false,
-        } as any);
-        vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-        const response = await provider.callGemini('test prompt');
-
-        expect(response.tokenUsage).toMatchObject({ prompt: 1_000, completion: 500, cached: 500 });
-        expect(response.cost).toBeCloseTo(
-          (1.8 * (400 * 1.5 + 200 * 0.15 + 100 * 1.5 + 300 * 0.15 + 500 * 9)) / 1e6,
-          12,
-        );
-        const requestBody = JSON.parse(
-          vi.mocked(cache.fetchWithCache).mock.calls.at(-1)?.[1]?.body as string,
-        );
-        expect(requestBody.service_tier).toBe('priority');
-        expect(requestBody.serviceTier).toBeUndefined();
-      });
-
-      it('prices downgraded priority responses at the actual standard tier', async () => {
-        const provider = new AIStudioChatProvider('gemini-3.5-flash-lite', {
-          config: { apiKey: 'test-key', service_tier: 'priority' },
-        });
-        vi.mocked(cache.fetchWithCache).mockResolvedValue({
-          data: {
-            candidates: [{ content: { parts: [{ text: 'response' }] } }],
-            usageMetadata: {
-              promptTokenCount: 1_000,
-              candidatesTokenCount: 100,
-              totalTokenCount: 1_100,
-            },
-          },
-          cached: false,
-          headers: { 'x-gemini-service-tier': 'standard' },
-        } as any);
-
-        const response = await provider.callGemini('test prompt');
-
-        expect(response.cost).toBeCloseTo(0.00055, 12);
-        expect(response.metadata).toMatchObject({ serviceTier: 'standard' });
-      });
-
-      it('preserves the estimated cost for a cached thinking response', async () => {
-        const provider = new AIStudioChatProvider('gemini-2.5-flash', createApiKeyOptions());
-
-        const mockResponse = {
-          data: {
-            candidates: [{ content: { parts: [{ text: 'cached response' }] } }],
-            usageMetadata: createThinkingTokenUsage(),
-          },
+  it.each([
+    ['gemini-3.8-flash-tts', 0.00275, 0.0055],
+    ['gemini-3.8-flash-lite-tts', 0.002, 0.004],
+  ] as const)(
+    'prices %s on replay and refresh across the introductory cutoff',
+    async (model, introductory, standard) => {
+      const audio = {
+        format: 'wav',
+        data: 'UklGRiwAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQgAAAABAAIAAwAEAA==',
+      };
+      const parts = [{ inlineData: { mimeType: 'audio/wav', data: audio.data } }];
+      const speech = {
+        candidates: [{ content: { parts } }],
+        usageMetadata: {
+          promptTokenCount: 1000,
+          candidatesTokenCount: 250,
+          totalTokenCount: 1250,
+          candidatesTokensDetails: [{ modality: 'AUDIO', tokenCount: 250 }],
+        },
+      };
+      const cutoff = Date.UTC(2027, 0, 1);
+      vi.useFakeTimers({ toFake: ['Date'], now: cutoff - 1 });
+      const provider = chat({}, model);
+      await withCacheEnabled(true, async () => {
+        reply(speech, { date: new Date().toUTCString() });
+        expect((await provider.callApi('hi')).cost).toBeCloseTo(introductory, 12);
+        vi.setSystemTime(cutoff);
+        expect(await provider.callApi('hi')).toMatchObject({
           cached: true,
-        };
-
-        vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-        vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-        const response = await provider.callGemini('test prompt');
-
-        expect(response.cost).toBeCloseTo(0.0007655);
-        expect(response.tokenUsage).toMatchObject({ numRequests: 0, incurredTokenUsage: {} });
-      });
-
-      it('should calculate cost correctly when thoughtsTokenCount is absent', async () => {
-        const provider = new AIStudioChatProvider('gemini-2.5-flash', createApiKeyOptions());
-
-        const mockResponse = {
-          data: {
-            candidates: [{ content: { parts: [{ text: 'response' }] } }],
-            usageMetadata: {
-              promptTokenCount: 10,
-              candidatesTokenCount: 5,
-              totalTokenCount: 15,
-              // No thoughtsTokenCount field
-            },
-          },
+          audio,
+          cost: expect.closeTo(introductory, 12),
+        });
+        const custom = chat({ inputCost: 0.000003, audioOutputCost: 0.000007 }, model);
+        expect(await custom.callApi('hi')).toMatchObject({
+          cached: true,
+          cost: expect.closeTo(0.00475, 12),
+        });
+        reply(speech, { date: new Date().toUTCString() });
+        expect(await provider.callApi('hi', { ...context(), bustCache: true })).toMatchObject({
           cached: false,
-        };
-
-        vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-        vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-        const response = await provider.callGemini('test prompt');
-
-        // gemini-2.5-flash: input=0.3/1e6, output=2.5/1e6
-        // completionForCost = 5 + 0 = 5 (thoughtsTokenCount defaults to 0)
-        // cost = 0.3e-6 * 10 + 2.5e-6 * 5 = 0.000003 + 0.0000125 = 0.0000155
-        expect(response.cost).toBeCloseTo(0.0000155, 10);
+          audio,
+          cost: expect.closeTo(standard, 12),
+        });
+        expect(http).toHaveBeenCalledTimes(2);
       });
+    },
+  );
+
+  it('counts tool-use prompt tokens once', async () => {
+    reply({
+      ...textChunk('answer'),
+      usageMetadata: { ...usageMetadata, toolUsePromptTokenCount: 400, totalTokenCount: 1900 },
     });
+    const result = await chat({}, 'gemini-2.5-flash').callApi('hi');
+    expect(result.tokenUsage).toMatchObject({ prompt: 1400, completion: 500, total: 1900 });
+    expect(result.cost).toBeCloseTo(0.00167, 12);
+  });
+
+  it('prices mixed text and audio including cached input at the requested priority tier', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 8, 1) });
+    reply({
+      ...textChunk('answer'),
+      usageMetadata: {
+        ...usageMetadata,
+        cachedContentTokenCount: 500,
+        promptTokensDetails: [
+          { modality: 'TEXT', tokenCount: 600 },
+          { modality: 'AUDIO', tokenCount: 400 },
+        ],
+        cacheTokensDetails: [
+          { modality: 'TEXT', tokenCount: 200 },
+          { modality: 'AUDIO', tokenCount: 300 },
+        ],
+      },
+    });
+    const result = await chat(
+      { passthrough: { service_tier: 'priority' } },
+      'gemini-3.5-flash',
+    ).callApi('hi');
+    const sent = await body();
+    expect(sent.service_tier).toBe('priority');
+    expect(sent).not.toHaveProperty('serviceTier');
+    expect(result.tokenUsage).toMatchObject({ prompt: 1000, completion: 500, cached: 500 });
+    expect(result.cost).toBeCloseTo(0.009585, 12);
   });
 });
 
-describe('AIStudioEmbeddingProvider', () => {
+describe('AI Studio embeddings', () => {
+  const model = 'gemini-embedding-001';
+  const values = [0.1, -0.5];
+
   beforeEach(() => {
-    vi.clearAllMocks();
-    vi.spyOn(cache, 'fetchWithCache');
-    vi.spyOn(util, 'maybeCoerceToGeminiFormat');
-    vi.mocked(cache.fetchWithCache).mockReset();
     mockProcessEnv({ GOOGLE_API_KEY: 'test-key' });
   });
 
-  function embeddingResponse(values: number[], promptTokenCount?: number) {
-    return {
-      data: {
-        embedding: { values, shape: [1, values.length] },
-        ...(promptTokenCount !== undefined && { usageMetadata: { promptTokenCount } }),
-      },
-      cached: false,
+  it('uses an embedding-specific id and honors a custom id', () => {
+    expect(new AIStudioEmbeddingProvider(model).id()).toBe('google:embedding:gemini-embedding-001');
+    expect(new AIStudioEmbeddingProvider(model, { id: 'mine' }).id()).toBe('mine');
+  });
+
+  it('posts the document to embedContent with its task, dimensionality and title', async () => {
+    reply({ embedding: { values }, usageMetadata: { promptTokenCount: 7 } });
+    const config = {
+      apiKey: 'doc-key',
+      taskType: 'RETRIEVAL_DOCUMENT',
+      outputDimensionality: 256,
+      title: 'My Doc',
     };
-  }
-
-  it('returns a google:embedding: prefixed id', () => {
-    const provider = new AIStudioEmbeddingProvider('gemini-embedding-001');
-    expect(provider.id()).toBe('google:embedding:gemini-embedding-001');
-    expect(provider.toString()).toBe('[Google AI Studio Embedding Provider gemini-embedding-001]');
-  });
-
-  it('honors a caller-supplied custom id override', () => {
-    const provider = new AIStudioEmbeddingProvider('gemini-embedding-001', {
-      id: 'custom-embed',
+    const result = await new AIStudioEmbeddingProvider(model, { config }).callEmbeddingApi('hello');
+    expect(http).toHaveBeenCalledOnce();
+    const { url, headers, method } = request();
+    expect(url).toBe(`${host}/v1beta/models/gemini-embedding-001:embedContent`);
+    expect(method).toBe('POST');
+    expect(headers.get('x-goog-api-key')).toBe('doc-key');
+    expect(await body()).toEqual({
+      content: { parts: [{ text: 'hello' }] },
+      taskType: 'RETRIEVAL_DOCUMENT',
+      outputDimensionality: 256,
+      title: 'My Doc',
     });
-    expect(provider.id()).toBe('custom-embed');
+    expect(result.embedding).toEqual(values);
+    expect(result.tokenUsage).toEqual({ total: 7, numRequests: 1 });
+    expect(result.cost).toBeCloseTo(0.00000105, 12);
   });
 
-  it('POSTs to the :embedContent endpoint and returns the values array', async () => {
-    vi.mocked(cache.fetchWithCache).mockResolvedValue(embeddingResponse([0.1, 0.2, 0.3], 7) as any);
+  it.each(['gemini-embedding-2', 'gemini-embedding-2-preview', 'embedding-2-preview'])(
+    'charges the published input rate for %s',
+    async (model) => {
+      reply({ embedding: { values }, usageMetadata: { promptTokenCount: 10_000 } });
+      const result = await new AIStudioEmbeddingProvider(model).callEmbeddingApi('hello');
+      expect(result.cached).toBe(false);
+      expect(result.cost).toBeCloseTo(0.002, 10);
+      expect(result.tokenUsage).toEqual({ total: 10_000, numRequests: 1 });
+    },
+  );
 
-    const provider = new AIStudioEmbeddingProvider('gemini-embedding-001');
-    const response = await provider.callEmbeddingApi('hello world');
+  it('replays an embedding estimate without incurring the tokens again', async () => {
+    reply({ embedding: { values }, usageMetadata: { promptTokenCount: 10_000 } });
+    const provider = new AIStudioEmbeddingProvider('embedding-2-preview');
+    const result = await replay(() => provider.callEmbeddingApi('hello'));
+    expect(result.cached).toBe(true);
+    expect(result.cost).toBeCloseTo(0.002, 10);
+    expect(result.tokenUsage).toEqual({
+      cached: 10_000,
+      total: 10_000,
+      numRequests: 0,
+      incurredTokenUsage: {},
+    });
+  });
 
-    expect(cache.fetchWithCache).toHaveBeenCalledOnce();
-    const [url, init] = vi.mocked(cache.fetchWithCache).mock.calls[0];
-    expect(url).toContain('/v1beta/models/gemini-embedding-001:embedContent');
-    const body = JSON.parse((init as any).body);
-    expect(body).toEqual({ content: { parts: [{ text: 'hello world' }] } });
-    expect((init as any).headers['x-goog-api-key']).toBe('test-key');
+  it('omits optional parameters and keeps cost unknown without usage', async () => {
+    reply({ embedding: { values } });
+    const result = await new AIStudioEmbeddingProvider('embedding-2-preview').callEmbeddingApi(
+      'hello',
+    );
+    expect(await body()).toEqual({ content: { parts: [{ text: 'hello' }] } });
+    expect(result.cost).toBeUndefined();
+    expect(result.tokenUsage).toEqual({ numRequests: 1 });
+  });
 
-    expect(response.embedding).toEqual([0.1, 0.2, 0.3]);
-    expect(response.tokenUsage).toEqual({ total: 7, numRequests: 1 });
+  it('requires credentials for embeddings', async () => {
+    mockProcessEnv({ GOOGLE_API_KEY: undefined });
+    const result = await new AIStudioEmbeddingProvider(model).callEmbeddingApi('hello');
+    expect(result.error).toContain('Google API key is not set');
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-string embedding inputs before fetching', async () => {
+    // @ts-expect-error Invalid input from an untyped caller.
+    const result = await new AIStudioEmbeddingProvider(model).callEmbeddingApi(123);
+    expect(result.error).toContain('Invalid input type for embedding API');
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('reports embedding transport errors', async () => {
+    http.mockRejectedValueOnce(new DOMException('offline', 'AbortError'));
+    expect(await new AIStudioEmbeddingProvider(model).callEmbeddingApi('hi')).toEqual({
+      error: expect.stringContaining('offline'),
+    });
   });
 
   it('sends instructions as text and dimensions as a top-level field for Embedding 2', async () => {
-    vi.mocked(cache.fetchWithCache).mockResolvedValue(embeddingResponse([0.1, 0.2]) as any);
+    reply({ embedding: { values: [0.1, 0.2] } });
     const provider = new AIStudioEmbeddingProvider('gemini-embedding-2', {
       config: { outputDimensionality: 256 },
     });
     const input = 'task: search result | query: electric cars';
     expect((await provider.callEmbeddingApi(input)).embedding).toEqual([0.1, 0.2]);
-    const [url, init] = vi.mocked(cache.fetchWithCache).mock.calls[0];
-    expect(url).toMatch(/models\/gemini-embedding-2:embedContent$/);
-    expect(JSON.parse(String(init?.body))).toEqual({
+    expect(request().url).toMatch(/models\/gemini-embedding-2:embedContent$/);
+    expect(await body()).toEqual({
       content: { parts: [{ text: input }] },
       outputDimensionality: 256,
     });
@@ -2406,7 +1315,7 @@ describe('AIStudioEmbeddingProvider', () => {
       expect(await provider.callEmbeddingApi('text')).toEqual({
         error: `gemini-embedding-2 does not support ${message}`,
       });
-      expect(cache.fetchWithCache).not.toHaveBeenCalled();
+      expect(http).not.toHaveBeenCalled();
     },
   );
 
@@ -2414,7 +1323,7 @@ describe('AIStudioEmbeddingProvider', () => {
     'rejects malformed embedding values: %j',
     async ({ values }) => {
       const data = { embedding: { values } };
-      vi.mocked(cache.fetchWithCache).mockResolvedValue({ data, cached: false } as any);
+      reply(data);
       const provider = new AIStudioEmbeddingProvider('gemini-embedding-2');
       expect(await provider.callEmbeddingApi('text')).toEqual({
         error: 'No valid embedding vector in Google AI Studio response.',
@@ -2422,127 +1331,45 @@ describe('AIStudioEmbeddingProvider', () => {
     },
   );
 
-  it('reports cost for priced embedding models', async () => {
-    vi.mocked(cache.fetchWithCache).mockResolvedValue(embeddingResponse([0.1, 0.2], 10_000) as any);
-
-    const provider = new AIStudioEmbeddingProvider('embedding-2-preview');
-    const response = await provider.callEmbeddingApi('hello world');
-
-    // $0.20 per 1M input tokens
-    expect(response.cost).toBeCloseTo(0.002, 10);
-  });
-
-  it('preserves estimated cost for cached embedding responses', async () => {
-    vi.mocked(cache.fetchWithCache).mockResolvedValue({
-      data: {
-        embedding: { values: [0.1, 0.2] },
-        usageMetadata: { promptTokenCount: 10_000 },
-      },
-      cached: true,
-    } as any);
-
-    const provider = new AIStudioEmbeddingProvider('embedding-2-preview');
-    const response = await provider.callEmbeddingApi('hello world');
-
-    expect(response.cached).toBe(true);
-    expect(response.cost).toBeCloseTo(0.002, 10);
-    expect(response.tokenUsage).toMatchObject({ numRequests: 0, incurredTokenUsage: {} });
-  });
-
-  it('omits cost when the response has no usage metadata', async () => {
-    vi.mocked(cache.fetchWithCache).mockResolvedValue(embeddingResponse([0.1, 0.2]) as any);
-
-    const provider = new AIStudioEmbeddingProvider('embedding-2-preview');
-    const response = await provider.callEmbeddingApi('hello world');
-
-    expect(response.cost).toBeUndefined();
-    expect(response.tokenUsage).toEqual({ numRequests: 1 });
-  });
-
-  it('forwards taskType, outputDimensionality, and title from config', async () => {
-    vi.mocked(cache.fetchWithCache).mockResolvedValue(embeddingResponse([0.1], 1) as any);
-
-    const provider = new AIStudioEmbeddingProvider('gemini-embedding-001', {
-      config: {
-        taskType: 'RETRIEVAL_DOCUMENT',
-        outputDimensionality: 256,
-        title: 'My Doc',
-      } as any,
-    });
-    await provider.callEmbeddingApi('x');
-
-    const body = JSON.parse((vi.mocked(cache.fetchWithCache).mock.calls[0][1] as any).body);
-    expect(body).toMatchObject({
-      content: { parts: [{ text: 'x' }] },
-      taskType: 'RETRIEVAL_DOCUMENT',
-      outputDimensionality: 256,
-      title: 'My Doc',
+  it('preserves the service diagnostic on an embedding response without a vector', async () => {
+    reply({ error: { message: 'bad' } });
+    expect(await new AIStudioEmbeddingProvider(model).callEmbeddingApi('hi')).toEqual({
+      error: 'Google AI Studio embedding API error: bad',
     });
   });
 
-  it('returns a clear error when no API key is configured', async () => {
-    mockProcessEnv({
-      GOOGLE_API_KEY: undefined,
-      GEMINI_API_KEY: undefined,
-      PALM_API_KEY: undefined,
-    });
-    const provider = new AIStudioEmbeddingProvider('gemini-embedding-001');
-    const response = await provider.callEmbeddingApi('hello');
-    expect(response.error).toContain('Google API key is not set');
-    expect(cache.fetchWithCache).not.toHaveBeenCalled();
-  });
-
-  it('rejects non-string embedding inputs before making a request', async () => {
-    const provider = new AIStudioEmbeddingProvider('gemini-embedding-001');
-    const response = await provider.callEmbeddingApi(123 as any);
-
-    expect(response.error).toContain('Invalid input type for embedding API');
-    expect(cache.fetchWithCache).not.toHaveBeenCalled();
-  });
-
-  it('surfaces fetch failures as API call errors', async () => {
-    vi.mocked(cache.fetchWithCache).mockRejectedValue(new Error('network down'));
-
-    const provider = new AIStudioEmbeddingProvider('gemini-embedding-001');
-    const response = await provider.callEmbeddingApi('hello');
-
-    expect(response.embedding).toBeUndefined();
-    expect(response.error).toContain('API call error: Error: network down');
-  });
-
-  it('preserves Google API error details when the response has no values', async () => {
-    vi.mocked(cache.fetchWithCache).mockResolvedValue({
-      data: { error: { message: 'bad' } },
-      cached: false,
-    } as any);
-
-    const provider = new AIStudioEmbeddingProvider('gemini-embedding-001');
-    const response = await provider.callEmbeddingApi('hello');
-    expect(response.embedding).toBeUndefined();
-    expect(response.error).toBe('Google AI Studio embedding API error: bad');
-  });
-
-  it('marks responses as cached without a new request', async () => {
-    vi.mocked(cache.fetchWithCache).mockResolvedValue({
-      ...(embeddingResponse([0.1, 0.2], 3) as any),
-      cached: true,
-    });
-
-    const provider = new AIStudioEmbeddingProvider('gemini-embedding-001');
-    const response = await provider.callEmbeddingApi('hello');
-
-    expect(response.cached).toBe(true);
-    expect(response.tokenUsage).toEqual({
-      cached: 3,
-      total: 3,
-      numRequests: 0,
-      incurredTokenUsage: {},
+  it('reports missing embedding values', async () => {
+    reply({ embedding: {} });
+    expect(await new AIStudioEmbeddingProvider(model).callEmbeddingApi('hi')).toEqual({
+      error: expect.stringContaining('No valid embedding vector'),
     });
   });
 
-  it('does not support text inference via callApi', async () => {
-    const provider = new AIStudioEmbeddingProvider('gemini-embedding-001');
-    const response = await provider.callApi('hello');
-    expect(response.error).toContain('embedding provider');
+  it('rejects chat calls without fetching', async () => {
+    const result = await new AIStudioEmbeddingProvider(model).callApi('hi');
+    expect(result.error).toContain('embedding provider');
+    expect(http).not.toHaveBeenCalled();
   });
+});
+
+it('routes default grading roles with the owning key and selects JSON for the JSON grader (#9108)', async () => {
+  const defaults = getGoogleAiStudioProviders({ GOOGLE_API_KEY: '{{ "first" | upper }}' });
+  const other = getGoogleAiStudioProviders({ GOOGLE_API_KEY: 'other' });
+  for (const role of [
+    'gradingProvider',
+    'gradingJsonProvider',
+    'llmRubricProvider',
+    'suggestionsProvider',
+    'synthesizeProvider',
+  ] as const) {
+    expect((await other[role].callApi(role)).output).toBe('answer');
+    expect(Object.fromEntries(request().headers)).toMatchObject({ 'x-goog-api-key': 'other' });
+    expect((await defaults[role].callApi(role)).output).toBe('answer');
+    const { url, headers } = request();
+    expect(url).toBe(`${host}/v1beta/models/gemini-3.8-flash:generateContent`);
+    expect(headers.get('x-goog-api-key')).toBe('FIRST');
+    expect((await body()).generationConfig.response_mime_type).toBe(
+      role === 'gradingJsonProvider' ? 'application/json' : undefined,
+    );
+  }
 });

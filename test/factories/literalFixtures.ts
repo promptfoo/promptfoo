@@ -222,12 +222,6 @@ export const createScriptAssertionParams = <TType extends string>(type: TType) =
   providerResponse: { output: 'Test output' },
 });
 
-export const createImageUsageCounts = (candidatesTokenCount: number, totalTokenCount: number) => ({
-  promptTokenCount: 10,
-  candidatesTokenCount,
-  totalTokenCount,
-});
-
 export const createDebugContextFixture = (raw: string, label: string) => ({
   debug: true,
   prompt: { raw, label },
