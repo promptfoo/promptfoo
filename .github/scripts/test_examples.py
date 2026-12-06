@@ -93,7 +93,10 @@ class SelectionTests(unittest.TestCase):
         directory = "eval-image-classification"
         for filename in ("dataset_gen.py", "test_dataset_gen.py", "requirements.txt"):
             with self.subTest(filename=filename):
-                self.assertEqual(select_examples([f"examples/{directory}/{filename}"]), jobs(directory))
+                self.assertEqual(
+                    select_examples([f"examples/{directory}/{filename}"]),
+                    jobs(directory),
+                )
 
     def test_shared_changes_run_all_profiles(self):
         for path in (
