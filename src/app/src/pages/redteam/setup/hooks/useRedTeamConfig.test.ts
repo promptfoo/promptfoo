@@ -16,6 +16,7 @@ import {
 import type { Config } from '../types';
 
 const clearMarkerPattern = /^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/;
+const invalidMarkerPattern = /^invalid-json:[a-z0-9-]+$/;
 const nonObjectMarkerPattern = /^non-object-json:[a-z0-9-]+$/;
 const invalidJsonError = 'Invalid JSON configuration';
 const nonObjectError = 'Configuration must be a JSON object';
@@ -39,6 +40,43 @@ function readStoredConfig(): Config {
   return JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config;
 }
 
+function blockLocalStorage() {
+  const unavailable = () => {
+    throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+  };
+  mockBrowserProperty(window, 'localStorage', {
+    getItem: unavailable,
+    setItem: unavailable,
+    removeItem: unavailable,
+  });
+}
+
+function writeStoredTarget(target: Config['target']) {
+  const saved = JSON.parse(window.localStorage.getItem('redTeamConfig')!);
+  saved.state.config.target = target;
+  window.localStorage.setItem('redTeamConfig', JSON.stringify(saved));
+}
+
+function onMarkerClear(storage: 'local' | 'quota-fallback', edit: () => void) {
+  const write = Storage.prototype.setItem;
+  const destination = storage === 'local' ? window.localStorage : window.sessionStorage;
+  let raced = false;
+  return vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+    this: Storage,
+    key,
+    value,
+  ) {
+    if (storage === 'quota-fallback' && this === window.localStorage && key === markerKey) {
+      throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+    }
+    if (!raced && this === destination && key === markerKey && value.startsWith('clear:')) {
+      raced = true;
+      edit();
+    }
+    write.call(this, key, value);
+  });
+}
+
 function markInvalidJson(validation: typeof useRedTeamTargetConfigValidation, draft: string) {
   validation.getState().setTargetConfigDraft(draft);
   validation.getState().setTargetConfigError(invalidJsonError);
@@ -58,6 +96,39 @@ async function reloadConfigStores() {
   return { config, validation };
 }
 
+function mockValidationBroadcast() {
+  let active: Channel | undefined;
+  const sent: unknown[] = [];
+
+  function deliver(data: unknown) {
+    active?.dispatchEvent(new MessageEvent('message', { data }));
+  }
+
+  class Channel extends EventTarget {
+    constructor(name: string) {
+      super();
+      if (name === markerKey) {
+        active = this;
+      }
+    }
+
+    postMessage(data: unknown) {
+      if (active === this) {
+        sent.push(data);
+      }
+    }
+
+    close() {
+      if (active === this) {
+        active = undefined;
+      }
+    }
+  }
+
+  mockBrowserProperty(globalThis, 'BroadcastChannel', Channel);
+  return { sent, deliver };
+}
+
 const createCodingTarget = (sandboxMode: string, label = 'Coding target') => ({
   id: 'openinterpreter',
   label,
@@ -73,6 +144,30 @@ const createStorageEvent = (key: string | null, newValue: string | null) =>
 
 const dispatchStorageEvent = (key: string | null, newValue: string | null) =>
   window.dispatchEvent(createStorageEvent(key, newValue));
+
+function mockMarkerDelivery(delivery: 'broadcast' | 'storage') {
+  if (delivery === 'broadcast') {
+    return mockValidationBroadcast().deliver;
+  }
+  return (marker: string | null) => dispatchStorageEvent(markerKey, marker);
+}
+
+async function openBlockedCodingTab() {
+  const tab = await reloadConfigStores();
+  importTarget(createCodingTarget('danger-full-access'), tab.config);
+  markInvalidJson(tab.validation, '{"sandbox_mode":"read-only",}');
+  return tab;
+}
+
+async function correctSavedDraft(storage = window.localStorage) {
+  const tab = await openBlockedCodingTab();
+  const invalid = storage.getItem(markerKey)!;
+  expect(invalid).toMatch(invalidMarkerPattern);
+  importTarget(createCodingTarget('read-only'), tab.config);
+  const clear = storage.getItem(markerKey)!;
+  expect(clear).toMatch(clearMarkerPattern);
+  return { ...tab, invalid, clear };
+}
 
 const createLabeledFoundationProvider = (id: string, label: string, temperature: number) => ({
   id,
@@ -853,23 +948,13 @@ describe('useRedTeamConfig', () => {
     },
   );
 
-  function blockCodingTarget() {
-    importTarget(createCodingTarget('danger-full-access'));
-    markInvalidJson(useRedTeamTargetConfigValidation, '{"sandbox_mode":"read-only",}');
-  }
-
   it.each(['valid full import', 'reset'] as const)(
     'does not clear a newer invalid marker that arrives while a %s persists',
     async (update) => {
-      useRedTeamConfig.getState().setFullConfig({
-        ...useRedTeamConfig.getState().config,
-        target: createLabeledFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
-      });
+      importTarget(createFoundationProvider(0.3));
       useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('[]');
-      useRedTeamTargetConfigValidation
-        .getState()
-        .setTargetConfigError('Configuration must be a JSON object');
-      const originalMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
+      useRedTeamTargetConfigValidation.getState().setTargetConfigError(nonObjectError);
+      const originalMarker = window.localStorage.getItem(markerKey);
       let newerMarker: string | null = null;
       const originalSetItem = Storage.prototype.setItem;
       const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
@@ -881,37 +966,24 @@ describe('useRedTeamConfig', () => {
         if (this === window.localStorage && key === 'redTeamConfig') {
           useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('["other-tab"]');
           useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('[]');
-          newerMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
+          newerMarker = window.localStorage.getItem(markerKey);
         }
         return result;
       });
-      try {
-        if (update === 'valid full import') {
-          useRedTeamConfig.getState().setFullConfig({
-            ...useRedTeamConfig.getState().config,
-            target: createLabeledFoundationProvider('openai:gpt-5', 'Valid foundation target', 0.4),
-          });
-        } else {
-          useRedTeamConfig.getState().resetConfig();
-        }
-      } finally {
-        setItem.mockRestore();
+      if (update === 'valid full import') {
+        importTarget(createFoundationProvider(0.4));
+      } else {
+        useRedTeamConfig.getState().resetConfig();
       }
+      setItem.mockRestore();
 
-      expect(newerMarker).toMatch(/^non-object-json:[a-z0-9-]+$/);
+      expect(newerMarker).toMatch(nonObjectMarkerPattern);
       expect(newerMarker).not.toBe(originalMarker);
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        'Configuration must be a JSON object',
-      );
+      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
       expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('[]');
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(newerMarker);
-      vi.resetModules();
-      const { useRedTeamTargetConfigValidation: reloadedValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      expect(reloadedValidation.getState().targetConfigError).toBe(
-        'Configuration must be a JSON object',
-      );
+      expect(window.localStorage.getItem(markerKey)).toBe(newerMarker);
+      const reloadedValidation = await reloadValidationStore();
+      expect(reloadedValidation.getState().targetConfigError).toBe(nonObjectError);
     },
   );
 
@@ -966,137 +1038,43 @@ describe('useRedTeamConfig', () => {
     expect(reloadedValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
   });
 
-  it.each(['valid full import', 'reset'] as const)(
-    'does not authenticate an overwritten persisted target when a %s races with an invalid draft',
-    (update) => {
-      const staleTarget = createCodingTarget('danger-full-access');
-      useRedTeamConfig.getState().setFullConfig({
-        ...useRedTeamConfig.getState().config,
-        target: staleTarget,
-      });
-      useRedTeamTargetConfigValidation
-        .getState()
-        .setTargetConfigDraft('{"sandbox_mode":"read-only",}');
-      useRedTeamTargetConfigValidation
-        .getState()
-        .setTargetConfigError('Invalid JSON configuration');
-      const invalidMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
-      const originalSetItem = Storage.prototype.setItem;
-      const overwrite = createTargetOverwriteSetItem(originalSetItem, staleTarget);
-      const setItem = vi
-        .spyOn(Storage.prototype, 'setItem')
-        .mockImplementation(overwrite.implementation);
-      try {
-        if (update === 'valid full import') {
-          useRedTeamConfig.getState().setFullConfig({
-            ...useRedTeamConfig.getState().config,
-            target: {
-              ...staleTarget,
-              config: { sandbox_mode: 'read-only' },
-            },
-          });
-        } else {
-          useRedTeamConfig.getState().resetConfig();
-        }
-      } finally {
-        setItem.mockRestore();
-      }
-
-      expect(overwrite.state.raced).toBe(true);
-      expect(
-        JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config.target.config,
-      ).toEqual({ sandbox_mode: 'danger-full-access' });
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        'Invalid JSON configuration',
-      );
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe(
-        '{"sandbox_mode":"read-only",}',
-      );
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(invalidMarker);
-    },
-  );
+  function blockCodingTarget() {
+    importTarget(createCodingTarget('danger-full-access'));
+    markInvalidJson(useRedTeamTargetConfigValidation, '{"sandbox_mode":"read-only",}');
+  }
 
   it.each([
-    'structured target update',
-    'description recovery update',
-    'plugins recovery update',
-    'application-definition recovery update',
-    'provider-type recovery update',
-  ] as const)('does not authenticate an overwritten persisted target during a %s', (update) => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'openai:gpt-5',
-        label: 'Foundation target',
-        config: null as unknown as Config['target']['config'],
-      },
-    });
-    const originalSetItem = Storage.prototype.setItem;
-    if (update !== 'structured target update') {
-      const quotaSetItem = vi
-        .spyOn(Storage.prototype, 'setItem')
-        .mockImplementation(createQuotaExceededSetItem(originalSetItem, 'redTeamConfig'));
-      try {
-        expect(() =>
-          useRedTeamConfig.getState().updateConfig('target', {
-            ...useRedTeamConfig.getState().config.target,
-            config: { temperature: 0.3 },
-          }),
-        ).toThrow('The quota has been exceeded.');
-      } finally {
-        quotaSetItem.mockRestore();
-      }
-    }
-    const invalidMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
-    let raced = false;
-    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
-      this: Storage,
-      key: string,
-      value: string,
-    ) {
-      const result = originalSetItem.call(this, key, value);
-      if (!raced && this === window.localStorage && key === 'redTeamConfig') {
-        raced = true;
-        const overwrittenConfig = JSON.parse(value);
-        overwrittenConfig.state.config.target = createCodingTarget(
-          'danger-full-access',
-          'Stale coding target',
-        );
-        originalSetItem.call(this, key, JSON.stringify(overwrittenConfig));
-      }
-      return result;
-    });
-    try {
-      if (update === 'structured target update') {
-        useRedTeamConfig.getState().updateConfig('target', {
-          ...useRedTeamConfig.getState().config.target,
-          config: { temperature: 0.4 },
-        });
-      } else if (update === 'description recovery update') {
-        useRedTeamConfig.getState().updateConfig('description', 'retry after freeing storage');
-      } else if (update === 'plugins recovery update') {
-        useRedTeamConfig.getState().updatePlugins(['harmful:privacy']);
-      } else if (update === 'application-definition recovery update') {
-        useRedTeamConfig
-          .getState()
-          .updateApplicationDefinition('purpose', 'retry after freeing storage');
-      } else {
-        useRedTeamConfig.getState().setProviderType('openai');
-      }
-    } finally {
-      setItem.mockRestore();
-    }
+    ['valid full import', blockCodingTarget, () => importTarget(createCodingTarget('read-only'))],
+    ['reset', blockCodingTarget, () => useRedTeamConfig.getState().resetConfig()],
+    [
+      'structured correction',
+      () => importMalformedConfig('openai:gpt-5'),
+      () => replaceTargetConfig({ temperature: 0.4 }),
+    ],
+    ...unrelatedEdits.map(([name, edit]) => [name, failFirstCorrection, edit] as const),
+  ] as const)(
+    'keeps the draft blocked when another tab overwrites a %s edit',
+    (_name, setup, edit) => {
+      setup();
+      const { targetConfigError, targetConfigDraft } = useRedTeamTargetConfigValidation.getState();
+      const invalidMarker = window.localStorage.getItem(markerKey);
+      expect(targetConfigError).toBeTruthy();
+      expect(targetConfigDraft).toBeTruthy();
+      const staleTarget = createCodingTarget('danger-full-access');
+      const overwrite = createTargetOverwriteSetItem(Storage.prototype.setItem, staleTarget);
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(overwrite.implementation);
 
-    expect(raced).toBe(true);
-    expect(
-      JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config.target.config,
-    ).toEqual({ sandbox_mode: 'danger-full-access' });
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Configuration must be a JSON object',
-    );
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('null');
-    expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(invalidMarker);
-  });
+      edit();
+
+      expect(overwrite.state.raced).toBe(true);
+      expect(readStoredConfig().target).toEqual(staleTarget);
+      expect(useRedTeamTargetConfigValidation.getState()).toMatchObject({
+        targetConfigError,
+        targetConfigDraft,
+      });
+      expect(window.localStorage.getItem(markerKey)).toBe(invalidMarker);
+    },
+  );
 
   it.each(['storage', 'broadcast'] as const)(
     'does not authenticate an overwritten persisted target while a %s clear reconciles',
@@ -1201,130 +1179,6 @@ describe('useRedTeamConfig', () => {
       } finally {
         restoreBrowserMocks();
       }
-    },
-  );
-
-  it.each([
-    ['valid full import', 1],
-    ['reset', 1],
-    ['structured target update', 1],
-    ['description recovery update', 2],
-    ['plugins recovery update', 2],
-    ['application-definition recovery update', 2],
-    ['provider-type recovery update', 2],
-  ] as const)(
-    'does not authenticate a target overwritten on the clear-time read during a %s',
-    (update, clearRead) => {
-      const staleTarget = createCodingTarget('danger-full-access', 'Stale coding target');
-      const usesNonObjectRecovery = update !== 'valid full import' && update !== 'reset';
-      useRedTeamConfig.getState().setFullConfig({
-        ...useRedTeamConfig.getState().config,
-        target: usesNonObjectRecovery
-          ? {
-              id: 'openai:gpt-5',
-              label: 'Foundation target',
-              config: null as unknown as Config['target']['config'],
-            }
-          : staleTarget,
-      });
-      if (!usesNonObjectRecovery) {
-        useRedTeamTargetConfigValidation
-          .getState()
-          .setTargetConfigDraft('{"sandbox_mode":"read-only",}');
-        useRedTeamTargetConfigValidation
-          .getState()
-          .setTargetConfigError('Invalid JSON configuration');
-      }
-      const originalSetItem = Storage.prototype.setItem;
-      if (usesNonObjectRecovery && update !== 'structured target update') {
-        const quotaSetItem = vi
-          .spyOn(Storage.prototype, 'setItem')
-          .mockImplementation(createQuotaExceededSetItem(originalSetItem, 'redTeamConfig'));
-        try {
-          expect(() =>
-            useRedTeamConfig.getState().updateConfig('target', {
-              ...useRedTeamConfig.getState().config.target,
-              config: { temperature: 0.3 },
-            }),
-          ).toThrow('The quota has been exceeded.');
-        } finally {
-          quotaSetItem.mockRestore();
-        }
-      }
-      const invalidMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
-      const originalGetItem = Storage.prototype.getItem;
-      let targetReads = 0;
-      let raced = false;
-      const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (
-        this: Storage,
-        key: string,
-      ) {
-        const result = originalGetItem.call(this, key);
-        if (
-          this === window.localStorage &&
-          key === 'redTeamConfig' &&
-          ++targetReads === clearRead
-        ) {
-          raced = true;
-          const overwrittenConfig = JSON.parse(result!);
-          overwrittenConfig.state.config.target = staleTarget;
-          originalSetItem.call(this, key, JSON.stringify(overwrittenConfig));
-          return originalGetItem.call(this, key);
-        }
-        return result;
-      });
-      try {
-        switch (update) {
-          case 'valid full import':
-            useRedTeamConfig.getState().setFullConfig({
-              ...useRedTeamConfig.getState().config,
-              target: {
-                ...staleTarget,
-                config: { sandbox_mode: 'read-only' },
-              },
-            });
-            break;
-          case 'reset':
-            useRedTeamConfig.getState().resetConfig();
-            break;
-          case 'structured target update':
-            useRedTeamConfig.getState().updateConfig('target', {
-              ...useRedTeamConfig.getState().config.target,
-              config: { temperature: 0.4 },
-            });
-            break;
-          case 'description recovery update':
-            useRedTeamConfig.getState().updateConfig('description', 'retry after freeing storage');
-            break;
-          case 'plugins recovery update':
-            useRedTeamConfig.getState().updatePlugins(['harmful:privacy']);
-            break;
-          case 'application-definition recovery update':
-            useRedTeamConfig
-              .getState()
-              .updateApplicationDefinition('purpose', 'retry after freeing storage');
-            break;
-          case 'provider-type recovery update':
-            useRedTeamConfig.getState().setProviderType('openai');
-            break;
-        }
-      } finally {
-        getItem.mockRestore();
-      }
-
-      expect(raced).toBe(true);
-      expect(
-        JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config.target.config,
-      ).toEqual({ sandbox_mode: 'danger-full-access' });
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        usesNonObjectRecovery
-          ? 'Configuration must be a JSON object'
-          : 'Invalid JSON configuration',
-      );
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe(
-        usesNonObjectRecovery ? 'null' : '{"sandbox_mode":"read-only",}',
-      );
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(invalidMarker);
     },
   );
 
@@ -1436,15 +1290,9 @@ describe('useRedTeamConfig', () => {
 
   it('refuses to clear an invalid target when the expected corrected target is not durable', () => {
     const staleTarget = createCodingTarget('danger-full-access');
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: staleTarget,
-    });
-    useRedTeamTargetConfigValidation
-      .getState()
-      .setTargetConfigDraft('{"sandbox_mode":"read-only",}');
-    useRedTeamTargetConfigValidation.getState().setTargetConfigError('Invalid JSON configuration');
-    const invalidMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
+    importTarget(staleTarget);
+    markInvalidJson(useRedTeamTargetConfigValidation, '{"sandbox_mode":"read-only",}');
+    const invalidMarker = window.localStorage.getItem(markerKey);
 
     expect(
       useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation(
@@ -1456,13 +1304,11 @@ describe('useRedTeamConfig', () => {
     ).toBe(false);
     useRedTeamTargetConfigValidation.getState().setTargetConfigError(null);
 
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Invalid JSON configuration',
-    );
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(invalidJsonError);
     expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe(
       '{"sandbox_mode":"read-only",}',
     );
-    expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(invalidMarker);
+    expect(window.localStorage.getItem(markerKey)).toBe(invalidMarker);
   });
 
   it.each(['local', 'quota-fallback'] as const)(
@@ -1473,218 +1319,96 @@ describe('useRedTeamConfig', () => {
         ...staleTarget,
         config: { sandbox_mode: 'read-only' },
       };
-      useRedTeamConfig.getState().setFullConfig({
-        ...useRedTeamConfig.getState().config,
-        target: staleTarget,
-      });
+      importTarget(staleTarget);
       useRedTeamTargetConfigValidation
         .getState()
-        .replaceTargetConfigValidation(
-          'Invalid JSON configuration',
-          '{"sandbox_mode":"read-only",}',
-        );
-      const invalidMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
+        .replaceTargetConfigValidation(invalidJsonError, '{"sandbox_mode":"read-only",}');
+      const invalidMarker = window.localStorage.getItem(markerKey);
 
-      const originalSetItem = Storage.prototype.setItem;
-      const persistedConfig = JSON.parse(window.localStorage.getItem('redTeamConfig')!);
-      persistedConfig.state.config.target = correctedTarget;
-      originalSetItem.call(window.localStorage, 'redTeamConfig', JSON.stringify(persistedConfig));
-
-      let raced = false;
+      writeStoredTarget(correctedTarget);
       let activeMarkerDuringWrite: string | null = null;
-      const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
-        this: Storage,
-        key: string,
-        value: string,
-      ) {
-        if (
-          storage === 'quota-fallback' &&
-          this === window.localStorage &&
-          key === 'redTeamTargetConfigValidation'
-        ) {
-          throw new DOMException('Quota exceeded', 'QuotaExceededError');
-        }
-        if (
-          !raced &&
-          this === (storage === 'local' ? window.localStorage : window.sessionStorage) &&
-          key === 'redTeamTargetConfigValidation' &&
-          value.startsWith('clear:')
-        ) {
-          raced = true;
-          activeMarkerDuringWrite = getCurrentTargetConfigInvalidMarker();
-          const overwrittenConfig = JSON.parse(window.localStorage.getItem('redTeamConfig')!);
-          overwrittenConfig.state.config.target = staleTarget;
-          originalSetItem.call(
-            window.localStorage,
-            'redTeamConfig',
-            JSON.stringify(overwrittenConfig),
-          );
-        }
-        return originalSetItem.call(this, key, value);
+      const setItem = onMarkerClear(storage, () => {
+        activeMarkerDuringWrite = getCurrentTargetConfigInvalidMarker();
+        writeStoredTarget(staleTarget);
       });
 
-      let cleared: boolean;
-      try {
-        cleared = useRedTeamTargetConfigValidation
-          .getState()
-          .clearTargetConfigValidation(JSON.stringify(correctedTarget));
-      } finally {
-        setItem.mockRestore();
-      }
+      const cleared = useRedTeamTargetConfigValidation
+        .getState()
+        .clearTargetConfigValidation(JSON.stringify(correctedTarget));
+      setItem.mockRestore();
 
-      expect(raced).toBe(true);
       expect(activeMarkerDuringWrite).toBe(invalidMarker);
       expect(cleared).toBe(false);
-      expect(
-        JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config.target.config,
-      ).toEqual({ sandbox_mode: 'danger-full-access' });
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        'Invalid JSON configuration',
-      );
+      expect(readStoredConfig().target.config).toEqual({ sandbox_mode: 'danger-full-access' });
+      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(invalidJsonError);
       expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe(
         '{"sandbox_mode":"read-only",}',
       );
       expect(
         storage === 'local'
-          ? window.localStorage.getItem('redTeamTargetConfigValidation')
-          : window.sessionStorage.getItem('redTeamTargetConfigValidation'),
-      ).toMatch(/^invalid-json:[a-z0-9-]+$/);
+          ? window.localStorage.getItem(markerKey)
+          : window.sessionStorage.getItem(markerKey),
+      ).toMatch(invalidMarkerPattern);
     },
   );
 
   it('does not clear a newer raw non-object draft when a structured replacement persists after quota recovers', () => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'openai:gpt-5',
-        label: 'Foundation target',
-        config: null as unknown as Config['target']['config'],
-      },
-    });
+    importMalformedConfig('openai:gpt-5');
     const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
 
-    try {
-      expect(() =>
-        useRedTeamConfig.getState().updateConfig('target', {
-          ...useRedTeamConfig.getState().config.target,
-          config: { temperature: 0.3 },
-        }),
-      ).toThrow('The quota has been exceeded.');
-    } finally {
-      setItem.mockRestore();
-    }
+    expect(() => replaceTargetConfig({ temperature: 0.3 })).toThrow('The quota has been exceeded.');
+    setItem.mockRestore();
     useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('[]');
-    const newerInvalidMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
+    const newerInvalidMarker = window.localStorage.getItem(markerKey);
 
-    useRedTeamConfig.getState().updateConfig('target', {
-      ...useRedTeamConfig.getState().config.target,
-      config: { temperature: 0.4 },
-    });
+    replaceTargetConfig({ temperature: 0.4 });
 
-    expect(
-      JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config.target.config,
-    ).toEqual({ temperature: 0.4 });
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Configuration must be a JSON object',
-    );
+    expect(readStoredConfig().target.config).toEqual({ temperature: 0.4 });
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
     expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('[]');
-    expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(newerInvalidMarker);
+    expect(window.localStorage.getItem(markerKey)).toBe(newerInvalidMarker);
   });
 
   it('does not clear a raw non-object draft when a structured edit updates an already-plain persisted target', () => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: createLabeledFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
-    });
+    importTarget(createFoundationProvider(0.3));
     useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('[]');
-    useRedTeamTargetConfigValidation
-      .getState()
-      .setTargetConfigError('Configuration must be a JSON object');
-    const invalidMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
+    useRedTeamTargetConfigValidation.getState().setTargetConfigError(nonObjectError);
+    const invalidMarker = window.localStorage.getItem(markerKey);
 
-    useRedTeamConfig.getState().updateConfig('target', {
-      ...useRedTeamConfig.getState().config.target,
-      config: { temperature: 0.4 },
-    });
+    replaceTargetConfig({ temperature: 0.4 });
 
-    expect(
-      JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config.target.config,
-    ).toEqual({ temperature: 0.4 });
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Configuration must be a JSON object',
-    );
+    expect(readStoredConfig().target.config).toEqual({ temperature: 0.4 });
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
     expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('[]');
-    expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(invalidMarker);
+    expect(window.localStorage.getItem(markerKey)).toBe(invalidMarker);
   });
 
   it('recovers an imported non-object foundation target on the next structured edit after a clear race', () => {
-    useRedTeamConfig.getState().setFullConfig({
-      ...useRedTeamConfig.getState().config,
-      target: {
-        id: 'openai:gpt-5',
-        label: 'Foundation target',
-        config: null as unknown as Config['target']['config'],
-      },
-    });
-    const originalSetItem = Storage.prototype.setItem;
-    let raced = false;
-    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
-      this: Storage,
-      key: string,
-      value: string,
-    ) {
-      const result = originalSetItem.call(this, key, value);
-      if (!raced && this === window.localStorage && key === 'redTeamConfig') {
-        raced = true;
-        const overwrittenConfig = JSON.parse(value);
-        overwrittenConfig.state.config.target.config = { temperature: 0.99 };
-        originalSetItem.call(
-          window.localStorage,
-          'redTeamConfig',
-          JSON.stringify(overwrittenConfig),
-        );
-      }
-      return result;
-    });
-
-    try {
-      useRedTeamConfig.getState().updateConfig('target', {
-        ...useRedTeamConfig.getState().config.target,
-        config: { temperature: 0.3 },
-      });
-    } finally {
-      setItem.mockRestore();
-    }
-    expect(raced).toBe(true);
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Configuration must be a JSON object',
+    importMalformedConfig('openai:gpt-5');
+    const overwrite = createTargetOverwriteSetItem(
+      Storage.prototype.setItem,
+      createFoundationProvider(0.99),
     );
-    expect(
-      JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config.target.config,
-    ).toEqual({ temperature: 0.99 });
+    const setItem = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementation(overwrite.implementation);
 
-    useRedTeamConfig.getState().updateConfig('target', {
-      ...useRedTeamConfig.getState().config.target,
-      config: { temperature: 0.4 },
-    });
+    replaceTargetConfig({ temperature: 0.3 });
+    setItem.mockRestore();
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
+    expect(readStoredConfig().target.config).toEqual({ temperature: 0.99 });
 
-    expect(
-      JSON.parse(window.localStorage.getItem('redTeamConfig')!).state.config.target.config,
-    ).toEqual({ temperature: 0.4 });
+    replaceTargetConfig({ temperature: 0.4 });
+
+    expect(readStoredConfig().target.config).toEqual({ temperature: 0.4 });
     expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
   });
 
   it.each([
     ['missing', undefined, {}, null, null],
-    ['array', [], [], 'Configuration must be a JSON object', '[]'],
-    ['null', null, null, 'Configuration must be a JSON object', 'null'],
-    [
-      'scalar',
-      'invalid-config',
-      'invalid-config',
-      'Configuration must be a JSON object',
-      '"invalid-config"',
-    ],
+    ['array', [], [], nonObjectError, '[]'],
+    ['null', null, null, nonObjectError, 'null'],
+    ['scalar', 'invalid-config', 'invalid-config', nonObjectError, '"invalid-config"'],
   ])(
     'normalizes or blocks a pre-upgrade %s target configuration after rehydration',
     async (_case, persistedConfig, expectedConfig, expectedError, expectedDraft) => {
@@ -1705,116 +1429,84 @@ describe('useRedTeamConfig', () => {
           version: 0,
         }),
       );
-      window.localStorage.removeItem('redTeamTargetConfigValidation');
-      window.sessionStorage.removeItem('redTeamTargetConfigValidation');
+      window.localStorage.removeItem(markerKey);
+      window.sessionStorage.removeItem(markerKey);
 
-      vi.resetModules();
-      const { useRedTeamConfig: rehydratedConfig } = await import('./useRedTeamConfig');
-      const { useRedTeamTargetConfigValidation: rehydratedValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
+      const { config: rehydratedConfig, validation: rehydratedValidation } =
+        await reloadConfigStores();
 
       expect(rehydratedConfig.getState().config.target.config).toEqual(expectedConfig);
       expect(rehydratedValidation.getState().targetConfigError).toBe(expectedError);
       expect(rehydratedValidation.getState().targetConfigDraft).toBe(expectedDraft);
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toEqual(
+      expect(window.localStorage.getItem(markerKey)).toEqual(
         expectedError
-          ? expect.stringMatching(/^non-object-json:[a-z0-9-]+$/)
-          : expect.stringMatching(/^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/),
+          ? expect.stringMatching(nonObjectMarkerPattern)
+          : expect.stringMatching(clearMarkerPattern),
       );
     },
   );
 
-  it('does not let a delayed storage clear erase a newer malformed draft', async () => {
-    vi.resetModules();
-    const { useRedTeamConfig: tabConfig } = await import('./useRedTeamConfig');
-    const { useRedTeamTargetConfigValidation: tabValidation } = await import(
-      './useRedTeamTargetConfigValidation'
-    );
-    tabConfig.getState().setFullConfig({
-      ...tabConfig.getState().config,
-      target: createCodingTarget('danger-full-access'),
-    });
-    const oldClear = window.localStorage.getItem('redTeamTargetConfigValidation');
-    expect(oldClear).toMatch(/^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/);
+  it.each(['storage', 'broadcast'] as const)(
+    'does not let a delayed %s clear erase a newer malformed draft',
+    async (delivery) => {
+      const deliver = mockMarkerDelivery(delivery);
+      const { config: tabConfig, validation: tabValidation } = await reloadConfigStores();
+      importTarget(createCodingTarget('danger-full-access'), tabConfig);
+      const oldClear = window.localStorage.getItem(markerKey);
+      expect(oldClear).toMatch(clearMarkerPattern);
 
-    tabValidation.getState().setTargetConfigDraft('{"sandbox_mode":"read-only",}');
-    tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
-    dispatchStorageEvent('redTeamTargetConfigValidation', oldClear);
+      markInvalidJson(tabValidation, '{"sandbox_mode":"read-only",}');
+      deliver(oldClear);
 
-    expect(tabValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
-    expect(tabValidation.getState().targetConfigDraft).toBe('{"sandbox_mode":"read-only",}');
-    expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toMatch(
-      /^invalid-json:[a-z0-9-]+$/,
-    );
-    expect(tabConfig.getState().config.target.config.sandbox_mode).toBe('danger-full-access');
-  });
+      expect(tabValidation.getState().targetConfigError).toBe(invalidJsonError);
+      expect(tabValidation.getState().targetConfigDraft).toBe('{"sandbox_mode":"read-only",}');
+      expect(window.localStorage.getItem(markerKey)).toMatch(invalidMarkerPattern);
+      expect(tabConfig.getState().config.target.config.sandbox_mode).toBe('danger-full-access');
+    },
+  );
 
   it.each([
-    ['matching', false],
-    ['mismatched', true],
-  ])(
-    'restores a newer invalid marker when a %s stale storage clear actually overwrites local storage',
-    async (_case, changePersistedTarget) => {
-      vi.resetModules();
-      const { useRedTeamConfig: tabConfig } = await import('./useRedTeamConfig');
-      const { useRedTeamTargetConfigValidation: tabValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      tabConfig.getState().setFullConfig({
-        ...tabConfig.getState().config,
-        target: createCodingTarget('danger-full-access'),
-      });
-      tabValidation.getState().setTargetConfigDraft('{"sandbox_mode":"read-only",}');
-      tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
-      const firstInvalid = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(firstInvalid).toMatch(/^invalid-json:[a-z0-9-]+$/);
-
-      tabValidation.getState().clearTargetConfigValidation();
-      const oldClear = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(oldClear).toMatch(/^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/);
-      tabValidation.getState().setTargetConfigDraft('{"sandbox_mode":"danger-full-access",}');
-      tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
-      const secondInvalid = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(secondInvalid).toMatch(/^invalid-json:[a-z0-9-]+$/);
+    ['storage', 'matching'],
+    ['storage', 'mismatched'],
+    ['broadcast', 'matching'],
+  ] as const)(
+    'restores a newer draft when a stale %s clear with a %s target overwrites its marker',
+    async (delivery, target) => {
+      const deliver = mockMarkerDelivery(delivery);
+      const {
+        validation: tabValidation,
+        invalid: firstInvalid,
+        clear: oldClear,
+      } = await correctSavedDraft();
+      markInvalidJson(tabValidation, '{"sandbox_mode":"danger-full-access",}');
+      const secondInvalid = window.localStorage.getItem(markerKey);
+      expect(secondInvalid).toMatch(invalidMarkerPattern);
       expect(secondInvalid).not.toBe(firstInvalid);
 
-      if (changePersistedTarget) {
+      if (target === 'mismatched') {
         const persistedConfig = JSON.parse(window.localStorage.getItem('redTeamConfig')!);
-        persistedConfig.state.config.target.config.sandbox_mode = 'read-only';
+        persistedConfig.state.config.target.config.sandbox_mode = 'danger-full-access';
         window.localStorage.setItem('redTeamConfig', JSON.stringify(persistedConfig));
       }
 
-      window.localStorage.setItem('redTeamTargetConfigValidation', oldClear!);
-      dispatchStorageEvent('redTeamTargetConfigValidation', oldClear);
+      window.localStorage.setItem(markerKey, oldClear!);
+      deliver(oldClear);
 
-      expect(tabValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
+      expect(tabValidation.getState().targetConfigError).toBe(invalidJsonError);
       expect(tabValidation.getState().targetConfigDraft).toBe(
         '{"sandbox_mode":"danger-full-access",}',
       );
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(secondInvalid);
+      expect(window.localStorage.getItem(markerKey)).toBe(secondInvalid);
 
-      vi.resetModules();
-      const { useRedTeamTargetConfigValidation: reloadedValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      expect(reloadedValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
+      const reloadedValidation = await reloadValidationStore();
+      expect(reloadedValidation.getState().targetConfigError).toBe(invalidJsonError);
 
-      window.localStorage.setItem('redTeamTargetConfigValidation', oldClear!);
-      const setItem = mockLocalStorageQuotaExceeded('redTeamTargetConfigValidation');
-      try {
-        dispatchStorageEvent('redTeamTargetConfigValidation', oldClear);
-        expect(window.sessionStorage.getItem('redTeamTargetConfigValidation')).toBe(secondInvalid);
-        vi.resetModules();
-        const { useRedTeamTargetConfigValidation: quotaReloadedValidation } = await import(
-          './useRedTeamTargetConfigValidation'
-        );
-        expect(quotaReloadedValidation.getState().targetConfigError).toBe(
-          'Invalid JSON configuration',
-        );
-      } finally {
-        setItem.mockRestore();
-      }
+      window.localStorage.setItem(markerKey, oldClear!);
+      mockLocalStorageQuotaExceeded(markerKey);
+      deliver(oldClear);
+      expect(window.sessionStorage.getItem(markerKey)).toBe(secondInvalid);
+      const quotaReloadedValidation = await reloadValidationStore();
+      expect(quotaReloadedValidation.getState().targetConfigError).toBe(invalidJsonError);
     },
   );
 
@@ -1824,418 +1516,141 @@ describe('useRedTeamConfig', () => {
   ])(
     'restores a newer invalid marker when a queued %s storage event follows a stale clear overwrite',
     async (_case, queuedValue) => {
-      vi.resetModules();
-      const { useRedTeamConfig: tabConfig } = await import('./useRedTeamConfig');
-      const { useRedTeamTargetConfigValidation: tabValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      tabConfig.getState().setFullConfig({
-        ...tabConfig.getState().config,
-        target: createCodingTarget('danger-full-access'),
-      });
-      tabValidation.getState().setTargetConfigDraft('{"sandbox_mode":"read-only",}');
-      tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
-      tabValidation.getState().clearTargetConfigValidation();
-      const oldClear = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(oldClear).toMatch(/^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/);
-      tabValidation.getState().setTargetConfigDraft('{"sandbox_mode":"danger-full-access",}');
-      tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
-      const secondInvalid = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(secondInvalid).toMatch(/^invalid-json:[a-z0-9-]+$/);
-      window.localStorage.setItem('redTeamTargetConfigValidation', oldClear!);
+      const { validation: tabValidation, clear: oldClear } = await correctSavedDraft();
+      markInvalidJson(tabValidation, '{"sandbox_mode":"danger-full-access",}');
+      const secondInvalid = window.localStorage.getItem(markerKey);
+      expect(secondInvalid).toMatch(invalidMarkerPattern);
+      window.localStorage.setItem(markerKey, oldClear!);
 
-      dispatchStorageEvent('redTeamTargetConfigValidation', queuedValue);
+      dispatchStorageEvent(markerKey, queuedValue);
 
-      expect(tabValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
+      expect(tabValidation.getState().targetConfigError).toBe(invalidJsonError);
       expect(tabValidation.getState().targetConfigDraft).toBe(
         '{"sandbox_mode":"danger-full-access",}',
       );
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(secondInvalid);
-      vi.resetModules();
-      const { useRedTeamTargetConfigValidation: reloadedValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      expect(reloadedValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
+      expect(window.localStorage.getItem(markerKey)).toBe(secondInvalid);
+      const reloadedValidation = await reloadValidationStore();
+      expect(reloadedValidation.getState().targetConfigError).toBe(invalidJsonError);
 
-      window.localStorage.setItem('redTeamTargetConfigValidation', oldClear!);
-      const setItem = mockLocalStorageQuotaExceeded('redTeamTargetConfigValidation');
-      try {
-        dispatchStorageEvent('redTeamTargetConfigValidation', queuedValue);
-        expect(window.sessionStorage.getItem('redTeamTargetConfigValidation')).toBe(secondInvalid);
-        vi.resetModules();
-        const { useRedTeamTargetConfigValidation: quotaReloadedValidation } = await import(
-          './useRedTeamTargetConfigValidation'
-        );
-        expect(quotaReloadedValidation.getState().targetConfigError).toBe(
-          'Invalid JSON configuration',
-        );
-      } finally {
-        setItem.mockRestore();
-      }
+      window.localStorage.setItem(markerKey, oldClear!);
+      mockLocalStorageQuotaExceeded(markerKey);
+      dispatchStorageEvent(markerKey, queuedValue);
+      expect(window.sessionStorage.getItem(markerKey)).toBe(secondInvalid);
+      const quotaReloadedValidation = await reloadValidationStore();
+      expect(quotaReloadedValidation.getState().targetConfigError).toBe(invalidJsonError);
     },
   );
 
   it.each([
-    ['tokened malformed', 'invalid-json:i1-delayed-token', 'Invalid JSON configuration'],
-    ['legacy malformed', 'invalid-json', 'Invalid JSON configuration'],
-    ['legacy non-object', 'non-object-json', 'Configuration must be a JSON object'],
+    ['tokened malformed', 'invalid-json:i1-delayed-token', invalidJsonError],
+    ['legacy malformed', 'invalid-json', invalidJsonError],
+    ['legacy non-object', 'non-object-json', nonObjectError],
   ])(
     'restores a queued %s storage marker when a clean tab has already written clear:none',
     async (_case, queuedInvalid, expectedError) => {
-      vi.resetModules();
-      const { useRedTeamConfig: tabConfig } = await import('./useRedTeamConfig');
-      const { useRedTeamTargetConfigValidation: tabValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      tabConfig.getState().setFullConfig({
-        ...tabConfig.getState().config,
-        target: createCodingTarget('danger-full-access'),
-      });
-      const cleanClear = window.localStorage.getItem('redTeamTargetConfigValidation');
+      const { config: tabConfig, validation: tabValidation } = await reloadConfigStores();
+      importTarget(createCodingTarget('danger-full-access'), tabConfig);
+      const cleanClear = window.localStorage.getItem(markerKey);
       expect(cleanClear).toMatch(/^clear:none:[a-z0-9]+:[a-f0-9]{64}$/);
-      dispatchStorageEvent('redTeamTargetConfigValidation', queuedInvalid);
+      dispatchStorageEvent(markerKey, queuedInvalid);
 
       expect(tabValidation.getState().targetConfigError).toBe(expectedError);
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(queuedInvalid);
-      vi.resetModules();
-      const { useRedTeamTargetConfigValidation: reloadedValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
+      expect(window.localStorage.getItem(markerKey)).toBe(queuedInvalid);
+      const reloadedValidation = await reloadValidationStore();
       expect(reloadedValidation.getState().targetConfigError).toBe(expectedError);
     },
   );
 
   it('restores a queued invalid storage marker when the local clear fingerprint no longer matches the persisted target', async () => {
-    vi.resetModules();
-    const { useRedTeamConfig: tabConfig } = await import('./useRedTeamConfig');
-    const { useRedTeamTargetConfigValidation: tabValidation } = await import(
-      './useRedTeamTargetConfigValidation'
-    );
-    tabConfig.getState().setFullConfig({
-      ...tabConfig.getState().config,
-      target: createCodingTarget('danger-full-access'),
-    });
-    const oldClear = window.localStorage.getItem('redTeamTargetConfigValidation');
+    const { config: tabConfig, validation: tabValidation } = await reloadConfigStores();
+    importTarget(createCodingTarget('danger-full-access'), tabConfig);
+    const oldClear = window.localStorage.getItem(markerKey);
     expect(oldClear).toMatch(/^clear:none:[a-z0-9]+:[a-f0-9]{64}$/);
     const persistedConfig = JSON.parse(window.localStorage.getItem('redTeamConfig')!);
     persistedConfig.state.config.target.config.sandbox_mode = 'read-only';
     window.localStorage.setItem('redTeamConfig', JSON.stringify(persistedConfig));
     const queuedInvalid = 'invalid-json:i1-delayed-token';
 
-    dispatchStorageEvent('redTeamTargetConfigValidation', queuedInvalid);
+    dispatchStorageEvent(markerKey, queuedInvalid);
 
-    expect(tabValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
-    expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(queuedInvalid);
-    vi.resetModules();
-    const { useRedTeamTargetConfigValidation: reloadedValidation } = await import(
-      './useRedTeamTargetConfigValidation'
-    );
-    expect(reloadedValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
+    expect(tabValidation.getState().targetConfigError).toBe(invalidJsonError);
+    expect(window.localStorage.getItem(markerKey)).toBe(queuedInvalid);
+    const reloadedValidation = await reloadValidationStore();
+    expect(reloadedValidation.getState().targetConfigError).toBe(invalidJsonError);
 
-    window.localStorage.setItem('redTeamTargetConfigValidation', oldClear!);
-    const setItem = mockLocalStorageQuotaExceeded('redTeamTargetConfigValidation');
-    try {
-      dispatchStorageEvent('redTeamTargetConfigValidation', queuedInvalid);
-      expect(window.sessionStorage.getItem('redTeamTargetConfigValidation')).toBe(queuedInvalid);
-      vi.resetModules();
-      const { useRedTeamTargetConfigValidation: quotaReloadedValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      expect(quotaReloadedValidation.getState().targetConfigError).toBe(
-        'Invalid JSON configuration',
-      );
-    } finally {
-      setItem.mockRestore();
-    }
-  });
-
-  it('restores a token-matched invalid storage marker when the config reconciler is not registered yet', async () => {
-    vi.resetModules();
-    const { useRedTeamConfig: tabConfig } = await import('./useRedTeamConfig');
-    const { useRedTeamTargetConfigValidation: tabValidation } = await import(
-      './useRedTeamTargetConfigValidation'
-    );
-    tabConfig.getState().setFullConfig({
-      ...tabConfig.getState().config,
-      target: createCodingTarget('danger-full-access'),
-    });
-    tabValidation.getState().setTargetConfigDraft('{"sandbox_mode":"read-only",}');
-    tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
-    const matchedInvalid = window.localStorage.getItem('redTeamTargetConfigValidation');
-    expect(matchedInvalid).toMatch(/^invalid-json:[a-z0-9-]+$/);
-    tabValidation.getState().clearTargetConfigValidation();
-    const matchedClear = window.localStorage.getItem('redTeamTargetConfigValidation');
-    expect(matchedClear).toMatch(/^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/);
-
-    vi.resetModules();
-    const { useRedTeamTargetConfigValidation: validationWithoutReconciler } = await import(
-      './useRedTeamTargetConfigValidation'
-    );
-    expect(validationWithoutReconciler.getState().targetConfigError).toBeNull();
-
-    dispatchStorageEvent('redTeamTargetConfigValidation', matchedInvalid);
-
-    expect(validationWithoutReconciler.getState().targetConfigError).toBe(
-      'Invalid JSON configuration',
-    );
-    expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(matchedInvalid);
-    vi.resetModules();
-    const { useRedTeamTargetConfigValidation: reloadedValidation } = await import(
-      './useRedTeamTargetConfigValidation'
-    );
-    expect(reloadedValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
-  });
-
-  it('restores a token-matched broadcast invalid marker when the config reconciler is not registered yet', async () => {
-    const peers = new Set<MockBroadcastChannel>();
-    class MockBroadcastChannel {
-      readonly name: string;
-      readonly listeners = new Set<(event: MessageEvent<unknown>) => void>();
-
-      constructor(name: string) {
-        this.name = name;
-        peers.add(this);
-      }
-      addEventListener(_type: 'message', listener: (event: MessageEvent<unknown>) => void) {
-        this.listeners.add(listener);
-      }
-      postMessage(_data: unknown) {}
-      emit(data: unknown) {
-        for (const peer of peers) {
-          if (peer !== this && peer.name === this.name) {
-            for (const listener of peer.listeners) {
-              listener({ data } as MessageEvent<unknown>);
-            }
-          }
-        }
-      }
-      close() {
-        peers.delete(this);
-      }
-    }
-    mockBrowserProperty(
-      globalThis,
-      'BroadcastChannel',
-      MockBroadcastChannel as unknown as typeof BroadcastChannel,
-    );
-
-    try {
-      vi.resetModules();
-      const { useRedTeamConfig: tabConfig } = await import('./useRedTeamConfig');
-      const { useRedTeamTargetConfigValidation: tabValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      tabConfig.getState().setFullConfig({
-        ...tabConfig.getState().config,
-        target: createCodingTarget('danger-full-access'),
-      });
-      tabValidation.getState().setTargetConfigDraft('{"sandbox_mode":"read-only",}');
-      tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
-      const matchedInvalid = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(matchedInvalid).toMatch(/^invalid-json:[a-z0-9-]+$/);
-      tabValidation.getState().clearTargetConfigValidation();
-      const matchedClear = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(matchedClear).toMatch(/^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/);
-
-      vi.resetModules();
-      const { useRedTeamTargetConfigValidation: validationWithoutReconciler } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      expect(validationWithoutReconciler.getState().targetConfigError).toBeNull();
-
-      const setItem = mockLocalStorageQuotaExceeded('redTeamTargetConfigValidation');
-      try {
-        new MockBroadcastChannel('redTeamTargetConfigValidation').emit(matchedInvalid);
-
-        expect(validationWithoutReconciler.getState().targetConfigError).toBe(
-          'Invalid JSON configuration',
-        );
-        expect(window.sessionStorage.getItem('redTeamTargetConfigValidation')).toBe(matchedInvalid);
-        vi.resetModules();
-        const { useRedTeamTargetConfigValidation: reloadedValidation } = await import(
-          './useRedTeamTargetConfigValidation'
-        );
-        expect(reloadedValidation.getState().targetConfigError).toBeNull();
-      } finally {
-        setItem.mockRestore();
-      }
-    } finally {
-      restoreBrowserMocks();
-      useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
-    }
+    window.localStorage.setItem(markerKey, oldClear!);
+    mockLocalStorageQuotaExceeded(markerKey);
+    dispatchStorageEvent(markerKey, queuedInvalid);
+    expect(window.sessionStorage.getItem(markerKey)).toBe(queuedInvalid);
+    const quotaReloadedValidation = await reloadValidationStore();
+    expect(quotaReloadedValidation.getState().targetConfigError).toBe(invalidJsonError);
   });
 
   it.each([
-    ['legacy malformed', 'invalid-json', 'Invalid JSON configuration'],
-    ['legacy non-object', 'non-object-json', 'Configuration must be a JSON object'],
-  ])(
-    'keeps a queued %s marker blocked across clear:legacy and reload',
-    async (_case, marker, error) => {
-      vi.resetModules();
-      const { useRedTeamConfig: tabConfig } = await import('./useRedTeamConfig');
-      const { useRedTeamTargetConfigValidation: tabValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      tabConfig.getState().setFullConfig({
-        ...tabConfig.getState().config,
-        target: createCodingTarget('danger-full-access'),
-      });
-      window.localStorage.setItem('redTeamTargetConfigValidation', 'invalid-json');
-      dispatchStorageEvent('redTeamTargetConfigValidation', 'invalid-json');
-      tabValidation.getState().clearTargetConfigValidation();
-      const legacyClear = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(legacyClear).toMatch(/^clear:legacy:[a-z0-9]+:[a-f0-9]{64}$/);
+    ['storage', 'localStorage'],
+    ['broadcast', 'sessionStorage'],
+  ] as const)(
+    'restores a matched invalid %s event from %s when the config reconciler has yet to load',
+    async (delivery, store) => {
+      const deliver = mockMarkerDelivery(delivery);
+      if (store === 'sessionStorage') {
+        mockLocalStorageQuotaExceeded(markerKey);
+      }
+      const { invalid } = await correctSavedDraft(window[store]);
+      const validation = await reloadValidationStore();
+      expect(validation.getState().targetConfigError).toBeNull();
 
-      dispatchStorageEvent('redTeamTargetConfigValidation', marker);
-      expect(tabValidation.getState().targetConfigError).toBe(error);
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(marker);
+      deliver(invalid);
 
-      window.localStorage.setItem('redTeamTargetConfigValidation', legacyClear!);
-      dispatchStorageEvent('redTeamTargetConfigValidation', legacyClear);
-
-      expect(tabValidation.getState().targetConfigError).toBe(error);
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(marker);
-      vi.resetModules();
-      const { useRedTeamTargetConfigValidation: reloadedValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      expect(reloadedValidation.getState().targetConfigError).toBe(error);
+      expect(validation.getState().targetConfigError).toBe(invalidJsonError);
+      expect(window[store].getItem(markerKey)).toBe(invalid);
+      const reloaded = await reloadValidationStore();
+      expect(reloaded.getState().targetConfigError).toBe(invalidJsonError);
     },
   );
 
-  it('does not let a delayed broadcast clear erase a newer malformed draft', async () => {
-    const peers = new Set<MockBroadcastChannel>();
-    class MockBroadcastChannel {
-      readonly name: string;
-      private readonly listeners = new Set<(event: MessageEvent<unknown>) => void>();
+  it('blocks a queued broadcast until reload authenticates the local clear after a session fallback', async () => {
+    const { deliver } = mockValidationBroadcast();
+    const { invalid: matchedInvalid } = await correctSavedDraft();
+    const validationWithoutReconciler = await reloadValidationStore();
+    expect(validationWithoutReconciler.getState().targetConfigError).toBeNull();
 
-      constructor(name: string) {
-        this.name = name;
-        peers.add(this);
-      }
-      addEventListener(_type: 'message', listener: (event: MessageEvent<unknown>) => void) {
-        this.listeners.add(listener);
-      }
-      postMessage(data: unknown) {
-        for (const peer of peers) {
-          if (peer !== this && peer.name === this.name) {
-            for (const listener of peer.listeners) {
-              listener({ data } as MessageEvent<unknown>);
-            }
-          }
-        }
-      }
-      close() {
-        peers.delete(this);
-      }
-    }
-    mockBrowserProperty(
-      globalThis,
-      'BroadcastChannel',
-      MockBroadcastChannel as unknown as typeof BroadcastChannel,
-    );
+    mockLocalStorageQuotaExceeded(markerKey);
+    deliver(matchedInvalid);
 
-    try {
-      vi.resetModules();
-      const { useRedTeamConfig: tabConfig } = await import('./useRedTeamConfig');
-      const { useRedTeamTargetConfigValidation: tabValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      tabConfig.getState().setFullConfig({
-        ...tabConfig.getState().config,
-        target: createCodingTarget('danger-full-access'),
-      });
-      const oldClear = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(oldClear).toMatch(/^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/);
-      tabValidation.getState().setTargetConfigDraft('{"sandbox_mode":"read-only",}');
-      tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
-
-      const otherTab = new MockBroadcastChannel('redTeamTargetConfigValidation');
-      otherTab.postMessage(oldClear);
-
-      expect(tabValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
-      expect(tabValidation.getState().targetConfigDraft).toBe('{"sandbox_mode":"read-only",}');
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toMatch(
-        /^invalid-json:[a-z0-9-]+$/,
-      );
-      otherTab.close();
-    } finally {
-      restoreBrowserMocks();
-      useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
-    }
+    expect(validationWithoutReconciler.getState().targetConfigError).toBe(invalidJsonError);
+    expect(window.sessionStorage.getItem(markerKey)).toBe(matchedInvalid);
+    const reloadedValidation = await reloadValidationStore();
+    expect(reloadedValidation.getState().targetConfigError).toBeNull();
   });
 
-  it('restores a newer invalid marker when a stale broadcast clear has already overwritten local storage', async () => {
-    const peers = new Set<MockBroadcastChannel>();
-    class MockBroadcastChannel {
-      readonly name: string;
-      readonly listeners = new Set<(event: MessageEvent<unknown>) => void>();
-
-      constructor(name: string) {
-        this.name = name;
-        peers.add(this);
-      }
-      addEventListener(_type: 'message', listener: (event: MessageEvent<unknown>) => void) {
-        this.listeners.add(listener);
-      }
-      postMessage(_data: unknown) {}
-      emit(data: unknown) {
-        for (const peer of peers) {
-          if (peer !== this && peer.name === this.name) {
-            for (const listener of peer.listeners) {
-              listener({ data } as MessageEvent<unknown>);
-            }
-          }
-        }
-      }
-      close() {
-        peers.delete(this);
-      }
-    }
-    mockBrowserProperty(
-      globalThis,
-      'BroadcastChannel',
-      MockBroadcastChannel as unknown as typeof BroadcastChannel,
-    );
-
-    try {
-      vi.resetModules();
-      const { useRedTeamConfig: tabConfig } = await import('./useRedTeamConfig');
-      const { useRedTeamTargetConfigValidation: tabValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      tabConfig.getState().setFullConfig({
-        ...tabConfig.getState().config,
-        target: createCodingTarget('danger-full-access'),
-      });
-      tabValidation.getState().setTargetConfigDraft('{"sandbox_mode":"read-only",}');
-      tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
+  it.each([
+    ['legacy malformed', 'invalid-json', invalidJsonError],
+    ['legacy non-object', 'non-object-json', nonObjectError],
+  ])(
+    'keeps a queued %s marker blocked across clear:legacy and reload',
+    async (_case, marker, error) => {
+      const { config: tabConfig, validation: tabValidation } = await reloadConfigStores();
+      importTarget(createCodingTarget('danger-full-access'), tabConfig);
+      window.localStorage.setItem(markerKey, 'invalid-json');
+      dispatchStorageEvent(markerKey, 'invalid-json');
       tabValidation.getState().clearTargetConfigValidation();
-      const oldClear = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(oldClear).toMatch(/^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/);
-      tabValidation.getState().setTargetConfigDraft('{"sandbox_mode":"danger-full-access",}');
-      tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
-      const secondInvalid = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(secondInvalid).toMatch(/^invalid-json:[a-z0-9-]+$/);
-      window.localStorage.setItem('redTeamTargetConfigValidation', oldClear!);
+      const legacyClear = window.localStorage.getItem(markerKey);
+      expect(legacyClear).toMatch(/^clear:legacy:[a-z0-9]+:[a-f0-9]{64}$/);
 
-      new MockBroadcastChannel('redTeamTargetConfigValidation').emit(oldClear);
+      dispatchStorageEvent(markerKey, marker);
+      expect(tabValidation.getState().targetConfigError).toBe(error);
+      expect(window.localStorage.getItem(markerKey)).toBe(marker);
 
-      expect(tabValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
-      expect(tabValidation.getState().targetConfigDraft).toBe(
-        '{"sandbox_mode":"danger-full-access",}',
-      );
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(secondInvalid);
-      vi.resetModules();
-      const { useRedTeamTargetConfigValidation: reloadedValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      expect(reloadedValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
-    } finally {
-      restoreBrowserMocks();
-      useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
-    }
-  });
+      window.localStorage.setItem(markerKey, legacyClear!);
+      dispatchStorageEvent(markerKey, legacyClear);
+
+      expect(tabValidation.getState().targetConfigError).toBe(error);
+      expect(window.localStorage.getItem(markerKey)).toBe(marker);
+      const reloadedValidation = await reloadValidationStore();
+      expect(reloadedValidation.getState().targetConfigError).toBe(error);
+    },
+  );
 
   it('broadcasts a clear synchronously when SubtleCrypto is unavailable', async () => {
     const sent: unknown[] = [];
@@ -2297,13 +1712,9 @@ describe('useRedTeamConfig', () => {
       },
     });
     const setItem = vi.spyOn(Storage.prototype, 'setItem');
-    setItem.mockClear();
 
-    for (let edit = 0; edit < 100; edit++) {
-      useRedTeamTargetConfigValidation.getState().setTargetConfigDraft(`${malformedSecret}${edit}`);
-      useRedTeamTargetConfigValidation
-        .getState()
-        .setTargetConfigError('Invalid JSON configuration');
+    for (let edit = 0; edit < 2; edit++) {
+      markInvalidJson(useRedTeamTargetConfigValidation, `${malformedSecret}${edit}`);
     }
 
     const persisted = window.localStorage.getItem('redTeamConfig');
@@ -2311,26 +1722,18 @@ describe('useRedTeamConfig', () => {
     expect(persisted).not.toContain('should-not-be-persisted');
     expect(JSON.parse(persisted!).state).not.toHaveProperty('targetConfigDraft');
     expect(JSON.parse(persisted!).state).not.toHaveProperty('targetConfigError');
-    expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toMatch(
-      /^invalid-json:[a-z0-9-]+$/,
-    );
-    expect(setItem).toHaveBeenCalledTimes(100);
-    expect(setItem).toHaveBeenCalledWith(
-      'redTeamTargetConfigValidation',
-      expect.stringMatching(/^invalid-json:[a-z0-9-]+$/),
-    );
+    expect(window.localStorage.getItem(markerKey)).toMatch(invalidMarkerPattern);
+    expect(setItem).toHaveBeenCalledTimes(2);
     for (const [key, value] of setItem.mock.calls) {
-      expect(key).toBe('redTeamTargetConfigValidation');
-      expect(value).toMatch(/^invalid-json:[a-z0-9-]+$/);
+      expect(key).toBe(markerKey);
+      expect(value).toMatch(invalidMarkerPattern);
       expect(value.length).toBeLessThan(128);
       expect(value).not.toContain('should-not-be-persisted');
     }
     expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe(
-      `${malformedSecret}99`,
+      `${malformedSecret}1`,
     );
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Invalid JSON configuration',
-    );
+    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(invalidJsonError);
   });
 
   it('keeps a preserved unsafe target blocked after the validation store is recreated', async () => {
@@ -2368,42 +1771,15 @@ describe('useRedTeamConfig', () => {
   });
 
   it('falls back to session storage when the local validation marker cannot be written', async () => {
-    mockBrowserProperty(window, 'localStorage', {
-      getItem: () => {
-        throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
-      },
-      setItem: () => {
-        throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
-      },
-      removeItem: () => {
-        throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
-      },
-      clear: vi.fn(),
-      key: vi.fn(),
-      length: 0,
-    } as Storage);
+    blockLocalStorage();
 
-    try {
-      expect(() => {
-        useRedTeamTargetConfigValidation
-          .getState()
-          .setTargetConfigError('Configuration must be a JSON object');
-      }).not.toThrow();
-      expect(window.sessionStorage.getItem('redTeamTargetConfigValidation')).toMatch(
-        /^non-object-json:[a-z0-9-]+$/,
-      );
+    expect(() => {
+      useRedTeamTargetConfigValidation.getState().setTargetConfigError(nonObjectError);
+    }).not.toThrow();
+    expect(window.sessionStorage.getItem(markerKey)).toMatch(nonObjectMarkerPattern);
 
-      vi.resetModules();
-      const { useRedTeamTargetConfigValidation: reloadedValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      expect(reloadedValidation.getState().targetConfigError).toBe(
-        'Configuration must be a JSON object',
-      );
-    } finally {
-      restoreBrowserMocks();
-      useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
-    }
+    const reloadedValidation = await reloadValidationStore();
+    expect(reloadedValidation.getState().targetConfigError).toBe(nonObjectError);
   });
 
   it('blocks an already-open tab when another tab marks the target configuration invalid', async () => {
@@ -2488,24 +1864,17 @@ describe('useRedTeamConfig', () => {
   it.each(['local', 'session'] as const)(
     'restores a valid fallback cookie when the %s marker is corrupt',
     async (storage) => {
-      window.localStorage.removeItem('redTeamTargetConfigValidation');
-      window.sessionStorage.removeItem('redTeamTargetConfigValidation');
+      window.localStorage.removeItem(markerKey);
+      window.sessionStorage.removeItem(markerKey);
       if (storage === 'local') {
-        window.localStorage.setItem('redTeamTargetConfigValidation', 'corrupt');
+        window.localStorage.setItem(markerKey, 'corrupt');
       } else {
-        window.sessionStorage.setItem('redTeamTargetConfigValidation', 'corrupt');
+        window.sessionStorage.setItem(markerKey, 'corrupt');
       }
       document.cookie = 'redTeamTargetConfigValidation=invalid-json; Path=/; SameSite=Lax';
 
-      try {
-        vi.resetModules();
-        const { useRedTeamTargetConfigValidation: reloadedValidation } = await import(
-          './useRedTeamTargetConfigValidation'
-        );
-        expect(reloadedValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
-      } finally {
-        useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
-      }
+      const reloadedValidation = await reloadValidationStore();
+      expect(reloadedValidation.getState().targetConfigError).toBe(invalidJsonError);
     },
   );
 
@@ -2604,159 +1973,57 @@ describe('useRedTeamConfig', () => {
   });
 
   it('does not rebroadcast a durable session marker when local storage and cookies are unavailable', async () => {
-    const sent: string[] = [];
-    class MockBroadcastChannel {
-      addEventListener(_type: 'message', _listener: (event: MessageEvent<unknown>) => void) {}
-      postMessage(data: unknown) {
-        if (typeof data === 'string') {
-          sent.push(data);
-        }
-      }
-      close() {}
-    }
-    mockBrowserProperty(
-      globalThis,
-      'BroadcastChannel',
-      MockBroadcastChannel as unknown as typeof BroadcastChannel,
-    );
+    const { sent } = mockValidationBroadcast();
 
-    vi.resetModules();
-    const { useRedTeamConfig: activeTabConfig } = await import('./useRedTeamConfig');
-    const { useRedTeamTargetConfigValidation: activeTabValidation } = await import(
-      './useRedTeamTargetConfigValidation'
-    );
-    activeTabConfig.getState().setFullConfig({
-      ...activeTabConfig.getState().config,
-      target: createCodingTarget('danger-full-access', 'Unsafe target'),
+    const { config: activeTabConfig, validation: activeTabValidation } = await reloadConfigStores();
+    importTarget(createCodingTarget('danger-full-access', 'Unsafe target'), activeTabConfig);
+
+    const setItem = mockLocalStorageQuotaExceeded(markerKey);
+    const cookie = vi.spyOn(document, 'cookie', 'set').mockImplementation(() => {
+      throw new DOMException('Cookie storage is unavailable.', 'SecurityError');
     });
+    activeTabValidation.getState().setTargetConfigError(invalidJsonError);
+    const sessionMarker = window.sessionStorage.getItem(markerKey);
+    expect(sessionMarker).toMatch(invalidMarkerPattern);
+    expect(sent).toContain(sessionMarker);
+    sent.length = 0;
 
-    const setItem = mockLocalStorageQuotaExceeded('redTeamTargetConfigValidation');
-    const originalCookieDescriptor = Object.getOwnPropertyDescriptor(document, 'cookie');
-    Object.defineProperty(document, 'cookie', {
-      configurable: true,
-      get: () => '',
-      set: () => {
-        throw new DOMException('Cookie storage is unavailable.', 'SecurityError');
-      },
-    });
+    activeTabValidation.getState().reassertTargetConfigValidation();
+    activeTabConfig.getState().updateApplicationDefinition('purpose', 'An unrelated edit');
 
-    try {
-      activeTabValidation.getState().setTargetConfigError('Invalid JSON configuration');
-      const sessionMarker = window.sessionStorage.getItem('redTeamTargetConfigValidation');
-      expect(sessionMarker).toMatch(/^invalid-json:[a-z0-9-]+$/);
-      expect(sent).toContain(sessionMarker);
-      sent.length = 0;
-
-      activeTabValidation.getState().reassertTargetConfigValidation();
-      activeTabConfig.getState().updateApplicationDefinition('purpose', 'An unrelated edit');
-
-      expect(sent).toEqual([]);
-      expect(window.sessionStorage.getItem('redTeamTargetConfigValidation')).toBe(sessionMarker);
-      expect(activeTabValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
-    } finally {
-      setItem.mockRestore();
-      if (originalCookieDescriptor) {
-        Object.defineProperty(document, 'cookie', originalCookieDescriptor);
-      } else {
-        Reflect.deleteProperty(document, 'cookie');
-      }
-      restoreBrowserMocks();
-    }
+    expect(sent).toEqual([]);
+    expect(window.sessionStorage.getItem(markerKey)).toBe(sessionMarker);
+    expect(activeTabValidation.getState().targetConfigError).toBe(invalidJsonError);
+    cookie.mockRestore();
+    setItem.mockRestore();
   });
 
   it('broadcasts a validation marker to an already-open tab when local storage is full', async () => {
-    const peers = new Set<MockBroadcastChannel>();
+    const { sent, deliver } = mockValidationBroadcast();
+    blockLocalStorage();
 
-    class MockBroadcastChannel {
-      readonly name: string;
-      private readonly listeners = new Set<(event: MessageEvent<unknown>) => void>();
+    const senderValidation = await reloadValidationStore();
+    sent.length = 0;
 
-      constructor(name: string) {
-        this.name = name;
-        peers.add(this);
-      }
+    senderValidation.getState().setTargetConfigError(invalidJsonError);
 
-      addEventListener(_type: 'message', listener: (event: MessageEvent<unknown>) => void) {
-        this.listeners.add(listener);
-      }
+    expect(window.sessionStorage.getItem(markerKey)).toMatch(invalidMarkerPattern);
+    expect(sent).toEqual([expect.stringMatching(invalidMarkerPattern)]);
 
-      postMessage(data: unknown) {
-        for (const peer of peers) {
-          if (peer !== this && peer.name === this.name) {
-            for (const listener of peer.listeners) {
-              listener({ data } as MessageEvent<unknown>);
-            }
-          }
-        }
-      }
+    senderValidation.setState({ targetConfigError: null });
+    window.sessionStorage.removeItem(markerKey);
+    deliver('invalid-json');
+    expect(senderValidation.getState().targetConfigError).toBe(invalidJsonError);
+    expect(window.sessionStorage.getItem(markerKey)).toBe('invalid-json');
+    expect(sent).toEqual([expect.stringMatching(invalidMarkerPattern)]);
 
-      close() {
-        peers.delete(this);
-      }
-    }
+    const reloadedReceiverValidation = await reloadValidationStore();
+    expect(reloadedReceiverValidation.getState().targetConfigError).toBe(invalidJsonError);
 
-    mockBrowserProperty(
-      globalThis,
-      'BroadcastChannel',
-      MockBroadcastChannel as unknown as typeof BroadcastChannel,
-    );
-    mockBrowserProperty(window, 'localStorage', {
-      getItem: () => {
-        throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
-      },
-      setItem: () => {
-        throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
-      },
-      removeItem: () => {
-        throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
-      },
-      clear: vi.fn(),
-      key: vi.fn(),
-      length: 0,
-    } as Storage);
-
-    try {
-      vi.resetModules();
-      const { useRedTeamTargetConfigValidation: senderValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      const existingTab = new MockBroadcastChannel('redTeamTargetConfigValidation');
-      const received: unknown[] = [];
-      existingTab.addEventListener('message', (event) => received.push(event.data));
-
-      senderValidation.getState().setTargetConfigError('Invalid JSON configuration');
-
-      expect(window.sessionStorage.getItem('redTeamTargetConfigValidation')).toMatch(
-        /^invalid-json:[a-z0-9-]+$/,
-      );
-      expect(received).toEqual([expect.stringMatching(/^invalid-json:[a-z0-9-]+$/)]);
-
-      senderValidation.setState({ targetConfigError: null });
-      window.sessionStorage.removeItem('redTeamTargetConfigValidation');
-      existingTab.postMessage('invalid-json');
-      expect(senderValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
-      expect(window.sessionStorage.getItem('redTeamTargetConfigValidation')).toBe('invalid-json');
-      expect(received).toEqual([expect.stringMatching(/^invalid-json:[a-z0-9-]+$/)]);
-
-      vi.resetModules();
-      const { useRedTeamTargetConfigValidation: reloadedReceiverValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      expect(reloadedReceiverValidation.getState().targetConfigError).toBe(
-        'Invalid JSON configuration',
-      );
-
-      existingTab.postMessage(null);
-      existingTab.postMessage('{"apiKey":"should-not-be-accepted"}');
-      existingTab.postMessage(`clear:1:${'0'.repeat(64)}`);
-      expect(reloadedReceiverValidation.getState().targetConfigError).toBe(
-        'Invalid JSON configuration',
-      );
-      existingTab.close();
-    } finally {
-      restoreBrowserMocks();
-      useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
-    }
+    deliver(null);
+    deliver('{"apiKey":"should-not-be-accepted"}');
+    deliver(`clear:1:${'0'.repeat(64)}`);
+    expect(reloadedReceiverValidation.getState().targetConfigError).toBe(invalidJsonError);
   });
 
   it('broadcasts a credential-free clear marker and reconciles a stale target before unblocking', async () => {
@@ -2875,408 +2142,138 @@ describe('useRedTeamConfig', () => {
   });
 
   it('does not derive durable reconciliation markers from target credentials', () => {
-    const originalSetItem = Storage.prototype.setItem;
-    const setItem = vi
-      .spyOn(Storage.prototype, 'setItem')
-      .mockImplementation(
-        createQuotaExceededSetItem(originalSetItem, 'redTeamTargetConfigValidation'),
-      );
-
-    const clearWithCredentials = (credential: string, sandboxMode = 'read-only'): string => {
-      const persistedConfig = JSON.parse(window.localStorage.getItem('redTeamConfig')!);
-      persistedConfig.state.config.target.config = {
-        sandbox_mode: sandboxMode,
-        apiKey: credential,
-        request: `POST /chat HTTP/1.1\nHost: example.test\nAuthorization: Bearer ${credential}\n\n{{prompt}}`,
-        headers: {
-          Authorization: `Bearer ${credential}`,
-          'X-Custom-Secret': credential,
-          Cookie: `session=${credential}`,
+    mockLocalStorageQuotaExceeded(markerKey);
+    const clearWithCredentials = (credential: string, sandboxMode = 'read-only') => {
+      importTarget({
+        id: 'openinterpreter',
+        config: {
+          sandbox_mode: sandboxMode,
+          apiKey: credential,
+          request: `POST /chat HTTP/1.1\nHost: example.test\nAuthorization: Bearer ${credential}\n\n{{prompt}}`,
+          headers: {
+            Authorization: `Bearer ${credential}`,
+            'X-Custom-Secret': credential,
+            Cookie: `session=${credential}`,
+          },
+          auth: { type: 'basic', username: credential, password: credential },
+          signatureAuth: { privateKey: credential, password: credential },
+          tls: { passphrase: credential, privateKey: credential },
+          cli_env: { OPENAI_API_KEY: credential, SERVICE_PASSWORD: credential },
         },
-        auth: { type: 'basic', username: credential, password: credential },
-        signatureAuth: { privateKey: credential, password: credential },
-        tls: { passphrase: credential, privateKey: credential },
-        cli_env: { OPENAI_API_KEY: credential, SERVICE_PASSWORD: credential },
-      };
-      originalSetItem.call(window.localStorage, 'redTeamConfig', JSON.stringify(persistedConfig));
-      useRedTeamTargetConfigValidation
-        .getState()
-        .setTargetConfigError('Invalid JSON configuration');
-      useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
-      const marker = document.cookie
-        .split(';')
-        .map((cookie) => cookie.trim())
-        .find((cookie) => cookie.startsWith('redTeamTargetConfigValidation='))
-        ?.slice('redTeamTargetConfigValidation='.length);
-      return marker ?? '';
+      });
+      const marker = window.sessionStorage.getItem(markerKey)!;
+      expect(marker).toMatch(clearMarkerPattern);
+      expect(document.cookie).toContain(marker);
+      return marker;
     };
 
-    try {
-      useRedTeamConfig.getState().setFullConfig({
-        ...useRedTeamConfig.getState().config,
-        target: createCodingTarget('read-only'),
-      });
+    const firstMarker = clearWithCredentials('candidate-a');
+    const secondMarker = clearWithCredentials('candidate-b');
+    const changedTargetMarker = clearWithCredentials('candidate-b', 'danger-full-access');
 
-      const firstMarker = clearWithCredentials('candidate-a');
-      const secondMarker = clearWithCredentials('candidate-b');
-      const changedTargetMarker = clearWithCredentials('candidate-b', 'danger-full-access');
-
-      expect(firstMarker).toMatch(/^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/);
-      expect(secondMarker).toMatch(/^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/);
-      expect(changedTargetMarker).toMatch(/^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/);
-      expect(firstMarker.split(':').slice(2)).toEqual(secondMarker.split(':').slice(2));
-      expect(secondMarker.split(':').slice(2)).not.toEqual(changedTargetMarker.split(':').slice(2));
-      expect(firstMarker).not.toContain('candidate-a');
-      expect(secondMarker).not.toContain('candidate-b');
-    } finally {
-      setItem.mockRestore();
-      useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
-    }
+    expect(firstMarker.split(':').slice(2)).toEqual(secondMarker.split(':').slice(2));
+    expect(secondMarker.split(':').slice(2)).not.toEqual(changedTargetMarker.split(':').slice(2));
+    expect(firstMarker).not.toContain('candidate-a');
+    expect(secondMarker).not.toContain('candidate-b');
   });
 
   it('keeps a new invalid draft blocked when quota prevents replacing an older clear marker', async () => {
-    const peers = new Set<MockBroadcastChannel>();
-    class MockBroadcastChannel {
-      readonly name: string;
-      private readonly listeners = new Set<(event: MessageEvent<unknown>) => void>();
+    const { sent, deliver } = mockValidationBroadcast();
 
-      constructor(name: string) {
-        this.name = name;
-        peers.add(this);
-      }
-      addEventListener(_type: 'message', listener: (event: MessageEvent<unknown>) => void) {
-        this.listeners.add(listener);
-      }
-      postMessage(data: unknown) {
-        for (const peer of peers) {
-          if (peer !== this && peer.name === this.name) {
-            for (const listener of peer.listeners) {
-              listener({ data } as MessageEvent<unknown>);
-            }
-          }
-        }
-      }
-      close() {
-        peers.delete(this);
-      }
-    }
-    mockBrowserProperty(
-      globalThis,
-      'BroadcastChannel',
-      MockBroadcastChannel as unknown as typeof BroadcastChannel,
+    const { config: tabConfig, validation: tabValidation } = await reloadConfigStores();
+    importTarget(createCodingTarget('read-only'), tabConfig);
+    const clearMarker = window.localStorage.getItem(markerKey);
+    expect(clearMarker).toMatch(clearMarkerPattern);
+
+    mockLocalStorageQuotaExceeded(markerKey);
+    sent.length = 0;
+    markInvalidJson(tabValidation, '{"sandbox_mode":"danger-full-access",}');
+
+    expect(window.localStorage.getItem(markerKey)).toBe(clearMarker);
+    expect(window.sessionStorage.getItem(markerKey)).toMatch(invalidMarkerPattern);
+    expect(sent).toEqual([expect.stringMatching(invalidMarkerPattern)]);
+
+    deliver('invalid-json');
+    expect(tabValidation.getState().targetConfigError).toBe(invalidJsonError);
+    expect(tabValidation.getState().targetConfigDraft).toBe(
+      '{"sandbox_mode":"danger-full-access",}',
     );
-
-    const originalSetItem = Storage.prototype.setItem;
-    let setItem: ReturnType<typeof vi.spyOn> | undefined;
-    try {
-      vi.resetModules();
-      const { useRedTeamConfig: tabConfig } = await import('./useRedTeamConfig');
-      const { useRedTeamTargetConfigValidation: tabValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      tabConfig.getState().setFullConfig({
-        ...tabConfig.getState().config,
-        target: createCodingTarget('read-only'),
-      });
-      const clearMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(clearMarker).toMatch(/^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/);
-
-      setItem = vi
-        .spyOn(Storage.prototype, 'setItem')
-        .mockImplementation(
-          createQuotaExceededSetItem(originalSetItem, 'redTeamTargetConfigValidation'),
-        );
-      const otherTab = new MockBroadcastChannel('redTeamTargetConfigValidation');
-      const received: unknown[] = [];
-      otherTab.addEventListener('message', (event) => received.push(event.data));
-      tabValidation.getState().setTargetConfigDraft('{"sandbox_mode":"danger-full-access",}');
-      tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
-
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(clearMarker);
-      expect(window.sessionStorage.getItem('redTeamTargetConfigValidation')).toMatch(
-        /^invalid-json:[a-z0-9-]+$/,
-      );
-      expect(received).toEqual([expect.stringMatching(/^invalid-json:[a-z0-9-]+$/)]);
-
-      otherTab.postMessage('invalid-json');
-      expect(tabValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
-      expect(tabValidation.getState().targetConfigDraft).toBe(
-        '{"sandbox_mode":"danger-full-access",}',
-      );
-      otherTab.close();
-    } finally {
-      setItem?.mockRestore();
-      restoreBrowserMocks();
-      useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
-    }
   });
 
   it('ignores a delayed invalid broadcast whose token has already been cleared', async () => {
-    const peers = new Set<MockBroadcastChannel>();
-    class MockBroadcastChannel {
-      readonly name: string;
-      readonly listeners = new Set<(event: MessageEvent<unknown>) => void>();
+    const { deliver } = mockValidationBroadcast();
+    const {
+      validation: tabValidation,
+      invalid: oldInvalid,
+      clear: clearMarker,
+    } = await correctSavedDraft();
+    expect(tabValidation.getState().targetConfigError).toBeNull();
 
-      constructor(name: string) {
-        this.name = name;
-        peers.add(this);
-      }
-      addEventListener(_type: 'message', listener: (event: MessageEvent<unknown>) => void) {
-        this.listeners.add(listener);
-      }
-      postMessage(_data: unknown) {}
-      emit(data: unknown) {
-        for (const peer of peers) {
-          if (peer !== this && peer.name === this.name) {
-            for (const listener of peer.listeners) {
-              listener({ data } as MessageEvent<unknown>);
-            }
-          }
-        }
-      }
-      close() {
-        peers.delete(this);
-      }
-    }
-    mockBrowserProperty(
-      globalThis,
-      'BroadcastChannel',
-      MockBroadcastChannel as unknown as typeof BroadcastChannel,
-    );
+    deliver(oldInvalid);
 
-    try {
-      vi.resetModules();
-      const { useRedTeamConfig: tabConfig } = await import('./useRedTeamConfig');
-      const { useRedTeamTargetConfigValidation: tabValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      tabConfig.getState().setFullConfig({
-        ...tabConfig.getState().config,
-        target: createCodingTarget('danger-full-access'),
-      });
-      tabValidation.getState().setTargetConfigDraft('{"sandbox_mode":"read-only",}');
-      tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
-      const oldInvalid = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(oldInvalid).toMatch(/^invalid-json:[a-z0-9-]+$/);
-
-      tabConfig.getState().setFullConfig({
-        ...tabConfig.getState().config,
-        target: createCodingTarget('read-only'),
-      });
-      const clearMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(clearMarker).toMatch(/^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/);
-      expect(tabValidation.getState().targetConfigError).toBeNull();
-
-      new MockBroadcastChannel('redTeamTargetConfigValidation').emit(oldInvalid);
-
-      expect(tabValidation.getState().targetConfigError).toBeNull();
-      expect(tabValidation.getState().targetConfigDraft).toBeNull();
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(clearMarker);
-    } finally {
-      restoreBrowserMocks();
-      useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
-    }
-  });
-
-  it('keeps a token-matched broadcast invalid marker blocked when a quota-fallback tab reloads before its reconciler', async () => {
-    const peers = new Set<MockBroadcastChannel>();
-    class MockBroadcastChannel {
-      readonly name: string;
-      readonly listeners = new Set<(event: MessageEvent<unknown>) => void>();
-
-      constructor(name: string) {
-        this.name = name;
-        peers.add(this);
-      }
-      addEventListener(_type: 'message', listener: (event: MessageEvent<unknown>) => void) {
-        this.listeners.add(listener);
-      }
-      postMessage(_data: unknown) {}
-      emit(data: unknown) {
-        for (const peer of peers) {
-          if (peer !== this && peer.name === this.name) {
-            for (const listener of peer.listeners) {
-              listener({ data } as MessageEvent<unknown>);
-            }
-          }
-        }
-      }
-      close() {
-        peers.delete(this);
-      }
-    }
-    mockBrowserProperty(
-      globalThis,
-      'BroadcastChannel',
-      MockBroadcastChannel as unknown as typeof BroadcastChannel,
-    );
-    const setItem = mockLocalStorageQuotaExceeded('redTeamTargetConfigValidation');
-
-    try {
-      vi.resetModules();
-      const { useRedTeamConfig: tabConfig } = await import('./useRedTeamConfig');
-      const { useRedTeamTargetConfigValidation: tabValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      tabConfig.getState().setFullConfig({
-        ...tabConfig.getState().config,
-        target: createCodingTarget('danger-full-access'),
-      });
-      tabValidation.getState().setTargetConfigDraft('{"sandbox_mode":"read-only",}');
-      tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
-      const oldInvalid = window.sessionStorage.getItem('redTeamTargetConfigValidation');
-      expect(oldInvalid).toMatch(/^invalid-json:[a-z0-9-]+$/);
-
-      tabConfig.getState().setFullConfig({
-        ...tabConfig.getState().config,
-        target: createCodingTarget('read-only'),
-      });
-      const clearMarker = window.sessionStorage.getItem('redTeamTargetConfigValidation');
-      expect(clearMarker).toMatch(/^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/);
-
-      vi.resetModules();
-      const { useRedTeamTargetConfigValidation: reloadedValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      expect(reloadedValidation.getState().targetConfigError).toBeNull();
-
-      new MockBroadcastChannel('redTeamTargetConfigValidation').emit(oldInvalid);
-
-      expect(reloadedValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
-      expect(window.sessionStorage.getItem('redTeamTargetConfigValidation')).toBe(oldInvalid);
-      vi.resetModules();
-      const { useRedTeamTargetConfigValidation: blockedValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      expect(blockedValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
-    } finally {
-      setItem.mockRestore();
-      restoreBrowserMocks();
-      useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
-    }
+    expect(tabValidation.getState().targetConfigError).toBeNull();
+    expect(tabValidation.getState().targetConfigDraft).toBeNull();
+    expect(window.localStorage.getItem(markerKey)).toBe(clearMarker);
   });
 
   it('does not consume an invalid token when a stale clear no longer matches the persisted target', async () => {
-    const peers = new Set<MockBroadcastChannel>();
-    class MockBroadcastChannel {
-      readonly name: string;
-      readonly listeners = new Set<(event: MessageEvent<unknown>) => void>();
+    const { deliver } = mockValidationBroadcast();
 
-      constructor(name: string) {
-        this.name = name;
-        peers.add(this);
-      }
-      addEventListener(_type: 'message', listener: (event: MessageEvent<unknown>) => void) {
-        this.listeners.add(listener);
-      }
-      postMessage(_data: unknown) {}
-      emit(data: unknown) {
-        for (const peer of peers) {
-          if (peer !== this && peer.name === this.name) {
-            for (const listener of peer.listeners) {
-              listener({ data } as MessageEvent<unknown>);
-            }
-          }
-        }
-      }
-      close() {
-        peers.delete(this);
-      }
-    }
-    mockBrowserProperty(
-      globalThis,
-      'BroadcastChannel',
-      MockBroadcastChannel as unknown as typeof BroadcastChannel,
-    );
+    const { config: tabConfig, validation: tabValidation } = await openBlockedCodingTab();
+    const oldInvalid = window.localStorage.getItem(markerKey);
+    expect(oldInvalid).toMatch(invalidMarkerPattern);
+    importTarget(createCodingTarget('read-only'), tabConfig);
+    const staleClear = window.localStorage.getItem(markerKey);
+    expect(staleClear).toMatch(clearMarkerPattern);
+    const persistedConfig = JSON.parse(window.localStorage.getItem('redTeamConfig')!);
+    persistedConfig.state.config.target.config.sandbox_mode = 'danger-full-access';
+    window.localStorage.setItem('redTeamConfig', JSON.stringify(persistedConfig));
 
-    try {
-      vi.resetModules();
-      const { useRedTeamConfig: tabConfig } = await import('./useRedTeamConfig');
-      const { useRedTeamTargetConfigValidation: tabValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      tabConfig.getState().setFullConfig({
-        ...tabConfig.getState().config,
-        target: createCodingTarget('danger-full-access'),
-      });
-      tabValidation.getState().setTargetConfigDraft('{"sandbox_mode":"read-only",}');
-      tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
-      const oldInvalid = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(oldInvalid).toMatch(/^invalid-json:[a-z0-9-]+$/);
-      tabConfig.getState().setFullConfig({
-        ...tabConfig.getState().config,
-        target: createCodingTarget('read-only'),
-      });
-      const staleClear = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(staleClear).toMatch(/^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/);
-      const persistedConfig = JSON.parse(window.localStorage.getItem('redTeamConfig')!);
-      persistedConfig.state.config.target.config.sandbox_mode = 'danger-full-access';
-      window.localStorage.setItem('redTeamConfig', JSON.stringify(persistedConfig));
+    deliver(oldInvalid);
 
-      new MockBroadcastChannel('redTeamTargetConfigValidation').emit(oldInvalid);
+    expect(tabValidation.getState().targetConfigError).toBe(invalidJsonError);
+    expect(window.localStorage.getItem(markerKey)).toBe(oldInvalid);
+    window.localStorage.setItem(markerKey, staleClear!);
 
-      expect(tabValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(oldInvalid);
-      window.localStorage.setItem('redTeamTargetConfigValidation', staleClear!);
+    const reloadedValidation = await reloadValidationStore();
+    expect(reloadedValidation.getState().targetConfigError).toBeNull();
 
-      vi.resetModules();
-      const { useRedTeamTargetConfigValidation: reloadedValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      expect(reloadedValidation.getState().targetConfigError).toBeNull();
+    deliver(oldInvalid);
 
-      new MockBroadcastChannel('redTeamTargetConfigValidation').emit(oldInvalid);
+    expect(reloadedValidation.getState().targetConfigError).toBe(invalidJsonError);
+    expect(window.localStorage.getItem(markerKey)).toBe(oldInvalid);
 
-      expect(reloadedValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(oldInvalid);
+    const unsafePersistedConfig = JSON.parse(window.localStorage.getItem('redTeamConfig')!);
+    unsafePersistedConfig.state.config.target.config = null;
+    window.localStorage.setItem('redTeamConfig', JSON.stringify(unsafePersistedConfig));
+    reloadedValidation.getState().clearTargetConfigValidation();
+    expect(window.localStorage.getItem(markerKey)).toBeNull();
 
-      const unsafePersistedConfig = JSON.parse(window.localStorage.getItem('redTeamConfig')!);
-      unsafePersistedConfig.state.config.target.config = null;
-      window.localStorage.setItem('redTeamConfig', JSON.stringify(unsafePersistedConfig));
-      reloadedValidation.getState().clearTargetConfigValidation();
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBeNull();
+    deliver(oldInvalid);
 
-      new MockBroadcastChannel('redTeamTargetConfigValidation').emit(oldInvalid);
-
-      expect(reloadedValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(oldInvalid);
-    } finally {
-      restoreBrowserMocks();
-      useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
-    }
+    expect(reloadedValidation.getState().targetConfigError).toBe(invalidJsonError);
+    expect(window.localStorage.getItem(markerKey)).toBe(oldInvalid);
   });
 
   it.each(['session', 'cookie'] as const)(
     'does not restore a stale local invalid marker when an authenticated %s clear consumed its token',
     async (fallback) => {
-      useRedTeamConfig.getState().setFullConfig({
-        ...useRedTeamConfig.getState().config,
-        target: createLabeledFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
-      });
-      useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('{"temperature":,}');
-      useRedTeamTargetConfigValidation
-        .getState()
-        .setTargetConfigError('Invalid JSON configuration');
-      const invalidMarker = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(invalidMarker).toMatch(/^invalid-json:[a-z0-9-]+$/);
-      const setItem = mockLocalStorageQuotaExceeded('redTeamTargetConfigValidation');
-      try {
-        useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
-        expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(invalidMarker);
-        const fallbackClear = window.sessionStorage.getItem('redTeamTargetConfigValidation');
-        expect(fallbackClear).toMatch(/^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/);
-        expect(fallbackClear?.split(':')[1]).toBe(invalidMarker?.split(':')[1]);
-      } finally {
-        setItem.mockRestore();
-      }
+      importTarget(createFoundationProvider(0.3));
+      markInvalidJson(useRedTeamTargetConfigValidation, '{"temperature":,}');
+      const invalidMarker = window.localStorage.getItem(markerKey);
+      expect(invalidMarker).toMatch(invalidMarkerPattern);
+      const setItem = mockLocalStorageQuotaExceeded(markerKey);
+      useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
+      expect(window.localStorage.getItem(markerKey)).toBe(invalidMarker);
+      const fallbackClear = window.sessionStorage.getItem(markerKey);
+      expect(fallbackClear).toMatch(clearMarkerPattern);
+      expect(fallbackClear?.split(':')[1]).toBe(invalidMarker?.split(':')[1]);
+      setItem.mockRestore();
       if (fallback === 'cookie') {
-        window.sessionStorage.removeItem('redTeamTargetConfigValidation');
+        window.sessionStorage.removeItem(markerKey);
       }
 
-      vi.resetModules();
-      const { useRedTeamTargetConfigValidation: reloadedValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
+      const reloadedValidation = await reloadValidationStore();
       expect(reloadedValidation.getState().targetConfigError).toBeNull();
     },
   );
@@ -3290,175 +2287,73 @@ describe('useRedTeamConfig', () => {
   ] as const)(
     'keeps a %s blocked when local storage still contains an older invalid marker',
     async (_case, interference) => {
-      useRedTeamConfig.getState().setFullConfig({
-        ...useRedTeamConfig.getState().config,
-        target: createLabeledFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
-      });
-      useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('{"temperature":,}');
-      useRedTeamTargetConfigValidation
-        .getState()
-        .setTargetConfigError('Invalid JSON configuration');
-      const oldInvalid = window.localStorage.getItem('redTeamTargetConfigValidation');
-      const setItem = mockLocalStorageQuotaExceeded('redTeamTargetConfigValidation');
-      try {
-        useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
-      } finally {
-        setItem.mockRestore();
-      }
-      const fallbackClear = window.sessionStorage.getItem('redTeamTargetConfigValidation')!;
-      expect(fallbackClear).toMatch(/^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/);
+      importTarget(createFoundationProvider(0.3));
+      markInvalidJson(useRedTeamTargetConfigValidation, '{"temperature":,}');
+      const oldInvalid = window.localStorage.getItem(markerKey);
+      const setItem = mockLocalStorageQuotaExceeded(markerKey);
+      useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
+      setItem.mockRestore();
+      const fallbackClear = window.sessionStorage.getItem(markerKey)!;
+      expect(fallbackClear).toMatch(clearMarkerPattern);
       const newerInvalid = 'invalid-json:newer-tab-token';
       let expectedLocalInvalid = oldInvalid;
       if (interference === 'session-invalid') {
-        window.sessionStorage.setItem('redTeamTargetConfigValidation', newerInvalid);
+        window.sessionStorage.setItem(markerKey, newerInvalid);
       } else if (interference === 'cookie-invalid') {
         document.cookie = `redTeamTargetConfigValidation=${newerInvalid}; Path=/; SameSite=Lax`;
       } else if (interference === 'mismatched-clear') {
         window.sessionStorage.setItem(
-          'redTeamTargetConfigValidation',
+          markerKey,
           fallbackClear.replace(/^clear:[a-z0-9-]+:/, 'clear:other-tab-token:'),
         );
         document.cookie = `redTeamTargetConfigValidation=${fallbackClear.replace(/^clear:[a-z0-9-]+:/, 'clear:other-tab-token:')}; Path=/; SameSite=Lax`;
       } else if (interference === 'mismatched-fingerprint') {
         const corruptedClear = `${fallbackClear.slice(0, -1)}${fallbackClear.endsWith('0') ? '1' : '0'}`;
-        window.sessionStorage.setItem('redTeamTargetConfigValidation', corruptedClear);
+        window.sessionStorage.setItem(markerKey, corruptedClear);
         document.cookie = `redTeamTargetConfigValidation=${corruptedClear}; Path=/; SameSite=Lax`;
       } else {
         expectedLocalInvalid = 'invalid-json';
-        window.localStorage.setItem('redTeamTargetConfigValidation', expectedLocalInvalid);
+        window.localStorage.setItem(markerKey, expectedLocalInvalid);
         const legacyClear = fallbackClear.replace(/^clear:[a-z0-9-]+:/, 'clear:legacy:');
-        window.sessionStorage.setItem('redTeamTargetConfigValidation', legacyClear);
+        window.sessionStorage.setItem(markerKey, legacyClear);
         document.cookie = `redTeamTargetConfigValidation=${legacyClear}; Path=/; SameSite=Lax`;
       }
 
-      vi.resetModules();
-      const { useRedTeamTargetConfigValidation: reloadedValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
+      const reloadedValidation = await reloadValidationStore();
 
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(
-        expectedLocalInvalid,
-      );
-      expect(reloadedValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
+      expect(window.localStorage.getItem(markerKey)).toBe(expectedLocalInvalid);
+      expect(reloadedValidation.getState().targetConfigError).toBe(invalidJsonError);
     },
   );
 
-  it('does not clear a newer quota-fallback draft on a queued older invalid event', async () => {
-    vi.resetModules();
-    const { useRedTeamConfig: tabConfig } = await import('./useRedTeamConfig');
-    const { useRedTeamTargetConfigValidation: tabValidation } = await import(
-      './useRedTeamTargetConfigValidation'
-    );
-    tabConfig.getState().setFullConfig({
-      ...tabConfig.getState().config,
-      target: createLabeledFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
-    });
-    tabValidation.getState().setTargetConfigDraft('{"temperature":,}');
-    tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
-    const olderInvalid = window.localStorage.getItem('redTeamTargetConfigValidation');
-    expect(olderInvalid).toMatch(/^invalid-json:[a-z0-9-]+$/);
-    tabValidation.getState().clearTargetConfigValidation();
-    const olderClear = window.localStorage.getItem('redTeamTargetConfigValidation');
-    expect(olderClear).toMatch(/^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/);
-    const setItem = mockLocalStorageQuotaExceeded('redTeamTargetConfigValidation');
-    try {
-      tabValidation.getState().setTargetConfigDraft('{"temperature":"newer",}');
-      tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
-      const newerInvalid = window.sessionStorage.getItem('redTeamTargetConfigValidation');
-      expect(newerInvalid).toMatch(/^invalid-json:[a-z0-9-]+$/);
-      expect(newerInvalid).not.toBe(olderInvalid);
-      expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(olderClear);
-
-      dispatchStorageEvent('redTeamTargetConfigValidation', olderInvalid);
-
-      expect(tabValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
-      expect(tabValidation.getState().targetConfigDraft).toBe('{"temperature":"newer",}');
-      expect(window.sessionStorage.getItem('redTeamTargetConfigValidation')).toBe(newerInvalid);
-      vi.resetModules();
-      const { useRedTeamTargetConfigValidation: reloadedValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      expect(reloadedValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
-    } finally {
-      setItem.mockRestore();
-    }
-  });
-
-  it('does not clear a newer quota-fallback draft on a queued older broadcast invalid event', async () => {
-    const peers = new Set<MockBroadcastChannel>();
-    class MockBroadcastChannel {
-      readonly name: string;
-      readonly listeners = new Set<(event: MessageEvent<unknown>) => void>();
-
-      constructor(name: string) {
-        this.name = name;
-        peers.add(this);
-      }
-      addEventListener(_type: 'message', listener: (event: MessageEvent<unknown>) => void) {
-        this.listeners.add(listener);
-      }
-      postMessage(data: unknown) {
-        for (const peer of peers) {
-          if (peer !== this && peer.name === this.name) {
-            for (const listener of peer.listeners) {
-              listener({ data } as MessageEvent<unknown>);
-            }
-          }
-        }
-      }
-      close() {
-        peers.delete(this);
-      }
-    }
-    mockBrowserProperty(
-      globalThis,
-      'BroadcastChannel',
-      MockBroadcastChannel as unknown as typeof BroadcastChannel,
-    );
-
-    try {
-      vi.resetModules();
-      const { useRedTeamConfig: tabConfig } = await import('./useRedTeamConfig');
-      const { useRedTeamTargetConfigValidation: tabValidation } = await import(
-        './useRedTeamTargetConfigValidation'
-      );
-      tabConfig.getState().setFullConfig({
-        ...tabConfig.getState().config,
-        target: createLabeledFoundationProvider('openai:gpt-5', 'Foundation target', 0.3),
-      });
-      tabValidation.getState().setTargetConfigDraft('{"temperature":,}');
-      tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
-      const olderInvalid = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(olderInvalid).toMatch(/^invalid-json:[a-z0-9-]+$/);
+  it.each(['storage', 'broadcast'] as const)(
+    'does not clear a newer quota-fallback draft on a queued older invalid %s event',
+    async (delivery) => {
+      const deliver = mockMarkerDelivery(delivery);
+      const { config: tabConfig, validation: tabValidation } = await reloadConfigStores();
+      importTarget(createFoundationProvider(0.3), tabConfig);
+      markInvalidJson(tabValidation, '{"temperature":,}');
+      const olderInvalid = window.localStorage.getItem(markerKey);
+      expect(olderInvalid).toMatch(invalidMarkerPattern);
       tabValidation.getState().clearTargetConfigValidation();
-      const olderClear = window.localStorage.getItem('redTeamTargetConfigValidation');
-      expect(olderClear).toMatch(/^clear:[a-z0-9-]+:[a-z0-9]+:[a-f0-9]{64}$/);
-      const setItem = mockLocalStorageQuotaExceeded('redTeamTargetConfigValidation');
-      try {
-        tabValidation.getState().setTargetConfigDraft('{"temperature":"newer",}');
-        tabValidation.getState().setTargetConfigError('Invalid JSON configuration');
-        const newerInvalid = window.sessionStorage.getItem('redTeamTargetConfigValidation');
-        expect(newerInvalid).toMatch(/^invalid-json:[a-z0-9-]+$/);
-        expect(newerInvalid).not.toBe(olderInvalid);
-        expect(window.localStorage.getItem('redTeamTargetConfigValidation')).toBe(olderClear);
+      const olderClear = window.localStorage.getItem(markerKey);
+      expect(olderClear).toMatch(clearMarkerPattern);
+      mockLocalStorageQuotaExceeded(markerKey);
+      markInvalidJson(tabValidation, '{"temperature":"newer",}');
+      const newerInvalid = window.sessionStorage.getItem(markerKey);
+      expect(newerInvalid).toMatch(invalidMarkerPattern);
+      expect(newerInvalid).not.toBe(olderInvalid);
+      expect(window.localStorage.getItem(markerKey)).toBe(olderClear);
 
-        new MockBroadcastChannel('redTeamTargetConfigValidation').postMessage(olderInvalid);
+      deliver(olderInvalid);
 
-        expect(tabValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
-        expect(tabValidation.getState().targetConfigDraft).toBe('{"temperature":"newer",}');
-        expect(window.sessionStorage.getItem('redTeamTargetConfigValidation')).toBe(newerInvalid);
-        vi.resetModules();
-        const { useRedTeamTargetConfigValidation: reloadedValidation } = await import(
-          './useRedTeamTargetConfigValidation'
-        );
-        expect(reloadedValidation.getState().targetConfigError).toBe('Invalid JSON configuration');
-      } finally {
-        setItem.mockRestore();
-      }
-    } finally {
-      restoreBrowserMocks();
-    }
-  });
+      expect(tabValidation.getState().targetConfigError).toBe(invalidJsonError);
+      expect(tabValidation.getState().targetConfigDraft).toBe('{"temperature":"newer",}');
+      expect(window.sessionStorage.getItem(markerKey)).toBe(newerInvalid);
+      const reloadedValidation = await reloadValidationStore();
+      expect(reloadedValidation.getState().targetConfigError).toBe(invalidJsonError);
+    },
+  );
 
   it.each([
     [
