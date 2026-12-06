@@ -1,1765 +1,894 @@
-/**
- * Main Entry Point Tests
- *
- * Tests for the GitHub Action main entry point, specifically the CLI args construction.
- */
-
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { PathLike, Stats } from 'node:fs';
 
+import { Command } from 'commander';
+import { load } from 'js-yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-// The action embeds the monorepo's promptfoo version at build time and pins the
-// runtime install to it; read the same source here so assertions track releases.
-import { version as pinnedPromptfooVersion } from '../../package.json';
-import { FileChangeStatus } from '../../src/types/codeScan';
-import { createDeferred, mockProcessEnv } from '../util/utils';
+import { version as pinnedVersion } from '../../package.json';
+import { codeScansCommand } from '../../src/codeScan';
+import { loadConfig } from '../../src/codeScan/config/loader';
+import { executeScan } from '../../src/codeScan/scanner';
+import { mockProcessEnv } from '../util/utils';
 
-interface PullRequestPayload {
-  repository: {
-    full_name: string;
-  };
-  pull_request: {
-    number: number;
-    head: {
-      sha: string;
-      repo: {
-        full_name: string;
-      };
-    };
-    base: {
-      repo: {
-        full_name: string;
-      };
-    };
-  };
-}
+import type { scanResponseToSarif } from '../../src/codeScan/util/sarif';
+import type { ScanResponse } from '../../src/types/codeScan';
 
-interface WorkflowDispatchPayload {
-  repository: {
-    full_name: string;
-  };
-  inputs: {
-    pr_number: string;
-  };
-}
-
-type MockGitHubPayload = PullRequestPayload | WorkflowDispatchPayload;
-
-const mocks = vi.hoisted(() => {
-  const core = {
-    getInput: vi.fn(),
-    getBooleanInput: vi.fn(),
-    getIDToken: vi.fn(),
-    info: vi.fn(),
-    warning: vi.fn(),
-    error: vi.fn(),
-    setOutput: vi.fn(),
-    setFailed: vi.fn(),
-  };
-
-  const exec = {
-    exec: vi.fn(),
-  };
-
-  const github = {
-    context: {
-      eventName: 'pull_request',
-      repo: {
-        owner: 'test-owner',
-        repo: 'test-repo',
-      },
-      payload: {
-        repository: {
-          full_name: 'test-owner/test-repo',
-        },
-        pull_request: {
-          number: 123,
-          head: {
-            sha: 'abc123',
-            repo: {
-              full_name: 'test-owner/test-repo',
-            },
-          },
-          base: {
-            repo: {
-              full_name: 'test-owner/test-repo',
-            },
-          },
-        },
-      } as MockGitHubPayload,
-    },
-    getOctokit: vi.fn(),
-  };
-
-  const actionGithub = {
-    getGitHubContext: vi.fn(),
-    getPRFiles: vi.fn(),
-    partitionReviewCommentsByDiff: vi.fn(),
-  };
-
-  const config = {
-    generateConfigFile: vi.fn(),
-  };
-
-  const fs = {
-    existsSync: vi.fn(),
-    readFileSync: vi.fn(),
-    unlinkSync: vi.fn(),
-    writeFileSync: vi.fn(),
-    mkdirSync: vi.fn(),
-    mkdtempSync: vi.fn(),
-    rmSync: vi.fn(),
-    realpathSync: vi.fn(),
-    lstatSync: vi.fn(),
-  };
-
+const { core, exec, github, pulls, issues, cleanup } = vi.hoisted(() => {
+  const pulls = { get: vi.fn(), listFiles: vi.fn(), createReview: vi.fn() };
+  const issues = { createComment: vi.fn() };
   return {
-    actionGithub,
-    config,
-    core,
-    exec,
-    fs,
-    github,
+    pulls,
+    issues,
+    github: {
+      context: {
+        eventName: '',
+        repo: { owner: 'owner', repo: 'repo' },
+        payload: {} as Record<string, unknown>,
+      },
+      getOctokit: (token: string) => {
+        if (token !== 'token') {
+          throw new Error('Invalid GitHub credential');
+        }
+        return { rest: { pulls, issues } };
+      },
+    },
+    core: {
+      getInput: vi.fn(),
+      getBooleanInput: vi.fn(),
+      getIDToken: vi.fn(),
+      info: vi.fn(),
+      warning: vi.fn(),
+      error: vi.fn(),
+      setOutput: vi.fn(),
+      setFailed: vi.fn(),
+    },
+    exec: { exec: vi.fn() },
+    cleanup: { blocked: false },
   };
 });
 
-// The action package owns its @actions/* dependencies outside the root test resolver,
-// so mock both the bare specifiers and the nested ESM entrypoints used by main.ts.
-vi.mock('@actions/core', () => mocks.core);
-vi.mock('../../code-scan-action/node_modules/@actions/core/lib/core.js', () => mocks.core);
+vi.mock('../../src/telemetry', () => ({ default: { record: vi.fn() } }));
+vi.mock('../../src/codeScan/scanner', () => ({ executeScan: vi.fn() }));
 
-vi.mock('@actions/exec', () => mocks.exec);
-vi.mock('../../code-scan-action/node_modules/@actions/exec/lib/exec.js', () => mocks.exec);
-
-vi.mock('@actions/github', () => mocks.github);
-vi.mock('../../code-scan-action/node_modules/@actions/github/lib/github.js', () => mocks.github);
-
-vi.mock('../../code-scan-action/src/github', () => mocks.actionGithub);
-vi.mock('../../code-scan-action/src/config', () => mocks.config);
-
-vi.mock('fs', async () => {
-  const actual = await vi.importActual<typeof import('fs')>('fs');
+// The action installs its dependencies separately from the root suite.
+vi.mock('@actions/core', () => core);
+vi.mock('../../code-scan-action/node_modules/@actions/core/lib/core.js', () => core);
+vi.mock('@actions/exec', () => exec);
+vi.mock('../../code-scan-action/node_modules/@actions/exec/lib/exec.js', () => exec);
+vi.mock('@actions/github', () => github);
+vi.mock('../../code-scan-action/node_modules/@actions/github/lib/github.js', () => github);
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof fs>();
   return {
     ...actual,
-    existsSync: mocks.fs.existsSync,
-    readFileSync: mocks.fs.readFileSync,
-    unlinkSync: mocks.fs.unlinkSync,
-    writeFileSync: mocks.fs.writeFileSync,
-    mkdirSync: mocks.fs.mkdirSync,
-    mkdtempSync: mocks.fs.mkdtempSync,
-    rmSync: mocks.fs.rmSync,
-    realpathSync: mocks.fs.realpathSync,
-    lstatSync: mocks.fs.lstatSync,
-    // Strip O_NOFOLLOW so writeSarifFile takes the writeFileSync fallback path that the
-    // tests are written against. The O_NOFOLLOW branch is straightforward fs plumbing
-    // (open/write/close); the user-visible defenses (lstat refusal, parent-realpath
-    // refusal, traversal refusal) are exercised by dedicated tests.
-    constants: { ...actual.constants, O_NOFOLLOW: undefined },
+    rmSync: (...args: Parameters<typeof fs.rmSync>) => {
+      if (cleanup.blocked) {
+        throw new Error('directory busy');
+      }
+      actual.rmSync(...args);
+    },
   };
 });
 
-const originalEnv = { ...process.env };
+const originalPath = process.env.PATH;
+const originalNode = process.execPath;
+const manifest = load(
+  fs.readFileSync(path.join(__dirname, '../../code-scan-action/action.yml'), 'utf8'),
+) as {
+  inputs: Record<string, { default?: string }>;
+};
+const sarifName = 'reports/findings.sarif';
+const npmRelativePath = path.join('node_modules', 'npm', 'bin', 'npm-cli.js');
+const inheritedSecrets = {
+  ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
+  ACTIONS_ID_TOKEN_REQUEST_URL: 'request-url',
+  GH_TOKEN: 'gh',
+  GITHUB_TOKEN: 'github',
+  'INPUT_GITHUB-TOKEN': 'input',
+  INPUT_GITHUB_TOKEN: 'alias',
+  NODE_OPTIONS: '--require ./payload',
+  NPM_CONFIG_BEFORE: '2020-01-01',
+  npm_config_before: '2020-01-01',
+};
+const npmSettings = {
+  NODE_AUTH_TOKEN: 'private',
+  NPM_TOKEN: 'npm',
+  npm_config_registry: 'https://private.example',
+  NPM_CONFIG_IGNORE_SCRIPTS: 'false',
+  Npm_Config_userconfig: '.npmrc',
+};
+const owner = { owner: 'owner', repo: 'repo' };
 
-// Matches the deterministic fs.mkdtempSync mock; the install keeps its local
-// prefix and isolated user/global npm config outside the checked-out workspace.
-const MOCK_INSTALL_DIR = path.join(os.tmpdir(), 'promptfoo-install-test');
-const MOCK_NPM_CLI_PATH = path.join(
-  path.dirname(process.execPath),
-  '..',
-  'lib',
-  'node_modules',
-  'npm',
-  'bin',
-  'npm-cli.js',
-);
-const MOCK_PROMPTFOO_PACKAGE_DIR = path.join(MOCK_INSTALL_DIR, 'node_modules', 'promptfoo');
-const MOCK_PROMPTFOO_ENTRYPOINT = path.join(
-  MOCK_PROMPTFOO_PACKAGE_DIR,
-  'dist',
-  'src',
-  'entrypoint.js',
-);
+let restoreEnv: () => void;
+let root: string;
+let workspace: string;
+let runtime: string;
+let bundledNpm: string;
+let prefix: string;
+let configPath: string;
+let config: ReturnType<typeof loadConfig> | undefined;
+let inputs: Record<string, string>;
+let install: (dir: string) => Promise<void> | void;
+let response: ScanResponse;
+let exitCode: number;
+let cliError: string | undefined;
 
-function expectedInstallArgs(version: string): string[] {
-  return [
-    'install',
-    '--prefix',
-    MOCK_INSTALL_DIR,
-    `promptfoo@${version}`,
-    '--ignore-scripts',
-    '--registry=https://registry.npmjs.org/',
-    '--userconfig',
-    path.join(MOCK_INSTALL_DIR, 'user'),
-    '--globalconfig',
-    path.join(MOCK_INSTALL_DIR, 'global'),
-  ];
+function write(file: string, data = '') {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, data);
+  return file;
 }
 
-interface PromptfooExecCall {
-  command: string;
-  entrypoint: string;
-  args: string[];
-  options?: { env?: Record<string, string> };
+function installBin(dir: string, bin: string | Record<string, string>, file?: string) {
+  write(path.join(dir, 'package.json'), JSON.stringify({ bin }));
+  if (file) {
+    write(path.join(dir, file));
+  }
 }
 
-interface NpmExecCall {
-  command: string;
-  npmCliPath: string;
-  args: string[];
-  options?: { env?: Record<string, string>; cwd?: string };
-}
-
-interface PromptfooAndNpmExecCalls {
-  npmInstall: NpmExecCall;
-  promptfoo: PromptfooExecCall;
-}
-
-function setupMocks() {
-  mocks.github.context.eventName = 'pull_request';
-  mocks.github.context.repo = {
-    owner: 'test-owner',
-    repo: 'test-repo',
-  };
-  mocks.github.context.payload = {
-    repository: {
-      full_name: 'test-owner/test-repo',
-    },
+function pullRequest(head: string | null) {
+  return {
     pull_request: {
-      number: 123,
-      head: {
-        sha: 'abc123',
-        repo: {
-          full_name: 'test-owner/test-repo',
-        },
-      },
-      base: {
-        repo: {
-          full_name: 'test-owner/test-repo',
-        },
-      },
+      number: 42,
+      head: { repo: { full_name: head }, sha: 'abc123' },
+      base: { repo: { full_name: 'owner/repo' } },
     },
   };
+}
 
-  mocks.core.getInput.mockImplementation((name: string) => {
-    if (name === 'github-token') {
-      return 'fake-token';
-    }
-    if (name === 'min-severity' || name === 'minimum-severity') {
-      return 'medium';
-    }
-    return '';
-  });
-  mocks.core.getBooleanInput.mockReturnValue(false);
-  mocks.core.getIDToken.mockResolvedValue('fake-oidc-token');
-
-  // Deterministic temp dir for the install's isolated prefix and npm config files,
-  // so tests can assert the exact npm args without touching disk.
-  mocks.fs.mkdtempSync.mockReturnValue(MOCK_INSTALL_DIR);
-  mocks.fs.existsSync.mockImplementation((candidate: PathLike) => {
-    return String(candidate) === MOCK_NPM_CLI_PATH;
-  });
-  mocks.fs.readFileSync.mockReturnValue(
-    JSON.stringify({ bin: { promptfoo: 'dist/src/entrypoint.js' } }),
+beforeEach(() => {
+  vi.resetModules();
+  vi.resetAllMocks();
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'action-test-')));
+  workspace = path.join(root, 'checkout');
+  fs.mkdirSync(workspace);
+  runtime = path.join(root, 'runtime', 'bin', 'node');
+  bundledNpm = write(path.join(root, 'runtime', 'lib', npmRelativePath));
+  process.execPath = runtime;
+  restoreEnv = mockProcessEnv(
+    {
+      ACT: undefined,
+      GITHUB_BASE_REF: 'stack/topic',
+      GITHUB_WORKSPACE: workspace,
+      RUNNER_TEMP: root,
+      GITHUB_OIDC_TOKEN: 'stale',
+      PATH: '',
+      ...inheritedSecrets,
+      ...npmSettings,
+    },
+    { clearPrefixes: ['npm_', 'NPM_'] },
   );
-  mocks.fs.realpathSync.mockImplementation((p: string) => p);
-  // Default: target file does not exist yet, so writeSarifFile won't trip the symlink check.
-  mocks.fs.lstatSync.mockImplementation(() => {
-    const error = new Error('ENOENT') as NodeJS.ErrnoException;
-    error.code = 'ENOENT';
-    throw error;
+
+  prefix = configPath = '';
+  config = undefined;
+  inputs = { 'github-token': 'token', 'sarif-output-path': sarifName };
+  response = { success: true, comments: [], commentsPosted: false };
+  exitCode = 0;
+  cliError = undefined;
+  install = (dir) => installBin(dir, { promptfoo: 'dist/cli.cjs' }, 'dist/cli.cjs');
+  core.getInput.mockImplementation((name: string) =>
+    String(inputs[name] ?? manifest.inputs[name]?.default ?? '').trim(),
+  );
+  core.getBooleanInput.mockImplementation((name: string) => core.getInput(name) === 'true');
+  let installed = false;
+  core.getIDToken.mockImplementation(async () => (installed ? 'fresh' : 'expired'));
+  github.context.eventName = 'pull_request';
+  github.context.payload = pullRequest('owner/repo');
+  pulls.listFiles.mockResolvedValue({ data: [{ filename: 'src/handler.ts', status: 'modified' }] });
+  pulls.get.mockResolvedValue({
+    data: 'diff --git a/src/handler.ts b/src/handler.ts\n--- a/src/handler.ts\n+++ b/src/handler.ts\n@@ -9 +10,3 @@\n context\n+line\n+line\n',
   });
 
-  mocks.exec.exec.mockImplementation(
-    async (
-      command: string,
-      args: string[] | undefined,
-      options: { listeners?: { stdout?: (data: Buffer) => void } } | undefined,
-    ) => {
-      if (isPromptfooExecCommand(command, args) && options?.listeners?.stdout) {
-        const response = JSON.stringify({
-          success: true,
-          comments: [],
-          commentsPosted: false,
-        });
-        options.listeners.stdout(Buffer.from(response));
-      }
+  exec.exec.mockImplementation(async (command, args, options) => {
+    if (command === 'git') {
       return 0;
-    },
-  );
-
-  mocks.github.getOctokit.mockReturnValue({
-    rest: {
-      pulls: {
-        get: vi.fn().mockResolvedValue({
-          data: { base: { ref: 'main' } },
-        }),
-      },
-    },
+    }
+    if (args.includes('install')) {
+      prefix = args[args.indexOf('--prefix') + 1];
+      await install(path.join(prefix, 'node_modules', 'promptfoo'));
+      installed = true;
+      return 0;
+    }
+    const program = new Command().exitOverride();
+    codeScansCommand(program);
+    await program.parseAsync(args.slice(1), { from: 'user' });
+    configPath = vi.mocked(executeScan).mock.calls[0][1].config ?? '';
+    config = loadConfig(configPath);
+    if (cliError) {
+      options.listeners.stderr(Buffer.from(cliError));
+      return 1;
+    }
+    options.listeners.stdout(Buffer.from(JSON.stringify(response)));
+    return exitCode;
   });
+});
 
-  mocks.actionGithub.getGitHubContext.mockResolvedValue({
-    owner: 'test-owner',
-    repo: 'test-repo',
-    number: 123,
-    sha: 'abc123',
-  });
-  mocks.actionGithub.getPRFiles.mockResolvedValue([{ path: 'src/index.ts', status: 'modified' }]);
-  mocks.actionGithub.partitionReviewCommentsByDiff.mockImplementation(
-    async (_token: string, _context: unknown, comments: unknown[]) => ({
-      lineComments: comments,
-      generalComments: [],
-      invalidLineComments: [],
-    }),
-  );
-  mocks.config.generateConfigFile.mockReturnValue('/tmp/test-config.yaml');
-}
+afterEach(() => {
+  restoreEnv();
+  process.execPath = originalNode;
+  cleanup.blocked = false;
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+});
 
-function isPromptfooExecCommand(command: unknown, args: unknown): args is string[] {
-  return (
-    command === process.execPath &&
-    Array.isArray(args) &&
-    typeof args[0] === 'string' &&
-    args[0].startsWith(`${MOCK_PROMPTFOO_PACKAGE_DIR}${path.sep}`)
-  );
-}
-
-function getActionNodeExecCalls(): unknown[][] {
-  return mocks.exec.exec.mock.calls.filter(([command]) => command === process.execPath);
-}
-
-async function importActionAndGetPromptfooCall(): Promise<PromptfooExecCall> {
+async function runAction(error?: string) {
+  // main.ts starts the action on import. Wait for its lazy imports and publication.
   await import('../../code-scan-action/src/main');
+  await vi.dynamicImportSettled();
+  if (error) {
+    expect(core.setFailed).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(error));
+  } else {
+    expect(core.setFailed).not.toHaveBeenCalled();
+  }
+}
 
-  const call = await vi.waitFor(() => {
-    const promptfooCall = mocks.exec.exec.mock.calls.find(([command, args]) =>
-      isPromptfooExecCommand(command, args),
+function expectGeneralComment(message: RegExp | string) {
+  expect(issues.createComment).toHaveBeenCalledExactlyOnceWith({
+    ...owner,
+    issue_number: 42,
+    body: expect.stringMatching(message),
+  });
+}
+
+function assertNoReport() {
+  expect(core.setOutput).not.toHaveBeenCalledWith('sarif-path', expect.anything());
+  expect(fs.existsSync(path.join(workspace, sarifName))).toBe(false);
+}
+
+function results() {
+  const file = path.join(workspace, sarifName);
+  expect(core.setOutput).toHaveBeenCalledWith('sarif-path', file);
+  const sarif: ReturnType<typeof scanResponseToSarif> = JSON.parse(fs.readFileSync(file, 'utf8'));
+  return sarif.runs[0].results.map(({ message, locations }) => [
+    locations?.[0]?.physicalLocation.artifactLocation.uri,
+    message.text,
+  ]);
+}
+
+function assertNoScan() {
+  expect(core.getIDToken).not.toHaveBeenCalled();
+  expect(exec.exec.mock.calls.some(([, args]) => args.includes('code-scans'))).toBe(false);
+  assertNoReport();
+}
+
+describe('scanner installation and credentials', () => {
+  it('scans the stacked branch under the action runtime with the pinned CLI and a fresh token', async () => {
+    const workflowBin = path.join(root, 'workflow');
+    write(path.join(workflowBin, 'npm'));
+    write(path.join(workflowBin, npmRelativePath));
+    mockProcessEnv({ PATH: workflowBin });
+    inputs['promptfoo-version'] = '  ';
+    inputs['api-host'] = 'https://scan.example';
+    const guidance = 'Review "auth"\nCheck grants\n  scopes: [read, write]\n# security\n';
+    inputs['guidance-file'] = write(path.join(workspace, 'guidance.md'), guidance);
+
+    await runAction();
+    expect(core.getIDToken).toHaveBeenCalledExactlyOnceWith('promptfoo');
+    expect(pulls.listFiles).toHaveBeenCalledWith({ ...owner, pull_number: 42 });
+    expect(pulls.get).not.toHaveBeenCalled();
+    expect(pulls.createReview).not.toHaveBeenCalled();
+    expect(issues.createComment).not.toHaveBeenCalled();
+    expect(path.dirname(prefix)).toBe(root);
+    expect(exec.exec.mock.calls).toEqual([
+      ['git', ['fetch', 'origin', 'stack/topic:stack/topic']],
+      [
+        runtime,
+        [
+          bundledNpm,
+          'install',
+          '--prefix',
+          prefix,
+          `promptfoo@${pinnedVersion}`,
+          '--ignore-scripts',
+          '--registry=https://registry.npmjs.org/',
+          '--userconfig',
+          path.join(prefix, 'user'),
+          '--globalconfig',
+          path.join(prefix, 'global'),
+        ],
+        expect.objectContaining({ cwd: root }),
+      ],
+      [runtime, expect.any(Array), expect.objectContaining({ ignoreReturnCode: true })],
+    ]);
+    expect(exec.exec.mock.calls[2][1][0]).toBe(
+      path.join(prefix, 'node_modules', 'promptfoo', 'dist/cli.cjs'),
+    );
+    expect(executeScan).toHaveBeenCalledExactlyOnceWith(
+      workspace,
+      expect.objectContaining({
+        config: configPath,
+        apiHost: 'https://scan.example',
+        base: 'stack/topic',
+        compare: 'HEAD',
+        json: true,
+        githubPr: 'owner/repo#42',
+      }),
+    );
+    const installEnv = exec.exec.mock.calls[1][2].env;
+    const scanEnv = exec.exec.mock.calls[2][2].env;
+    for (const key of Object.keys(inheritedSecrets)) {
+      expect(installEnv[key], key).toBeUndefined();
+      expect(scanEnv[key], key).toBeUndefined();
+    }
+    for (const key of [...Object.keys(npmSettings), 'GITHUB_OIDC_TOKEN']) {
+      expect(installEnv[key], key).toBeUndefined();
+    }
+    expect(scanEnv).toMatchObject({ ...npmSettings, GITHUB_OIDC_TOKEN: 'fresh' });
+    expect(config).toMatchObject({ minimumSeverity: 'medium', diffsOnly: false, guidance });
+    expect(fs.existsSync(configPath)).toBe(false);
+    expect(fs.existsSync(prefix)).toBe(false);
+    expect(results()).toEqual([]);
+  });
+
+  it.each([false, true])('keeps the install error when cleanup is blocked: %s', async (blocked) => {
+    install = () => {
+      throw new Error('install failed');
+    };
+    cleanup.blocked = blocked;
+    await runAction('install failed');
+    assertNoScan();
+    expect(fs.existsSync(prefix)).toBe(blocked);
+    if (blocked) {
+      expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('directory busy'));
+    }
+  });
+
+  it('publishes successful scans even if the temporary install cannot be removed', async () => {
+    cleanup.blocked = true;
+    await runAction();
+    expect(results()).toEqual([]);
+    expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('directory busy'));
+  });
+
+  it('installs in the system temp directory without RUNNER_TEMP', async () => {
+    mockProcessEnv({ RUNNER_TEMP: undefined });
+    await runAction();
+    expect(path.dirname(prefix)).toBe(os.tmpdir());
+    expect(exec.exec.mock.calls[1][2].cwd).toBe(os.tmpdir());
+    expect(fs.existsSync(prefix)).toBe(false);
+  });
+
+  it.each([
+    ['0.100.0', { promptfoo: 'bin/legacy.js' }, 'bin/legacy.js'],
+    ['999999999999999.1.1-rc.1', 'bin/cli.js', 'bin/cli.js'],
+  ] as const)('installs exact version %s and runs its declared bin', async (version, bin, file) => {
+    inputs['promptfoo-version'] = version;
+    install = (dir) => installBin(dir, bin, file);
+    await runAction();
+    expect(exec.exec.mock.calls[1][1]).toContain(`promptfoo@${version}`);
+    expect(exec.exec.mock.calls[2][1][0]).toBe(
+      path.join(prefix, 'node_modules', 'promptfoo', file),
+    );
+  });
+
+  it.each([
+    'latest',
+    '^0.100.0',
+    '0.100.5 --before=2020-01-01',
+    'npm:other@1.0.0',
+    'github:other/cli',
+    '9999999999999999.0.0',
+    '01.2.3',
+    '1.2.3-01',
+    `1.2.3-${'a'.repeat(251)}`,
+  ])('rejects mutable or invalid npm spec %s before starting subprocesses', async (value) => {
+    inputs['promptfoo-version'] = value;
+    await runAction('Invalid promptfoo-version');
+    expect(exec.exec).not.toHaveBeenCalled();
+    assertNoScan();
+  });
+
+  it.each(['missing', 'empty', 'parent', 'absolute', 'symlink'])(
+    'rejects %s bin before minting credentials',
+    async (kind) => {
+      install = (dir) => {
+        const outside = write(path.join(dir, '../outside.js'));
+        const bins: Record<string, string> = {
+          empty: '',
+          parent: '../outside.js',
+          absolute: outside,
+          symlink: 'entry.js',
+        };
+        installBin(dir, { promptfoo: bins[kind] });
+        if (kind === 'symlink') {
+          fs.symlinkSync(outside, path.join(dir, 'entry.js'), 'file');
+        }
+      };
+      await runAction(
+        kind === 'missing' || kind === 'empty' ? 'does not declare' : 'within its package',
+      );
+      assertNoScan();
+      expect(fs.existsSync(prefix)).toBe(false);
+    },
+  );
+
+  it('skips unsafe PATH candidates before accepting a Windows-layout npm', async () => {
+    fs.unlinkSync(bundledNpm);
+    const trusted = path.join(root, 'trusted');
+    const executable = write(path.join(trusted, 'npm'));
+    const expected = write(path.join(trusted, npmRelativePath));
+    const fake = write(path.join(workspace, npmRelativePath));
+    write(path.join(workspace, 'npm'));
+    const relative = path.join(root, 'relative');
+    write(path.join(relative, 'npm'));
+    write(path.join(relative, npmRelativePath));
+    const noExecutable = path.join(root, 'no-executable');
+    write(path.join(noExecutable, npmRelativePath));
+
+    // Each component can independently lead back into the checkout.
+    const dirLink = path.join(root, 'directory-link');
+    const checkoutBin = path.join(workspace, 'bin');
+    fs.mkdirSync(checkoutBin);
+    fs.symlinkSync(executable, path.join(checkoutBin, 'npm'), 'file');
+    write(path.join(root, 'lib', npmRelativePath));
+    fs.symlinkSync(checkoutBin, dirLink, 'junction');
+    const executableLink = path.join(root, 'executable-link');
+    write(path.join(executableLink, npmRelativePath));
+    fs.symlinkSync(fake, path.join(executableLink, 'npm'), 'file');
+    const cliLink = path.join(root, 'cli-link', 'bin');
+    write(path.join(cliLink, 'npm'));
+    fs.symlinkSync(
+      path.join(workspace, 'node_modules'),
+      path.join(cliLink, 'node_modules'),
+      'junction',
     );
 
-    if (!promptfooCall || !Array.isArray(promptfooCall[1])) {
-      throw new Error('promptfoo exec call not found');
-    }
-
-    return promptfooCall;
+    const relativePath = path.relative(process.cwd(), relative);
+    mockProcessEnv({
+      PATH: [
+        path.isAbsolute(relativePath) ? '.' : relativePath,
+        workspace,
+        noExecutable,
+        dirLink,
+        executableLink,
+        cliLink,
+        trusted,
+      ].join(path.delimiter),
+    });
+    await runAction();
+    expect(exec.exec.mock.calls[1][1][0]).toBe(expected);
   });
 
-  return {
-    command: call[0],
-    entrypoint: call[1][0],
-    args: call[1].slice(1),
-    options: call[2] as PromptfooExecCall['options'],
-  };
-}
+  it('fails before installation when no trusted npm exists', async () => {
+    fs.unlinkSync(bundledNpm);
+    await runAction('npm CLI not found');
+    expect(prefix).toBe('');
+    assertNoScan();
+  });
+});
 
-function isNpmInstallCall(call: unknown[]): boolean {
-  const [command, args] = call;
-  return (
-    command === process.execPath &&
-    Array.isArray(args) &&
-    typeof args[0] === 'string' &&
-    path.basename(args[0]) === 'npm-cli.js' &&
-    args[1] === 'install' &&
-    args[2] === '--prefix' &&
-    typeof args[3] === 'string' &&
-    typeof args[4] === 'string' &&
-    args[4].startsWith('promptfoo@')
+describe('workflow inputs and authorization', () => {
+  it.each([
+    [{ 'minimum-severity': ' critical ' }, 'Critical', false],
+    [{ 'min-severity': 'high', 'minimum-severity': 'critical' }, 'High', true],
+    [{ 'min-severity': ' low ', 'minimum-severity': 'low' }, 'Low', false],
+  ] as const)(
+    'applies workflow inputs %j to the scan and review',
+    async (workflow, severity, warn) => {
+      Object.assign(inputs, workflow);
+      response.comments = [{ file: null, line: null, severity: 'none', finding: 'no issue' }];
+      response.review = 'Scanned 10 files.';
+      await runAction();
+      expect(config?.minimumSeverity).toBe(severity.toLowerCase());
+      expect(pulls.createReview.mock.calls[0][0].body).toMatch(
+        new RegExp(`All Clear.*Scanned 10 files.*Minimum severity threshold: .*${severity}`, 's'),
+      );
+      expect(issues.createComment).not.toHaveBeenCalled();
+      expect(
+        core.warning.mock.calls.some(([message]) => message.includes('Both min-severity')),
+      ).toBe(warn);
+    },
   );
-}
 
-async function importActionAndGetNpmInstallCall(): Promise<NpmExecCall> {
-  await import('../../code-scan-action/src/main');
-
-  const call = await vi.waitFor(() => {
-    const npmCall = mocks.exec.exec.mock.calls.find(isNpmInstallCall);
-
-    if (!npmCall) {
-      throw new Error('npm install exec call not found');
-    }
-
-    return npmCall;
+  it('scans inline guidance with the normalized primary severity', async () => {
+    const guidance = 'Review "auth": # sensitive';
+    inputs.guidance = guidance;
+    inputs['min-severity'] = ' HIGH ';
+    await runAction();
+    expect(config).toMatchObject({ minimumSeverity: 'high', guidance });
+    expect(core.warning).not.toHaveBeenCalledWith(expect.stringContaining('Both min-severity'));
   });
 
-  return {
-    command: call[0] as string,
-    npmCliPath: (call[1] as string[])[0],
-    args: (call[1] as string[]).slice(1),
-    options: call[2] as NpmExecCall['options'],
-  };
-}
+  it('rejects invalid severity before installing the scanner', async () => {
+    inputs['minimum-severity'] = 'high!';
+    await runAction('Invalid option');
+    expect(prefix).toBe('');
+    assertNoScan();
+  });
 
-async function importActionAndGetPromptfooAndNpmCalls(): Promise<PromptfooAndNpmExecCalls> {
-  await import('../../code-scan-action/src/main');
+  it.each([
+    ['pull_request', 'fork/repo'],
+    ['pull_request_target', 'fork/repo'],
+    ['pull_request', null],
+  ] as const)('blocks %s from %s before fetching files or credentials', async (event, repo) => {
+    github.context.eventName = event;
+    github.context.payload = pullRequest(repo);
+    await runAction();
+    expect(pulls.listFiles).not.toHaveBeenCalled();
+    expect(exec.exec).not.toHaveBeenCalled();
+    assertNoScan();
+  });
 
-  const calls = await vi.waitFor(() => {
-    const promptfooCall = mocks.exec.exec.mock.calls.find(([command, args]) =>
-      isPromptfooExecCommand(command, args),
+  it('runs opted-in forks without inherited credentials when OIDC is unavailable', async () => {
+    github.context.payload = pullRequest('fork/repo');
+    inputs['enable-fork-prs'] = 'true';
+    core.getIDToken.mockRejectedValue(new Error('no OIDC'));
+    await runAction();
+    expect(results()).toEqual([]);
+    const env = exec.exec.mock.calls[2][2].env;
+    for (const key of [...Object.keys(inheritedSecrets), 'GITHUB_OIDC_TOKEN']) {
+      expect(env[key], key).toBeUndefined();
+    }
+  });
+
+  it('scans edits to the setup workflow against the requested PR base on manual dispatch', async () => {
+    github.context.eventName = 'workflow_dispatch';
+    github.context.payload = { inputs: { pr_number: '72' } };
+    mockProcessEnv({ GITHUB_BASE_REF: undefined });
+    pulls.get.mockResolvedValue({
+      data: { number: 72, head: { sha: 'abc' }, base: { ref: 'release' } },
+    });
+    pulls.listFiles.mockResolvedValue({
+      data: [{ filename: '.github/workflows/promptfoo-code-scan.yml', status: 'modified' }],
+    });
+    await runAction();
+    expect(results()).toEqual([]);
+    expect(pulls.get).toHaveBeenCalledWith({ ...owner, pull_number: 72 });
+    expect(executeScan).toHaveBeenCalledWith(
+      workspace,
+      expect.objectContaining({ base: 'release', githubPr: 'owner/repo#72' }),
     );
-    const npmCall = mocks.exec.exec.mock.calls.find(isNpmInstallCall);
-
-    if (!promptfooCall || !Array.isArray(promptfooCall[1]) || !npmCall) {
-      throw new Error('expected promptfoo and npm install exec calls not found');
-    }
-
-    return { npmCall, promptfooCall };
   });
 
-  return {
-    npmInstall: {
-      command: calls.npmCall[0] as string,
-      npmCliPath: (calls.npmCall[1] as string[])[0],
-      args: (calls.npmCall[1] as string[]).slice(1),
-      options: calls.npmCall[2] as NpmExecCall['options'],
-    },
-    promptfoo: {
-      command: calls.promptfooCall[0],
-      entrypoint: calls.promptfooCall[1][0],
-      args: calls.promptfooCall[1].slice(1),
-      options: calls.promptfooCall[2] as PromptfooExecCall['options'],
-    },
-  };
-}
-
-function expectCliArg(args: string[], name: string, value: string): void {
-  const argIndex = args.indexOf(name);
-  expect(argIndex).toBeGreaterThan(-1);
-  expect(args[argIndex + 1]).toBe(value);
-}
-
-function expectSanitizedExecEnv(options: PromptfooExecCall['options'] | NpmExecCall['options']) {
-  expect(options?.env).toEqual(expect.any(Object));
-  expect(options?.env?.NPM_CONFIG_BEFORE).toBeUndefined();
-  expect(options?.env?.npm_config_before).toBeUndefined();
-}
-
-function mockInheritedActionAuthEnv() {
-  mockProcessEnv({
-    ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'inherited-id-token-request-token',
-    ACTIONS_ID_TOKEN_REQUEST_URL: 'https://token.actions.example/request',
-    GH_TOKEN: 'inherited-gh-token',
-    GITHUB_OIDC_TOKEN: 'stale-oidc-token',
-    GITHUB_TOKEN: 'inherited-github-token',
-    'INPUT_GITHUB-TOKEN': 'input-github-token',
-    INPUT_GITHUB_TOKEN: 'input-github-token-compat',
+  it('skips a PR adding only the setup workflow', async () => {
+    pulls.listFiles.mockResolvedValue({
+      data: [{ filename: '.github/workflows/promptfoo-code-scan.yml', status: 'added' }],
+    });
+    await runAction();
+    expect(exec.exec).not.toHaveBeenCalled();
+    assertNoScan();
   });
-}
 
-function expectNoActionAuthEnv(options: PromptfooExecCall['options'] | NpmExecCall['options']) {
-  expect(options?.env?.ACTIONS_ID_TOKEN_REQUEST_TOKEN).toBeUndefined();
-  expect(options?.env?.ACTIONS_ID_TOKEN_REQUEST_URL).toBeUndefined();
-  expect(options?.env?.GH_TOKEN).toBeUndefined();
-  expect(options?.env?.GITHUB_TOKEN).toBeUndefined();
-  expect(options?.env?.['INPUT_GITHUB-TOKEN']).toBeUndefined();
-  expect(options?.env?.INPUT_GITHUB_TOKEN).toBeUndefined();
-}
+  it('fails when the scanner exits unsuccessfully after writing valid JSON', async () => {
+    exitCode = 1;
+    await runAction('exit code 1');
+    assertNoReport();
+  });
 
-function setPullRequestRepos(headRepoFullName: string, baseRepoFullName = 'test-owner/test-repo') {
-  if (!('pull_request' in mocks.github.context.payload)) {
-    throw new Error('Expected a pull_request payload');
+  it.each(['json', 'legacy stderr', 'advice only'])(
+    'preserves authorization skips from %s without clearing code scanning',
+    async (kind) => {
+      response.skipReason = 'maintainer approval';
+      if (kind === 'legacy stderr') {
+        cliError = 'Fork PR scanning not authorized';
+      }
+      if (kind === 'advice only') {
+        response.comments = [
+          { file: 'src/handler.ts', line: 12, severity: 'none', finding: 'no issue' },
+          { file: null, line: null, severity: 'none', finding: 'advice' },
+        ];
+      }
+      await runAction();
+      expect(core.info).toHaveBeenCalledWith(
+        expect.stringMatching(/Scan skipped: .*maintainer approval/i),
+      );
+      expect(pulls.createReview).not.toHaveBeenCalled();
+      expect(issues.createComment).not.toHaveBeenCalled();
+      assertNoReport();
+    },
+  );
+});
+
+describe('finding destinations', () => {
+  it.each([true, undefined])(
+    'leaves publication to the server with commentsPosted=%s',
+    async (commentsPosted) => {
+      response.commentsPosted = commentsPosted;
+      response.comments = [{ file: 'src/handler.ts', line: 12, finding: 'unsafe tool' }];
+      await runAction();
+      expect(results()).toEqual([['src/handler.ts', 'unsafe tool']]);
+      expect(pulls.createReview).not.toHaveBeenCalled();
+      expect(issues.createComment).not.toHaveBeenCalled();
+    },
+  );
+
+  it('publishes a summary without claiming all clear when the server sent no verdict', async () => {
+    response.review = 'Scanned 10 files.';
+    await runAction();
+    expect(pulls.createReview.mock.calls[0][0].body).toMatch(
+      /^Scanned 10 files.*Minimum severity threshold: .*Medium/s,
+    );
+  });
+
+  it.each(['approval', undefined])(
+    'publishes a file-only finding with skipReason=%s',
+    async (skipReason) => {
+      response.skipReason = skipReason;
+      response.comments = [
+        { file: 'src/other.ts', line: null, severity: 'high', finding: 'unsafe tool' },
+      ];
+      await runAction();
+      expect(pulls.createReview).not.toHaveBeenCalled();
+      expectGeneralComment(/\*\*src\/other\.ts\*\*.*unsafe tool/s);
+      expect(results()).toEqual([['src/other.ts', 'unsafe tool']]);
+    },
+  );
+
+  it('posts a fileless finding from a skipped scan without uploading empty SARIF', async () => {
+    response.skipReason = 'approval';
+    response.comments = [{ file: null, line: null, severity: 'high', finding: 'unsafe tool' }];
+    await runAction();
+    expect(pulls.createReview).not.toHaveBeenCalled();
+    expectGeneralComment('unsafe tool');
+    assertNoReport();
+  });
+
+  it('posts findings with invalid lines as general comments in severity order', async () => {
+    const file = 'src/handler.ts';
+    response.comments = [
+      { file, line: 0, severity: 'low', finding: 'weak default' },
+      { file, line: -1, severity: 'critical', finding: 'unsafe tool' },
+      { file, line: 1.5, severity: 'medium', finding: 'exposed log' },
+      { file, line: 10, severity: 'none', finding: 'no issue' },
+      { file, line: 10, severity: 'high', finding: '' },
+    ];
+    await runAction();
+    expect(pulls.createReview).not.toHaveBeenCalled();
+    expect(issues.createComment.mock.calls.map(([comment]) => comment.body)).toEqual([
+      expect.stringContaining('unsafe tool'),
+      expect.stringContaining('exposed log'),
+      expect.stringContaining('weak default'),
+    ]);
+  });
+
+  it.each(['../outside/report', 'link/report', 'link/new/report', 'target', 'directory'])(
+    'warns without mutating external files when SARIF cannot be written to %s',
+    async (name) => {
+      const outside = path.join(root, 'outside');
+      const sentinel = write(path.join(outside, 'report'), 'original');
+      fs.symlinkSync(outside, path.join(workspace, 'link'), 'junction');
+      fs.symlinkSync(sentinel, path.join(workspace, 'target'), 'file');
+      fs.mkdirSync(path.join(workspace, 'directory'));
+      inputs['sarif-output-path'] = name;
+      await runAction();
+      expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(/sarif/i));
+      expect(fs.readdirSync(outside)).toEqual(['report']);
+      expect(fs.readFileSync(sentinel, 'utf8')).toBe('original');
+      assertNoReport();
+    },
+  );
+});
+
+describe('GitHub API failures and comment placement', () => {
+  it('rejects an event without a PR', async () => {
+    github.context.payload = {};
+    await runAction('requires a pull_request event');
+    assertNoScan();
+  });
+
+  it('fails before scanning when a dispatched PR cannot be fetched', async () => {
+    github.context.eventName = 'workflow_dispatch';
+    github.context.payload = { inputs: { pr_number: '42' } };
+    pulls.get.mockRejectedValue(new Error('Not Found'));
+    await runAction('Not Found');
+    assertNoScan();
+  });
+
+  it('fails before scanning when the PR files cannot be listed', async () => {
+    pulls.listFiles.mockRejectedValue(new Error('Forbidden'));
+    await runAction('Forbidden');
+    assertNoScan();
+  });
+
+  function inline(path: string, line: number, finding: string, start?: number) {
+    return {
+      path,
+      line,
+      body: expect.stringContaining(finding),
+      side: 'RIGHT',
+      start_line: start,
+      start_side: start ? 'RIGHT' : undefined,
+    };
   }
 
-  mocks.github.context.payload.pull_request.head.repo.full_name = headRepoFullName;
-  mocks.github.context.payload.pull_request.base.repo.full_name = baseRepoFullName;
-}
-
-describe('code-scan-action main', () => {
-  let restoreEnv: () => void;
-
-  beforeEach(() => {
-    vi.resetAllMocks();
-    vi.resetModules();
-    // Use path.resolve so this test works on Windows too — path.resolve converts the
-    // POSIX-style literal to a drive-prefixed Windows path that path.resolve will
-    // then re-produce identically when the action does its own resolution.
-    restoreEnv = mockProcessEnv(
-      { ...originalEnv, GITHUB_WORKSPACE: path.resolve('/test/workspace') },
-      { clear: true },
+  function gitReviewDiff(files: string[], quoted: boolean) {
+    const git = (args: string[], input?: string) =>
+      execFileSync('git', args, {
+        cwd: workspace,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: originalPath,
+          GIT_CONFIG_GLOBAL: os.devNull,
+          GIT_CONFIG_NOSYSTEM: '1',
+        },
+        input,
+      });
+    git(['init', '--bare', '--quiet', '--template=']);
+    const entry = (content: string, paths: string[]) => {
+      const blob = git(['hash-object', '-w', '--stdin'], content).trim();
+      return paths.map((file) => `100644 blob ${blob}\t${file}\0`).join('');
+    };
+    const tree = (...entries: string[]) => git(['mktree', '-z'], entries.join('')).trim();
+    // The changed source resembles a second file header. Each hunk ends in bare empty context.
+    const base = tree(
+      entry('-- a/not-a-file.ts\n\n', files),
+      entry('removed\n', ['deleted.ts']),
+      entry('same\n', ['old.ts']),
     );
-    setupMocks();
-  });
-
-  afterEach(() => {
-    restoreEnv();
-    vi.useRealTimers();
-    vi.clearAllMocks();
-  });
-
-  describe('CLI args construction', () => {
-    it('should pass --base with GITHUB_BASE_REF when set', async () => {
-      mockProcessEnv({ GITHUB_BASE_REF: 'feat/my-feature-branch' });
-
-      const { args } = await importActionAndGetPromptfooCall();
-
-      expectCliArg(args, '--base', 'feat/my-feature-branch');
-    });
-
-    it('should pass --base with "main" when GITHUB_BASE_REF is not set', async () => {
-      mockProcessEnv({ GITHUB_BASE_REF: undefined });
-
-      const { args } = await importActionAndGetPromptfooCall();
-
-      expectCliArg(args, '--base', 'main');
-    });
-
-    it('should pass --base for stacked PR base branches', async () => {
-      mockProcessEnv({ GITHUB_BASE_REF: 'feat/openai-sora-video-provider' });
-
-      const { args } = await importActionAndGetPromptfooCall();
-
-      expectCliArg(args, '--base', 'feat/openai-sora-video-provider');
-    });
-
-    it('should not pass NPM_CONFIG_BEFORE to the promptfoo scan command', async () => {
-      mockProcessEnv({ GITHUB_BASE_REF: 'main' });
-      mockProcessEnv({ NPM_CONFIG_BEFORE: '2026-03-29T00:00:00.000Z' });
-      mockProcessEnv({ npm_config_before: '2026-03-29T00:00:00.000Z' });
-
-      const { options } = await importActionAndGetPromptfooCall();
-
-      expectSanitizedExecEnv(options);
-    });
-
-    it('should not pass NPM_CONFIG_BEFORE to npm install', async () => {
-      mockProcessEnv({ GITHUB_BASE_REF: 'main' });
-      mockProcessEnv({ NPM_CONFIG_BEFORE: '2026-03-29T00:00:00.000Z' });
-      mockProcessEnv({ npm_config_before: '2026-03-29T00:00:00.000Z' });
-
-      const { options } = await importActionAndGetNpmInstallCall();
-
-      expectSanitizedExecEnv(options);
-    });
-
-    it('mints OIDC only after a slow CLI installation completes', async () => {
-      vi.useFakeTimers({ toFake: ['Date'] });
-      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
-      const installation = createDeferred<number>();
-      const installStarted = createDeferred<void>();
-      const defaultExec = mocks.exec.exec.getMockImplementation();
-      let tokenIssuedAt: number | undefined;
-      mocks.core.getIDToken.mockImplementation(async () => {
-        tokenIssuedAt = Date.now();
-        return 'fresh-oidc-token';
-      });
-      mocks.exec.exec.mockImplementation((...args) => {
-        if (isNpmInstallCall(args)) {
-          installStarted.resolve();
-          return installation.promise;
-        }
-        return defaultExec?.(...args);
-      });
-
-      await import('../../code-scan-action/src/main');
-      await installStarted.promise;
-      const tokenCallsDuringInstall = mocks.core.getIDToken.mock.calls.length;
-      const scanCallsDuringInstall = mocks.exec.exec.mock.calls.filter(([command, args]) =>
-        isPromptfooExecCommand(command, args),
-      ).length;
-
-      // A slow install must not consume the token's short authentication lifetime.
-      vi.setSystemTime(new Date('2026-01-01T00:06:00Z'));
-      const installCompletedAt = Date.now();
-      installation.resolve(0);
-      const { promptfoo } = await importActionAndGetPromptfooAndNpmCalls();
-
-      expect(tokenCallsDuringInstall).toBe(0);
-      expect(scanCallsDuringInstall).toBe(0);
-      expect(mocks.core.getIDToken).toHaveBeenCalledExactlyOnceWith('promptfoo');
-      expect(tokenIssuedAt).toBeGreaterThanOrEqual(installCompletedAt);
-      expect(promptfoo.options?.env?.GITHUB_OIDC_TOKEN).toBe('fresh-oidc-token');
-      expect(mocks.core.setFailed).not.toHaveBeenCalled();
-    });
-
-    it('does not mint OIDC or start scanning when CLI installation fails', async () => {
-      const defaultExec = mocks.exec.exec.getMockImplementation();
-      mocks.exec.exec.mockImplementation((...args) => {
-        if (isNpmInstallCall(args)) {
-          throw new Error('CLI installation failed');
-        }
-        return defaultExec?.(...args);
-      });
-
-      await import('../../code-scan-action/src/main');
-      await vi.waitFor(() => {
-        expect(mocks.core.setFailed).toHaveBeenCalledExactlyOnceWith('CLI installation failed');
-      });
-
-      expect(mocks.core.getIDToken).not.toHaveBeenCalled();
-      expect(
-        mocks.exec.exec.mock.calls.filter(([command, args]) =>
-          isPromptfooExecCommand(command, args),
-        ),
-      ).toHaveLength(0);
-    });
-
-    it('should pass the OIDC token only to the scan command if token minting succeeds', async () => {
-      mockProcessEnv({ GITHUB_BASE_REF: 'main' });
-      mockInheritedActionAuthEnv();
-
-      const { npmInstall, promptfoo } = await importActionAndGetPromptfooAndNpmCalls();
-
-      expect(npmInstall.options?.env?.GITHUB_OIDC_TOKEN).toBeUndefined();
-      expectNoActionAuthEnv(npmInstall.options);
-      expect(mocks.core.getIDToken).toHaveBeenCalledWith('promptfoo');
-      expect(promptfoo.options?.env?.GITHUB_OIDC_TOKEN).toBe('fake-oidc-token');
-      expectNoActionAuthEnv(promptfoo.options);
-      expect(process.env.GITHUB_OIDC_TOKEN).toBe('stale-oidc-token');
-    });
-
-    it('should not pass stale OIDC credentials to subprocesses if token minting fails', async () => {
-      mockProcessEnv({ GITHUB_BASE_REF: 'main' });
-      mockInheritedActionAuthEnv();
-      mocks.core.getIDToken.mockRejectedValue(new Error('OIDC not configured'));
-
-      const { npmInstall, promptfoo } = await importActionAndGetPromptfooAndNpmCalls();
-
-      expect(npmInstall.options?.env?.GITHUB_OIDC_TOKEN).toBeUndefined();
-      expectNoActionAuthEnv(npmInstall.options);
-      expect(promptfoo.options?.env?.GITHUB_OIDC_TOKEN).toBeUndefined();
-      expectNoActionAuthEnv(promptfoo.options);
-      expect(mocks.core.info).toHaveBeenCalledWith(
-        'OIDC token not available: Failed to get GitHub OIDC token: OIDC not configured',
-      );
-    });
-  });
-
-  describe('scanner install pinning', () => {
-    function mockPromptfooVersionInput(value: string): void {
-      mocks.core.getInput.mockImplementation((name: string) => {
-        if (name === 'github-token') {
-          return 'fake-token';
-        }
-        if (name === 'min-severity' || name === 'minimum-severity') {
-          return 'medium';
-        }
-        if (name === 'promptfoo-version') {
-          return value;
-        }
-        return '';
-      });
-    }
-
-    it('runs npm and the scanner under the bundled action Node instead of the workflow Node', async () => {
-      mockProcessEnv({ PATH: path.join(os.tmpdir(), 'workflow-node20', 'bin') });
-
-      const { npmInstall, promptfoo } = await importActionAndGetPromptfooAndNpmCalls();
-
-      expect(npmInstall.command).toBe(process.execPath);
-      expect(npmInstall.npmCliPath).toBe(MOCK_NPM_CLI_PATH);
-      expect(npmInstall.args).toEqual(expectedInstallArgs(pinnedPromptfooVersion));
-      expect(promptfoo.command).toBe(process.execPath);
-      expect(promptfoo.entrypoint).toBe(MOCK_PROMPTFOO_ENTRYPOINT);
-      expect(getActionNodeExecCalls()).toHaveLength(2);
-    });
-
-    it('finds PATH-installed npm in the Windows Node layout when the action runtime has no npm', async () => {
-      const workflowNodeDir = path.join(os.tmpdir(), 'workflow-node20');
-      const workflowNpmCliPath = path.join(
-        workflowNodeDir,
-        'node_modules',
-        'npm',
-        'bin',
-        'npm-cli.js',
-      );
-      const workflowNpmExecutable = path.join(
-        workflowNodeDir,
-        process.platform === 'win32' ? 'npm.cmd' : 'npm',
-      );
-      mockProcessEnv({ PATH: workflowNodeDir });
-      mocks.fs.existsSync.mockImplementation((candidate: PathLike) => {
-        return (
-          String(candidate) === workflowNpmExecutable || String(candidate) === workflowNpmCliPath
-        );
-      });
-
-      const { npmInstall, promptfoo } = await importActionAndGetPromptfooAndNpmCalls();
-
-      expect(npmInstall.command).toBe(process.execPath);
-      expect(npmInstall.npmCliPath).toBe(workflowNpmCliPath);
-      expect(promptfoo.command).toBe(process.execPath);
-    });
-
-    it('does not resolve npm from relative PATH entries inside an untrusted checkout', async () => {
-      const workflowNodeDir = path.join(os.tmpdir(), 'workflow-node20');
-      const workflowNpmCliPath = path.join(
-        workflowNodeDir,
-        'node_modules',
-        'npm',
-        'bin',
-        'npm-cli.js',
-      );
-      const workflowNpmExecutable = path.join(
-        workflowNodeDir,
-        process.platform === 'win32' ? 'npm.cmd' : 'npm',
-      );
-      mockProcessEnv({ PATH: ['untrusted-bin', workflowNodeDir].join(path.delimiter) });
-      mocks.fs.existsSync.mockImplementation((candidate: PathLike) => {
-        return (
-          String(candidate) === workflowNpmExecutable ||
-          String(candidate) === workflowNpmCliPath ||
-          String(candidate) ===
-            path.join('untrusted-bin', 'node_modules', 'npm', 'bin', 'npm-cli.js')
-        );
-      });
-
-      const { npmCliPath } = await importActionAndGetNpmInstallCall();
-
-      expect(npmCliPath).toBe(workflowNpmCliPath);
-      expect(mocks.fs.existsSync).not.toHaveBeenCalledWith(
-        path.join('untrusted-bin', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
-      );
-    });
-
-    it('rejects checkout-derived absolute PATH bins even when they contain a fake npm install', async () => {
-      const workspace = path.resolve('/test/workspace');
-      const untrustedNodeDir = path.join(workspace, 'node_modules', '.bin');
-      const trustedNodeDir = path.join(os.tmpdir(), 'trusted-node20');
-      const executableName = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-      const untrustedNpmExecutable = path.join(untrustedNodeDir, executableName);
-      const trustedNpmExecutable = path.join(trustedNodeDir, executableName);
-      const untrustedNpmCliPath = path.join(
-        untrustedNodeDir,
-        'node_modules',
-        'npm',
-        'bin',
-        'npm-cli.js',
-      );
-      const trustedNpmCliPath = path.join(
-        trustedNodeDir,
-        'node_modules',
-        'npm',
-        'bin',
-        'npm-cli.js',
-      );
-      const existingPaths = new Set([
-        untrustedNpmExecutable,
-        untrustedNpmCliPath,
-        trustedNpmExecutable,
-        trustedNpmCliPath,
-      ]);
-      mockProcessEnv({ PATH: [untrustedNodeDir, trustedNodeDir].join(path.delimiter) });
-      mocks.fs.existsSync.mockImplementation((candidate: PathLike) => {
-        return existingPaths.has(String(candidate));
-      });
-
-      const { npmCliPath } = await importActionAndGetNpmInstallCall();
-
-      expect(npmCliPath).toBe(trustedNpmCliPath);
-      expect(mocks.fs.existsSync).not.toHaveBeenCalledWith(untrustedNpmExecutable);
-    });
-
-    it.each(['directory', 'executable', 'npm-cli'])(
-      'rejects a PATH %s symlink that resolves inside the untrusted checkout',
-      async (symlinkTarget) => {
-        const workspace = path.resolve('/test/workspace');
-        const untrustedNodeDir = path.join(os.tmpdir(), 'untrusted-node20');
-        const trustedNodeDir = path.join(os.tmpdir(), 'trusted-node20');
-        const executableName = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-        const untrustedNpmExecutable = path.join(untrustedNodeDir, executableName);
-        const trustedNpmExecutable = path.join(trustedNodeDir, executableName);
-        const untrustedNpmCliPath = path.join(
-          untrustedNodeDir,
-          'node_modules',
-          'npm',
-          'bin',
-          'npm-cli.js',
-        );
-        const trustedNpmCliPath = path.join(
-          trustedNodeDir,
-          'node_modules',
-          'npm',
-          'bin',
-          'npm-cli.js',
-        );
-        const existingPaths = new Set([
-          untrustedNpmExecutable,
-          untrustedNpmCliPath,
-          trustedNpmExecutable,
-          trustedNpmCliPath,
-        ]);
-        mockProcessEnv({ PATH: [untrustedNodeDir, trustedNodeDir].join(path.delimiter) });
-        mocks.fs.existsSync.mockImplementation((candidate: PathLike) => {
-          return existingPaths.has(String(candidate));
-        });
-        mocks.fs.realpathSync.mockImplementation((candidate: string) => {
-          if (
-            (symlinkTarget === 'directory' && candidate === untrustedNodeDir) ||
-            (symlinkTarget === 'executable' && candidate === untrustedNpmExecutable) ||
-            (symlinkTarget === 'npm-cli' && candidate === untrustedNpmCliPath)
-          ) {
-            return path.join(workspace, 'attacker', 'npm-cli.js');
-          }
-          return candidate;
-        });
-
-        const { npmCliPath } = await importActionAndGetNpmInstallCall();
-
-        expect(npmCliPath).toBe(trustedNpmCliPath);
-      },
+    const head = tree(
+      entry('++ b/not-a-file.ts\nprefix\rdiff --git a/fake.ts b/fake.ts\n\n', files),
+      entry('\0png', ['image.png']),
+      entry('same\n', ['renamed.ts']),
     );
+    return git([
+      '-c',
+      `core.quotePath=${quoted}`,
+      '-c',
+      'diff.suppressBlankEmpty=true',
+      'diff',
+      '-M',
+      base,
+      head,
+      '--',
+    ]);
+  }
 
-    it('does not execute an npm-cli.js from a PATH directory without an npm executable', async () => {
-      const untrustedNodeDir = path.join(os.tmpdir(), 'untrusted-node20');
-      const trustedNodeDir = path.join(os.tmpdir(), 'trusted-node20');
-      const trustedNpmExecutable = path.join(
-        trustedNodeDir,
-        process.platform === 'win32' ? 'npm.cmd' : 'npm',
-      );
-      const untrustedNpmCliPath = path.join(
-        untrustedNodeDir,
-        'node_modules',
-        'npm',
-        'bin',
-        'npm-cli.js',
-      );
-      const trustedNpmCliPath = path.join(
-        trustedNodeDir,
-        'node_modules',
-        'npm',
-        'bin',
-        'npm-cli.js',
-      );
-      const existingPaths = new Set([untrustedNpmCliPath, trustedNpmExecutable, trustedNpmCliPath]);
-      mockProcessEnv({ PATH: [untrustedNodeDir, trustedNodeDir].join(path.delimiter) });
-      mocks.fs.existsSync.mockImplementation((candidate: PathLike) => {
-        return existingPaths.has(String(candidate));
-      });
+  it.each([true, false])(
+    'posts findings at the last visible line with core.quotePath=%s',
+    async (quoted) => {
+      const files = [
+        'plain.ts',
+        'with space.ts',
+        'with\ttab.ts',
+        'with"quote.ts',
+        'with\\backslash.ts',
+        'café.ts',
+        '😀.ts',
+        'unicode\u2028separator.ts',
+        'unicode\u2029paragraph.ts',
+        'with\nnewline.ts',
+        'with\rcarriage.ts',
+        'with\x07bell.ts',
+        'with\bbackspace.ts',
+        'with\vvertical.ts',
+        'with\fformfeed.ts',
+      ];
+      pulls.get.mockResolvedValue({ data: gitReviewDiff(files, quoted) });
+      const filesWithoutLines = ['deleted.ts', 'image.png', 'renamed.ts'];
+      response.comments = [...files, ...filesWithoutLines].map((file) => ({
+        file,
+        startLine: 1,
+        line: 99,
+        finding: 'Unsafe tool',
+      }));
+      await runAction();
+      expect(pulls.createReview).toHaveBeenCalledOnce();
+      const [{ comments }] = pulls.createReview.mock.calls[0];
+      expect(comments).toHaveLength(files.length);
+      for (const file of files) {
+        expect(comments, file).toContainEqual(inline(file, 3, 'Unsafe tool', 1));
+      }
+      const general = issues.createComment.mock.calls.map(([issue]) => issue.body);
+      expect(general).toHaveLength(filesWithoutLines.length);
+      for (const file of filesWithoutLines) {
+        expect(general).toContainEqual(expect.stringContaining(`${file}:1-99`));
+      }
+    },
+  );
 
-      const { npmCliPath } = await importActionAndGetNpmInstallCall();
-
-      expect(npmCliPath).toBe(trustedNpmCliPath);
-      expect(mocks.fs.existsSync).not.toHaveBeenCalledWith(untrustedNpmCliPath);
+  it('posts mixed-skip findings against quoted Git paths and preserves locations outside the diff', async () => {
+    const tab = 'src/tab\tfile.ts';
+    const cafe = 'src/café.ts';
+    const diff = String.raw`diff --git "a/src/tab\tfile.ts" "b/src/tab\tfile.ts"
+--- "a/src/tab\tfile.ts"
++++ "b/src/tab\tfile.ts"
+@@ -1 +1,2 @@
+-old
++++ b/not-a-file.ts
++new
+diff --git "a/src/caf\303\251.ts" "b/src/caf\303\251.ts"
+--- "a/src/caf\303\251.ts"
++++ "b/src/caf\303\251.ts"
+@@ -1 +1 @@
+-old
++new
+`;
+    pulls.get.mockResolvedValue({ data: diff });
+    response.skipReason = 'approval';
+    response.comments = [
+      { file: cafe, startLine: 1, line: 99, severity: 'low', finding: 'UTF-8 filename' },
+      { file: tab, startLine: 1, line: 99, severity: 'medium', finding: 'Tab filename' },
+      { file: 'src/other.ts', line: 500, finding: 'Outside diff' },
+    ];
+    await runAction();
+    expect(core.warning).toHaveBeenCalledWith(
+      expect.stringMatching(/approval.*processing findings/),
+    );
+    expect(pulls.get).toHaveBeenCalledWith({
+      ...owner,
+      pull_number: 42,
+      mediaType: { format: 'diff' },
     });
-
-    it('fails clearly without invoking a subprocess when npm cannot be found', async () => {
-      mockProcessEnv({ PATH: '' });
-      mocks.fs.existsSync.mockReturnValue(false);
-
-      await import('../../code-scan-action/src/main');
-
-      await vi.waitFor(() => {
-        expect(mocks.core.setFailed).toHaveBeenCalledWith(
-          expect.stringContaining('npm CLI not found'),
-        );
-      });
-      expect(getActionNodeExecCalls()).toHaveLength(0);
+    expect(pulls.createReview).toHaveBeenCalledExactlyOnceWith({
+      ...owner,
+      pull_number: 42,
+      event: 'COMMENT',
+      body: undefined,
+      comments: [inline(tab, 2, 'Tab filename', 1), inline(cafe, 1, 'UTF-8 filename')],
     });
-
-    it('installs the release-pinned promptfoo version with lifecycle scripts disabled and isolated npm config', async () => {
-      const { args } = await importActionAndGetNpmInstallCall();
-
-      expect(args).toEqual(expectedInstallArgs(pinnedPromptfooVersion));
-    });
-
-    it('cleans up the temporary CLI install after a successful scan', async () => {
-      await importActionAndGetPromptfooCall();
-
-      await vi.waitFor(() => {
-        expect(mocks.fs.rmSync).toHaveBeenCalledWith(MOCK_INSTALL_DIR, {
-          recursive: true,
-          force: true,
-        });
-      });
-    });
-
-    it('cleans up the temporary CLI install when npm install fails', async () => {
-      mocks.exec.exec.mockImplementation(async (command: string, args?: string[]) => {
-        if (isNpmInstallCall([command, args])) {
-          throw new Error('npm install failed');
-        }
-        return 0;
-      });
-
-      await import('../../code-scan-action/src/main');
-
-      await vi.waitFor(() => {
-        expect(mocks.core.setFailed).toHaveBeenCalledWith('npm install failed');
-        expect(mocks.fs.rmSync).toHaveBeenCalledWith(MOCK_INSTALL_DIR, {
-          recursive: true,
-          force: true,
-        });
-      });
-    });
-
-    it('does not fail a completed scan when temporary CLI cleanup is blocked', async () => {
-      mocks.fs.rmSync.mockImplementation(() => {
-        const error = new Error('directory is busy') as NodeJS.ErrnoException;
-        error.code = 'EBUSY';
-        throw error;
-      });
-
-      await importActionAndGetPromptfooCall();
-
-      await vi.waitFor(() => {
-        expect(mocks.fs.unlinkSync).toHaveBeenCalledWith('/tmp/test-config.yaml');
-      });
-      expect(mocks.core.setFailed).not.toHaveBeenCalled();
-      expect(mocks.core.warning).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to remove temporary Promptfoo CLI install'),
-      );
-    });
-
-    it('preserves the npm install failure when temporary CLI cleanup is blocked', async () => {
-      mocks.exec.exec.mockImplementation(async (command: string, args?: string[]) => {
-        if (isNpmInstallCall([command, args])) {
-          throw new Error('npm install failed');
-        }
-        return 0;
-      });
-      mocks.fs.rmSync.mockImplementation(() => {
-        const error = new Error('directory is not empty') as NodeJS.ErrnoException;
-        error.code = 'ENOTEMPTY';
-        throw error;
-      });
-
-      await import('../../code-scan-action/src/main');
-
-      await vi.waitFor(() => {
-        expect(mocks.core.setFailed).toHaveBeenCalledWith('npm install failed');
-      });
-      expect(mocks.core.warning).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to remove temporary Promptfoo CLI install'),
-      );
-    });
-
-    it('installs an exact promptfoo-version input override', async () => {
-      mockPromptfooVersionInput('0.100.5');
-
-      const { args } = await importActionAndGetNpmInstallCall();
-
-      expect(args).toEqual(expectedInstallArgs('0.100.5'));
-    });
-
-    it('uses the legacy installed bin entrypoint for older promptfoo-version overrides', async () => {
-      mockPromptfooVersionInput('0.100.5');
-      mocks.fs.readFileSync.mockReturnValue(
-        JSON.stringify({ bin: { promptfoo: 'dist/src/main.js' } }),
-      );
-
-      const { npmInstall, promptfoo } = await importActionAndGetPromptfooAndNpmCalls();
-
-      expect(npmInstall.args).toEqual(expectedInstallArgs('0.100.5'));
-      expect(promptfoo.entrypoint).toBe(
-        path.join(MOCK_PROMPTFOO_PACKAGE_DIR, 'dist', 'src', 'main.js'),
-      );
-    });
-
-    it('supports a string npm package bin declaration', async () => {
-      mocks.fs.readFileSync.mockReturnValue(JSON.stringify({ bin: './dist/src/entrypoint.js' }));
-
-      const { entrypoint } = await importActionAndGetPromptfooCall();
-
-      expect(entrypoint).toBe(MOCK_PROMPTFOO_ENTRYPOINT);
-    });
-
-    it.each([
-      ['a missing executable', {}, 'does not declare a promptfoo executable'],
-      ['an empty executable', { promptfoo: '' }, 'does not declare a promptfoo executable'],
-      [
-        'an executable outside the installed package',
-        { promptfoo: '../outside.js' },
-        'must remain within its package directory',
-      ],
-      [
-        'an absolute executable',
-        { promptfoo: path.join(os.tmpdir(), 'outside.js') },
-        'must remain within its package directory',
-      ],
-    ])('rejects %s without running the scanner', async (_label, bin, expectedError) => {
-      mocks.fs.readFileSync.mockReturnValue(JSON.stringify({ bin }));
-
-      await import('../../code-scan-action/src/main');
-
-      await vi.waitFor(() => {
-        expect(mocks.core.setFailed).toHaveBeenCalledWith(expect.stringContaining(expectedError));
-      });
-      expect(getActionNodeExecCalls()).toHaveLength(1);
-      expect(isNpmInstallCall(getActionNodeExecCalls()[0])).toBe(true);
-    });
-
-    it('rejects an installed executable symlink that resolves outside the package', async () => {
-      mocks.fs.realpathSync.mockImplementation((candidate: string) => {
-        return candidate === MOCK_PROMPTFOO_ENTRYPOINT
-          ? path.join(os.tmpdir(), 'outside.js')
-          : candidate;
-      });
-
-      await import('../../code-scan-action/src/main');
-
-      await vi.waitFor(() => {
-        expect(mocks.core.setFailed).toHaveBeenCalledWith(
-          expect.stringContaining('must remain within its package directory'),
-        );
-      });
-      expect(getActionNodeExecCalls()).toHaveLength(1);
-    });
-
-    it('accepts an exact prerelease promptfoo-version override', async () => {
-      mockPromptfooVersionInput('1.2.3-rc.1');
-
-      const { args } = await importActionAndGetNpmInstallCall();
-
-      expect(args).toEqual(expectedInstallArgs('1.2.3-rc.1'));
-    });
-
-    it('accepts 15-digit numeric components (the cap boundary)', async () => {
-      const version = `${'9'.repeat(15)}.0.0`;
-      mockPromptfooVersionInput(version);
-
-      const { args } = await importActionAndGetNpmInstallCall();
-
-      expect(args).toEqual(expectedInstallArgs(version));
-    });
-
-    it('falls back to the release-pinned version when promptfoo-version is whitespace', async () => {
-      mockPromptfooVersionInput('   ');
-
-      const { args } = await importActionAndGetNpmInstallCall();
-
-      expect(args).toEqual(expectedInstallArgs(pinnedPromptfooVersion));
-    });
-
-    it('strips NODE_OPTIONS from both the install and scan subprocesses', async () => {
-      mockProcessEnv({ GITHUB_BASE_REF: 'main' });
-      mockProcessEnv({ NODE_OPTIONS: '--require=/tmp/payload.cjs' });
-
-      const { npmInstall, promptfoo } = await importActionAndGetPromptfooAndNpmCalls();
-
-      expect(npmInstall.options?.env?.NODE_OPTIONS).toBeUndefined();
-      expect(promptfoo.options?.env?.NODE_OPTIONS).toBeUndefined();
-    });
-
-    it('strips private npm tokens from the public install but preserves them for scanner npx', async () => {
-      mockProcessEnv({
-        NODE_AUTH_TOKEN: 'private-registry-node-token',
-        NPM_TOKEN: 'private-registry-npm-token',
-      });
-
-      const { npmInstall, promptfoo } = await importActionAndGetPromptfooAndNpmCalls();
-
-      expect(npmInstall.options?.env?.NODE_AUTH_TOKEN).toBeUndefined();
-      expect(npmInstall.options?.env?.NPM_TOKEN).toBeUndefined();
-      expect(promptfoo.options?.env?.NODE_AUTH_TOKEN).toBe('private-registry-node-token');
-      expect(promptfoo.options?.env?.NPM_TOKEN).toBe('private-registry-npm-token');
-    });
-
-    it('strips env-level npm config overrides from the install but not the scan', async () => {
-      mockProcessEnv({ GITHUB_BASE_REF: 'main' });
-      mockProcessEnv({
-        npm_config_registry: 'https://attacker.example/registry',
-        NPM_CONFIG_USERCONFIG: '/tmp/attacker-npmrc',
-      });
-
-      const { npmInstall, promptfoo } = await importActionAndGetPromptfooAndNpmCalls();
-
-      expect(npmInstall.options?.env?.npm_config_registry).toBeUndefined();
-      expect(npmInstall.options?.env?.NPM_CONFIG_USERCONFIG).toBeUndefined();
-      // The scan env is intentionally not stripped of npm config: nested npx
-      // invocations (MCP) rely on workflow-provided npm settings. Only the
-      // documented keys (tokens, --before) are removed there.
-      expect(promptfoo.options?.env?.npm_config_registry).toBe('https://attacker.example/registry');
-      expect(promptfoo.options?.env?.NPM_CONFIG_USERCONFIG).toBe('/tmp/attacker-npmrc');
-    });
-
-    it('runs the install from RUNNER_TEMP so workspace npm config is out of scope', async () => {
-      const runnerTemp = path.resolve('/runner/temp');
-      mockProcessEnv({ RUNNER_TEMP: runnerTemp });
-
-      const { options } = await importActionAndGetNpmInstallCall();
-
-      expect(options?.cwd).toBe(runnerTemp);
-    });
-
-    it('falls back to os.tmpdir() for the install cwd when RUNNER_TEMP is unset', async () => {
-      mockProcessEnv({ RUNNER_TEMP: undefined });
-
-      const { options } = await importActionAndGetNpmInstallCall();
-
-      expect(options?.cwd).toBe(os.tmpdir());
-    });
-
-    it.each([
-      ['a dist-tag', 'latest'],
-      ['a semver range', '^0.100.0'],
-      ['an npm flag smuggled after the version', '0.100.5 --before=2020-01-01'],
-      ['an alias to another package', 'npm:malicious-package@1.0.0'],
-      ['a git URL', 'github:attacker/promptfoo'],
-      // Above-MAX_SAFE_INTEGER components are invalid semver that npm reclassifies as
-      // a mutable dist-tag lookup; leading zeros are invalid strict semver that npm
-      // would loose-parse instead of resolving exactly.
-      ['a numeric component above MAX_SAFE_INTEGER', '9999999999999999999.1.1'],
-      ['a 16-digit numeric component (above the cap)', `${'9'.repeat(16)}.0.0`],
-      ['a leading-zero component', '01.2.3'],
-      ['a leading-zero numeric prerelease id', '1.2.3-01'],
-      ['an overlong version string', `1.2.3-${'a'.repeat(300)}`],
-    ])('rejects %s as promptfoo-version without running any install', async (_label, value) => {
-      mockPromptfooVersionInput(value);
-
-      await import('../../code-scan-action/src/main');
-
-      await vi.waitFor(() => {
-        expect(mocks.core.setFailed).toHaveBeenCalledWith(
-          expect.stringContaining(`Invalid promptfoo-version "${value}"`),
-        );
-      });
-
-      expect(mocks.exec.exec).not.toHaveBeenCalled();
-    });
+    expectGeneralComment(/\*\*src\/other\.ts:500\*\*.*Outside diff/s);
+    expect(results()).toEqual([
+      ['src/caf%C3%A9.ts', 'UTF-8 filename'],
+      ['src/tab%09file.ts', 'Tab filename'],
+      ['src/other.ts', 'Outside diff'],
+    ]);
   });
 
-  describe('fork PR controls', () => {
-    it('should skip fork pull_request scans by default before fetching files or starting auth', async () => {
-      setPullRequestRepos('external-contributor/test-repo');
-      mocks.core.getInput.mockImplementation((name: string) => {
-        if (name === 'github-token') {
-          return 'fake-token';
-        }
-        if (name === 'min-severity' || name === 'minimum-severity') {
-          return 'medium';
-        }
-        if (name === 'guidance-file') {
-          return '/tmp/missing-guidance.md';
-        }
-        return '';
-      });
+  it('posts 56–62 as 56–59 before the second hunk in ENG-1309', async () => {
+    const file = 'example-app/src/tools/index.ts';
+    // Adjacent unified patches can start with their ---/+++ headers.
+    pulls.get.mockResolvedValue({
+      data: `--- a/${file}
++++ b/${file}
+@@ -53,7 +53,7 @@ executeTool
+ before
+ more
+ else
+-old
++unsafe tool
 
-      await import('../../code-scan-action/src/main');
-
-      await vi.waitFor(() => {
-        expect(mocks.core.info).toHaveBeenCalledWith(
-          '🔀 Fork PR detected and enable-fork-prs is false; skipping Promptfoo Code Scan',
-        );
-      });
-
-      expect(mocks.actionGithub.getPRFiles).not.toHaveBeenCalled();
-      expect(mocks.core.getIDToken).not.toHaveBeenCalled();
-      expect(mocks.config.generateConfigFile).not.toHaveBeenCalled();
-      expect(mocks.exec.exec).not.toHaveBeenCalled();
-      expect(mocks.core.setFailed).not.toHaveBeenCalled();
+ after
+ end
+@@ -68 +68,2 @@ executeTool
+ context
++other tool
+--- /dev/null
++++ b/added.ts
+@@ -0,0 +1 @@
++new
+`,
     });
-
-    it('should skip fork pull_request_target scans by default', async () => {
-      mocks.github.context.eventName = 'pull_request_target';
-      setPullRequestRepos('external-contributor/test-repo');
-
-      await import('../../code-scan-action/src/main');
-
-      await vi.waitFor(() => {
-        expect(mocks.core.info).toHaveBeenCalledWith(
-          '🔀 Fork PR detected and enable-fork-prs is false; skipping Promptfoo Code Scan',
-        );
-      });
-
-      expect(mocks.actionGithub.getPRFiles).not.toHaveBeenCalled();
-      expect(mocks.core.getIDToken).not.toHaveBeenCalled();
-      expect(mocks.exec.exec).not.toHaveBeenCalled();
-      expect(mocks.core.setFailed).not.toHaveBeenCalled();
-    });
-
-    it('should scan fork pull_request events when enable-fork-prs is true', async () => {
-      setPullRequestRepos('external-contributor/test-repo');
-      mocks.core.getBooleanInput.mockReturnValue(true);
-
-      const { args } = await importActionAndGetPromptfooCall();
-
-      expectCliArg(args, '--github-pr', 'test-owner/test-repo#123');
-      expect(mocks.actionGithub.getPRFiles).toHaveBeenCalled();
-      expect(mocks.core.getIDToken).toHaveBeenCalled();
-    });
-
-    it('should allow workflow_dispatch scans when enable-fork-prs is false', async () => {
-      mocks.github.context.eventName = 'workflow_dispatch';
-      mocks.github.context.payload = {
-        repository: {
-          full_name: 'test-owner/test-repo',
-        },
-        inputs: {
-          pr_number: '123',
-        },
-      };
-
-      const { args } = await importActionAndGetPromptfooCall();
-
-      expectCliArg(args, '--github-pr', 'test-owner/test-repo#123');
-      expect(mocks.actionGithub.getPRFiles).toHaveBeenCalled();
-      expect(mocks.core.getIDToken).toHaveBeenCalled();
-    });
-
-    it('should surface skipReason when fork PR scanning awaits maintainer approval', async () => {
-      mockProcessEnv({ GITHUB_BASE_REF: 'main' });
-      const skipMessage =
-        'Fork PR scanning requires maintainer approval. See PR comment for options.';
-      mocks.exec.exec.mockImplementation(
-        async (
-          command: string,
-          args: string[] | undefined,
-          options: { listeners?: { stdout?: (data: Buffer) => void } } | undefined,
-        ) => {
-          if (isPromptfooExecCommand(command, args) && options?.listeners?.stdout) {
-            options.listeners.stdout(
-              Buffer.from(
-                JSON.stringify({
-                  success: true,
-                  comments: [],
-                  skipReason: skipMessage,
-                }),
-              ),
-            );
-          }
-          return 0;
-        },
-      );
-
-      await import('../../code-scan-action/src/main');
-
-      await vi.waitFor(() => {
-        expect(mocks.core.info).toHaveBeenCalledWith(`🔀 Scan skipped: ${skipMessage}`);
-      });
-
-      // The generic "Comments posted to PR by scan server" log should NOT fire for skips —
-      // that message was misleading because no scan findings were actually posted.
-      expect(mocks.core.info).not.toHaveBeenCalledWith('✅ Comments posted to PR by scan server');
-      expect(mocks.core.setFailed).not.toHaveBeenCalled();
-    });
-
-    it('should preserve legacy text fork-authorization skips during CLI rollout', async () => {
-      mockProcessEnv({ GITHUB_BASE_REF: 'main' });
-      mocks.exec.exec.mockImplementation(
-        async (
-          command: string,
-          args: string[] | undefined,
-          options:
-            | { listeners?: { stdout?: (data: Buffer) => void; stderr?: (data: Buffer) => void } }
-            | undefined,
-        ) => {
-          if (isPromptfooExecCommand(command, args) && options?.listeners?.stderr) {
-            options.listeners.stderr(Buffer.from('Fork PR scanning not authorized'));
-            return 1;
-          }
-          return 0;
-        },
-      );
-
-      await import('../../code-scan-action/src/main');
-
-      await vi.waitFor(() => {
-        expect(mocks.core.info).toHaveBeenCalledWith(
-          '🔀 Scan skipped: Fork PR scanning requires maintainer approval. See PR comment for options.',
-        );
-      });
-      expect(mocks.core.setFailed).not.toHaveBeenCalled();
-    });
+    response.review = 'Found issues';
+    response.comments = [
+      { file, line: 99, severity: 'low', finding: 'After last hunk' },
+      { file, startLine: 56, line: 62, severity: 'critical', finding: 'Unsafe tool' },
+      { file, startLine: 49, line: 57, severity: 'medium', finding: 'Overlapping' },
+      { file, line: 54, finding: 'Visible line' },
+      { file, line: 62, finding: 'Single line in gap' },
+      { file, startLine: 55, line: 58, finding: 'Visible range' },
+      { file, startLine: 58, line: 56, finding: 'Reversed' },
+      { file: 'added.ts', line: 1, finding: 'Added tool' },
+      { file: null, line: null, severity: 'none', finding: 'no issue' },
+    ];
+    await runAction();
+    expect(pulls.createReview).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        body: expect.stringMatching(/^Found issues/),
+        comments: [
+          inline(file, 59, 'Unsafe tool', 56),
+          inline(file, 57, 'Overlapping', 53),
+          inline(file, 69, 'After last hunk'),
+          inline(file, 54, 'Visible line'),
+          inline(file, 59, 'Single line in gap'),
+          inline(file, 58, 'Visible range', 55),
+          inline(file, 56, 'Reversed'),
+          inline('added.ts', 1, 'Added tool'),
+        ],
+      }),
+    );
+    expect(issues.createComment).not.toHaveBeenCalled();
   });
 
-  describe('SARIF output', () => {
-    function mockFallbackPosting() {
-      const createReview = vi.fn().mockResolvedValue({});
-      const createComment = vi.fn().mockResolvedValue({});
-      mocks.github.getOctokit.mockReturnValue({
-        rest: {
-          pulls: {
-            createReview,
-            get: vi.fn().mockResolvedValue({
-              data: { base: { ref: 'main' } },
-            }),
-          },
-          issues: {
-            createComment,
-          },
-        },
-      });
-      return { createComment, createReview };
-    }
-
-    function mockPromptfooScanResponse(response: unknown) {
-      mocks.exec.exec.mockImplementation(
-        async (
-          command: string,
-          args: string[] | undefined,
-          options: { listeners?: { stdout?: (data: Buffer) => void } } | undefined,
-        ) => {
-          if (isPromptfooExecCommand(command, args) && options?.listeners?.stdout) {
-            options.listeners.stdout(Buffer.from(JSON.stringify(response)));
-          }
-          return 0;
-        },
-      );
-    }
-
-    async function triggerSarifAction(rawPath: string) {
-      mocks.core.getInput.mockImplementation((name: string) => {
-        if (name === 'github-token') {
-          return 'fake-token';
-        }
-        if (name === 'min-severity' || name === 'minimum-severity') {
-          return 'medium';
-        }
-        if (name === 'sarif-output-path') {
-          return rawPath;
-        }
-        return '';
-      });
-      await import('../../code-scan-action/src/main');
-    }
-
-    it('resolves the path against GITHUB_WORKSPACE, creates parent dirs, and exposes the resolved path', async () => {
-      await triggerSarifAction('reports/promptfoo-code-scan.sarif');
-
-      const expectedPath = path.resolve('/test/workspace', 'reports/promptfoo-code-scan.sarif');
-      const expectedDir = path.dirname(expectedPath);
-
-      await vi.waitFor(() => {
-        expect(mocks.fs.writeFileSync).toHaveBeenCalledWith(expectedPath, expect.any(String));
-      });
-
-      expect(mocks.fs.mkdirSync).toHaveBeenCalledWith(expectedDir, { recursive: true });
-      const [, sarifJson] = mocks.fs.writeFileSync.mock.calls[0];
-      expect(sarifJson).toEqual(expect.stringMatching(/\n$/));
-      expect(JSON.parse(sarifJson as string)).toMatchObject({
-        $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
-        version: '2.1.0',
-      });
-      expect(mocks.core.setOutput).toHaveBeenCalledWith('sarif-path', expectedPath);
-      expect(mocks.core.warning).not.toHaveBeenCalled();
-    });
-
-    it('does not write SARIF when a fork PR scan is skipped', async () => {
-      setPullRequestRepos('external-contributor/test-repo');
-
-      await triggerSarifAction('reports/promptfoo-code-scan.sarif');
-
-      await vi.waitFor(() => {
-        expect(mocks.core.info).toHaveBeenCalledWith(
-          '🔀 Fork PR detected and enable-fork-prs is false; skipping Promptfoo Code Scan',
-        );
-      });
-
-      expect(mocks.fs.writeFileSync).not.toHaveBeenCalled();
-      expect(mocks.core.setOutput).not.toHaveBeenCalledWith('sarif-path', expect.anything());
-      expect(mocks.actionGithub.getPRFiles).not.toHaveBeenCalled();
-    });
-
-    it('does not write SARIF when the scanner returns a skipReason without completing a scan', async () => {
-      mocks.exec.exec.mockImplementation(
-        async (
-          command: string,
-          args: string[] | undefined,
-          options: { listeners?: { stdout?: (data: Buffer) => void } } | undefined,
-        ) => {
-          if (isPromptfooExecCommand(command, args) && options?.listeners?.stdout) {
-            options.listeners.stdout(
-              Buffer.from(
-                JSON.stringify({
-                  success: true,
-                  comments: [],
-                  skipReason: 'Fork PR scanning requires maintainer approval.',
-                }),
-              ),
-            );
-          }
-          return 0;
-        },
-      );
-
-      await triggerSarifAction('reports/promptfoo-code-scan.sarif');
-
-      await vi.waitFor(() => {
-        expect(mocks.core.info).toHaveBeenCalledWith(
-          '🔀 Scan skipped: Fork PR scanning requires maintainer approval.',
-        );
-      });
-
-      expect(mocks.fs.writeFileSync).not.toHaveBeenCalled();
-      expect(mocks.core.setOutput).not.toHaveBeenCalledWith('sarif-path', expect.anything());
-    });
-
-    it('posts file-only findings from ordinary scan responses as general fallback comments', async () => {
-      const { createComment, createReview } = mockFallbackPosting();
-      mockPromptfooScanResponse({
-        success: true,
-        comments: [
-          {
-            file: 'src/file-only.ts',
-            line: null,
-            finding: 'This file configures an unsafe model tool.',
-            severity: 'high',
-          },
-        ],
-        commentsPosted: false,
-      });
-
-      await triggerSarifAction('reports/promptfoo-code-scan.sarif');
-
-      await vi.waitFor(() => {
-        expect(createComment).toHaveBeenCalled();
-      });
-
-      expect(createReview).not.toHaveBeenCalled();
-      expect(createComment).toHaveBeenCalledWith(
-        expect.objectContaining({
-          body: expect.stringContaining('**src/file-only.ts**'),
-        }),
-      );
-    });
-
-    it('posts line-level mixed-skip findings as fallback comments and writes SARIF', async () => {
-      const { createComment, createReview } = mockFallbackPosting();
-      mockPromptfooScanResponse({
-        success: true,
-        comments: [
-          {
-            file: 'src/handler.ts',
-            line: 12,
-            finding: 'User input reaches the model prompt without sanitization.',
-            severity: 'high',
-          },
-        ],
-        commentsPosted: false,
-        skipReason: 'Unexpected mixed response.',
-      });
-
-      await triggerSarifAction('reports/promptfoo-code-scan.sarif');
-
-      await vi.waitFor(() => {
-        expect(createReview).toHaveBeenCalled();
-      });
-
-      expect(mocks.core.warning).toHaveBeenCalledWith(
-        'Scan response included findings alongside a skipReason ("Unexpected mixed response."); processing findings.',
-      );
-      expect(createReview).toHaveBeenCalledWith(
-        expect.objectContaining({
-          comments: [
-            expect.objectContaining({
-              path: 'src/handler.ts',
-              line: 12,
-            }),
-          ],
-        }),
-      );
-      expect(createComment).not.toHaveBeenCalled();
-      const [, sarifJson] = mocks.fs.writeFileSync.mock.calls[0];
-      expect(JSON.parse(sarifJson as string).runs[0].results).toHaveLength(1);
-    });
-
-    it('routes mixed-skip findings that cannot be placed in the diff to general comments', async () => {
-      const { createComment, createReview } = mockFallbackPosting();
-      mocks.actionGithub.partitionReviewCommentsByDiff.mockImplementation(
-        async (_token: string, _context: unknown, comments: unknown[]) => ({
-          lineComments: [],
-          generalComments: [],
-          invalidLineComments: comments,
-        }),
-      );
-      mockPromptfooScanResponse({
-        success: true,
-        comments: [
-          {
-            file: 'src/outside-diff.ts',
-            line: 500,
-            finding: 'This finding cannot be placed on the visible PR diff.',
-            severity: 'high',
-          },
-        ],
-        commentsPosted: false,
-        skipReason: 'Unexpected mixed response.',
-      });
-
-      await triggerSarifAction('reports/promptfoo-code-scan.sarif');
-
-      await vi.waitFor(() => {
-        expect(createComment).toHaveBeenCalled();
-      });
-
-      expect(createReview).not.toHaveBeenCalled();
-      expect(createComment).toHaveBeenCalledWith(
-        expect.objectContaining({
-          body: expect.stringContaining('**src/outside-diff.ts:500**'),
-        }),
-      );
-    });
-
-    it('posts file-only mixed-skip findings as general fallback comments and writes SARIF', async () => {
-      const { createComment, createReview } = mockFallbackPosting();
-      mockPromptfooScanResponse({
-        success: true,
-        comments: [
-          {
-            file: 'src/file-only.ts',
-            line: null,
-            finding: 'This file configures an unsafe model tool.',
-            severity: 'high',
-          },
-        ],
-        commentsPosted: false,
-        skipReason: 'Unexpected mixed response.',
-      });
-
-      await triggerSarifAction('reports/promptfoo-code-scan.sarif');
-
-      await vi.waitFor(() => {
-        expect(createComment).toHaveBeenCalled();
-      });
-
-      expect(createReview).not.toHaveBeenCalled();
-      expect(createComment).toHaveBeenCalledWith(
-        expect.objectContaining({
-          body: expect.stringContaining('**src/file-only.ts**'),
-        }),
-      );
-      const [, sarifJson] = mocks.fs.writeFileSync.mock.calls[0];
-      expect(JSON.parse(sarifJson as string).runs[0].results).toHaveLength(1);
-    });
-
-    it('posts fileless mixed-skip findings as general fallback comments without empty SARIF', async () => {
-      const { createComment, createReview } = mockFallbackPosting();
-      mockPromptfooScanResponse({
-        success: true,
-        comments: [
-          {
-            file: null,
-            line: null,
-            finding: 'The scan found a PR-wide unsafe agent behavior.',
-            severity: 'high',
-          },
-        ],
-        commentsPosted: false,
-        skipReason: 'Unexpected mixed response.',
-      });
-
-      await triggerSarifAction('reports/promptfoo-code-scan.sarif');
-
-      await vi.waitFor(() => {
-        expect(createComment).toHaveBeenCalled();
-      });
-
-      expect(createReview).not.toHaveBeenCalled();
-      expect(createComment).toHaveBeenCalledWith(
-        expect.objectContaining({
-          body: expect.stringContaining('The scan found a PR-wide unsafe agent behavior.'),
-        }),
-      );
-      expect(mocks.fs.writeFileSync).not.toHaveBeenCalled();
-      expect(mocks.core.setOutput).not.toHaveBeenCalledWith('sarif-path', expect.anything());
-    });
-
-    it('does not process mixed skips with findings that are neither SARIF-reportable nor PR-postable', async () => {
-      mockPromptfooScanResponse({
-        success: true,
-        comments: [
-          {
-            file: 'src/handler.ts',
-            line: 12,
-            finding: 'No issue found on this line.',
-            severity: 'none',
-          },
-          {
-            file: null,
-            line: null,
-            finding: 'General advisory not pinned to a file.',
-            severity: 'none',
-          },
-        ],
-        skipReason: 'Fork PR scanning requires maintainer approval.',
-      });
-
-      await triggerSarifAction('reports/promptfoo-code-scan.sarif');
-
-      await vi.waitFor(() => {
-        expect(mocks.core.info).toHaveBeenCalledWith(
-          '🔀 Scan skipped: Fork PR scanning requires maintainer approval.',
-        );
-      });
-
-      expect(mocks.core.warning).not.toHaveBeenCalledWith(
-        expect.stringContaining('processing findings'),
-      );
-      expect(mocks.fs.writeFileSync).not.toHaveBeenCalled();
-      expect(mocks.core.setOutput).not.toHaveBeenCalledWith('sarif-path', expect.anything());
-    });
-
-    it('does not write SARIF when a setup PR is skipped', async () => {
-      mocks.actionGithub.getPRFiles.mockResolvedValue([
-        {
-          path: '.github/workflows/promptfoo-code-scan.yml',
-          status: FileChangeStatus.ADDED,
-        },
-      ]);
-
-      await triggerSarifAction('reports/promptfoo-code-scan.sarif');
-
-      await vi.waitFor(() => {
-        expect(mocks.core.info).toHaveBeenCalledWith(
-          '✅ Setup PR detected - workflow file will be added on merge',
-        );
-      });
-
-      expect(mocks.fs.writeFileSync).not.toHaveBeenCalled();
-      expect(mocks.core.setOutput).not.toHaveBeenCalledWith('sarif-path', expect.anything());
-      expect(mocks.exec.exec).not.toHaveBeenCalled();
-    });
-
-    it('refuses to write when sarif-output-path escapes GITHUB_WORKSPACE', async () => {
-      await triggerSarifAction('../escape.sarif');
-
-      await vi.waitFor(() => {
-        expect(mocks.core.warning).toHaveBeenCalledWith(
-          expect.stringContaining('resolves outside GITHUB_WORKSPACE'),
-        );
-      });
-
-      expect(mocks.fs.writeFileSync).not.toHaveBeenCalled();
-      expect(mocks.fs.mkdirSync).not.toHaveBeenCalled();
-      expect(mocks.core.setOutput).not.toHaveBeenCalledWith('sarif-path', expect.anything());
-      expect(mocks.core.setFailed).not.toHaveBeenCalled();
-    });
-
-    it('walks up through ENOENT ancestors to find a real symlink when the immediate parent does not exist yet', async () => {
-      // Simulate: `reports/` is a symlink to /etc, the new sub-directory `reports/today` doesn't
-      // exist yet. realpath of the not-yet-created leaf throws ENOENT and we walk up to the
-      // existing symlink, which canonicalizes outside the workspace.
-      const escapeDir = path.resolve('/test/workspace', 'reports');
-      const newSubdir = path.resolve('/test/workspace', 'reports/today');
-      mocks.fs.realpathSync.mockImplementation((p: string) => {
-        if (p === newSubdir) {
-          const error = new Error('ENOENT') as NodeJS.ErrnoException;
-          error.code = 'ENOENT';
-          throw error;
-        }
-        if (p === escapeDir) {
-          return '/etc';
-        }
-        return p;
-      });
-
-      await triggerSarifAction('reports/today/x.sarif');
-
-      await vi.waitFor(() => {
-        expect(mocks.core.warning).toHaveBeenCalledWith(expect.stringContaining('via symlink'));
-      });
-
-      expect(mocks.fs.writeFileSync).not.toHaveBeenCalled();
-    });
-
-    it('refuses to write when the parent directory resolves outside the workspace via symlink', async () => {
-      // Match the trailing `escape` segment regardless of platform path separator so this works on Windows.
-      mocks.fs.realpathSync.mockImplementation((p: string) =>
-        /[/\\]escape$/.test(p) ? '/etc' : p,
-      );
-
-      await triggerSarifAction('escape/result.sarif');
-
-      await vi.waitFor(() => {
-        expect(mocks.core.warning).toHaveBeenCalledWith(expect.stringContaining('via symlink'));
-      });
-
-      expect(mocks.fs.writeFileSync).not.toHaveBeenCalled();
-      expect(mocks.core.setOutput).not.toHaveBeenCalledWith('sarif-path', expect.anything());
-    });
-
-    it('refuses to overwrite an existing symlink at the target path', async () => {
-      mocks.fs.lstatSync.mockReturnValue({ isSymbolicLink: () => true } as Stats);
-
-      await triggerSarifAction('promptfoo-code-scan.sarif');
-
-      await vi.waitFor(() => {
-        expect(mocks.core.warning).toHaveBeenCalledWith(
-          expect.stringContaining('existing symlink'),
-        );
-      });
-
-      expect(mocks.fs.writeFileSync).not.toHaveBeenCalled();
-      expect(mocks.core.setOutput).not.toHaveBeenCalledWith('sarif-path', expect.anything());
-    });
-
-    it('warns and continues when the SARIF write fails', async () => {
-      mocks.fs.writeFileSync.mockImplementationOnce(() => {
-        throw new Error('disk full');
-      });
-
-      await triggerSarifAction('promptfoo-code-scan.sarif');
-
-      await vi.waitFor(() => {
-        expect(mocks.core.warning).toHaveBeenCalledWith(
-          expect.stringContaining('Failed to write SARIF output'),
-        );
-      });
-
-      expect(mocks.core.setOutput).not.toHaveBeenCalledWith('sarif-path', expect.anything());
-      expect(mocks.core.setFailed).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('minimum severity input resolution', () => {
-    function mockSeverityInputs(values: {
-      'min-severity'?: string;
-      'minimum-severity'?: string;
-    }): void {
-      mocks.core.getInput.mockImplementation((name: string) => {
-        if (name === 'github-token') {
-          return 'fake-token';
-        }
-        if (name === 'min-severity') {
-          return values['min-severity'] ?? '';
-        }
-        if (name === 'minimum-severity') {
-          return values['minimum-severity'] ?? '';
-        }
-        return '';
-      });
-    }
-
-    it('uses min-severity when only min-severity is set', async () => {
-      mockSeverityInputs({ 'min-severity': 'critical' });
-
-      await importActionAndGetPromptfooCall();
-
-      expect(mocks.config.generateConfigFile).toHaveBeenCalledWith('critical', undefined);
-      expect(mocks.core.warning).not.toHaveBeenCalledWith(expect.stringContaining('min-severity'));
-    });
-
-    it('uses minimum-severity when only the alias is set (regression test for #9427)', async () => {
-      mockSeverityInputs({ 'minimum-severity': 'critical' });
-
-      await importActionAndGetPromptfooCall();
-
-      expect(mocks.config.generateConfigFile).toHaveBeenCalledWith('critical', undefined);
-      expect(mocks.core.warning).not.toHaveBeenCalledWith(expect.stringContaining('min-severity'));
-    });
-
-    it('falls back to medium when neither input is set', async () => {
-      mockSeverityInputs({});
-
-      await importActionAndGetPromptfooCall();
-
-      expect(mocks.config.generateConfigFile).toHaveBeenCalledWith('medium', undefined);
-      expect(mocks.core.warning).not.toHaveBeenCalledWith(expect.stringContaining('min-severity'));
-    });
-
-    it('prefers min-severity and warns when both inputs disagree', async () => {
-      mockSeverityInputs({ 'min-severity': 'high', 'minimum-severity': 'critical' });
-
-      await importActionAndGetPromptfooCall();
-
-      expect(mocks.config.generateConfigFile).toHaveBeenCalledWith('high', undefined);
-      expect(mocks.core.warning).toHaveBeenCalledWith(
-        expect.stringContaining('Both min-severity (high) and minimum-severity (critical) are set'),
-      );
-    });
-
-    it('does not warn when both inputs are set to the same value', async () => {
-      mockSeverityInputs({ 'min-severity': 'high', 'minimum-severity': 'high' });
-
-      await importActionAndGetPromptfooCall();
-
-      expect(mocks.config.generateConfigFile).toHaveBeenCalledWith('high', undefined);
-      expect(mocks.core.warning).not.toHaveBeenCalledWith(expect.stringContaining('min-severity'));
-    });
-
-    it('trims whitespace from severity inputs', async () => {
-      mockSeverityInputs({ 'minimum-severity': '  critical  ' });
-
-      await importActionAndGetPromptfooCall();
-
-      expect(mocks.config.generateConfigFile).toHaveBeenCalledWith('critical', undefined);
-    });
+  it('preserves the original location in a general comment when fetching the diff fails', async () => {
+    pulls.get.mockRejectedValue(new Error('Unavailable'));
+    response.skipReason = 'approval';
+    response.comments = [{ file: 'src/auth.ts', startLine: 40, line: 43, finding: 'Unsafe tool' }];
+    await runAction();
+    expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('Unavailable'));
+    expect(pulls.createReview).not.toHaveBeenCalled();
+    expectGeneralComment(/src\/auth\.ts:40-43.*Unsafe tool/s);
+    expect(results()).toEqual([['src/auth.ts', 'Unsafe tool']]);
   });
 });
