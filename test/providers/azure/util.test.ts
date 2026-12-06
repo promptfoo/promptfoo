@@ -41,7 +41,7 @@ describe('calculateAzureCost', () => {
     ['claude-opus-4-7', 5, 25],
     ['claude-opus-5-5', 4, 20, 0.2],
     ['claude-sonnet-5', 2, 10, 0.2],
-    ['claude-sonnet-5-5', 2, 10, 0.2],
+    ['claude-sonnet-5-5', 2, 10],
     ['gpt-4', 30, 60],
     ['gpt-4.1', 2, 8, 0.5],
     ['gpt-4.1-mini', 0.4, 1.6, 0.1],
@@ -248,6 +248,11 @@ describe('calculateAzureCost', () => {
 
   it('prices embedding input', () => {
     expectRate(calculateAzureCost('text-embedding-3-large', {}, 1000, 0), 0.13);
+  });
+
+  it('prices claude-sonnet-5-5 at Anthropic rates with $0.20 cache reads', () => {
+    // 500 uncached * $2 + 500 cached * $0.20 + 500 output * $10, per 1e6
+    expect(calculateAzureCost('claude-sonnet-5-5', {}, 1000, 500, 500)).toBeCloseTo(0.0061, 8);
   });
 
   it.each([
