@@ -23,7 +23,7 @@ export function serviceAccount(project: string) {
   };
 }
 
-function claims(token: string) {
+export function claims(token: string) {
   return JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
 }
 
@@ -76,4 +76,11 @@ export function mockGoogleMedia() {
   const reply = (data: unknown, init?: ResponseInit) =>
     http.mockResolvedValueOnce(Response.json(data, init));
   return { http, grant, file, body, request, reply };
+}
+
+export function stall({ signal }: Request) {
+  return new Promise<Response>((_, reject) => {
+    signal.throwIfAborted();
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
 }
