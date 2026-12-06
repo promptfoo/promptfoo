@@ -92,11 +92,6 @@ export const createOAuthToken = (access_token: string) => ({
   expires_in: 3600,
 });
 
-export const createTextParts = (text: string, role: string) => ({
-  parts: [{ text }],
-  role,
-});
-
 export const createMcpServerConfig = (command = 'npm', arg = 'start') => ({
   command,
   args: [arg],
