@@ -27,7 +27,7 @@ beforeEach(async () => {
   vi.stubEnv('SHAREPOINT_CERT_PATH', path);
   csv = new Response('hello');
   fetch.mockReset().mockImplementation(async (url) => {
-    if (String(url).startsWith(host)) {
+    if (new URL(String(url)).origin === host) {
       return csv;
     }
     if (String(url).startsWith(authority + '/oauth2/v2.0/token')) {
