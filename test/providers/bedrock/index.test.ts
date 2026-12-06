@@ -348,6 +348,27 @@ describe('Bedrock InvokeModel', () => {
   const claudeResponse = (usage: unknown) => ({ content: [{ type: 'text', text: 'ok' }], usage });
 
   describe('native model protocols', () => {
+    it('separates the Claude system instruction from the image and reply in the conversation', async () => {
+      const question = {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Describe this image.' },
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'YQ==' } },
+        ],
+      };
+      const prompt = JSON.stringify([
+        { role: 'system', content: 'You are a helpful assistant.' },
+        question,
+        { role: 'assistant', content: 'A blue boat.' },
+      ]);
+      const params = await request(claude, {}, prompt);
+      expect(params.messages).toEqual([
+        question,
+        { role: 'assistant', content: [{ type: 'text', text: 'A blue boat.' }] },
+      ]);
+      expect(params.system).toBe('You are a helpful assistant.');
+    });
+
     it.each([
       [{ maxTokens: 256 }, '512', 256],
       [{ max_new_tokens: 128 }, '512', 128],
@@ -950,21 +971,6 @@ describe('Claude InvokeModel parameters', () => {
   const disabled = { type: 'disabled' } as const;
   const adaptive = { type: 'adaptive' } as const;
   const betweenTools = { type: 'between_tools' } as const;
-
-  it('extracts system text and preserves native image and text blocks', async () => {
-    const message = {
-      role: 'user',
-      content: [
-        { type: 'text', text: 'Describe' },
-        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'YQ==' } },
-      ],
-    };
-    const prompt = JSON.stringify([{ role: 'system', content: 'Be concise' }, message]);
-    expect(await request(claude, {}, prompt)).toMatchObject({
-      system: 'Be concise',
-      messages: [message],
-    });
-  });
 
   const lines = [
     { type: 'text', text: 'One' },
