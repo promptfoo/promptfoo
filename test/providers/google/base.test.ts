@@ -262,6 +262,7 @@ describe('GoogleGenericProvider', () => {
       'gemini-3.1-pro-preview-customtools',
       'gemini-3.1-flash-lite',
       'gemini-3-flash-preview',
+      'gemini-robotics-er-2-preview',
     ])('should default Vertex %s to the global endpoint in API key mode', (modelName) => {
       vi.mocked(GoogleAuthManager.determineVertexMode).mockReturnValue(true);
 
