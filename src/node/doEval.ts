@@ -12,7 +12,7 @@ import { DEFAULT_MAX_CONCURRENCY } from '../constants';
 import { getEnvBool, getEnvFloat, getEnvInt, isCI } from '../envars';
 import { clearCjsModuleCache } from '../esm';
 import { evaluate, PromptSuggestionsRejectedError } from '../evaluator';
-import { EvalRunError } from '../evaluator/errors';
+import { EvalRunError, ticketRevisionRetryError } from '../evaluator/errors';
 import {
   checkEmailStatusAndMaybeExit,
   EmailValidationError,
@@ -321,6 +321,8 @@ async function doEvalWithEnv(
   const isCliInvocation = isCliEventSource(evaluateOptions);
   const inputCommand = cmdObj;
   const initialEnvFileOverrides = envFileOverrides && { ...envFileOverrides };
+  // CLI watch iterations share process.env even when a later config removes envPath.
+  let loadedConfigEnvFile = false;
 
   const configArgs = Array.isArray(cmdObj.config)
     ? cmdObj.config
@@ -570,18 +572,28 @@ async function doEvalWithEnv(
         isCliInvocation,
       );
     }
-    if (resumeEval) {
-      cliState.resume = true;
-      if (retryErrorResultIds) {
-        cliState.retryMode = true;
-        cliState._retryErrorResultIds = retryErrorResultIds;
+    if (resumeEval && retryErrorResultIds) {
+      const retryError = ticketRevisionRetryError(resumeEval.config.redteam, testSuite.redteam);
+      if (retryError) {
+        return failEvalRun(retryError, isCliInvocation);
       }
     }
 
     // Phase 2: Load environment from config files if not already set via CLI
     if ((!cmdObj.envPath || cmdObj.envPath.length === 0) && commandLineOptions?.envPath) {
+      loadedConfigEnvFile = true;
       logger.debug(`Loading additional environment from config: ${commandLineOptions.envPath}`);
       setupEnv(commandLineOptions.envPath, { processEnv: envFileOverrides });
+    }
+    // A suite-selected dotenv file can overwrite the trusted task URL, CA or
+    // remote-disable flags. Keep the seed, but never send feedback in this run.
+    if (loadedConfigEnvFile) {
+      evaluateOptions.allowedMetaTicketRevisions = [];
+      if (testSuite.redteam?.plugins?.some((p) => p?.config?.metaTicketRevision)) {
+        logger.warn(
+          'Meta ticket revisions disabled for config-selected env files. Pass a trusted --env-file explicitly to enable them.',
+        );
+      }
     }
 
     warnIfRedteamConfigHasNoTests(config, testSuite);
@@ -610,6 +622,7 @@ async function doEvalWithEnv(
       evaluateOptions = {
         ...evaluateOptions,
         ...config.evaluateOptions,
+        allowedMetaTicketRevisions: evaluateOptions.allowedMetaTicketRevisions,
         eventSource: evaluateOptions.eventSource,
         generationEventId: evaluateOptions.generationEventId,
         generationTokenUsage: evaluateOptions.generationTokenUsage,
@@ -952,6 +965,15 @@ async function doEvalWithEnv(
     // Run the evaluation!!!!!!
     let ret;
     try {
+      // Preflight can fail before this try/finally. Limit replay flags to
+      // evaluation so a missing key cannot affect the next run in this host.
+      if (resumeEval) {
+        cliState.resume = true;
+        if (retryErrorResultIds) {
+          cliState.retryMode = true;
+          cliState._retryErrorResultIds = retryErrorResultIds;
+        }
+      }
       if (resumeRaw && !evalRecord.useOldResults()) {
         // Older evals lack this counter. Recover it without recalculating other metrics.
         const missingCacheCounts = evalRecord.prompts.map(({ metrics }) =>
@@ -985,23 +1007,26 @@ async function doEvalWithEnv(
       });
 
       // Paused retries still need their original error rows.
-      if (retryErrors && cliState._retryErrorResultIds && !paused) {
+      if (retryErrors && retryErrorResultIds && !paused) {
         try {
-          await deleteErrorResults(cliState._retryErrorResultIds, ret);
+          await deleteErrorResults(retryErrorResultIds, ret);
           await recalculatePromptMetrics(ret);
         } catch (cleanupError) {
           logger.warn('Could not finish retry cleanup', { error: cleanupError });
-        } finally {
-          delete cliState._retryErrorResultIds;
-          cliState.retryMode = false;
         }
       }
     } finally {
+      // A beforeAll hook or evaluator preflight can reject a retry after
+      // state was set. Never carry those flags into the next hosted run.
+      if (retryErrorResultIds) {
+        delete cliState._retryErrorResultIds;
+        cliState.retryMode = false;
+      }
+      if (resumeEval) {
+        cliState.resume = false;
+      }
       cleanupHandler(); // Always cleanup, even if evaluate() throws
     }
-
-    // Clear resume flag after run completes
-    cliState.resume = false;
 
     // If paused, print minimal guidance and skip the rest of the reporting
     if (paused && cmdObj.write !== false) {
