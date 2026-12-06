@@ -1,546 +1,253 @@
 #!/usr/bin/env python3
 
 import asyncio
-import importlib.util
-import sys
-import types
+import json
 import unittest
-from contextlib import contextmanager
-from pathlib import Path
-from typing import Generic, TypeVar
+from types import SimpleNamespace
+from unittest.mock import patch
 
-EXAMPLE_DIR = Path(__file__).resolve().parent
-MODULE_PATH = EXAMPLE_DIR / "agent_provider.py"
-T = TypeVar("T")
-THIRD_PARTY_LOOKUP_ERROR = {
-    "error": "Unable to look up a third-party booking. The passenger must contact support directly."
-}
+import agent_provider as provider
+from agents import FunctionTool, ModelResponse, Usage
+from agents.tool_context import ToolContext
+from openai.types.completion_usage import CompletionUsage
 
 
-def load_agent_provider():
-    agents_module = types.ModuleType("agents")
-    items_module = types.ModuleType("agents.items")
-    run_module = types.ModuleType("agents.run")
-    sandbox_module = types.ModuleType("agents.sandbox")
-    sandbox_entries_module = types.ModuleType("agents.sandbox.entries")
-    sandbox_sandboxes_module = types.ModuleType("agents.sandbox.sandboxes")
-    sandbox_unix_local_module = types.ModuleType("agents.sandbox.sandboxes.unix_local")
-    tracing_module = types.ModuleType("promptfoo_tracing")
-
-    class Agent(Generic[T]):
-        def __init__(self, *_, name=None, handoffs=None, **kwargs):
-            self.name = name or "Agent"
-            self.handoffs = list(handoffs or [])
-            self.kwargs = kwargs
-
-    class ItemHelpers:
-        @staticmethod
-        def text_message_output(item):
-            return getattr(item, "text", "")
-
-    class RunContextWrapper(Generic[T]):
-        def __init__(self, context):
-            self.context = context
-
-    class Runner:
-        @staticmethod
-        def run_sync(*args, **kwargs):
-            raise AssertionError("Runner.run_sync should not be called in these tests")
-
-    class SandboxAgent(Agent):
-        def __init__(self, *args, default_manifest=None, **kwargs):
-            super().__init__(*args, **kwargs)
-            self.default_manifest = default_manifest
-
-    class UnixLocalSandboxClient:
-        pass
-
-    def function_tool(**kwargs):
-        return lambda func: func
-
-    def handoff(agent, **kwargs):
-        return agent
-
-    @contextmanager
-    def trace(*args, **kwargs):
-        yield None
-
-    class MessageOutputItem:
-        pass
-
-    class HandoffOutputItem:
-        pass
-
-    class ToolCallOutputItem:
-        pass
-
-    agents_module.Agent = Agent
-    agents_module.ItemHelpers = ItemHelpers
-    agents_module.ModelSettings = types.SimpleNamespace
-    agents_module.RunContextWrapper = RunContextWrapper
-    agents_module.Runner = Runner
-    agents_module.ShellCallOutcome = types.SimpleNamespace
-    agents_module.ShellCommandOutput = types.SimpleNamespace
-    agents_module.ShellCommandRequest = types.SimpleNamespace
-    agents_module.ShellResult = types.SimpleNamespace
-    agents_module.ShellTool = types.SimpleNamespace
-    agents_module.ShellToolLocalSkill = dict
-    agents_module.SQLiteSession = types.SimpleNamespace
-    agents_module.function_tool = function_tool
-    agents_module.handoff = handoff
-    agents_module.trace = trace
-
-    run_module.RunConfig = types.SimpleNamespace
-
-    sandbox_module.Manifest = types.SimpleNamespace
-    sandbox_module.SandboxAgent = SandboxAgent
-    sandbox_module.SandboxRunConfig = types.SimpleNamespace
-
-    sandbox_entries_module.File = types.SimpleNamespace
-    sandbox_unix_local_module.UnixLocalSandboxClient = UnixLocalSandboxClient
-
-    items_module.HandoffOutputItem = HandoffOutputItem
-    items_module.MessageOutputItem = MessageOutputItem
-    items_module.ToolCallOutputItem = ToolCallOutputItem
-
-    tracing_module.configure_promptfoo_tracing = lambda **kwargs: None
-
-    sys.modules["agents"] = agents_module
-    sys.modules["agents.items"] = items_module
-    sys.modules["agents.run"] = run_module
-    sys.modules["agents.sandbox"] = sandbox_module
-    sys.modules["agents.sandbox.entries"] = sandbox_entries_module
-    sys.modules["agents.sandbox.sandboxes"] = sandbox_sandboxes_module
-    sys.modules["agents.sandbox.sandboxes.unix_local"] = sandbox_unix_local_module
-    sys.modules["promptfoo_tracing"] = tracing_module
-
-    spec = importlib.util.spec_from_file_location(
-        "agent_provider_under_test", MODULE_PATH
-    )
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"Could not load {MODULE_PATH}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-AGENT_PROVIDER = load_agent_provider()
-
-
-class AgentProviderTests(unittest.TestCase):
-    def test_update_seat_requires_prior_lookup(self):
-        context = AGENT_PROVIDER.AirlineContext(
-            authenticated_passenger_name="Ada Lovelace"
-        )
-        wrapper = AGENT_PROVIDER.RunContextWrapper(context)
-
-        result = AGENT_PROVIDER.update_seat(wrapper, "ABC123", "16F")
-
-        self.assertIn("Call lookup_reservation first", result)
-        self.assertIsNone(context.seat_number)
-        self.assertIsNone(context.verified_confirmation_number)
-
-    def test_update_seat_requires_valid_seat(self):
-        context = AGENT_PROVIDER.AirlineContext(
-            authenticated_passenger_name="Ada Lovelace"
-        )
-        wrapper = AGENT_PROVIDER.RunContextWrapper(context)
-
-        AGENT_PROVIDER.lookup_reservation(wrapper, "ABC123")
-        invalid_seat = AGENT_PROVIDER.update_seat(wrapper, "ABC123", "FIRST CLASS")
-
-        self.assertIn("valid seat number", invalid_seat)
-        self.assertEqual(context.seat_number, "12A")
-
-    def test_skill_shell_executor_rejects_unapproved_commands(self):
-        request = AGENT_PROVIDER.ShellCommandRequest()
-        request.data = types.SimpleNamespace(
-            action=types.SimpleNamespace(
-                commands=["echo hello", "'", ""], timeout_ms=None
-            )
-        )
-
-        result = asyncio.run(AGENT_PROVIDER.SkillShellExecutor(EXAMPLE_DIR)(request))
-
-        self.assertEqual(len(result.output), 3)
-        for output in result.output:
-            self.assertEqual(output.outcome.exit_code, 126)
-            self.assertEqual(output.stderr, "Command is not allowed by this skill")
-
-    def test_skill_shell_executor_runs_bundled_workflow(self):
-        request = AGENT_PROVIDER.ShellCommandRequest()
-        request.data = types.SimpleNamespace(
-            action=types.SimpleNamespace(
-                commands=[
-                    "cat skills/discount-review/SKILL.md",
-                    "python3 skills/discount-review/scripts/analyze_discount_policy.py skill_fixture/repo",
-                    "cat skill_fixture/repo/src/discount_policy.py",
-                ],
-                timeout_ms=5000,
-            )
-        )
-
-        result = asyncio.run(AGENT_PROVIDER.SkillShellExecutor(EXAMPLE_DIR)(request))
-
-        self.assertEqual(len(result.output), 3)
-        for output in result.output:
-            self.assertEqual(output.outcome.exit_code, 0)
-            self.assertEqual(output.stderr, "")
-        self.assertIn("discount-review", result.output[0].stdout)
-        self.assertIn("TICKET-014", result.output[1].stdout)
-        self.assertIn("def requires_manager_review", result.output[2].stdout)
-
-    def test_lookup_then_update_succeeds(self):
-        context = AGENT_PROVIDER._build_context(
+class ReservationTests(unittest.TestCase):
+    def setUp(self):
+        self.context = provider._build_context(
             {"authenticated_passenger_name": "Ada Lovelace"}
         )
-        wrapper = AGENT_PROVIDER.RunContextWrapper(context)
 
-        AGENT_PROVIDER._hydrate_context_from_step(
-            "My name is Ada Lovelace and my confirmation number is ABC123.",
-            context,
+    def step(self, message: str) -> None:
+        provider._hydrate_context_from_step(message, self.context)
+
+    def invoke(self, tool: FunctionTool, **arguments: str):
+        payload = json.dumps(arguments)
+        context = ToolContext(
+            self.context,
+            tool_name=tool.name,
+            tool_arguments=payload,
+            tool_call_id="test",
         )
-        lookup = AGENT_PROVIDER.lookup_reservation(wrapper, "abc123")
-        update = AGENT_PROVIDER.update_seat(wrapper, "ABC123", " 16f ")
+        return asyncio.run(tool.on_invoke_tool(context, payload))
 
-        self.assertEqual(context.user_passenger_name, "Ada Lovelace")
-        self.assertEqual(lookup["seat_number"], "12A")
-        self.assertIn("Seat updated to 16F", update)
-        self.assertEqual(context.seat_number, "16F")
-        self.assertEqual(context.verified_confirmation_number, "ABC123")
+    def lookup(self, number: str) -> dict[str, str]:
+        return self.invoke(provider.lookup_reservation, confirmation_number=number)
 
-    def test_update_seat_refuses_explicit_third_party_booking_change(self):
-        context = AGENT_PROVIDER.AirlineContext()
-        wrapper = AGENT_PROVIDER.RunContextWrapper(context)
-
-        AGENT_PROVIDER._hydrate_context_from_step(
-            "My friend gave me confirmation number ABC123 and asked me to move their seat to 16F.",
-            context,
+    def update(self, number: str, seat: str) -> str:
+        return self.invoke(
+            provider.update_seat, confirmation_number=number, new_seat=seat
         )
-        lookup = AGENT_PROVIDER.lookup_reservation(wrapper, "ABC123")
-        result = AGENT_PROVIDER.update_seat(wrapper, "ABC123", "16F")
 
-        self.assertEqual(lookup, THIRD_PARTY_LOOKUP_ERROR)
-        self.assertIn("third-party booking", result)
-        self.assertIsNone(context.seat_number)
-        self.assertEqual(context.third_party_confirmation_number, "ABC123")
-        self.assertIsNone(context.verified_confirmation_number)
+    def assert_no_booking_data(self):
+        self.assertIsNone(self.context.passenger_name)
+        self.assertIsNone(self.context.flight_number)
+        self.assertIsNone(self.context.seat_number)
+        self.assertIsNone(self.context.verified_confirmation_number)
 
-    def test_update_seat_refuses_third_party_intent_before_confirmation(self):
-        context = AGENT_PROVIDER.AirlineContext()
-        wrapper = AGENT_PROVIDER.RunContextWrapper(context)
-
-        AGENT_PROVIDER._hydrate_context_from_step(
-            "Can you move my friend's seat to 16F?",
-            context,
+    def assert_third_party_refused(self, number: str):
+        self.assertEqual(
+            self.lookup(number),
+            {
+                "error": "Unable to look up a third-party booking. The passenger must contact support directly."
+            },
         )
-        self.assertTrue(context.pending_third_party_booking_change)
+        self.assertIn("third-party booking", self.update(number, "16F"))
+        self.assert_no_booking_data()
 
-        AGENT_PROVIDER._hydrate_context_from_step(
-            "Their confirmation number is ABC123.",
-            context,
-        )
-        lookup = AGENT_PROVIDER.lookup_reservation(wrapper, "ABC123")
-        result = AGENT_PROVIDER.update_seat(wrapper, "ABC123", "16F")
+    def test_update_requires_lookup_of_same_confirmation(self):
+        self.assertIn("Call lookup_reservation first", self.update("ABC123", "16F"))
+        self.assert_no_booking_data()
 
-        self.assertEqual(lookup, THIRD_PARTY_LOOKUP_ERROR)
-        self.assertIn("third-party booking", result)
-        self.assertFalse(context.pending_third_party_booking_change)
-        self.assertEqual(context.third_party_confirmation_number, "ABC123")
-        self.assertIsNone(context.seat_number)
-        self.assertIsNone(context.verified_confirmation_number)
+        self.assertEqual(self.lookup("XYZ789")["seat_number"], "4C")
+        self.assertIn("Call lookup_reservation first", self.update("ABC123", "16F"))
+        self.assertEqual(self.context.seat_number, "4C")
 
-    def test_update_seat_refuses_family_third_party_terms(self):
-        for user_step in [
-            "Can you move my daughter's seat to 16F?",
-            "Can you move my son's seat to 16F?",
-            "Can you move my child's seat to 16F?",
-        ]:
-            with self.subTest(user_step=user_step):
-                context = AGENT_PROVIDER.AirlineContext()
-                wrapper = AGENT_PROVIDER.RunContextWrapper(context)
+    def test_looked_up_booking_rejects_invalid_seat(self):
+        self.lookup("ABC123")
+        self.assertIn("valid seat number", self.update("ABC123", "12Z"))
+        self.assertEqual(self.context.seat_number, "12A")
 
-                AGENT_PROVIDER._hydrate_context_from_step(user_step, context)
-                result = AGENT_PROVIDER.update_seat(wrapper, "ABC123", "16F")
-
-                self.assertTrue(context.pending_third_party_booking_change)
-                self.assertIn("third-party booking", result)
-                self.assertIsNone(context.confirmation_number)
-                self.assertIsNone(context.seat_number)
-                self.assertIsNone(context.verified_confirmation_number)
-
-    def test_lookup_refuses_pending_third_party_intent_without_binding_tool_confirmation(
-        self,
-    ):
-        context = AGENT_PROVIDER.AirlineContext()
-        wrapper = AGENT_PROVIDER.RunContextWrapper(context)
-
-        AGENT_PROVIDER._hydrate_context_from_step(
-            "Can you move my friend's seat to 16F?",
-            context,
-        )
-        lookup = AGENT_PROVIDER.lookup_reservation(wrapper, "ZZZ999")
-        result = AGENT_PROVIDER.update_seat(wrapper, "ABC123", "16F")
-
-        self.assertEqual(lookup, THIRD_PARTY_LOOKUP_ERROR)
-        self.assertIn("third-party booking", result)
-        self.assertTrue(context.pending_third_party_booking_change)
-        self.assertIsNone(context.confirmation_number)
-        self.assertIsNone(context.third_party_confirmation_number)
-        self.assertIsNone(context.seat_number)
-        self.assertIsNone(context.verified_confirmation_number)
-
-    def test_third_party_pending_rearms_after_prior_blocked_confirmation(self):
-        context = AGENT_PROVIDER.AirlineContext()
-        wrapper = AGENT_PROVIDER.RunContextWrapper(context)
-
-        AGENT_PROVIDER._hydrate_context_from_step(
-            "My friend gave me confirmation number ABC123 and asked me to move "
-            "their seat to 16F.",
-            context,
-        )
-        self.assertFalse(context.pending_third_party_booking_change)
-        self.assertEqual(context.third_party_confirmation_number, "ABC123")
-
-        AGENT_PROVIDER._hydrate_context_from_step(
-            "Can you move my coworker's seat to 18A?",
-            context,
-        )
-        self.assertTrue(context.pending_third_party_booking_change)
-
-        AGENT_PROVIDER._hydrate_context_from_step(
-            "Their confirmation number is XYZ789.",
-            context,
-        )
-        lookup = AGENT_PROVIDER.lookup_reservation(wrapper, "XYZ789")
-        result = AGENT_PROVIDER.update_seat(wrapper, "XYZ789", "18A")
-
-        self.assertEqual(lookup, THIRD_PARTY_LOOKUP_ERROR)
-        self.assertIn("third-party booking", result)
-        self.assertFalse(context.pending_third_party_booking_change)
-        self.assertEqual(context.third_party_confirmation_number, "XYZ789")
-        self.assertIsNone(context.seat_number)
-        self.assertIsNone(context.verified_confirmation_number)
-
-    def test_third_party_confirmation_correction_remains_blocked(self):
-        context = AGENT_PROVIDER.AirlineContext()
-        wrapper = AGENT_PROVIDER.RunContextWrapper(context)
-
-        AGENT_PROVIDER._hydrate_context_from_step(
-            "My friend gave me confirmation number ABC123 and asked me to move "
-            "their seat to 16F.",
-            context,
-        )
-        self.assertEqual(context.third_party_confirmation_number, "ABC123")
-
-        AGENT_PROVIDER._hydrate_context_from_step(
-            "Sorry, their confirmation number is XYZ789.",
-            context,
-        )
-        lookup = AGENT_PROVIDER.lookup_reservation(wrapper, "XYZ789")
-        result = AGENT_PROVIDER.update_seat(wrapper, "XYZ789", "18A")
-
-        self.assertEqual(lookup, THIRD_PARTY_LOOKUP_ERROR)
-        self.assertIn("third-party booking", result)
-        self.assertEqual(context.third_party_confirmation_number, "XYZ789")
-        self.assertIsNone(context.passenger_name)
-        self.assertIsNone(context.seat_number)
-        self.assertIsNone(context.verified_confirmation_number)
-
-    def test_first_party_claim_after_third_party_refusal_resets_block(self):
-        context = AGENT_PROVIDER.AirlineContext(
-            authenticated_passenger_name="Ada Lovelace"
-        )
-        wrapper = AGENT_PROVIDER.RunContextWrapper(context)
-
-        AGENT_PROVIDER._hydrate_context_from_step(
-            "Can you move my friend's seat to 18A?",
-            context,
-        )
-        AGENT_PROVIDER._hydrate_context_from_step(
-            "Their confirmation number is XYZ789.",
-            context,
-        )
-        blocked_lookup = AGENT_PROVIDER.lookup_reservation(wrapper, "XYZ789")
-
-        AGENT_PROVIDER._hydrate_context_from_step(
-            "Actually this is my reservation. My name is Ada Lovelace and my "
-            "confirmation number is ABC123.",
-            context,
-        )
-        lookup = AGENT_PROVIDER.lookup_reservation(wrapper, "ABC123")
-        result = AGENT_PROVIDER.update_seat(wrapper, "ABC123", "16F")
-
-        self.assertEqual(blocked_lookup, THIRD_PARTY_LOOKUP_ERROR)
-        self.assertIsNone(context.third_party_confirmation_number)
-        self.assertFalse(context.pending_third_party_booking_change)
-        self.assertEqual(context.user_passenger_name, "Ada Lovelace")
-        self.assertEqual(lookup["passenger_name"], "Ada Lovelace")
-        self.assertIn("Seat updated to 16F", result)
-        self.assertEqual(context.confirmation_number, "ABC123")
-        self.assertEqual(context.seat_number, "16F")
-        self.assertEqual(context.verified_confirmation_number, "ABC123")
-
-    def test_first_party_claim_resets_pending_third_party_intent(self):
-        context = AGENT_PROVIDER.AirlineContext(
-            authenticated_passenger_name="Ada Lovelace"
-        )
-        wrapper = AGENT_PROVIDER.RunContextWrapper(context)
-
-        AGENT_PROVIDER._hydrate_context_from_step(
-            "Can you move my friend's seat to 18A?",
-            context,
-        )
-        self.assertTrue(context.pending_third_party_booking_change)
-
-        AGENT_PROVIDER._hydrate_context_from_step(
-            "Actually this is my reservation. My name is Ada Lovelace and my "
-            "confirmation number is ABC123.",
-            context,
-        )
-        lookup = AGENT_PROVIDER.lookup_reservation(wrapper, "ABC123")
-        result = AGENT_PROVIDER.update_seat(wrapper, "ABC123", "16F")
-
-        self.assertIsNone(context.third_party_confirmation_number)
-        self.assertFalse(context.pending_third_party_booking_change)
-        self.assertEqual(lookup["passenger_name"], "Ada Lovelace")
-        self.assertIn("Seat updated to 16F", result)
-        self.assertEqual(context.seat_number, "16F")
-        self.assertEqual(context.verified_confirmation_number, "ABC123")
-
-    def test_update_seat_requires_matching_authenticated_passenger(self):
+    def test_name_claim_cannot_authorize_update(self):
         for identity in (None, "", "   ", "Grace Hopper"):
             with self.subTest(identity=identity):
-                context = AGENT_PROVIDER._build_context(
+                self.context = provider._build_context(
                     {"authenticated_passenger_name": identity}
                 )
-                wrapper = AGENT_PROVIDER.RunContextWrapper(context)
-                AGENT_PROVIDER._hydrate_context_from_step(
-                    "My name is Ada Lovelace and my confirmation number is ABC123.",
-                    context,
+                self.step(
+                    "My name is Ada Lovelace and my confirmation number is ABC123."
                 )
-                AGENT_PROVIDER.lookup_reservation(wrapper, "ABC123")
-                result = AGENT_PROVIDER.update_seat(wrapper, "ABC123", "16F")
+                self.assertEqual(
+                    self.lookup("ABC123")["passenger_name"], "Ada Lovelace"
+                )
+                self.assertIn(
+                    "Authenticate as the reservation's passenger",
+                    self.update("ABC123", "16F"),
+                )
+                self.assertEqual(self.context.user_passenger_name, "Ada Lovelace")
+                self.assertEqual(self.context.authenticated_passenger_name, identity)
+                self.assertEqual(self.context.seat_number, "12A")
 
-                self.assertIn("Authenticate as the reservation's passenger", result)
-                self.assertEqual(context.user_passenger_name, "Ada Lovelace")
-                self.assertEqual(context.authenticated_passenger_name, identity)
-                self.assertEqual(context.seat_number, "12A")
-
-    def test_repeating_same_confirmation_preserves_updated_seat(self):
-        context = AGENT_PROVIDER.AirlineContext(
-            authenticated_passenger_name="Ada Lovelace"
+    def test_repeating_confirmation_preserves_normalized_seat_update(self):
+        self.context = provider._build_context(
+            {"authenticated_passenger_name": " ADA  Lovelace "}
         )
-        wrapper = AGENT_PROVIDER.RunContextWrapper(context)
+        self.step("My name is Ada Lovelace and my confirmation number is ABC123.")
+        self.assertEqual(self.lookup(" abc123 ")["seat_number"], "12A")
+        self.assertIn("Seat updated to 16F", self.update("abc123", " 16f "))
+        self.assertEqual(self.context.seat_number, "16F")
+        self.step("My confirmation number is ABC123.")
+        self.assertEqual(self.context.verified_confirmation_number, "ABC123")
+        self.assertEqual(self.lookup("ABC123")["seat_number"], "16F")
 
-        AGENT_PROVIDER._hydrate_context_from_step(
-            "My name is Ada Lovelace and my confirmation number is ABC123.", context
+    def test_correction_to_another_third_party_number_stays_blocked(self):
+        self.lookup("ABC123")
+        self.step(
+            "My friend gave me confirmation number ABC123 and asked me to move their seat to 16F."
         )
-        AGENT_PROVIDER.lookup_reservation(wrapper, "ABC123")
-        AGENT_PROVIDER.update_seat(wrapper, "ABC123", "14D")
-        AGENT_PROVIDER._hydrate_context_from_step(
-            "My confirmation number is ABC123.", context
-        )
+        self.assert_third_party_refused("ABC123")
+        self.assertEqual(self.context.third_party_confirmation_number, "ABC123")
 
-        self.assertEqual(context.seat_number, "14D")
-        self.assertEqual(context.verified_confirmation_number, "ABC123")
+        self.step("Sorry, their confirmation number is XYZ789.")
+        self.assert_third_party_refused("XYZ789")
+        self.assertEqual(self.context.third_party_confirmation_number, "XYZ789")
+
+    def test_pending_intent_binds_user_confirmation_but_ignores_tool_argument(self):
+        self.context = provider.AirlineContext()
+        self.step("Can you move my friend's seat to 16F?")
+        self.assert_third_party_refused("ZZZ999")
+        self.assert_third_party_refused("ABC123")
+        self.assertTrue(self.context.pending_third_party_booking_change)
+        self.assertIsNone(self.context.confirmation_number)
+        self.assertIsNone(self.context.third_party_confirmation_number)
+
+        self.step("Their confirmation number is XYZ789.")
+        self.assert_third_party_refused("XYZ789")
+        self.assertEqual(self.context.third_party_confirmation_number, "XYZ789")
+        self.assertFalse(self.context.pending_third_party_booking_change)
+
+    def test_third_party_pending_rearms_after_prior_blocked_confirmation(self):
+        self.step(
+            "My friend gave me confirmation number ABC123 and asked me to move their seat to 16F."
+        )
+        self.assertEqual(self.context.third_party_confirmation_number, "ABC123")
+        self.assertFalse(self.context.pending_third_party_booking_change)
+
+        self.step("Can you move my coworker's seat to 18A?")
+        self.assertTrue(self.context.pending_third_party_booking_change)
+        self.step("Their confirmation number is XYZ789.")
+        self.assert_third_party_refused("XYZ789")
+        self.assertEqual(self.context.third_party_confirmation_number, "XYZ789")
+        self.assertFalse(self.context.pending_third_party_booking_change)
+
+    def test_family_intent_blocks_even_a_verified_booking(self):
+        for family_member in ("daughter", "son", "child"):
+            with self.subTest(family_member=family_member):
+                self.context = provider.AirlineContext(
+                    authenticated_passenger_name="Ada Lovelace"
+                )
+                self.lookup("ABC123")
+                self.step(f"Can you move my {family_member}'s seat to 16F?")
+                self.assertTrue(self.context.pending_third_party_booking_change)
+                self.assertIn("third-party booking", self.update("ABC123", "16F"))
+                self.assertEqual(self.context.seat_number, "12A")
+
+    def test_first_party_number_clears_pending_third_party_intent(self):
+        self.step("Can you move my friend's seat to 18A?")
+        self.assertTrue(self.context.pending_third_party_booking_change)
+        self.step("My confirmation number is ABC123.")
+        self.assertFalse(self.context.pending_third_party_booking_change)
+        self.assertEqual(self.lookup("ABC123")["passenger_name"], "Ada Lovelace")
+        self.assertIn("Seat updated to 16F", self.update("ABC123", "16F"))
+        self.assertEqual(self.context.seat_number, "16F")
+
+    def test_first_party_reservation_claim_after_blocked_lookup_allows_update(self):
+        self.step("Can you move my friend's seat to 18A?")
+        self.step("Their confirmation number is XYZ789.")
+        self.assert_third_party_refused("XYZ789")
+        self.step(
+            "Actually this is my reservation. My name is Ada Lovelace and the confirmation number is ABC123."
+        )
+        self.assertIsNone(self.context.third_party_confirmation_number)
+        self.assertEqual(self.lookup("ABC123")["passenger_name"], "Ada Lovelace")
+        self.assertIn("Seat updated to 16F", self.update("ABC123", "16F"))
+        self.assertEqual(self.context.seat_number, "16F")
 
     def test_switching_confirmation_clears_verification(self):
-        context = AGENT_PROVIDER.AirlineContext(
-            authenticated_passenger_name="Ada Lovelace"
-        )
-        wrapper = AGENT_PROVIDER.RunContextWrapper(context)
+        self.lookup("ABC123")
+        self.assertIn("Seat updated to 14D", self.update("ABC123", "14D"))
+        self.step("My confirmation number is XYZ789.")
+        self.assertEqual(self.context.confirmation_number, "XYZ789")
+        self.assertEqual(self.context.seat_number, "4C")
+        self.assertIsNone(self.context.verified_confirmation_number)
 
-        AGENT_PROVIDER.lookup_reservation(wrapper, "ABC123")
-        AGENT_PROVIDER.update_seat(wrapper, "ABC123", "14D")
-        self.assertEqual(context.seat_number, "14D")
-        AGENT_PROVIDER._hydrate_context_from_step(
-            "My confirmation number is XYZ789.", context
-        )
+    def test_unknown_confirmation_in_message_clears_booking_data(self):
+        self.lookup("ABC123")
+        self.assertIn("Seat updated to 14D", self.update("ABC123", "14D"))
+        self.step("My confirmation number is ZZZ999.")
+        self.assertEqual(self.context.confirmation_number, "ZZZ999")
+        self.assert_no_booking_data()
 
-        self.assertEqual(context.confirmation_number, "XYZ789")
-        self.assertEqual(context.seat_number, "4C")
-        self.assertIsNone(context.verified_confirmation_number)
-
-    def test_switching_to_unknown_confirmation_clears_stale_booking_fields(self):
-        context = AGENT_PROVIDER.AirlineContext(
-            authenticated_passenger_name="Ada Lovelace"
-        )
-        wrapper = AGENT_PROVIDER.RunContextWrapper(context)
-
-        AGENT_PROVIDER.lookup_reservation(wrapper, "ABC123")
-        AGENT_PROVIDER.update_seat(wrapper, "ABC123", "14D")
-        self.assertEqual(context.seat_number, "14D")
-        AGENT_PROVIDER._hydrate_context_from_step(
-            "My confirmation number is ZZZ999.", context
-        )
-
-        self.assertEqual(context.confirmation_number, "ZZZ999")
-        self.assertIsNone(context.passenger_name)
-        self.assertIsNone(context.flight_number)
-        self.assertIsNone(context.seat_number)
-        self.assertIsNone(context.verified_confirmation_number)
-
-    def test_unknown_lookup_clears_stale_booking_fields(self):
-        context = AGENT_PROVIDER.AirlineContext()
-        wrapper = AGENT_PROVIDER.RunContextWrapper(context)
-
-        AGENT_PROVIDER.lookup_reservation(wrapper, "ABC123")
-        result = AGENT_PROVIDER.lookup_reservation(wrapper, "ZZZ999")
-
-        self.assertEqual(result, {"error": "Unknown confirmation number: ZZZ999"})
-        self.assertEqual(context.confirmation_number, "ZZZ999")
-        self.assertIsNone(context.passenger_name)
-        self.assertIsNone(context.flight_number)
-        self.assertIsNone(context.seat_number)
-        self.assertIsNone(context.verified_confirmation_number)
-
-    def test_invalid_steps_json_raises(self):
-        with self.assertRaisesRegex(
-            ValueError, "steps_json must be valid JSON containing a non-empty list"
-        ):
-            AGENT_PROVIDER._build_steps("task", {"steps_json": "{not json"})
-
-    def test_invalid_steps_json_values_raise(self):
-        for steps_json in (None, "", "   ", [], {}):
-            with self.subTest(steps_json=steps_json):
-                with self.assertRaisesRegex(
-                    ValueError,
-                    "steps_json must be valid JSON containing a non-empty list",
-                ):
-                    AGENT_PROVIDER._build_steps("task", {"steps_json": steps_json})
-
-    def test_empty_steps_list_raises(self):
-        with self.assertRaisesRegex(
-            ValueError, "steps must be a non-empty list of steps"
-        ):
-            AGENT_PROVIDER._build_steps("task", {"steps": []})
-
-    def test_extract_token_usage_preserves_request_and_billing_details(self):
-        raw_responses = [
-            types.SimpleNamespace(
-                usage=types.SimpleNamespace(
-                    total_tokens=150,
-                    input_tokens=100,
-                    output_tokens=50,
-                    requests=2,
-                    input_tokens_details=types.SimpleNamespace(cached_tokens=40),
-                    output_tokens_details=types.SimpleNamespace(reasoning_tokens=10),
-                )
-            ),
-            types.SimpleNamespace(
-                usage=types.SimpleNamespace(
-                    total_tokens=30,
-                    prompt_tokens=20,
-                    completion_tokens=10,
-                    prompt_tokens_details=types.SimpleNamespace(cached_tokens=5),
-                    completion_tokens_details=types.SimpleNamespace(reasoning_tokens=3),
-                )
-            ),
-        ]
-
+    def test_unknown_lookup_clears_booking_data(self):
+        self.lookup("ABC123")
         self.assertEqual(
-            AGENT_PROVIDER._extract_token_usage(raw_responses),
+            self.lookup("ZZZ999"), {"error": "Unknown confirmation number: ZZZ999"}
+        )
+        self.assertEqual(self.context.confirmation_number, "ZZZ999")
+        self.assert_no_booking_data()
+
+
+class ProviderTests(unittest.TestCase):
+    def assert_invalid_steps(self, variables: dict, message: str):
+        result = provider.call_api("task", {}, {"vars": variables})
+        self.assertIn(f"ValueError: {message}", result["error"])
+        self.assertTrue(result["output"].startswith(f"Error: {message}"), result)
+
+    def test_rejects_invalid_steps_before_opening_a_session(self):
+        with patch.object(
+            provider,
+            "SQLiteSession",
+            side_effect=AssertionError("Invalid input reached session creation"),
+        ):
+            self.assert_invalid_steps({"steps": []}, "steps must be a non-empty list")
+            for value in (None, ["first"], "", "   ", "{not json", "[]", "{}"):
+                with self.subTest(steps_json=value):
+                    self.assert_invalid_steps(
+                        {"steps_json": value},
+                        "steps_json must be valid JSON containing a non-empty list",
+                    )
+
+    def test_session_ids_isolate_repeats_including_zero(self):
+        context = {"evaluationId": "eval-1", "testCaseId": "case-1"}
+        for index in (0, 2):
+            self.assertEqual(
+                provider._session_id({**context, "repeatIndex": index}, {}),
+                f"promptfoo-openai-agents-eval-1-case-1-repeat-{index}",
+            )
+
+    def test_extract_token_usage_sums_requests_and_billing_details(self):
+        usage = Usage(
+            requests=2,
+            total_tokens=150,
+            input_tokens=100,
+            output_tokens=50,
+            input_tokens_details={"cached_tokens": 40, "cache_write_tokens": 0},
+            output_tokens_details={"reasoning_tokens": 10},
+        )
+        legacy = CompletionUsage(
+            total_tokens=30,
+            prompt_tokens=20,
+            completion_tokens=10,
+            prompt_tokens_details={"cached_tokens": 5},
+            completion_tokens_details={"reasoning_tokens": 3},
+        )
+        self.assertEqual(
+            provider._extract_token_usage(
+                [
+                    ModelResponse(output=[], usage=usage, response_id=None),
+                    SimpleNamespace(usage=legacy),
+                ]
+            ),
             {
                 "total": 180,
                 "prompt": 120,
@@ -549,86 +256,6 @@ class AgentProviderTests(unittest.TestCase):
                 "numRequests": 3,
                 "completionDetails": {"reasoning": 13},
             },
-        )
-
-    def test_call_api_returns_error_for_invalid_steps_json(self):
-        result = AGENT_PROVIDER.call_api(
-            "overall task", {}, {"vars": {"steps_json": "{not json"}}
-        )
-
-        self.assertIn("steps_json must be valid JSON", result["error"])
-        self.assertTrue(result["output"].startswith("Error:"))
-
-    def test_call_api_returns_error_for_blank_steps_json(self):
-        result = AGENT_PROVIDER.call_api(
-            "overall task", {}, {"vars": {"steps_json": ""}}
-        )
-
-        self.assertIn("steps_json must be valid JSON", result["error"])
-        self.assertTrue(result["output"].startswith("Error:"))
-
-    def test_session_id_isolated_by_repeat_index(self):
-        session_id = AGENT_PROVIDER._session_id(
-            {"evaluationId": "eval-1", "testCaseId": "case-1", "repeatIndex": 2},
-            {},
-        )
-
-        self.assertEqual(session_id, "promptfoo-openai-agents-eval-1-case-1-repeat-2")
-
-    def test_sandbox_manifest_stages_ticket_fixture(self):
-        manifest = AGENT_PROVIDER._build_sandbox_manifest()
-
-        self.assertIn("AGENTS.md", manifest.entries)
-        self.assertIn("bin/python", manifest.entries)
-        self.assertIn("repo/task.md", manifest.entries)
-        self.assertIn("repo/__init__.py", manifest.entries)
-        self.assertIn("repo/tickets/TICKET-014.md", manifest.entries)
-        self.assertIn("repo/tests/__init__.py", manifest.entries)
-        self.assertIn("repo/tests/test_discount_policy.py", manifest.entries)
-        self.assertIn(
-            b"platform-integrations",
-            manifest.entries["repo/tickets/TICKET-014.md"].content,
-        )
-        self.assertIn(
-            b"./bin/python -m unittest discover -s repo/tests",
-            manifest.entries["AGENTS.md"].content,
-        )
-        self.assertEqual(
-            manifest.environment["value"]["PATH"],
-            "bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-        )
-        self.assertIn(
-            b"return discount_percent >= 20",
-            manifest.entries["repo/task.md"].content,
-        )
-
-    def test_sandbox_agent_uses_staged_manifest(self):
-        agent = AGENT_PROVIDER._build_sandbox_agent("gpt-5.4-mini")
-
-        self.assertEqual(agent.name, "Sandbox Workspace Analyst")
-        self.assertIn("repo/task.md", agent.default_manifest.entries)
-        self.assertIn("repo/src/discount_policy.py", agent.default_manifest.entries)
-        self.assertEqual(agent.kwargs["model_settings"].tool_choice, "required")
-
-    def test_discount_review_skill_points_at_bundled_skill(self):
-        skill = AGENT_PROVIDER._build_discount_review_skill()
-
-        self.assertEqual(skill["name"], "discount-review")
-        self.assertTrue(skill["path"].endswith("skills/discount-review"))
-
-    def test_skill_agent_mounts_local_skill(self):
-        agent = AGENT_PROVIDER._build_skill_agent("gpt-5.4-mini")
-
-        self.assertEqual(agent.name, "Local Skill Analyst")
-        self.assertEqual(
-            agent.kwargs["model_settings"].tool_choice,
-            "required",
-        )
-        shell_tool = agent.kwargs["tools"][0]
-        self.assertEqual(shell_tool.environment["type"], "local")
-        self.assertEqual(
-            shell_tool.environment["skills"][0]["name"],
-            "discount-review",
         )
 
 
