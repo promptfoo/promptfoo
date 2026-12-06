@@ -18,6 +18,8 @@ import { clearCache, disableCache, enableCache, getCache, isCacheEnabled } from 
 import cliState from '../../src/cliState';
 import { getDirectory, importModule } from '../../src/esm';
 import logger from '../../src/logger';
+import { runDbMigrations } from '../../src/migrate';
+import Eval from '../../src/models/eval';
 import {
   type ClaudeCodeOptions,
   ClaudeCodeSDKProvider,
@@ -26,7 +28,7 @@ import {
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import * as genaiTracer from '../../src/tracing/genaiTracer';
-import * as traceStore from '../../src/tracing/store';
+import { getTraceStore } from '../../src/tracing/store';
 import { registerTracerProvider } from '../../src/tracing/tracerProvider';
 import { checkProviderApiKeys } from '../../src/util/provider';
 import { createAnthropicEnvOptions, createOtlpOptions } from '../factories/literalFixtures';
@@ -342,52 +344,6 @@ const createFirstOptionQuestionOptions = () => ({
   env: { ANTHROPIC_API_KEY: 'test-api-key' },
 });
 
-const createReadToolUse = () => ({
-  type: 'tool_use' as const,
-  id: 'tool-1',
-  name: 'Read',
-  input: { file_path: '/test/file.ts' },
-});
-
-const createReadToolResultMessage = () => ({
-  type: 'user' as const,
-  message: {
-    role: 'user' as const,
-    content: [
-      {
-        type: 'tool_result' as const,
-        tool_use_id: 'tool-1',
-        content: 'file contents here',
-        is_error: false,
-      },
-    ],
-  },
-  session_id: 'test-session',
-});
-
-const createTracedClaudeOptions = () => ({
-  env: { ANTHROPIC_API_KEY: 'test-api-key' },
-  config: { deep_tracing: true },
-});
-
-const createMinimalModelUsage = () => ({
-  inputTokens: 1,
-  outputTokens: 1,
-  cacheReadInputTokens: 0,
-  cacheCreationInputTokens: 0,
-  webSearchRequests: 0,
-  costUSD: 0,
-  contextWindow: 200000,
-  maxOutputTokens: 8192,
-});
-
-const createGlobToolUse = () => ({
-  type: 'tool_use' as const,
-  id: 'sub-1',
-  name: 'Glob',
-  input: { pattern: '**/*.ts' },
-});
-
 const createForwardSubagentTextOptions = () => ({
   config: { forward_subagent_text: true },
   env: { ANTHROPIC_API_KEY: 'test-api-key' },
@@ -397,10 +353,6 @@ const createCachedMcpOptions = () => ({
   config: { cache_mcp: true },
   env: { ANTHROPIC_API_KEY: 'test-api-key' },
 });
-
-type MockUsage = NonNullableUsage & {
-  output_tokens_details?: { thinking_tokens: number } | null;
-};
 
 const createMockUsage = (input = 0, output = 0): MockUsage => ({
   input_tokens: input,
@@ -428,36 +380,6 @@ const createMockUsage = (input = 0, output = 0): MockUsage => ({
   output_tokens_details: { thinking_tokens: 0 },
 });
 
-const createMockBetaMessage = (
-  content: Array<{ type: string; id?: string; name?: string; input?: unknown; text?: string }>,
-) => ({
-  id: 'msg_mock',
-  container: null,
-  content: content as any,
-  context_management: null,
-  diagnostics: null,
-  model: 'claude-sonnet-4-20250514' as const,
-  role: 'assistant' as const,
-  stop_details: null,
-  stop_reason: 'tool_use' as const,
-  stop_sequence: null,
-  type: 'message' as const,
-  usage: {
-    input_tokens: 0,
-    output_tokens: 0,
-    cache_creation_input_tokens: null,
-    cache_read_input_tokens: null,
-    cache_creation: null,
-    fallback_credit: null,
-    inference_geo: null,
-    iterations: null,
-    server_tool_use: null,
-    service_tier: 'standard' as const,
-    speed: 'standard' as const,
-    output_tokens_details: null,
-  },
-});
-
 const createMockResponse = (
   result: string,
   usage?: Partial<MockUsage>,
@@ -480,6 +402,10 @@ const createMockResponse = (
     permission_denials: [],
     ...(terminalReason === undefined ? {} : { terminal_reason: terminalReason }),
   });
+};
+
+type MockUsage = NonNullableUsage & {
+  output_tokens_details?: { thinking_tokens: number } | null;
 };
 
 describe('ClaudeCodeSDKProvider', () => {
@@ -5035,218 +4961,182 @@ describe('ClaudeCodeSDKProvider', () => {
     });
 
     describe('GenAI tracing', () => {
-      function installTracerSpy() {
-        const startSpan = vi.fn();
-        const emittedSpans: Array<{
-          name: string;
-          options: any;
-          attrs: Record<string, any>;
-          status?: { code: number };
-          endedAt?: number;
-        }> = [];
-        startSpan.mockImplementation((name: string, options: any = {}) => {
-          const attrs: Record<string, any> = { ...(options.attributes ?? {}) };
-          const entry: (typeof emittedSpans)[number] = { name, options, attrs };
-          emittedSpans.push(entry);
-          return {
-            setAttribute: (k: string, v: unknown) => {
-              attrs[k] = v;
-            },
-            setStatus: (status: { code: number }) => {
-              entry.status = status;
-            },
-            end: (endedAt?: number) => {
-              entry.endedAt = endedAt;
-            },
-          };
-        });
-        vi.spyOn(genaiTracer, 'getGenAITracer').mockReturnValue({ startSpan } as any);
-        return { startSpan, emittedSpans };
-      }
+      const createReadToolUse = () => toolUse('tool-1', 'Read', { file_path: '/test/file.ts' });
+      const createReadToolResultMessage = () =>
+        user([toolResult('tool-1', 'file contents here', false)]);
 
       it('emits a child span per completed tool call with tool.* attributes', async () => {
-        const { emittedSpans } = installTracerSpy();
+        const spans = recordSpans();
 
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'assistant',
-              parent_tool_use_id: null,
-              message: createMockBetaMessage([createReadToolUse()]),
-              session_id: 'test-session',
-            },
-            createReadToolResultMessage(),
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'test-session',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'ok',
-              usage: createMockUsage(10, 20),
-              total_cost_usd: 0.001,
-              duration_ms: 500,
-              duration_api_ms: 400,
-              is_error: false,
-              num_turns: 1,
-              permission_denials: [],
-            },
-          ]),
-        );
+        const start = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+        mockQuery.mockImplementation(async function* () {
+          yield assistant([createReadToolUse()]);
+          clock.mockReturnValue(start + 250);
+          yield createReadToolResultMessage();
+          yield success('ok');
+        });
+        await makeProvider().callApi('prompt');
 
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        await provider.callApi('prompt');
-
-        const toolSpan = emittedSpans.find((s) => s.name === 'tool Read');
+        const toolSpan = spans().find((s) => s.name === 'tool Read');
         expect(toolSpan).toBeDefined();
-        expect(toolSpan!.attrs['gen_ai.operation.name']).toBe('execute_tool');
-        expect(toolSpan!.attrs['gen_ai.tool.call.id']).toBe('tool-1');
-        expect(toolSpan!.attrs['gen_ai.tool.name']).toBe('Read');
-        expect(toolSpan!.attrs['tool.name']).toBe('Read');
-        expect(toolSpan!.attrs['tool.is_error']).toBe(false);
-        expect(toolSpan!.attrs['tool.input']).toContain('/test/file.ts');
-        expect(toolSpan!.attrs['tool.output']).toContain('file contents here');
-        expect(typeof toolSpan!.options.startTime).toBe('number');
-        expect(typeof toolSpan!.endedAt).toBe('number');
-        expect(toolSpan!.endedAt! >= toolSpan!.options.startTime).toBe(true);
+        expect(toolSpan!.attributes['gen_ai.operation.name']).toBe('execute_tool');
+        expect(toolSpan!.attributes['gen_ai.tool.call.id']).toBe('tool-1');
+        expect(toolSpan!.attributes['gen_ai.tool.name']).toBe('Read');
+        expect(toolSpan!.attributes['tool.name']).toBe('Read');
+        expect(toolSpan!.attributes['tool.is_error']).toBe(false);
+        expect(toolSpan!.attributes['tool.input']).toContain('/test/file.ts');
+        expect(toolSpan!.attributes['tool.output']).toContain('file contents here');
+        expect(toolSpan!.duration).toEqual([0, 250_000_000]);
+        const parent = spans().find((s) => s.name === 'invoke_agent Claude Code');
+        expect(toolSpan!.parentSpanContext?.spanId).toBe(parent!.spanContext().spanId);
         expect(toolSpan!.status?.code).toBe(1); // SpanStatusCode.OK
       });
 
-      const traceparent = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01';
-      const nativeChildSpan = { spanId: 'native-claude-span', parentSpanId: 'b7ad6b7169203331' };
-      const readToolTurn = {
-        type: 'assistant' as const,
-        parent_tool_use_id: null,
-        message: createMockBetaMessage([createReadToolUse()]),
-        session_id: 'test-session',
+      const synthetic = ['gen_ai.turn 1', 'tool Read'];
+      const externalEndpoint = 'https://collector.example.com';
+      const tracing = { enabled: true, otlp: { http: { enabled: true, ...createOtlpOptions() } } };
+      const evaluatorParent = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01';
+      type ExportScenario = {
+        useEvaluator?: boolean;
+        missingResult?: boolean;
+        incompleteTool?: boolean;
+        absent?: boolean;
+        active?: boolean;
+        lease?: boolean;
+        sibling?: boolean;
+        env?: Record<string, string>;
       };
 
-      function mockStoredSpans(spans: (typeof nativeChildSpan)[]) {
-        const getTrace = vi.fn().mockResolvedValue({ spans });
-        vi.spyOn(traceStore, 'getTraceStore').mockReturnValue({
-          getTrace,
-        } as unknown as ReturnType<typeof traceStore.getTraceStore>);
-        return getTrace;
-      }
-
-      function callWithLocalTraceReceiver(parent?: string) {
-        cliState.setActiveOtlpReceiver(createOtlpOptions());
-        const provider = makeProvider({
-          deep_tracing: true,
-          env: {
-            OTEL_TRACES_EXPORT_INTERVAL: '1',
-            OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: '1',
-          },
-        });
-        return cliState.withRequestTracingConfig(
-          { enabled: true, otlp: { http: { enabled: true, port: 4318 } } },
-          () =>
-            provider.callApi('prompt', {
-              traceparent: parent,
-              prompt: { raw: 'prompt', label: 'prompt' },
-              vars: {},
-            }),
-        );
-      }
-
-      it.each([
-        {
-          description:
-            'suppresses synthetic duplicates when native spans reach the active receiver',
-          configureReceiver: true,
-          activateReceiver: true,
-          expectSyntheticSpans: false,
-        },
-        {
-          description: 'preserves synthetic spans when no receiver is configured',
-          configureReceiver: false,
-          activateReceiver: false,
-          expectSyntheticSpans: true,
-        },
-        {
-          description: 'preserves synthetic spans when another evaluation owns the receiver',
-          configureReceiver: false,
-          activateReceiver: true,
-          expectSyntheticSpans: true,
-        },
-        {
-          description: 'preserves synthetic spans when the configured receiver failed to start',
-          configureReceiver: true,
-          activateReceiver: false,
-          expectSyntheticSpans: true,
-        },
-        {
-          description:
-            'preserves synthetic spans when native telemetry targets an external collector',
-          configureReceiver: true,
-          activateReceiver: true,
-          collector: 'https://collector.example.com',
-          expectSyntheticSpans: true,
-        },
-        {
-          description: 'preserves synthetic spans when the receiver rejects the explicit protocol',
-          configureReceiver: true,
-          activateReceiver: true,
-          protocol: 'http/protobuf',
-          expectSyntheticSpans: true,
-        },
+      it.each<[string, ExportScenario, string[]]>([
+        ['with a native child at the active receiver', {}, []],
+        ['with a valid evaluator parent behind an invalid active span', { useEvaluator: true }, []],
+        ['with native spans and a missing result', { missingResult: true }, []],
+        [
+          'with native spans and an unfinished tool',
+          { missingResult: true, incompleteTool: true },
+          [],
+        ],
+        [
+          'without native spans or a final result',
+          { missingResult: true, absent: true },
+          synthetic,
+        ],
+        [
+          'without native spans or a tool result',
+          { missingResult: true, absent: true, incompleteTool: true },
+          synthetic,
+        ],
+        ['with a native sibling instead of a child', { sibling: true }, synthetic],
+        ['when the receiver failed to start', { active: false }, synthetic],
+        ['when another evaluation owns the receiver', { lease: false }, synthetic],
+        [
+          'with an external collector',
+          { env: { OTEL_EXPORTER_OTLP_ENDPOINT: externalEndpoint } },
+          synthetic,
+        ],
+        [
+          'with a trace-specific collector',
+          { env: { OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: externalEndpoint } },
+          synthetic,
+        ],
+        [
+          'with an unsupported protocol',
+          { env: { OTEL_EXPORTER_OTLP_PROTOCOL: 'http/protobuf' } },
+          synthetic,
+        ],
+        [
+          'with a trace-specific protocol',
+          { env: { OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: 'http/protobuf' } },
+          synthetic,
+        ],
       ])(
-        '$description',
-        async ({
-          configureReceiver,
-          activateReceiver,
-          collector,
-          protocol,
-          expectSyntheticSpans,
-        }) => {
-          const { emittedSpans } = installTracerSpy();
-          vi.spyOn(genaiTracer, 'getTraceparent').mockReturnValue(traceparent);
-          mockStoredSpans([nativeChildSpan]);
-          mockQuery.mockReturnValue(
-            createMockQuery([
-              readToolTurn,
-              createReadToolResultMessage(),
-              (await createMockResponse('ok').next()).value as SDKMessage,
-            ]),
-          );
-
-          const provider = new ClaudeCodeSDKProvider({
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-            config: {
-              deep_tracing: true,
-              ...(collector || protocol
-                ? {
-                    env: {
-                      ...(collector ? { OTEL_EXPORTER_OTLP_ENDPOINT: collector } : {}),
-                      ...(protocol ? { OTEL_EXPORTER_OTLP_PROTOCOL: protocol } : {}),
-                    },
-                  }
-                : {}),
-            },
+        'selects synthetic spans %s',
+        async (_, {
+          active = true,
+          lease = true,
+          sibling,
+          env,
+          useEvaluator,
+          missingResult,
+          incompleteTool,
+          absent,
+        }, expected) => {
+          const spans = recordSpans();
+          const warn = vi.spyOn(logger, 'warn');
+          await runDbMigrations();
+          const evaluation = await Eval.create({}, []);
+          const store = getTraceStore();
+          const lookup = vi.spyOn(store, 'getTrace');
+          if (useEvaluator) {
+            vi.spyOn(genaiTracer, 'getTraceparent').mockReturnValue(
+              '00-0af7651916cd43dd8448eb211c80319c-0000000000000000-01',
+            );
+          }
+          mockQuery.mockImplementation(async function* ({ options }) {
+            const [, traceId, parentSpanId] = options.env.TRACEPARENT.split('-');
+            await store.createTrace({ traceId, evaluationId: evaluation.id, testCaseId: 'case' });
+            if (!absent) {
+              await store.addSpans(traceId, [
+                {
+                  spanId: 'native',
+                  name: 'native',
+                  startTime: 123,
+                  parentSpanId: sibling ? 'another-provider' : parentSpanId,
+                },
+              ]);
+            }
+            yield assistant([createReadToolUse()]);
+            if (!incompleteTool) {
+              yield createReadToolResultMessage();
+            }
+            if (!missingResult) {
+              yield success('ok');
+            }
           });
-          if (activateReceiver) {
+
+          if (active) {
             cliState.setActiveOtlpReceiver(createOtlpOptions());
           }
-          const result = configureReceiver
-            ? await cliState.withRequestTracingConfig(
-                {
-                  enabled: true,
-                  otlp: { http: { enabled: true, port: 4318, acceptFormats: ['json'] } },
-                },
-                () => provider.callApi('prompt'),
-              )
-            : await provider.callApi('prompt');
-
-          const syntheticSpans = emittedSpans.filter((span) =>
-            /^(tool |gen_ai\.turn )/.test(span.name),
-          );
-          if (expectSyntheticSpans) {
-            expect(syntheticSpans.map((span) => span.name)).toEqual(['gen_ai.turn 1', 'tool Read']);
-          } else {
-            expect(syntheticSpans).toEqual([]);
+          const provider = makeProvider({
+            deep_tracing: true,
+            env: {
+              OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
+              OTEL_TRACES_EXPORT_INTERVAL: '1',
+              OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: '1',
+              ...env,
+            },
+          });
+          const call = () =>
+            provider.callApi('prompt', {
+              traceparent: useEvaluator ? evaluatorParent : undefined,
+              prompt: { raw: 'prompt', label: 'prompt' },
+              vars: {},
+            });
+          const result = lease
+            ? await cliState.withRequestTracingConfig(tracing, call)
+            : await call();
+          if (useEvaluator) {
+            expect(mockQuery.mock.lastCall![0].options.env.TRACEPARENT).toBe(evaluatorParent);
           }
-          expect(result.metadata?.toolCalls).toEqual([
-            expect.objectContaining({ name: 'Read', id: 'tool-1' }),
-          ]);
+          if (missingResult) {
+            expect(result.error).toBe("Claude Agent SDK call didn't return a result");
+            expect(lookup).toHaveBeenCalled();
+            if (absent) {
+              expect(spans()[1].attributes['tool.incomplete']).toBe(incompleteTool);
+            }
+          } else {
+            expect(result.output).toBe('ok');
+            expect(result.metadata?.toolCalls).toEqual([
+              expect.objectContaining({ id: 'tool-1', name: 'Read' }),
+            ]);
+          }
+          expect(spans().map((s) => s.name)).toEqual([...expected, 'invoke_agent Claude Code']);
+          if (sibling) {
+            expect(warn).toHaveBeenCalledWith(
+              expect.stringContaining('Native trace spans did not reach the receiver'),
+            );
+          }
         },
       );
 
@@ -5258,983 +5148,160 @@ describe('ClaudeCodeSDKProvider', () => {
         '00-0af7651916cd43dd8448eb211c80319c-0000000000000000-01',
         '00-not-a-trace-id-not-a-span-id-01',
       ])('preserves synthetic spans without a valid traceparent (%s)', async (traceparent) => {
-        const { emittedSpans } = installTracerSpy();
+        const spans = recordSpans();
         vi.spyOn(genaiTracer, 'getTraceparent').mockReturnValue(undefined);
-        const getTrace = mockStoredSpans([]);
+        const lookup = vi.spyOn(getTraceStore(), 'getTrace');
+        cliState.setActiveOtlpReceiver(createOtlpOptions());
         mockQuery.mockReturnValue(
           createMockQuery([
-            readToolTurn,
+            assistant([createReadToolUse()]),
             createReadToolResultMessage(),
-            (await createMockResponse('ok').next()).value as SDKMessage,
+            success('ok'),
           ]),
         );
-        const result = await callWithLocalTraceReceiver(traceparent);
-
-        expect(mockQuery.mock.calls.at(-1)?.[0].options.env.TRACEPARENT).toBeUndefined();
+        const result = await cliState.withRequestTracingConfig(tracing, () =>
+          makeProvider({ deep_tracing: true }).callApi('prompt', {
+            traceparent,
+            prompt: { raw: 'prompt', label: 'prompt' },
+            vars: {},
+          }),
+        );
+        expect(mockQuery.mock.lastCall![0].options.env.TRACEPARENT).toBeUndefined();
         expect(result.output).toBe('ok');
-        expect(emittedSpans.map((span) => span.name)).toEqual(['gen_ai.turn 1', 'tool Read']);
-        expect(getTrace).not.toHaveBeenCalled();
-      });
-
-      it.each([
-        { toolCompleted: true, nativeSpansArrived: false },
-        { toolCompleted: false, nativeSpansArrived: false },
-        { toolCompleted: true, nativeSpansArrived: true },
-        { toolCompleted: false, nativeSpansArrived: true },
-      ])(
-        'preserves missing-result evidence without duplicates (completed: $toolCompleted, native: $nativeSpansArrived)',
-        async ({ toolCompleted, nativeSpansArrived }) => {
-          const { emittedSpans } = installTracerSpy();
-          const getTrace = mockStoredSpans(nativeSpansArrived ? [nativeChildSpan] : []);
-          mockQuery.mockReturnValue(
-            createMockQuery([
-              readToolTurn,
-              ...(toolCompleted ? [createReadToolResultMessage()] : []),
-            ]),
-          );
-          const result = await callWithLocalTraceReceiver(traceparent);
-
-          expect(result.error).toBe("Claude Agent SDK call didn't return a result");
-          expect(emittedSpans.map((span) => span.name)).toEqual(
-            nativeSpansArrived ? [] : ['gen_ai.turn 1', 'tool Read'],
-          );
-          if (!nativeSpansArrived) {
-            expect(emittedSpans[1].attrs['tool.incomplete']).toBe(toolCompleted ? undefined : true);
-          }
-          expect(getTrace).toHaveBeenCalled();
-        },
-      );
-
-      it('waits for native Claude spans before returning a traced response', async () => {
-        const { emittedSpans } = installTracerSpy();
-        const traceId = '0af7651916cd43dd8448eb211c80319c';
-        const parentSpanId = 'b7ad6b7169203331';
-        // An invalid active span should not shadow the valid evaluator context.
-        vi.spyOn(genaiTracer, 'getTraceparent').mockReturnValue(
-          `00-${traceId}-0000000000000000-01`,
-        );
-        const getTrace = vi
-          .fn()
-          .mockResolvedValueOnce({
-            spans: [{ spanId: 'test-case', parentSpanId: undefined }],
-          })
-          .mockResolvedValueOnce({
-            spans: [{ spanId: 'native-claude-span', parentSpanId }],
-          });
-        vi.spyOn(traceStore, 'getTraceStore').mockReturnValue({
-          getTrace,
-        } as unknown as ReturnType<typeof traceStore.getTraceStore>);
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'assistant',
-              parent_tool_use_id: null,
-              message: createMockBetaMessage([{ type: 'text', text: 'native turn' }]),
-              session_id: 'test-session',
-            },
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'test-session',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'ok',
-              usage: createMockUsage(1, 1),
-              total_cost_usd: 0,
-              duration_ms: 1,
-              duration_api_ms: 1,
-              is_error: false,
-              num_turns: 1,
-              permission_denials: [],
-            },
-          ]),
-        );
-        cliState.setActiveOtlpReceiver(createOtlpOptions());
-
-        const provider = new ClaudeCodeSDKProvider(createTracedClaudeOptions());
-        const result = await cliState.withRequestTracingConfig(
-          { enabled: true, otlp: { http: { enabled: true, port: 4318 } } },
-          () =>
-            provider.callApi('prompt', {
-              traceparent: `00-${traceId}-${parentSpanId}-01`,
-              prompt: { raw: 'prompt', label: 'prompt' },
-              vars: {},
-            }),
-        );
-
-        expect(result.output).toBe('ok');
-        expect(getTrace).toHaveBeenCalledTimes(2);
-        expect(emittedSpans.some((span) => span.name.startsWith('gen_ai.turn '))).toBe(false);
-      });
-
-      it('restores synthetic evidence when native Claude spans do not arrive', async () => {
-        const { emittedSpans } = installTracerSpy();
-        vi.spyOn(traceStore, 'getTraceStore').mockReturnValue({
-          getTrace: vi.fn().mockResolvedValue({ spans: [] }),
-        } as unknown as ReturnType<typeof traceStore.getTraceStore>);
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'assistant',
-              parent_tool_use_id: null,
-              message: createMockBetaMessage([
-                { type: 'tool_use', id: 'tool-fallback', name: 'Read', input: { path: '/tmp/x' } },
-              ]),
-              session_id: 'test-session',
-            },
-            {
-              type: 'user',
-              message: {
-                role: 'user',
-                content: [
-                  {
-                    type: 'tool_result',
-                    tool_use_id: 'tool-fallback',
-                    content: 'file contents',
-                    is_error: false,
-                  },
-                ],
-              },
-              session_id: 'test-session',
-            },
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'test-session',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'ok',
-              usage: createMockUsage(1, 1),
-              total_cost_usd: 0,
-              duration_ms: 1,
-              duration_api_ms: 1,
-              is_error: false,
-              num_turns: 1,
-              permission_denials: [],
-            },
-          ]),
-        );
-        cliState.setActiveOtlpReceiver(createOtlpOptions());
-        const warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
-
-        const provider = new ClaudeCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          config: {
-            deep_tracing: true,
-            env: {
-              OTEL_TRACES_EXPORT_INTERVAL: '1',
-              OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: '1',
-            },
-          },
-        });
-        const result = await cliState.withRequestTracingConfig(
-          { enabled: true, otlp: { http: { enabled: true, port: 4318 } } },
-          () =>
-            provider.callApi('prompt', {
-              traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01',
-              prompt: { raw: 'prompt', label: 'prompt' },
-              vars: {},
-            }),
-        );
-
-        expect(result.output).toBe('ok');
-        expect(emittedSpans.map((span) => span.name)).toEqual(['gen_ai.turn 1', 'tool Read']);
-        expect(warn).toHaveBeenCalledWith(
-          expect.stringContaining('Native trace spans did not reach the receiver'),
-        );
+        expect(spans().map((s) => s.name)).toEqual([...synthetic, 'invoke_agent Claude Code']);
+        expect(lookup).not.toHaveBeenCalled();
       });
 
       it('marks tool spans as ERROR when the tool_result reports an error', async () => {
-        const { emittedSpans } = installTracerSpy();
+        const spans = recordSpans();
 
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'assistant',
-              parent_tool_use_id: null,
-              message: createMockBetaMessage([
-                {
-                  type: 'tool_use',
-                  id: 'tool-err',
-                  name: 'Bash',
-                  input: { command: 'rm -rf /' },
-                },
-              ]),
-              session_id: 'test-session',
-            },
-            {
-              type: 'user',
-              message: {
-                role: 'user',
-                content: [
-                  {
-                    type: 'tool_result',
-                    tool_use_id: 'tool-err',
-                    content: 'Permission denied',
-                    is_error: true,
-                  },
-                ],
-              },
-              session_id: 'test-session',
-            },
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'test-session',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'done',
-              usage: createMockUsage(5, 5),
-              total_cost_usd: 0.001,
-              duration_ms: 100,
-              duration_api_ms: 50,
-              is_error: false,
-              num_turns: 1,
-              permission_denials: [],
-            },
-          ]),
-        );
+        await callWithMessages([
+          assistant([toolUse('tool-err', 'Bash', { command: 'rm -rf /' })]),
+          user([toolResult('tool-err', 'Permission denied', true)]),
+          success('done'),
+        ]);
 
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        await provider.callApi('prompt');
-
-        const toolSpan = emittedSpans.find((s) => s.name === 'tool Bash');
+        const toolSpan = spans().find((s) => s.name === 'tool Bash');
         expect(toolSpan).toBeDefined();
-        expect(toolSpan!.attrs['tool.is_error']).toBe(true);
+        expect(toolSpan!.attributes['tool.is_error']).toBe(true);
         expect(toolSpan!.status?.code).toBe(2); // SpanStatusCode.ERROR
       });
 
-      it('emits an incomplete tool span when the tool_use has no matching result', async () => {
-        const { emittedSpans } = installTracerSpy();
-
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'assistant',
-              parent_tool_use_id: null,
-              message: createMockBetaMessage([
-                {
-                  type: 'tool_use',
-                  id: 'orphan',
-                  name: 'Read',
-                  input: { file_path: '/x' },
-                },
-              ]),
-              session_id: 'test-session',
-            },
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'test-session',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'ok',
-              usage: createMockUsage(1, 1),
-              total_cost_usd: 0,
-              duration_ms: 1,
-              duration_api_ms: 1,
-              is_error: false,
-              num_turns: 1,
-              permission_denials: [],
-            },
+      it('waits for late tool results and emits each incomplete span once across interleaved results', async () => {
+        const spans = recordSpans();
+        const result = await callWithMessages([
+          assistant([
+            toolUse('lost', 'Read', { file_path: 'a' }),
+            toolUse('late', 'Glob', { pattern: '*' }),
           ]),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        await provider.callApi('prompt');
-
-        const toolSpan = emittedSpans.find((s) => s.name === 'tool Read');
-        expect(toolSpan).toBeDefined();
-        expect(toolSpan!.attrs['tool.incomplete']).toBe(true);
-        expect(toolSpan!.status?.code).toBe(2); // SpanStatusCode.ERROR
-      });
-
-      it('emits each orphan tool span exactly once across interleaved sub-agent results', async () => {
-        // Pre-fix, drainOrphans() fired inside the result branch and would
-        // execute on each interleaved sub-agent result. Post-fix it runs once
-        // after the for-await loop. This test locks that in so a future
-        // refactor can't silently double-emit orphan spans.
-        const { emittedSpans } = installTracerSpy();
-
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'assistant',
-              parent_tool_use_id: null,
-              message: createMockBetaMessage([
-                {
-                  type: 'tool_use',
-                  id: 'orphan-interleaved',
-                  name: 'Read',
-                  input: { file_path: '/y' },
-                },
-              ]),
-              session_id: 'test-session',
-            },
-            // Interleaved sub-agent result: pre-fix this would have triggered
-            // both an early return AND a drainOrphans call.
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'sub-session',
-              uuid: '11111111-1111-1111-1111-111111111111',
-              result: 'sub done',
-              usage: createMockUsage(1, 1),
-              total_cost_usd: 0,
-              duration_ms: 1,
-              duration_api_ms: 1,
-              is_error: false,
-              num_turns: 1,
-              permission_denials: [],
-            },
-            // Main agent's terminal result.
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'main-session',
-              uuid: '22222222-2222-2222-2222-222222222222',
-              result: 'main done',
-              usage: createMockUsage(1, 1),
-              total_cost_usd: 0,
-              duration_ms: 1,
-              duration_api_ms: 1,
-              is_error: false,
-              num_turns: 2,
-              permission_denials: [],
-              terminal_reason: 'completed',
-            },
-          ]),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('prompt');
-
-        // Main agent's result wins.
+          success('sub done', { session_id: 'sub' }),
+          user([toolResult('late', 'found')]),
+          success('main done', { session_id: 'main', terminal_reason: 'completed' }),
+        ]);
         expect(result.output).toBe('main done');
-        expect(result.sessionId).toBe('main-session');
-
-        // The orphan tool_use must produce exactly one span — not two.
-        const readSpans = emittedSpans.filter((s) => s.name === 'tool Read');
-        expect(readSpans).toHaveLength(1);
-        expect(readSpans[0].attrs['tool.incomplete']).toBe(true);
+        expect(result.sessionId).toBe('main');
+        expect(result.metadata?.toolCalls).toEqual([
+          {
+            id: 'lost',
+            name: 'Read',
+            input: { file_path: 'a' },
+            output: undefined,
+            is_error: false,
+            parentToolUseId: null,
+          },
+          {
+            id: 'late',
+            name: 'Glob',
+            input: { pattern: '*' },
+            output: 'found',
+            is_error: false,
+            parentToolUseId: null,
+          },
+        ]);
+        expect(spans().filter((s) => s.name === 'tool Read')).toMatchObject([
+          { attributes: { 'tool.incomplete': true }, status: { code: SpanStatusCode.ERROR } },
+        ]);
+        expect(spans().filter((s) => s.name === 'tool Glob')).toMatchObject([
+          { attributes: { 'tool.output': 'found' }, status: { code: SpanStatusCode.OK } },
+        ]);
       });
 
       it('does not flip span status to ERROR when only an interleaved sub-agent has an aborted terminal_reason', async () => {
-        // Pre-fix, the aborted-terminal_reason check ran inside the result
-        // branch and would fire on the FIRST result message. So a sub-agent
-        // that aborted would mark the parent span ERROR even when the main
-        // agent completed normally. Post-fix, only the main agent's
-        // terminal_reason can flip the parent span.
-        const { emittedSpans } = installTracerSpy();
-
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            // Sub-agent reports an aborted terminal_reason.
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'sub-aborted-session',
-              uuid: '33333333-3333-3333-3333-333333333333',
-              result: 'sub aborted',
-              usage: createMockUsage(1, 1),
-              total_cost_usd: 0,
-              duration_ms: 1,
-              duration_api_ms: 1,
-              is_error: false,
-              num_turns: 1,
-              permission_denials: [],
-              terminal_reason: 'aborted_streaming',
-            },
-            // Main agent completes cleanly.
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'main-clean-session',
-              uuid: '44444444-4444-4444-4444-444444444444',
-              result: 'main clean',
-              usage: createMockUsage(1, 1),
-              total_cost_usd: 0,
-              duration_ms: 1,
-              duration_api_ms: 1,
-              is_error: false,
-              num_turns: 2,
-              permission_denials: [],
-              terminal_reason: 'completed',
-            },
-          ]),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('prompt');
+        const { result, status } = await callAndObserveStatus([
+          // Sub-agent reports an aborted terminal_reason.
+          success('sub aborted', {
+            session_id: 'sub-aborted-session',
+            terminal_reason: 'aborted_streaming',
+          }),
+          // Main agent completes cleanly.
+          success('main clean', {
+            session_id: 'main-clean-session',
+            terminal_reason: 'completed',
+          }),
+        ]);
 
         expect(result.output).toBe('main clean');
         expect(result.metadata?.terminalReason).toBe('completed');
 
-        // No emitted span should be ERROR-statused due to the sub-agent's abort.
-        const erroredSpans = emittedSpans.filter((s) => s.status?.code === SpanStatusCode.ERROR);
-        expect(erroredSpans).toHaveLength(0);
-      });
-
-      it('propagates response.model from modelUsage and finish_reasons from terminal_reason', async () => {
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'session-finish',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'ok',
-              usage: createMockUsage(1, 1),
-              total_cost_usd: 0,
-              duration_ms: 1,
-              duration_api_ms: 1,
-              is_error: false,
-              num_turns: 2,
-              permission_denials: [],
-              modelUsage: {
-                'claude-haiku-4-5-20251001': createMinimalModelUsage(),
-              },
-              terminal_reason: 'max_turns' as TerminalReason,
-            },
-          ]),
+        expect(status).not.toHaveBeenCalledWith(
+          expect.objectContaining({ code: SpanStatusCode.ERROR }),
         );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('prompt');
-
-        // Attributes land on the wrapping provider span; exercised end-to-end in
-        // the docker/e2e runs. Here we assert the mapping path via the
-        // surfaced metadata the extractor depends on.
-        expect(result.metadata?.modelUsage).toHaveProperty('claude-haiku-4-5-20251001');
-        expect(result.metadata?.terminalReason).toBe('max_turns');
       });
 
-      it('marks the active provider span as ERROR when the SDK stops via hook_stopped', async () => {
-        const setStatus = vi.fn();
-        vi.spyOn(otelTrace, 'getActiveSpan').mockReturnValue({
-          setStatus,
-          spanContext: () => ({
-            traceId: '0af7651916cd43dd8448eb211c80319c',
-            spanId: 'b7ad6b7169203331',
-            traceFlags: 1,
+      it('exports the highest-usage model and finish reason on the provider span', async () => {
+        const spans = recordSpans();
+        const modelUsage = {
+          haiku: { inputTokens: 10, outputTokens: 1 },
+          sonnet: { inputTokens: 8, outputTokens: 8 },
+          opus: { inputTokens: 1, outputTokens: 10 },
+        };
+        const result = await callWithMessages(
+          success('ok', { modelUsage, terminal_reason: 'max_turns' as TerminalReason }),
+        );
+        expect(result.metadata).toMatchObject({ modelUsage, terminalReason: 'max_turns' });
+        const providerSpan = spans().find((s) => s.name === 'invoke_agent Claude Code');
+        expect(providerSpan?.attributes).toMatchObject({
+          'gen_ai.response.model': 'sonnet',
+          'gen_ai.response.finish_reasons': ['max_turns'],
+        });
+      });
+
+      it('requests ERROR status when the SDK stops via hook_stopped', async () => {
+        const { result, status } = await callAndObserveStatus([
+          success('partial output', {
+            session_id: 'session-hook-stopped',
+            terminal_reason: 'hook_stopped' as TerminalReason,
           }),
-        } as any);
-
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'session-hook-stopped',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'partial output',
-              usage: createMockUsage(1, 1),
-              total_cost_usd: 0,
-              duration_ms: 1,
-              duration_api_ms: 1,
-              is_error: false,
-              num_turns: 2,
-              permission_denials: [],
-              terminal_reason: 'hook_stopped' as TerminalReason,
-            },
-          ]),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('prompt');
+        ]);
 
         expect(result.output).toBe('partial output');
         expect(result.error).toBeUndefined();
         expect(result.metadata?.terminalReason).toBe('hook_stopped');
-        expect(setStatus).toHaveBeenCalledWith({
+        expect(status).toHaveBeenCalledWith({
           code: SpanStatusCode.ERROR,
           message: 'aborted: hook_stopped',
         });
       });
 
-      it('propagates tool.parent_id for sub-agent tool calls', async () => {
-        const { emittedSpans } = installTracerSpy();
-
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'assistant',
-              parent_tool_use_id: 'task-1',
-              message: createMockBetaMessage([createGlobToolUse()]),
-              session_id: 'test-session',
-            },
-            {
-              type: 'user',
-              message: {
-                role: 'user',
-                content: [
-                  {
-                    type: 'tool_result',
-                    tool_use_id: 'sub-1',
-                    content: 'matched 3 files',
-                    is_error: false,
-                  },
-                ],
-              },
-              session_id: 'test-session',
-            },
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'test-session',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'ok',
-              usage: createMockUsage(1, 1),
-              total_cost_usd: 0,
-              duration_ms: 1,
-              duration_api_ms: 1,
-              is_error: false,
-              num_turns: 1,
-              permission_denials: [],
-            },
-          ]),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        await provider.callApi('prompt');
-
-        const toolSpan = emittedSpans.find((s) => s.name === 'tool Glob');
-        expect(toolSpan).toBeDefined();
-        expect(toolSpan!.attrs['tool.parent_id']).toBe('task-1');
-      });
-
       it('sanitizes secrets in tool.input and tool.output on the span', async () => {
-        const { emittedSpans } = installTracerSpy();
+        const spans = recordSpans();
         const secret = 'sk-proj-' + 'a'.repeat(40);
+        const output = ' '.repeat(4050) + secret + ' tail'.repeat(30);
 
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'assistant',
-              parent_tool_use_id: null,
-              message: createMockBetaMessage([
-                {
-                  type: 'tool_use',
-                  id: 'call-1',
-                  name: 'Bash',
-                  input: { command: `export KEY=${secret}` },
-                },
-              ]),
-              session_id: 'test-session',
-            },
-            {
-              type: 'user',
-              message: {
-                role: 'user',
-                content: [
-                  {
-                    type: 'tool_result',
-                    tool_use_id: 'call-1',
-                    content: `Echoed ${secret} from env`,
-                    is_error: false,
-                  },
-                ],
-              },
-              session_id: 'test-session',
-            },
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'test-session',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'ok',
-              usage: createMockUsage(1, 1),
-              total_cost_usd: 0,
-              duration_ms: 1,
-              duration_api_ms: 1,
-              is_error: false,
-              num_turns: 1,
-              permission_denials: [],
-            },
-          ]),
-        );
+        await callWithMessages([
+          assistant([toolUse('call-1', 'Bash', { command: `export KEY=${secret}` })]),
+          user([toolResult('call-1', output)]),
+          success('ok'),
+        ]);
 
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        await provider.callApi('prompt');
-
-        const toolSpan = emittedSpans.find((s) => s.name === 'tool Bash');
+        const toolSpan = spans().find((s) => s.name === 'tool Bash');
         expect(toolSpan).toBeDefined();
-        expect(toolSpan!.attrs['tool.input']).not.toContain(secret);
-        expect(toolSpan!.attrs['tool.output']).not.toContain(secret);
-        expect(toolSpan!.attrs['tool.input']).toContain('<REDACTED_API_KEY>');
-        expect(toolSpan!.attrs['tool.output']).toContain('<REDACTED_API_KEY>');
-      });
-
-      it('substitutes <unserializable> for circular tool input without dropping the span', async () => {
-        const { emittedSpans } = installTracerSpy();
-        const circular: Record<string, unknown> = { a: 1 };
-        circular.self = circular;
-
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'assistant',
-              parent_tool_use_id: null,
-              message: createMockBetaMessage([
-                {
-                  type: 'tool_use',
-                  id: 'call-circ',
-                  name: 'Weird',
-                  input: circular,
-                },
-              ]),
-              session_id: 'test-session',
-            },
-            {
-              type: 'user',
-              message: {
-                role: 'user',
-                content: [
-                  {
-                    type: 'tool_result',
-                    tool_use_id: 'call-circ',
-                    content: 'ok',
-                    is_error: false,
-                  },
-                ],
-              },
-              session_id: 'test-session',
-            },
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'test-session',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'ok',
-              usage: createMockUsage(1, 1),
-              total_cost_usd: 0,
-              duration_ms: 1,
-              duration_api_ms: 1,
-              is_error: false,
-              num_turns: 1,
-              permission_denials: [],
-            },
-          ]),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        await provider.callApi('prompt');
-
-        const toolSpan = emittedSpans.find((s) => s.name === 'tool Weird');
-        expect(toolSpan).toBeDefined();
-        expect(toolSpan!.attrs['tool.input']).toBe('<unserializable>');
-      });
-
-      it('picks gen_ai.response.model by largest usage, not iteration order', async () => {
-        mockQuery.mockReturnValue(
-          createMockQuery([
-            {
-              type: 'result',
-              subtype: 'success',
-              session_id: 'mu-tiebreak',
-              uuid: '12345678-1234-1234-1234-123456789abc',
-              result: 'ok',
-              usage: createMockUsage(10, 20),
-              total_cost_usd: 0,
-              duration_ms: 1,
-              duration_api_ms: 1,
-              is_error: false,
-              num_turns: 2,
-              permission_denials: [],
-              modelUsage: {
-                // Low-usage first key would win if we used iteration order.
-                'claude-haiku-4-5': createMinimalModelUsage(),
-                'claude-sonnet-4-5': {
-                  inputTokens: 500,
-                  outputTokens: 600,
-                  cacheReadInputTokens: 0,
-                  cacheCreationInputTokens: 0,
-                  webSearchRequests: 0,
-                  costUSD: 0,
-                  contextWindow: 200000,
-                  maxOutputTokens: 8192,
-                },
-              },
-            },
-          ]),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('prompt');
-        expect(result.metadata?.modelUsage).toHaveProperty('claude-sonnet-4-5');
-        // The extractor (not directly returned) uses modelUsage; this test proves
-        // our modelUsage payload reached metadata so the new tie-break logic can
-        // operate on it.
-      });
-
-      describe('gen_ai.turn marker spans', () => {
-        it('emits one gen_ai.turn span per assistant message', async () => {
-          const { emittedSpans } = installTracerSpy();
-
-          mockQuery.mockReturnValue(
-            createMockQuery([
-              {
-                type: 'assistant',
-                parent_tool_use_id: null,
-                message: createMockBetaMessage([{ type: 'text', text: 'planning' }]),
-                session_id: 'test-session',
-              },
-              {
-                type: 'assistant',
-                parent_tool_use_id: null,
-                message: createMockBetaMessage([{ type: 'text', text: 'final answer' }]),
-                session_id: 'test-session',
-              },
-              {
-                type: 'result',
-                subtype: 'success',
-                session_id: 'test-session',
-                uuid: '12345678-1234-1234-1234-123456789abc',
-                result: 'ok',
-                usage: createMockUsage(10, 20),
-                total_cost_usd: 0.001,
-                duration_ms: 500,
-                duration_api_ms: 400,
-                is_error: false,
-                num_turns: 2,
-                permission_denials: [],
-              },
-            ]),
-          );
-
-          const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-          await provider.callApi('prompt');
-
-          const turnSpans = emittedSpans.filter((s) => s.name.startsWith('gen_ai.turn '));
-          expect(turnSpans).toHaveLength(2);
-          expect(turnSpans[0].name).toBe('gen_ai.turn 1');
-          expect(turnSpans[1].name).toBe('gen_ai.turn 2');
-          expect(turnSpans[0].attrs['gen_ai.turn.index']).toBe(1);
-          expect(turnSpans[1].attrs['gen_ai.turn.index']).toBe(2);
-          expect(turnSpans[0].attrs['gen_ai.provider.name']).toBe('anthropic');
-        });
-
-        it('tags tool spans with the index of the assistant turn that emitted them', async () => {
-          const { emittedSpans } = installTracerSpy();
-
-          mockQuery.mockReturnValue(
-            createMockQuery([
-              // Turn 1: emits two parallel tool_use blocks
-              {
-                type: 'assistant',
-                parent_tool_use_id: null,
-                message: createMockBetaMessage([
-                  { type: 'tool_use', id: 'tool-1', name: 'Read', input: { p: '/a' } },
-                  { type: 'tool_use', id: 'tool-2', name: 'Read', input: { p: '/b' } },
-                ]),
-                session_id: 'test-session',
-              },
-              {
-                type: 'user',
-                message: {
-                  role: 'user',
-                  content: [
-                    { type: 'tool_result', tool_use_id: 'tool-1', content: 'a', is_error: false },
-                    { type: 'tool_result', tool_use_id: 'tool-2', content: 'b', is_error: false },
-                  ],
-                },
-                session_id: 'test-session',
-              },
-              // Turn 2: emits one more tool_use
-              {
-                type: 'assistant',
-                parent_tool_use_id: null,
-                message: createMockBetaMessage([
-                  { type: 'tool_use', id: 'tool-3', name: 'Bash', input: { command: 'ls' } },
-                ]),
-                session_id: 'test-session',
-              },
-              {
-                type: 'user',
-                message: {
-                  role: 'user',
-                  content: [
-                    {
-                      type: 'tool_result',
-                      tool_use_id: 'tool-3',
-                      content: 'ls output',
-                      is_error: false,
-                    },
-                  ],
-                },
-                session_id: 'test-session',
-              },
-              {
-                type: 'result',
-                subtype: 'success',
-                session_id: 'test-session',
-                uuid: '12345678-1234-1234-1234-123456789abc',
-                result: 'ok',
-                usage: createMockUsage(10, 20),
-                total_cost_usd: 0.001,
-                duration_ms: 500,
-                duration_api_ms: 400,
-                is_error: false,
-                num_turns: 2,
-                permission_denials: [],
-              },
-            ]),
-          );
-
-          const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-          await provider.callApi('prompt');
-
-          const toolSpans = emittedSpans.filter((s) => s.name.startsWith('tool '));
-          expect(toolSpans).toHaveLength(3);
-          // First two tool spans share turn 1 (batched); third is turn 2.
-          const turnIndexes = toolSpans.map((s) => s.attrs['gen_ai.turn.index']);
-          expect(turnIndexes).toEqual([1, 1, 2]);
-        });
-
-        it('marks subagent turns and records subagent_type when present', async () => {
-          const { emittedSpans } = installTracerSpy();
-
-          mockQuery.mockReturnValue(
-            createMockQuery([
-              {
-                type: 'assistant',
-                parent_tool_use_id: 'task-tool-1',
-                subagent_type: 'researcher',
-                message: createMockBetaMessage([{ type: 'text', text: 'subagent thinking' }]),
-                session_id: 'test-session',
-              },
-              {
-                type: 'result',
-                subtype: 'success',
-                session_id: 'test-session',
-                uuid: '12345678-1234-1234-1234-123456789abc',
-                result: 'ok',
-                usage: createMockUsage(10, 20),
-                total_cost_usd: 0.001,
-                duration_ms: 500,
-                duration_api_ms: 400,
-                is_error: false,
-                num_turns: 1,
-                permission_denials: [],
-              },
-            ]),
-          );
-
-          const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-          await provider.callApi('prompt');
-
-          const turnSpan = emittedSpans.find((s) => s.name === 'gen_ai.turn 1');
-          expect(turnSpan).toBeDefined();
-          expect(turnSpan!.attrs['gen_ai.turn.is_subagent']).toBe(true);
-          expect(turnSpan!.attrs['gen_ai.turn.parent_tool_use_id']).toBe('task-tool-1');
-          expect(turnSpan!.attrs['gen_ai.turn.subagent_type']).toBe('researcher');
-        });
-
-        it('marks errored assistant turns with ERROR status and surfaces the error code', async () => {
-          const { emittedSpans } = installTracerSpy();
-
-          mockQuery.mockReturnValue(
-            createMockQuery([
-              {
-                type: 'assistant',
-                parent_tool_use_id: null,
-                error: 'model_not_found',
-                uuid: '12345678-1234-1234-1234-1234567890ab',
-                message: createMockBetaMessage([{ type: 'text', text: '' }]),
-                session_id: 'test-session',
-              },
-              {
-                type: 'result',
-                subtype: 'success',
-                session_id: 'test-session',
-                uuid: '12345678-1234-1234-1234-123456789abc',
-                result: 'ok',
-                usage: createMockUsage(10, 20),
-                total_cost_usd: 0.001,
-                duration_ms: 500,
-                duration_api_ms: 400,
-                is_error: false,
-                num_turns: 1,
-                permission_denials: [],
-              },
-            ]),
-          );
-
-          const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-          await provider.callApi('prompt');
-
-          const turnSpan = emittedSpans.find((s) => s.name === 'gen_ai.turn 1');
-          expect(turnSpan).toBeDefined();
-          expect(turnSpan!.attrs['gen_ai.turn.error']).toBe('model_not_found');
-          // SpanStatusCode.ERROR === 2
-          expect(turnSpan!.status?.code).toBe(2);
-        });
-
-        it('tags batched tools emitted by a subagent turn with that turn index', async () => {
-          const { emittedSpans } = installTracerSpy();
-
-          mockQuery.mockReturnValue(
-            createMockQuery([
-              // A subagent turn that emits two parallel (batched) tool_use blocks.
-              {
-                type: 'assistant',
-                parent_tool_use_id: 'task-tool-1',
-                subagent_type: 'researcher',
-                message: createMockBetaMessage([
-                  { type: 'tool_use', id: 'sub-tool-1', name: 'Read', input: { p: '/a' } },
-                  { type: 'tool_use', id: 'sub-tool-2', name: 'Grep', input: { q: 'x' } },
-                ]),
-                session_id: 'test-session',
-              },
-              {
-                type: 'user',
-                parent_tool_use_id: 'task-tool-1',
-                message: {
-                  role: 'user',
-                  content: [
-                    {
-                      type: 'tool_result',
-                      tool_use_id: 'sub-tool-1',
-                      content: 'a',
-                      is_error: false,
-                    },
-                    {
-                      type: 'tool_result',
-                      tool_use_id: 'sub-tool-2',
-                      content: 'b',
-                      is_error: false,
-                    },
-                  ],
-                },
-                session_id: 'test-session',
-              },
-              {
-                type: 'result',
-                subtype: 'success',
-                session_id: 'test-session',
-                uuid: '12345678-1234-1234-1234-123456789abc',
-                result: 'ok',
-                usage: createMockUsage(10, 20),
-                total_cost_usd: 0.001,
-                duration_ms: 500,
-                duration_api_ms: 400,
-                is_error: false,
-                num_turns: 1,
-                permission_denials: [],
-              },
-            ]),
-          );
-
-          const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-          await provider.callApi('prompt');
-
-          // The single subagent turn is marked as a subagent.
-          const turnSpan = emittedSpans.find((s) => s.name === 'gen_ai.turn 1');
-          expect(turnSpan).toBeDefined();
-          expect(turnSpan!.attrs['gen_ai.turn.is_subagent']).toBe(true);
-          expect(turnSpan!.attrs['gen_ai.turn.subagent_type']).toBe('researcher');
-
-          // Both batched tools inherit that subagent turn's index.
-          const toolSpans = emittedSpans.filter((s) => s.name.startsWith('tool '));
-          expect(toolSpans).toHaveLength(2);
-          expect(toolSpans.map((s) => s.attrs['gen_ai.turn.index'])).toEqual([1, 1]);
-        });
+        expect(toolSpan!.attributes['tool.input']).not.toContain(secret);
+        expect(toolSpan!.attributes['tool.output']).not.toContain(secret);
+        expect(toolSpan!.attributes['tool.input']).toContain('<REDACTED_API_KEY>');
+        expect(toolSpan!.attributes['tool.output']).toContain('<REDACTED_API_KEY>');
+        expect(toolSpan!.attributes['tool.output']).toMatch(/\[truncated\]$/);
+        expect(String(toolSpan!.attributes['tool.output']).length).toBeLessThanOrEqual(4096);
       });
     });
   });
