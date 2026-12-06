@@ -5663,4 +5663,67 @@ describe('AnthropicMessagesProvider', () => {
       expect(headers['x-app']).toBe('cli');
     });
   });
+
+  describe('served model metadata', () => {
+    afterEach(() => {
+      enableCache();
+    });
+
+    const servedReply = (model?: string) =>
+      ({
+        id: 'msg_served',
+        type: 'message',
+        role: 'assistant',
+        ...(model === undefined ? {} : { model }),
+        content: [{ type: 'text', text: 'Paris', citations: null }],
+        stop_reason: 'end_turn',
+        stop_sequence: null,
+        usage: { input_tokens: 4, output_tokens: 1 },
+      }) as Anthropic.Messages.Message;
+
+    it('records the served model on fresh and cached non-streaming responses', async () => {
+      enableCache();
+      const provider = createProvider('claude-sonnet-4-6', { config: { stream: false } });
+      const create = vi
+        .spyOn(provider.anthropic.messages, 'create')
+        .mockResolvedValue(servedReply('claude-sonnet-4-6-20260101'));
+
+      const fresh = await provider.callApi('Capital of France?');
+      const cached = await provider.callApi('Capital of France?');
+
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(cached.cached).toBe(true);
+      for (const response of [fresh, cached]) {
+        expect(response.output).toBe('Paris');
+        expect(response.metadata).toEqual({ model: 'claude-sonnet-4-6-20260101' });
+      }
+    });
+
+    it('records the served model on streaming responses', async () => {
+      const provider = createProvider('claude-sonnet-4-6', { config: { stream: true } });
+      vi.spyOn(provider.anthropic.messages, 'stream').mockReturnValue({
+        finalMessage: vi.fn().mockResolvedValue(servedReply('claude-sonnet-4-6-20260101')),
+        on: vi.fn(),
+      } as unknown as ReturnType<typeof provider.anthropic.messages.stream>);
+
+      const result = await provider.callApi('Capital of France?');
+
+      expect(result.output).toBe('Paris');
+      expect(result.metadata).toEqual({ model: 'claude-sonnet-4-6-20260101' });
+    });
+
+    it.each([
+      ['missing', undefined],
+      ['empty', ''],
+    ])('adds no model when the reply model is %s', async (_label, model) => {
+      disableCache();
+      const provider = createProvider('claude-sonnet-4-6', { config: { stream: false } });
+      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(servedReply(model));
+
+      const result = await provider.callApi('Capital of France?');
+
+      expect(result.output).toBe('Paris');
+      expect(result.metadata).toBeUndefined();
+    });
+  });
 });
