@@ -24,26 +24,6 @@ export const createApiKeyOptions = (apiKey = 'test-key') => ({
   config: { apiKey },
 });
 
-export const createJsonPromptContext = () => ({
-  prompt: {
-    config: {
-      response_format: { type: 'json_object' as const },
-    },
-    label: 'test prompt',
-    raw: 'test prompt',
-  },
-  vars: {},
-});
-
-export const createRequiredTestSchema = () => ({
-  type: 'object' as const,
-  properties: {
-    test: { type: 'string' as const },
-  },
-  required: ['test'],
-  additionalProperties: false as const,
-});
-
 export const createMcpServerOptions = (command = 'npm', args = 'start') => ({
   enabled: true,
   server: createMcpServerConfig(command, args),
@@ -60,13 +40,6 @@ export const createChatCompletion = (
     total_tokens,
     prompt_tokens,
     completion_tokens,
-  },
-});
-
-export const createAzureApiOptions = () => ({
-  config: {
-    apiHost: 'test.azure.com',
-    apiKey: 'test-key',
   },
 });
 
@@ -113,11 +86,6 @@ export const createTestOutput = (output = 'Test output') => ({
   output,
 });
 
-export const createStringAssertion = <TType extends string>(type: TType, value: string) => ({
-  type,
-  value,
-});
-
 export const createResponseMessage = (text: string) => ({
   type: 'message',
   role: 'assistant',
@@ -127,10 +95,6 @@ export const createResponseMessage = (text: string) => ({
       text,
     },
   ],
-});
-
-export const createSingleAssertionTest = <TType extends string>(type: TType, value: string) => ({
-  assert: [createStringAssertion(type, value)],
 });
 
 export const createTypeConfig = <TType extends string>(type: TType) => ({
