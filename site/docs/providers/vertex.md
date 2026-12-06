@@ -18,6 +18,36 @@ For Gemini speech generation, use `vertex:gemini-3.8-flash-tts` or `vertex:gemin
 
 TTS cost estimates include the [published promotional credits](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing) through December 31, 2026, followed by the standard rates.
 
+### OpenAI Models (Private Preview)
+
+Use `vertex:responses` with `config.model` for [OpenAI models on Google Cloud](https://openai.com/index/openai-models-google-cloud/). Access requires an approved Google Cloud project and a model enabled for that project; the announcement does not grant preview access.
+
+Authenticate with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials), for example `gcloud auth application-default login`, then configure:
+
+```yaml
+providers:
+  - id: vertex:responses
+    config:
+      model: gpt-6-luna
+      projectId: your-google-cloud-project
+      max_output_tokens: 1024
+      reasoning:
+        effort: low
+      store: false
+```
+
+Replace `gpt-6-luna` with the exact model ID enabled for your preview. The existing `vertex:responses:<model>` form still works without `config.model`. If you specify the model more than once, the values must match. Neither prompt overrides nor `passthrough.model` can switch models.
+
+The provider uses the global OpenAI publisher Responses endpoint and resolves Google OAuth headers for each HTTP attempt, refreshing credentials when needed. `GOOGLE_CLOUD_PROJECT`, `GOOGLE_PROJECT_ID`, and `VERTEX_PROJECT_ID` are alternatives to `config.projectId`. A non-global `region`, `VERTEX_REGION`, or `GOOGLE_CLOUD_LOCATION` is rejected; set `config.region: global` for this preview. For an endpoint supplied during onboarding or a customer gateway, set `config.apiBaseUrl` to the base URL before `/responses`.
+
+Explicit credentials in `credentials`, `keyFilename`, or `googleAuthOptions` take precedence. To select a different credential file for each provider, set `GOOGLE_APPLICATION_CREDENTIALS` in the provider’s `env`. Each background job retains its own credentials for polling and cancellation. Gemini API keys and `OPENAI_API_KEY` do not authenticate this route. `google:responses:` and `palm:responses:` are unsupported.
+
+Use [Responses API options](./openai.md#responses-api) such as `max_output_tokens`, `reasoning`, `tools`, and `response_format`; availability of individual features depends on your preview endpoint. Responses are not cached locally because a Google Cloud project can contain multiple principals. Token usage is reported, but cost estimates require explicit `inputCost` / `outputCost` or `cost` values in dollars per token, since Google Cloud pricing and discounts can differ from OpenAI pricing. Estimates cover token costs only and exclude hosted-tool fees.
+
+To validate a serializable provider configuration, use `VertexResponsesProviderOptionsInputSchema` or `VertexResponsesProviderOptionsInputJsonSchema` from `promptfoo/contracts`. Both validate the two forms. Only Zod and the runtime can compare model names for equality. These contracts check configuration shape, not Google credentials, model enablement, or endpoint reachability.
+
+See the [Google Cloud OpenAI example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-cloud-openai).
+
 ### Gemini Models
 
 **Gemini 4:**
@@ -198,6 +228,8 @@ Supported Claude models require explicit access enablement through the [Vertex A
 
 Claude context limits vary by model. Fable and Mythos 5 through 5.2, Opus 5.5, Opus 5, and
 Sonnet 5 have a 1M-token context window.
+
+Set Claude sampling options at the top level (`max_tokens`, `temperature`, `top_p`, `top_k`) or in `generationConfig` (`maxOutputTokens`, `temperature`, `topP`, `topK`). A nested setting takes precedence over the same top-level setting, except that a `maxOutputTokens` of `0` counts as unset.
 
 ### Llama Models
 

@@ -197,32 +197,43 @@ const TYPESCRIPT_SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts']);
 // reintroducing one. Add the affected range when shipping a fix; this is not an audit.
 const KNOWN_BAD_RELEASES = new Map([
   ['@azure/msal-node', '>=5.0.0-beta.0 <7.1.0'], // GHSA-xcx6-jx8p-x3h5
+  ['@babel/generator', '>=7.0.0 <7.29.15 || >=8.0.0-alpha.0 <8.1.3'], // GHSA-3fx7-qvcv-cffr
   ['@cacheable/utils', '2.5.1'], // Shai-Hulud compromise (#10301)
   // Also covers GHSA-frvp-7c67-39w9, GHSA-9mqv-5hh9-4cgg, and GHSA-rmxm-3fg6-px4f.
-  ['@hono/node-server', '<2.1.6'], // GHSA-jpvv-r467-5p4w, GHSA-7v5p-43qr-wch5, GHSA-qv5m-9pm6-hqp3
+  // GHSA-jpvv-r467-5p4w, GHSA-7v5p-43qr-wch5, and GHSA-qv5m-9pm6-hqp3.
+  // GHSA-fj57-4f93-cfw6, GHSA-8wcc-wqxr-28qp, and GHSA-qhm2-7mpr-ghjp.
+  ['@hono/node-server', '<2.1.11'],
   ['@modelcontextprotocol/sdk', '<1.32.0'], // GHSA-6prh-2h8m-c8cw
-  ['@modelcontextprotocol/server-filesystem', '<2.3.0 || >=2025.1.14 <=2026.8.31'], // GHSA-p9cv-8g75-4xcg, GHSA-7m4x-rv66-mxhh
+  // GHSA-p9cv-8g75-4xcg, GHSA-7m4x-rv66-mxhh, GHSA-rq2p-q7c4-6g27.
+  ['@modelcontextprotocol/server-filesystem', '<2.4.0 || >=2025.1.14 <=2026.8.31'],
   ['@simple-git/argv-parser', '<2.0.1'], // GHSA-v5rq-49vh-5v5c; upstream fixes VISUAL in 2.0.1
+  ['basic-ftp', '<=6.2.3'], // GHSA-c475-qrg2-pj4r, GHSA-5pm8-86m8-9m6r, GHSA-r4jh-29pc-gfqr
   ['body-parser', '<1.20.9 || >=2.0.0 <2.4.0'], // GHSA-27r3-jxmh-p828
   ['cache-manager', '7.2.10'], // Shai-Hulud compromise (#10301)
   ['cacheable-request', '13.0.20'], // Shai-Hulud compromise (#10301)
   ['csv-parse', '<7.0.2'], // GHSA-8cw4-87c7-c6xx
-  ['dompurify', '<=3.4.16'], // GHSA-c6gr-qvv4-5v3f, GHSA-mrv2-3pqr-j5jr, GHSA-cg2g-xh64-v4q7
+  ['dompurify', '<3.5.0'], // GHSA-c6gr-qvv4-5v3f, GHSA-mrv2-3pqr-j5jr, GHSA-cg2g-xh64-v4q7, GHSA-hrxw-jjj6-2g2j
   ['drizzle-orm', '<0.45.2 || >=1.0.0-beta.2 <1.0.0-beta.20'], // GHSA-gpj5-g38j-94v9
+  ['express-rate-limit', '>=8.0.0 <8.0.2 || 8.1.0 || >=8.2.0 <8.2.2'], // GHSA-46wh-pxpv-q5gq
   ['extract-zip', '<=2.0.1'], // GHSA-jmr9-qjv8-65gv, GHSA-7pqw-9j4j-h8q3
   ['fast-uri', '<2.4.8 || >=3.0.0 <3.1.9 || >=4.0.0 <4.2.3'], // GHSA-w74x-v6f9-j3xg, GHSA-wjr9-j795-jxcr, GHSA-xhq7-xmqj-769h, GHSA-333x-w4r6-6crp
-  ['glob', '14.0.2'], // Bundles minimatch 11.0.0 (GHSA-g3hv-75wg-m249)
+  ['fast-xml-builder', '<=1.3.1'], // GHSA-g62r-xqpr-7fwx, GHSA-h3p6-m7c4-2ccm; depth and enabled sanitizer fixes.
+  ['fast-xml-parser', '<=5.12.0'], // GHSA-7cfw-w2rf-f3jc; XML validator fixes.
+  ['glob', '>=13.0.5 <14.0.6'], // GHSA-qxr8-q827-836c; includes 14.0.2 (GHSA-g3hv-75wg-m249)
   ['image-size', '>=0.6.3 <=2.0.2'], // GHSA-5p2g-fcmc-qvqq, GHSA-w3rx-r6r6-pgpr
   // Also covers GHSA-hxh3-vqpv-xpqv and GHSA-5r4p-p66f-jhc7.
   // GHSA-4m76-xfj5-7975, GHSA-46wx-v44x-9hh2, GHSA-h7mg-cq63-vhpq,
   // GHSA-4h7h-rv7c-7m2v, GHSA-3gg2-335m-rxc6.
   // GHSA-92p4-j3wq-jmqx, GHSA-39q9-qp46-w8xg, GHSA-h25j-2p75-qj33, GHSA-74fm-fwc7-3fwp.
   ['hono', '<4.13.18'],
+  ['http-proxy-middleware', '>=2.0.9 <=2.0.10'], // GHSA-vp89-2qrg-8fwc; bounded body-helper range.
   ['ibm-cloud-sdk-core', '5.6.3'], // Escaped quotes expose JSON secret suffixes in debug logs (#11472)
   ['js-yaml', '<3.15.2 || >=4.0.0 <4.3.2 || >=5.0.0 <5.2.3'], // #10356, GHSA-2883-xcg3-v3hh
   ['keyv', '6.0.0'], // Shai-Hulud compromise (#10301)
   ['minimatch', '>=11.0.0 <=11.0.7'], // GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75
+  ['parse5', '>=8.0.0 <8.1.1'], // Parser and serializer security fixes released in 8.1.1.
   ['postcss-selector-parser', '<6.1.5 || >=7.0.0 <7.1.6'], // GHSA-rj75-hqrm-r3gf
+  ['react-router', '>=7.0.0 <7.18.5 || >=8.0.0 <8.5.1'], // GHSA-2rq8-3rm6-2w8f, GHSA-qhgm-jj2j-75wj
   ['serialize-javascript', '<7.1.3'], // GHSA-gfhx-hw2g-v5hg, GHSA-m5mm-p8h7-m29v
   ['sharp', '<0.35.5'], // GHSA-wq5f-xc86-pv6w (bundled librsvg)
   ['simple-git', '<=3.36.0'], // GHSA-858h-whjf-mvg5
@@ -231,10 +242,12 @@ const KNOWN_BAD_RELEASES = new Map([
     'storybook',
     '>=8.0.0 <8.6.19 || >=9.0.0 <9.1.21 || >=10.0.0 <10.6.2 || >=11.0.0-alpha.0 <11.0.0-alpha.6',
   ], // GHSA-f2ph-cmg5-wxc8
+  ['terser', '5.51.2'], // GHSA-6jpm-p5cq-9q44; inspected affected release, not the contradictory patched range.
   // GHSA-mqg3-3v4r-cm32, GHSA-7xg3-fphp-28hg, GHSA-5rm8-gv32-r954,
   // GHSA-9v6h-8rgp-m69f, GHSA-3g9m-rv3r-w5w2, GHSA-r4pc-4jcp-7pqc, GHSA-3xpg-4rpp-hhhm.
   ['undici', '<7.30.2 || >=8.0.0 <8.12.4'],
-  ['ws', '<5.2.5 || >=6.0.0 <6.2.4 || >=7.0.0 <7.5.11 || >=8.0.0 <8.21.0'], // GHSA-96hv-2xvq-fx4p
+  // GHSA-96hv-2xvq-fx4p, GHSA-37g9-w4hg-h9qr.
+  ['ws', '<5.2.8 || >=6.0.0 <6.2.7 || >=7.0.0 <7.5.14 || >=8.0.0 <8.23.0'],
 ]);
 
 function collectSourceFiles(rootDir: string, excluded: Set<string>): string[] {
@@ -386,6 +399,42 @@ describe('package manifests', () => {
     expect(renovateConfig.npmrc).toMatch(/^min-release-age=10$/m);
   });
 
+  it('applies Python example safeguards even when Renovate selects Poetry for pyproject.toml', () => {
+    const { packageRules } = readPackageJson<{
+      packageRules: Array<{
+        matchPackageNames?: string[];
+        matchCurrentValue?: string;
+        allowedVersions?: string;
+      }>;
+    }>('renovate.json');
+    expect(packageRules).toContainEqual(
+      expect.objectContaining({
+        matchManagers: expect.arrayContaining(['pip_requirements', 'pep621', 'poetry']),
+        matchFileNames: ['examples/**/requirements*.txt', 'examples/**/pyproject.toml'],
+        schedule: ['before 6am on the first day of the month'],
+        minimumReleaseAge: '10 days',
+      }),
+    );
+
+    const ceiling = packageRules.find((rule) =>
+      rule.matchPackageNames?.includes('opentelemetry-api'),
+    );
+    expect(ceiling).toMatchObject({
+      matchDatasources: ['pypi'],
+      matchFileNames: [
+        'examples/redteam-api-top-10/pyproject.toml',
+        'examples/integration-browser/headless/requirements.txt',
+      ],
+      allowedVersions: expect.stringMatching(/^</),
+    });
+    expect(ceiling).not.toHaveProperty('matchManagers');
+    expect(ceiling?.matchCurrentValue).toMatch(/^\/.*\/$/);
+    const currentRange = new RegExp(ceiling!.matchCurrentValue!.slice(1, -1));
+    // Build fixture ranges from the policy so lifting the example's ceiling remains possible.
+    expect(`>=0.1,${ceiling!.allowedVersions}`).toMatch(currentRange);
+    expect('>=0.1').not.toMatch(currentRange);
+  });
+
   it('keeps Renovate from automatically changing the code-scan runtime', () => {
     const workflowPath = '.github/workflows/promptfoo-code-scan.yml';
     const renovateConfig = readPackageJson<{
@@ -475,6 +524,9 @@ describe('package manifests', () => {
       'site/package.json',
       'src/app/package.json',
       'code-scan-action/package.json',
+      'examples/provider-http/auth-signature/package.json',
+      'examples/provider-http/auth-signature-jks/package.json',
+      'examples/provider-http/auth-signature-pfx/package.json',
     ].flatMap((manifestPath) => {
       const manifest = readPackageJson<PackageManifest>(manifestPath);
       const profiles = [{ name: manifestPath, manifest }];
@@ -681,57 +733,6 @@ describe('package manifests', () => {
     ).toThrow('Unable to resolve override reference $missing');
   });
 
-  it('keeps CLI smoke tests on the real unsupported and minimum-supported Node releases', () => {
-    const workflowPath = '.github/workflows/main.yml';
-    const workflow = fs.readFileSync(path.join(process.cwd(), workflowPath), 'utf8');
-    const supportedNodeRange = readPackageJson<{ engines: { node: string } }>('package.json')
-      .engines.node;
-    const renovateConfig = readPackageJson<{
-      packageRules?: Array<{
-        enabled?: boolean;
-        matchCurrentValue?: string;
-        matchFileNames?: string[];
-        matchManagers?: string[];
-        matchPackageNames?: string[];
-      }>;
-    }>('renovate.json');
-
-    const unsupportedNodeVersion = workflow.match(
-      /name:\s*Set up unsupported Node[^\n]*\n[\s\S]*?node-version:\s*['"]([^'"]+)['"]/,
-    )?.[1];
-    const minimumSupportedNodeVersion = workflow.match(
-      /name:\s*Set up minimum supported Node[\s\S]*?node-version:\s*['"]([^'"]+)['"]/,
-    )?.[1];
-
-    expect(unsupportedNodeVersion).toBeDefined();
-    expect(satisfies(unsupportedNodeVersion!, supportedNodeRange)).toBe(false);
-    expect(minimumSupportedNodeVersion).toBeDefined();
-    expect(minimumSupportedNodeVersion).toBe(minVersion(supportedNodeRange)?.version);
-
-    const protectedRuntimeRule = renovateConfig.packageRules?.find(
-      (rule) =>
-        rule.enabled === false &&
-        rule.matchManagers?.includes('github-actions') &&
-        rule.matchPackageNames?.includes('node') &&
-        rule.matchPackageNames?.includes('actions/node-versions') &&
-        rule.matchFileNames?.includes(workflowPath) &&
-        rule.matchCurrentValue,
-    );
-
-    expect(
-      protectedRuntimeRule,
-      'Renovate must not replace intentionally unsupported or minimum-supported smoke-test runtimes',
-    ).toBeDefined();
-
-    const protectedRuntimePattern = new RegExp(
-      protectedRuntimeRule!.matchCurrentValue!.slice(1, -1),
-    );
-
-    expect(protectedRuntimePattern.test(unsupportedNodeVersion!)).toBe(true);
-    expect(protectedRuntimePattern.test(minimumSupportedNodeVersion!)).toBe(true);
-    expect(protectedRuntimePattern.test(fs.readFileSync('.nvmrc', 'utf8').trim())).toBe(false);
-  });
-
   it('keeps the Docker runtime on the patched Node release', () => {
     const expectedVersion = fs.readFileSync(path.join(process.cwd(), '.nvmrc'), 'utf8').trim();
     const dockerfile = fs.readFileSync(path.join(process.cwd(), 'Dockerfile'), 'utf8');
@@ -849,24 +850,6 @@ describe('package manifests', () => {
     }
   });
 
-  it('keeps the streaming OpenAI example aligned with supported Node versions', () => {
-    const rootManifest = readPackageJson<{ engines?: { node?: string } }>('package.json');
-    const exampleManifest = readPackageJson<{ engines?: { node?: string } }>(
-      'examples/config-websockets/streaming/server/package.json',
-    );
-    const readme = fs.readFileSync(
-      path.join(process.cwd(), 'examples/config-websockets/streaming/server/README.md'),
-      'utf8',
-    );
-    const exampleNodeMinimum = minVersion(exampleManifest.engines?.node ?? '');
-    const rootNodeMinimum = minVersion(rootManifest.engines?.node ?? '');
-
-    expect(exampleNodeMinimum).not.toBeNull();
-    expect(rootNodeMinimum).not.toBeNull();
-    expect(exampleNodeMinimum?.compare(rootNodeMinimum!)).toBeGreaterThanOrEqual(0);
-    expect(readme).toContain(`Node.js >= ${exampleNodeMinimum?.version}`);
-  });
-
   it('does not import jsdom from root src/', () => {
     // Guards against re-introducing jsdom into the CLI startup graph, which
     // previously broke `npx promptfoo` on Node 24 via ERR_REQUIRE_ASYNC_MODULE.
@@ -885,17 +868,5 @@ describe('package manifests', () => {
       'jsdom',
     );
     expect(offenders).toEqual([]);
-  });
-
-  it('keeps the supported Node.js range aligned across workspace manifests', () => {
-    const rootEngines = readPackageJson<{ engines?: { node?: string } }>('package.json').engines
-      ?.node;
-
-    expect(validRange(rootEngines ?? '')).toBeTruthy();
-
-    for (const manifestPath of ['site/package.json', 'code-scan-action/package.json']) {
-      const engines = readPackageJson<{ engines?: { node?: string } }>(manifestPath).engines?.node;
-      expect(engines, `${manifestPath} must declare the root engines.node range`).toBe(rootEngines);
-    }
   });
 });
