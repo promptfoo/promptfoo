@@ -1,24 +1,628 @@
-import * as fs from 'fs';
-import path from 'path';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as cache from '../../../src/cache';
+import { withCacheEnabled, withCacheNamespace } from '../../../src/cache';
 import {
   AIStudioChatProvider,
   AIStudioEmbeddingProvider,
 } from '../../../src/providers/google/ai.studio';
 import * as util from '../../../src/providers/google/util';
-import { getNunjucksEngineForFilePath } from '../../../src/util/file';
 import * as templates from '../../../src/util/templates';
-import {
-  createApiKeyOptions,
-  createGeminiUsageCounts,
-  createGoogleSearchTool,
-  createImageUsageCounts,
-  createTextParts,
-} from '../../factories/literalFixtures';
+import { createApiKeyOptions, createImageUsageCounts } from '../../factories/literalFixtures';
 import { mockProcessEnv } from '../../util/utils';
+import { mockHttp } from '../mockHttp';
 import { createMockFetchResponse } from '../mockProviderResponses';
+
+import type { GoogleProviderConfig } from '../../../src/providers/google/types';
+
+const http = mockHttp('GOOGLE_');
+
+function reply(data: unknown, headers?: Record<string, string>) {
+  http.mockResolvedValueOnce(Response.json(data, { headers }));
+}
+
+async function replay<T>(run: () => Promise<T>) {
+  return withCacheEnabled(true, async () => {
+    await run();
+    const result = await run();
+    expect(http).toHaveBeenCalledOnce();
+    return result;
+  });
+}
+
+function textChunk(text: string, fields: Record<string, unknown> = {}) {
+  return { candidates: [{ content: { parts: [{ text }] }, ...fields }] };
+}
+
+function chat(config: GoogleProviderConfig = {}, model = 'gemini-pro') {
+  return new AIStudioChatProvider(model, { config: { apiKey: 'test-key', ...config } });
+}
+
+const request = () => http.mock.lastCall![0];
+const body = () => request().clone().json();
+
+function context(config: GoogleProviderConfig = {}, vars: Record<string, string> = {}) {
+  return { prompt: { raw: 'prompt', label: 'prompt', config }, vars };
+}
+
+aroundEach((run) => withCacheNamespace(randomUUID(), () => withCacheEnabled(false, run)));
+
+beforeEach(() => {
+  http.mockImplementation(async () => Response.json(textChunk('answer')));
+  return mockProcessEnv({}, { clearPrefixes: ['VERTEX_', 'GEMINI_', 'PALM_'] });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe('AI Studio chat requests', () => {
+  it('renders an inline schema once and requests JSON', async () => {
+    const provider = chat({ responseSchema: '{"type":"string","enum":["{{label}}"]}' });
+    await provider.callApi('hi', context({}, { label: '{{name}}', name: 'wrong' }));
+    expect((await body()).generationConfig).toMatchObject({
+      response_schema: { type: 'string', enum: ['{{name}}'] },
+      response_mime_type: 'application/json',
+    });
+  });
+
+  it('forwards a schema supplied directly in generationConfig', async () => {
+    const generationConfig = {
+      response_schema: '{"type":"string"}',
+      response_mime_type: 'application/json',
+    };
+    await chat({ generationConfig }).callApi('hi');
+    expect((await body()).generationConfig).toMatchObject(generationConfig);
+  });
+});
+
+describe('AI Studio tools', () => {
+  const declaration = {
+    name: 'weather',
+    description: 'Get weather',
+    parameters: {
+      type: 'OBJECT' as const,
+      properties: { city: { type: 'STRING' as const, description: 'City name' } },
+      required: ['city'],
+    },
+  };
+  const tool = { functionDeclarations: [declaration] };
+  const snakeTool = { function_declarations: [{ name: 'weather' }] };
+
+  it.each(['canonical', 'alias'])(
+    'merges declaration spellings with %s first (#10982)',
+    async (first) => {
+      const canonical = { ...declaration, behavior: 'NON_BLOCKING' as const };
+      const alias = { name: 'weather', behavior: 'BLOCKING' as const };
+      const legacy = { name: 'legacy' };
+      const provided = {
+        ...canonical,
+        parameters: { ...canonical.parameters, additionalProperties: false },
+      };
+      const merged = { functionDeclarations: [provided], function_declarations: [alias, legacy] };
+      const other = { function_declarations: [alias], googleSearch: {} };
+      const tools = first === 'canonical' ? [merged, other] : [other, merged];
+      const original = structuredClone(tools);
+      await chat({ tools }).callApi('hi');
+      const expected = { functionDeclarations: [canonical, legacy] };
+      const search = { googleSearch: {} };
+      expect((await body()).tools).toEqual(
+        first === 'canonical' ? [expected, search] : [search, expected],
+      );
+      expect(tools).toEqual(original);
+    },
+  );
+
+  it.each(['functionDeclarations', 'function_declarations'] as const)(
+    'keeps the first %s entry of each name',
+    async (key) => {
+      const later = { name: 'weather', description: 'Duplicate' };
+      const distinct = { name: 'dinner' };
+      const tools = [
+        { [key]: [declaration, later] },
+        { [key]: [later] },
+        { [key]: [later], codeExecution: {} },
+        { [key]: [distinct] },
+      ];
+      await chat({ tools }).callApi('hi');
+      expect((await body()).tools).toEqual([
+        tool,
+        { codeExecution: {} },
+        { functionDeclarations: [distinct] },
+      ]);
+    },
+  );
+
+  it('sends a supported Gemini schema for a legacy declaration', async () => {
+    const date = { type: 'STRING', format: 'date-time', nullable: true };
+    const label = { enum: ['a', 'b'], description: 'Label' };
+    const limits = { minItems: 1, maxItems: 10 };
+    const parameters = {
+      type: 'object',
+      $schema: 'http://json-schema.org/draft-07/schema#',
+      oneOf: [{ type: 'object' }],
+      allOf: [{ required: ['labels'] }],
+      required: ['labels'],
+      additionalProperties: false,
+      properties: {
+        labels: { type: 'array', ...limits, items: { type: 'string', ...label, default: 'a' } },
+        date,
+        temperature: { type: 'number', default: 0.7 },
+        count: { type: 'integer' },
+        enabled: { type: 'boolean' },
+        value: { type: 'null', anyOf: [{ type: 'string' }, { type: 'null' }] },
+      },
+    };
+    const fn = { name: 'save', behavior: 'NON_BLOCKING' };
+    const tools = [{ function_declarations: [{ ...fn, parameters }] }];
+    await chat({ tools: tools as unknown as GoogleProviderConfig['tools'] }).callApi('hi');
+    const expected = {
+      type: 'OBJECT',
+      required: ['labels'],
+      properties: {
+        labels: { type: 'ARRAY', ...limits, items: { type: 'STRING', ...label } },
+        date,
+        temperature: { type: 'NUMBER' },
+        count: { type: 'INTEGER' },
+        enabled: { type: 'BOOLEAN' },
+        value: { type: 'STRING' },
+      },
+    };
+    expect((await body()).tools).toEqual([
+      { functionDeclarations: [{ ...fn, parameters: expected }] },
+    ]);
+  });
+
+  it('returns a streamed call and text for manual execution along with the original chunks', async () => {
+    const call = { functionCall: { name: 'weather', args: { city: 'Boston' } } };
+    const chunks = [{ candidates: [{ content: { parts: [call] } }] }, textChunk('done')];
+    reply(chunks);
+    const toolConfig = {
+      functionCallingConfig: { mode: 'AUTO' as const, allowedFunctionNames: ['weather'] },
+    };
+    const result = await chat({ streaming: true, toolConfig, tools: [tool] }).callApi('hi');
+    expect(await body()).toMatchObject({ toolConfig, tools: [tool] });
+    expect(result.output).toEqual([call, { text: 'done' }]);
+    expect(result.raw).toEqual(chunks);
+  });
+
+  it.each([false, true])(
+    'stops after partial callback failure and preserves accounting (cached=%s)',
+    async (cached) => {
+      const succeed = vi.fn(async () => 'completed');
+      const fail = vi.fn().mockRejectedValue(new Error('callback failed'));
+      const later = vi.fn();
+      const data = {
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  functionCall: { name: 'succeed', args: { city: 'Boston' } },
+                  thoughtSignature: 'signature',
+                },
+                { functionCall: { name: 'fail', args: { city: 'Seattle' } } },
+                { functionCall: { name: 'later', args: {} } },
+              ],
+            },
+          },
+        ],
+        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
+      };
+      reply(data);
+      const run = () => chat({ functionToolCallbacks: { succeed, fail, later } }).callApi('hi');
+      const result = cached ? await replay(run) : await run();
+      expect(succeed).toHaveBeenCalledTimes(cached ? 2 : 1);
+      expect(succeed).toHaveBeenLastCalledWith('{"city":"Boston"}');
+      expect(fail).toHaveBeenCalledTimes(cached ? 2 : 1);
+      expect(fail).toHaveBeenLastCalledWith('{"city":"Seattle"}');
+      expect(later).not.toHaveBeenCalled();
+      expect(result.error).toContain(
+        "Function callback 'fail' failed after 1 completed callback(s)",
+      );
+      expect(result.error).toContain('Check for side effects before retrying');
+      expect(result.error).toContain('callback failed');
+      expect(result.output).toBeUndefined();
+      expect(result).toMatchObject({
+        cached,
+        raw: data,
+        metadata: { thoughtSignatures: ['signature'] },
+      });
+      expect(result.cost).toBeCloseTo(0.0000125, 10);
+      expect(result.tokenUsage).toEqual({
+        prompt: 10,
+        completion: 5,
+        total: 15,
+        ...(cached ? { cached: 15, numRequests: 0, incurredTokenUsage: {} } : { numRequests: 1 }),
+      });
+    },
+  );
+
+  it('retains Maps widget and location settings', async () => {
+    const tools = [{ googleMaps: { enableWidget: true } }];
+    const toolConfig = {
+      retrievalConfig: { latLng: { latitude: 42.36, longitude: -71.06 } },
+      includeServerSideToolInvocations: true,
+    };
+    await chat({ tools, toolConfig }, 'gemini-3.5-flash-lite').callApi('hi');
+    expect(await body()).toMatchObject({ tools, toolConfig });
+  });
+
+  it('sends dynamic Search settings and returns grounding from a single candidate', async () => {
+    const retrieval = { dynamicRetrievalConfig: { mode: 'MODE_DYNAMIC', dynamicThreshold: 0 } };
+    const options = { excludeDomains: ['example.test'] };
+    const tools = [
+      { google_search_retrieval: retrieval },
+      { code_execution: {} },
+      { google_search: {}, ...tool },
+      { google_search: {}, googleSearch: options },
+    ];
+    const groundingMetadata = {
+      webSearchQueries: ['query'],
+      groundingChunks: [{ web: { uri: 'https://a.test', title: 'source' } }],
+    };
+    reply(textChunk('result', { groundingMetadata }));
+    const result = await chat(
+      { tools: tools as GoogleProviderConfig['tools'] },
+      'gemini-2.5-flash',
+    ).callApi('hi');
+    expect((await body()).tools).toEqual([
+      { googleSearchRetrieval: retrieval },
+      { codeExecution: {} },
+      { googleSearch: {}, ...tool },
+      { googleSearch: options },
+    ]);
+    expect(result.metadata?.groundingMetadata).toEqual(groundingMetadata);
+  });
+
+  it('normalizes snake_case NONE and filters functions from both sources', async () => {
+    const provider = chat({
+      tools: [tool, { googleSearch: {} }],
+      passthrough: {
+        tools: [snakeTool, { functionDeclarations: [] }, { ...tool, codeExecution: {} }],
+      },
+      tool_config: { function_calling_config: { mode: 'none' } },
+    });
+    await provider.callApi('hi');
+    const sent = await body();
+    expect(sent.toolConfig).toEqual({ functionCallingConfig: { mode: 'NONE' } });
+    expect(sent.tools).toEqual([{ googleSearch: {} }, { codeExecution: {} }]);
+  });
+
+  it('strips functions from a single mixed passthrough tool when disabled', async () => {
+    await chat({
+      tool_choice: 'none',
+      passthrough: { tools: { ...snakeTool, codeExecution: {} } },
+    }).callApi('hi');
+    expect((await body()).tools).toEqual([{ codeExecution: {} }]);
+  });
+
+  it('appends a single enabled passthrough tool to configured tools', async () => {
+    await chat({
+      tools: [{ googleSearch: {} }],
+      passthrough: { tools: { codeExecution: {} } },
+    }).callApi('hi');
+    expect((await body()).tools).toEqual([{ googleSearch: {} }, { codeExecution: {} }]);
+  });
+
+  it('forwards an explicitly empty passthrough tool list', async () => {
+    await chat({ passthrough: { tools: [] } }).callApi('hi');
+    expect((await body()).tools).toEqual([]);
+  });
+
+  const auto = { functionCallingConfig: { mode: 'AUTO' as const } };
+  const off = { functionCallingConfig: { mode: 'NONE' as const } };
+  const required = { functionCallingConfig: { mode: 'ANY' as const } };
+  const named = {
+    functionCallingConfig: { mode: 'ANY' as const, allowedFunctionNames: ['weather'] },
+  };
+  const location = { latitude: 42.36, longitude: -71.06 };
+  const maps = {
+    retrievalConfig: { languageCode: 'en', latLng: location },
+    includeServerSideToolInvocations: true,
+  };
+  const snakeMaps = {
+    retrieval_config: { language_code: 'en', lat_lng: location },
+    include_server_side_tool_invocations: true,
+  };
+
+  it.each([
+    ['explicit auto over tool_choice', { tool_choice: 'none', toolConfig: auto }, auto],
+    [
+      'passthrough over explicit mode',
+      { toolConfig: off, passthrough: { toolConfig: named } },
+      named,
+    ],
+    [
+      'camel alias over snake mode',
+      {
+        passthrough: {
+          toolConfig: maps,
+          tool_config: { function_calling_config: { mode: 'NONE' } },
+        },
+      },
+      maps,
+    ],
+    [
+      'required choice over invalid mode',
+      {
+        tool_choice: 'required',
+        toolConfig: {
+          functionCallingConfig: { mode: 'BOGUS' as never, streamFunctionCallArguments: true },
+        },
+      },
+      { functionCallingConfig: { mode: 'ANY', streamFunctionCallArguments: true } },
+    ],
+    [
+      'named choice with snake_case streaming',
+      {
+        tool_choice: { type: 'function', function: { name: 'weather' } },
+        tool_config: { function_calling_config: { stream_function_call_arguments: true } },
+      },
+      {
+        functionCallingConfig: {
+          ...named.functionCallingConfig,
+          streamFunctionCallArguments: true,
+        },
+      },
+    ],
+  ] as const)(
+    'sends declarations with the resolved policy for %s',
+    async (_label, config, toolConfig) => {
+      await chat({ tools: [tool], ...config }).callApi('hi');
+      const actual = await body();
+      expect(actual.toolConfig).toEqual(toolConfig);
+      expect(actual.tools).toEqual([tool]);
+      expect(actual).not.toHaveProperty('tool_config');
+    },
+  );
+
+  const camelFlags = {
+    ...maps,
+    functionCallingConfig: { mode: 'ANY' as const, streamFunctionCallArguments: true },
+  };
+  const snakeFlags = {
+    ...snakeMaps,
+    function_calling_config: { mode: 'ANY' as const, stream_function_call_arguments: true },
+  };
+  const spellings = [
+    ['camel case', { toolConfig: camelFlags }],
+    ['snake case', { tool_config: snakeFlags }],
+  ] as const;
+  it.each(spellings)(
+    'merges explicit names with %s passthrough policy',
+    async (_label, passthrough) => {
+      await chat({
+        tools: [tool],
+        tool_choice: 'auto',
+        toolConfig: { functionCallingConfig: { allowedFunctionNames: ['weather'] } },
+        passthrough,
+      }).callApi('hi');
+      const sent = await body();
+      expect(sent.toolConfig).toEqual({
+        ...maps,
+        functionCallingConfig: {
+          ...named.functionCallingConfig,
+          streamFunctionCallArguments: true,
+        },
+      });
+      expect(sent.tools).toEqual([tool]);
+    },
+  );
+
+  const providerPolicy = {
+    ...maps,
+    functionCallingConfig: {
+      mode: 'NONE' as const,
+      allowedFunctionNames: ['old'],
+      streamFunctionCallArguments: true,
+    },
+  };
+  const legacyPolicy = {
+    ...snakeMaps,
+    function_calling_config: {
+      mode: 'NONE' as const,
+      allowed_function_names: ['old'],
+      stream_function_call_arguments: true,
+    },
+  };
+  const search = { googleSearch: {} };
+  it.each([
+    [
+      'required',
+      { toolConfig: providerPolicy, tool_config: snakeFlags },
+      { tool_choice: 'required', passthrough: undefined },
+      required,
+    ],
+    ['camel case', { tool_config: legacyPolicy }, { toolConfig: named }, named],
+    [
+      'snake case',
+      { toolConfig: providerPolicy },
+      {
+        tool_config: {
+          function_calling_config: { mode: 'ANY', allowed_function_names: ['weather'] },
+        },
+      },
+      named,
+    ],
+  ] satisfies [string, GoogleProviderConfig['passthrough'], GoogleProviderConfig, object][])(
+    'replaces inherited passthrough policy for one prompt using %s',
+    async (_label, policy, prompt, expected) => {
+      const provider = chat({
+        tools: [tool],
+        passthrough: { ...policy, tools: [search], customField: 'retained' },
+      });
+      await provider.callApi('first', context(prompt));
+      const first = await body();
+      expect(first.toolConfig).toEqual({ ...maps, ...expected });
+      expect(first.tools).toEqual([tool, search]);
+      expect(first.customField).toBe('retained');
+
+      await provider.callApi('next', context({ tool_choice: undefined }));
+      const next = await body();
+      expect(next.toolConfig).toEqual(providerPolicy);
+      expect(next.tools).toEqual([search]);
+    },
+  );
+
+  it('replaces provider passthrough fields with the prompt passthrough object', async () => {
+    const provider = chat({
+      tools: [tool],
+      passthrough: { toolConfig: auto, customField: 'provider' },
+    });
+    await provider.callApi('empty', context({ tool_choice: 'none', passthrough: {} }));
+    const empty = await body();
+    expect(empty.toolConfig).toEqual(off);
+    expect(empty).not.toHaveProperty('tools');
+    expect(empty).not.toHaveProperty('customField');
+
+    await provider.callApi(
+      'named',
+      context({ tool_choice: 'none', passthrough: { toolConfig: named } }),
+    );
+    const explicit = await body();
+    expect(explicit.toolConfig).toEqual(named);
+    expect(explicit.tools).toEqual([tool]);
+    expect(explicit).not.toHaveProperty('customField');
+  });
+
+  it('lets a prompt disable inherited declarations and tool modes (#10890)', async () => {
+    const provider = chat({
+      tools: [tool],
+      toolConfig: auto,
+      tool_config: snakeFlags,
+      passthrough: {
+        toolConfig: camelFlags,
+        tools: [{ functionDeclarations: [{ name: 'other' }] }, { googleSearch: {} }],
+      },
+    });
+    await provider.callApi('hi', context({ tool_choice: 'none' }));
+    const sent = await body();
+    expect(sent.toolConfig).toEqual({ ...maps, ...off });
+    expect(sent.tools).toEqual([{ googleSearch: {} }]);
+  });
+
+  it.each(spellings)(
+    'keeps %s provider Maps settings under a prompt override',
+    async (_label, config) => {
+      const provider = chat({ tools: [tool], ...config });
+      await provider.callApi('hi', context({ tool_choice: 'none' }));
+      const sent = await body();
+      expect(sent.toolConfig).toEqual({ ...maps, ...off });
+      expect(sent).not.toHaveProperty('tools');
+    },
+  );
+});
+
+describe('AI Studio file inputs', () => {
+  let root: string;
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), 'studio-'));
+  });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it('skips a single executable tools file when passthrough disables functions', async () => {
+    const file = path.join(root, 'tools.mjs');
+    await writeFile(file, 'throw new Error("loaded an executable");');
+    const provider = chat({
+      tools: `file://${file}:load` as unknown as GoogleProviderConfig['tools'],
+      passthrough: { toolConfig: { functionCallingConfig: { mode: 'NONE' } } },
+    });
+    expect((await provider.callApi('hi')).output).toBe('answer');
+    expect(await body()).not.toHaveProperty('tools');
+  });
+
+  it('loads inline, JSON and YAML tools while skipping executable entries in a disabled list', async () => {
+    await writeFile(path.join(root, 'tools.json'), JSON.stringify({ googleSearch: {} }));
+    await writeFile(path.join(root, 'tools.yaml'), 'codeExecution: {}');
+    await writeFile(path.join(root, 'tools.js'), 'throw new Error("loaded a JS tool");');
+    await writeFile(path.join(root, 'tools.py'), 'raise Exception("loaded a Python tool")');
+    const tools = [
+      { googleMaps: {} },
+      'file://{{root}}/tools.js:load',
+      'file://{{root}}/tools.json',
+      'file://{{root}}/tools.py:load',
+      'file://{{root}}/tools.yaml',
+    ];
+    const provider = chat({ tools: tools as GoogleProviderConfig['tools'], tool_choice: 'none' });
+    expect((await provider.callApi('hi', context({}, { root }))).output).toBe('answer');
+    expect((await body()).tools).toEqual([
+      { googleMaps: {} },
+      { googleSearch: {} },
+      { codeExecution: {} },
+    ]);
+  });
+
+  it('loads a variable-selected tools file and keeps data-only tools with functions disabled', async () => {
+    const tools = [{ functionDeclarations: [{ name: 'weather' }] }, { googleSearch: {} }];
+    await writeFile(path.join(root, 'tools.json'), JSON.stringify(tools));
+    const provider = chat({
+      // File references are supported in YAML.
+      tools: 'file://{{file}}' as unknown as GoogleProviderConfig['tools'],
+    });
+    const vars = { file: path.join(root, 'tools.json') };
+    await provider.callApi('hi', context({}, vars));
+    expect((await body()).tools).toEqual(tools);
+    await provider.callApi('hi', context({ tool_choice: 'none' }, vars));
+    expect((await body()).tools).toEqual([{ googleSearch: {} }]);
+  });
+
+  it.each([
+    {
+      instructionOwner: 'provider',
+      schemaOwner: 'prompt',
+      override: { responseSchema: 'file://schema.json' },
+    },
+    {
+      instructionOwner: 'prompt',
+      schemaOwner: 'provider',
+      override: { systemInstruction: 'file://system.txt' },
+    },
+  ])(
+    'resolves the $instructionOwner instruction and $schemaOwner schema alongside explicit audio',
+    async ({ instructionOwner, schemaOwner, override }) => {
+      for (const name of ['provider', 'prompt']) {
+        const dir = path.join(root, name);
+        await mkdir(dir);
+        await writeFile(path.join(dir, 'system.txt'), name);
+        await writeFile(
+          path.join(dir, 'schema.json'),
+          JSON.stringify({ type: 'string', enum: [name] }),
+        );
+      }
+      const provider = chat({
+        basePath: path.join(root, 'provider'),
+        systemInstruction: 'file://system.txt',
+        responseSchema: 'file://schema.json',
+      });
+      const data = Buffer.from('....ftypisom........').toString('base64');
+      const audio = `data:audio/mp4;base64,${data}`;
+      await provider.callApi(audio, {
+        prompt: {
+          raw: '{{audio}}',
+          label: 'Audio',
+          config: { basePath: path.join(root, 'prompt'), ...override },
+        },
+        vars: { audio },
+        test: { vars: { audio: 'file://recording.m4a' } },
+      });
+      const sent = await body();
+      expect(sent.contents[0].parts).toEqual([{ inlineData: { mimeType: 'audio/mp4', data } }]);
+      expect(sent.system_instruction).toEqual({ parts: [{ text: instructionOwner }] });
+      expect(sent.generationConfig.response_schema).toEqual({
+        type: 'string',
+        enum: [schemaOwner],
+      });
+    },
+  );
+});
 
 const createOkGeminiFetchResponse = () => ({
   data: { candidates: [{ content: { parts: [{ text: 'ok' }] } }] },
@@ -43,19 +647,6 @@ const createBudgetedThinkingOptions = () => ({
   },
 });
 
-const createWeatherFunctionDeclaration = () => ({
-  functionDeclarations: [
-    {
-      name: 'get_weather',
-      parameters: {
-        type: 'OBJECT' as const,
-        properties: { location: { type: 'STRING' as const } },
-        required: ['location'],
-      },
-    },
-  ],
-});
-
 const createGeminiTextResponse = (text: string = 'response text') => ({
   data: {
     candidates: [{ content: { parts: [{ text }] } }],
@@ -63,24 +654,11 @@ const createGeminiTextResponse = (text: string = 'response text') => ({
   cached: false,
 });
 
-const createGoogleSearchOptions = () => ({
-  config: {
-    apiKey: 'test-key',
-    tools: [createGoogleSearchTool()],
-  },
-});
-
 const createThinkingTokenUsage = () => ({
   promptTokenCount: 10,
   candidatesTokenCount: 5,
   totalTokenCount: 315,
   thoughtsTokenCount: 300,
-});
-
-const createBostonWeatherCall = () => ({
-  id: 'call-1',
-  name: 'get_weather',
-  args: { location: 'Boston' },
 });
 
 const createPreparedPrompt = (text: string) => ({
@@ -93,82 +671,13 @@ function createPreparedTestPrompt() {
   return createPreparedPrompt('test prompt');
 }
 
-function createPreparedHiPrompt() {
-  return createPreparedPrompt('hi');
-}
-
-vi.mock('../../../src/cache', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    fetchWithCache: vi.fn(),
-  };
-});
-
-vi.mock('../../../src/providers/google/util', async () => ({
-  ...(await vi.importActual('../../../src/providers/google/util')),
-  maybeCoerceToGeminiFormat: vi.fn(),
-  createAuthCacheDiscriminator: vi.fn().mockReturnValue(''),
-}));
-
-vi.mock('../../../src/util/templates', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    getNunjucksEngine: vi.fn(() => ({
-      renderString: vi.fn((str) => str),
-    })),
-  };
-});
-
-// Hoisted mocks for file loading functions
-const mockMaybeLoadToolsFromExternalFile = vi.hoisted(() => vi.fn((input) => input));
-const mockMaybeLoadFromExternalFile = vi.hoisted(() => vi.fn((input) => input));
-
-vi.mock('../../../src/util/file', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    getNunjucksEngineForFilePath: vi.fn(),
-    maybeLoadToolsFromExternalFile: mockMaybeLoadToolsFromExternalFile,
-    maybeLoadFromExternalFile: mockMaybeLoadFromExternalFile,
-  };
-});
-
-vi.mock('glob/raw', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    globSync: vi.fn().mockReturnValue([]),
-  };
-});
-
-vi.mock('fs', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    existsSync: vi.fn(),
-    readFileSync: vi.fn(),
-    writeFileSync: vi.fn(),
-    statSync: vi.fn(),
-  };
-});
-
 describe('AIStudioChatProvider', () => {
   let provider: AIStudioChatProvider;
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(templates.getNunjucksEngine).mockImplementation(function () {
-      return {
-        renderString: vi.fn((str) => str),
-      } as any;
-    });
-    vi.mocked(fs.existsSync).mockReset();
-    vi.mocked(fs.readFileSync).mockReset();
-    vi.mocked(fs.writeFileSync).mockReset();
-    vi.mocked(fs.statSync).mockReset();
-    vi.mocked(getNunjucksEngineForFilePath).mockImplementation(function () {
-      return {
-        renderString: vi.fn((str) => str),
-      } as any;
-    });
+    vi.spyOn(cache, 'fetchWithCache');
+    vi.spyOn(util, 'maybeCoerceToGeminiFormat');
 
     provider = new AIStudioChatProvider('gemini-pro', {
       config: {
@@ -183,7 +692,7 @@ describe('AIStudioChatProvider', () => {
   describe('constructor and configuration', () => {
     it('should handle API key from different sources and render with Nunjucks', () => {
       const mockRenderString = vi.fn((str) => (str ? `rendered-${str}` : str));
-      vi.mocked(templates.getNunjucksEngine).mockImplementation(function () {
+      vi.spyOn(templates, 'getNunjucksEngine').mockImplementation(function () {
         return {
           renderString: mockRenderString,
         } as any;
@@ -682,21 +1191,6 @@ describe('AIStudioChatProvider', () => {
 
   describe('non-Gemini models', () => {
     beforeEach(() => {
-      vi.clearAllMocks();
-      vi.mocked(templates.getNunjucksEngine).mockImplementation(function () {
-        return {
-          renderString: vi.fn((str) => str),
-        } as any;
-      });
-      vi.mocked(fs.existsSync).mockReset();
-      vi.mocked(fs.readFileSync).mockReset();
-      vi.mocked(fs.writeFileSync).mockReset();
-      vi.mocked(fs.statSync).mockReset();
-      vi.mocked(getNunjucksEngineForFilePath).mockImplementation(function () {
-        return {
-          renderString: vi.fn((str) => str),
-        } as any;
-      });
       provider = new AIStudioChatProvider('palm2', {
         config: {
           temperature: 0.7,
@@ -1167,140 +1661,6 @@ describe('AIStudioChatProvider', () => {
       expect(response.error).toContain('API call failed');
     });
 
-    it('should handle response schema', async () => {
-      provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          responseSchema: '{"type":"object","properties":{"name":{"type":"string"}}}',
-        },
-      });
-
-      const mockResponse = {
-        data: {
-          candidates: [{ content: { parts: [{ text: '{"name":"John"}' }] } }],
-          usageMetadata: createImageUsageCounts(5, 15),
-        },
-        cached: false,
-      };
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-      const response = await provider.callGemini('test prompt');
-
-      expect(response.tokenUsage).toEqual({
-        prompt: 10,
-        completion: 5,
-        total: 15,
-        numRequests: 1,
-      });
-
-      expect(cache.fetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          body: expect.stringMatching(/response_schema.*response_mime_type/),
-        }),
-        expect.any(Number),
-        'json',
-        false,
-      );
-    });
-
-    it('preserves template syntax introduced by inline response schema variables in the request', async () => {
-      const actualTemplates = await vi.importActual<typeof templates>(
-        '../../../src/util/templates',
-      );
-      vi.mocked(templates.getNunjucksEngine).mockImplementation(actualTemplates.getNunjucksEngine);
-      mockMaybeLoadFromExternalFile.mockImplementation((input) => input);
-      provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          responseSchema: '{"type":"string","enum":["{{label}}"]}',
-        },
-      });
-      vi.mocked(cache.fetchWithCache).mockResolvedValue({
-        data: { candidates: [{ content: { parts: [{ text: '"{{name}}"' }] } }] },
-        cached: false,
-      } as any);
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockReturnValue({
-        contents: [{ role: 'user', parts: [{ text: 'test prompt' }] }],
-        coerced: false,
-        systemInstruction: undefined,
-      });
-
-      await provider.callGemini('test prompt', {
-        prompt: { raw: 'test prompt', label: 'test' },
-        vars: { label: '{{name}}' },
-      });
-
-      const requestBody = JSON.parse(
-        vi.mocked(cache.fetchWithCache).mock.calls.at(-1)?.[1]?.body as string,
-      );
-      expect(requestBody.generationConfig.response_schema).toEqual({
-        type: 'string',
-        enum: ['{{name}}'],
-      });
-    });
-
-    const providerSchemaBasePath = path.resolve('provider', 'base');
-    const promptSchemaBasePath = path.resolve('prompt', 'base');
-
-    it.each([
-      {
-        owner: 'provider',
-        promptConfig: { basePath: promptSchemaBasePath },
-        expectedReference: `file://${path.resolve(providerSchemaBasePath, 'schema.json')}`,
-      },
-      {
-        owner: 'prompt',
-        promptConfig: {
-          basePath: promptSchemaBasePath,
-          responseSchema: 'file://schema.json',
-        },
-        expectedReference: `file://${path.resolve(promptSchemaBasePath, 'schema.json')}`,
-      },
-    ])(
-      'resolves $owner-owned responseSchema against its AI Studio basePath',
-      async ({ promptConfig, expectedReference }) => {
-        const responseSchema = {
-          type: 'object',
-          properties: { answer: { type: 'string' } },
-        };
-        mockMaybeLoadFromExternalFile.mockImplementation((input) =>
-          input === expectedReference ? JSON.stringify(responseSchema) : input,
-        );
-        provider = new AIStudioChatProvider('gemini-pro', {
-          config: {
-            apiKey: 'test-key',
-            basePath: providerSchemaBasePath,
-            responseSchema: 'file://schema.json',
-          },
-        });
-        vi.mocked(cache.fetchWithCache).mockResolvedValue({
-          data: {
-            candidates: [{ content: { parts: [{ text: '{"answer":"ok"}' }] } }],
-          },
-          cached: false,
-        } as any);
-        vi.mocked(util.maybeCoerceToGeminiFormat).mockReturnValue({
-          contents: [{ role: 'user', parts: [{ text: 'test prompt' }] }],
-          coerced: false,
-          systemInstruction: undefined,
-        });
-
-        await provider.callGemini('test prompt', {
-          prompt: { raw: 'test prompt', label: 'test', config: promptConfig },
-          vars: {},
-        });
-
-        expect(mockMaybeLoadFromExternalFile).toHaveBeenCalledWith(expectedReference);
-        const requestBody = JSON.parse(
-          vi.mocked(cache.fetchWithCache).mock.calls.at(-1)?.[1]?.body as string,
-        );
-        expect(requestBody.generationConfig.response_schema).toEqual(responseSchema);
-      },
-    );
-
     it('should handle safety ratings', async () => {
       const mockResponse = {
         data: {
@@ -1493,275 +1853,6 @@ describe('AIStudioChatProvider', () => {
       },
     );
 
-    it.each(['gemini-3.6-flash', 'gemini-3.5-flash-lite'])(
-      'should forward Maps retrieval config for %s',
-      async (modelId) => {
-        provider = new AIStudioChatProvider(modelId, {
-          config: {
-            apiKey: 'test-key',
-            tools: [{ googleMaps: { enableWidget: true } }],
-            toolConfig: {
-              retrievalConfig: { latLng: { latitude: 42.36, longitude: -71.06 } },
-              includeServerSideToolInvocations: true,
-            },
-          },
-        });
-        vi.mocked(cache.fetchWithCache).mockResolvedValue(createGeminiTextResponse() as any);
-        vi.mocked(util.maybeCoerceToGeminiFormat).mockReturnValue({
-          contents: [{ role: 'user', parts: [{ text: 'test prompt' }] }],
-          coerced: false,
-          systemInstruction: undefined,
-        });
-
-        await provider.callGemini('test prompt');
-
-        const body = JSON.parse(
-          vi.mocked(cache.fetchWithCache).mock.calls.at(-1)?.[1]?.body as string,
-        );
-        expect(body.tools).toEqual([{ googleMaps: { enableWidget: true } }]);
-        expect(body.toolConfig).toEqual({
-          retrievalConfig: { latLng: { latitude: 42.36, longitude: -71.06 } },
-          includeServerSideToolInvocations: true,
-        });
-      },
-    );
-
-    it.each([false, true])(
-      'preserves response accounting when a callback fails (cached=%s)',
-      async (cached) => {
-        const succeed = vi.fn().mockResolvedValue('completed');
-        const fail = vi.fn().mockRejectedValue(new Error('callback failed'));
-        const provider = new AIStudioChatProvider('gemini-3.8-flash', {
-          config: { apiKey: 'test-key', functionToolCallbacks: { succeed, fail } },
-        });
-        vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-          data: {
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    { functionCall: { name: 'succeed', args: {} }, thoughtSignature: 'signature' },
-                    { functionCall: { name: 'fail', args: {} } },
-                  ],
-                },
-              },
-            ],
-            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
-          },
-          cached,
-          status: 200,
-          statusText: 'OK',
-        });
-        vi.mocked(util.maybeCoerceToGeminiFormat).mockReturnValue({
-          contents: [{ role: 'user', parts: [{ text: 'test prompt' }] }],
-          coerced: false,
-          systemInstruction: undefined,
-        });
-
-        const response = await provider.callGemini('test prompt');
-
-        expect(response.error).toContain(
-          "Function callback 'fail' failed after 1 completed callback(s)",
-        );
-        expect(response.error).toContain('Check for side effects before retrying');
-        expect(response.output).toBeUndefined();
-        expect(response.cached).toBe(cached);
-        expect(response.tokenUsage).toMatchObject({
-          total: 15,
-          ...(cached ? { cached: 15 } : { prompt: 10, completion: 5 }),
-        });
-        expect(response.cost).toEqual(expect.any(Number));
-        expect(response.tokenUsage?.numRequests).toBe(cached ? 0 : 1);
-        if (cached) {
-          expect(response.tokenUsage?.incurredTokenUsage).toEqual({});
-        }
-        expect(response.metadata?.thoughtSignatures).toEqual(['signature']);
-        expect(response.raw).toMatchObject({ usageMetadata: { totalTokenCount: 15 } });
-        expect(succeed).toHaveBeenCalledExactlyOnceWith('{}');
-        expect(fail).toHaveBeenCalledExactlyOnceWith('{}');
-      },
-    );
-
-    it('should execute callbacks from a fresh Gemini function-call response', async () => {
-      const callback = vi.fn().mockResolvedValue('Sunny, 25°C');
-      provider = new AIStudioChatProvider('gemini-3.6-flash', {
-        config: {
-          apiKey: 'test-key',
-          tools: [createWeatherFunctionDeclaration()],
-          functionToolCallbacks: { get_weather: callback },
-        },
-      });
-      vi.mocked(cache.fetchWithCache).mockResolvedValue({
-        data: {
-          candidates: [
-            {
-              content: {
-                parts: [
-                  {
-                    functionCall: createBostonWeatherCall(),
-                    thoughtSignature: 'signed-thought',
-                  },
-                ],
-              },
-            },
-          ],
-          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
-        },
-        cached: false,
-      } as any);
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockReturnValue({
-        contents: [{ role: 'user', parts: [{ text: 'test prompt' }] }],
-        coerced: false,
-        systemInstruction: undefined,
-      });
-
-      const response = await provider.callGemini('test prompt');
-
-      expect(callback).toHaveBeenCalledWith('{"location":"Boston"}');
-      expect(response.output).toBe('Sunny, 25°C');
-      expect(response.metadata?.thoughtSignatures).toEqual(['signed-thought']);
-    });
-
-    it('executes an explicitly mapped JSON callback from a text part', async () => {
-      const callback = vi.fn().mockResolvedValue('mapped result');
-      const text = JSON.stringify({ functionCall: { name: 'get_weather', args: {} } });
-      provider = new AIStudioChatProvider('gemini-3.6-flash', {
-        config: { apiKey: 'test-key', functionToolCallbacks: { get_weather: callback } },
-      });
-      vi.mocked(cache.fetchWithCache).mockResolvedValue({
-        data: { candidates: [{ content: { parts: [{ text }] } }] },
-        cached: false,
-      } as any);
-
-      const response = await provider.callGemini('test prompt');
-
-      expect(response.output).toBe('mapped result');
-      expect(callback).toHaveBeenCalledExactlyOnceWith('{}');
-    });
-
-    it.each([false, true])(
-      'returns an error before callbacks for unexpected argument fragments (cached: %s)',
-      async (cached) => {
-        const callback = vi.fn().mockResolvedValue('should not run');
-        provider = new AIStudioChatProvider('gemini-3.6-flash', {
-          config: { apiKey: 'test-key', functionToolCallbacks: { get_weather: callback } },
-        });
-        vi.mocked(cache.fetchWithCache).mockResolvedValue({
-          data: {
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    { functionCall: { name: 'get_weather', args: { location: 'Boston' } } },
-                    {
-                      functionCall: {
-                        name: 'get_weather',
-                        partialArgs: [{ jsonPath: '$.location', stringValue: 'Seattle' }],
-                      },
-                    },
-                  ],
-                },
-              },
-            ],
-          },
-          cached,
-        } as any);
-
-        const response = await provider.callGemini('test prompt');
-
-        expect(response.error).toContain(
-          'Streamed function-call arguments require streaming: true and toolConfig.functionCallingConfig.streamFunctionCallArguments: true.',
-        );
-        expect(response.output).toBeUndefined();
-        expect(callback).not.toHaveBeenCalled();
-      },
-    );
-
-    it('should not execute callbacks when passthrough disables function calling', async () => {
-      const callback = vi.fn().mockResolvedValue('should not run');
-      provider = new AIStudioChatProvider('gemini-3.6-flash', {
-        config: {
-          apiKey: 'test-key',
-          passthrough: {
-            toolConfig: {
-              functionCallingConfig: { mode: 'NONE' },
-            },
-          },
-          tools: 'file://tools.js:getTools' as any,
-          functionToolCallbacks: { get_weather: callback },
-        },
-      });
-      const functionCall = {
-        functionCall: createBostonWeatherCall(),
-      };
-      vi.mocked(cache.fetchWithCache).mockResolvedValue({
-        data: {
-          candidates: [{ content: { parts: [functionCall] } }],
-          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
-        },
-        cached: false,
-      } as any);
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockReturnValue({
-        contents: [{ role: 'user', parts: [{ text: 'test prompt' }] }],
-        coerced: false,
-        systemInstruction: undefined,
-      });
-
-      const response = await provider.callGemini('test prompt');
-
-      expect(callback).not.toHaveBeenCalled();
-      expect(mockMaybeLoadToolsFromExternalFile).not.toHaveBeenCalled();
-      expect(response.output).toEqual([functionCall]);
-    });
-
-    it('should honor per-prompt callback replacements with the same function name', async () => {
-      const firstCallback = vi.fn().mockResolvedValue('First callback');
-      const secondCallback = vi.fn().mockResolvedValue('Second callback');
-      provider = new AIStudioChatProvider('gemini-3.6-flash', {
-        config: {
-          apiKey: 'test-key',
-          tools: [createWeatherFunctionDeclaration()],
-        },
-      });
-      vi.mocked(cache.fetchWithCache).mockResolvedValue({
-        data: {
-          candidates: [
-            {
-              content: {
-                parts: [
-                  {
-                    functionCall: { name: 'get_weather', args: { location: 'Boston' } },
-                    thoughtSignature: 'signed-thought',
-                  },
-                ],
-              },
-            },
-          ],
-        },
-        cached: false,
-      } as any);
-
-      const first = await provider.callGemini('first prompt', {
-        prompt: {
-          raw: 'first prompt',
-          label: 'first prompt',
-          config: { functionToolCallbacks: { get_weather: firstCallback } },
-        },
-      } as any);
-      const second = await provider.callGemini('second prompt', {
-        prompt: {
-          raw: 'second prompt',
-          label: 'second prompt',
-          config: { functionToolCallbacks: { get_weather: secondCallback } },
-        },
-      } as any);
-
-      expect(first.output).toBe('First callback');
-      expect(second.output).toBe('Second callback');
-      expect(firstCallback).toHaveBeenCalledTimes(1);
-      expect(secondCallback).toHaveBeenCalledTimes(1);
-    });
-
     it('should handle API version selection', async () => {
       const v1alphaProvider = new AIStudioChatProvider(
         'gemini-2.0-flash-thinking-exp',
@@ -1830,771 +1921,6 @@ describe('AIStudioChatProvider', () => {
       );
     });
 
-    it.each([true, false])(
-      'deduplicates declarations across REST tools (canonical first: %s)',
-      async (canonicalFirst) => {
-        const canonical = {
-          name: 'lookup',
-          parameters: {
-            type: 'OBJECT' as const,
-            properties: { code: { type: 'STRING' as const } },
-            required: ['code'],
-          },
-        };
-        const camelTool = { functionDeclarations: [canonical] };
-        const snakeTool = { function_declarations: [{ name: 'lookup' }] };
-        provider = new AIStudioChatProvider('gemini-3.6-flash', {
-          config: {
-            apiKey: 'test-key',
-            tools: canonicalFirst ? [camelTool, snakeTool] : [snakeTool, camelTool],
-          },
-        });
-        vi.mocked(util.maybeCoerceToGeminiFormat).mockReturnValueOnce({
-          contents: [{ role: 'user', parts: [{ text: 'Look up the code' }] }],
-          coerced: false,
-          systemInstruction: undefined,
-        });
-        vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(
-          createMockFetchResponse({ candidates: [{ content: { parts: [{ text: 'Done' }] } }] }),
-        );
-
-        expect((await provider.callGemini('Look up the code')).error).toBeUndefined();
-        const body = JSON.parse(vi.mocked(cache.fetchWithCache).mock.calls[0][1]?.body as string);
-        expect(body.tools).toEqual([{ functionDeclarations: [canonical] }]);
-      },
-    );
-
-    it('should handle function calling configuration', async () => {
-      vi.mocked(templates.getNunjucksEngine).mockImplementation(function () {
-        return {
-          renderString: vi.fn((str) => `rendered-${str}`),
-        } as any;
-      });
-      const tools = [
-        {
-          functionDeclarations: [
-            {
-              name: 'get_weather',
-              description: 'Get weather information',
-              parameters: {
-                type: 'OBJECT' as const,
-                properties: {
-                  location: {
-                    type: 'STRING' as const,
-                    description: 'City name',
-                  },
-                },
-                required: ['location'],
-              },
-            },
-          ],
-        },
-      ];
-
-      provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          toolConfig: {
-            functionCallingConfig: {
-              mode: 'AUTO',
-              allowedFunctionNames: ['get_weather'],
-            },
-          },
-          tools,
-        },
-      });
-
-      const mockResponse = {
-        data: {
-          candidates: [
-            {
-              content: {
-                parts: [
-                  {
-                    functionCall: {
-                      name: 'get_weather',
-                      args: { location: 'San Francisco' },
-                    },
-                  },
-                ],
-              },
-            },
-          ],
-          usageMetadata: createGeminiUsageCounts(15, 8, 7),
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-      };
-
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementationOnce(function () {
-        return createPreparedPrompt('What is the weather in San Francisco?');
-      });
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const response = await provider.callGemini('What is the weather in San Francisco?');
-
-      // gemini-pro: input=0.5/1M, output=1.5/1M -> (8*0.5 + 7*1.5)/1M = 14.5/1M
-      expect(response.cost).toBeCloseTo(0.0000145, 10);
-      expect(response).toMatchObject({
-        cached: false,
-        output: [
-          {
-            functionCall: {
-              name: 'get_weather',
-              args: { location: 'San Francisco' },
-            },
-          },
-        ],
-        raw: mockResponse.data,
-        tokenUsage: {
-          numRequests: 1,
-          total: 15,
-          prompt: 8,
-          completion: 7,
-        },
-        metadata: {},
-      });
-
-      expect(cache.fetchWithCache).toHaveBeenCalledWith(
-        'https://rendered-generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent',
-        {
-          body: '{"contents":[{"parts":[{"text":"What is the weather in San Francisco?"}],"role":"user"}],"generationConfig":{},"toolConfig":{"functionCallingConfig":{"mode":"AUTO","allowedFunctionNames":["get_weather"]}},"tools":[{"functionDeclarations":[{"name":"get_weather","description":"Get weather information","parameters":{"type":"OBJECT","properties":{"location":{"type":"STRING","description":"City name"}},"required":["location"]}}]}]}',
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': 'rendered-test-key' },
-          method: 'POST',
-        },
-        300000,
-        'json',
-        false,
-      );
-    });
-
-    it('should load tools from external file and render variables', async () => {
-      const mockRenderString = vi.fn((str, _vars) => {
-        if (str.startsWith('file://')) {
-          return str;
-        }
-        return `rendered-${str}`;
-      });
-      vi.mocked(templates.getNunjucksEngine).mockImplementation(function () {
-        return {
-          renderString: mockRenderString,
-        } as any;
-      });
-
-      const mockExternalTools = [
-        {
-          functionDeclarations: [
-            {
-              name: 'get_weather',
-              description: 'Get weather in San Francisco',
-              parameters: {
-                type: 'OBJECT' as const,
-                properties: {
-                  location: { type: 'STRING' as const },
-                },
-              },
-            },
-          ],
-        },
-      ];
-
-      // Mock maybeLoadToolsFromExternalFile to return tools for file:// paths
-      mockMaybeLoadToolsFromExternalFile.mockImplementation((input) => {
-        if (typeof input === 'string' && input === 'file://tools.json') {
-          return mockExternalTools;
-        }
-        return input;
-      });
-
-      provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          tools: 'file://tools.json' as any,
-        },
-      });
-
-      const mockResponse = {
-        data: {
-          candidates: [
-            {
-              content: {
-                parts: [{ text: 'response with tools' }],
-              },
-            },
-          ],
-          usageMetadata: {
-            totalTokenCount: 10,
-            promptTokenCount: 5,
-            candidatesTokenCount: 5,
-          },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-      };
-
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementationOnce(function () {
-        return createPreparedPrompt('What is the weather in San Francisco?');
-      });
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const response = await provider.callGemini('What is the weather in San Francisco?', {
-        vars: { location: 'San Francisco' },
-        prompt: { raw: 'test prompt', label: 'test' },
-      });
-
-      // gemini-pro: input=0.5/1M, output=1.5/1M -> (5*0.5 + 5*1.5)/1M = 10/1M
-      expect(response.cost).toBeCloseTo(0.00001, 10);
-      expect(response).toMatchObject({
-        cached: false,
-        output: 'response with tools',
-        raw: mockResponse.data,
-        tokenUsage: {
-          numRequests: 1,
-          total: 10,
-          prompt: 5,
-          completion: 5,
-        },
-        metadata: {},
-      });
-
-      // Verify maybeLoadToolsFromExternalFile was called with the tools file path
-      expect(mockMaybeLoadToolsFromExternalFile).toHaveBeenCalledWith(
-        'file://tools.json',
-        {
-          location: 'San Francisco',
-        },
-        undefined,
-      );
-      expect(cache.fetchWithCache).toHaveBeenCalledWith(
-        'https://rendered-generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent',
-        {
-          body: '{"contents":[{"parts":[{"text":"What is the weather in San Francisco?"}],"role":"user"}],"generationConfig":{},"tools":[{"functionDeclarations":[{"name":"get_weather","description":"Get weather in San Francisco","parameters":{"type":"OBJECT","properties":{"location":{"type":"STRING"}}}}]}]}',
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': 'rendered-test-key' },
-          method: 'POST',
-        },
-        300000,
-        'json',
-        false,
-      );
-    });
-
-    it.each([
-      ['tool_choice', 'none' as const],
-      ['toolConfig', { functionCallingConfig: { mode: 'NONE' as const } }],
-      ['tool_config', { function_calling_config: { mode: 'none' as const } }],
-    ])('should disable function calling via %s', async (key, value) => {
-      vi.mocked(templates.getNunjucksEngine).mockImplementation(function () {
-        return {
-          renderString: vi.fn((str) => str),
-        } as any;
-      });
-
-      provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          tools: [
-            {
-              functionDeclarations: [
-                {
-                  name: 'get_weather',
-                  description: 'Get weather information',
-                  parameters: { type: 'OBJECT' as const, properties: {} },
-                },
-              ],
-            },
-            { googleSearch: {} },
-          ],
-          passthrough: {
-            tools: [
-              { functionDeclarations: [{ name: 'passthrough_function' }] },
-              { function_declarations: [{ name: 'passthrough_snake_case_function' }] },
-              { codeExecution: {} },
-            ],
-          },
-          [key]: value,
-        } as any,
-      });
-
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementationOnce(createPreparedHiPrompt);
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(createOkGeminiFetchResponse());
-
-      await provider.callGemini('hi');
-
-      const callArgs = vi.mocked(cache.fetchWithCache).mock.calls.at(-1);
-      const body = JSON.parse(callArgs![1]!.body as string);
-      expect(body.toolConfig).toEqual({ functionCallingConfig: { mode: 'NONE' } });
-      // Both non-function tools are preserved; functionDeclarations entries are dropped.
-      expect(body.tools).toEqual([{ googleSearch: {} }, { codeExecution: {} }]);
-    });
-
-    it('should strip snake_case functions from a single passthrough tool when disabled', async () => {
-      vi.mocked(templates.getNunjucksEngine).mockImplementation(function () {
-        return { renderString: vi.fn((str) => str) } as any;
-      });
-      provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          tool_choice: 'none',
-          passthrough: {
-            tools: {
-              function_declarations: [{ name: 'passthrough_snake_case_function' }],
-              codeExecution: {},
-            },
-          },
-        } as any,
-      });
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementationOnce(createPreparedHiPrompt);
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(createOkGeminiFetchResponse());
-
-      await provider.callGemini('hi');
-
-      const body = JSON.parse(
-        vi.mocked(cache.fetchWithCache).mock.calls.at(-1)![1]!.body as string,
-      );
-      expect(body.toolConfig).toEqual({ functionCallingConfig: { mode: 'NONE' } });
-      expect(body.tools).toEqual([{ codeExecution: {} }]);
-    });
-
-    it('lets the winning passthrough toolConfig re-enable configured tools', async () => {
-      vi.mocked(templates.getNunjucksEngine).mockImplementation(function () {
-        return { renderString: vi.fn((str) => str) } as any;
-      });
-      provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          toolConfig: { functionCallingConfig: { mode: 'NONE' } },
-          tools: [{ functionDeclarations: [{ name: 'get_weather' }] }],
-          passthrough: { toolConfig: { functionCallingConfig: { mode: 'ANY' } } },
-        } as any,
-      });
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementationOnce(createPreparedHiPrompt);
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(createOkGeminiFetchResponse());
-
-      await provider.callGemini('hi');
-
-      const body = JSON.parse(
-        vi.mocked(cache.fetchWithCache).mock.calls.at(-1)![1]!.body as string,
-      );
-      expect(body.toolConfig).toEqual({ functionCallingConfig: { mode: 'ANY' } });
-      expect(body.tools).toEqual([{ functionDeclarations: [{ name: 'get_weather' }] }]);
-    });
-
-    it('merges a single-object passthrough tool with config tools instead of dropping them', async () => {
-      vi.mocked(templates.getNunjucksEngine).mockImplementation(function () {
-        return { renderString: vi.fn((str) => str) } as any;
-      });
-      provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          tools: [{ googleSearch: {} }],
-          // Tools enabled + a single-object (non-array) passthrough.tools value: this must
-          // still send `tools` as an array and keep the config googleSearch tool.
-          passthrough: {
-            tools: { codeExecution: {} },
-          },
-        } as any,
-      });
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementationOnce(createPreparedHiPrompt);
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(createOkGeminiFetchResponse());
-
-      await provider.callGemini('hi');
-
-      const body = JSON.parse(
-        vi.mocked(cache.fetchWithCache).mock.calls.at(-1)![1]!.body as string,
-      );
-      expect(Array.isArray(body.tools)).toBe(true);
-      expect(body.tools).toEqual([{ googleSearch: {} }, { codeExecution: {} }]);
-    });
-
-    it('should skip executable tool files while preserving inline non-function tools when disabled', async () => {
-      vi.mocked(templates.getNunjucksEngine).mockImplementation(function () {
-        return {
-          renderString: vi.fn((str) => str),
-        } as any;
-      });
-
-      provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          tool_choice: 'none',
-          tools: [{ googleSearch: {} }, 'file://tools.js:getTools'] as any,
-        },
-      });
-
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementationOnce(createPreparedHiPrompt);
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(createOkGeminiFetchResponse());
-
-      await provider.callGemini('hi');
-
-      expect(mockMaybeLoadToolsFromExternalFile).toHaveBeenCalledWith(
-        [{ googleSearch: {} }],
-        undefined,
-        undefined,
-      );
-      const callArgs = vi.mocked(cache.fetchWithCache).mock.calls.at(-1);
-      const body = JSON.parse(callArgs![1]!.body as string);
-      expect(body.tools).toEqual([{ googleSearch: {} }]);
-    });
-
-    it('should preserve non-function tools loaded from data files when disabled', async () => {
-      vi.mocked(templates.getNunjucksEngine).mockImplementation(function () {
-        return {
-          renderString: vi.fn((str) => str),
-        } as any;
-      });
-
-      provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          tool_choice: 'none',
-          tools: 'file://tools.json' as any,
-        },
-      });
-
-      mockMaybeLoadToolsFromExternalFile.mockResolvedValueOnce([
-        {
-          functionDeclarations: [
-            {
-              name: 'get_weather',
-              description: 'Get weather information',
-              parameters: { type: 'OBJECT' as const, properties: {} },
-            },
-          ],
-        },
-        { googleSearch: {} },
-      ]);
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementationOnce(createPreparedHiPrompt);
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(createOkGeminiFetchResponse());
-
-      await provider.callGemini('hi');
-
-      expect(mockMaybeLoadToolsFromExternalFile).toHaveBeenCalledWith(
-        'file://tools.json',
-        undefined,
-        undefined,
-      );
-      const callArgs = vi.mocked(cache.fetchWithCache).mock.calls.at(-1);
-      const body = JSON.parse(callArgs![1]!.body as string);
-      expect(body.tools).toEqual([{ googleSearch: {} }]);
-    });
-
-    it('honors prompt-level tool_choice override over base toolConfig', async () => {
-      vi.mocked(templates.getNunjucksEngine).mockImplementation(function () {
-        return {
-          renderString: vi.fn((str) => str),
-        } as any;
-      });
-
-      provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
-          tools: [
-            {
-              functionDeclarations: [
-                {
-                  name: 'get_weather',
-                  description: 'Get weather information',
-                  parameters: { type: 'OBJECT' as const, properties: {} },
-                },
-              ],
-            },
-          ],
-        },
-      });
-
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementationOnce(createPreparedHiPrompt);
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(createOkGeminiFetchResponse());
-
-      await provider.callGemini('hi', {
-        prompt: { raw: 'hi', label: 'hi', config: { tool_choice: 'none' } },
-      } as any);
-
-      const callArgs = vi.mocked(cache.fetchWithCache).mock.calls.at(-1);
-      const body = JSON.parse(callArgs![1]!.body as string);
-      expect(body.toolConfig).toEqual({ functionCallingConfig: { mode: 'NONE' } });
-      expect(body.tools).toBeUndefined();
-    });
-
-    it('disables inherited passthrough function declarations for a prompt-level tool choice', async () => {
-      vi.mocked(templates.getNunjucksEngine).mockImplementation(function () {
-        return { renderString: vi.fn((str) => str) } as any;
-      });
-      provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          tools: [{ functionDeclarations: [{ name: 'lookup' }] }],
-          passthrough: {
-            toolConfig: { functionCallingConfig: { mode: 'ANY' } },
-            tools: [{ functionDeclarations: [{ name: 'other' }] }, { googleSearch: {} }],
-          },
-        } as any,
-      });
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce({
-        data: { candidates: [{ content: { parts: [{ text: 'ok' }] } }] },
-        cached: false,
-      } as any);
-
-      await provider.callGemini('hi', {
-        prompt: { raw: 'hi', label: 'hi', config: { tool_choice: 'none' } },
-      } as any);
-
-      const body = JSON.parse(
-        vi.mocked(cache.fetchWithCache).mock.calls.at(-1)![1]!.body as string,
-      );
-      expect(body.toolConfig).toEqual({ functionCallingConfig: { mode: 'NONE' } });
-      expect(body.tools).toEqual([{ googleSearch: {} }]);
-    });
-
-    it('should handle Google Search as a tool', async () => {
-      // Reset the Nunjucks mock to return the non-rendered value for these tests
-      vi.mocked(templates.getNunjucksEngine).mockImplementation(function () {
-        return {
-          renderString: vi.fn((str) => str),
-        } as any;
-      });
-
-      provider = new AIStudioChatProvider('gemini-2.0-flash', createGoogleSearchOptions());
-
-      const mockResponse = {
-        data: {
-          candidates: [
-            {
-              content: createTextParts('response with search results', 'model'),
-              groundingMetadata: {
-                searchEntryPoint: {
-                  renderedContent: '<rendered search suggestion HTML>',
-                },
-                groundingChunks: [
-                  {
-                    web: {
-                      uri: 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/test',
-                      title: 'test.com',
-                    },
-                  },
-                ],
-                webSearchQueries: ['test query'],
-              },
-            },
-          ],
-          usageMetadata: createGeminiUsageCounts(15, 8, 7),
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-      };
-
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementationOnce(function () {
-        return createPreparedPrompt('What is the current Google stock price?');
-      });
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const response = await provider.callGemini('What is the current Google stock price?');
-
-      // gemini-2.0-flash: input=0.1/1M, output=0.4/1M -> (8*0.1 + 7*0.4)/1M = 3.6/1M
-      expect(response.cost).toBeCloseTo(0.0000036, 10);
-      expect(response).toMatchObject({
-        cached: false,
-        output: 'response with search results',
-        raw: mockResponse.data,
-        tokenUsage: {
-          numRequests: 1,
-          total: 15,
-          prompt: 8,
-          completion: 7,
-        },
-        metadata: {
-          groundingMetadata: mockResponse.data.candidates[0].groundingMetadata,
-        },
-      });
-
-      expect(cache.fetchWithCache).toHaveBeenCalledWith(
-        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
-        {
-          body: expect.stringContaining('"googleSearch":{}'),
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': 'test-key' },
-          method: 'POST',
-        },
-        300000,
-        'json',
-        false,
-      );
-    });
-
-    it('should handle Google Search retrieval for Gemini 2.5 models', async () => {
-      // Reset the Nunjucks mock to return the non-rendered value for these tests
-      vi.mocked(templates.getNunjucksEngine).mockImplementation(function () {
-        return {
-          renderString: vi.fn((str) => str),
-        } as any;
-      });
-
-      provider = new AIStudioChatProvider('gemini-2.5-flash', {
-        config: {
-          apiKey: 'test-key',
-          tools: [
-            {
-              googleSearchRetrieval: {
-                dynamicRetrievalConfig: {
-                  mode: 'MODE_DYNAMIC',
-                  dynamicThreshold: 0.3,
-                },
-              },
-            },
-          ],
-        },
-      });
-
-      const mockResponse = {
-        data: {
-          candidates: [
-            {
-              content: {
-                parts: [{ text: 'response with search retrieval' }],
-                role: 'model',
-              },
-              groundingMetadata: {
-                searchEntryPoint: {
-                  renderedContent: '<rendered search suggestion HTML>',
-                },
-                groundingChunks: [
-                  {
-                    web: {
-                      uri: 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/test-retrieval',
-                      title: 'retrieval.com',
-                    },
-                  },
-                ],
-                webSearchQueries: ['retrieval query'],
-              },
-            },
-          ],
-          usageMetadata: createGeminiUsageCounts(15, 8, 7),
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-      };
-
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementationOnce(function () {
-        return createPreparedPrompt('What is the current Google stock price?');
-      });
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const response = await provider.callGemini('What is the current Google stock price?');
-
-      // gemini-2.5-flash: input=0.3/1M, output=2.5/1M -> (8*0.3 + 7*2.5)/1M = 19.9/1M
-      expect(response.cost).toBeCloseTo(0.0000199, 10);
-      expect(response).toMatchObject({
-        cached: false,
-        output: 'response with search retrieval',
-        raw: mockResponse.data,
-        tokenUsage: {
-          numRequests: 1,
-          total: 15,
-          prompt: 8,
-          completion: 7,
-        },
-        metadata: {
-          groundingMetadata: mockResponse.data.candidates[0].groundingMetadata,
-        },
-      });
-
-      expect(cache.fetchWithCache).toHaveBeenCalledWith(
-        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
-        {
-          body: expect.stringContaining(
-            '"googleSearchRetrieval":{"dynamicRetrievalConfig":{"mode":"MODE_DYNAMIC","dynamicThreshold":0.3}}',
-          ),
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': 'test-key' },
-          method: 'POST',
-        },
-        300000,
-        'json',
-        false,
-      );
-    });
-
-    it('should handle object-based tools format', async () => {
-      // Reset the Nunjucks mock to return the non-rendered value for these tests
-      vi.mocked(templates.getNunjucksEngine).mockImplementation(function () {
-        return {
-          renderString: vi.fn((str) => str),
-        } as any;
-      });
-
-      provider = new AIStudioChatProvider('gemini-2.0-flash', createGoogleSearchOptions());
-
-      const mockResponse = {
-        data: {
-          candidates: [
-            {
-              content: createTextParts('response with search results', 'model'),
-              groundingMetadata: {
-                webSearchQueries: ['test query'],
-              },
-            },
-          ],
-          usageMetadata: {
-            totalTokenCount: 20,
-            promptTokenCount: 8,
-            candidatesTokenCount: 12,
-          },
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-      };
-
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementationOnce(function () {
-        return createPreparedPrompt('What is the latest news?');
-      });
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValueOnce(mockResponse);
-
-      const response = await provider.callGemini('What is the latest news?');
-
-      // gemini-2.0-flash: input=0.1/1M, output=0.4/1M -> (8*0.1 + 12*0.4)/1M = 5.6/1M
-      expect(response.cost).toBeCloseTo(0.0000056, 10);
-      expect(response).toMatchObject({
-        cached: false,
-        output: 'response with search results',
-        raw: mockResponse.data,
-        tokenUsage: {
-          numRequests: 1,
-          total: 20,
-          prompt: 8,
-          completion: 12,
-        },
-        metadata: {
-          groundingMetadata: mockResponse.data.candidates[0].groundingMetadata,
-        },
-      });
-
-      expect(cache.fetchWithCache).toHaveBeenCalledWith(
-        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
-        {
-          body: expect.stringContaining('"googleSearch":{}'),
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': 'test-key' },
-          method: 'POST',
-        },
-        300000,
-        'json',
-        false,
-      );
-    });
-
     it('should pass custom headers to the Gemini API', async () => {
       provider = new AIStudioChatProvider('gemini-pro', {
         config: {
@@ -2629,128 +1955,6 @@ describe('AIStudioChatProvider', () => {
         false,
       );
     });
-
-    it('should load system instructions from file', async () => {
-      const mockSystemInstruction = 'You are a helpful assistant from a file.';
-
-      // Mock maybeLoadFromExternalFile to return file contents for file:// paths
-      mockMaybeLoadFromExternalFile.mockImplementation((input) => {
-        if (input === 'file://system-instruction.txt') {
-          return mockSystemInstruction;
-        }
-        return input;
-      });
-
-      provider = new AIStudioChatProvider('gemini-pro', {
-        config: {
-          apiKey: 'test-key',
-          systemInstruction: 'file://system-instruction.txt',
-        },
-      });
-
-      const mockResponse = createGeminiUsageResponse();
-
-      vi.mocked(cache.fetchWithCache).mockResolvedValue(mockResponse as any);
-      vi.mocked(util.maybeCoerceToGeminiFormat).mockImplementation(createPreparedTestPrompt);
-
-      await provider.callGemini('test prompt');
-
-      expect(cache.fetchWithCache).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          body: expect.stringContaining(
-            `"system_instruction":{"parts":[{"text":"${mockSystemInstruction}"}]}`,
-          ),
-        }),
-        expect.any(Number),
-        'json',
-        false,
-      );
-
-      // Verify maybeLoadFromExternalFile was called with the file path
-      expect(mockMaybeLoadFromExternalFile).toHaveBeenCalledWith('file://system-instruction.txt');
-    });
-
-    const providerSystemInstructionBasePath = path.resolve('provider', 'base');
-    const promptSystemInstructionBasePath = path.resolve('prompt', 'base');
-
-    it.each([
-      {
-        owner: 'provider',
-        promptConfig: { basePath: promptSystemInstructionBasePath },
-        expectedBasePath: providerSystemInstructionBasePath,
-      },
-      {
-        owner: 'prompt',
-        promptConfig: {
-          basePath: promptSystemInstructionBasePath,
-          systemInstruction: 'file://system-instruction.txt',
-          responseSchema: 'file://schema.json',
-        },
-        expectedBasePath: promptSystemInstructionBasePath,
-      },
-    ])(
-      'preserves explicit audio MIME with $owner-owned instruction and schema files',
-      async ({ promptConfig, expectedBasePath }) => {
-        const media = Buffer.from('....ftypisom........').toString('base64');
-        const audio = `data:audio/mp4;base64,${media}`;
-        const expectedInstructionReference = `file://${path.resolve(
-          expectedBasePath,
-          'system-instruction.txt',
-        )}`;
-        const expectedSchemaReference = `file://${path.resolve(expectedBasePath, 'schema.json')}`;
-        const mockSystemInstruction = 'Instruction loaded from the owning base path.';
-        const responseSchema = {
-          type: 'object',
-          properties: { transcript: { type: 'string' } },
-        };
-        mockMaybeLoadFromExternalFile.mockImplementation((input) => {
-          if (input === expectedInstructionReference) {
-            return mockSystemInstruction;
-          }
-          if (input === expectedSchemaReference) {
-            return JSON.stringify(responseSchema);
-          }
-          return input;
-        });
-        provider = new AIStudioChatProvider('gemini-pro', {
-          config: {
-            apiKey: 'test-key',
-            basePath: providerSystemInstructionBasePath,
-            systemInstruction: 'file://system-instruction.txt',
-            responseSchema: 'file://schema.json',
-          },
-        });
-        vi.mocked(cache.fetchWithCache).mockResolvedValue({
-          data: {
-            candidates: [{ content: { parts: [{ text: 'response text' }] } }],
-          },
-          cached: false,
-        } as any);
-        const response = await provider.callGemini(audio, {
-          prompt: { raw: '{{audio}}', label: 'Audio', config: promptConfig },
-          vars: { audio },
-          test: { vars: { audio: 'file://recording.m4a' } },
-        });
-
-        expect(mockMaybeLoadFromExternalFile.mock.calls.map(([input]) => input)).toEqual([
-          expectedInstructionReference,
-          expectedSchemaReference,
-        ]);
-        const requestBody = JSON.parse(
-          vi.mocked(cache.fetchWithCache).mock.calls.at(-1)?.[1]?.body as string,
-        );
-        expect(requestBody.contents[0].parts).toEqual([
-          { inlineData: { mimeType: 'audio/mp4', data: media } },
-        ]);
-        expect(requestBody.system_instruction).toEqual({
-          parts: [{ text: mockSystemInstruction }],
-        });
-        expect(requestBody.generationConfig.response_schema).toEqual(responseSchema);
-        expect(response.error).toBeUndefined();
-        expect(response.output).toBe('response text');
-      },
-    );
 
     describe('thinking token tracking', () => {
       it('should track thinking tokens when present in response', async () => {
@@ -3127,6 +2331,8 @@ describe('AIStudioChatProvider', () => {
 describe('AIStudioEmbeddingProvider', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.spyOn(cache, 'fetchWithCache');
+    vi.spyOn(util, 'maybeCoerceToGeminiFormat');
     vi.mocked(cache.fetchWithCache).mockReset();
     mockProcessEnv({ GOOGLE_API_KEY: 'test-key' });
   });
