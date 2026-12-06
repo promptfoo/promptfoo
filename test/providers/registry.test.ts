@@ -1620,6 +1620,30 @@ describe('Provider Registry', () => {
       expect(imageProvider).toBeDefined();
       expect(imageProvider.toString()).toBe('[Azure Image Provider mai-image-2-5]');
 
+      for (const model of ['MAI-Transcribe-2.5', 'mai-transcribe-2']) {
+        const transcriptionProvider = await factory!.create(
+          `azure:transcription:${model}`,
+          mockProviderOptions,
+          mockContext,
+        );
+        expect(transcriptionProvider.toString()).toBe(`[Azure Transcription Provider ${model}]`);
+      }
+      for (const path of ['azure:transcription', 'azure:transcription:']) {
+        await expect(factory!.create(path, mockProviderOptions, mockContext)).rejects.toThrow(
+          /Azure transcription provider requires a model name/,
+        );
+      }
+      await expect(
+        factory!.create('azure:transcription:whisper', mockProviderOptions, mockContext),
+      ).rejects.toThrow(/"whisper" is not a MAI-Transcribe model/);
+      await expect(
+        factory!.create(
+          'azureopenai:transcription:MAI-Transcribe-2.5',
+          mockProviderOptions,
+          mockContext,
+        ),
+      ).rejects.toThrow(/azureopenai:transcription is not supported/);
+
       await expect(
         factory!.create('azure:image', mockProviderOptions, mockContext),
       ).rejects.toThrow(/Azure image provider requires a deployment name/);

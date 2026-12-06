@@ -299,6 +299,49 @@ export interface AzureImageOptions extends AzureCompletionOptions {
 }
 
 // =============================================================================
+// Azure Speech Transcription Types (MAI-Transcribe)
+// =============================================================================
+
+/**
+ * Options for Microsoft MAI-Transcribe models served by the Azure Speech
+ * transcription API (`/speechtotext/transcriptions:transcribe`).
+ *
+ * @see https://learn.microsoft.com/azure/ai-services/speech-service/mai-transcribe
+ */
+export interface AzureTranscriptionOptions
+  extends Pick<
+    AzureCompletionOptions,
+    | 'apiBaseUrl'
+    | 'apiHost'
+    | 'apiKey'
+    | 'apiKeyEnvar'
+    | 'azureAuthorityHost'
+    | 'azureClientId'
+    | 'azureClientSecret'
+    | 'azureTenantId'
+    | 'azureTokenScope'
+    | 'headers'
+  > {
+  /**
+   * Speech transcription API version. Defaults to `2025-10-15`; earlier versions
+   * ignore the MAI model selection and fall back to standard transcription.
+   */
+  apiVersion?: string;
+  /** One locale hint such as `en`. Omit to let the model detect the language. */
+  locales?: string[];
+  /** Keyword-biasing terms sent as `phraseList.phrases`. */
+  phraseList?: string[];
+  /** Enable speaker diarization. An object is sent as the `diarization` definition. */
+  diarization?: boolean | { enabled?: boolean; maxSpeakers?: number };
+  /** Timing detail returned in `metadata.phrases`. */
+  timestamps?: 'none' | 'segment' | 'word';
+  /** `clean` removes filler words; `verbatim` (the service default) keeps them. */
+  transcribeStyle?: 'clean' | 'verbatim';
+  /** Additional transcription definition fields, merged into the request definition. */
+  passthrough?: Record<string, unknown>;
+}
+
+// =============================================================================
 // Azure Video Generation Types (Sora)
 // =============================================================================
 

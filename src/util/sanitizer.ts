@@ -192,6 +192,7 @@ export const SECRET_FIELD_NAMES = new Set([
   'xauth', // x-auth
   'xsecret', // x-secret
   'xcsrftoken', // x-csrf-token
+  'ocpapimsubscriptionkey', // Ocp-Apim-Subscription-Key (Azure AI services)
   // Portkey gateway credential headers. The provider derives these from `portkey*` config
   // keys, so the vendor prefix keeps them out of the generic 'apikey' match.
   'portkeyapikey', // portkeyApiKey config field

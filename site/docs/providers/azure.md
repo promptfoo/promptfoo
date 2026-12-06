@@ -100,6 +100,7 @@ providers:
 - `azure:foundry-agent:<agent name or id>` - For Azure AI Foundry Agents (using Azure AI Projects SDK)
 - `azure:video:<deployment name>` - For video generation (Sora)
 - `azure:image:<deployment name>` - For Microsoft MAI image generation (e.g., MAI-Image-2.6) — see [Using Microsoft MAI Models](#using-microsoft-mai-models)
+- `azure:transcription:<model name>` - For Microsoft MAI speech-to-text on Azure Speech (e.g., MAI-Transcribe-2.5) — see [Speech transcription](#speech-transcription-azuretranscription)
 
 Vision-capable GPT-6, GPT-5, GPT-4o, and GPT-4.1 deployments use the standard `azure:chat:` provider type.
 
@@ -140,6 +141,8 @@ Azure AI Foundry provides access to models from multiple providers:
 | **xAI Grok**         | `grok-3`, `grok-3-mini`, `grok-3-reasoning`, `grok-3-mini-reasoning`, `grok-2-vision-1212`                                                                                                                                                                                                  |
 | **AI21**             | `AI21-Jamba-1.5-Large`, `AI21-Jamba-1.5-Mini`                                                                                                                                                                                                                                               |
 | **Core42**           | `JAIS-70b-chat`, `Falcon3-7B-Instruct`                                                                                                                                                                                                                                                      |
+
+Microsoft's `MAI-Transcribe-2.5` and `MAI-Transcribe-2` speech-to-text models run on Azure Speech rather than as Foundry deployments. Use them through [`azure:transcription`](#speech-transcription-azuretranscription).
 
 For the complete list of models with pricing, see the [Microsoft Foundry model catalog](https://azure.microsoft.com/en-us/products/ai-foundry).
 
@@ -1224,9 +1227,10 @@ historical pricing metadata for those IDs so saved evaluation results can still 
 
 ## Using Microsoft MAI Models
 
-Microsoft's first-party **MAI** model family splits across two promptfoo provider types. Availability varies, so check the per-model notes below before relying on a model.
+Microsoft's first-party **MAI** model family splits across three promptfoo provider types. Availability varies, so check the per-model notes below before relying on a model.
 
 - **Image generation** models (`MAI-Image-2.6`, `MAI-Image-2.6-Flash`, `MAI-Image-2.5`, `MAI-Image-2.5-Flash` — all currently **Preview**) are [Foundry Models sold by Azure](https://learn.microsoft.com/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure), served from a Microsoft-managed `/mai/v1/images/generations` route, and use the dedicated **`azure:image`** provider. The provider supports text-to-image generation with explicit width and height. For MAI-Image-2.6 and MAI-Image-2.6-Flash, use `config.passthrough` to send the documented [`auto_aspect_ratio` and `web_grounding` boolean options](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/use-foundry-models-mai-image#request-parameters). Image editing uses a separate multipart `/mai/v1/images/edits` request and requires additional provider support.
+- **Speech-to-text** models (`MAI-Transcribe-2.5`, `MAI-Transcribe-2`) are served by the Azure Speech transcription API and use **`azure:transcription`**. They need no deployment — see [Speech transcription](#speech-transcription-azuretranscription).
 - **Text / reasoning / coding** models (`MAI-DS-R1`, `MAI-Thinking-1`, `MAI-Code-1-Flash`) speak the standard chat-completions API and use **`azure:chat`**. promptfoo recognizes them for cost and reasoning detection, but their Azure availability is limited today — see [Reasoning chat](#reasoning-chat-azurechat).
 
 Deploy a model to a Microsoft Foundry (AIServices) resource, then point promptfoo at the resource's `*.services.ai.azure.com` endpoint. This example uses the [documented MAI-Image-2.6 version `2026-07-31`](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/use-foundry-models-mai-image#mai-image-models-at-a-glance); confirm regional availability before deploying:
@@ -1273,6 +1277,48 @@ tests:
 The provider returns the generated image as a base64 PNG data URL (rendered inline in the web viewer) and reports token usage from the API's token counts. Cost estimates require a matching built-in model price; uncached `MAI-Image-2.6` and `MAI-Image-2.6-Flash` responses omit cost because these models have no price entries. The MAI image API has shipped two response shapes — a `usage` object (`num_output_tokens` plus `num_input_text_tokens`/`num_input_image_tokens`) and a legacy top-level `num_output_tokens` — and the provider reads both. The model's `revised_prompt` is surfaced in `metadata.revisedPrompt`.
 
 To grade generated images with a vision LLM, use an `llm-rubric` assertion with a vision-capable grader and a custom `rubricPrompt` that passes the image as an `image_url` block, and run with `PROMPTFOO_INLINE_MEDIA=true` so `{{output}}` is an inline data URL the grader can read. The [`azure-mai` example](https://github.com/promptfoo/promptfoo/tree/main/examples/azure-mai) illustrates this grading pattern with a legacy 2.5 deployment; update its deployment and model settings for the 2.6 configuration above.
+
+### Speech transcription (`azure:transcription`)
+
+[MAI-Transcribe-2.5 and MAI-Transcribe-2](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe?pivots=programming-language-rest) are speech-to-text models served by the Azure Speech transcription API. There is nothing to deploy: promptfoo selects the model on each request, so any Microsoft Foundry (AIServices) or Speech resource in a [supported region](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/regions?tabs=llmspeech#regions) works. Point `AZURE_API_HOST` at the resource's `*.cognitiveservices.azure.com`, `*.services.ai.azure.com`, or `*.openai.azure.com` endpoint, or at the regional `<region>.api.cognitive.microsoft.com` endpoint.
+
+The prompt is the path to an audio file: WAV, MP3, FLAC, or Ogg Opus, shorter than two hours and smaller than 250 MB. Relative paths resolve from the working directory first, then from the config file's directory.
+
+```yaml title="promptfooconfig.yaml"
+prompts:
+  - '{{audio_file}}'
+
+providers:
+  - id: azure:transcription:MAI-Transcribe-2.5
+    config:
+      phraseList: [promptfoo, Kubernetes] # keyword biasing
+      transcribeStyle: clean # drop filler words
+  - id: azure:transcription:MAI-Transcribe-2.5
+    label: diarized
+    config:
+      diarization: true
+
+tests:
+  - vars:
+      audio_file: meeting.wav
+    assert:
+      - type: icontains
+        value: promptfoo
+```
+
+| Option            | Request field                          | Description                                                                                                       |
+| ----------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `locales`         | `locales`                              | One language code, such as `[en]`. Omit to detect the language automatically.                                     |
+| `phraseList`      | `phraseList.phrases`                   | Keyword-biasing terms: up to 10,000 for MAI-Transcribe-2.5 and 200 for MAI-Transcribe-2. Terms are hints only.    |
+| `diarization`     | `diarization`                          | `true`, or an object such as `{ maxSpeakers: 3 }` (at least 2). Output lines become `[start - end] Speaker N: …`. |
+| `timestamps`      | `enhancedMode.modelOptions.timestamps` | `none`, `segment`, or `word`. `segment` and `word` add timed phrases to `metadata.phrases`.                       |
+| `transcribeStyle` | `enhancedMode.modelOptions`            | `verbatim` (default) keeps filler words; `clean` removes them.                                                    |
+| `passthrough`     | Merged into the definition             | Other transcription definition fields. Explicit options take precedence.                                          |
+| `apiVersion`      | `api-version` query parameter          | Defaults to `2025-10-15`. Earlier versions ignore the model selection and run standard transcription.             |
+
+Key authentication sends the resource key as `Ocp-Apim-Subscription-Key`. Microsoft Entra ID authentication (`az login` or a service principal) needs a role that grants the `Microsoft.CognitiveServices/accounts/SpeechServices/speechrest/transcriptions/action` data action, such as Cognitive Services User.
+
+The output is the transcript text, or speaker-labeled lines when diarization is on. `metadata` reports the audio `durationMs`, detected `locales`, the `servedModel` the service reports, and, when requested, `speakers` and `phrases`. Azure bills in one-second increments; promptfoo estimates cost at Microsoft's promotional price of $0.10 per audio hour through December 31, 2026, and at the $0.54 Azure list price afterward. Other MAI-Transcribe versions, such as `MAI-Transcribe-1.5`, work but report no cost. Responses are cached, so use `--no-cache` to transcribe again.
 
 ### Reasoning chat (`azure:chat`)
 
