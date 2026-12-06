@@ -47,6 +47,9 @@ export class SequenceProvider implements ApiProvider {
     const nunjucks = getNunjucksEngine();
     const responses: string[] = [];
     const accumulatedTokenUsage = createEmptyTokenUsage();
+    let cached = this.sequenceInputs.length > 0;
+    let cost: number | undefined = 0;
+    let incurredCost: number | undefined = 0;
 
     // Send each input to the original provider
     for (const input of this.sequenceInputs) {
@@ -59,18 +62,30 @@ export class SequenceProvider implements ApiProvider {
 
       const response = await context.originalProvider.callApi(renderedInput, context, options);
 
-      if (response.error) {
-        return response;
-      }
-
-      responses.push(response.output);
-
       accumulateResponseTokenUsage(accumulatedTokenUsage, response);
+      cached &&= response.cached === true;
+
+      // A failed request without a charge should preserve earlier steps' costs.
+      const stepCost = response.cost ?? (response.error && responses.length > 0 ? 0 : undefined);
+      cost = cost === undefined || stepCost === undefined ? undefined : cost + stepCost;
+      const responseIncurredCost = response.incurredCost ?? (response.cached ? 0 : stepCost);
+      incurredCost =
+        incurredCost === undefined || responseIncurredCost === undefined
+          ? undefined
+          : incurredCost + responseIncurredCost;
+
+      if (response.error) {
+        return { ...response, cached, tokenUsage: accumulatedTokenUsage, cost, incurredCost };
+      }
+      responses.push(response.output);
     }
 
     return {
       output: responses.join(this.separator),
+      cached,
       tokenUsage: accumulatedTokenUsage,
+      cost,
+      incurredCost,
     };
   }
 
