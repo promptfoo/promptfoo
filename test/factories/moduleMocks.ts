@@ -140,19 +140,6 @@ export const createExecFileFactory =
     };
   };
 
-export const createReadFileFactory =
-  (mockReadFile: Mock): MockModuleFactory =>
-  async (importOriginal) => {
-    const actual = await importOriginal<typeof import('fs')>();
-    return {
-      ...actual,
-      promises: {
-        ...actual.promises,
-        readFile: mockReadFile,
-      },
-    };
-  };
-
 export const createChildLoggerFactory = (): MockModuleFactory => () => ({
   default: {
     info: vi.fn(),
