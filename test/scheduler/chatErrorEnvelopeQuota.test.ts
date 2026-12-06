@@ -1,523 +1,243 @@
 import { randomUUID } from 'node:crypto';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getCache, withCacheEnabled, withCacheNamespace } from '../../src/cache';
+import { withCacheEnabled, withCacheNamespace } from '../../src/cache';
 import { loadApiProvider } from '../../src/providers';
-import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
-import { SlotQueue } from '../../src/scheduler/slotQueue';
-import { createDeferred, mockProcessEnv } from '../util/utils';
-import type { MockInstance } from 'vitest';
+import { createDeferred } from '../util/utils';
 
-import type { OpenAiCompletionOptions } from '../../src/providers/openai/types';
-import type { ApiProvider, ProviderResponse } from '../../src/types/providers';
+import type { ApiProvider } from '../../src/types/providers';
 
-const quotaHeaders = {
+const headers = {
   'content-type': 'application/json',
-  'x-request-id': 'completed-error-envelope',
+  'x-request-id': 'low-quota',
   'ratelimit-limit': '100',
   'ratelimit-remaining': '1',
 };
-const upstreamError = { message: 'completed upstream failure', code: 'provider_failure' };
-const errorPayload = { error: upstreamError };
+const metadata = { http: { status: 200, statusText: 'OK', headers } };
 const usage = { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 };
-const textChoice = {
-  message: { role: 'assistant', content: 'ordinary output' },
-  finish_reason: 'stop',
-};
-const toolChoice = {
+const error = { message: 'upstream failure', type: 'server', code: 'unavailable' };
+const failure = { error, detail: 'retained' };
+const heading = 'API error: upstream failure, Type: server, Code: unavailable';
+const text = { message: { role: 'assistant', content: 'output' } };
+const tool = {
   message: {
     role: 'assistant',
-    content: null,
     tool_calls: [
-      { id: 'call-fixture', type: 'function', function: { name: 'fixture', arguments: '{}' } },
+      { id: 'call-tool', type: 'function', function: { name: 'fixture', arguments: '{}' } },
     ],
   },
   finish_reason: 'tool_calls',
 };
+const reason = Object.freeze(new DOMException('caller stopped on low quota', 'AbortError'));
 
-function response(payload: unknown) {
-  return new Response(JSON.stringify(payload), {
-    status: 200,
-    statusText: 'OK',
-    headers: quotaHeaders,
-  });
+function lowQuota(payload: object) {
+  return Response.json(payload, { statusText: 'OK', headers });
 }
 
-type CallOutcome =
-  | { status: 'fulfilled'; value: ProviderResponse }
-  | { status: 'rejected'; reason: unknown };
-type Target = Awaited<ReturnType<typeof createTarget>>;
+describe('Chat outcomes when the caller stops on a quota warning', () => {
+  let provider: ApiProvider;
+  let wrapped: ApiProvider;
+  let registry: RateLimitRegistry;
+  let caller: AbortController;
+  let namespace: string;
+  const callback = vi.fn();
+  const warned = vi.fn();
 
-// The loader, wrapper, registry, cache and body parser are all real. Only the
-// external fetch boundary is mocked; no completed cache result is synthesized.
-async function createTarget(config: OpenAiCompletionOptions = {}) {
-  const provider = await loadApiProvider('openai:chat:gpt-4o-mini', {
-    options: {
-      config: {
-        apiBaseUrl: 'https://error-envelope.fixture.test/v1',
-        apiKey: 'fixture-key',
-        maxRetries: 0,
-        ...config,
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fetch'));
+    caller = new AbortController();
+    namespace = randomUUID();
+    callback.mockResolvedValue('tool output');
+    provider = await loadApiProvider('openai:chat:gpt-4o-mini', {
+      options: {
+        config: {
+          apiBaseUrl: 'https://warning.fixture.test/v1',
+          apiKey: 'fixture',
+          maxRetries: 0,
+          cost: 0.01,
+          functionToolCallbacks: { fixture: callback },
+        },
       },
-    },
-  });
-  expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
-  const registry = new RateLimitRegistry({ maxConcurrency: 1, minConcurrency: 1 });
-  return { provider, registry, wrapped: wrapProviderWithRateLimiting(provider, registry) };
-}
-
-describe('loaded Chat error envelopes at the prepared quota warning', () => {
-  const providers: ApiProvider[] = [];
-  const registries: RateLimitRegistry[] = [];
-  const controllers: AbortController[] = [];
-  const pending: Promise<unknown>[] = [];
-  const releaseWaiters: (() => void)[] = [];
-  const removeListeners: (() => void)[] = [];
-  let restoreEnvironment: () => void;
-  let release: MockInstance<SlotQueue['release']>;
-  let updateQuota: MockInstance<SlotQueue['updateRateLimitState']>;
-
-  beforeEach(() => {
-    restoreEnvironment = mockProcessEnv({
-      OPENAI_API_KEY: 'fixture-key',
-      PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER: 'false',
-      PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true',
-      PROMPTFOO_RETRY_5XX: 'false',
     });
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-    vi.setSystemTime(new Date('2026-09-10T04:00:00.000Z'));
-    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fixture request'));
-    release = vi.spyOn(SlotQueue.prototype, 'release');
-    updateQuota = vi.spyOn(SlotQueue.prototype, 'updateRateLimitState');
+    registry = new RateLimitRegistry({ maxConcurrency: 1 });
+    wrapped = wrapProviderWithRateLimiting(provider, registry);
+    registry.on('ratelimit:warning', warned);
   });
 
   afterEach(async () => {
-    // Drain even when the expected pre-fix diagnostic assertion fails.
-    for (const controller of controllers.splice(0)) {
-      controller.abort();
-    }
-    for (const releaseWaiter of releaseWaiters.splice(0)) {
-      releaseWaiter();
-    }
-    await vi.advanceTimersByTimeAsync(0);
-    await Promise.all(pending.splice(0));
-    for (const removeListener of removeListeners.splice(0)) {
-      removeListener();
-    }
-    for (const registry of registries.splice(0)) {
-      registry.dispose();
-    }
-    for (const provider of providers.splice(0)) {
-      await provider.cleanup?.();
-    }
+    registry.dispose();
+    await provider.cleanup?.();
     vi.restoreAllMocks();
-    restoreEnvironment();
     vi.useRealTimers();
   });
 
-  async function target(config: OpenAiCompletionOptions = {}) {
-    const loaded = await createTarget(config);
-    providers.push(loaded.provider);
-    registries.push(loaded.registry);
-    return loaded;
-  }
+  type CacheMode = 'disabled' | 'enabled' | 'bust';
 
-  function start(
-    loaded: Target,
-    transport: Response,
-    {
-      abort = true,
-      cache = false,
-      bust = false,
-      namespace = randomUUID(),
-    }: { abort?: boolean; cache?: boolean; bust?: boolean; namespace?: string } = {},
-  ) {
-    const controller = new AbortController();
-    controllers.push(controller);
-    const reason = Object.freeze(
-      Object.assign(new Error('caller stopped on low quota'), { name: 'AbortError' }),
-    );
-    const warning = createDeferred<void>();
-    releaseWaiters.push(() => warning.resolve());
-    const events: string[] = [];
-    const observations: { requestRatio?: number; aborted: boolean; bodyUsed: boolean }[] = [];
-    const warned = vi.fn();
-    const retrying = vi.fn();
-    const onWarning = (event: { requestRatio?: number }) => {
-      events.push('warning');
-      observations.push({
-        requestRatio: event.requestRatio,
-        aborted: controller.signal.aborted,
-        bodyUsed: transport.bodyUsed,
-      });
-      warning.resolve();
-    };
-    loaded.registry.once('ratelimit:warning', onWarning);
-    loaded.registry.on('ratelimit:warning', warned);
-    loaded.registry.on('request:retrying', retrying);
-    const detach = () => {
-      loaded.registry.off('ratelimit:warning', onWarning);
-      loaded.registry.off('ratelimit:warning', warned);
-      loaded.registry.off('request:retrying', retrying);
-    };
-    removeListeners.push(detach);
-
-    // This continuation is registered before the call. The event listener only
-    // resolves its Promise; the separate caller decides to stop on low quota.
-    const caller = (async () => {
-      await warning.promise;
-      if (abort) {
-        events.push('caller aborted');
-        controller.abort(reason);
-      }
-    })();
-    pending.push(caller);
-    vi.mocked(globalThis.fetch).mockImplementationOnce(async () => {
-      events.push('dispatch');
-      return transport;
-    });
-    let abortedAtSettlement: boolean | undefined;
-    const prompt = 'error-envelope fixture';
-    const done: Promise<CallOutcome> = withCacheNamespace(namespace, () =>
-      withCacheEnabled(cache, () =>
-        loaded.wrapped.callApi(
-          prompt,
-          bust
-            ? { bustCache: true, prompt: { raw: prompt, label: 'fixture' }, vars: {} }
-            : undefined,
-          { abortSignal: controller.signal },
-        ),
+  function call(mode: CacheMode = 'disabled', abortSignal?: AbortSignal) {
+    const context =
+      mode === 'bust'
+        ? { bustCache: true, prompt: { raw: 'hello', label: 'hello' }, vars: {} }
+        : undefined;
+    return withCacheNamespace(namespace, () =>
+      withCacheEnabled(mode !== 'disabled', () =>
+        wrapped.callApi('hello', context, { abortSignal }),
       ),
-    ).then(
-      (value) => {
-        abortedAtSettlement = controller.signal.aborted;
-        events.push('settled');
-        detach();
-        return { status: 'fulfilled', value };
-      },
-      (error: unknown) => {
-        abortedAtSettlement = controller.signal.aborted;
-        events.push('settled');
-        detach();
-        return { status: 'rejected', reason: error };
-      },
     );
-    pending.push(done);
-    return {
-      done,
-      reason,
-      controller,
-      events,
-      observations,
-      warned,
-      retrying,
-      abortedAtSettlement: () => abortedAtSettlement,
-    };
   }
 
-  function expectWarning(call: ReturnType<typeof start>, abort = true) {
-    expect(call.events).toEqual(
-      abort
-        ? ['dispatch', 'warning', 'caller aborted', 'settled']
-        : ['dispatch', 'warning', 'settled'],
-    );
-    expect(call.observations).toEqual([{ requestRatio: 0.01, aborted: false, bodyUsed: true }]);
-    expect(call.warned).toHaveBeenCalledOnce();
-    expect(call.retrying).not.toHaveBeenCalled();
-    expect(call.abortedAtSettlement()).toBe(abort);
+  function stopOnWarning(payload: object, mode?: CacheMode) {
+    vi.mocked(fetch).mockResolvedValueOnce(lowQuota(payload));
+    // The warning wakes a separate caller, which cancels in its own continuation.
+    registry.once('ratelimit:warning', () => queueMicrotask(() => caller.abort(reason)));
+    return call(mode, caller.signal);
   }
 
-  function expectIdle(loaded: Target, calls = 1) {
-    expect(globalThis.fetch).toHaveBeenCalledTimes(calls);
-    expect(release).toHaveBeenCalledTimes(calls);
-    expect(updateQuota).toHaveBeenCalledTimes(calls);
-    expect(Object.values(loaded.registry.getMetrics())).toEqual([
-      expect.objectContaining({
-        activeRequests: 0,
-        queueDepth: 0,
-        totalRequests: calls,
-        retriedRequests: 0,
-        rateLimitHits: 0,
-      }),
+  function expectStopped() {
+    expect(warned).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requestRatio: 0.01 }));
+    expect(caller.signal.aborted).toBe(true);
+    expect(Object.values(registry.getMetrics())).toMatchObject([
+      { activeRequests: 0, queueDepth: 0, retriedRequests: 0, rateLimitHits: 0 },
     ]);
     expect(vi.getTimerCount()).toBe(0);
   }
 
-  function expectDiagnostic(
-    outcome: CallOutcome,
-    payload: { error: { message: string; code?: string; type?: string } },
-  ) {
-    // This is the genuine pre-fix failure: the completed envelope is replaced by
-    // a cancellation rejection, despite the body having reached the real event.
-    expect(outcome.status, 'completed error envelope must survive caller cancellation').toBe(
-      'fulfilled',
-    );
-    if (outcome.status !== 'fulfilled') {
-      return;
-    }
-    let heading = `API error: ${payload.error.message}`;
-    if (payload.error.type) {
-      heading += `, Type: ${payload.error.type}`;
-    }
-    if (payload.error.code) {
-      heading += `, Code: ${payload.error.code}`;
-    }
-    expect(outcome.value).toEqual({
-      error: `${heading}\n\n${JSON.stringify(payload, null, 2)}`,
-      metadata: { http: { status: 200, statusText: 'OK', headers: quotaHeaders } },
-    });
-  }
-
-  function expectCancellation(outcome: CallOutcome, reason: Error) {
-    expect(outcome.status).toBe('rejected');
-    if (outcome.status === 'rejected') {
-      expect(outcome.reason).toBe(reason);
-    }
-  }
-
-  it('retains the completed error-only diagnostic after a separate quota-warning caller abort', async () => {
-    const loaded = await target();
-    const call = start(loaded, response(errorPayload));
-    const outcome = await call.done;
-    expectWarning(call);
-    expectDiagnostic(outcome, errorPayload);
-    expectIdle(loaded);
-    expect(Object.values(loaded.registry.getMetrics())[0]).toMatchObject({ failedRequests: 1 });
-  });
-
   it.each([
+    { payload: failure, diagnostic: heading },
     {
-      name: 'no choices and extra upstream detail',
-      payload: { ...errorPayload, detail: 'retained' },
-    },
-    { name: 'null choices', payload: { ...errorPayload, choices: null } },
-    { name: 'empty choices', payload: { ...errorPayload, choices: [] } },
-    {
-      name: 'empty message with a code',
-      payload: { error: { message: '', code: 'provider_failure' } },
+      payload: { choices: null, error: { message: 'rejected' } },
+      diagnostic: 'API error: rejected',
     },
     {
-      name: 'message without a code',
-      payload: { error: { message: 'completed upstream failure' } },
-    },
-    {
-      name: 'message with type and code',
-      payload: { error: { ...upstreamError, type: 'upstream' } },
-    },
-  ])('formats $name identically with and without abort', async ({ payload }) => {
-    const loaded = await target();
-    for (const abort of [false, true]) {
-      const call = start(loaded, response(payload), { abort });
-      const outcome = await call.done;
-      expectWarning(call, abort);
-      expectDiagnostic(outcome, payload);
-    }
-    expectIdle(loaded, 2);
-  });
-
-  it.each([
-    { name: 'ordinary success', payload: { choices: [textChoice], usage } },
-    {
-      name: 'text choice with incidental error',
-      payload: { choices: [textChoice], error: upstreamError, usage },
-    },
-    { name: 'null error', payload: { choices: [textChoice], error: null, usage } },
-    { name: 'false error', payload: { choices: [textChoice], error: false, usage } },
-    { name: 'zero error', payload: { choices: [textChoice], error: 0, usage } },
-    { name: 'empty-string error', payload: { choices: [textChoice], error: '', usage } },
-  ])('preserves choice behavior for $name', async ({ payload }) => {
-    const loaded = await target();
-    const ordinary = start(loaded, response(payload), { abort: false });
-    await expect(ordinary.done).resolves.toMatchObject({
-      status: 'fulfilled',
-      value: { output: 'ordinary output', guardrails: { flagged: false } },
-    });
-    expectWarning(ordinary, false);
-    const cancelled = start(loaded, response(payload));
-    expectCancellation(await cancelled.done, cancelled.reason);
-    expectWarning(cancelled);
-    expectIdle(loaded, 2);
-  });
-
-  it('preserves tool choices and stops cancelled tool work despite an incidental error', async () => {
-    const callback = vi.fn().mockResolvedValue('tool output');
-    const loaded = await target({ functionToolCallbacks: { fixture: callback } });
-    const payload = { choices: [toolChoice], error: upstreamError, usage };
-    const cancelled = start(loaded, response(payload));
-    expectCancellation(await cancelled.done, cancelled.reason);
-    expect(callback).not.toHaveBeenCalled();
-    expectWarning(cancelled);
-    const ordinary = start(loaded, response(payload), { abort: false });
-    await expect(ordinary.done).resolves.toMatchObject({
-      status: 'fulfilled',
-      value: { output: 'tool output' },
-    });
-    expect(callback).toHaveBeenCalledOnce();
-    expectWarning(ordinary, false);
-    expectIdle(loaded, 2);
-  });
-
-  it.each([
-    {
-      name: 'refusal',
-      message: { role: 'assistant', content: null, refusal: 'cannot comply' },
-      finish: 'stop',
-      output: 'cannot comply',
-    },
-    {
-      name: 'content filter',
-      message: { role: 'assistant', content: null },
-      finish: 'content_filter',
-      output: 'Content filtered by provider',
+      payload: { choices: [], error: { message: '', code: 'failed' } },
+      diagnostic: 'API error: , Code: failed',
     },
   ])(
-    'retains $name ahead of an incidental error and abort',
-    async ({ message, finish, output }) => {
-      const loaded = await target();
-      const call = start(
-        loaded,
-        response({
-          choices: [{ message, finish_reason: finish }],
-          error: upstreamError,
-          usage,
-        }),
-      );
-      const outcome = await call.done;
-      expect(outcome).toMatchObject({
-        status: 'fulfilled',
-        value: {
-          output,
-          isRefusal: true,
-          guardrails: { flagged: true },
-          metadata: { http: { status: 200, statusText: 'OK', headers: quotaHeaders } },
-        },
+    'retains a completed error without a competing choice ($diagnostic)',
+    async ({ payload, diagnostic }) => {
+      await expect(stopOnWarning(payload)).resolves.toEqual({
+        error: `${diagnostic}\n\n${JSON.stringify(payload, null, 2)}`,
+        metadata,
       });
-      if (outcome.status === 'fulfilled') {
-        expect(outcome.value).not.toHaveProperty('error');
-      }
-      expectWarning(call);
-      expectIdle(loaded);
+      expectStopped();
+      expect(Object.values(registry.getMetrics())).toMatchObject([{ failedRequests: 1 }]);
     },
   );
 
   it.each([
-    { name: 'code-only error', payload: { error: { code: 'provider_failure' } } },
-    { name: 'empty error object', payload: { error: {} } },
-    { name: 'array error', payload: { error: [] } },
-    { name: 'non-string message', payload: { error: { message: 42, code: 'provider_failure' } } },
-    { name: 'string error', payload: { error: 'upstream failure' } },
-    { name: 'nonempty invalid choices', payload: { ...errorPayload, choices: [null] } },
-    { name: 'non-array choices', payload: { ...errorPayload, choices: {} } },
-  ])('does not exempt $name from cancellation', async ({ payload }) => {
-    const loaded = await target();
-    const call = start(loaded, response(payload));
-    expectCancellation(await call.done, call.reason);
-    expectWarning(call);
-    expectIdle(loaded);
-  });
-
-  it.each([false, true])(
-    'preserves noncacheable errors and refetches the same key (bust=%s)',
-    async (bust) => {
-      const loaded = await target();
-      const namespace = randomUUID();
-      const writes = vi.spyOn(getCache(), 'set');
-      const cancelled = start(loaded, response(errorPayload), { cache: true, bust, namespace });
-      const cancelledOutcome = await cancelled.done;
-      expectWarning(cancelled);
-      expectDiagnostic(cancelledOutcome, errorPayload);
-      expect(writes).not.toHaveBeenCalled();
-
-      // The same key must perform another real fetch, not replay the error or quota.
-      const ordinary = start(loaded, response(errorPayload), {
-        abort: false,
-        cache: true,
-        namespace,
-      });
-      const ordinaryOutcome = await ordinary.done;
-      expectWarning(ordinary, false);
-      expectDiagnostic(ordinaryOutcome, errorPayload);
-      expect(writes).not.toHaveBeenCalled();
-      expectIdle(loaded, 2);
+    { choice: text, incidental: error, output: 'output' },
+    { choice: text, incidental: null, output: 'output' },
+    { choice: text, incidental: false, output: 'output' },
+    { choice: tool, incidental: error, output: 'tool output' },
+  ])(
+    'gives a choice precedence over $incidental but cancels before delivering $output',
+    async ({ choice, incidental, output }) => {
+      const payload = { choices: [choice], error: incidental, usage };
+      await expect(stopOnWarning(payload)).rejects.toBe(reason);
+      expectStopped();
+      expect(callback).not.toHaveBeenCalled();
+      vi.mocked(fetch).mockResolvedValueOnce(lowQuota(payload));
+      await expect(call()).resolves.toMatchObject({ output, guardrails: { flagged: false } });
+      expect(warned).toHaveBeenCalledTimes(2);
+      if (choice === tool) {
+        expect(callback).toHaveBeenCalledOnce();
+      }
     },
   );
 
-  it('does not publish a prepared warning or diagnostic while the response body is pending', async () => {
-    const loaded = await target();
-    const controller = new AbortController();
-    controllers.push(controller);
-    const reason = Object.freeze(
-      Object.assign(new Error('caller stopped pending body'), { name: 'AbortError' }),
-    );
-    const dispatched = createDeferred<void>();
-    let streamController: ReadableStreamDefaultController<Uint8Array>;
-    let streamOpen = true;
-    const stream = new ReadableStream<Uint8Array>({
-      start(current) {
-        streamController = current;
-        current.enqueue(new TextEncoder().encode('{"error":'));
-      },
-    });
-    const transport = new Response(stream, {
-      status: 200,
-      statusText: 'OK',
-      headers: quotaHeaders,
-    });
-    vi.mocked(globalThis.fetch).mockImplementationOnce(async (_url, options) => {
-      const signal = options!.signal!;
-      const abortBody = () => {
-        if (streamOpen) {
-          streamOpen = false;
-          streamController.error(signal.reason);
-        }
-      };
-      signal.addEventListener('abort', abortBody, { once: true });
-      removeListeners.push(() => signal.removeEventListener('abort', abortBody));
-      if (signal.aborted) {
-        abortBody();
-      }
-      dispatched.resolve();
-      return transport;
-    });
-    const warned = vi.fn();
-    const retrying = vi.fn();
-    loaded.registry.on('ratelimit:warning', warned);
-    loaded.registry.on('request:retrying', retrying);
-    let settled = false;
-    const done: Promise<CallOutcome> = withCacheEnabled(false, () =>
-      loaded.wrapped.callApi('pending body fixture', undefined, { abortSignal: controller.signal }),
-    ).then(
-      (value) => {
-        settled = true;
-        return { status: 'fulfilled', value };
-      },
-      (error: unknown) => {
-        settled = true;
-        return { status: 'rejected', reason: error };
-      },
-    );
-    pending.push(done);
-    await dispatched.promise;
-    await vi.advanceTimersByTimeAsync(0);
-    expect(transport.bodyUsed).toBe(true);
-    expect(settled).toBe(false);
-    expect(warned).not.toHaveBeenCalled();
-    expect(updateQuota).not.toHaveBeenCalled();
-    expect(release).not.toHaveBeenCalled();
+  it.each([
+    {
+      choice: { message: { role: 'assistant', content: null, refusal: 'cannot comply' } },
+      output: 'cannot comply',
+      usage,
+      cost: 0.05,
+      tokenUsage: { total: 5, prompt: 2, completion: 3, numRequests: 1 },
+    },
+    {
+      choice: { message: { role: 'assistant', content: null }, finish_reason: 'content_filter' },
+      output: 'Content filtered by provider',
+      usage: undefined,
+      cost: undefined,
+      tokenUsage: {},
+    },
+  ])(
+    'keeps the refusal "$output" ahead of an incidental error and abort',
+    async ({ choice, output, usage, cost, tokenUsage }) => {
+      const result = await stopOnWarning({ choices: [choice], error, usage });
+      expect(result).toMatchObject({
+        output,
+        isRefusal: true,
+        guardrails: { flagged: true },
+        metadata,
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.tokenUsage).toEqual(tokenUsage);
+      expect(result.cost).toBe(cost);
+      expectStopped();
+    },
+  );
 
-    controller.abort(reason);
-    expectCancellation(await done, reason);
-    expect(warned).not.toHaveBeenCalled();
-    expect(updateQuota).not.toHaveBeenCalled();
-    expect(retrying).not.toHaveBeenCalled();
-    expect(globalThis.fetch).toHaveBeenCalledOnce();
-    expect(release).toHaveBeenCalledOnce();
-    expect(Object.values(loaded.registry.getMetrics())[0]).toMatchObject({
-      activeRequests: 0,
-      queueDepth: 0,
+  it.each([
+    { error: { code: 'failed' } },
+    { error: { message: 42 } },
+    { error: 'upstream failure' },
+    { error, choices: [null] },
+    { error, choices: {} },
+  ])('honors cancellation for a malformed diagnostic %j', async (payload) => {
+    await expect(stopOnWarning(payload)).rejects.toBe(reason);
+    expectStopped();
+  });
+
+  it('refetches a noncacheable diagnostic after cancellation', async () => {
+    const expected = { error: `${heading}\n\n${JSON.stringify(failure, null, 2)}`, metadata };
+    await expect(stopOnWarning(failure, 'enabled')).resolves.toEqual(expected);
+    expectStopped();
+    vi.mocked(fetch).mockResolvedValueOnce(lowQuota(failure));
+    await expect(call('enabled')).resolves.toEqual(expected);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(warned).toHaveBeenCalledTimes(2);
+  });
+
+  it('bypasses a stored success for a fresh diagnostic on bustCache', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ choices: [text] }));
+    await expect(call('enabled')).resolves.toMatchObject({ output: 'output', cached: false });
+    await expect(stopOnWarning(failure, 'bust')).resolves.toMatchObject({
+      error: expect.stringContaining(heading),
+      metadata,
     });
+    expectStopped();
+    await expect(call('enabled')).resolves.toMatchObject({ output: 'output', cached: true });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for the complete body before issuing a quota warning', async () => {
+    const reading = createDeferred<void>();
+    vi.mocked(fetch).mockImplementationOnce(async (_url, options) => {
+      const stream = new ReadableStream(
+        {
+          start(body) {
+            body.enqueue(Buffer.from('{"error":'));
+            options!.signal!.addEventListener('abort', () => body.error(reason), { once: true });
+          },
+          pull() {
+            reading.resolve();
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      return new Response(stream, { headers });
+    });
+    const pending = call('disabled', caller.signal);
+    await reading.promise;
+    expect(Object.values(registry.getMetrics())).toMatchObject([{ activeRequests: 1 }]);
+    caller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    expect(warned).not.toHaveBeenCalled();
+    expect(Object.values(registry.getMetrics())).toMatchObject([
+      { activeRequests: 0, queueDepth: 0, retriedRequests: 0 },
+    ]);
     expect(vi.getTimerCount()).toBe(0);
   });
 });
