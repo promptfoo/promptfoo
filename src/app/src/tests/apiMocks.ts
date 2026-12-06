@@ -1,26 +1,12 @@
 import { callApi } from '@app/utils/api';
 import { type MockedFunction, vi } from 'vitest';
 
-type CallApiMock = MockedFunction<typeof callApi>;
-
-type ApiRouteMatcher =
-  | string
-  | RegExp
-  | ((path: string, options: RequestInit | undefined) => boolean);
-
-type MockApiResponseInit = {
-  headers?: HeadersInit;
-  ok?: boolean;
-  status?: number;
-  statusText?: string;
-  text?: string;
-};
-
-type MockApiRoute = MockApiResponseInit & {
+type MockApiRoute = {
   method?: string;
-  path: ApiRouteMatcher;
+  path: string | RegExp | ((path: string, options: RequestInit | undefined) => boolean);
   repeat?: boolean;
-  response?: unknown | ((path: string, options: RequestInit | undefined) => unknown);
+  status?: number;
+  response?: unknown;
   rejectWith?: unknown;
 };
 
@@ -32,26 +18,26 @@ function getRequestMethod(options: RequestInit | undefined) {
   return (options?.method ?? 'GET').toUpperCase();
 }
 
-function assertCallApiMock(): CallApiMock {
+export function getCallApiMock(): MockedFunction<typeof callApi> {
   if (!vi.isMockFunction(callApi)) {
     throw new Error(
       'callApi must be mocked with vi.fn() before using apiMocks helpers. Use vi.mock("@app/utils/api", () => ({ callApi: vi.fn() })) in the test file.',
     );
   }
 
-  return vi.mocked(callApi);
+  const mock = vi.mocked(callApi);
+  if (!mock.getMockImplementation()) {
+    mock.mockImplementation(defaultUnhandledCallApi);
+  }
+  return mock;
 }
 
-function ensureDefaultUnhandledCallApi(mockCallApi: CallApiMock) {
-  if (!mockCallApi.getMockImplementation()) {
-    mockCallApi.mockImplementation(defaultUnhandledCallApi);
-  }
-
-  return mockCallApi;
+export function resetCallApiMock() {
+  return getCallApiMock().mockReset().mockImplementation(defaultUnhandledCallApi);
 }
 
 function matchesRoute(route: MockApiRoute, path: string, options: RequestInit | undefined) {
-  if ((route.method ?? 'GET').toUpperCase() !== getRequestMethod(options)) {
+  if (getRequestMethod(route) !== getRequestMethod(options)) {
     return false;
   }
 
@@ -68,65 +54,8 @@ function matchesRoute(route: MockApiRoute, path: string, options: RequestInit | 
 }
 
 function describeRoute(route: MockApiRoute) {
-  const method = route.method?.toUpperCase() ?? 'GET';
-
-  if (typeof route.path === 'string') {
-    return `${method} ${route.path}`;
-  }
-
-  if (route.path instanceof RegExp) {
-    return `${method} ${route.path.toString()}`;
-  }
-
-  return `${method} custom matcher`;
-}
-
-export function createMockResponse(body: unknown, init: MockApiResponseInit = {}) {
-  const status = init.status ?? (init.ok === false ? 500 : 200);
-  const ok = init.ok ?? (status >= 200 && status < 300);
-  const text =
-    init.text ??
-    (typeof body === 'string' ? body : body === null ? 'null' : JSON.stringify(body ?? ''));
-
-  return {
-    ok,
-    status,
-    statusText: init.statusText ?? '',
-    headers: new Headers(init.headers),
-    json: vi.fn(async () => body),
-    text: vi.fn(async () => text),
-  } as unknown as Response;
-}
-
-export function resetCallApiMock() {
-  const mockCallApi = assertCallApiMock();
-  mockCallApi.mockReset();
-  mockCallApi.mockImplementation(defaultUnhandledCallApi);
-  return mockCallApi;
-}
-
-export function rejectCallApi(error: unknown) {
-  const mockCallApi = resetCallApiMock();
-  mockCallApi.mockRejectedValue(error);
-  return mockCallApi;
-}
-
-export function rejectCallApiOnce(error: unknown) {
-  const mockCallApi = getCallApiMock();
-  mockCallApi.mockRejectedValueOnce(error);
-  return mockCallApi;
-}
-
-export function mockCallApiResponse(body: unknown, init: MockApiResponseInit = {}) {
-  const mockCallApi = resetCallApiMock();
-  mockCallApi.mockResolvedValue(createMockResponse(body, init));
-  return mockCallApi;
-}
-
-export function mockCallApiResponseOnce(body: unknown, init: MockApiResponseInit = {}) {
-  const mockCallApi = getCallApiMock();
-  mockCallApi.mockResolvedValueOnce(createMockResponse(body, init));
-  return mockCallApi;
+  const path = typeof route.path === 'function' ? 'custom matcher' : route.path;
+  return `${getRequestMethod(route)} ${path}`;
 }
 
 export function deferred<T>() {
@@ -150,51 +79,36 @@ export function delayedJsonResponse(value: Promise<unknown>, status?: number) {
 }
 
 export function mockCallApiRoutes(routes: MockApiRoute[]) {
-  const mockCallApi = resetCallApiMock();
-  const remainingRoutes = routes.map((route) => ({ ...route }));
+  const remaining = routes.map((route) => ({ ...route }));
+  return resetCallApiMock().mockImplementation(async (path: string, options?: RequestInit) => {
+    let route = remaining[0];
+    if (!route) {
+      return defaultUnhandledCallApi(path, options);
+    }
 
-  mockCallApi.mockImplementation(async (path: string, options?: RequestInit) => {
-    const expectedRoute = remainingRoutes[0];
-    const nextRoute =
-      expectedRoute?.repeat && remainingRoutes.length > 1 ? remainingRoutes[1] : undefined;
-    const routeIndex =
-      expectedRoute && matchesRoute(expectedRoute, path, options)
-        ? 0
-        : nextRoute && matchesRoute(nextRoute, path, options)
-          ? 1
-          : -1;
-
-    if (routeIndex === -1) {
-      if (!expectedRoute) {
-        return defaultUnhandledCallApi(path, options);
+    if (!matchesRoute(route, path, options)) {
+      const next = remaining[1];
+      if (!route.repeat || !next || !matchesRoute(next, path, options)) {
+        throw new Error(
+          `Unexpected ${getRequestMethod(options)} callApi request in test: ${path}. Expected next callApi route to match ${describeRoute(route)}.`,
+        );
       }
-
-      throw new Error(
-        `Unexpected ${getRequestMethod(options)} callApi request in test: ${path}. Expected next callApi route to match ${describeRoute(expectedRoute)}.`,
-      );
+      remaining.shift();
+      route = next;
     }
-
-    const route = remainingRoutes[routeIndex];
-    if (routeIndex > 0) {
-      remainingRoutes.splice(0, routeIndex);
-    }
-
     if (!route.repeat) {
-      remainingRoutes.shift();
+      remaining.shift();
     }
-
     if ('rejectWith' in route) {
       throw route.rejectWith;
     }
 
     const body =
       typeof route.response === 'function' ? route.response(path, options) : route.response;
-    return createMockResponse(body, route);
+    if (body instanceof Promise) {
+      return delayedJsonResponse(body, route.status);
+    }
+    const init = { status: route.status };
+    return body === undefined ? new Response(null, init) : Response.json(body, init);
   });
-
-  return mockCallApi;
-}
-
-export function getCallApiMock(): CallApiMock {
-  return ensureDefaultUnhandledCallApi(assertCallApiMock());
 }
