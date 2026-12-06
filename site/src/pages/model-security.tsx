@@ -236,7 +236,7 @@ function BenefitsSection() {
         <div className={styles.sectionEyebrow}>KEY BENEFITS</div>
         <h2 className={styles.sectionTitle}>Why choose our unified security platform?</h2>
         <p className={styles.sectionSubtitle}>
-          Complete lifecycle protection with integration and compliance mapping
+          Complete lifecycle protection with seamless integration and compliance mapping
         </p>
         <div className={styles.benefitsList}>
           <div className={styles.benefitItem}>
@@ -244,8 +244,8 @@ function BenefitsSection() {
             <div className={styles.benefitContent}>
               <h3>Complete AI lifecycle protection</h3>
               <p>
-                The only platform that secures models from development through deployment with an
-                integrated security workflow.
+                The only platform that secures models from development through deployment with a
+                seamless, integrated security workflow.
               </p>
             </div>
           </div>
@@ -264,8 +264,8 @@ function BenefitsSection() {
             <div className={styles.benefitContent}>
               <h3>Enterprise-ready integration</h3>
               <p>
-                Fits into your existing AI pipeline with CI/CD support, API integration, and team
-                collaboration features.
+                Seamlessly fits into your existing AI pipeline with CI/CD support, API integration,
+                and team collaboration features.
               </p>
             </div>
           </div>

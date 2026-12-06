@@ -145,7 +145,7 @@ const AboutPageContent = () => {
                 name: "Michael D'Angelo",
                 title: 'CTO & Co-founder',
                 image: '/img/team/michael.jpeg',
-                bio: 'Michael was VP of Engineering and Head of AI at Smile Identity and has a track record of scaling ML solutions to serve over 100 million people across hundreds of enterprises.',
+                bio: 'Michael brings extensive experience in AI and engineering leadership. As the former VP of Engineering and Head of AI at Smile Identity, he has a track record of scaling ML solutions to serve over 100 million people across hundreds of enterprises.',
                 linkedin: 'https://www.linkedin.com/in/michaelldangelo/',
               },
             ].map((leader) => (
