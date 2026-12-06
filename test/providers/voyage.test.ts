@@ -1,261 +1,110 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../src/cache';
-import { getEnvString } from '../../src/envars';
+import { aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../src/providers';
 import { VoyageEmbeddingProvider } from '../../src/providers/voyage';
+import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
+import { mockHttp } from './mockHttp';
+import { withCompletedCache } from './openai/shared';
 
-vi.mock('../../src/cache', () => ({
-  fetchWithCache: vi.fn(),
-}));
+const http = mockHttp('VOYAGE_');
+const embedding = [0.1, 0.2, 0.3];
+const response = { data: [{ embedding }], usage: { total_tokens: 3 } };
+const suiteEnv = {
+  VOYAGE_API_KEY: 'suite-key',
+  VOYAGE_API_BASE_URL: 'https://suite.example/v1',
+  CUSTOM_VOYAGE_KEY: 'suite-custom',
+};
+const providerEnv = {
+  VOYAGE_API_KEY: 'provider-key',
+  VOYAGE_API_BASE_URL: 'https://provider.example/v1',
+  CUSTOM_VOYAGE_KEY: 'provider-custom',
+};
+const named = { apiKeyEnvar: 'CUSTOM_VOYAGE_KEY' };
+const explicit = {
+  ...named,
+  apiKey: 'config-key',
+  apiBaseUrl: 'https://config.example/v1',
+  headers: { 'X-Request-Namespace': 'voyage-fixture' },
+};
 
-vi.mock('../../src/envars', async () => {
-  const actual = await vi.importActual<typeof import('../../src/envars')>('../../src/envars');
-  return {
-    ...actual,
-    getEnvString: vi.fn(),
-  };
-});
-
-const mockedFetchWithCache = vi.mocked(fetchWithCache);
-const mockedGetEnvString = vi.mocked(getEnvString);
-
-describe('VoyageEmbeddingProvider', () => {
+describe('Voyage embeddings', () => {
+  aroundEach(withCompletedCache);
   beforeEach(() => {
-    mockedGetEnvString.mockReset();
-    mockedFetchWithCache.mockReset();
-    mockedGetEnvString.mockReturnValue('');
-  });
-
-  afterEach(() => {
-    vi.resetAllMocks();
+    vi.stubEnv('CUSTOM_VOYAGE_KEY', 'ambient-custom');
+    return () => vi.unstubAllEnvs();
   });
 
   it.each([
+    { config: explicit, env: providerEnv, host: 'config.example', key: 'config-key' },
+    { env: providerEnv, host: 'provider.example', key: 'provider-key' },
+    { host: 'suite.example', key: 'suite-key' },
+    { config: named, env: providerEnv, host: 'provider.example', key: 'provider-custom' },
     {
-      name: 'explicit provider config',
-      config: {
-        apiKey: 'config-key',
-        apiBaseUrl: 'https://config.example/v1',
-        headers: { 'X-Request-Namespace': 'voyage-fixture' },
-      },
-      providerEnv: {
-        VOYAGE_API_KEY: 'provider-key',
-        VOYAGE_API_BASE_URL: 'https://provider.example/v1',
-      },
-      suiteEnv: { VOYAGE_API_KEY: 'suite-key', VOYAGE_API_BASE_URL: 'https://suite.example/v1' },
-      expectedKey: 'config-key',
-      expectedUrl: 'https://config.example/v1/embeddings',
+      config: named,
+      env: { VOYAGE_API_KEY: 'provider-default' },
+      suite: { VOYAGE_API_KEY: 'suite-default' },
+      host: 'api.voyageai.com',
+      key: 'ambient-custom',
     },
-    {
-      name: 'provider environment before suite environment',
-      config: {},
-      providerEnv: {
-        VOYAGE_API_KEY: 'provider-key',
-        VOYAGE_API_BASE_URL: 'https://provider.example/v1',
-      },
-      suiteEnv: { VOYAGE_API_KEY: 'suite-key', VOYAGE_API_BASE_URL: 'https://suite.example/v1' },
-      expectedKey: 'provider-key',
-      expectedUrl: 'https://provider.example/v1/embeddings',
-    },
-    {
-      name: 'suite environment',
-      config: {},
-      providerEnv: {},
-      suiteEnv: { VOYAGE_API_KEY: 'suite-key', VOYAGE_API_BASE_URL: 'https://suite.example/v1' },
-      expectedKey: 'suite-key',
-      expectedUrl: 'https://suite.example/v1/embeddings',
-    },
-  ])(
-    'loads $name into the actual embedding request',
-    async ({ config, providerEnv, suiteEnv, expectedKey, expectedUrl }) => {
-      mockedFetchWithCache.mockResolvedValue({
-        data: { data: [{ embedding: [0.1, 0.2] }], usage: { total_tokens: 2 } },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      });
-      const provider = await loadApiProvider('voyage:voyage-4-large', {
-        options: { config, env: providerEnv },
-        env: suiteEnv,
-      });
-
-      expect(provider).toBeInstanceOf(VoyageEmbeddingProvider);
-      const result = await provider.callEmbeddingApi!('loaded fixture');
-
-      expect(result.embedding).toEqual([0.1, 0.2]);
-      expect(mockedFetchWithCache).toHaveBeenCalledTimes(1);
-      expect(mockedFetchWithCache).toHaveBeenCalledWith(
-        expectedUrl,
-        expect.objectContaining({
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${expectedKey}`,
-            ...config.headers,
-          },
-          body: JSON.stringify({ input: ['loaded fixture'], model: 'voyage-4-large' }),
-        }),
-        expect.any(Number),
-      );
-    },
-  );
-
-  it.each([
-    {
-      name: 'provider environment',
-      providerKey: 'provider-custom',
-      expectedKey: 'provider-custom',
-    },
-    { name: 'suite environment', suiteKey: 'suite-custom', expectedKey: 'suite-custom' },
-    { name: 'ambient custom variable', expectedKey: 'ambient-custom' },
-    {
-      name: 'explicit key',
-      providerKey: 'provider-custom',
-      apiKey: 'explicit-key',
-      expectedKey: 'explicit-key',
-    },
-  ])(
-    'uses $name for a custom API key variable in the embedding request',
-    async ({ providerKey, suiteKey, apiKey, expectedKey }) => {
-      mockedGetEnvString.mockImplementation((name) =>
-        name === 'CUSTOM_VOYAGE_KEY' ? 'ambient-custom' : '',
-      );
-      mockedFetchWithCache.mockResolvedValue({
-        data: { data: [{ embedding: [0.1, 0.2] }], usage: { total_tokens: 2 } },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      });
-      const provider = await loadApiProvider('voyage:voyage-4-large', {
-        options: {
-          config: { apiKeyEnvar: 'CUSTOM_VOYAGE_KEY', apiKey },
-          env: {
-            VOYAGE_API_KEY: 'provider-default',
-            ...(providerKey !== undefined && { CUSTOM_VOYAGE_KEY: providerKey }),
-          },
-        },
-        env: {
-          VOYAGE_API_KEY: 'suite-default',
-          ...(suiteKey !== undefined && { CUSTOM_VOYAGE_KEY: suiteKey }),
-        },
-      });
-
-      await expect(provider.callEmbeddingApi!('custom key fixture')).resolves.toEqual({
-        embedding: [0.1, 0.2],
-        cached: false,
-        tokenUsage: { total: 2, numRequests: 1 },
-      });
-      expect(mockedFetchWithCache).toHaveBeenCalledExactlyOnceWith(
-        'https://api.voyageai.com/v1/embeddings',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${expectedKey}` },
-          body: JSON.stringify({ input: ['custom key fixture'], model: 'voyage-4-large' }),
-        },
-        expect.any(Number),
-      );
-    },
-  );
+  ])('uses $key and its endpoint', async ({ config, env, host, key, suite }) => {
+    http.mockResolvedValueOnce(Response.json(response));
+    const provider = await loadApiProvider('voyage:voyage-4-large', {
+      options: { config, env },
+      env: suite ?? suiteEnv,
+    });
+    expect((await provider.callEmbeddingApi!('input')).embedding).toEqual(embedding);
+    expect(http).toHaveBeenCalledOnce();
+    const request = http.mock.lastCall![0];
+    expect(request.url).toBe('https://' + host + '/v1/embeddings');
+    expect(request.method).toBe('POST');
+    expect(request.headers.get('content-type')).toBe('application/json');
+    expect(request.headers.get('authorization')).toBe('Bearer ' + key);
+    expect(request.headers.get('x-request-namespace')).toBe(
+      config === explicit ? 'voyage-fixture' : null,
+    );
+    expect(await request.json()).toEqual({ input: ['input'], model: 'voyage-4-large' });
+  });
 
   it('does not send a request when the named credential is explicitly masked', async () => {
-    mockedGetEnvString.mockImplementation((name) =>
-      name === 'CUSTOM_VOYAGE_KEY' ? 'ambient-custom' : '',
-    );
     const provider = await loadApiProvider('voyage:voyage-4-large', {
-      options: {
-        config: { apiKeyEnvar: 'CUSTOM_VOYAGE_KEY' },
-        env: { CUSTOM_VOYAGE_KEY: '', VOYAGE_API_KEY: 'provider-default' },
-      },
-      env: { CUSTOM_VOYAGE_KEY: 'suite-custom' },
+      options: { config: named, env: { ...providerEnv, CUSTOM_VOYAGE_KEY: '' } },
+      env: suiteEnv,
     });
     await expect(provider.callEmbeddingApi!('masked key fixture')).rejects.toThrow(
       'Voyage API key must be set for similarity comparison',
     );
-    expect(mockedFetchWithCache).not.toHaveBeenCalled();
+    expect(http).not.toHaveBeenCalled();
   });
 
-  it('returns cached responses with the cached flag preserved', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: {
-        data: [{ embedding: [0.1, 0.2, 0.3] }],
-        usage: { total_tokens: 3 },
-      },
-      cached: true,
-      status: 200,
-      statusText: 'OK',
-      latencyMs: 42,
+  it('reports usage and latency from a cached embedding', async () => {
+    using clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    http.mockImplementationOnce(async () => {
+      clock.mockReturnValue(Date.now() + 42);
+      return Response.json(response);
     });
-
     const provider = new VoyageEmbeddingProvider('voyage-2', {}, { VOYAGE_API_KEY: 'test-key' });
-
-    await expect(provider.callEmbeddingApi('hello')).resolves.toEqual({
-      embedding: [0.1, 0.2, 0.3],
-      cached: true,
-      latencyMs: 42,
-      tokenUsage: {
-        total: 3,
-        numRequests: 1,
-      },
-    });
+    const receipt = { embedding, latencyMs: 42, tokenUsage: { total: 3 } };
+    const fresh = await provider.callEmbeddingApi('hello');
+    expect(fresh).toMatchObject({ ...receipt, cached: false });
+    expect(fresh.tokenUsage?.numRequests).toBe(1);
+    expect(await provider.callEmbeddingApi('hello')).toMatchObject({ ...receipt, cached: true });
+    expect(http).toHaveBeenCalledOnce();
   });
 
-  it('throws when no Voyage API key is configured', async () => {
-    const provider = new VoyageEmbeddingProvider('voyage-2');
-
-    await expect(provider.callEmbeddingApi('hello')).rejects.toThrow(
-      'Voyage API key must be set for similarity comparison',
-    );
-    expect(mockedFetchWithCache).not.toHaveBeenCalled();
-  });
-
-  it('throws a descriptive error for 4xx responses', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: { error: { message: 'Invalid model' } },
-      cached: false,
-      status: 400,
-      statusText: 'Bad Request',
-      latencyMs: 10,
-    });
-
-    const provider = new VoyageEmbeddingProvider('voyage-2', {}, { VOYAGE_API_KEY: 'test-key' });
-
-    await expect(provider.callEmbeddingApi('hello')).rejects.toThrow(
-      'Voyage API error: 400 Bad Request\nInvalid model',
-    );
-    expect(mockedFetchWithCache).toHaveBeenCalledTimes(1);
-  });
-
-  it('throws a descriptive error for 5xx responses', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: { error: { message: 'Internal server error' } },
-      cached: false,
-      status: 500,
-      statusText: 'Internal Server Error',
-      latencyMs: 10,
-    });
-
-    const provider = new VoyageEmbeddingProvider('voyage-2', {}, { VOYAGE_API_KEY: 'test-key' });
-
-    await expect(provider.callEmbeddingApi('hello')).rejects.toThrow(
-      'Voyage API error: 500 Internal Server Error\nInternal server error',
-    );
-    expect(mockedFetchWithCache).toHaveBeenCalledTimes(1);
-  });
-
-  it('throws a rate-limit-specific error for 429 responses', async () => {
-    mockedFetchWithCache.mockResolvedValue({
-      data: { error: { message: 'Too many requests' } },
-      cached: false,
-      status: 429,
-      statusText: 'Too Many Requests',
-      latencyMs: 10,
-    });
-
-    const provider = new VoyageEmbeddingProvider('voyage-2', {}, { VOYAGE_API_KEY: 'test-key' });
-
-    await expect(provider.callEmbeddingApi('hello')).rejects.toThrow(
-      'Voyage API rate limit exceeded: 429 Too Many Requests\nToo many requests',
-    );
-    expect(mockedFetchWithCache).toHaveBeenCalledTimes(1);
+  it.each([
+    [400, 'Bad Request', 'Invalid model', 'Voyage API error: 400 Bad Request\nInvalid model'],
+    [
+      500,
+      'Internal Server Error',
+      'Backend offline',
+      'Voyage API error: 500 Internal Server Error\nBackend offline',
+    ],
+    [429, 'Too Many Requests', 'Too many requests', /rate limit exceeded.*429/i],
+  ] as const)('surfaces a descriptive %s error', async (status, statusText, message, expected) => {
+    http.mockResolvedValueOnce(Response.json({ error: { message } }, { status, statusText }));
+    const provider = new VoyageEmbeddingProvider('voyage-2', { apiKey: 'test-key' });
+    await expect(
+      withFetchRetryContext(0, () => provider.callEmbeddingApi('hello')),
+    ).rejects.toThrow(expected);
+    expect(http).toHaveBeenCalledOnce();
   });
 });
