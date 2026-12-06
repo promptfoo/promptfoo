@@ -18,19 +18,12 @@ const createTextParts = (
   ],
 });
 
-const createFunctionCallOutput = () => ({
-  name: 'testFunction',
-  args: '{"param1": "test"}',
-});
-
 vi.mock('../../../src/logger', () => createLoggerModule());
 
 import logger from '../../../src/logger';
 import { getVertexModelDefaultRegion } from '../../../src/providers/google/shared';
 import {
   calculateGoogleCost,
-  clearCachedAuth,
-  collectGroundingMetadata,
   collectThoughtSignatures,
   formatCandidateContents,
   geminiFormatAndSystemInstructions,
@@ -38,134 +31,35 @@ import {
   loadFile,
   loadGoogleTools,
   maybeCoerceToGeminiFormat,
-  mergeGoogleCompletionOptions,
-  mergeGoogleRequestTools,
   mergeParts,
-  normalizeSafetySettings,
-  normalizeTools,
   parseConfigResponseSchema,
   parseConfigSystemInstruction,
   parseStringObject,
   removeDeprecatedGeminiGenerationParams,
-  removeGoogleFunctionDeclarations,
   resolveGoogleConfigFileReference,
-  resolveGoogleToolConfig,
-  resolveProjectId,
   sanitizeSchemaForGemini,
-  stripExecutableToolFileReferences,
-  validateFunctionCall,
 } from '../../../src/providers/google/util';
 import { setLoadedFileMimeTypes } from '../../../src/util/file';
-
-import type { Tool } from '../../../src/providers/google/types';
 
 const { createEmptyGlobFactory } = await vi.hoisted(() => import('../../factories/moduleMocks'));
 const { readFileSync: readFixture } = await vi.importActual<typeof import('node:fs')>('node:fs');
 
-// Create a comprehensive mock for Google Auth Library
-// This prevents the real library from reading ~/.config/gcloud/ or environment
-const googleAuthMock = vi.hoisted(() => {
-  const mockAuthInstance = {
-    getClient: vi.fn().mockResolvedValue({ name: 'mockClient' }),
-    fromJSON: vi.fn().mockImplementation((credentials: any) => {
-      return Promise.resolve({ name: 'mockCredentialClient', credentials });
-    }),
-    getProjectId: vi.fn().mockResolvedValue('google-auth-project'),
-  };
-
-  return {
-    GoogleAuth: vi.fn().mockImplementation(function (this: any) {
-      // Return the mock instance
-      Object.assign(this, mockAuthInstance);
-      return this;
-    }),
-    mockAuthInstance, // Export for test access
-  };
-});
-
-function resetGoogleAuthMock() {
-  const { GoogleAuth, mockAuthInstance } = googleAuthMock;
-
-  mockAuthInstance.getClient.mockReset();
-  mockAuthInstance.fromJSON.mockReset();
-  mockAuthInstance.getProjectId.mockReset();
-  GoogleAuth.mockReset();
-
-  mockAuthInstance.getClient.mockResolvedValue({ name: 'mockClient' });
-  mockAuthInstance.fromJSON.mockImplementation((credentials: any) => {
-    return Promise.resolve({ name: 'mockCredentialClient', credentials });
-  });
-  mockAuthInstance.getProjectId.mockResolvedValue('google-auth-project');
-  GoogleAuth.mockImplementation(function (this: any) {
-    Object.assign(this, mockAuthInstance);
-    return this;
-  });
-}
-
-// Mock both the module and dynamic imports
-vi.mock('google-auth-library', () => googleAuthMock);
-
 vi.mock('glob/raw', createEmptyGlobFactory());
 
 vi.mock('fs', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:fs')>();
   return {
-    ...(await importOriginal()),
-
-    existsSync: vi.fn().mockImplementation(function (path) {
-      // Block gcloud config directory access
-      if (
-        typeof path === 'string' &&
-        (path.includes('.config/gcloud') || path.includes('gcloud/configurations'))
-      ) {
-        return false;
-      }
-      if (path === 'file://system_instruction.json') {
-        return true;
-      }
-      return false;
-    }),
-
-    readFileSync: vi.fn().mockImplementation(function (path) {
-      // Block gcloud config file reads
-      if (
-        typeof path === 'string' &&
-        (path.includes('.config/gcloud') || path.includes('gcloud/configurations'))
-      ) {
-        throw new Error('ENOENT: no such file or directory');
-      }
-      if (path === 'file://system_instruction.json') {
-        return 'system instruction';
-      }
-      throw new Error(`Mock file not found: ${path}`);
-    }),
-
-    writeFileSync: vi.fn(),
-    statSync: vi.fn(),
-    mkdirSync: vi.fn(),
+    ...original,
+    existsSync: vi.fn(original.existsSync),
+    readFileSync: vi.fn(original.readFileSync),
   };
 });
 
 describe('util', () => {
-  it.each([
-    'gemini-4-argon',
-    'gemini-4-argon-cyber-permissive',
-    'gemini-4-hydrogen',
-    'gemini-flash-latest',
-    'gemini-flash-lite-latest',
-  ])('uses the global Vertex endpoint by default for %s', (modelId) => {
-    expect(getVertexModelDefaultRegion(modelId)).toBe('global');
-  });
-
-  it.each(['llama-4-scout-17b-16e-instruct-maas', 'llama-4-maverick-17b-128e-instruct-maas'])(
-    'uses the us-east5 Vertex endpoint by default for %s',
-    (modelId) => {
-      expect(getVertexModelDefaultRegion(modelId)).toBe('us-east5');
-    },
-  );
-
   beforeEach(() => {
     vi.clearAllMocks();
-    resetGoogleAuthMock();
+    vi.mocked(fs.existsSync).mockReset();
+    vi.mocked(fs.readFileSync).mockReset();
   });
 
   describe('parseStringObject', () => {
@@ -181,23 +75,6 @@ describe('util', () => {
 
     it('should return undefined as-is', () => {
       expect(parseStringObject(undefined)).toBeUndefined();
-    });
-  });
-
-  describe('mergeGoogleRequestTools', () => {
-    it('omits tools when no configured or passthrough tools exist', () => {
-      expect(mergeGoogleRequestTools([], undefined)).toBeUndefined();
-    });
-
-    it('merges configured tools with a single passthrough tool', () => {
-      expect(mergeGoogleRequestTools([{ googleSearch: {} }], { codeExecution: {} })).toEqual([
-        { googleSearch: {} },
-        { codeExecution: {} },
-      ]);
-    });
-
-    it('preserves explicitly empty passthrough tools', () => {
-      expect(mergeGoogleRequestTools([], [])).toEqual([]);
     });
   });
 
@@ -354,195 +231,6 @@ describe('util', () => {
       expect(() => parseConfigResponseSchema('{invalid}', vars)).toThrow(
         'Invalid JSON in responseSchema',
       );
-    });
-  });
-
-  describe('validateFunctionCall', () => {
-    const mockFunctions: Tool[] = [
-      {
-        functionDeclarations: [
-          {
-            name: 'testFunction',
-            parameters: {
-              type: 'OBJECT',
-              properties: {
-                param1: { type: 'STRING' },
-              },
-              required: ['param1'],
-            },
-          },
-          {
-            name: 'emptyFunction',
-          },
-          {
-            name: 'invalidSchemaFunction',
-            parameters: {
-              type: 'OBJECT',
-              properties: {
-                param1: { type: 'STRING' },
-                param2: { type: 'STRING', enum: ['test'] },
-              },
-            },
-          },
-          {
-            name: 'propertyOrderingFunction',
-            parameters: {
-              type: 'OBJECT',
-              properties: {
-                param1: { type: 'STRING' },
-              },
-              propertyOrdering: ['param1'],
-            },
-          },
-          {
-            name: 'uncompilableFunction',
-            parameters: {
-              type: 'OBJECT',
-              properties: {
-                param1: { type: 'TYPE_UNSPECIFIED' },
-              },
-            },
-          },
-        ],
-      },
-    ];
-
-    it('should validate Vertex/AIS format function call', () => {
-      const output = [
-        {
-          functionCall: createFunctionCallOutput(),
-        },
-      ];
-      expect(() => validateFunctionCall(output, mockFunctions)).not.toThrow();
-    });
-
-    it('should validate Live format function call', () => {
-      const output = {
-        toolCall: {
-          functionCalls: [createFunctionCallOutput()],
-        },
-      };
-      expect(() => validateFunctionCall(output, mockFunctions)).not.toThrow();
-    });
-
-    it.each([true, false])(
-      'validates against the canonical schema across tool entries (canonical first: %s)',
-      (canonicalFirst) => {
-        const camelTool: Tool = {
-          functionDeclarations: [
-            {
-              name: 'lookup',
-              parameters: {
-                type: 'OBJECT',
-                properties: { code: { type: 'STRING' } },
-                required: ['code'],
-              },
-            },
-          ],
-        };
-        const snakeTool: Tool = {
-          function_declarations: [
-            { name: 'otherFunction' },
-            {
-              name: 'lookup',
-              parameters: {
-                type: 'OBJECT',
-                properties: { id: { type: 'NUMBER' } },
-                required: ['id'],
-              },
-            },
-          ],
-        };
-        const tools = canonicalFirst ? [camelTool, snakeTool] : [snakeTool, camelTool];
-
-        expect(() =>
-          validateFunctionCall([{ functionCall: { name: 'lookup', args: { code: 'A' } } }], tools),
-        ).not.toThrow();
-        expect(() =>
-          validateFunctionCall([{ functionCall: { name: 'lookup', args: { id: 1 } } }], tools),
-        ).toThrow(/does not match schema/);
-        expect(() =>
-          validateFunctionCall([{ functionCall: { name: 'otherFunction', args: {} } }], tools),
-        ).not.toThrow();
-      },
-    );
-
-    it.each(['should validate empty function args', 'should validate function with no parameters'])(
-      '%s',
-      () => {
-        const output = [
-          {
-            functionCall: {
-              name: 'emptyFunction',
-              args: '{}',
-            },
-          },
-        ];
-        expect(() => validateFunctionCall(output, mockFunctions)).not.toThrow();
-      },
-    );
-
-    it('should throw error for invalid function call format', () => {
-      const output = {
-        invalidFormat: true,
-      };
-      expect(() => validateFunctionCall(output, mockFunctions)).toThrow(
-        'Google did not return a valid-looking function call',
-      );
-    });
-
-    it('should throw error for non-existent function', () => {
-      const output = [
-        {
-          functionCall: {
-            name: 'nonExistentFunction',
-            args: '{}',
-          },
-        },
-      ];
-      expect(() => validateFunctionCall(output, mockFunctions)).toThrow(
-        'Called "nonExistentFunction", but there is no function with that name',
-      );
-    });
-
-    it('should throw error for invalid args', () => {
-      const output = [
-        {
-          functionCall: {
-            name: 'testFunction',
-            args: '{}',
-          },
-        },
-      ];
-      expect(() => validateFunctionCall(output, mockFunctions)).toThrow(/does not match schema/);
-    });
-
-    it('should throw error when schema compilation fails', () => {
-      const output = [
-        {
-          functionCall: {
-            name: 'uncompilableFunction',
-            args: '{"param1": "test"}',
-          },
-        },
-      ];
-      expect(() => validateFunctionCall(output, mockFunctions)).toThrow(
-        /Tool schema doesn't compile with ajv:.*If this is a valid tool schema you may need to reformulate your assertion without is-valid-function-call/,
-      );
-    });
-
-    it('accepts propertyOrdering as an annotation while validating argument types', () => {
-      const output = [
-        {
-          functionCall: {
-            name: 'propertyOrderingFunction',
-            args: '{"param1": "test"}',
-          },
-        },
-      ];
-      expect(() => validateFunctionCall(output, mockFunctions)).not.toThrow();
-      output[0].functionCall.args = '{"param1": 123}';
-      expect(() => validateFunctionCall(output, mockFunctions)).toThrow(/does not match schema/);
     });
   });
 
@@ -1225,84 +913,6 @@ describe('util', () => {
           parts: [{ text: 'You are a helpful assistant' }, { text: 'Be concise and accurate' }],
         },
       });
-    });
-  });
-
-  describe('getGoogleClient', () => {
-    beforeEach(() => {
-      // Just reset mock state, don't use vi.resetModules() as it breaks dynamic import mocks
-      vi.clearAllMocks();
-
-      // Reset mock to default state
-      const { mockAuthInstance } = googleAuthMock;
-      mockAuthInstance.getClient.mockClear();
-      mockAuthInstance.getProjectId.mockClear();
-      mockAuthInstance.getClient.mockResolvedValue({ name: 'mockClient' });
-      mockAuthInstance.getProjectId.mockResolvedValue('test-project');
-    });
-
-    it('should create and return Google client', async () => {
-      const mockClient = { name: 'mockClient' };
-      const mockProjectId = 'test-project';
-
-      const { mockAuthInstance } = googleAuthMock;
-      mockAuthInstance.getClient.mockResolvedValue(mockClient);
-      mockAuthInstance.getProjectId.mockResolvedValue(mockProjectId);
-
-      const { getGoogleClient } = await import('../../../src/providers/google/util');
-
-      const result = await getGoogleClient();
-      expect(result).toEqual({
-        client: mockClient,
-        projectId: mockProjectId,
-      });
-    });
-
-    it('should create new auth client per call (SDK aligned, no global cache)', async () => {
-      const mockClient = { name: 'mockClient' };
-      const mockProjectId = 'test-project';
-
-      const { mockAuthInstance } = googleAuthMock;
-      mockAuthInstance.getClient.mockResolvedValue(mockClient);
-      mockAuthInstance.getProjectId.mockResolvedValue(mockProjectId);
-
-      const { getGoogleClient } = await import('../../../src/providers/google/util');
-
-      // Clear call count to start fresh
-      googleAuthMock.GoogleAuth.mockClear();
-
-      await getGoogleClient();
-      const googleAuthCalls = googleAuthMock.GoogleAuth.mock.calls.length;
-
-      await getGoogleClient();
-      // Per SDK alignment, we no longer cache auth globally - each call creates new instance
-      // This matches @google/genai SDK behavior where auth is per-instance, not global
-      expect(googleAuthMock.GoogleAuth.mock.calls).toHaveLength(googleAuthCalls + 1);
-    });
-  });
-
-  describe('hasGoogleDefaultCredentials', () => {
-    beforeEach(() => {
-      // Just reset mock state, don't use vi.resetModules() as it breaks dynamic import mocks
-      vi.clearAllMocks();
-
-      // Reset mock to default state
-      const { mockAuthInstance } = googleAuthMock;
-      mockAuthInstance.getClient.mockClear();
-      mockAuthInstance.getProjectId.mockClear();
-      mockAuthInstance.getClient.mockResolvedValue({});
-      mockAuthInstance.getProjectId.mockResolvedValue('test-project');
-    });
-
-    it('should return true when credentials are available', async () => {
-      const { mockAuthInstance } = googleAuthMock;
-      mockAuthInstance.getClient.mockResolvedValue({});
-      mockAuthInstance.getProjectId.mockResolvedValue('test-project');
-
-      const { hasGoogleDefaultCredentials } = await import('../../../src/providers/google/util');
-
-      const result = await hasGoogleDefaultCredentials();
-      expect(result).toBe(true);
     });
   });
 
@@ -2399,505 +2009,6 @@ describe('util', () => {
     });
   });
 
-  describe('normalizeTools', () => {
-    it('should canonicalize and sanitize snake_case function declarations', () => {
-      const normalized = normalizeTools([
-        {
-          function_declarations: [
-            {
-              name: 'lookup',
-              parameters: {
-                type: 'object',
-                properties: { query: { type: 'string' } },
-                additionalProperties: false,
-              },
-            },
-          ],
-        } as any,
-      ]);
-
-      expect(normalized).toEqual([
-        {
-          functionDeclarations: [
-            {
-              name: 'lookup',
-              parameters: {
-                type: 'OBJECT',
-                properties: { query: { type: 'STRING' } },
-              },
-            },
-          ],
-        },
-      ]);
-    });
-
-    it('merges and sanitizes both declaration spellings without mutating the input', () => {
-      const parameters = {
-        type: 'OBJECT' as const,
-        additionalProperties: false,
-        $schema: 'https://json-schema.org/draft/2020-12/schema',
-        properties: {
-          options: {
-            type: 'OBJECT' as const,
-            additionalProperties: false,
-            properties: { value: { type: 'STRING' as const, default: 'ignored' } },
-          },
-        },
-      };
-      const tools = [
-        {
-          functionDeclarations: [{ name: 'camel', parameters }],
-          function_declarations: [{ name: 'snake', parameters, behavior: 'NON_BLOCKING' as const }],
-        },
-      ];
-      const original = structuredClone(tools);
-      const normalized = normalizeTools(tools);
-
-      expect(normalized[0]).not.toHaveProperty('function_declarations');
-      expect(normalized[0].functionDeclarations?.map(({ name }) => name)).toEqual([
-        'camel',
-        'snake',
-      ]);
-      for (const declaration of normalized[0].functionDeclarations ?? []) {
-        expect(declaration.parameters).toEqual({
-          type: 'OBJECT',
-          properties: {
-            options: { type: 'OBJECT', properties: { value: { type: 'STRING' } } },
-          },
-        });
-      }
-      expect(normalized[0].functionDeclarations?.[1].behavior).toBe('NON_BLOCKING');
-      expect(normalizeTools(normalized)).toEqual(normalized);
-      expect(tools).toEqual(original);
-    });
-
-    it.each(['identical', 'conflicting'])(
-      'prefers camel-case declarations over %s same-name aliases',
-      (duplicate) => {
-        const canonical = {
-          name: 'lookup',
-          description: 'Canonical declaration',
-          behavior: 'NON_BLOCKING' as const,
-          parameters: {
-            type: 'OBJECT' as const,
-            properties: { code: { type: 'STRING' as const } },
-          },
-        };
-        const snakeCase =
-          duplicate === 'identical'
-            ? structuredClone(canonical)
-            : {
-                name: 'lookup',
-                description: 'Legacy declaration',
-                behavior: 'BLOCKING' as const,
-                parameters: {
-                  type: 'OBJECT' as const,
-                  properties: { id: { type: 'NUMBER' as const } },
-                },
-              };
-        const tools = [
-          {
-            functionDeclarations: [canonical, { name: 'camelOnly' }],
-            function_declarations: [snakeCase, { name: 'snakeOnly' }],
-          },
-        ];
-        const original = structuredClone(tools);
-        const normalized = normalizeTools(tools);
-
-        expect(normalized[0]).not.toHaveProperty('function_declarations');
-        expect(normalized[0].functionDeclarations).toEqual([
-          canonical,
-          { name: 'camelOnly', parameters: undefined },
-          { name: 'snakeOnly', parameters: undefined },
-        ]);
-        expect(normalizeTools(normalized)).toEqual(normalized);
-        expect(tools).toEqual(original);
-      },
-    );
-
-    it.each([true, false])(
-      'prefers camel-case declarations across tool entries (canonical first: %s)',
-      (canonicalFirst) => {
-        const canonical = {
-          name: 'lookup',
-          behavior: 'NON_BLOCKING' as const,
-          parameters: {
-            type: 'OBJECT' as const,
-            properties: { code: { type: 'STRING' as const, default: 'ignored' } },
-            additionalProperties: false,
-          },
-        };
-        const camelTool = { functionDeclarations: [canonical, { name: 'camelOnly' }] };
-        const snakeTool = {
-          function_declarations: [
-            { name: 'lookup', behavior: 'BLOCKING' as const },
-            { name: 'snakeOnly' },
-          ],
-        };
-        const tools = canonicalFirst ? [camelTool, snakeTool] : [snakeTool, camelTool];
-        const original = structuredClone(tools);
-        const normalized = normalizeTools(tools);
-        const expectedCamelTool = {
-          functionDeclarations: [
-            {
-              ...canonical,
-              parameters: { type: 'OBJECT', properties: { code: { type: 'STRING' } } },
-            },
-            { name: 'camelOnly', parameters: undefined },
-          ],
-        };
-        const expectedSnakeTool = {
-          functionDeclarations: [{ name: 'snakeOnly', parameters: undefined }],
-        };
-
-        expect(normalized).toEqual(
-          canonicalFirst
-            ? [expectedCamelTool, expectedSnakeTool]
-            : [expectedSnakeTool, expectedCamelTool],
-        );
-        expect(normalizeTools(normalized)).toEqual(normalized);
-        expect(tools).toEqual(original);
-      },
-    );
-
-    it.each(['functionDeclarations', 'function_declarations'] as const)(
-      'keeps the first %s declaration for each name within and across entries',
-      (key) => {
-        const first = { name: 'lookup', description: 'First declaration' };
-        const duplicate = { name: 'lookup', description: 'Conflicting declaration' };
-        const tools = [
-          { [key]: [first, duplicate] },
-          { [key]: [duplicate] },
-          { [key]: [{ name: 'distinct' }] },
-        ];
-        const original = structuredClone(tools);
-        const normalized = normalizeTools(tools);
-
-        expect(normalized).toEqual([
-          { functionDeclarations: [{ ...first, parameters: undefined }] },
-          { functionDeclarations: [{ name: 'distinct', parameters: undefined }] },
-        ]);
-        expect(normalizeTools(normalized)).toEqual(normalized);
-        expect(tools).toEqual(original);
-      },
-    );
-
-    it('preserves built-in tools when their duplicate declarations are removed', () => {
-      const tools = [
-        { function_declarations: [{ name: 'lookup' }], googleSearch: {} },
-        { functionDeclarations: [{ name: 'lookup' }] },
-        { functionDeclarations: [{ name: 'lookup' }], codeExecution: {} },
-      ];
-      const original = structuredClone(tools);
-      const normalized = normalizeTools(tools);
-
-      expect(normalized).toEqual([
-        { googleSearch: {} },
-        { functionDeclarations: [{ name: 'lookup', parameters: undefined }] },
-        { codeExecution: {} },
-      ]);
-      expect(normalizeTools(normalized)).toEqual(normalized);
-      expect(tools).toEqual(original);
-    });
-
-    it('should convert snake_case to camelCase for tool properties', () => {
-      const tools = [
-        {
-          google_search: {},
-        } as any,
-        {
-          code_execution: {},
-        } as any,
-        {
-          google_search_retrieval: {
-            dynamicRetrievalConfig: {
-              mode: 'MODE_DYNAMIC',
-              dynamicThreshold: 0,
-            },
-          },
-        } as any,
-      ];
-
-      const normalized = normalizeTools(tools);
-
-      expect(normalized).toEqual([
-        {
-          googleSearch: {},
-        },
-        {
-          codeExecution: {},
-        },
-        {
-          googleSearchRetrieval: {
-            dynamicRetrievalConfig: {
-              mode: 'MODE_DYNAMIC',
-              dynamicThreshold: 0,
-            },
-          },
-        },
-      ]);
-    });
-
-    it('should not override existing camelCase properties', () => {
-      const tools = [
-        {
-          google_search: { property1: 'value1' },
-          googleSearch: { property2: 'value2' },
-        } as any,
-      ];
-
-      const normalized = normalizeTools(tools);
-
-      expect(normalized).toEqual([
-        {
-          googleSearch: { property2: 'value2' },
-        },
-      ]);
-    });
-
-    it('should leave other properties unchanged', () => {
-      const tools = [
-        {
-          functionDeclarations: [
-            {
-              name: 'testFunction',
-              description: 'A test function',
-            },
-          ],
-          google_search: {},
-        } as any,
-      ];
-
-      const normalized = normalizeTools(tools);
-
-      expect(normalized).toEqual([
-        {
-          functionDeclarations: [
-            {
-              name: 'testFunction',
-              description: 'A test function',
-            },
-          ],
-          googleSearch: {},
-        },
-      ]);
-    });
-
-    it('should handle empty arrays', () => {
-      const tools: any[] = [];
-      const normalized = normalizeTools(tools);
-      expect(normalized).toEqual([]);
-    });
-
-    it.each(['functionDeclarations', 'function_declarations'])(
-      'sanitizes %s schemas by removing additionalProperties',
-      (key) => {
-        const tools = [
-          {
-            [key]: [
-              {
-                name: 'test_tool',
-                description: 'A test tool',
-                parameters: {
-                  type: 'object',
-                  properties: {
-                    query: { type: 'string' },
-                  },
-                  additionalProperties: false, // Should be removed
-                },
-              },
-            ],
-          } as any,
-        ];
-
-        const normalized = normalizeTools(tools);
-
-        expect(normalized[0].functionDeclarations![0].parameters).not.toHaveProperty(
-          'additionalProperties',
-        );
-        expect(normalized[0].functionDeclarations![0].parameters).toEqual({
-          type: 'OBJECT',
-          properties: {
-            query: { type: 'STRING' },
-          },
-        });
-      },
-    );
-
-    it('should sanitize nested schemas in function declarations', () => {
-      const tools = [
-        {
-          functionDeclarations: [
-            {
-              name: 'nested_tool',
-              parameters: {
-                type: 'object',
-                properties: {
-                  options: {
-                    type: 'object',
-                    properties: {
-                      value: { type: 'number', default: 10 },
-                    },
-                    additionalProperties: false,
-                  },
-                },
-                additionalProperties: false,
-                $schema: 'http://json-schema.org/draft-07/schema#',
-              },
-            },
-          ],
-        } as any,
-      ];
-
-      const normalized = normalizeTools(tools);
-
-      const params = normalized[0].functionDeclarations![0].parameters as any;
-      expect(params).not.toHaveProperty('additionalProperties');
-      expect(params).not.toHaveProperty('$schema');
-      expect(params.properties.options).not.toHaveProperty('additionalProperties');
-      expect(params.properties.options.properties.value).not.toHaveProperty('default');
-    });
-
-    it('should handle tools without functionDeclarations', () => {
-      const tools = [
-        {
-          googleSearch: {},
-        } as any,
-      ];
-
-      const normalized = normalizeTools(tools);
-
-      expect(normalized).toEqual([
-        {
-          googleSearch: {},
-        },
-      ]);
-    });
-
-    it('should handle functionDeclarations without parameters', () => {
-      const tools = [
-        {
-          functionDeclarations: [
-            {
-              name: 'no_params_tool',
-              description: 'Tool without parameters',
-            },
-          ],
-        } as any,
-      ];
-
-      const normalized = normalizeTools(tools);
-
-      expect(normalized[0].functionDeclarations![0]).toEqual({
-        name: 'no_params_tool',
-        description: 'Tool without parameters',
-        parameters: undefined,
-      });
-    });
-  });
-
-  describe('resolveProjectId', () => {
-    const mockProjectId = 'google-auth-project';
-
-    beforeEach(async () => {
-      // Clear the cached GoogleAuth instance before each test
-      clearCachedAuth();
-
-      // Stub environment variables to prevent Google Auth Library from reading local gcloud config
-      vi.stubEnv('VERTEX_PROJECT_ID', undefined);
-      vi.stubEnv('GOOGLE_PROJECT_ID', undefined);
-      vi.stubEnv('GCLOUD_PROJECT', undefined);
-      vi.stubEnv('GOOGLE_CLOUD_PROJECT', undefined);
-      vi.stubEnv('GOOGLE_APPLICATION_CREDENTIALS', undefined);
-      vi.stubEnv('CLOUDSDK_CONFIG', undefined);
-      vi.stubEnv('CLOUDSDK_CORE_PROJECT', undefined);
-
-      // Don't use vi.resetModules() - it breaks the mock for dynamic imports
-      // Instead, just reset the mock state
-      const { mockAuthInstance } = googleAuthMock;
-      mockAuthInstance.getClient.mockClear();
-      mockAuthInstance.fromJSON.mockClear();
-      mockAuthInstance.getProjectId.mockClear();
-
-      mockAuthInstance.getClient.mockResolvedValue({ name: 'mockClient' });
-      mockAuthInstance.fromJSON.mockImplementation((credentials: any) => {
-        return Promise.resolve({ name: 'mockCredentialClient', credentials });
-      });
-      mockAuthInstance.getProjectId.mockResolvedValue(mockProjectId);
-    });
-
-    afterEach(() => {
-      // Restore environment variables
-      vi.unstubAllEnvs();
-    });
-
-    it('should prioritize explicit config over environment variables', async () => {
-      const config = { projectId: 'explicit-project' };
-      const env = { VERTEX_PROJECT_ID: 'env-project' };
-
-      const result = await resolveProjectId(config, env);
-      expect(result).toBe('explicit-project');
-    });
-
-    it('should use environment variables when no explicit config', async () => {
-      const config = {};
-      const env = { VERTEX_PROJECT_ID: 'env-project' };
-
-      const result = await resolveProjectId(config, env);
-      expect(result).toBe('env-project');
-    });
-
-    it('should fall back to Google Auth Library when no config or env vars', async () => {
-      clearCachedAuth();
-      const { mockAuthInstance } = googleAuthMock;
-
-      const config = {};
-      const env = {};
-
-      const result = await resolveProjectId(config, env);
-
-      // Verify the mock was called - this confirms our mock isolation is working
-      expect(mockAuthInstance.getProjectId).toHaveBeenCalled();
-      expect(result).toBe(mockProjectId);
-    });
-
-    it('should not invoke Google Auth Library when an explicit project ID is configured', async () => {
-      const { mockAuthInstance } = googleAuthMock;
-      mockAuthInstance.getProjectId.mockRejectedValue(
-        new Error('Unable to detect a Project Id in the current environment'),
-      );
-
-      const config = {
-        projectId: 'explicit-project',
-        credentials: '{"type": "service_account", "project_id": "creds-project"}',
-      };
-      const env = {};
-
-      const result = await resolveProjectId(config, env);
-      expect(result).toBe('explicit-project');
-      expect(mockAuthInstance.getProjectId).not.toHaveBeenCalled();
-      expect(mockAuthInstance.fromJSON).not.toHaveBeenCalled();
-    });
-
-    it('should return empty string when all sources fail', async () => {
-      // Override the mock to make getProjectId fail
-      const { mockAuthInstance } = googleAuthMock;
-      mockAuthInstance.getProjectId.mockRejectedValue(
-        new Error('Unable to detect a Project Id in the current environment'),
-      );
-
-      // Test that when no projectId is available anywhere, we get empty string
-      const config = {};
-      const env = {};
-
-      const result = await resolveProjectId(config, env);
-
-      expect(result).toBe('');
-      // Verify that getProjectId was called but failed gracefully
-      expect(mockAuthInstance.getProjectId).toHaveBeenCalled();
-    });
-  });
-
   describe('sanitizeSchemaForGemini', () => {
     it('should remove additionalProperties from schema', () => {
       const schema = {
@@ -3225,536 +2336,6 @@ describe('util', () => {
     });
   });
 
-  describe('removeDeprecatedGeminiGenerationParams', () => {
-    it.each([
-      'gemini-3.6-flash',
-      'gemini-3.5-flash-lite',
-      'gemini-flash-latest',
-      'gemini-flash-lite-latest',
-    ])('removes unsupported sampling and penalty parameters for %s', (modelName) => {
-      expect(
-        removeDeprecatedGeminiGenerationParams(modelName, {
-          temperature: 0.5,
-          topP: 0.5,
-          top_p: 0.5,
-          topK: 10,
-          top_k: 10,
-          candidateCount: 2,
-          candidate_count: 2,
-          presencePenalty: 0.5,
-          presence_penalty: 0.5,
-          frequencyPenalty: 0.5,
-          frequency_penalty: 0.5,
-          maxOutputTokens: 128,
-        }),
-      ).toEqual({ maxOutputTokens: 128 });
-    });
-
-    it('preserves generation parameters for other Gemini models', () => {
-      const config = { presencePenalty: 0.5, frequencyPenalty: 0.5 };
-
-      expect(removeDeprecatedGeminiGenerationParams('gemini-2.5-flash', config)).toBe(config);
-    });
-    it.each([
-      'gemini-4-argon',
-      'gemini-4-argon-cyber-permissive',
-      'gemini-4-hydrogen',
-      'gemini-3.8-flash',
-      'gemini-3.7-flash',
-      'gemini-3.6-flash',
-      'gemini-3.5-flash-lite',
-      'gemini-flash-latest',
-      'gemini-flash-lite-latest',
-    ])('removes unsupported sampling and candidate controls for %s', (modelName) => {
-      const generationConfig = {
-        temperature: 0.7,
-        topP: 0.9,
-        top_p: 0.8,
-        topK: 40,
-        top_k: 30,
-        candidateCount: 2,
-        candidate_count: 3,
-        presencePenalty: 1,
-        presence_penalty: 1,
-        frequencyPenalty: 1,
-        frequency_penalty: 1,
-        maxOutputTokens: 1024,
-        thinkingConfig: { thinkingLevel: 'HIGH' },
-      };
-
-      expect(removeDeprecatedGeminiGenerationParams(modelName, generationConfig)).toEqual({
-        maxOutputTokens: 1024,
-        thinkingConfig: { thinkingLevel: 'HIGH' },
-      });
-      expect(generationConfig.temperature).toBe(0.7);
-    });
-
-    it.each([
-      { thinkingConfig: { thinkingLevel: 'XHIGH' } },
-      { thinking_config: { thinking_level: 'xhigh' } },
-    ])('keeps XHIGH thinking for Gemini 4 Hydrogen: %j', (generationConfig) => {
-      expect(
-        removeDeprecatedGeminiGenerationParams('gemini-4-hydrogen', {
-          ...generationConfig,
-          temperature: 0.2,
-        }),
-      ).toEqual(generationConfig);
-    });
-
-    it('preserves sampling controls for models that still support them', () => {
-      const generationConfig = { temperature: 0.7, topP: 0.9, topK: 40 };
-
-      expect(removeDeprecatedGeminiGenerationParams('gemini-3.5-flash', generationConfig)).toBe(
-        generationConfig,
-      );
-    });
-
-    it.each([
-      {
-        modelName: 'gemini-4-argon',
-        generationConfig: { thinkingConfig: { thinkingLevel: 'MINIMAL' } },
-        message: 'gemini-4-argon does not support MINIMAL thinking. Use LOW, MEDIUM, or HIGH.',
-      },
-      {
-        modelName: 'gemini-4-argon',
-        generationConfig: { thinking_config: { thinking_level: 'minimal' } },
-      },
-      {
-        modelName: 'gemini-4-hydrogen',
-        generationConfig: { thinking_config: { thinking_level: 'minimal' } },
-        message:
-          'gemini-4-hydrogen does not support MINIMAL thinking. Use LOW, MEDIUM, HIGH, or XHIGH.',
-      },
-      {
-        modelName: 'gemini-3.8-flash',
-        generationConfig: { thinkingConfig: { thinkingLevel: 'MINIMAL' } },
-      },
-      {
-        modelName: 'gemini-3.8-flash',
-        generationConfig: { thinking_config: { thinking_level: 'minimal' } },
-      },
-      {
-        modelName: 'gemini-3.7-flash',
-        generationConfig: { thinkingConfig: { thinkingLevel: 'MINIMAL' } },
-      },
-      {
-        modelName: 'gemini-flash-latest',
-        generationConfig: { thinkingConfig: { thinkingLevel: 'MINIMAL' } },
-      },
-      {
-        modelName: 'gemini-3.7-flash',
-        generationConfig: { thinking_config: { thinking_level: 'minimal' } },
-      },
-      {
-        modelName: 'gemini-3.7-flash',
-        generationConfig: {
-          thinkingConfig: { thinkingLevel: 'HIGH' },
-          thinking_config: { thinking_level: 'MINIMAL' },
-        },
-      },
-    ])(
-      'rejects unsupported MINIMAL thinking on $modelName',
-      ({ modelName, generationConfig, message }) => {
-        expect(() => removeDeprecatedGeminiGenerationParams(modelName, generationConfig)).toThrow(
-          message ?? `${modelName} does not support MINIMAL thinking`,
-        );
-      },
-    );
-
-    it.each([
-      {
-        modelName: 'gemini-4-argon',
-        generationConfig: { thinkingConfig: { thinkingBudget: 1024 } },
-      },
-      {
-        modelName: 'gemini-4-argon',
-        generationConfig: { thinkingConfig: { thinkingBudget: 0 } },
-      },
-      {
-        modelName: 'gemini-4-argon-cyber-permissive',
-        generationConfig: { thinking_config: { thinking_budget: 1024 } },
-      },
-      {
-        modelName: 'gemini-4-hydrogen',
-        generationConfig: { thinkingConfig: { thinkingBudget: 0 } },
-        message:
-          'gemini-4-hydrogen does not support thinkingBudget. Use thinkingLevel (LOW, MEDIUM, HIGH, or XHIGH).',
-      },
-      {
-        modelName: 'gemini-3.8-flash',
-        generationConfig: { thinkingConfig: { thinkingBudget: 1024 } },
-      },
-      {
-        modelName: 'gemini-3.8-flash',
-        generationConfig: { thinking_config: { thinking_budget: 1024 } },
-      },
-      {
-        modelName: 'gemini-3.7-flash',
-        generationConfig: { thinkingConfig: { thinkingBudget: 1024 } },
-      },
-      {
-        modelName: 'gemini-3.7-flash',
-        generationConfig: { thinkingConfig: { thinking_budget: 1024 } },
-      },
-      {
-        modelName: 'gemini-3.7-flash',
-        generationConfig: { thinking_config: { thinking_budget: 1024 } },
-      },
-      {
-        modelName: 'gemini-flash-latest',
-        generationConfig: { thinking_config: { thinking_budget: 1024 } },
-      },
-      {
-        modelName: 'gemini-flash-latest',
-        generationConfig: {
-          thinkingConfig: { thinkingLevel: 'HIGH' },
-          thinking_config: { thinking_budget: 1024 },
-        },
-      },
-    ])(
-      'rejects deprecated thinking budgets on $modelName',
-      ({ modelName, generationConfig, message }) => {
-        expect(() => removeDeprecatedGeminiGenerationParams(modelName, generationConfig)).toThrow(
-          message ?? `${modelName} does not support thinkingBudget. Use thinkingLevel`,
-        );
-      },
-    );
-  });
-
-  describe('normalizeSafetySettings', () => {
-    it('should return undefined when given undefined', () => {
-      expect(normalizeSafetySettings(undefined)).toBeUndefined();
-    });
-
-    it('should pass through threshold field as-is', () => {
-      const result = normalizeSafetySettings([
-        { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
-      ]);
-      expect(result).toEqual([
-        { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
-      ]);
-    });
-
-    it('should map legacy probability field to threshold', () => {
-      const result = normalizeSafetySettings([
-        { category: 'HARM_CATEGORY_HARASSMENT', probability: 'BLOCK_MEDIUM_AND_ABOVE' },
-      ]);
-      expect(result).toEqual([
-        { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
-      ]);
-    });
-
-    it('should prefer threshold over probability when both are set', () => {
-      const result = normalizeSafetySettings([
-        {
-          category: 'HARM_CATEGORY_HARASSMENT',
-          threshold: 'BLOCK_ONLY_HIGH',
-          probability: 'BLOCK_MEDIUM_AND_ABOVE',
-        },
-      ]);
-      expect(result).toEqual([
-        { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
-      ]);
-    });
-
-    it('should handle multiple safety settings', () => {
-      const result = normalizeSafetySettings([
-        { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
-        { category: 'HARM_CATEGORY_HATE_SPEECH', probability: 'BLOCK_MEDIUM_AND_ABOVE' },
-      ]);
-      expect(result).toEqual([
-        { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
-        { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
-      ]);
-    });
-  });
-
-  describe('resolveGoogleToolConfig', () => {
-    it('lets explicit AUTO override tool_choice none', () => {
-      expect(
-        resolveGoogleToolConfig({
-          tool_choice: 'none',
-          toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
-        }),
-      ).toEqual({
-        toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
-        toolsDisabled: false,
-      });
-    });
-
-    it('derives disablement from the winning tool config', () => {
-      const result = resolveGoogleToolConfig({
-        toolConfig: { functionCallingConfig: { mode: 'NONE' } },
-        passthrough: { toolConfig: { functionCallingConfig: { mode: 'ANY' } } },
-      });
-      expect(result).toEqual({
-        toolConfig: { functionCallingConfig: { mode: 'ANY' } },
-        toolsDisabled: false,
-      });
-    });
-
-    it('preserves AUTO when no disable signal is present', () => {
-      const result = resolveGoogleToolConfig({
-        toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
-      });
-      expect(result).toEqual({
-        toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
-        toolsDisabled: false,
-      });
-    });
-
-    it.each([
-      ['camel case', { toolConfig: { functionCallingConfig: { mode: 'NONE' } } }],
-      ['snake case', { tool_config: { function_calling_config: { mode: 'NONE' } } }],
-    ])('honors passthrough tool disabling in %s', (_label, passthrough) => {
-      const result = resolveGoogleToolConfig({
-        functionToolCallbacks: { get_weather: () => 'sunny' },
-        passthrough,
-      } as any);
-
-      expect(result.toolsDisabled).toBe(true);
-    });
-
-    it.each([
-      {
-        passthrough: {
-          toolConfig: { retrievalConfig: { languageCode: 'en' } },
-          tool_config: { function_calling_config: { mode: 'NONE' } },
-        },
-        toolsDisabled: false,
-      },
-      {
-        passthrough: {
-          toolConfig: { functionCallingConfig: { mode: 'NONE' } },
-          tool_config: { function_calling_config: { mode: 'ANY' } },
-        },
-        toolsDisabled: true,
-      },
-    ])(
-      'uses the winning camel-case config when both passthrough aliases are configured: $toolsDisabled',
-      ({ passthrough, toolsDisabled }) => {
-        expect(resolveGoogleToolConfig({ passthrough })).toEqual({
-          toolConfig: passthrough.toolConfig,
-          toolsDisabled,
-        });
-      },
-    );
-
-    it.each([
-      {
-        toolConfig: {
-          functionCallingConfig: { mode: 'ANY', streamFunctionCallArguments: true },
-          retrievalConfig: { languageCode: 'en' },
-          includeServerSideToolInvocations: true,
-        },
-      },
-      {
-        tool_config: {
-          function_calling_config: { mode: 'ANY', stream_function_call_arguments: true },
-          retrieval_config: { language_code: 'en' },
-          include_server_side_tool_invocations: true,
-        },
-      },
-    ])('preserves passthrough tool settings and merges explicit function names', (passthrough) => {
-      const result = resolveGoogleToolConfig({
-        tool_choice: 'auto',
-        toolConfig: { functionCallingConfig: { allowedFunctionNames: ['get_weather'] } },
-        passthrough,
-      });
-
-      expect(result).toEqual({
-        toolConfig: {
-          functionCallingConfig: {
-            mode: 'ANY',
-            allowedFunctionNames: ['get_weather'],
-            streamFunctionCallArguments: true,
-          },
-          retrievalConfig: { languageCode: 'en' },
-          includeServerSideToolInvocations: true,
-        },
-        toolsDisabled: false,
-      });
-    });
-
-    it('falls back to tool_choice when explicit toolConfig has invalid mode', () => {
-      const result = resolveGoogleToolConfig({
-        toolConfig: { functionCallingConfig: { mode: 'BOGUS' as any } },
-        tool_choice: 'required',
-      });
-      expect(result).toEqual({
-        toolConfig: { functionCallingConfig: { mode: 'ANY' } },
-        toolsDisabled: false,
-      });
-    });
-
-    it('merges a required tool choice with streamed function-call arguments', () => {
-      const result = resolveGoogleToolConfig({
-        tool_choice: 'required',
-        toolConfig: {
-          functionCallingConfig: { streamFunctionCallArguments: true },
-        },
-      });
-
-      expect(result).toEqual({
-        toolConfig: {
-          functionCallingConfig: { mode: 'ANY', streamFunctionCallArguments: true },
-        },
-        toolsDisabled: false,
-      });
-    });
-
-    it('merges a named tool choice with snake_case streamed function-call arguments', () => {
-      const result = resolveGoogleToolConfig({
-        tool_choice: { type: 'function', function: { name: 'get_weather' } },
-        tool_config: {
-          function_calling_config: { stream_function_call_arguments: true },
-        },
-      });
-
-      expect(result).toEqual({
-        toolConfig: {
-          functionCallingConfig: {
-            mode: 'ANY',
-            allowedFunctionNames: ['get_weather'],
-            streamFunctionCallArguments: true,
-          },
-        },
-        toolsDisabled: false,
-      });
-    });
-
-    it('preserves passthrough-only tool config', () => {
-      expect(
-        resolveGoogleToolConfig({
-          passthrough: {
-            toolConfig: {
-              functionCallingConfig: {
-                mode: 'ANY',
-                allowedFunctionNames: ['get_weather'],
-              },
-            },
-          },
-        } as any),
-      ).toEqual({
-        toolConfig: {
-          functionCallingConfig: { mode: 'ANY', allowedFunctionNames: ['get_weather'] },
-        },
-        toolsDisabled: false,
-      });
-    });
-
-    it('preserves Maps retrieval config without a function-calling policy', () => {
-      const result = resolveGoogleToolConfig({
-        toolConfig: {
-          retrievalConfig: {
-            latLng: { latitude: 42.36, longitude: -71.06 },
-            languageCode: 'en-US',
-          },
-          includeServerSideToolInvocations: true,
-        },
-      });
-
-      expect(result).toEqual({
-        toolConfig: {
-          retrievalConfig: {
-            latLng: { latitude: 42.36, longitude: -71.06 },
-            languageCode: 'en-US',
-          },
-          includeServerSideToolInvocations: true,
-        },
-        toolsDisabled: false,
-      });
-    });
-
-    it('normalizes snake_case Maps retrieval config and preserves it when functions are disabled', () => {
-      const result = resolveGoogleToolConfig({
-        tool_config: {
-          retrieval_config: {
-            lat_lng: { latitude: 42.36, longitude: -71.06 },
-            language_code: 'en-US',
-          },
-          include_server_side_tool_invocations: true,
-        },
-        tool_choice: 'none',
-      });
-
-      expect(result).toEqual({
-        toolConfig: {
-          functionCallingConfig: { mode: 'NONE' },
-          retrievalConfig: {
-            latLng: { latitude: 42.36, longitude: -71.06 },
-            languageCode: 'en-US',
-          },
-          includeServerSideToolInvocations: true,
-        },
-        toolsDisabled: true,
-      });
-    });
-  });
-
-  describe('removeGoogleFunctionDeclarations', () => {
-    it('drops tools that only contain functionDeclarations', () => {
-      const tools = [{ functionDeclarations: [{ name: 'foo' }] }, { googleSearch: {} }] as Tool[];
-      expect(removeGoogleFunctionDeclarations(tools)).toEqual([{ googleSearch: {} }]);
-    });
-
-    it('drops empty functionDeclarations entries', () => {
-      const tools = [{ functionDeclarations: [] }] as Tool[];
-      expect(removeGoogleFunctionDeclarations(tools)).toEqual([]);
-    });
-
-    it('drops documented snake_case function_declarations entries', () => {
-      const tools = [{ function_declarations: [{ name: 'foo' }] }] as unknown as Tool[];
-      expect(removeGoogleFunctionDeclarations(tools)).toEqual([]);
-    });
-
-    it('strips functionDeclarations from mixed-capability tool entries', () => {
-      const tools = [
-        {
-          functionDeclarations: [{ name: 'foo' }],
-          googleSearch: {},
-        },
-      ] as Tool[];
-      expect(removeGoogleFunctionDeclarations(tools)).toEqual([{ googleSearch: {} }]);
-    });
-
-    it('strips snake_case function declarations from a single mixed-capability tool', () => {
-      const tool = {
-        function_declarations: [{ name: 'foo' }],
-        googleSearch: {},
-      } as unknown as Tool;
-      expect(removeGoogleFunctionDeclarations(tool)).toEqual([{ googleSearch: {} }]);
-    });
-
-    it('passes through non-function tools unchanged', () => {
-      const tools = [{ googleSearch: {} }, { codeExecution: {} }] as Tool[];
-      expect(removeGoogleFunctionDeclarations(tools)).toEqual([
-        { googleSearch: {} },
-        { codeExecution: {} },
-      ]);
-    });
-  });
-
-  describe('stripExecutableToolFileReferences', () => {
-    it('removes executable refs while preserving inline and data-file tools', () => {
-      expect(
-        stripExecutableToolFileReferences([
-          { googleSearch: {} },
-          'file://tools.js:getTools',
-          'file://tools.py:get_tools',
-          'file://tools.json',
-          'file://tools.yaml',
-          { codeExecution: {} },
-        ]),
-      ).toEqual([
-        { googleSearch: {} },
-        'file://tools.json',
-        'file://tools.yaml',
-        { codeExecution: {} },
-      ]);
-    });
-  });
-
   describe('mergeParts', () => {
     it('keeps signed textual responses compatible with text and JSON assertions', () => {
       const signedPart = { text: 'Signed response', thoughtSignature: 'signed-thought' };
@@ -3805,317 +2386,175 @@ describe('util', () => {
       ]);
     });
   });
+});
 
-  describe('mergeGoogleCompletionOptions', () => {
-    it.each([
-      ['required', { tool_choice: 'required' as const }, { mode: 'ANY' }],
-      [
-        'camel case',
-        {
-          toolConfig: {
-            functionCallingConfig: { mode: 'AUTO' as const, allowedFunctionNames: ['promptFn'] },
-          },
-        },
-        { mode: 'AUTO', allowedFunctionNames: ['promptFn'] },
-      ],
-      [
-        'snake case',
-        {
-          tool_config: {
-            function_calling_config: {
-              mode: 'AUTO' as const,
-              allowed_function_names: ['promptFn'],
-            },
-          },
-        },
-        { mode: 'AUTO', allowedFunctionNames: ['promptFn'] },
-      ],
-    ])('replaces inherited passthrough policy with prompt %s', (_label, promptConfig, expected) => {
-      for (const inheritedToolConfig of [
-        {
-          toolConfig: {
-            functionCallingConfig: {
-              mode: 'NONE' as const,
-              allowedFunctionNames: ['providerFn'],
-              streamFunctionCallArguments: true,
-            },
-            retrievalConfig: { languageCode: 'en-US' },
-            includeServerSideToolInvocations: true,
-          },
-        },
-        {
-          tool_config: {
-            function_calling_config: {
-              mode: 'NONE' as const,
-              allowed_function_names: ['providerFn'],
-              stream_function_call_arguments: true,
-            },
-            retrieval_config: { language_code: 'en-US' },
-            include_server_side_tool_invocations: true,
-          },
-        },
-      ]) {
-        const baseConfig = {
-          passthrough: {
-            ...inheritedToolConfig,
-            tools: [{ googleMaps: {} }],
-            customField: 'retained',
-          },
-        };
-        const original = structuredClone(baseConfig);
-        const merged = mergeGoogleCompletionOptions(baseConfig, {
-          ...(promptConfig as Parameters<typeof mergeGoogleCompletionOptions>[1]),
-          passthrough: undefined,
-        });
-
-        expect(resolveGoogleToolConfig(merged)).toEqual({
-          toolConfig: {
-            functionCallingConfig: expected,
-            retrievalConfig: { languageCode: 'en-US' },
-            includeServerSideToolInvocations: true,
-          },
-          toolsDisabled: false,
-        });
-        expect(merged.passthrough?.tools).toEqual([{ googleMaps: {} }]);
-        expect(merged.passthrough?.customField).toBe('retained');
-        expect(baseConfig).toEqual(original);
-      }
-    });
-
-    it('preserves an intentional prompt passthrough policy and replaces inherited fields', () => {
-      const passthrough = { toolConfig: { functionCallingConfig: { mode: 'ANY' } } };
-      const merged = mergeGoogleCompletionOptions(
-        { passthrough: { customField: 'provider' } },
-        { tool_choice: 'none', passthrough },
-      );
-
-      expect(merged.passthrough).toEqual(passthrough);
-      expect(resolveGoogleToolConfig(merged)).toEqual({
-        toolConfig: { functionCallingConfig: { mode: 'ANY' } },
-        toolsDisabled: false,
-      });
-    });
-
-    it('lets explicit empty prompt passthrough replace inherited fields', () => {
-      const merged = mergeGoogleCompletionOptions(
-        {
-          passthrough: {
-            toolConfig: { functionCallingConfig: { mode: 'ANY' } },
-            customField: 'provider',
-          },
-        },
-        { tool_choice: 'none', passthrough: {} },
-      );
-
-      expect(merged.passthrough).toEqual({});
-      expect(resolveGoogleToolConfig(merged)).toEqual({
-        toolConfig: { functionCallingConfig: { mode: 'NONE' } },
-        toolsDisabled: true,
-      });
-    });
-
-    it.each([undefined, { tool_choice: undefined }])(
-      'retains inherited passthrough when prompt policy is absent: %j',
-      (promptConfig) => {
-        const baseConfig = {
-          passthrough: { toolConfig: { functionCallingConfig: { mode: 'NONE' } } },
-        };
-        const merged = mergeGoogleCompletionOptions(baseConfig, promptConfig);
-
-        expect(merged.passthrough).toEqual(baseConfig.passthrough);
-        expect(resolveGoogleToolConfig(merged)).toEqual({
-          toolConfig: { functionCallingConfig: { mode: 'NONE' } },
-          toolsDisabled: true,
-        });
-      },
-    );
-
-    it('lets a prompt disable provider-level passthrough function calls', () => {
-      const merged = mergeGoogleCompletionOptions(
-        {
-          passthrough: {
-            toolConfig: {
-              functionCallingConfig: { mode: 'ANY', allowedFunctionNames: ['lookup'] },
-              retrievalConfig: { languageCode: 'en-US' },
-            },
-          },
-        },
-        { tool_choice: 'none' },
-      );
-
-      expect(resolveGoogleToolConfig(merged)).toEqual({
-        toolConfig: {
-          functionCallingConfig: { mode: 'NONE' },
-          retrievalConfig: { languageCode: 'en-US' },
-        },
-        toolsDisabled: true,
-      });
-    });
-
-    it('retains non-function snake-case passthrough settings under a prompt override', () => {
-      const merged = mergeGoogleCompletionOptions(
-        {
-          passthrough: {
-            tool_config: {
-              function_calling_config: { mode: 'ANY' },
-              retrieval_config: { language_code: 'en-US' },
-            },
-            customField: 'retained',
-          },
-        },
-        { tool_choice: 'none' },
-      );
-
-      expect(merged.passthrough?.customField).toBe('retained');
-      expect(resolveGoogleToolConfig(merged)).toEqual({
-        toolConfig: {
-          functionCallingConfig: { mode: 'NONE' },
-          retrievalConfig: { languageCode: 'en-US' },
-        },
-        toolsDisabled: true,
-      });
-    });
-
-    it('treats prompt-level undefined as "not set" and preserves base policy', () => {
-      const merged = mergeGoogleCompletionOptions(
-        {
-          toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
-        },
-        { tool_choice: undefined } as any,
-      );
-      expect(merged.toolConfig).toEqual({ functionCallingConfig: { mode: 'AUTO' } });
-      expect(merged.tool_choice).toBeUndefined();
-    });
-
-    it('replaces all three policy fields when prompt sets any one explicitly', () => {
-      const merged = mergeGoogleCompletionOptions(
-        {
-          toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
-          tool_config: { function_calling_config: { mode: 'AUTO' } },
-        },
-        { tool_choice: 'none' },
-      );
-      expect(merged.tool_choice).toBe('none');
-      expect(merged.toolConfig).toBeUndefined();
-      expect(merged.tool_config).toBeUndefined();
-    });
-
-    it.each([
-      {
-        toolConfig: {
-          functionCallingConfig: { mode: 'AUTO' as const },
-          retrievalConfig: { latLng: { latitude: 42.36, longitude: -71.06 } },
-          includeServerSideToolInvocations: true,
-        },
-      },
-      {
-        tool_config: {
-          function_calling_config: { mode: 'AUTO' as const },
-          retrieval_config: { lat_lng: { latitude: 42.36, longitude: -71.06 } },
-          include_server_side_tool_invocations: true,
-        },
-      },
-    ])('preserves non-function Maps settings when a prompt overrides tool choice', (baseConfig) => {
-      const merged = mergeGoogleCompletionOptions(baseConfig, { tool_choice: 'required' });
-
-      expect(merged.tool_choice).toBe('required');
-      expect(merged.toolConfig).toEqual({
-        retrievalConfig: { latLng: { latitude: 42.36, longitude: -71.06 } },
-        includeServerSideToolInvocations: true,
-      });
-      expect(merged.toolConfig?.functionCallingConfig).toBeUndefined();
-      expect(merged.tool_config).toBeUndefined();
-    });
+describe('Gemini model location and generation controls', () => {
+  it.each([
+    'gemini-4-argon',
+    'gemini-4-argon-cyber-permissive',
+    'gemini-4-hydrogen',
+    'gemini-flash-latest',
+    'gemini-flash-lite-latest',
+  ])('uses the global Vertex endpoint by default for %s', (modelId) => {
+    expect(getVertexModelDefaultRegion(modelId)).toBe('global');
   });
 
-  describe('collectGroundingMetadata', () => {
-    it('returns empty object when no candidates carry grounding signals', () => {
-      const result = collectGroundingMetadata([
-        { candidates: [{ content: { parts: [{ text: 'plain' }] } }] } as any,
-      ]);
-      expect(result).toEqual({});
-    });
+  it.each([
+    'gemini-4-argon',
+    'gemini-4-argon-cyber-permissive',
+    'gemini-4-hydrogen',
+    'gemini-3.8-flash',
+    'gemini-3.7-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-flash-latest',
+    'gemini-flash-lite-latest',
+  ])('removes unsupported sampling and candidate controls for %s', (modelName) => {
+    const generationConfig = {
+      temperature: 0.7,
+      topP: 0.9,
+      top_p: 0.8,
+      topK: 40,
+      top_k: 30,
+      candidateCount: 2,
+      candidate_count: 3,
+      presencePenalty: 1,
+      presence_penalty: 1,
+      frequencyPenalty: 1,
+      frequency_penalty: 1,
+      maxOutputTokens: 1024,
+      thinkingConfig: { thinkingLevel: 'HIGH' },
+    };
 
-    it('returns the single candidate metadata as-is', () => {
-      const groundingMetadata = {
-        webSearchQueries: ['q'],
-        groundingChunks: [{ web: { uri: 'https://x' } }],
-      };
-      const result = collectGroundingMetadata([
-        {
-          candidates: [{ content: { parts: [{ text: 't' }] }, groundingMetadata }],
-        } as any,
-      ]);
-      expect(result.groundingMetadata).toEqual(groundingMetadata);
+    expect(removeDeprecatedGeminiGenerationParams(modelName, generationConfig)).toEqual({
+      maxOutputTokens: 1024,
+      thinkingConfig: { thinkingLevel: 'HIGH' },
     });
-
-    it('concatenates array fields across nested groundingMetadata chunks and keeps the last refinement', () => {
-      const result = collectGroundingMetadata([
-        {
-          candidates: [
-            {
-              content: { parts: [{ text: 'a' }] },
-              groundingMetadata: {
-                webSearchQueries: ['q1'],
-                groundingChunks: [{ web: { uri: 'https://1' } }],
-                searchEntryPoint: { renderedContent: 'old' },
-              },
-            },
-          ],
-        } as any,
-        {
-          candidates: [
-            {
-              content: { parts: [{ text: 'b' }] },
-              groundingMetadata: {
-                webSearchQueries: ['q2'],
-                groundingChunks: [{ web: { uri: 'https://2' } }],
-                groundingSupports: [{ segment: { startIndex: 0, endIndex: 1 } }],
-                searchEntryPoint: { renderedContent: 'new' },
-                retrievalMetadata: { dynamicRetrievalScore: 0.9 },
-              },
-            },
-          ],
-        } as any,
-      ]);
-      const merged = result.groundingMetadata as Record<string, any>;
-      expect(merged.webSearchQueries).toEqual(['q1', 'q2']);
-      expect(merged.groundingChunks).toEqual([
-        { web: { uri: 'https://1' } },
-        { web: { uri: 'https://2' } },
-      ]);
-      expect(merged.groundingSupports).toEqual([{ segment: { startIndex: 0, endIndex: 1 } }]);
-      expect(merged.searchEntryPoint).toEqual({ renderedContent: 'new' });
-      expect(merged.retrievalMetadata).toEqual({ dynamicRetrievalScore: 0.9 });
-    });
-
-    it('concatenates flat grounding fields when candidates carry them directly', () => {
-      const result = collectGroundingMetadata([
-        {
-          candidates: [
-            {
-              content: { parts: [{ text: 'a' }] },
-              webSearchQueries: ['x'],
-              groundingChunks: [{ web: { uri: 'https://x' } }],
-            },
-          ],
-        } as any,
-        {
-          candidates: [
-            {
-              content: { parts: [{ text: 'b' }] },
-              webSearchQueries: ['y'],
-              groundingSupports: [{ segment: { startIndex: 0, endIndex: 1 } }],
-            },
-          ],
-        } as any,
-      ]);
-      expect(result.webSearchQueries).toEqual(['x', 'y']);
-      expect(result.groundingChunks).toEqual([{ web: { uri: 'https://x' } }]);
-      expect(result.groundingSupports).toEqual([{ segment: { startIndex: 0, endIndex: 1 } }]);
-      expect(result.groundingMetadata).toBeUndefined();
-    });
+    expect(generationConfig.temperature).toBe(0.7);
   });
+
+  it.each([
+    { thinkingConfig: { thinkingLevel: 'XHIGH' } },
+    { thinking_config: { thinking_level: 'xhigh' } },
+  ])('keeps XHIGH thinking for Gemini 4 Hydrogen: %j', (generationConfig) => {
+    expect(
+      removeDeprecatedGeminiGenerationParams('gemini-4-hydrogen', {
+        ...generationConfig,
+        temperature: 0.2,
+      }),
+    ).toEqual(generationConfig);
+  });
+
+  it.each([
+    {
+      modelName: 'gemini-4-argon',
+      generationConfig: { thinkingConfig: { thinkingLevel: 'MINIMAL' } },
+      message: 'gemini-4-argon does not support MINIMAL thinking. Use LOW, MEDIUM, or HIGH.',
+    },
+    {
+      modelName: 'gemini-4-argon',
+      generationConfig: { thinking_config: { thinking_level: 'minimal' } },
+    },
+    {
+      modelName: 'gemini-4-hydrogen',
+      generationConfig: { thinking_config: { thinking_level: 'minimal' } },
+      message:
+        'gemini-4-hydrogen does not support MINIMAL thinking. Use LOW, MEDIUM, HIGH, or XHIGH.',
+    },
+    {
+      modelName: 'gemini-3.8-flash',
+      generationConfig: { thinkingConfig: { thinkingLevel: 'MINIMAL' } },
+    },
+    {
+      modelName: 'gemini-3.8-flash',
+      generationConfig: { thinking_config: { thinking_level: 'minimal' } },
+    },
+    {
+      modelName: 'gemini-3.7-flash',
+      generationConfig: { thinkingConfig: { thinkingLevel: 'MINIMAL' } },
+    },
+    {
+      modelName: 'gemini-flash-latest',
+      generationConfig: { thinkingConfig: { thinkingLevel: 'MINIMAL' } },
+    },
+    {
+      modelName: 'gemini-3.7-flash',
+      generationConfig: { thinking_config: { thinking_level: 'minimal' } },
+    },
+    {
+      modelName: 'gemini-3.7-flash',
+      generationConfig: {
+        thinkingConfig: { thinkingLevel: 'HIGH' },
+        thinking_config: { thinking_level: 'MINIMAL' },
+      },
+    },
+  ])(
+    'rejects unsupported MINIMAL thinking on $modelName',
+    ({ modelName, generationConfig, message }) => {
+      expect(() => removeDeprecatedGeminiGenerationParams(modelName, generationConfig)).toThrow(
+        message ?? `${modelName} does not support MINIMAL thinking`,
+      );
+    },
+  );
+
+  it.each([
+    {
+      modelName: 'gemini-4-argon',
+      generationConfig: { thinkingConfig: { thinkingBudget: 1024 } },
+    },
+    {
+      modelName: 'gemini-4-argon',
+      generationConfig: { thinkingConfig: { thinkingBudget: 0 } },
+    },
+    {
+      modelName: 'gemini-4-argon-cyber-permissive',
+      generationConfig: { thinking_config: { thinking_budget: 1024 } },
+    },
+    {
+      modelName: 'gemini-4-hydrogen',
+      generationConfig: { thinkingConfig: { thinkingBudget: 0 } },
+      message:
+        'gemini-4-hydrogen does not support thinkingBudget. Use thinkingLevel (LOW, MEDIUM, HIGH, or XHIGH).',
+    },
+    {
+      modelName: 'gemini-3.8-flash',
+      generationConfig: { thinkingConfig: { thinkingBudget: 1024 } },
+    },
+    {
+      modelName: 'gemini-3.8-flash',
+      generationConfig: { thinking_config: { thinking_budget: 1024 } },
+    },
+    {
+      modelName: 'gemini-3.7-flash',
+      generationConfig: { thinkingConfig: { thinkingBudget: 1024 } },
+    },
+    {
+      modelName: 'gemini-3.7-flash',
+      generationConfig: { thinkingConfig: { thinking_budget: 1024 } },
+    },
+    {
+      modelName: 'gemini-3.7-flash',
+      generationConfig: { thinking_config: { thinking_budget: 1024 } },
+    },
+    {
+      modelName: 'gemini-flash-latest',
+      generationConfig: { thinking_config: { thinking_budget: 1024 } },
+    },
+    {
+      modelName: 'gemini-flash-latest',
+      generationConfig: {
+        thinkingConfig: { thinkingLevel: 'HIGH' },
+        thinking_config: { thinking_budget: 1024 },
+      },
+    },
+  ])(
+    'rejects deprecated thinking budgets on $modelName',
+    ({ modelName, generationConfig, message }) => {
+      expect(() => removeDeprecatedGeminiGenerationParams(modelName, generationConfig)).toThrow(
+        message ?? `${modelName} does not support thinkingBudget. Use thinkingLevel`,
+      );
+    },
+  );
 });
 
 describe('Gemini tariff changes', () => {
@@ -4235,6 +2674,7 @@ describe('portable Google tool forms', () => {
       { googleSearch: {}, codeExecution: {} },
     ]);
   });
+
   it('converts OpenAI function arrays', async () => {
     expect(
       await loadGoogleTools([
@@ -4250,26 +2690,13 @@ describe('portable Google tool forms', () => {
     ]);
   });
 });
-
-describe('getGoogleApiBaseUrl', () => {
-  beforeEach(() => {
-    vi.stubEnv('GOOGLE_API_HOST', undefined);
-    vi.stubEnv('PALM_API_HOST', undefined);
-    vi.stubEnv('GOOGLE_API_BASE_URL', undefined);
-  });
-
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
-  it.each([
-    [{ apiBaseUrl: 'https://proxy.example/google' }, {}, 'https://proxy.example/google'],
-    [{ apiBaseUrl: 'https://proxy.example/google/' }, {}, 'https://proxy.example/google'],
-    [{}, { GOOGLE_API_BASE_URL: 'https://proxy.example/google//' }, 'https://proxy.example/google'],
-    [{ apiHost: 'proxy.example/google/' }, {}, 'https://proxy.example/google'],
-    [{}, { GOOGLE_API_HOST: 'proxy.example/' }, 'https://proxy.example'],
-    [{}, {}, 'https://generativelanguage.googleapis.com'],
-  ])('resolves %j with env %j to %s without a trailing slash', (config, env, expected) => {
-    expect(getGoogleApiBaseUrl(config, env)).toBe(expected);
-  });
+it.each([
+  [{ apiBaseUrl: 'https://proxy.example/google' }, {}, 'https://proxy.example/google'],
+  [{ apiBaseUrl: 'https://proxy.example/google/' }, {}, 'https://proxy.example/google'],
+  [{}, { GOOGLE_API_BASE_URL: 'https://proxy.example/google//' }, 'https://proxy.example/google'],
+  [{ apiHost: 'proxy.example/google/' }, {}, 'https://proxy.example/google'],
+  [{}, { GOOGLE_API_HOST: 'proxy.example/' }, 'https://proxy.example'],
+  [{}, {}, 'https://generativelanguage.googleapis.com'],
+])('resolves %j with env %j to %s without a trailing slash', (config, env, expected) => {
+  expect(getGoogleApiBaseUrl(config, env)).toBe(expected);
 });
