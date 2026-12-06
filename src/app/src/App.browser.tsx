@@ -198,8 +198,12 @@ it('opens the enabled launcher outside the shell while stale dashboard links sti
 
 it('asks a signed-out visitor to log in before requesting the report', async () => {
   useUserStore.setState(useUserStore.getInitialState());
+  const fetchEmail = vi.spyOn(useUserStore.getState(), 'fetchEmail');
   visit('/reports?evalId=example');
   await expect.element(heading('View Report')).toBeVisible();
+  // Login fetches the visitor again on mount. Let it finish writing the user
+  // store before the next visit starts with a signed-in reader.
+  await Promise.all(fetchEmail.mock.results.map(({ value }) => value));
   expect(location.pathname).toBe('/promptfoo/login');
   expect(requests.map(({ pathname }) => pathname)).not.toContain(report);
   expect(capture).toHaveBeenCalledWith('webui_page_view', { path: '/login' });
