@@ -138,14 +138,6 @@ export const createResponseMessage = (text: string) => ({
   ],
 });
 
-export const createQueryContext = (query: string, context: string) => ({
-  vars: {
-    query,
-    context,
-  },
-  options: {},
-});
-
 export const createSingleAssertionTest = <TType extends string>(type: TType, value: string) => ({
   assert: [createStringAssertion(type, value)],
 });
