@@ -353,7 +353,7 @@ await writeFile('results.json', JSON.stringify(results, null, 2));
 
 ---
 
-### Example 12: Tracking Evaluation Progress
+### Example 12: Tracking Evaluation Progress {#example-12-streaming-results-processing}
 
 Use `progressCallback` to report the number of completed evaluations and `toEvaluateSummary()` to read the final results.
 

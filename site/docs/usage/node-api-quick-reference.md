@@ -303,9 +303,9 @@ const tests = dataArray.map((item) => ({
 
 Compare the scores of two models using [separate cache namespaces](./node-api-examples.md#example-8-namespaced-cache-for-ab-testing).
 
-### Pattern: Tracking Progress
+### Pattern: Tracking Progress {#pattern-streaming-results}
 
-Set `progressCallback` to receive the completed and total counts. See the [progress example](./node-api-examples.md#example-12-tracking-evaluation-progress).
+Set `progressCallback` to receive the completed and total counts. See the [progress example](./node-api-examples.md#example-12-streaming-results-processing).
 
 ### Pattern: Batch Testing Providers
 
