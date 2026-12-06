@@ -286,6 +286,28 @@ describe('processCsvPrompts', () => {
     ]);
   });
 
+  it.each([
+    ['no header', ''],
+    ['a prompt header', 'prompt\n'],
+    ['a capitalized prompt header', 'Prompt\n'],
+  ])('should process quoted single-column CSV with %s', async (_, header) => {
+    const firstPrompt = 'Compare red, green, and blue\nInclude examples';
+    vi.mocked(fs.readFileSync).mockReturnValue(`${header}"${firstPrompt}"\nExplain gravity`);
+
+    const result = await processCsvPrompts('prompts.csv', {});
+
+    expect(result).toEqual([
+      { raw: firstPrompt, label: `Prompt 1 - ${firstPrompt}` },
+      { raw: 'Explain gravity', label: 'Prompt 2 - Explain gravity' },
+    ]);
+  });
+
+  it('should skip multi-column CSV without a prompt column', async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue('query,label\nExplain gravity,Science');
+
+    expect(await processCsvPrompts('prompts.csv', {})).toEqual([]);
+  });
+
   it('should handle custom delimiters', async () => {
     const csvContent = dedent`
       prompt;label
