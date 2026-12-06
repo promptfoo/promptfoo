@@ -123,7 +123,6 @@ const fireEventInteractionPatterns = [
 ];
 const legacyDirectCallApiMockFiles = new Set([
   'pages/eval/components/Eval.test.tsx',
-  'pages/eval/components/store.test.ts',
   'pages/eval-creator/components/EvaluateTestSuiteCreator.test.tsx',
   'pages/redteam/setup/components/Purpose.test.tsx',
   'pages/redteam/setup/components/Review.test.tsx',

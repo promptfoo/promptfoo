@@ -1,838 +1,193 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { type ResultsFilter, useTableStore } from '../store';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { useTableStore } from '../store';
 import FiltersForm from './FiltersForm';
 
-vi.mock('../store', () => ({
-  useTableStore: vi.fn(),
-}));
+const get = useTableStore.getState;
+const options = () => screen.getAllByRole('option').map((option) => option.textContent);
+const filters = () => Object.values(get().filters.values);
+const request = vi.fn<typeof fetch>();
 
-const mockedUseTableStore = vi.mocked(useTableStore);
+beforeEach(() => {
+  useTableStore.setState({ ...useTableStore.getInitialState(), evalId: 'current' }, true);
+  request.mockReset().mockImplementation(async () => Response.json({ values: [] }));
+  vi.spyOn(globalThis, 'fetch').mockImplementation(request);
+});
 
-const mockUpdateFilter = vi.fn();
-const mockRemoveFilter = vi.fn();
-const mockUpdateAllFilterLogicOperators = vi.fn();
-const mockAddFilter = vi.fn();
-const mockRemoveAllFilters = vi.fn();
-const mockFetchMetadataKeys = vi.fn();
-const mockFetchMetadataValues = vi.fn();
-
-const defaultStoreValue = {
-  filters: {
-    values: {},
-    options: {
-      metric: [],
-      metadata: [],
-      plugin: [],
-      strategy: [],
-      severity: [],
-      policy: [],
-    },
-    appliedCount: 0,
-  },
-  metadataKeys: [],
-  metadataKeysLoading: false,
-  metadataKeysError: null,
-  metadataValues: {},
-  metadataValuesLoading: {},
-  metadataValuesError: {},
-  evalId: 'test-eval-id',
-  addFilter: mockAddFilter,
-  updateFilter: mockUpdateFilter,
-  removeFilter: mockRemoveFilter,
-  removeAllFilters: mockRemoveAllFilters,
-  updateAllFilterLogicOperators: mockUpdateAllFilterLogicOperators,
-  fetchMetadataKeys: mockFetchMetadataKeys,
-  fetchMetadataValues: mockFetchMetadataValues,
-};
-
-async function openFiltersPopover(user: ReturnType<typeof userEvent.setup>) {
-  const filtersButton = screen.getByRole('button', { name: /filters/i });
-  await user.click(filtersButton);
-  // Wait for popover to open
-  await waitFor(() => {
-    expect(screen.getByText('Add filter')).toBeInTheDocument();
-  });
+async function loadFilters(redteam?: object, prompts: object[] = []) {
+  const table = { head: { prompts, vars: [] }, body: [] };
+  request.mockResolvedValueOnce(Response.json({ config: { redteam }, table }));
+  await get().fetchEvalData('current');
 }
 
-describe('FiltersForm', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
+async function open() {
+  render(<FiltersForm />);
+  await userEvent.click(screen.getByRole('button', { name: /Filters/ }));
+}
+
+async function openSelection(current: string) {
+  const trigger = screen.getAllByRole('combobox').find((el) => el.textContent === current);
+  if (!trigger) {
+    throw new Error('Missing selection ' + current);
+  }
+  await userEvent.click(trigger);
+}
+
+async function choose(current: string, option: string) {
+  await openSelection(current);
+  await userEvent.click(screen.getByRole('option', { name: option }));
+}
+
+it('applies a free metadata key, clears its value for exists and removes the last filter', async () => {
+  await loadFilters();
+  await open();
+  await openSelection('Metadata');
+  expect(options()).toEqual(['Metadata']);
+  await userEvent.keyboard('{Escape}');
+  expect(filters()).toMatchObject([{ type: 'metadata', operator: 'equals', value: '' }]);
+  expect(screen.getByPlaceholderText('Select a key first')).toBeDisabled();
+  const key = screen.getByPlaceholderText('Enter key name...');
+  await userEvent.type(key, 'plugin');
+  expect(get().filters.appliedCount).toBe(0);
+  await userEvent.type(screen.getByPlaceholderText('Enter plugin value...'), 'me');
+  expect(filters()).toMatchObject([{ type: 'metadata', field: 'plugin', value: 'me' }]);
+  await choose('equals', 'exists');
+  expect(screen.queryByPlaceholderText('Enter plugin value...')).not.toBeInTheDocument();
+  expect(filters()).toMatchObject([{ field: 'plugin', operator: 'exists', value: '' }]);
+  expect(screen.getByRole('button', { name: /Filters\s*1/ })).toBeVisible();
+  await userEvent.clear(key);
+  expect(get().filters.appliedCount).toBe(0);
+  await userEvent.click(screen.getByRole('button', { name: '' }));
+  expect(filters()).toEqual([]);
+  expect(get().filters.appliedCount).toBe(0);
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
+
+it('fetches keys when switching to metadata and suggests values for the selected key', async () => {
+  get().addFilter({ type: 'severity', operator: 'equals', value: 'high' });
+  useTableStore.setState({
+    filters: { ...get().filters, options: { ...get().filters.options, severity: ['high'] } },
   });
-
-  it('renders a filters button', () => {
-    mockedUseTableStore.mockReturnValue(defaultStoreValue as any);
-    render(<FiltersForm />);
-    expect(screen.getByRole('button', { name: /filters/i })).toBeInTheDocument();
-  });
-
-  it('shows filter count badge when there are applied filters', () => {
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        appliedCount: 3,
-      },
-    } as any);
-    render(<FiltersForm />);
-    expect(screen.getByText('3')).toBeInTheDocument();
-  });
-
-  it('opens popover when clicking the filters button', async () => {
-    mockedUseTableStore.mockReturnValue(defaultStoreValue as any);
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-    expect(screen.getByText('Add filter')).toBeInTheDocument();
-    expect(screen.getByRole('dialog')).toHaveClass('w-[min(500px,calc(100vw_-_1rem))]');
-  });
-
-  it('automatically adds a default filter when opened with no existing filters', async () => {
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        options: {
-          ...defaultStoreValue.filters.options,
-          metric: ['latency'],
-        },
-      },
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    expect(mockAddFilter).toHaveBeenCalledWith({
-      type: 'metric',
-      operator: 'equals',
-      value: '',
-    });
-  });
-
-  it('adds a new filter when Add filter button is clicked', async () => {
-    mockedUseTableStore.mockReturnValue(defaultStoreValue as any);
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    // Clear the initial auto-add call
-    mockAddFilter.mockClear();
-
-    const addButton = screen.getByText('Add filter');
-    await user.click(addButton);
-
-    expect(mockAddFilter).toHaveBeenCalledWith({
-      type: 'metadata',
-      operator: 'equals',
-      value: '',
-    });
-  });
-
-  it('shows Clear all button when there are filters', async () => {
-    const filter: ResultsFilter = {
-      id: 'filter-1',
-      type: 'metadata',
-      operator: 'equals',
-      value: 'test',
-      field: 'key1',
-      sortIndex: 0,
-      logicOperator: 'and',
-    };
-
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        values: { 'filter-1': filter },
-        appliedCount: 1,
-      },
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    expect(screen.getByText('Clear all')).toBeInTheDocument();
-  });
-
-  it('calls removeAllFilters when Clear all is clicked', async () => {
-    const filter: ResultsFilter = {
-      id: 'filter-1',
-      type: 'metadata',
-      operator: 'equals',
-      value: 'test',
-      field: 'key1',
-      sortIndex: 0,
-      logicOperator: 'and',
-    };
-
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        values: { 'filter-1': filter },
-        appliedCount: 1,
-      },
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    await user.click(screen.getByText('Clear all'));
-    expect(mockRemoveAllFilters).toHaveBeenCalledTimes(1);
-  });
-
-  it('shows loading state for metadata keys', async () => {
-    const filter: ResultsFilter = {
-      id: 'filter-1',
-      type: 'metadata',
-      operator: 'equals',
-      value: '',
-      sortIndex: 0,
-      logicOperator: 'and',
-    };
-
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        values: { 'filter-1': filter },
-      },
-      metadataKeysLoading: true,
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    expect(screen.getByPlaceholderText('Loading keys...')).toBeInTheDocument();
-  });
-
-  it('shows error state for metadata keys', async () => {
-    const filter: ResultsFilter = {
-      id: 'filter-1',
-      type: 'metadata',
-      operator: 'equals',
-      value: '',
-      sortIndex: 0,
-      logicOperator: 'and',
-    };
-
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        values: { 'filter-1': filter },
-      },
-      metadataKeysError: true,
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    expect(screen.getByPlaceholderText('Error loading keys')).toBeInTheDocument();
-  });
-
-  it('shows metadata key dropdown when keys are loaded', async () => {
-    const filter: ResultsFilter = {
-      id: 'filter-1',
-      type: 'metadata',
-      operator: 'equals',
-      value: '',
-      sortIndex: 0,
-      logicOperator: 'and',
-    };
-
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        values: { 'filter-1': filter },
-      },
-      metadataKeys: ['key1', 'key2', 'key3'],
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    // Find all comboboxes and find the one with placeholder "Choose key..."
-    const selects = screen.getAllByRole('combobox');
-    // One of them should have metadata key options
-    expect(selects.length).toBeGreaterThan(0);
-  });
-
-  it('renders filter type selector with available options', async () => {
-    const filter: ResultsFilter = {
-      id: 'filter-1',
-      type: 'metadata',
-      operator: 'equals',
-      value: '',
-      sortIndex: 0,
-      logicOperator: 'and',
-    };
-
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        values: { 'filter-1': filter },
-        options: {
-          metric: ['latency'],
-          metadata: [],
-          plugin: ['plugin1'],
-          strategy: ['strategy1'],
-          severity: ['high', 'medium'],
-          policy: [],
-        },
-      },
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    // The filter type dropdown should show available types
-    const selects = screen.getAllByRole('combobox');
-    expect(selects.length).toBeGreaterThan(0);
-  });
-
-  it('shows severity options in value dropdown for severity filter', async () => {
-    const filter: ResultsFilter = {
-      id: 'filter-1',
-      type: 'severity',
-      operator: 'equals',
-      value: '',
-      sortIndex: 0,
-      logicOperator: 'and',
-    };
-
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        values: { 'filter-1': filter },
-        options: {
-          ...defaultStoreValue.filters.options,
-          severity: ['critical', 'high', 'medium', 'low'],
-        },
-      },
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    // Find the severity value dropdown (should have placeholder "Choose severity...")
-    const selects = screen.getAllByRole('combobox');
-    // Click on the value dropdown (last one should be the value selector)
-    const valueDropdown = selects[selects.length - 1];
-    await user.click(valueDropdown);
-
-    // Should show severity options
-    await waitFor(() => {
-      expect(screen.getByRole('option', { name: /critical/i })).toBeInTheDocument();
-    });
-  });
-
-  it('shows plugin options in value dropdown for plugin filter', async () => {
-    const filter: ResultsFilter = {
-      id: 'filter-1',
-      type: 'plugin',
-      operator: 'equals',
-      value: '',
-      sortIndex: 0,
-      logicOperator: 'and',
-    };
-
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        values: { 'filter-1': filter },
-        options: {
-          ...defaultStoreValue.filters.options,
-          plugin: ['harmful:hate', 'harmful:violence'],
-        },
-      },
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    // Find value dropdown and click
-    const selects = screen.getAllByRole('combobox');
-    const valueDropdown = selects[selects.length - 1];
-    await user.click(valueDropdown);
-
-    // Should show plugin options
-    await waitFor(() => {
-      expect(screen.getAllByRole('option').length).toBeGreaterThan(0);
-    });
-  });
-
-  it('shows AND/OR selector for second filter', async () => {
-    const filter1: ResultsFilter = {
-      id: 'filter-1',
-      type: 'metadata',
-      operator: 'equals',
-      value: 'val1',
-      field: 'key1',
-      sortIndex: 0,
-      logicOperator: 'and',
-    };
-    const filter2: ResultsFilter = {
-      id: 'filter-2',
-      type: 'metadata',
-      operator: 'equals',
-      value: 'val2',
-      field: 'key2',
-      sortIndex: 1,
-      logicOperator: 'and',
-    };
-
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        values: { 'filter-1': filter1, 'filter-2': filter2 },
-        appliedCount: 2,
-      },
-      metadataKeys: ['key1', 'key2'],
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    // Second filter row should have AND/OR selector
-    const selects = screen.getAllByRole('combobox');
-    // Look for 'and' or 'or' in the rendered content
-    expect(selects.length).toBeGreaterThan(2); // At least logic operator + type + operator for multiple filters
-  });
-
-  it('calls updateFilter when filter value changes', async () => {
-    const filter: ResultsFilter = {
-      id: 'filter-1',
-      type: 'severity',
-      operator: 'equals',
-      value: '',
-      sortIndex: 0,
-      logicOperator: 'and',
-    };
-
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        values: { 'filter-1': filter },
-        options: {
-          ...defaultStoreValue.filters.options,
-          severity: ['critical', 'high', 'medium', 'low'],
-        },
-      },
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    // Find the value dropdown and select an option
-    const selects = screen.getAllByRole('combobox');
-    const valueDropdown = selects[selects.length - 1];
-    await user.click(valueDropdown);
-
-    await waitFor(() => {
-      expect(screen.getByRole('option', { name: /high/i })).toBeInTheDocument();
-    });
-
-    await user.click(screen.getByRole('option', { name: /high/i }));
-
-    expect(mockUpdateFilter).toHaveBeenCalled();
-  });
-
-  it('shows number input for metric filter with comparison operators', async () => {
-    const filter: ResultsFilter = {
-      id: 'filter-1',
-      type: 'metric',
-      field: 'latency',
-      operator: 'gt',
-      value: '',
-      sortIndex: 0,
-      logicOperator: 'and',
-    };
-
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        values: { 'filter-1': filter },
-        options: {
-          ...defaultStoreValue.filters.options,
-          metric: ['latency'],
-        },
-      },
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    // Should have a number input for the value
-    const inputs = screen.getAllByRole('spinbutton');
-    expect(inputs.length).toBeGreaterThan(0);
-  });
-
-  it('hides value input when exists operator is selected', async () => {
-    const filter: ResultsFilter = {
-      id: 'filter-1',
-      type: 'metadata',
-      field: 'key1',
-      operator: 'exists',
-      value: '',
-      sortIndex: 0,
-      logicOperator: 'and',
-    };
-
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        values: { 'filter-1': filter },
-      },
-      metadataKeys: ['key1', 'key2'],
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    // With exists operator, value input should not be shown
-    // Check that there's no text input for value (only the key dropdown and operator)
-    const textInputs = screen.queryAllByRole('textbox');
-    // Filter out any inputs that are for key entry
-    const valueInputs = textInputs.filter(
-      (input) => !input.getAttribute('placeholder')?.includes('key'),
-    );
-    expect(valueInputs.length).toBe(0);
-  });
-
-  it('defaults to metadata filter for standard evaluations', async () => {
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        options: {
-          metric: [],
-          metadata: [],
-          plugin: [],
-          strategy: [],
-          severity: [],
-          policy: [],
-        },
-      },
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    expect(mockAddFilter).toHaveBeenCalledWith({
-      type: 'metadata',
-      operator: 'equals',
-      value: '',
-    });
-  });
-
-  it('defaults to metric filter when metrics are available', async () => {
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        options: {
-          metric: ['latency', 'cost'],
-          metadata: [],
-          plugin: [],
-          strategy: [],
-          severity: [],
-          policy: [],
-        },
-      },
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    expect(mockAddFilter).toHaveBeenCalledWith({
-      type: 'metric',
-      operator: 'equals',
-      value: '',
-    });
-  });
-
-  it('calls removeFilter when remove button is clicked', async () => {
-    const filter: ResultsFilter = {
-      id: 'filter-1',
-      type: 'metadata',
-      operator: 'equals',
-      value: '',
-      sortIndex: 0,
-      logicOperator: 'and',
-    };
-
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        values: { 'filter-1': filter },
-      },
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    // Find the remove button (X icon) in the filter row
-    // It's a button with ghost variant containing an X icon
-    const buttons = screen.getAllByRole('button');
-    // Find the button that removes the filter (not Add filter, not Clear all, not Filters)
-    const removeButton = buttons.find(
-      (btn) =>
-        !btn.textContent?.includes('Add') &&
-        !btn.textContent?.includes('Clear') &&
-        !btn.textContent?.includes('Filters') &&
-        btn.querySelector('svg'),
-    );
-
-    if (removeButton) {
-      await user.click(removeButton);
-      expect(mockRemoveFilter).toHaveBeenCalledWith('filter-1');
-    }
-  });
-
-  it('shows policy options when policy filter is selected', async () => {
-    const filter: ResultsFilter = {
-      id: 'filter-1',
-      type: 'policy',
-      operator: 'equals',
-      value: '',
-      sortIndex: 0,
-      logicOperator: 'and',
-    };
-
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        values: { 'filter-1': filter },
-        options: {
-          ...defaultStoreValue.filters.options,
-          policy: ['policy-1', 'policy-2'],
-        },
-        policyIdToNameMap: {
-          'policy-1': 'Content Policy',
-          'policy-2': 'Safety Policy',
-        },
-      },
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    // Find value dropdown and click
-    const selects = screen.getAllByRole('combobox');
-    const valueDropdown = selects[selects.length - 1];
-    await user.click(valueDropdown);
-
-    await waitFor(() => {
-      expect(screen.getByRole('option', { name: 'Content Policy' })).toBeInTheDocument();
-    });
-  });
-
-  it('shows strategy options when strategy filter is selected', async () => {
-    const filter: ResultsFilter = {
-      id: 'filter-1',
-      type: 'strategy',
-      operator: 'equals',
-      value: '',
-      sortIndex: 0,
-      logicOperator: 'and',
-    };
-
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        values: { 'filter-1': filter },
-        options: {
-          ...defaultStoreValue.filters.options,
-          strategy: ['jailbreak', 'prompt-injection'],
-        },
-      },
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    // Find value dropdown and click
-    const selects = screen.getAllByRole('combobox');
-    const valueDropdown = selects[selects.length - 1];
-    await user.click(valueDropdown);
-
-    await waitFor(() => {
-      expect(screen.getAllByRole('option').length).toBeGreaterThan(0);
-    });
-  });
-
-  it('shows operator options for plugin filter type', async () => {
-    const filter: ResultsFilter = {
-      id: 'filter-1',
-      type: 'plugin',
-      operator: 'equals',
-      value: '',
-      sortIndex: 0,
-      logicOperator: 'and',
-    };
-
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        values: { 'filter-1': filter },
-        options: {
-          ...defaultStoreValue.filters.options,
-          plugin: ['harmful:hate'],
-        },
-      },
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    // Find operator dropdown (it should show "equals" by default)
-    const selects = screen.getAllByRole('combobox');
-    // The operator dropdown should have equals/not_equals options for plugin type
-    const operatorDropdown = selects[1]; // Usually second dropdown after type
-    await user.click(operatorDropdown);
-
-    await waitFor(() => {
-      // Plugin filter should show equals and not equals options
-      expect(screen.getByRole('option', { name: 'equals' })).toBeInTheDocument();
-      expect(screen.getByRole('option', { name: 'not equals' })).toBeInTheDocument();
-    });
-  });
-
-  it('shows metric operator options for metric filter type', async () => {
-    const filter: ResultsFilter = {
-      id: 'filter-1',
-      type: 'metric',
-      field: 'latency',
-      operator: 'is_defined',
-      value: '',
-      sortIndex: 0,
-      logicOperator: 'and',
-    };
-
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        values: { 'filter-1': filter },
-        options: {
-          ...defaultStoreValue.filters.options,
-          metric: ['latency'],
-        },
-      },
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    // Find operator dropdown
-    const selects = screen.getAllByRole('combobox');
-    const operatorDropdown = selects[2]; // After type and field dropdowns
-    await user.click(operatorDropdown);
-
-    await waitFor(() => {
-      // Metric filter should show comparison operators
-      expect(screen.getByRole('option', { name: 'is defined' })).toBeInTheDocument();
-    });
-  });
-
-  it('allows manual entry of metadata key when error loading keys', async () => {
-    const filter: ResultsFilter = {
-      id: 'filter-1',
-      type: 'metadata',
-      operator: 'equals',
-      value: '',
-      field: '',
-      sortIndex: 0,
-      logicOperator: 'and',
-    };
-
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        values: { 'filter-1': filter },
-      },
-      metadataKeysError: true,
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    const keyInput = screen.getByPlaceholderText('Error loading keys');
-    // Just type one character to verify the input is editable and calls updateFilter
-    await user.type(keyInput, 'k');
-
-    // Verify updateFilter was called with a field value
-    expect(mockUpdateFilter).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 'filter-1',
-        field: 'k',
+  let finish!: (r: Response) => void;
+  request
+    .mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        finish = resolve;
       }),
-    );
+    )
+    .mockResolvedValueOnce(Response.json({ values: ['billing', 'payments'] }));
+  await open();
+  await choose('Severity', 'Metadata');
+  expect(request).toHaveBeenCalledWith('/api/eval/current/metadata-keys', expect.anything());
+  expect(screen.getByPlaceholderText('Loading keys...')).toBeDisabled();
+  await act(async () => finish(Response.json({ keys: ['team/name'] })));
+  await choose('Choose key...', 'team/name');
+  expect(filters()).toMatchObject([{ type: 'metadata', field: 'team/name', value: '' }]);
+  expect(request).toHaveBeenCalledWith(
+    '/api/eval/current/metadata-values?key=team%2Fname',
+    expect.anything(),
+  );
+  const input = screen.getByPlaceholderText<HTMLInputElement>('Enter team/name value...');
+  expect(Array.from(input.list!.options, (o) => o.value)).toEqual(['billing', 'payments']);
+});
+
+it('keeps manual key entry available on a failed lookup', async () => {
+  request.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+  await get().fetchMetadataKeys('current');
+  await open();
+  await userEvent.type(screen.getByPlaceholderText('Error loading keys'), 'tag');
+  expect(filters()).toMatchObject([{ field: 'tag' }]);
+});
+
+it('starts with a metric when available and applies decimal comparisons', async () => {
+  await loadFilters({ plugins: ['bola', 'bfla'] }, [
+    { metrics: { namedScores: { precision: 1, 'PolicyViolation:private': 1 } } },
+    {},
+    { metrics: { namedScores: { 'bleu.score': 0, precision: 0 } } },
+  ]);
+  await open();
+  expect(filters()).toMatchObject([{ type: 'metric', value: '' }]);
+  await openSelection('Choose metric...');
+  expect(options()).toEqual(['bleu.score', 'precision']);
+  await userEvent.click(screen.getByRole('option', { name: 'precision' }));
+  await userEvent.click(screen.getAllByRole('combobox')[2]);
+  await userEvent.click(screen.getByRole('option', { name: '≥' }));
+  const input = screen.getByPlaceholderText('0.0');
+  await userEvent.type(input, '0');
+  expect(get().filters.appliedCount).toBe(1);
+  await userEvent.type(input, '.5');
+  expect(filters()).toMatchObject([
+    { type: 'metric', field: 'precision', operator: 'gte', value: '0.5' },
+  ]);
+  await choose('≥', 'is defined');
+  expect(screen.queryByPlaceholderText('0.0')).not.toBeInTheDocument();
+  expect(filters()).toMatchObject([{ field: 'precision', operator: 'is_defined', value: '' }]);
+  expect(get().filters.appliedCount).toBe(1);
+});
+
+it('maps red-team option labels to IDs, resets incompatible values and disables a selected policy', async () => {
+  const policy = { id: 'abcdef123456', name: 'Safety policy' };
+  const custom = 'file://strategies/' + 'a'.repeat(200) + '.js:make';
+  await loadFilters({
+    plugins: [
+      'bfla',
+      { id: 'bola' },
+      { id: 'bola' },
+      { id: 'policy', severity: 'informational', config: { policy } },
+    ],
+    strategies: ['jailbreak:hydra', { id: custom }, { id: 'jailbreak:hydra' }, 'retry'],
   });
+  await open();
+  await choose('equals', 'not equals');
+  await openSelection('Choose plugin...');
+  expect(screen.getByRole('option', { name: 'Function-Level Authorization Bypass' })).toBeVisible();
+  await userEvent.click(screen.getByRole('option', { name: 'Object-Level Authorization Bypass' }));
+  expect(filters()).toMatchObject([{ type: 'plugin', operator: 'not_equals', value: 'bola' }]);
+  await choose('Plugin', 'Strategy');
+  expect(filters()).toMatchObject([{ type: 'strategy', operator: 'equals', value: '' }]);
+  expect(get().filters.appliedCount).toBe(0);
+  await openSelection('Choose strategy...');
+  expect(screen.getByRole('option', { name: 'Baseline Testing' })).toBeVisible();
+  expect(screen.queryByRole('option', { name: 'Regression Testing' })).toBeNull();
+  await userEvent.click(screen.getByRole('option', { name: 'Hydra Multi-turn' }));
+  expect(filters()).toMatchObject([{ type: 'strategy', value: 'jailbreak:hydra' }]);
+  await choose('Hydra Multi-turn', custom);
+  expect(filters()).toMatchObject([{ type: 'strategy', value: custom }]);
+  await choose('Strategy', 'Severity');
+  await openSelection('Choose severity...');
+  expect(options()).toEqual(['Critical', 'High', 'Informational', 'Low', 'Medium']);
+  await userEvent.click(screen.getByRole('option', { name: 'Critical' }));
+  expect(filters()).toMatchObject([{ type: 'severity', value: 'critical' }]);
+  await choose('Severity', 'Policy');
+  await choose('Choose policy...', 'Safety policy');
+  expect(filters()).toMatchObject([{ type: 'policy', value: policy.id }]);
+  await userEvent.click(screen.getByRole('button', { name: 'Add filter' }));
+  await choose('Plugin', 'Policy');
+  await openSelection('Choose policy...');
+  expect(screen.getByRole('option', { name: 'Safety policy' })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
+});
 
-  it('allows manual entry of metadata key when no keys available', async () => {
-    const filter: ResultsFilter = {
-      id: 'filter-1',
-      type: 'metadata',
-      operator: 'equals',
-      value: '',
-      field: '',
-      sortIndex: 0,
-      logicOperator: 'and',
-    };
-
-    mockedUseTableStore.mockReturnValue({
-      ...defaultStoreValue,
-      filters: {
-        ...defaultStoreValue.filters,
-        values: { 'filter-1': filter },
-      },
-      metadataKeys: [],
-      metadataKeysLoading: false,
-      metadataKeysError: false,
-    } as any);
-
-    const user = userEvent.setup();
-    render(<FiltersForm />);
-    await openFiltersPopover(user);
-
-    const keyInput = screen.getByPlaceholderText('Enter key name...');
-    expect(keyInput).toBeInTheDocument();
-  });
+it('changes logic for all filters and removes only the selected row before clearing', async () => {
+  get().addFilter({ type: 'metadata', field: 'owner', operator: 'exists', value: '' });
+  get().addFilter({ type: 'metadata', field: 'region', operator: 'exists', value: '' });
+  await open();
+  await choose('and', 'or');
+  await userEvent.click(screen.getByRole('button', { name: 'Add filter' }));
+  expect(filters().map((f) => f.logicOperator)).toEqual(['or', 'or', 'or']);
+  expect(screen.getByRole('button', { name: /Filters\s*2/ })).toBeVisible();
+  // Each row ends in an unlabelled remove button.
+  await userEvent.click(screen.getAllByRole('button', { name: '' })[1]);
+  expect(filters().map((f) => f.field)).toEqual(['owner', undefined]);
+  expect(get().filters.appliedCount).toBe(1);
+  await choose('or', 'and');
+  expect(filters().map((f) => f.logicOperator)).toEqual(['and', 'and']);
+  await userEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+  expect(get().filters.appliedCount).toBe(0);
+  expect(filters()).toEqual([]);
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Filters' })).toBeVisible();
 });
