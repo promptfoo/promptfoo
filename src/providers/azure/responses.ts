@@ -183,7 +183,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     const maxOutputTokens = this.isDefaultTextProvider
       ? resolveShorthandOutputLimit(this.config, context?.prompt?.config, defaultLimit)
       : (config.max_output_tokens ?? defaultLimit);
-    const passthrough: Record<string, unknown> = { ...config.passthrough };
+    const passthrough = { ...config.passthrough };
     if (this.isDefaultTextProvider) {
       for (const key of OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS) {
         delete passthrough[key];
