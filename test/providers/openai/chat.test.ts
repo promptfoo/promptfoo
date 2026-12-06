@@ -2401,6 +2401,185 @@ Therefore, there are 2 occurrences of the letter "r" in "strawberry".\n\nThere a
       expect(result.metadata?.toolCalls).toBeUndefined();
     });
 
+    it('publishes executed function callbacks as metadata.toolCalls', async () => {
+      mockFetchWithCache.mockResolvedValue(
+        createMockFetchResponse({
+          choices: [
+            {
+              message: {
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'call_paris',
+                    function: { name: 'get_weather', arguments: '{"city":"Paris"}' },
+                  },
+                  {
+                    id: 'call_tokyo',
+                    function: { name: 'get_weather', arguments: '{"city":"Tokyo"}' },
+                  },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+          usage: { total_tokens: 15, prompt_tokens: 10, completion_tokens: 5 },
+        }),
+      );
+      const getWeather = vi.fn(
+        async (args: string) => `${JSON.parse(args).city}: ${args.includes('Paris') ? 14 : 21} C`,
+      );
+
+      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
+        config: { functionToolCallbacks: { get_weather: getWeather } },
+      });
+      const result = await provider.callApi('Weather in Paris and Tokyo?');
+
+      expect(result.output).toBe('Paris: 14 C\nTokyo: 21 C');
+      expect(result.metadata?.toolCalls).toEqual([
+        {
+          id: 'call_paris',
+          name: 'get_weather',
+          input: { city: 'Paris' },
+          output: 'Paris: 14 C',
+          is_error: false,
+        },
+        {
+          id: 'call_tokyo',
+          name: 'get_weather',
+          input: { city: 'Tokyo' },
+          output: 'Tokyo: 21 C',
+          is_error: false,
+        },
+      ]);
+    });
+
+    it('records a failed function callback while keeping the fallback output', async () => {
+      mockFetchWithCache.mockResolvedValue(
+        createMockFetchResponse({
+          choices: [
+            {
+              message: {
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'call_ok',
+                    function: { name: 'get_weather', arguments: '{"city":"Paris"}' },
+                  },
+                  {
+                    id: 'call_fail',
+                    function: { name: 'delete_account', arguments: '{"user_id":"u-1"}' },
+                  },
+                ],
+              },
+            },
+          ],
+          usage: { total_tokens: 15, prompt_tokens: 10, completion_tokens: 5 },
+        }),
+      );
+
+      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
+        config: {
+          functionToolCallbacks: {
+            get_weather: async () => 'Paris: 14 C',
+            delete_account: async () => {
+              throw new Error('permission denied');
+            },
+          },
+        },
+      });
+      const result = await provider.callApi('Check the weather, then delete u-1');
+
+      // Unchanged: a failed callback falls back to returning the model's tool calls.
+      expect(Array.isArray(result.output)).toBe(true);
+      expect(result.output).toHaveLength(2);
+      expect(result.metadata?.toolCalls).toEqual([
+        {
+          id: 'call_ok',
+          name: 'get_weather',
+          input: { city: 'Paris' },
+          output: 'Paris: 14 C',
+          is_error: false,
+        },
+        {
+          id: 'call_fail',
+          name: 'delete_account',
+          input: { user_id: 'u-1' },
+          output: expect.stringContaining('permission denied'),
+          is_error: true,
+        },
+      ]);
+    });
+
+    it('keeps raw callback arguments in metadata.toolCalls when they are not a JSON object', async () => {
+      mockFetchWithCache.mockResolvedValue(
+        createMockFetchResponse({
+          choices: [
+            {
+              message: {
+                content: null,
+                tool_calls: [{ id: 'call_raw', function: { name: 'echo', arguments: 'not json' } }],
+              },
+            },
+          ],
+          usage: { total_tokens: 15, prompt_tokens: 10, completion_tokens: 5 },
+        }),
+      );
+      const echo = vi.fn(async (args: string) => `echo: ${args}`);
+
+      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
+        config: { functionToolCallbacks: { echo } },
+      });
+      const result = await provider.callApi('Echo something');
+
+      expect(echo.mock.calls[0][0]).toBe('not json');
+      expect(result.output).toBe('echo: not json');
+      expect(result.metadata?.toolCalls).toEqual([
+        {
+          id: 'call_raw',
+          name: 'echo',
+          input: 'not json',
+          output: 'echo: not json',
+          is_error: false,
+        },
+      ]);
+    });
+
+    it('records MCP tools and function callbacks from the same response in call order', async () => {
+      mockFetchWithCache.mockResolvedValue(
+        createMockFetchResponse({
+          choices: [
+            {
+              message: {
+                content: null,
+                tool_calls: [
+                  { id: 'call_mcp', function: { name: 'read_file', arguments: '{"path":"a.md"}' } },
+                  {
+                    id: 'call_cb',
+                    function: { name: 'get_weather', arguments: '{"city":"Paris"}' },
+                  },
+                ],
+              },
+            },
+          ],
+          usage: { total_tokens: 15, prompt_tokens: 10, completion_tokens: 5 },
+        }),
+      );
+
+      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
+        config: { functionToolCallbacks: { get_weather: async () => 'Paris: 14 C' } },
+      });
+      (provider as any).mcpClient = {
+        getAllTools: vi.fn().mockReturnValue([{ name: 'read_file' }]),
+        callTool: vi.fn().mockResolvedValue({ content: '# A' }),
+      };
+      const result = await provider.callApi('Read a.md and check the weather');
+
+      expect(result.metadata?.toolCalls).toMatchObject([
+        { id: 'call_mcp', name: 'read_file', input: { path: 'a.md' }, is_error: false },
+        { id: 'call_cb', name: 'get_weather', output: 'Paris: 14 C', is_error: false },
+      ]);
+    });
+
     it('should handle multiple function tool calls', async () => {
       const mockResponse = createMockFetchResponse({
         choices: [
