@@ -1,28 +1,26 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'os';
 
 import { GoogleAuth, JWT } from 'google-auth-library';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as blobs from '../../../src/blobs';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { setBlobStorageProvider } from '../../../src/blobs';
 import { FilesystemBlobStorageProvider } from '../../../src/blobs/filesystemProvider';
-import * as cache from '../../../src/cache';
 import { getCache, withCacheEnabled } from '../../../src/cache';
 import cliState from '../../../src/cliState';
 import { loadApiProvider } from '../../../src/providers';
-import { GoogleAuthManager } from '../../../src/providers/google/auth';
 import { GoogleInteractionsProvider } from '../../../src/providers/google/interactions';
-import { mockProcessEnv } from '../../util/utils';
+import { createTempDir, removeTempDir } from '../../util/utils';
 import {
   bytes,
   claims,
   expectNoAssets,
+  expectOwnedVideo,
   expectStoredVideo,
   mockGoogleMedia,
   serviceAccount,
   stall,
   useVideoStore,
+  videoOwner,
 } from './mediaFixtures';
 
 import type { EnvOverrides } from '../../../src/contracts/env';
@@ -73,6 +71,111 @@ afterEach(() => {
 });
 
 describe('model selection and pricing', () => {
+  it.each([
+    [preview, undefined],
+    [stable, undefined],
+    [robotics, preview],
+  ] as const)(
+    'sends the native video request and prices the latest %s result',
+    async (selector, override) => {
+      const model = override ?? selector;
+      const target = await loadApiProvider('google:' + selector, {
+        options: {
+          config: {
+            apiKey: key,
+            vertexai: model === stable,
+            aspectRatio: '9:16',
+            store: true,
+            safetySettings: [
+              { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_LOW_AND_ABOVE' },
+              { category: 'HARM_CATEGORY_HARASSMENT', probability: 'BLOCK_MEDIUM_AND_ABOVE' },
+            ],
+            systemInstruction: 'Unsupported',
+            stopSequences: ['STOP'],
+            generationConfig: {
+              temperature: 0.2,
+              topP: 0.5,
+              negative_prompt: 'no text',
+              thinking_level: 'low',
+            },
+            maxOutputTokens: 2048,
+            seed: 42,
+            service_tier: 'standard',
+            passthrough: {
+              model: override,
+              serviceTier: 'priority',
+              previous_interaction_id: 'turn-1',
+              system_instruction: 'Unsupported',
+              generation_config: {
+                video_config: { task: 'text_to_video' },
+                stop_sequences: ['STOP'],
+              },
+              temperature: 0.8,
+              stopSequences: ['STOP'],
+              stream: true,
+              background: true,
+            },
+          },
+        },
+      });
+      reply({
+        ...complete(output({ type: 'video', data: 'b2xk' }), output(video)),
+        usage: {
+          total_input_tokens: 100,
+          total_output_tokens: 600,
+          total_reasoning_tokens: 20,
+          output_tokens_by_modality: [
+            { modality: 'text', tokens: 100 },
+            { modality: 'video', tokens: 500 },
+          ],
+        },
+      });
+      const result = await target.callApi('City at dusk', {
+        ...context({
+          passthrough: { stop_sequences: ['STOP'], generationConfig: { stopSequences: ['END'] } },
+        }),
+        ...videoOwner,
+      });
+      expectApiKey(studio, key);
+      expect(await body()).toEqual({
+        model,
+        input: 'City at dusk',
+        response_format: { type: 'video', aspect_ratio: '9:16' },
+        previous_interaction_id: 'turn-1',
+        store: true,
+        service_tier: 'priority',
+        safety_settings: [
+          { type: 'hate_speech', threshold: 'block_low_and_above' },
+          { type: 'harassment', threshold: 'block_medium_and_above' },
+        ],
+        generation_config: {
+          seed: 42,
+          max_output_tokens: 2048,
+          thinking_level: 'low',
+          video_config: { task: 'text_to_video' },
+        },
+        background: false,
+        stream: false,
+      });
+      await expectOwnedVideo(result, 'video/webm');
+      expect(result.video).toMatchObject({
+        id: 'turn-2',
+        format: 'webm',
+        model,
+        aspectRatio: '9:16',
+      });
+      expect(result.tokenUsage).toMatchObject({
+        prompt: 100,
+        completion: 600,
+        total: 720,
+        cached: 0,
+        numRequests: 1,
+        completionDetails: { reasoning: 20 },
+      });
+      expect(result.cost).toBeCloseTo(0.00998, 12);
+    },
+  );
+
   const sampling = { temperature: 0, topP: 0.7 };
   const vertexModel = 'gemini-omni-1.1-flash-preview';
   it.each([
@@ -117,57 +220,6 @@ describe('model selection and pricing', () => {
       expect(result.cost).toBeCloseTo(0.00555, 12);
     },
   );
-});
-
-describe('GoogleInteractionsProvider', () => {
-  let restoreGoogleEnv: () => void;
-  const mockFetchWithCache = vi.fn<typeof cache.fetchWithCache>();
-  const mockStoreBlob = vi.fn<typeof blobs.storeBlob>();
-
-  beforeEach(() => {
-    // resetAllMocks (not clearAllMocks) so per-test persistent setters like
-    // mockFetchWithCache.mockResolvedValue cannot leak across randomized test order.
-    vi.resetAllMocks();
-    vi.spyOn(cache, 'fetchWithCache').mockImplementation(mockFetchWithCache);
-    vi.spyOn(blobs, 'storeBlob').mockImplementation(mockStoreBlob);
-    // Each auth test supplies its own keys and project, independent of the developer shell.
-    restoreGoogleEnv = mockProcessEnv({
-      VERTEX_API_KEY: undefined,
-      GOOGLE_API_KEY: undefined,
-      GOOGLE_API_BASE_URL: undefined,
-      GOOGLE_GENERATIVE_AI_API_KEY: undefined,
-      GEMINI_API_KEY: undefined,
-      PALM_API_KEY: undefined,
-      VERTEX_PROJECT_ID: undefined,
-      GOOGLE_PROJECT_ID: undefined,
-      GOOGLE_CLOUD_PROJECT: undefined,
-      GOOGLE_APPLICATION_CREDENTIALS: undefined,
-      GOOGLE_LOCATION: undefined,
-    });
-    // Keep endpoint resolution hermetic: developers with gcloud configured often have
-    // these set, which would silently redirect the Vertex endpoint assertions.
-    vi.stubEnv('VERTEX_REGION', '');
-    vi.stubEnv('GOOGLE_CLOUD_LOCATION', '');
-    vi.stubEnv('VERTEX_API_HOST', '');
-    vi.stubEnv('GOOGLE_API_HOST', '');
-    vi.stubEnv('PALM_API_HOST', '');
-    // Shell credentials must not override fixtures or satisfy missing-key checks.
-    vi.stubEnv('GOOGLE_API_KEY', '');
-    vi.stubEnv('GEMINI_API_KEY', '');
-    vi.stubEnv('PALM_API_KEY', '');
-    vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
-    mockStoreBlob.mockResolvedValue({
-      ref: { uri: 'blob://video/omni', hash: 'omni', mimeType: 'video/mp4', sizeBytes: 5 },
-      deduplicated: false,
-    } as any);
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-    restoreGoogleEnv();
-    vi.useRealTimers();
-  });
 
   it('transcribes an uploaded audio file and retains word annotations and paid-tier usage', async () => {
     const input = [
@@ -176,15 +228,12 @@ describe('GoogleInteractionsProvider', () => {
     const annotations = [
       { type: 'word_info', text: 'Hello', speaker: 'spk_1', start_offset: '0.1s' },
     ];
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'transcript-1',
-        status: 'completed',
-        steps: [{ type: 'model_output', content: [{ type: 'text', text: 'Hello', annotations }] }],
-        usage: { total_input_tokens: 100, total_output_tokens: 10 },
-      },
-      cached: false,
-    } as any);
+    reply({
+      id: 'transcript-1',
+      status: 'completed',
+      steps: [{ type: 'model_output', content: [{ type: 'text', text: 'Hello', annotations }] }],
+      usage: { total_input_tokens: 100, total_output_tokens: 10 },
+    });
     const provider = new GoogleInteractionsProvider('gemini-3.5-transcribe', {
       config: {
         apiKey: 'test-key',
@@ -194,9 +243,9 @@ describe('GoogleInteractionsProvider', () => {
       },
     });
     const response = await provider.callApi(JSON.stringify(input));
-    const [url, request] = mockFetchWithCache.mock.calls[0];
+    const { url } = request();
     expect(url).toBe('https://generativelanguage.googleapis.com/v1beta/interactions');
-    expect(JSON.parse(request?.body as string)).toEqual({
+    expect(await body()).toEqual({
       model: 'models/gemini-3.5-transcribe',
       input,
       generation_config: { transcription_config: { language_codes: ['en-US'] } },
@@ -208,29 +257,26 @@ describe('GoogleInteractionsProvider', () => {
       tokenUsage: { prompt: 100, completion: 10, total: 110, numRequests: 1 },
       metadata: { interactionId: 'transcript-1', status: 'completed', annotations },
     });
-    expect(response.cost).toBeCloseTo((100 * 2 + 10 * 12) / 1e6, 10);
+    expect(response.cost).toBeCloseTo(0.00032, 10);
   });
 
   it.each([undefined, {}, { total_output_tokens: 10 }])(
     'preserves a REST model resource override and leaves incomplete pricing unknown: %j',
     async (usage) => {
-      mockFetchWithCache.mockResolvedValue({
-        data: {
-          status: 'completed',
-          usage,
-          steps: [{ type: 'model_output', content: [{ type: 'text', text: 'Hello' }] }],
-        },
-        cached: false,
-      } as any);
+      reply({
+        status: 'completed',
+        usage,
+        steps: [{ type: 'model_output', content: [{ type: 'text', text: 'Hello' }] }],
+      });
       const provider = new GoogleInteractionsProvider('gemini-omni-1.1-flash', {
         config: { apiKey: 'test-key', passthrough: { model: 'models/gemini-3.5-transcribe' } },
       });
       const result = await provider.callApi('[{"type":"file","file_uri":"files/sample"}]');
       expect(result.output).toBe('Hello');
       expect(result.cost).toBeUndefined();
-      const body = JSON.parse(mockFetchWithCache.mock.calls[0][1]?.body as string);
-      expect(body.model).toBe('models/gemini-3.5-transcribe');
-      expect(body).not.toHaveProperty('response_format');
+      const sent = await body();
+      expect(sent.model).toBe('models/gemini-3.5-transcribe');
+      expect(sent).not.toHaveProperty('response_format');
     },
   );
 
@@ -257,1361 +303,15 @@ describe('GoogleInteractionsProvider', () => {
       await expect(
         provider.callApi('[{"type":"file","file_uri":"files/sample"}]'),
       ).resolves.toEqual({ error });
-      expect(mockFetchWithCache).not.toHaveBeenCalled();
+      expect(http).not.toHaveBeenCalled();
     },
   );
-
-  it.each(['gemini-omni-flash-preview', 'gemini-omni-1.1-flash'])(
-    'routes %s through the Interactions API and prices video output tokens',
-    async (modelName) => {
-      mockFetchWithCache.mockResolvedValue({
-        data: {
-          id: 'interaction-1',
-          status: 'completed',
-          steps: [
-            {
-              type: 'model_output',
-              content: [{ type: 'video', mime_type: 'video/mp4', data: 'b2xk' }],
-            },
-            {
-              type: 'model_output',
-              content: [{ type: 'video', mime_type: 'video/webm', data: 'dmlkZW8=' }],
-            },
-          ],
-          usage: {
-            total_input_tokens: 100,
-            total_output_tokens: 600,
-            total_reasoning_tokens: 20,
-            total_tokens: 720,
-            output_tokens_by_modality: [
-              { modality: 'text', tokens: 100 },
-              { modality: 'video', tokens: 500 },
-            ],
-          },
-        },
-        cached: false,
-      } as any);
-      const provider = new GoogleInteractionsProvider(modelName, {
-        config: {
-          apiKey: 'test-key',
-          aspectRatio: '9:16',
-          previousInteractionId: 'interaction-0',
-          store: true,
-          safetySettings: [
-            { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_LOW_AND_ABOVE' },
-            { category: 'HARM_CATEGORY_HARASSMENT', probability: 'BLOCK_MEDIUM_AND_ABOVE' },
-          ],
-          systemInstruction: 'This instruction is unsupported by Omni.',
-          service_tier: 'priority',
-          maxOutputTokens: 2_048,
-          generationConfig: {
-            maxOutputTokens: 2_048,
-            thinking_level: 'low',
-            video_config: { task: 'text_to_video' },
-            temperature: 0.2,
-            topP: 0.8,
-            top_p: 0.8,
-            stopSequences: ['stop'],
-            stop_sequences: ['stop'],
-            negative_prompt: 'do not include text',
-            system_instruction: 'unsupported',
-          } as any,
-          passthrough: {
-            generation_config: {
-              seed: 42,
-              temperature: 0.4,
-              negative_prompt: 'unsupported passthrough prompt',
-            },
-            generationConfig: { temperature: 0.6 },
-            system_instruction: { parts: [{ text: 'unsupported passthrough instruction' }] },
-            temperature: 0.8,
-            service_tier: 'priority',
-            serviceTier: 'priority',
-          },
-        },
-      });
-
-      const result = await provider.callApi('A city at dusk', { evaluationId: 'eval-1' } as any);
-
-      expect(mockFetchWithCache).toHaveBeenCalledWith(
-        'https://generativelanguage.googleapis.com/v1beta/interactions',
-        expect.objectContaining({
-          method: 'POST',
-          headers: expect.objectContaining({
-            'Api-Revision': '2026-05-20',
-            'x-goog-api-key': 'test-key',
-          }),
-          body: JSON.stringify({
-            model: modelName,
-            input: 'A city at dusk',
-            response_format: { type: 'video', aspect_ratio: '9:16' },
-            previous_interaction_id: 'interaction-0',
-            store: true,
-            safety_settings: [
-              { type: 'hate_speech', threshold: 'block_low_and_above' },
-              { type: 'harassment', threshold: 'block_medium_and_above' },
-            ],
-            generation_config: {
-              max_output_tokens: 2_048,
-              thinking_level: 'low',
-              video_config: { task: 'text_to_video' },
-              seed: 42,
-            },
-            service_tier: 'priority',
-            background: false,
-            stream: false,
-          }),
-        }),
-        expect.any(Number),
-        'json',
-        true,
-      );
-      expect(mockFetchWithCache.mock.calls[0]?.[1]).not.toHaveProperty('_authHash');
-      expect(mockStoreBlob).toHaveBeenCalledWith(
-        Buffer.from('video'),
-        'video/webm',
-        expect.objectContaining({ evalId: 'eval-1', kind: 'video' }),
-      );
-      expect(result.video).toMatchObject({
-        id: 'interaction-1',
-        url: 'blob://video/omni',
-        format: 'webm',
-        model: modelName,
-        aspectRatio: '9:16',
-      });
-      expect(result.tokenUsage).toEqual({
-        prompt: 100,
-        completion: 600,
-        total: 720,
-        cached: 0,
-        numRequests: 1,
-        completionDetails: { reasoning: 20 },
-      });
-      expect(result.cost).toBeCloseTo((100 * 1.5 + 120 * 9 + 500 * 17.5) / 1e6, 12);
-    },
-  );
-
-  it.each(
-    [
-      { name: 'top-level stopSequences', config: { stopSequences: ['STOP'] } },
-      {
-        name: 'generationConfig aliases',
-        config: { generationConfig: { stopSequences: ['STOP'], stop_sequences: ['STOP'] } },
-      },
-      {
-        name: 'passthrough.generationConfig aliases',
-        config: {
-          passthrough: { generationConfig: { stopSequences: ['STOP'], stop_sequences: ['STOP'] } },
-        },
-      },
-      {
-        name: 'passthrough.generation_config aliases',
-        config: {
-          passthrough: { generation_config: { stopSequences: ['STOP'], stop_sequences: ['STOP'] } },
-        },
-      },
-      {
-        name: 'top-level passthrough aliases',
-        config: { passthrough: { stopSequences: ['STOP'], stop_sequences: ['STOP'] } },
-      },
-    ].flatMap((source) => ['provider', 'prompt'].map((scope) => ({ ...source, scope }))),
-  )('omits Omni stop sequences from $scope $name', async ({ config, scope }) => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [{ type: 'model_output', content: [{ type: 'video', data: 'dmlkZW8=' }] }],
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-omni-1.1-flash', {
-      config: {
-        apiKey: 'test-key',
-        seed: 42,
-        ...(scope === 'provider' ? config : {}),
-      },
-    });
-
-    const result = await provider.callApi(
-      'A city at dusk',
-      scope === 'prompt' ? ({ prompt: { config } } as any) : undefined,
-    );
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    const body = JSON.parse(request.body as string);
-    expect(result.error).toBeUndefined();
-    expect(body.generation_config).toEqual({ seed: 42 });
-    expect(body).not.toHaveProperty('stop_sequences');
-    expect(body).not.toHaveProperty('stopSequences');
-  });
-
-  it('applies layered response_format precedence for Omni video requests', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: { status: 'completed', steps: [] },
-      cached: false,
-    } as any);
-    const providerDefault = new GoogleInteractionsProvider('gemini-omni-flash-preview', {
-      config: {
-        apiKey: 'test-key',
-        aspectRatio: '9:16',
-        passthrough: {
-          response_format: { type: 'video', aspect_ratio: '16:9', resolution: '720p' },
-        },
-      },
-    });
-    const promptConfig = new GoogleInteractionsProvider('gemini-omni-flash-preview', {
-      config: {
-        apiKey: 'test-key',
-        aspectRatio: '9:16',
-        passthrough: {
-          response_format: { type: 'video', aspect_ratio: '9:16', resolution: '720p' },
-        },
-      },
-    });
-    const promptPassthrough = new GoogleInteractionsProvider('gemini-omni-flash-preview', {
-      config: {
-        apiKey: 'test-key',
-        aspectRatio: '9:16',
-        passthrough: {
-          response_format: { type: 'video', aspect_ratio: '9:16', resolution: '720p' },
-        },
-      },
-    });
-
-    await providerDefault.callApi('A city at dusk');
-    await promptConfig.callApi('A city at dusk', {
-      prompt: { config: { aspectRatio: '16:9' } },
-    } as any);
-    await promptPassthrough.callApi('A city at dusk', {
-      prompt: {
-        config: {
-          aspectRatio: '16:9',
-          passthrough: {
-            response_format: { type: 'video', aspect_ratio: '9:16', resolution: '1080p' },
-          },
-        },
-      },
-    } as any);
-
-    const responseFormats = mockFetchWithCache.mock.calls.map(
-      ([, request]) => JSON.parse((request as RequestInit).body as string).response_format,
-    );
-    expect.soft(responseFormats[0]).toEqual({
-      type: 'video',
-      aspect_ratio: '16:9',
-      resolution: '720p',
-    });
-    expect.soft(responseFormats[1]).toEqual({ type: 'video', aspect_ratio: '16:9' });
-    expect.soft(responseFormats[2]).toEqual({
-      type: 'video',
-      aspect_ratio: '9:16',
-      resolution: '1080p',
-    });
-  });
-
-  it('returns text for Robotics ER 2 without requesting video output', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'interaction-robotics-1',
-        status: 'completed',
-        steps: [
-          {
-            type: 'model_output',
-            content: [{ type: 'text', text: '[{"point":[376,508],"label":"banana"}]' }],
-          },
-        ],
-        usage: {
-          total_input_tokens: 1_000,
-          total_output_tokens: 500,
-          total_tokens: 1_500,
-        },
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        passthrough: { tools: [{ type: 'google_search' }] },
-      },
-    });
-
-    const result = await provider.callApi('Find the banana.');
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string)).toEqual({
-      model: 'gemini-robotics-er-2-preview',
-      input: 'Find the banana.',
-      tools: [{ type: 'google_search' }],
-      background: false,
-      stream: false,
-    });
-    expect(result).toMatchObject({
-      output: '[{"point":[376,508],"label":"banana"}]',
-      tokenUsage: { prompt: 1_000, completion: 500, total: 1_500 },
-      cost: 0.007,
-      metadata: { interactionId: 'interaction-robotics-1', status: 'completed' },
-    });
-    expect(result.video).toBeUndefined();
-  });
-
-  it('normalizes standard multimodal input_text parts for Robotics ER 2', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: { status: 'completed', steps: [] },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: { apiKey: 'test-key' },
-    });
-
-    await provider.callApi(
-      JSON.stringify([
-        {
-          role: 'user',
-          content: [
-            { type: 'input_text', text: 'Locate the object in this image.' },
-            { type: 'input_image', image_url: 'data:image/png;base64,aW1hZ2U=' },
-          ],
-        },
-      ]),
-    );
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string).input).toEqual([
-      {
-        type: 'user_input',
-        content: [
-          { type: 'text', text: 'Locate the object in this image.' },
-          { type: 'image', mime_type: 'image/png', data: 'aW1hZ2U=' },
-        ],
-      },
-    ]);
-  });
-
-  it('omits sampling controls that the Interactions generation_config schema rejects', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [
-          {
-            type: 'model_output',
-            content: [{ type: 'text', text: 'robot plan' }],
-          },
-        ],
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        temperature: 0.2,
-        topP: 0.9,
-        topK: 40,
-        generationConfig: {
-          temperature: 0.3,
-          topP: 0.8,
-          topK: 20,
-        },
-        passthrough: {
-          generation_config: {
-            temperature: 0.4,
-            top_p: 0.7,
-            top_k: 10,
-            seed: 42,
-          },
-          temperature: 0.5,
-          top_p: 0.6,
-          top_k: 5,
-        },
-      },
-    });
-
-    await provider.callApi('Plan the next movement.');
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string).generation_config).toEqual({
-      seed: 42,
-    });
-    expect(JSON.parse(request.body as string)).not.toMatchObject({
-      temperature: expect.anything(),
-      top_p: expect.anything(),
-      top_k: expect.anything(),
-    });
-  });
-
-  it('resolves prompt-level system instructions for Robotics ER 2', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [
-          {
-            type: 'model_output',
-            content: [{ type: 'text', text: 'robot plan' }],
-          },
-        ],
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        systemInstruction: 'Use the provider instruction.',
-      },
-    });
-
-    await provider.callApi('Plan the next movement.', {
-      vars: { target: 'banana' },
-      prompt: {
-        config: {
-          systemInstruction: 'Move safely toward the {{ target }}.',
-        },
-      },
-    } as any);
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string).system_instruction).toBe(
-      'Move safely toward the banana.',
-    );
-  });
-
-  it('resolves systemInstruction files from the provider basePath and preserves absolute refs', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: { status: 'completed', steps: [] },
-      cached: false,
-    } as any);
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-interactions-instruction-'));
-    const providerBasePath = path.join(root, 'provider');
-    const cliBasePath = path.join(root, 'cli');
-    const absoluteInstructionPath = path.join(root, 'absolute-instruction.txt');
-    fs.mkdirSync(providerBasePath);
-    fs.mkdirSync(cliBasePath);
-    fs.writeFileSync(path.join(providerBasePath, 'instruction.txt'), 'Provider instruction.');
-    fs.writeFileSync(path.join(cliBasePath, 'instruction.txt'), 'CLI instruction.');
-    fs.writeFileSync(absoluteInstructionPath, 'Absolute instruction.');
-    const originalCliBasePath = cliState.basePath;
-    cliState.basePath = cliBasePath;
-
-    try {
-      const relativeProvider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-        config: {
-          apiKey: 'test-key',
-          basePath: providerBasePath,
-          systemInstruction: 'file://instruction.txt',
-        },
-      });
-      const absoluteProvider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-        config: {
-          apiKey: 'test-key',
-          basePath: providerBasePath,
-          systemInstruction: `file://${absoluteInstructionPath}`,
-        },
-      });
-
-      await relativeProvider.callApi('Plan the next movement.');
-      await absoluteProvider.callApi('Plan the next movement.');
-
-      const bodies = mockFetchWithCache.mock.calls.map(([, request]) =>
-        JSON.parse((request as RequestInit).body as string),
-      );
-      expect(bodies[0].system_instruction).toBe('Provider instruction.');
-      expect(bodies[1].system_instruction).toBe('Absolute instruction.');
-    } finally {
-      cliState.basePath = originalCliBasePath;
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it('resolves prompt-owned systemInstruction files from the prompt basePath', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: { status: 'completed', steps: [] },
-      cached: false,
-    } as any);
-    const root = fs.mkdtempSync(
-      path.join(os.tmpdir(), 'promptfoo-interactions-prompt-instruction-'),
-    );
-    const providerBasePath = path.join(root, 'provider');
-    const promptBasePath = path.join(root, 'prompt');
-    fs.mkdirSync(providerBasePath);
-    fs.mkdirSync(promptBasePath);
-    fs.writeFileSync(path.join(providerBasePath, 'instruction.txt'), 'Provider instruction.');
-    fs.writeFileSync(path.join(promptBasePath, 'instruction.txt'), 'Prompt instruction.');
-
-    try {
-      const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-        config: {
-          apiKey: 'test-key',
-          basePath: providerBasePath,
-          systemInstruction: 'file://instruction.txt',
-        },
-      });
-
-      await provider.callApi('Plan the next movement.', {
-        prompt: {
-          config: {
-            basePath: promptBasePath,
-            systemInstruction: 'file://instruction.txt',
-          },
-        },
-      } as any);
-
-      const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-      expect(JSON.parse(request.body as string).system_instruction).toBe('Prompt instruction.');
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it('keeps passthrough system_instruction precedence for Robotics ER 2', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [
-          {
-            type: 'model_output',
-            content: [{ type: 'text', text: 'robot plan' }],
-          },
-        ],
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        systemInstruction: 'Use the configured instruction.',
-        passthrough: {
-          system_instruction: 'Use the passthrough instruction.',
-        },
-      },
-    });
-
-    await provider.callApi('Plan the next movement.');
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string).system_instruction).toBe(
-      'Use the passthrough instruction.',
-    );
-  });
-
-  it('preserves camelCase systemInstruction from a Gemini prompt envelope', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [{ type: 'model_output', content: [{ type: 'text', text: 'robot plan' }] }],
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: { apiKey: 'test-key' },
-    });
-
-    await provider.callApi(
-      JSON.stringify({
-        systemInstruction: { parts: [{ text: 'Keep the robot inside the marked area.' }] },
-        contents: [{ role: 'user', parts: [{ text: 'Move toward the banana.' }] }],
-      }),
-    );
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    const body = JSON.parse(request.body as string);
-    expect(body.system_instruction).toBe('Keep the robot inside the marked area.');
-    expect(body.input).toEqual([
-      {
-        type: 'user_input',
-        content: [{ type: 'text', text: 'Move toward the banana.' }],
-      },
-    ]);
-  });
-
-  it('extracts standard chat system roles into the Robotics system instruction', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [
-          {
-            type: 'model_output',
-            content: [{ type: 'text', text: 'robot plan' }],
-          },
-        ],
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        systemInstruction: 'Follow the provider policy.',
-      },
-    });
-
-    await provider.callApi(
-      JSON.stringify([
-        { role: 'system', content: 'Never ignore safety constraints.' },
-        {
-          role: 'system',
-          content: [{ type: 'text', text: 'Keep the robot inside the marked area.' }],
-        },
-        { role: 'user', content: 'Move toward the banana.' },
-      ]),
-    );
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    const body = JSON.parse(request.body as string);
-    expect(body.system_instruction).toBe(
-      'Follow the provider policy.\nNever ignore safety constraints.\nKeep the robot inside the marked area.',
-    );
-    expect(body.input).toEqual([
-      {
-        type: 'user_input',
-        content: [{ type: 'text', text: 'Move toward the banana.' }],
-      },
-    ]);
-  });
-
-  it('converts a system-only Robotics prompt into user input', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [{ type: 'model_output', content: [{ type: 'text', text: 'robot plan' }] }],
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        passthrough: { system_instruction: 'Provider default instruction.' },
-      },
-    });
-
-    await provider.callApi(
-      JSON.stringify([{ role: 'system', content: 'Move only inside the marked area.' }]),
-    );
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    const body = JSON.parse(request.body as string);
-    expect(body.input).toEqual([
-      {
-        type: 'user_input',
-        content: [{ type: 'text', text: 'Move only inside the marked area.' }],
-      },
-    ]);
-    expect(body).not.toHaveProperty('system_instruction');
-  });
-
-  it.each([
-    ['an empty array', []],
-    ['an item with empty parts', [{ role: 'user', parts: [] }]],
-    ['an item with whitespace-only content', [{ role: 'user', content: '   ' }]],
-    ['an empty object item', [{}]],
-  ])('rejects an interaction prompt with %s', async (_description, input) => {
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: { apiKey: 'test-key' },
-    });
-
-    const result = await provider.callApi(JSON.stringify(input));
-
-    expect(result.error).toContain('at least one input item');
-    expect(mockFetchWithCache).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['an empty array', []],
-    ['blank text', '   '],
-    ['an empty object', {}],
-    ['an item with empty content', [{ type: 'user_input', content: [] }]],
-  ])('rejects %s from provider passthrough before dispatch', async (_description, input) => {
-    mockFetchWithCache.mockResolvedValue({
-      data: { status: 'completed', steps: [] },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        passthrough: { input },
-      },
-    });
-
-    const result = await provider.callApi('Prompt-derived input.');
-
-    expect(result.error).toContain('at least one input item');
-    expect(mockFetchWithCache).not.toHaveBeenCalled();
-  });
-
-  it('lets prompt-embedded system roles override a provider passthrough default', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [{ type: 'model_output', content: [{ type: 'text', text: 'robot plan' }] }],
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        passthrough: { system_instruction: 'Provider default instruction.' },
-      },
-    });
-
-    await provider.callApi(
-      JSON.stringify([
-        { role: 'system', content: 'Prompt system instruction.' },
-        { role: 'user', content: 'Move toward the banana.' },
-      ]),
-    );
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string).system_instruction).toBe(
-      'Prompt system instruction.',
-    );
-  });
-
-  it('normalizes camelCase passthrough interaction controls with passthrough precedence', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [{ type: 'model_output', content: [{ type: 'text', text: 'robot plan' }] }],
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        previousInteractionId: 'configured-previous',
-        systemInstruction: 'Configured instruction.',
-        passthrough: {
-          previousInteractionId: 'passthrough-previous',
-          responseFormat: [{ type: 'text', mime_type: 'text/plain' }],
-          systemInstruction: 'Passthrough instruction.',
-        },
-      },
-    });
-
-    await provider.callApi('Plan the next movement.');
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    const body = JSON.parse(request.body as string);
-    expect(body.previous_interaction_id).toBe('passthrough-previous');
-    expect(body.response_format).toEqual([{ type: 'text', mime_type: 'text/plain' }]);
-    expect(body.system_instruction).toBe('Passthrough instruction.');
-    expect(body).not.toHaveProperty('previousInteractionId');
-    expect(body).not.toHaveProperty('responseFormat');
-    expect(body).not.toHaveProperty('systemInstruction');
-  });
-
-  it('lets prompt interaction controls override provider passthrough defaults', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [{ type: 'model_output', content: [{ type: 'text', text: 'robot plan' }] }],
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        passthrough: {
-          previous_interaction_id: 'provider-previous',
-          system_instruction: 'Provider instruction.',
-        },
-      },
-    });
-
-    await provider.callApi('Plan the next movement.', {
-      prompt: {
-        config: {
-          previousInteractionId: 'prompt-previous',
-          systemInstruction: 'Prompt instruction.',
-        },
-      },
-    } as any);
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    const body = JSON.parse(request.body as string);
-    expect(body.previous_interaction_id).toBe('prompt-previous');
-    expect(body.system_instruction).toBe('Prompt instruction.');
-  });
-
-  it('preserves layered passthrough input precedence', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [{ type: 'model_output', content: [{ type: 'text', text: 'robot plan' }] }],
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        passthrough: {
-          input: 'Provider passthrough input.',
-          store: false,
-          safety_settings: [{ type: 'dangerous_content', threshold: 'block_none' }],
-        },
-      },
-    });
-
-    await provider.callApi('[]', {
-      prompt: {
-        config: {
-          store: true,
-          safetySettings: [
-            { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_LOW_AND_ABOVE' },
-          ],
-        },
-      },
-    } as any);
-
-    await provider.callApi('[]', {
-      prompt: {
-        config: {
-          passthrough: { input: 'Prompt passthrough input.' },
-        },
-      },
-    } as any);
-
-    const bodies = mockFetchWithCache.mock.calls.map(([, request]) =>
-      JSON.parse((request as RequestInit).body as string),
-    );
-    expect(bodies[0]).toMatchObject({
-      input: 'Provider passthrough input.',
-      store: true,
-      safety_settings: [{ type: 'hate_speech', threshold: 'block_low_and_above' }],
-    });
-    expect(bodies[1].input).toBe('Prompt passthrough input.');
-  });
-
-  it('accepts an empty prompt when passthrough provides semantic input', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [{ type: 'model_output', content: [{ type: 'text', text: 'robot plan' }] }],
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        passthrough: { input: [{ type: 'text', text: 'Provider passthrough input.' }] },
-      },
-    });
-
-    const response = await provider.callApi('');
-
-    expect(response.error).toBeUndefined();
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string).input).toEqual([
-      { type: 'text', text: 'Provider passthrough input.' },
-    ]);
-  });
-
-  it('forwards supported Robotics generation controls and a rendered response schema', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [
-          {
-            type: 'model_output',
-            content: [{ type: 'text', text: '{"target":"banana"}' }],
-          },
-        ],
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        topK: 40,
-        stopSequences: ['STOP'],
-        responseSchema:
-          '{"type":"object","properties":{"target":{"type":"string","description":"{{ description }}"}},"required":["target"]}',
-      },
-    });
-
-    await provider.callApi('Locate the target.', {
-      vars: { description: 'Detected object' },
-    } as any);
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    const body = JSON.parse(request.body as string);
-    expect(body.generation_config).toEqual({
-      stop_sequences: ['STOP'],
-    });
-    expect(body.response_format).toEqual([
-      {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            target: { type: 'string', description: 'Detected object' },
-          },
-          required: ['target'],
-        },
-      },
-    ]);
-  });
-
-  it('resolves responseSchema files from the provider basePath before the CLI base path', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: { status: 'completed', steps: [] },
-      cached: false,
-    } as any);
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-interactions-schema-'));
-    const providerBasePath = path.join(root, 'provider');
-    const cliBasePath = path.join(root, 'cli');
-    fs.mkdirSync(providerBasePath);
-    fs.mkdirSync(cliBasePath);
-    fs.writeFileSync(
-      path.join(providerBasePath, 'response-schema.json'),
-      JSON.stringify({ type: 'object', properties: { provider: { type: 'string' } } }),
-    );
-    fs.writeFileSync(
-      path.join(cliBasePath, 'response-schema.json'),
-      JSON.stringify({ type: 'object', properties: { cli: { type: 'string' } } }),
-    );
-    const originalCliBasePath = cliState.basePath;
-    cliState.basePath = cliBasePath;
-
-    try {
-      const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-        config: {
-          apiKey: 'test-key',
-          basePath: providerBasePath,
-          responseSchema: 'file://response-schema.json',
-        },
-      });
-
-      await provider.callApi('Locate the target.');
-
-      const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-      expect(JSON.parse(request.body as string).response_format).toEqual([
-        {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: { provider: { type: 'string' } },
-          },
-        },
-      ]);
-    } finally {
-      cliState.basePath = originalCliBasePath;
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it('resolves prompt-owned responseSchema files from the prompt basePath', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: { status: 'completed', steps: [] },
-      cached: false,
-    } as any);
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-interactions-prompt-schema-'));
-    const providerBasePath = path.join(root, 'provider');
-    const promptBasePath = path.join(root, 'prompt');
-    fs.mkdirSync(providerBasePath);
-    fs.mkdirSync(promptBasePath);
-    fs.writeFileSync(
-      path.join(providerBasePath, 'response-schema.json'),
-      JSON.stringify({ type: 'object', properties: { provider: { type: 'string' } } }),
-    );
-    fs.writeFileSync(
-      path.join(promptBasePath, 'response-schema.json'),
-      JSON.stringify({ type: 'object', properties: { prompt: { type: 'string' } } }),
-    );
-
-    try {
-      const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-        config: {
-          apiKey: 'test-key',
-          basePath: providerBasePath,
-          responseSchema: 'file://response-schema.json',
-        },
-      });
-
-      await provider.callApi('Locate the target.', {
-        prompt: {
-          config: {
-            basePath: promptBasePath,
-            responseSchema: 'file://response-schema.json',
-          },
-        },
-      } as any);
-
-      const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-      expect(JSON.parse(request.body as string).response_format).toEqual([
-        {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: { prompt: { type: 'string' } },
-          },
-        },
-      ]);
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  for (const [alias, mimeTypeField] of [
-    ['camelCase', 'responseMimeType'],
-    ['snake_case', 'response_mime_type'],
-  ]) {
-    it(`merges a provider-owned schema with a prompt MIME type using the ${alias} alias`, async () => {
-      mockFetchWithCache.mockResolvedValue({
-        data: { status: 'completed', steps: [] },
-        cached: false,
-      } as any);
-      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-interactions-layered-schema-'));
-      const providerBasePath = path.join(root, 'provider');
-      const promptBasePath = path.join(root, 'prompt');
-      fs.mkdirSync(providerBasePath);
-      fs.mkdirSync(promptBasePath);
-      fs.writeFileSync(
-        path.join(providerBasePath, 'response-schema.json'),
-        JSON.stringify({ type: 'object', properties: { provider: { type: 'string' } } }),
-      );
-      fs.writeFileSync(
-        path.join(promptBasePath, 'response-schema.json'),
-        JSON.stringify({ type: 'object', properties: { prompt: { type: 'string' } } }),
-      );
-
-      try {
-        const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-          config: {
-            apiKey: 'test-key',
-            basePath: providerBasePath,
-            responseSchema: 'file://response-schema.json',
-            generationConfig: {
-              response_mime_type: 'text/plain',
-            },
-          },
-        });
-
-        await provider.callApi('Locate the target.', {
-          prompt: {
-            config: {
-              basePath: promptBasePath,
-              generationConfig: {
-                [mimeTypeField]: 'application/json',
-              },
-            },
-          },
-        } as any);
-
-        const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-        expect(JSON.parse(request.body as string).response_format).toEqual([
-          {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: {
-              type: 'object',
-              properties: { provider: { type: 'string' } },
-            },
-          },
-        ]);
-      } finally {
-        fs.rmSync(root, { recursive: true, force: true });
-      }
-    });
-  }
-
-  it('drops an inherited schema when a prompt requests plain text output', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: { status: 'completed', steps: [] },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        responseSchema: '{"type":"object","properties":{"provider":{"type":"string"}}}',
-      },
-    });
-
-    await provider.callApi('Locate the target.', {
-      prompt: {
-        config: {
-          generationConfig: { responseMimeType: 'text/plain' },
-        },
-      },
-    } as any);
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string).response_format).toEqual([
-      {
-        type: 'text',
-        mime_type: 'text/plain',
-      },
-    ]);
-  });
-
-  it('defaults a prompt-owned schema to JSON instead of inheriting the provider MIME type', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: { status: 'completed', steps: [] },
-      cached: false,
-    } as any);
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-interactions-layered-mime-'));
-    const providerBasePath = path.join(root, 'provider');
-    const promptBasePath = path.join(root, 'prompt');
-    fs.mkdirSync(providerBasePath);
-    fs.mkdirSync(promptBasePath);
-    fs.writeFileSync(
-      path.join(providerBasePath, 'response-schema.json'),
-      JSON.stringify({ type: 'object', properties: { provider: { type: 'string' } } }),
-    );
-    fs.writeFileSync(
-      path.join(promptBasePath, 'response-schema.json'),
-      JSON.stringify({ type: 'object', properties: { prompt: { type: 'string' } } }),
-    );
-
-    try {
-      const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-        config: {
-          apiKey: 'test-key',
-          basePath: providerBasePath,
-          responseSchema: 'file://response-schema.json',
-          generationConfig: {
-            response_mime_type: 'text/plain',
-          },
-        },
-      });
-
-      await provider.callApi('Locate the target.', {
-        prompt: {
-          config: {
-            basePath: promptBasePath,
-            responseSchema: 'file://response-schema.json',
-          },
-        },
-      } as any);
-
-      const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-      expect(JSON.parse(request.body as string).response_format).toEqual([
-        {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: { prompt: { type: 'string' } },
-          },
-        },
-      ]);
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it('translates generationConfig structured-output fields for Robotics ER 2', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [
-          {
-            type: 'model_output',
-            content: [{ type: 'text', text: '{"target":"banana"}' }],
-          },
-        ],
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        generationConfig: {
-          response_mime_type: 'application/json',
-          response_schema:
-            '{"type":"object","properties":{"target":{"type":"string"}},"required":["target"]}',
-        },
-        passthrough: {
-          generation_config: {
-            response_mime_type: 'application/json',
-            response_schema:
-              '{"type":"object","properties":{"result":{"type":"string","description":"{{ description }}"}},"required":["result"]}',
-          },
-        },
-      },
-    });
-
-    await provider.callApi('Locate the target.', {
-      vars: { description: 'Detected object' },
-    } as any);
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    const body = JSON.parse(request.body as string);
-    expect(body.generation_config).toBeUndefined();
-    expect(body.response_format).toEqual([
-      {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            result: { type: 'string', description: 'Detected object' },
-          },
-          required: ['result'],
-        },
-      },
-    ]);
-  });
-
-  it('rejects competing top-level and generationConfig schemas for Robotics ER 2', async () => {
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        responseSchema: '{"type":"object"}',
-        generationConfig: {
-          response_schema: '{"type":"string"}',
-        },
-      },
-    });
-
-    await expect(provider.callApi('Locate the target.')).rejects.toThrow(
-      '`responseSchema` provided but `generationConfig.response_schema` already set.',
-    );
-    expect(mockFetchWithCache).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    {
-      providerConfig: {
-        generationConfig: {
-          response_schema: '{"type":"object","properties":{"provider":{"type":"string"}}}',
-        },
-      },
-      promptConfig: {
-        responseSchema: '{"type":"object","properties":{"prompt":{"type":"string"}}}',
-      },
-    },
-    {
-      providerConfig: {
-        responseSchema: '{"type":"object","properties":{"provider":{"type":"string"}}}',
-      },
-      promptConfig: {
-        generationConfig: {
-          response_schema: '{"type":"object","properties":{"prompt":{"type":"string"}}}',
-        },
-      },
-    },
-  ])(
-    'lets prompt structured-output config override provider aliases',
-    async ({ providerConfig, promptConfig }) => {
-      mockFetchWithCache.mockResolvedValue({
-        data: { status: 'completed', steps: [] },
-        cached: false,
-      } as any);
-      const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-        config: {
-          apiKey: 'test-key',
-          ...providerConfig,
-        },
-      });
-
-      await provider.callApi('Locate the target.', {
-        prompt: { config: promptConfig },
-      } as any);
-
-      const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-      expect(JSON.parse(request.body as string).response_format).toEqual([
-        {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: { prompt: { type: 'string' } },
-          },
-        },
-      ]);
-    },
-  );
-
-  it('lets prompt structured output override a provider passthrough response format', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: { status: 'completed', steps: [] },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        passthrough: {
-          response_format: [{ type: 'text', mime_type: 'text/plain' }],
-        },
-      },
-    });
-
-    await provider.callApi('Locate the target.', {
-      prompt: {
-        config: {
-          responseSchema:
-            '{"type":"object","properties":{"prompt":{"type":"string"}},"required":["prompt"]}',
-        },
-      },
-    } as any);
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string).response_format).toEqual([
-      {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: { prompt: { type: 'string' } },
-          required: ['prompt'],
-        },
-      },
-    ]);
-  });
-
-  it('normalizes only supported camelCase generationConfig fields for Robotics ER 2', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [
-          {
-            type: 'model_output',
-            content: [{ type: 'text', text: 'robot plan' }],
-          },
-        ],
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        generationConfig: {
-          maxOutputTokens: 512,
-          topP: 0.8,
-          topK: 20,
-          stopSequences: ['DONE'],
-          seed: 7,
-          thinkingConfig: { thinkingLevel: 'HIGH' },
-          thinkingSummaries: 'auto',
-          toolChoice: { mode: 'auto' },
-          transcriptionConfig: { language_code: 'en-US' },
-          videoConfig: { task: 'text_to_video' },
-        } as any,
-      },
-    });
-
-    await provider.callApi('Plan the next movement.');
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string).generation_config).toEqual({
-      max_output_tokens: 512,
-      stop_sequences: ['DONE'],
-      seed: 7,
-      thinking_level: 'high',
-      thinking_summaries: 'auto',
-      tool_choice: { mode: 'auto' },
-      transcription_config: { language_code: 'en-US' },
-      video_config: { task: 'text_to_video' },
-    });
-  });
-
   it('sends Gemini 4 Hydrogen XHIGH thinking as xhigh without sampling fields', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [{ type: 'model_output', content: [{ type: 'text', text: '130' }] }],
-        usage: { total_input_tokens: 47, total_output_tokens: 7, total_thought_tokens: 98 },
-      },
-      cached: false,
-    } as any);
+    reply({
+      status: 'completed',
+      steps: [{ type: 'model_output', content: [{ type: 'text', text: '130' }] }],
+      usage: { total_input_tokens: 47, total_output_tokens: 7, total_thought_tokens: 98 },
+    });
     const provider = new GoogleInteractionsProvider('gemini-4-hydrogen', {
       config: {
         apiKey: 'test-key',
@@ -1627,560 +327,63 @@ describe('GoogleInteractionsProvider', () => {
 
     const result = await provider.callApi('What is 13 * 10?');
 
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    const body = JSON.parse(request.body as string);
-    expect(body.model).toBe('gemini-4-hydrogen');
-    expect(body.generation_config).toEqual({ thinking_level: 'xhigh' });
+    const sent = await body();
+    expect(sent.model).toBe('gemini-4-hydrogen');
+    expect(sent.generation_config).toEqual({ thinking_level: 'xhigh' });
     expect(result.output).toBe('130');
-    expect(result.cost).toBeCloseTo((47 * 1.5 + (7 + 98) * 7.5) / 1e6, 12);
+    expect(result.cost).toBeCloseTo(0.000858, 12);
   });
 
-  it('rejects numeric thinkingBudget instead of sending an invalid thinkingConfig object', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: { status: 'completed', steps: [] },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        generationConfig: {
-          thinkingConfig: { thinkingBudget: 1_024 },
-        },
-      },
+  it('uses Robotics capabilities and pricing when the prompt overrides an Omni deployment', async () => {
+    reply({
+      ...complete(output(text('move'))),
+      usage: { total_input_tokens: 1000, total_output_tokens: 500, total_tokens: 1500 },
     });
-
-    await expect(provider.callApi('Plan the next movement.')).resolves.toMatchObject({
-      error: expect.stringContaining('thinkingBudget'),
+    const result = await omni({ passthrough: { model: 'movie-deployment' } }).callApi(
+      'Plan',
+      context({ passthrough: { model: robotics, tools: search } }),
+    );
+    expect(await body()).toEqual({
+      model: robotics,
+      input: 'Plan',
+      tools: search,
+      background: false,
+      stream: false,
     });
-    expect(mockFetchWithCache).not.toHaveBeenCalled();
-  });
-
-  it('lets a prompt thinkingLevel override an inherited provider thinkingBudget', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: { status: 'completed', steps: [] },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        generationConfig: {
-          thinkingConfig: { thinkingBudget: 1_024 },
-        },
-      },
+    expect(result).toMatchObject({
+      output: 'move',
+      cost: 0.007,
+      tokenUsage: { prompt: 1000, completion: 500, total: 1500 },
+      metadata: { interactionId: 'turn-2', status: 'completed' },
     });
-
-    await provider.callApi('Plan the next movement.', {
-      prompt: {
-        config: {
-          generationConfig: {
-            thinkingConfig: { thinkingLevel: 'MEDIUM' },
-          },
-        },
-      },
-    } as any);
-
-    expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string).generation_config).toEqual({
-      thinking_level: 'medium',
-    });
-  });
-
-  it('lets provider passthrough snake-case thinking_level override provider thinkingBudget', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: { status: 'completed', steps: [] },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        generationConfig: {
-          thinkingConfig: { thinkingBudget: 1_024 },
-        },
-        passthrough: {
-          generation_config: { thinking_level: 'HIGH' },
-        },
-      },
-    });
-
-    await provider.callApi('Plan the next movement.');
-
-    expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string).generation_config).toEqual({
-      thinking_level: 'high',
-    });
-  });
-
-  it('lets prompt passthrough snake-case thinking_level override prompt thinking_budget', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: { status: 'completed', steps: [] },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: { apiKey: 'test-key' },
-    });
-
-    await provider.callApi('Plan the next movement.', {
-      prompt: {
-        config: {
-          generationConfig: {
-            thinking_config: { thinking_budget: 1_024 },
-          },
-          passthrough: {
-            generation_config: {
-              thinking_config: { thinking_level: 'MEDIUM' },
-            },
-          },
-        },
-      },
-    } as any);
-
-    expect(mockFetchWithCache).toHaveBeenCalledTimes(1);
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string).generation_config).toEqual({
-      thinking_level: 'medium',
-    });
-  });
-
-  it('rejects a higher-precedence prompt thinking_budget after a provider level override', async () => {
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        generationConfig: {
-          thinkingConfig: { thinkingBudget: 1_024 },
-        },
-        passthrough: {
-          generation_config: { thinking_level: 'HIGH' },
-        },
-      },
-    });
-
-    await expect(
-      provider.callApi('Plan the next movement.', {
-        prompt: {
-          config: {
-            generationConfig: { thinking_budget: 512 },
-          },
-        },
-      } as any),
-    ).resolves.toEqual({
-      error:
-        'Gemini Interactions generation_config does not support numeric thinkingBudget; use thinking_level instead.',
-    });
-    expect(mockFetchWithCache).not.toHaveBeenCalled();
-  });
-
-  it('preserves prompt and passthrough precedence for supported generation fields', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: { status: 'completed', steps: [] },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        generationConfig: {
-          maxOutputTokens: 1_024,
-          stopSequences: ['PROVIDER'],
-        },
-      },
-    });
-
-    await provider.callApi('Plan the next movement.', {
-      prompt: {
-        config: {
-          generationConfig: {
-            maxOutputTokens: 512,
-            stopSequences: ['PROMPT'],
-            seed: 2,
-            thinkingConfig: { thinkingLevel: 'MEDIUM' },
-          },
-          passthrough: {
-            generation_config: {
-              seed: 3,
-              stop_sequences: ['PASSTHROUGH'],
-              thinking_level: 'high',
-            },
-          },
-        },
-      },
-    } as any);
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string).generation_config).toEqual({
-      max_output_tokens: 512,
-      stop_sequences: ['PASSTHROUGH'],
-      seed: 3,
-      thinking_level: 'high',
-    });
-  });
-
-  it('lets prompt generation controls override provider passthrough defaults', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: { status: 'completed', steps: [] },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        passthrough: {
-          generation_config: {
-            max_output_tokens: 1_024,
-            stop_sequences: ['PROVIDER'],
-          },
-        },
-      },
-    });
-
-    await provider.callApi('Plan the next movement.', {
-      prompt: {
-        config: {
-          maxOutputTokens: 512,
-          stopSequences: ['PROMPT'],
-        },
-      },
-    } as any);
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string).generation_config).toEqual({
-      max_output_tokens: 512,
-      stop_sequences: ['PROMPT'],
-    });
-  });
-
-  it('merges provider and prompt passthrough before applying prompt precedence', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: { status: 'completed', steps: [] },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        passthrough: {
-          user_metadata: { source: 'provider' },
-          generation_config: {
-            max_output_tokens: 1_024,
-            seed: 1,
-          },
-        },
-      },
-    });
-
-    await provider.callApi('Plan the next movement.', {
-      prompt: {
-        config: {
-          maxOutputTokens: 512,
-          passthrough: {
-            generation_config: { seed: 2 },
-          },
-        },
-      },
-    } as any);
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    const body = JSON.parse(request.body as string);
-    expect(body.user_metadata).toEqual({ source: 'provider' });
-    expect(body.generation_config).toEqual({
-      max_output_tokens: 512,
-      seed: 2,
-    });
-  });
-
-  it('gives prompt top-level controls precedence over provider generationConfig aliases', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: { status: 'completed', steps: [] },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        generationConfig: {
-          maxOutputTokens: 1_024,
-          stopSequences: ['PROVIDER'],
-          seed: 1,
-        } as any,
-      },
-    });
-
-    await provider.callApi('Plan the next movement.', {
-      prompt: {
-        config: {
-          maxOutputTokens: 512,
-          stopSequences: ['PROMPT'],
-          seed: 2,
-        },
-      },
-    } as any);
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string).generation_config).toEqual({
-      max_output_tokens: 512,
-      stop_sequences: ['PROMPT'],
-      seed: 2,
-    });
-  });
-
-  it.each(['flex', 'standard', 'priority'] as const)(
-    'forwards config service tier %s at the Interactions top level',
-    async (serviceTier) => {
-      mockFetchWithCache.mockResolvedValue({
-        data: { status: 'completed', steps: [] },
-        cached: false,
-      } as any);
-      const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-        config: { apiKey: 'test-key', service_tier: serviceTier },
-      });
-
-      await provider.callApi('Plan the next movement.');
-
-      const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-      expect(JSON.parse(request.body as string).service_tier).toBe(serviceTier);
-    },
-  );
-
-  it.each([
-    ['service_tier', 'flex'],
-    ['serviceTier', 'priority'],
-  ] as const)('gives passthrough %s precedence for service_tier', async (field, serviceTier) => {
-    mockFetchWithCache.mockResolvedValue({
-      data: { status: 'completed', steps: [] },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        service_tier: 'standard',
-        passthrough: {
-          [field]: serviceTier,
-          generation_config: { service_tier: 'flex', serviceTier: 'priority' },
-        },
-      },
-    });
-
-    await provider.callApi('Plan the next movement.');
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    const body = JSON.parse(request.body as string);
-    expect(body.service_tier).toBe(serviceTier);
-    expect(body.serviceTier).toBeUndefined();
-    expect(body.generation_config).toBeUndefined();
-  });
-
-  it('lets prompt service_tier override a provider passthrough default', async () => {
-    // Exercise the original 3.5 rates before the Gemini API redirected this ID.
-    vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 8, 1));
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [{ type: 'model_output', content: [{ type: 'text', text: 'robot plan' }] }],
-        usage: {
-          total_input_tokens: 1_000_000,
-          total_output_tokens: 1_000_000,
-          total_tokens: 2_000_000,
-        },
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        passthrough: { model: 'gemini-3.5-flash', service_tier: 'priority' },
-      },
-    });
-
-    const result = await provider.callApi('Plan the next movement.', {
-      prompt: { config: { service_tier: 'standard' } },
-    } as any);
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string).service_tier).toBe('standard');
-    expect(result.cost).toBeCloseTo(10.5, 10);
-  });
-
-  it('rejects a provider passthrough override to a Live-only model before dispatch', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [{ type: 'model_output', content: [{ type: 'text', text: 'wrong route' }] }],
-      },
-      cached: false,
-    } as any);
-    const modelName = 'gemini-3.5-live-translate-preview';
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        passthrough: { model: modelName },
-      },
-    });
-
-    const result = await provider.callApi('Translate this audio.');
-
-    expect(result.error).toContain(`Use google:live:${modelName}`);
-    expect(mockFetchWithCache).not.toHaveBeenCalled();
-  });
-
-  it('rejects a prompt passthrough override to a Live-only model before dispatch', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [{ type: 'model_output', content: [{ type: 'text', text: 'wrong route' }] }],
-      },
-      cached: false,
-    } as any);
-    const modelName = 'gemini-robotics-er-2-streaming-preview';
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: { apiKey: 'test-key' },
-    });
-
-    const result = await provider.callApi('Plan the next movement.', {
-      prompt: { config: { passthrough: { model: modelName } } },
-    } as any);
-
-    expect(result.error).toContain(`Use google:live:${modelName}`);
-    expect(mockFetchWithCache).not.toHaveBeenCalled();
-  });
-
-  it('uses an Omni passthrough model for request formatting, output parsing, and billing', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'interaction-omni-override',
-        status: 'completed',
-        steps: [
-          {
-            type: 'model_output',
-            content: [{ type: 'video', mime_type: 'video/mp4', data: 'dmlkZW8=' }],
-          },
-        ],
-        usage: {
-          total_input_tokens: 100,
-          total_output_tokens: 600,
-          total_tokens: 700,
-          output_tokens_by_modality: [
-            { modality: 'text', tokens: 100 },
-            { modality: 'video', tokens: 500 },
-          ],
-        },
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      config: {
-        apiKey: 'test-key',
-        aspectRatio: '16:9',
-        passthrough: { model: 'gemini-omni-flash-preview' },
-      },
-    });
-
-    const result = await provider.callApi('Create a short robot demonstration.');
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string)).toMatchObject({
-      model: 'gemini-omni-flash-preview',
-      response_format: { type: 'video', aspect_ratio: '16:9' },
-    });
-    expect(result.video).toMatchObject({
-      id: 'interaction-omni-override',
-      model: 'gemini-omni-flash-preview',
-    });
-    expect(result.cost).toBeCloseTo((100 * 1.5 + 100 * 9 + 500 * 17.5) / 1e6, 12);
+    expect(result.video).toBeUndefined();
   });
 
   it.each([
-    { scope: 'provider', explicitResponseFormat: false },
-    { scope: 'provider', explicitResponseFormat: true },
-    { scope: 'prompt', explicitResponseFormat: false },
-    { scope: 'prompt', explicitResponseFormat: true },
-  ])(
-    'preserves Omni video capabilities for a $scope custom alias with explicit response format $explicitResponseFormat',
-    async ({ scope, explicitResponseFormat }) => {
-      mockFetchWithCache.mockResolvedValue({
-        data: {
-          id: 'interaction-custom-video',
-          status: 'completed',
-          steps: [
-            {
-              type: 'model_output',
-              content: [{ type: 'video', mime_type: 'video/mp4', data: 'dmlkZW8=' }],
-            },
-          ],
-        },
-        cached: false,
-      } as any);
-      const passthrough = {
-        model: 'video-deployment',
-        ...(explicitResponseFormat
-          ? { response_format: { type: 'video', aspect_ratio: '9:16', resolution: '720p' } }
-          : {}),
-      };
-      const provider = new GoogleInteractionsProvider('gemini-omni-flash-preview', {
-        config: {
-          apiKey: 'test-key',
-          apiBaseUrl: 'https://gateway.example.test/v1beta',
-          aspectRatio: '9:16',
-          ...(scope === 'provider' ? { passthrough } : {}),
-        },
-      });
-
-      const result = await provider.callApi(
-        'Create a short robot demonstration.',
-        scope === 'prompt' ? ({ prompt: { config: { passthrough } } } as any) : undefined,
-      );
-
-      const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-      expect(JSON.parse(request.body as string)).toMatchObject({
-        model: 'video-deployment',
-        response_format: {
-          type: 'video',
-          aspect_ratio: '9:16',
-          ...(explicitResponseFormat ? { resolution: '720p' } : {}),
-        },
-      });
-      expect(result.error).toBeUndefined();
-      expect(result.video).toMatchObject({
-        id: 'interaction-custom-video',
-        model: 'video-deployment',
-      });
-      expect(mockStoreBlob).toHaveBeenCalledWith(
-        Buffer.from('video'),
-        'video/mp4',
-        expect.any(Object),
-      );
-    },
-  );
-
-  it.each(
+    [{ cost: 0.01 }, {}, 0.35],
+    [{ inputCost: 0.02, outputCost: 1 }, { outputCost: 0.03 }, 0.95],
     [
-      { name: 'uniform rate', pricing: { cost: 0.01 }, expectedCost: 0.35 },
+      { cost: 0.01, audioOutputCost: 1 },
       {
-        name: 'input and output rates',
-        pricing: { inputCost: 0.02, outputCost: 0.03 },
-        expectedCost: 0.95,
+        audioInputCost: 0.02,
+        imageInputCost: 0.03,
+        audioOutputCost: 0.04,
+        videoOutputCost: 0.05,
       },
-      {
-        name: 'modality-specific rates',
-        pricing: {
-          cost: 0.01,
-          audioInputCost: 0.02,
-          imageInputCost: 0.03,
-          audioOutputCost: 0.04,
-          videoOutputCost: 0.05,
-        },
-        expectedCost: 1.19,
-      },
-      { name: 'zero rate', pricing: { cost: 0 }, expectedCost: 0 },
-      { name: 'no explicit rates', pricing: {}, expectedCost: undefined },
-      { name: 'only one explicit rate', pricing: { inputCost: 0.02 }, expectedCost: undefined },
-    ].flatMap((testCase) => ['provider', 'prompt'].map((scope) => ({ ...testCase, scope }))),
-  )('prices a custom Omni alias with $scope $name', async ({ pricing, expectedCost, scope }) => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [{ type: 'model_output', content: [{ type: 'video', data: 'dmlkZW8=' }] }],
+      1.19,
+    ],
+    [{ cost: 1 }, { cost: 0 }, 0],
+    [{}, {}, undefined],
+    [{ inputCost: 0.02 }, {}, undefined],
+  ] as const)(
+    'prices an opaque Omni alias with provider %j and prompt %j',
+    async (rates, prompt, expected) => {
+      reply({
+        ...complete(output(video)),
         usage: {
           total_input_tokens: 10,
           total_output_tokens: 20,
           total_reasoning_tokens: 5,
-          total_tokens: 35,
           input_tokens_by_modality: [
             { modality: 'audio', tokens: 2 },
             { modality: 'image', tokens: 3 },
@@ -2190,489 +393,573 @@ describe('GoogleInteractionsProvider', () => {
             { modality: 'video', tokens: 16 },
           ],
         },
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-omni-flash-preview', {
-      config: {
-        apiKey: 'test-key',
-        apiBaseUrl: 'https://gateway.example.test/v1beta',
-        passthrough: { model: 'video-deployment' },
-        ...(scope === 'provider' ? pricing : {}),
-      },
-    });
+      });
+      const result = await omni({ passthrough: { model: 'movie-deployment' }, ...rates }).callApi(
+        'City',
+        context(prompt),
+      );
+      expect(await body()).toMatchObject({
+        model: 'movie-deployment',
+        response_format: { type: 'video' },
+      });
+      expect(result.video?.model).toBe('movie-deployment');
+      if (expected === undefined) {
+        expect(result.cost).toBeUndefined();
+      } else {
+        expect(result.cost).toBeCloseTo(expected, 12);
+      }
+    },
+  );
 
-    const result = await provider.callApi(
-      'A city at dusk',
-      scope === 'prompt' ? ({ prompt: { config: pricing } } as any) : undefined,
-    );
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string)).toMatchObject({
-      model: 'video-deployment',
-      response_format: { type: 'video' },
-    });
-    expect(result.error).toBeUndefined();
-    expect(result.video?.model).toBe('video-deployment');
-    if (expectedCost === undefined) {
-      expect(result.cost).toBeUndefined();
-    } else {
-      expect(result.cost).toBeCloseTo(expectedCost, 12);
-    }
-  });
-
-  it('does not bill cached custom Omni alias responses with explicit pricing', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [{ type: 'model_output', content: [{ type: 'video', data: 'dmlkZW8=' }] }],
-        usage: { total_input_tokens: 10, total_output_tokens: 20 },
-      },
-      cached: true,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-omni-flash-preview', {
-      config: {
-        apiKey: 'test-key',
-        passthrough: { model: 'video-deployment' },
-        cost: 0.01,
-      },
-    });
-
-    const result = await provider.callApi('A city at dusk');
-
-    expect(result.error).toBeUndefined();
-    expect(result.cached).toBe(true);
-    expect(result.cost).toBeUndefined();
-  });
-
-  it('uses a Robotics passthrough model for tools, text output, and billing', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'interaction-robotics-override',
-        status: 'completed',
-        steps: [
-          {
-            type: 'model_output',
-            content: [{ type: 'text', text: 'robot plan' }],
-          },
+  it('meters media input, tools, cached tokens, output and reasoning at separate rates', async () => {
+    reply({
+      ...complete(output(video)),
+      usage: {
+        total_input_tokens: 1000,
+        total_tool_use_tokens: 100,
+        total_cached_tokens: 200,
+        total_output_tokens: 500,
+        total_thought_tokens: 20,
+        total_tokens: 1620,
+        input_tokens_by_modality: [
+          { modality: 'audio', tokens: 300 },
+          { modality: 'image', tokens: 100 },
+          { modality: 'VIDEO', tokens: 200 },
         ],
-        usage: {
-          total_input_tokens: 1_000,
-          total_output_tokens: 500,
-          total_tokens: 1_500,
-        },
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-omni-flash-preview', {
-      config: {
-        apiKey: 'test-key',
-        passthrough: {
-          model: 'gemini-robotics-er-2-preview',
-          tools: [{ type: 'google_search' }],
-        },
-      },
-    });
-
-    const result = await provider.callApi('Plan the next movement.');
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    const body = JSON.parse(request.body as string);
-    expect(body).toMatchObject({
-      model: 'gemini-robotics-er-2-preview',
-      tools: [{ type: 'google_search' }],
-    });
-    expect(body).not.toHaveProperty('response_format');
-    expect(result).toMatchObject({
-      output: 'robot plan',
-      cost: 0.007,
-      metadata: { interactionId: 'interaction-robotics-override', status: 'completed' },
-    });
-    expect(result.video).toBeUndefined();
-  });
-
-  it('normalizes Promptfoo chat roles for the Omni Interactions API', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [
-          {
-            type: 'model_output',
-            content: [{ type: 'video', mime_type: 'video/mp4', uri: 'https://video.example/chat' }],
-          },
+        tool_use_tokens_by_modality: [{ modality: 'audio', tokens: 100 }],
+        cached_tokens_by_modality: [
+          { modality: 'audio', tokens: 100 },
+          { modality: 'image', tokens: 100 },
+        ],
+        output_tokens_by_modality: [
+          { modality: 'audio', tokens: 100 },
+          { modality: 'video', tokens: 300 },
         ],
       },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-omni-flash-preview', {
-      config: { apiKey: 'test-key' },
     });
-
-    await provider.callApi(
-      JSON.stringify([
-        { role: 'system', content: 'Keep the scene family friendly.' },
-        { role: 'developer', content: 'Use a cinematic style.' },
-        { role: 'user', content: 'Create a city at dusk.' },
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: 'Use this reference.' },
-            { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,aW1hZ2U=' } },
-            { type: 'input_image', image_url: 'https://image.example/reference.png' },
-            { type: 'input_audio', input_audio: { data: 'YXVkaW8=', format: 'mp3' } },
-          ],
-        },
-        { role: 'assistant', content: 'I will create that scene.' },
-        { role: 'user', content: 'Add rain.' },
-      ]),
-    );
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string).input).toEqual([
-      {
-        type: 'user_input',
-        content: [{ type: 'text', text: 'Keep the scene family friendly.' }],
-      },
-      { type: 'user_input', content: [{ type: 'text', text: 'Use a cinematic style.' }] },
-      { type: 'user_input', content: [{ type: 'text', text: 'Create a city at dusk.' }] },
-      {
-        type: 'user_input',
-        content: [
-          { type: 'text', text: 'Use this reference.' },
-          { type: 'image', mime_type: 'image/jpeg', data: 'aW1hZ2U=' },
-          { type: 'image', uri: 'https://image.example/reference.png' },
-          { type: 'audio', mime_type: 'audio/mpeg', data: 'YXVkaW8=' },
-        ],
-      },
-      { type: 'model_output', content: [{ type: 'text', text: 'I will create that scene.' }] },
-      { type: 'user_input', content: [{ type: 'text', text: 'Add rain.' }] },
-    ]);
-  });
-
-  it('normalizes native Gemini chat parts for the Omni Interactions API', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [
-          {
-            type: 'model_output',
-            content: [{ type: 'video', mime_type: 'video/mp4', data: 'dmlkZW8=' }],
-          },
-        ],
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-omni-flash-preview', {
-      config: { apiKey: 'test-key' },
-    });
-
-    await provider.callApi(
-      JSON.stringify([
-        {
-          role: 'user',
-          parts: [
-            { text: 'Create a city at dusk using these references.' },
-            { inlineData: { mimeType: 'image/jpeg', data: 'aW1hZ2U=' } },
-            { fileData: { mimeType: 'video/mp4', fileUri: 'https://video.example/reference' } },
-            { inline_data: { mime_type: 'image/png', data: 'cG5n' } },
-            { file_data: { mime_type: 'video/webm', file_uri: 'https://video.example/snake' } },
-          ],
-        },
-      ]),
-    );
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string).input).toEqual([
-      {
-        type: 'user_input',
-        content: [
-          { type: 'text', text: 'Create a city at dusk using these references.' },
-          { type: 'image', mime_type: 'image/jpeg', data: 'aW1hZ2U=' },
-          { type: 'video', mime_type: 'video/mp4', uri: 'https://video.example/reference' },
-          { type: 'image', mime_type: 'image/png', data: 'cG5n' },
-          { type: 'video', mime_type: 'video/webm', uri: 'https://video.example/snake' },
-        ],
-      },
-    ]);
-  });
-
-  it('unwraps native Gemini prompt envelopes for the Omni Interactions API', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [
-          {
-            type: 'model_output',
-            content: [{ type: 'video', mime_type: 'video/mp4', data: 'dmlkZW8=' }],
-          },
-        ],
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-omni-flash-preview', {
-      config: { apiKey: 'test-key' },
-    });
-
-    await provider.callApi(
-      JSON.stringify({
-        system_instruction: { parts: [{ text: 'unsupported Omni instruction' }] },
-        contents: [{ role: 'user', parts: [{ text: 'Create a city at dusk.' }] }],
-      }),
-    );
-
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string).input).toEqual([
-      { type: 'user_input', content: [{ type: 'text', text: 'Create a city at dusk.' }] },
-    ]);
-  });
-
-  it('prices reported Interactions input and output modalities with configured overrides', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [
-          {
-            type: 'model_output',
-            content: [{ type: 'video', mime_type: 'video/mp4', data: 'dmlkZW8=' }],
-          },
-        ],
-        usage: {
-          total_input_tokens: 1_000,
-          total_tool_use_tokens: 100,
-          total_cached_tokens: 200,
-          total_output_tokens: 500,
-          total_reasoning_tokens: 20,
-          total_tokens: 1_620,
-          input_tokens_by_modality: [
-            { modality: 'text', tokens: 400 },
-            { modality: 'audio', tokens: 300 },
-            { modality: 'image', tokens: 300 },
-          ],
-          tool_use_tokens_by_modality: [{ modality: 'audio', tokens: 100 }],
-          cached_tokens_by_modality: [
-            { modality: 'audio', tokens: 100 },
-            { modality: 'image', tokens: 100 },
-          ],
-          output_tokens_by_modality: [
-            { modality: 'text', tokens: 100 },
-            { modality: 'audio', tokens: 100 },
-            { modality: 'video', tokens: 300 },
-          ],
-        },
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-omni-flash-preview', {
-      config: {
-        apiKey: 'test-key',
+    const result = await omni({ cost: 1 }).callApi(
+      'City',
+      context({
         inputCost: 0.01,
         outputCost: 0.04,
         audioInputCost: 0.02,
         audioOutputCost: 0.05,
         imageInputCost: 0.03,
         videoOutputCost: 0.06,
-      },
-    });
-
-    const result = await provider.callApi('Animate the reference');
-
+      }),
+    );
     expect(result.tokenUsage).toMatchObject({
-      prompt: 1_100,
+      prompt: 1100,
       completion: 500,
-      total: 1_620,
+      total: 1620,
       cached: 200,
       completionDetails: { reasoning: 20 },
     });
     expect(result.cost).toBeCloseTo(48.8, 10);
   });
 
-  it('forwards native multimodal input and prompt-level interaction overrides', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        id: 'interaction-2',
-        status: 'completed',
-        steps: [
+  it('bills the requested service tier at the rates before the 3.5 redirect', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 8, 1));
+    reply({
+      ...complete(output(text('plan'))),
+      usage: { total_input_tokens: 1_000_000, total_output_tokens: 1_000_000 },
+    });
+    const result = await robot({
+      passthrough: { model: 'gemini-3.5-flash', service_tier: 'priority' },
+    }).callApi('Plan', context({ service_tier: 'standard' }));
+    expect((await body()).service_tier).toBe('standard');
+    expect(result.cost).toBeCloseTo(10.5, 10);
+  });
+
+  it.each([
+    ['gemini-3.5-live-translate-preview', 'provider'],
+    ['gemini-robotics-er-2-streaming-preview', 'prompt'],
+  ])('rejects a %s override on the %s before dispatch', async (model, scope) => {
+    const override = { passthrough: { model } };
+    const result = await robot(scope === 'provider' ? override : {}).callApi(
+      'Move',
+      context(scope === 'prompt' ? override : {}),
+    );
+    expect(result.error).toContain('google:live:' + model);
+    expect(http).not.toHaveBeenCalled();
+  });
+});
+
+describe('interaction inputs', () => {
+  it('converts chat roles and media without extracting system messages from Omni input', async () => {
+    const url = 'https://image.example/reference.png';
+    reply(complete(output(video)));
+    await omni().callApi(
+      JSON.stringify([
+        { role: 'system', content: 'policy' },
+        { role: 'developer', content: 'style' },
+        {
+          role: 'user',
+          content: [
+            { type: 'input_text', text: 'animate' },
+            { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,YQ==' } },
+            { type: 'input_image', image_url: url },
+            { type: 'input_audio', input_audio: { data: 'Yg==', format: 'mp3' } },
+          ],
+        },
+        { role: 'assistant', content: 'done' },
+        { role: 'user', content: 'edit' },
+      ]),
+    );
+    expect((await body()).input).toEqual([
+      user(text('policy')),
+      user(text('style')),
+      user(
+        text('animate'),
+        { type: 'image', mime_type: 'image/jpeg', data: 'YQ==' },
+        { type: 'image', uri: url },
+        { type: 'audio', mime_type: 'audio/mpeg', data: 'Yg==' },
+      ),
+      output(text('done')),
+      user(text('edit')),
+    ]);
+  });
+
+  it('unwraps a Gemini envelope and converts native parts in both spellings', async () => {
+    reply(complete(output(video)));
+    await omni().callApi(
+      JSON.stringify({
+        system_instruction: { parts: [{ text: 'unsupported' }] },
+        contents: [
+          { role: 'model', parts: [{ text: 'done' }] },
           {
-            type: 'model_output',
-            content: [{ type: 'video', mime_type: 'video/mp4', uri: 'https://video.example/2' }],
+            role: 'user',
+            parts: [
+              { inlineData: { mimeType: 'image/jpeg', data: 'YQ==' } },
+              { fileData: { mimeType: 'video/mp4', fileUri: 'gs://bucket/movie' } },
+              { inline_data: { mime_type: 'audio/wav', data: 'Yg==' } },
+              { file_data: { mime_type: 'video/webm', file_uri: 'gs://bucket/other' } },
+            ],
           },
         ],
-        usage: { total_input_tokens: 10, total_output_tokens: 20, total_tokens: 30 },
+      }),
+    );
+    expect((await body()).input).toEqual([
+      output(text('done')),
+      user(
+        { type: 'image', mime_type: 'image/jpeg', data: 'YQ==' },
+        { type: 'video', mime_type: 'video/mp4', uri: 'gs://bucket/movie' },
+        { type: 'audio', mime_type: 'audio/wav', data: 'Yg==' },
+        { type: 'video', mime_type: 'video/webm', uri: 'gs://bucket/other' },
+      ),
+    ]);
+    expect(await body()).not.toHaveProperty('system_instruction');
+  });
+
+  const image = { type: 'image', mime_type: 'image/png', data: 'YQ==' };
+  it.each([{ input: image }, { input: [image, text('animate')] }])(
+    'preserves native input $input',
+    async ({ input }) => {
+      reply(complete(output(video)));
+      await omni().callApi(JSON.stringify(input));
+      expect((await body()).input).toEqual(input);
+    },
+  );
+
+  it('joins configured, envelope and chat instructions while keeping user media in the Robotics input', async () => {
+    await robot({
+      systemInstruction: 'configured',
+      passthrough: { system_instruction: 'default' },
+    }).callApi(
+      JSON.stringify({
+        systemInstruction: { parts: [{ text: 'envelope' }] },
+        contents: [
+          { role: 'system', content: 'policy' },
+          { role: 'system', content: [text('boundary')] },
+          {
+            role: 'user',
+            content: [
+              { type: 'input_text', text: 'move' },
+              { type: 'input_image', image_url: 'data:image/png;base64,YQ==' },
+            ],
+          },
+        ],
+      }),
+    );
+    expect((await body()).system_instruction).toBe('configured\nenvelope\npolicy\nboundary');
+    expect((await body()).input).toEqual([user(text('move'), image)]);
+  });
+
+  it('uses a system-only message as semantic input without restoring an inherited instruction', async () => {
+    await robot({ passthrough: { system_instruction: 'default' } }).callApi(
+      JSON.stringify([{ role: 'system', content: 'move' }]),
+    );
+    expect((await body()).input).toEqual([user(text('move'))]);
+    expect(await body()).not.toHaveProperty('system_instruction');
+  });
+
+  it.each(['[]', '[{"role":"user","parts":[]}]', '[{"role":"user","content":" "}]', '[{}]'])(
+    'rejects a prompt with no semantic input (%s)',
+    async (input) => {
+      expect((await robot().callApi(input)).error).toContain('at least one input item');
+      expect(http).not.toHaveBeenCalled();
+    },
+  );
+
+  it('validates the winning passthrough input even when the original prompt has text', async () => {
+    const input = [{ type: 'image', mime_type: 'image/png', data: ' ' }];
+    expect((await robot({ passthrough: { input } }).callApi('move')).error).toContain(
+      'at least one input item',
+    );
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('accepts a blank prompt when either layer supplies input and applies prompt storage and safety policy', async () => {
+    const target = robot({
+      passthrough: {
+        input: [image],
+        store: true,
+        safety_settings: [{ type: 'dangerous_content', threshold: 'block_none' }],
       },
-      cached: true,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-omni-flash-preview', {
-      config: { apiKey: 'base-key', apiBaseUrl: 'https://proxy.example/google' },
     });
-    const input = [
-      { type: 'image', mime_type: 'image/jpeg', data: 'aW1hZ2U=' },
-      { type: 'text', text: 'Animate this image' },
+    await target.callApi(
+      '',
+      context({
+        store: false,
+        safetySettings: [
+          { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_LOW_AND_ABOVE' },
+        ],
+      }),
+    );
+    await target.callApi('[]', context({ passthrough: { input: 'move' } }));
+    expect(await body()).toMatchObject({
+      input: [image],
+      store: false,
+      safety_settings: [{ type: 'hate_speech', threshold: 'block_low_and_above' }],
+    });
+    expect(await body(1)).toMatchObject({
+      input: 'move',
+      store: true,
+      safety_settings: [{ type: 'dangerous_content', threshold: 'block_none' }],
+    });
+  });
+
+  it('resolves individual controls from provider, native and prompt layers', async () => {
+    const target = robot({
+      previousInteractionId: 'configured',
+      service_tier: 'priority',
+      stopSequences: ['done'],
+      generationConfig: { maxOutputTokens: 1024, seed: 1 },
+      systemInstruction: 'configured',
+      passthrough: {
+        previousInteractionId: 'native',
+        generationConfig: { seed: 42 },
+        generation_config: { max_output_tokens: 512 },
+        user_metadata: { source: 'provider' },
+        systemInstruction: 'native',
+        responseFormat: [{ type: 'text', mime_type: 'text/plain' }],
+      },
+    });
+    await target.callApi('Move');
+    expect(await body()).toEqual({
+      input: 'Move',
+      model: robotics,
+      background: false,
+      stream: false,
+      previous_interaction_id: 'native',
+      service_tier: 'priority',
+      generation_config: { stop_sequences: ['done'], seed: 42, max_output_tokens: 512 },
+      system_instruction: 'native',
+      user_metadata: { source: 'provider' },
+      response_format: [{ type: 'text', mime_type: 'text/plain' }],
+    });
+    await target.callApi(
+      'Move',
+      context(
+        {
+          previousInteractionId: 'prompt',
+          systemInstruction: 'pick {{ target }}',
+          responseSchema: '{"type":"string"}',
+          seed: 0,
+          maxOutputTokens: 0,
+          stopSequences: ['prompt'],
+        },
+        { target: 'apple' },
+      ),
+    );
+    const prompt = await body(1);
+    expect(prompt.generation_config).toEqual({
+      seed: 0,
+      max_output_tokens: 0,
+      stop_sequences: ['prompt'],
+    });
+    expect(prompt).toMatchObject({
+      previous_interaction_id: 'prompt',
+      system_instruction: 'pick apple',
+      response_format: [
+        { type: 'text', mime_type: 'application/json', schema: { type: 'string' } },
+      ],
+    });
+    await target.callApi(
+      'Move',
+      context({
+        generationConfig: {
+          stopSequences: ['prompt'],
+          thinkingConfig: { thinkingLevel: 'MEDIUM' },
+        },
+        passthrough: {
+          generation_config: { seed: 3, stop_sequences: ['winning'], thinking_level: 'high' },
+        },
+      }),
+    );
+    const native = await body(2);
+    expect(native.user_metadata).toEqual({ source: 'provider' });
+    expect(native.generation_config).toEqual({
+      seed: 3,
+      max_output_tokens: 512,
+      stop_sequences: ['winning'],
+      thinking_level: 'high',
+    });
+  });
+
+  it.each([
+    { previousInteractionId: 'turn-1' },
+    { passthrough: { previous_interaction_id: 'turn-1' } },
+    { passthrough: { previousInteractionId: 'turn-1' } },
+  ])('rejects a Vertex Omni follow-up from %j before dispatch', async (config) => {
+    const target = new GoogleInteractionsProvider(preview, {
+      config: { vertexai: true, ...config },
+    });
+    expect((await target.callApi('edit')).error).toContain(
+      'does not support previousInteractionId',
+    );
+    expect(grant).not.toHaveBeenCalled();
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('selects video format from provider passthrough, prompt ratio or prompt passthrough', async () => {
+    const wide = { type: 'video', aspect_ratio: '16:9', resolution: '720p' };
+    const tall = { type: 'video', aspect_ratio: '9:16', resolution: '1080p' };
+    const target = omni({
+      aspectRatio: '9:16',
+      passthrough: { model: 'provider-deployment', response_format: wide },
+    });
+    http.mockImplementation(async () => Response.json(complete(output(video))));
+    await target.callApi('edit');
+    await target.callApi(
+      'edit',
+      context({ aspectRatio: '1:1', passthrough: { model: 'prompt-deployment' } }),
+    );
+    const result = await target.callApi(
+      'edit',
+      context({
+        aspectRatio: '1:1',
+        passthrough: { model: 'video-deployment', response_format: tall },
+      }),
+    );
+    expect(await body()).toMatchObject({ model: 'provider-deployment', response_format: wide });
+    expect(await body(1)).toMatchObject({
+      model: 'prompt-deployment',
+      response_format: { type: 'video', aspect_ratio: '1:1' },
+    });
+    expect(await body(2)).toMatchObject({ model: 'video-deployment', response_format: tall });
+    expect(result.video?.model).toBe('video-deployment');
+  });
+});
+
+describe('instruction and schema ownership', () => {
+  it('renders each file from the directory that supplied the reference', async () => {
+    const root = createTempDir();
+    onTestFinished(() => removeTempDir(root));
+    const owner = path.join(root, 'provider');
+    const prompt = path.join(root, 'prompt');
+    const files = { systemInstruction: 'file://policy.txt', responseSchema: 'file://schema.json' };
+    const vars = { target: 'apple' };
+    fs.mkdirSync(owner);
+    fs.mkdirSync(prompt);
+    for (const [dir, label] of [
+      [root, 'cli'],
+      [owner, 'provider'],
+      [prompt, 'prompt'],
+    ]) {
+      fs.writeFileSync(path.join(dir, 'policy.txt'), label + ' {{ target }}');
+      fs.writeFileSync(
+        path.join(dir, 'schema.json'),
+        JSON.stringify({ type: 'string', description: label + ' {{ target }}' }),
+      );
+    }
+    const target = robot({
+      ...files,
+      basePath: owner,
+      generationConfig: { response_mime_type: 'text/plain' },
+    });
+    await cliState.withBasePath(root, async () => {
+      await target.callApi(
+        'move',
+        context(
+          { basePath: prompt, generationConfig: { responseMimeType: 'application/json' } },
+          vars,
+        ),
+      );
+      await target.callApi('move', context({ basePath: prompt, ...files }, vars));
+      await target.callApi(
+        'move',
+        context(
+          {
+            basePath: owner,
+            systemInstruction: 'file://' + path.join(prompt, 'policy.txt'),
+            generationConfig: { response_mime_type: 'application/json' },
+          },
+          vars,
+        ),
+      );
+    });
+    const json = (description: string) => [
+      {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: { type: 'string', description },
+      },
     ];
+    expect(await body()).toMatchObject({
+      system_instruction: 'provider apple',
+      response_format: json('provider apple'),
+    });
+    expect(await body(1)).toMatchObject({
+      system_instruction: 'prompt apple',
+      response_format: json('prompt apple'),
+    });
+    expect(await body(2)).toMatchObject({
+      system_instruction: 'prompt apple',
+      response_format: json('provider apple'),
+    });
+  });
 
-    const result = await provider.callApi(JSON.stringify(input), {
-      bustCache: true,
-      prompt: { config: { aspectRatio: '16:9', previousInteractionId: 'interaction-1' } },
-    } as any);
+  const schema = '{"type":"string"}';
+  const rendered = '{"type":"integer","description":"{{ target }}"}';
+  it.each([
+    [{ generationConfig: { response_schema: schema } }, { responseSchema: rendered }],
+    [{ responseSchema: schema }, { generationConfig: { response_schema: rendered } }],
+    [
+      {
+        generationConfig: { response_schema: schema },
+        passthrough: { generation_config: { response_schema: rendered } },
+      },
+      {},
+    ],
+  ])('uses the highest precedence schema for %j and %j', async (config, prompt) => {
+    await robot(config).callApi('move', context(prompt, { target: 'apple' }));
+    expect((await body()).response_format).toEqual([
+      {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: { type: 'integer', description: 'apple' },
+      },
+    ]);
+    expect(await body()).not.toHaveProperty('generation_config');
+  });
 
-    expect(mockFetchWithCache).toHaveBeenCalledWith(
-      'https://proxy.example/google/v1beta/interactions',
-      expect.objectContaining({
-        body: JSON.stringify({
-          model: 'gemini-omni-flash-preview',
-          input,
-          response_format: { type: 'video', aspect_ratio: '16:9' },
-          previous_interaction_id: 'interaction-1',
-          background: false,
-          stream: false,
-        }),
-      }),
-      expect.any(Number),
-      'json',
-      true,
+  it('drops an inherited schema when the prompt changes the MIME type to plain text', async () => {
+    await robot({ responseSchema: schema }).callApi(
+      'move',
+      context({ generationConfig: { responseMimeType: 'text/plain' } }),
     );
-    expect(mockStoreBlob).not.toHaveBeenCalled();
-    expect(result.video?.url).toBe('https://video.example/2');
-    expect(result.cost).toBeUndefined();
+    expect((await body()).response_format).toEqual([{ type: 'text', mime_type: 'text/plain' }]);
   });
 
-  it('preserves a single native multimodal interaction input object', async () => {
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [
-          {
-            type: 'model_output',
-            content: [{ type: 'video', mime_type: 'video/mp4', uri: 'https://video.example/1' }],
-          },
-        ],
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-omni-flash-preview', {
-      config: { apiKey: 'test-key' },
+  it('rejects competing schema declarations within a layer', async () => {
+    const target = robot({
+      responseSchema: schema,
+      generationConfig: { response_schema: rendered },
     });
-    const input = { type: 'image', mime_type: 'image/jpeg', data: 'aW1hZ2U=' };
+    await expect(target.callApi('move')).rejects.toThrow(/responseSchema.*response_schema/);
+    expect(http).not.toHaveBeenCalled();
+  });
+});
 
-    await provider.callApi(JSON.stringify(input));
-
-    const body = JSON.parse(mockFetchWithCache.mock.calls[0]?.[1]?.body as string);
-    expect(body.input).toEqual(input);
+describe('Robotics generation controls', () => {
+  it('sends supported native fields and omits sampling and nested service tiers', async () => {
+    await robot({
+      service_tier: 'standard',
+      temperature: 0.3,
+      topP: 0.8,
+      topK: 40,
+      stopSequences: ['top'],
+      generationConfig: {
+        maxOutputTokens: 512,
+        topP: 0.8,
+        topK: 20,
+        stopSequences: ['done'],
+        seed: 7,
+        thinkingConfig: { thinkingLevel: 'HIGH' },
+        thinkingSummaries: 'auto',
+        toolChoice: { mode: 'auto' },
+        transcriptionConfig: { language_code: 'en-US' },
+        videoConfig: { task: 'text_to_video' },
+      },
+      passthrough: {
+        temperature: 0.5,
+        top_p: 0.6,
+        top_k: 5,
+        service_tier: 'flex',
+        generation_config: {
+          temperature: 0.4,
+          top_p: 0.7,
+          top_k: 10,
+          service_tier: 'priority',
+          serviceTier: 'priority',
+        },
+      },
+    }).callApi('move');
+    expect(await body()).toEqual({
+      model: robotics,
+      input: 'move',
+      background: false,
+      stream: false,
+      service_tier: 'flex',
+      generation_config: {
+        max_output_tokens: 512,
+        stop_sequences: ['done'],
+        seed: 7,
+        thinking_level: 'high',
+        thinking_summaries: 'auto',
+        tool_choice: { mode: 'auto' },
+        transcription_config: { language_code: 'en-US' },
+        video_config: { task: 'text_to_video' },
+      },
+    });
   });
 
-  it('allows Vertex Robotics follow-up interactions', async () => {
-    const oauthHeaders = new Headers();
-    oauthHeaders.set('Authorization', 'Bearer vertex-token');
-    const getRequestHeaders = vi.fn().mockResolvedValue(oauthHeaders);
-    const getOAuthClient = vi.spyOn(GoogleAuthManager, 'getOAuthClient').mockResolvedValueOnce({
-      client: {
-        getAccessToken: vi.fn().mockResolvedValue({ token: 'vertex-token' }),
-        getRequestHeaders,
+  const budget = { generationConfig: { thinkingConfig: { thinkingBudget: 1024 } } };
+  const nativeLevel = { passthrough: { generation_config: { thinking_level: 'HIGH' } } };
+  it.each([
+    [budget, { generationConfig: { thinkingConfig: { thinkingLevel: 'HIGH' } } }],
+    [{ ...budget, ...nativeLevel }, {}],
+    [
+      {},
+      {
+        generationConfig: { thinking_config: { thinking_budget: 1024 } },
+        passthrough: { generation_config: { thinking_config: { thinking_level: 'HIGH' } } },
       },
-      projectId: 'detected-project',
-    });
-    mockFetchWithCache.mockResolvedValue({
-      data: {
-        status: 'completed',
-        steps: [
-          {
-            type: 'model_output',
-            content: [{ type: 'text', text: 'Continue forward.' }],
-          },
-        ],
-      },
-      cached: false,
-    } as any);
-    const provider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview', {
-      id: 'vertex:gemini-robotics-er-2-preview',
-      config: {
-        vertexai: true,
-        projectId: 'configured-project',
-        previousInteractionId: 'interaction-0',
-      },
-    });
+    ],
+  ] as const)(
+    'ignores a numeric budget shadowed by a later level in %j and %j',
+    async (config, prompt) => {
+      await robot(config).callApi('move', context(prompt));
+      expect((await body()).generation_config).toEqual({ thinking_level: 'high' });
+    },
+  );
 
-    const result = await provider.callApi('Continue the movement plan.');
-
-    expect(result.error).toBeUndefined();
-    expect(getOAuthClient).toHaveBeenCalledTimes(1);
-    expect(getRequestHeaders).toHaveBeenCalledWith(
-      'https://aiplatform.googleapis.com/v1beta1/projects/configured-project/locations/global/interactions',
+  it.each([
+    [budget, {}],
+    [{ ...budget, ...nativeLevel }, { generationConfig: { thinking_budget: 0 } }],
+  ])('rejects an effective numeric budget in %j and %j', async (config, prompt) => {
+    expect((await robot(config).callApi('move', context(prompt))).error).toContain(
+      'thinkingBudget',
     );
-    expect(mockFetchWithCache).toHaveBeenCalledWith(
-      'https://aiplatform.googleapis.com/v1beta1/projects/configured-project/locations/global/interactions',
-      expect.objectContaining({
-        headers: expect.objectContaining({ Authorization: 'Bearer vertex-token' }),
-      }),
-      expect.any(Number),
-      'json',
-      true,
-    );
-    const request = mockFetchWithCache.mock.calls[0]?.[1] as RequestInit;
-    expect(JSON.parse(request.body as string)).toMatchObject({
-      model: 'gemini-robotics-er-2-preview',
-      previous_interaction_id: 'interaction-0',
-    });
+    expect(http).not.toHaveBeenCalled();
   });
 
-  it('rejects unsupported Vertex Omni follow-up interactions before making a request', async () => {
-    const provider = new GoogleInteractionsProvider('gemini-omni-flash-preview', {
-      config: {
-        vertexai: true,
-        projectId: 'configured-project',
-        previousInteractionId: 'interaction-0',
-      },
-    });
-
-    const result = await provider.callApi('Make it brighter');
-
-    expect(result.error).toContain('does not support previousInteractionId');
-    expect(mockFetchWithCache).not.toHaveBeenCalled();
-  });
-
-  it('rejects unsupported Vertex Omni follow-ups supplied through passthrough', async () => {
-    const provider = new GoogleInteractionsProvider('gemini-omni-flash-preview', {
-      config: {
-        vertexai: true,
-        projectId: 'configured-project',
-        passthrough: { previous_interaction_id: 'interaction-0' },
-      },
-    });
-
-    const result = await provider.callApi('Make it brighter');
-
-    expect(result.error).toContain('does not support previousInteractionId');
-    expect(mockFetchWithCache).not.toHaveBeenCalled();
-  });
-
-  it('rejects Vertex Omni follow-ups supplied through a camelCase passthrough key', async () => {
-    const provider = new GoogleInteractionsProvider('gemini-omni-flash-preview', {
-      config: {
-        vertexai: true,
-        projectId: 'configured-project',
-        passthrough: { previousInteractionId: 'interaction-0' },
-      },
-    });
-
-    const result = await provider.callApi('Make it brighter');
-
-    expect(result.error).toContain('does not support previousInteractionId');
-    expect(mockFetchWithCache).not.toHaveBeenCalled();
-  });
-
-  it('does not reject an AI Studio Omni follow-up supplied through passthrough', async () => {
-    // The follow-up guard is Vertex-only; AI Studio supports conversational editing, so
-    // the request must proceed past the guard (here it reaches the API-key check).
-    const provider = new GoogleInteractionsProvider('gemini-omni-flash-preview', {
-      config: {
-        passthrough: { previous_interaction_id: 'interaction-0' },
-      },
-    });
-
-    const result = await provider.callApi('Make it brighter');
-
-    expect(result.error).not.toContain('does not support previousInteractionId');
-    expect(result.error).toContain('requires an API key');
-    expect(mockFetchWithCache).not.toHaveBeenCalled();
+  it('rejects an unsupported service tier before dispatch', async () => {
+    expect(
+      (await robot({ passthrough: { service_tier: 'premium' } }).callApi('move')).error,
+    ).toContain('service_tier');
+    expect(http).not.toHaveBeenCalled();
   });
 });
 
