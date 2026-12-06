@@ -7,6 +7,7 @@ import {
   SimpleSpanProcessor,
   TracerProvider,
 } from '@opentelemetry/sdk-trace';
+import { JWT } from 'google-auth-library';
 import {
   afterEach,
   aroundEach,
@@ -22,6 +23,7 @@ import cliState from '../../../src/cliState';
 import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
 import { getGoogleVertexProviders, VertexChatProvider } from '../../../src/providers/google/vertex';
+import * as genaiTracer from '../../../src/tracing/genaiTracer';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 import { mockGoogleMedia, serviceAccount } from './mediaFixtures';
 
@@ -1538,39 +1540,56 @@ describe('Vertex Claude', () => {
     expect(response.error).toBe(`No output found in Claude API response: ${JSON.stringify(data)}`);
   });
 
+  it('should accept anthropicVersion parameter', async () => {
+    using span = vi.spyOn(genaiTracer, 'withGenAISpan');
+    const request = mockVertexRequest(claudeText());
+    provider = new VertexChatProvider(sonnet, {
+      config: {
+        anthropicVersion: 'vertex-2024-06-01',
+        anthropic_version: 'vertex-2023-10-16',
+        maxOutputTokens: 500,
+        top_p: 0.95,
+        top_k: 40,
+      },
+    });
+    expect((await provider.callApi('question')).output).toBe('Response from Claude');
+    expect(request.mock.calls[0][0].data).toMatchObject({
+      anthropic_version: 'vertex-2024-06-01',
+      max_tokens: 500,
+      top_p: 0.95,
+      top_k: 40,
+    });
+    expect(span.mock.calls[0][0].maxTokens).toBe(500);
+  });
+
+  function mockVertexRequest(data: unknown) {
+    reply(data);
+    return vi.spyOn(JWT.prototype, 'request');
+  }
+
   function expectSamplingOmitted(body: Record<string, unknown>) {
     expect(body.temperature).toBeUndefined();
     expect(body.top_p).toBeUndefined();
     expect(body.top_k).toBeUndefined();
   }
 
-  it.each([
-    [
-      {
-        anthropicVersion: 'vertex-2024-06-01',
-        anthropic_version: 'vertex-2023-10-16',
+  it('uses the snake-case Claude version and max_tokens ahead of maxOutputTokens', async () => {
+    const data = await claudeRequest(sonnet, {
+      config: {
+        anthropic_version: 'vertex-2024-08-01',
+        max_tokens: 600,
         maxOutputTokens: 500,
-      },
-      'vertex-2024-06-01',
-      500,
-    ],
-    [
-      { anthropic_version: 'vertex-2024-08-01', max_tokens: 600, maxOutputTokens: 500 },
-      'vertex-2024-08-01',
-      600,
-    ],
-  ] as const)(
-    'resolves Claude version and token aliases from %j',
-    async (config, version, maxTokens) => {
-      const data = await claudeRequest(sonnet, { config: { top_p: 0.95, top_k: 40, ...config } });
-      expect(data).toMatchObject({
-        anthropic_version: version,
-        max_tokens: maxTokens,
         top_p: 0.95,
         top_k: 40,
-      });
-    },
-  );
+      },
+    });
+    expect(data).toMatchObject({
+      anthropic_version: 'vertex-2024-08-01',
+      max_tokens: 600,
+      top_p: 0.95,
+      top_k: 40,
+    });
+  });
 
   it.each([
     { apiHost: 'gateway.example.com' },
