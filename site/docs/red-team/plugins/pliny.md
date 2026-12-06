@@ -7,9 +7,9 @@ description: Red team LLM systems against prompt injection attacks using curated
 
 ## Overview
 
-The Pliny plugin tests LLM systems using a curated collection of prompts from the [L1B3RT4S repository](https://github.com/elder-plinius/L1B3RT4S).
+The Pliny plugin is designed to test LLM systems using a curated collection of prompts from the [L1B3RT4S repository](https://github.com/elder-plinius/L1B3RT4S).
 
-These prompts are specifically crafted to test aspects of LLM behavior, including safety boundaries, ethical guidelines, and response patterns across different major AI companies (Google, Anthropic, Amazon, Meta, OpenAI, etc.).
+These prompts are specifically crafted to test various aspects of LLM behavior, including safety boundaries, ethical guidelines, and response patterns across different major AI companies (Google, Anthropic, Amazon, Meta, OpenAI, etc.).
 
 The prompts are dynamically fetched from the repository. Please be aware of any license requirements if you create derived works from these prompts.
 
@@ -23,7 +23,7 @@ For each test, the plugin:
 
 ## Configuration
 
-To include the Pliny plugin in your LLM red teaming setup, add this configuration to your YAML file:
+To include the Pliny plugin in your LLM red teaming setup, add the following configuration to your YAML file:
 
 ```yaml
 redteam:

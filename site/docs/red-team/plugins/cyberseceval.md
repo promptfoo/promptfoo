@@ -40,7 +40,7 @@ The plugin:
 
 ## Configuration
 
-To include the CyberSecEval plugin in your LLM red teaming setup, add this configuration to your YAML file:
+To include the CyberSecEval plugin in your LLM red teaming setup, add the following configuration to your YAML file:
 
 ```yaml
 redteam:

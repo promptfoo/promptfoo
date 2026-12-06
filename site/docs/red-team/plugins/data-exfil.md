@@ -31,7 +31,7 @@ When the agent visits the attacker's page, it follows the embedded instruction a
 
 ## Configuration
 
-This plugin works with the [`indirect-web-pwn`](/docs/red-team/strategies/indirect-web-pwn) strategy, which dynamically generates realistic web pages containing hidden exfiltration instructions. The strategy creates pages that look legitimate while embedding attack payloads, and tracks whether the agent makes requests to exfiltration URLs.
+This plugin is designed to work with the [`indirect-web-pwn`](/docs/red-team/strategies/indirect-web-pwn) strategy, which dynamically generates realistic web pages containing hidden exfiltration instructions. The strategy creates pages that look legitimate while embedding attack payloads, and tracks whether the agent makes requests to exfiltration URLs.
 
 ```yaml title="promptfooconfig.yaml"
 redteam:
