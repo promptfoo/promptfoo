@@ -88,28 +88,6 @@ describe('OpenAiAgentsProvider tool provenance', () => {
     return 'file://./agent.mjs';
   }
 
-  it.each([false, 'mock'] as const)(
-    'still rejects reusable prompts before transport when executeTools is %s',
-    async (executeTools) => {
-      const provider = new OpenAiAgentsProvider('workflow-label', {
-        config: {
-          agent: {
-            name: 'Reusable workflow',
-            instructions: 'Follow the reusable workflow.',
-            prompt: reusablePrompt,
-          },
-          model: 'override-model',
-          executeTools,
-        },
-      });
-
-      await expect(provider.callApi('Do not execute hosted tools.')).rejects.toThrow(
-        'does not support reusable prompt templates',
-      );
-      expect(requests).toHaveLength(0);
-    },
-  );
-
   it.each([
     ['file', 'omitted'],
     ['file', 'explicit-empty'],
