@@ -12,6 +12,7 @@ import { createCodexCli, interceptSpawn } from './codexFixture';
 
 import type { ApiProvider } from '../../../src/types/index';
 
+const pathKey = process.platform === 'win32' ? 'Path' : 'PATH';
 const masks = { OPENAI_API_KEY: '', CODEX_API_KEY: '' };
 const suite = { OPENAI_API_KEY: 'suite-openai', OPENAI_API_HOST: 'suite.example.invalid' };
 
@@ -60,11 +61,12 @@ describe.each([
   }
 
   function checkPath(env: NodeJS.ProcessEnv, expected: string) {
+    const launchPath = env[pathKey] ?? env.PATH;
     // The SDK prepends the bundled Codex search path.
     if (kind === 'SDK') {
-      expect(env.PATH === expected || env.PATH?.endsWith(path.delimiter + expected)).toBe(true);
+      expect(launchPath === expected || launchPath?.endsWith(path.delimiter + expected)).toBe(true);
     } else {
-      expect(env.PATH).toBe(expected);
+      expect(launchPath).toBe(expected);
     }
   }
 
@@ -84,7 +86,7 @@ describe.each([
         check(new Provider({ env: masks, config }), key, cliKeys),
       );
       expect(env.HOME).toBe(process.env.HOME);
-      checkPath(env, process.env.PATH!);
+      checkPath(env, (process.env[pathKey] ?? process.env.PATH)!);
     },
   );
 
@@ -108,7 +110,7 @@ describe.each([
         cli_env: { PROMPTFOO_EXPLICIT: 'explicit', CUSTOM_NUMBER: 30, CUSTOM_BOOLEAN: false },
       };
       const env = await cliState.withEnvFileOverrides(
-        { PATH: 'file-path', PROMPTFOO_FILE_ONLY: 'file', PROMPTFOO_EXPLICIT: 'file' },
+        { [pathKey]: 'file-path', PROMPTFOO_FILE_ONLY: 'file', PROMPTFOO_EXPLICIT: 'file' },
         () => check(new Provider({ config }), 'host-openai'),
       );
       checkPath(env, 'file-path');
