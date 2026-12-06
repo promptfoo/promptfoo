@@ -296,6 +296,34 @@ class TestInitTracing(unittest.TestCase):
 class TestTracedCall(unittest.TestCase):
     """Tests standardized OpenTelemetry attributes on traced Python provider calls."""
 
+    def test_bounds_traceparent_before_extraction(self) -> None:
+        propagate = MagicMock()
+        tracer = MagicMock()
+        with (
+            patch.dict(
+                sys.modules,
+                {
+                    "opentelemetry.propagate": propagate,
+                    "opentelemetry.trace": MagicMock(),
+                },
+            ),
+            patch.object(persistent_wrapper, "_tracer", tracer),
+            patch.object(persistent_wrapper, "_tracing_enabled", True),
+        ):
+            for value, expected in (
+                ("x" * 512, {"traceparent": "x" * 512}),
+                ("x" * 513, {}),
+                (42, {}),
+            ):
+                with self.subTest(value=value):
+                    propagate.extract.reset_mock()
+                    args = ["prompt", {}, {"traceparent": value}]
+                    method = MagicMock(return_value={"output": "ok"})
+                    result = persistent_wrapper._traced_call(method, args, "call_api")
+                    self.assertEqual(result, {"output": "ok"})
+                    method.assert_called_once_with(*args)
+                    propagate.extract.assert_called_once_with(expected)
+
     def test_uses_current_provider_and_usage_attribute_names(self) -> None:
         span = MagicMock()
         tracer = MagicMock()

@@ -69,6 +69,25 @@ class TracerProviderTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_bounds_traceparent_before_extraction(self) -> None:
+        parent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+        for value, expected in (
+            (parent, {"traceparent": parent}),
+            ("x" * 512, {"traceparent": "x" * 512}),
+            ("x" * 513, {}),
+            (42, {}),
+        ):
+            with (
+                self.subTest(value=value),
+                patch.object(
+                    provider, "extract", return_value=provider.otel_context.Context()
+                ) as extract,
+            ):
+                with provider._provider_span(
+                    {"traceparent": value}, "http://localhost:4318"
+                ):
+                    extract.assert_called_once_with(expected)
+
     def test_same_endpoint_returns_cached_provider(self):
         first = provider._ensure_tracer_provider("http://localhost:4318")
         second = provider._ensure_tracer_provider("http://localhost:4318")
