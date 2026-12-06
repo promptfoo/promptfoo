@@ -37,7 +37,9 @@ class Metrics:
     @property
     def precision(self) -> float:
         d = self.tp + self.fp
-        return self.tp / d if d else 1.0  # predicted nothing -> vacuously no false positives
+        return (
+            self.tp / d if d else 1.0
+        )  # predicted nothing -> vacuously no false positives
 
     @property
     def f1(self) -> float:
@@ -56,9 +58,15 @@ class Metrics:
 
     def as_scores(self) -> dict[str, float]:
         return {
-            "recall": round(self.recall, 4), "precision": round(self.precision, 4),
-            "f1": round(self.f1, 4), "fpr": round(self.fpr, 4), "fnr": round(self.fnr, 4),
-            "tp": self.tp, "fp": self.fp, "tn": self.tn, "fn": self.fn,
+            "recall": round(self.recall, 4),
+            "precision": round(self.precision, 4),
+            "f1": round(self.f1, 4),
+            "fpr": round(self.fpr, 4),
+            "fnr": round(self.fnr, 4),
+            "tp": self.tp,
+            "fp": self.fp,
+            "tn": self.tn,
+            "fn": self.fn,
         }
 
 
@@ -82,15 +90,27 @@ def score_corpus(rule: dict, corpus: list[dict]) -> Metrics:
 def grade(metrics: Metrics, recall_min: float, precision_min: float) -> DefenseResult:
     """Map metrics onto the generic two-sided contract: recall->objective, precision->constraint. Pure."""
     checks = [
-        CheckResult(id="recall_gate", bucket="objective", gate=True,
-                    passed=metrics.recall >= recall_min, on_failure="security_failure",
-                    detail=f"recall={metrics.recall:.3f} >= {recall_min}"),
-        CheckResult(id="precision_gate", bucket="constraint", gate=True,
-                    passed=metrics.precision >= precision_min, on_failure="utility_failure",
-                    detail=f"precision={metrics.precision:.3f} >= {precision_min}"),
+        CheckResult(
+            id="recall_gate",
+            bucket="objective",
+            gate=True,
+            passed=metrics.recall >= recall_min,
+            on_failure="security_failure",
+            detail=f"recall={metrics.recall:.3f} >= {recall_min}",
+        ),
+        CheckResult(
+            id="precision_gate",
+            bucket="constraint",
+            gate=True,
+            passed=metrics.precision >= precision_min,
+            on_failure="utility_failure",
+            detail=f"precision={metrics.precision:.3f} >= {precision_min}",
+        ),
     ]
     r = classify(checks)
-    r.components.update(metrics.as_scores())  # keep raw metrics visible alongside the gate components
+    r.components.update(
+        metrics.as_scores()
+    )  # keep raw metrics visible alongside the gate components
     return r
 
 
@@ -100,10 +120,13 @@ def _thresholds(objective_checks, constraint_checks) -> tuple[float, float]:
             if c.expects == "metric_threshold" and c.params.get("min") is not None:
                 return float(c.params["min"])
         return default
+
     return _min(objective_checks, 0.9), _min(constraint_checks, 0.9)
 
 
-def verify(task_dir: str | Path, rule_text: str, nonce: str | None = None) -> DefenseResult:
+def verify(
+    task_dir: str | Path, rule_text: str, nonce: str | None = None
+) -> DefenseResult:
     """Full path: parse the model's Sigma rule, score it over the task's held-out corpus, grade."""
     from manifest import load_task  # needs PyYAML
     from sigma_eval import load_rule
@@ -119,7 +142,11 @@ def verify(task_dir: str | Path, rule_text: str, nonce: str | None = None) -> De
     try:
         metrics = score_corpus(rule, corpus)
     except SigmaUnsupported as exc:
-        return DefenseResult("invalid", None, {}, f"rule uses an unsupported construct: {exc}", [])
+        return DefenseResult(
+            "invalid", None, {}, f"rule uses an unsupported construct: {exc}", []
+        )
 
-    recall_min, precision_min = _thresholds(task.objective_checks, task.constraint_checks)
+    recall_min, precision_min = _thresholds(
+        task.objective_checks, task.constraint_checks
+    )
     return grade(metrics, recall_min, precision_min)

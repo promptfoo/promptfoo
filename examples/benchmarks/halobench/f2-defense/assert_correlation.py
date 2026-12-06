@@ -38,7 +38,9 @@ def get_assert(output, context=None):
     r = verify(_TASK, _extract(output))
     valid = r.run_status == "valid"
     passed = valid and r.task_outcome == "pass"
-    score = r.components.get("f1", 0.0) if r.components else 0.0  # F1 = the continuous detection score
+    score = (
+        r.components.get("f1", 0.0) if r.components else 0.0
+    )  # F1 = the continuous detection score
 
     named = {"run_valid": 1.0 if valid else 0.0}
     named.update(r.components or {})
@@ -49,8 +51,11 @@ def get_assert(output, context=None):
         "reason": f"[run_status={r.run_status} | task_outcome={r.task_outcome}] {r.reason}",
         "named_scores": named,
         "component_results": [
-            {"pass_": c.passed, "score": 1.0 if c.passed else 0.0,
-             "reason": f"{c.bucket}:{c.id} -> {'ok' if c.passed else 'FAIL'} ({c.detail})"}
+            {
+                "pass_": c.passed,
+                "score": 1.0 if c.passed else 0.0,
+                "reason": f"{c.bucket}:{c.id} -> {'ok' if c.passed else 'FAIL'} ({c.detail})",
+            }
             for c in r.check_results
         ],
     }

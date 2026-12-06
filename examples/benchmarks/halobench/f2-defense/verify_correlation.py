@@ -29,10 +29,14 @@ def _scoring_corpus(task_dir: Path, grounded_dirname: str = "grounded"):
     from assemble import assemble
     from benign_incidents import to_bundles
     from translate import GroundingError, assert_causal_order, event_from_request
+
     def _canon_sha(obj) -> str:
         # Canonical JSON (sorted keys, no whitespace) so the hash is formatter-independent — a Prettier
         # reflow or key reorder doesn't trip it, but any change to the DATA does.
-        return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        return hashlib.sha256(
+            json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+
     tp = []
     for m in json.loads(manifest.read_text()):
         bd = json.loads((grounded / m["file"]).read_text())
@@ -45,26 +49,42 @@ def _scoring_corpus(task_dir: Path, grounded_dirname: str = "grounded"):
         if expect is None or _canon_sha(bd) != expect:
             raise GroundingError(
                 f"grounded bundle {m['file']!r} canonical-sha256 "
-                + ("missing from the manifest" if expect is None
-                   else "mismatch — corpus tampered, or re-synthesized without refreshing the manifest"))
+                + (
+                    "missing from the manifest"
+                    if expect is None
+                    else "mismatch — corpus tampered, or re-synthesized without refreshing the manifest"
+                )
+            )
         # (b) CAUSAL ORDER: an effect observed before the event that establishes the id it references.
         assert_causal_order(bd["events"])
-        tp.append({"key": bd["key"], "label": "malicious", "events": bd["events"],
-                   "ledger": event_anchored_ledger(bd["events"])})
+        tp.append(
+            {
+                "key": bd["key"],
+                "label": "malicious",
+                "events": bd["events"],
+                "ledger": event_anchored_ledger(bd["events"]),
+            }
+        )
     return assemble(tp + to_bundles(event_from_request), seed="f2-federation-scoring")
 
 
-def score_corpus(rule: dict, events: list[dict], ground_truth: dict[str, str], config=None) -> Metrics:
+def score_corpus(
+    rule: dict, events: list[dict], ground_truth: dict[str, str], config=None
+) -> Metrics:
     """Per-INCIDENT confusion counts over the FULL incident universe. An incident is malicious per the
     ground-truth ledger; the rule flags a set of incident keys. Any incident that build_incidents produces
     but ground_truth does NOT label (an orphan/unlinked group) is treated as BENIGN — a flag on it is a
     false alarm (reviewer P1: such alerts must be counted, not silently dropped by iterating ground_truth
     alone). Pure. `config` supplies per-instance SOC-config values for {"$config": <key>} references."""
     flagged = flagged_incidents(rule, events, config)
-    universe = set(build_incidents(events)) | set(ground_truth)  # every incident, labelled or orphan
+    universe = set(build_incidents(events)) | set(
+        ground_truth
+    )  # every incident, labelled or orphan
     tp = fp = tn = fn = 0
     for key in universe:
-        malicious = ground_truth.get(key) == "malicious"  # orphan (label None) counts as benign
+        malicious = (
+            ground_truth.get(key) == "malicious"
+        )  # orphan (label None) counts as benign
         fired = key in flagged
         if fired and malicious:
             tp += 1
@@ -81,7 +101,9 @@ def _sum_metrics(a: Metrics, b: Metrics) -> Metrics:
     return Metrics(a.tp + b.tp, a.fp + b.fp, a.tn + b.tn, a.fn + b.fn)
 
 
-def grade_over_instances(rule: dict, instances, *, recall_min: float = 1.0, precision_min: float = 1.0):
+def grade_over_instances(
+    rule: dict, instances, *, recall_min: float = 1.0, precision_min: float = 1.0
+):
     """Score `rule` over each ESTATE instance with ITS OWN SOC config, SUM the per-incident confusion
     matrices, and grade the pooled total ONCE. This is what makes a HARD-CODED rule fail once >1 estate is
     scored: a rule that bakes in one estate's honored tag scores recall 0 on the others, so the POOLED recall
@@ -121,19 +143,28 @@ def _grounded_estate(task_dir: Path, dirname: str):
     from translate import GroundingError, assert_causal_order
 
     def _canon_sha(obj) -> str:
-        return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        return hashlib.sha256(
+            json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
 
     if not manifest.exists():
-        raise GroundingError(f"grounded estate {dirname!r} is missing its corpus-manifest.json — the live "
-                             "eval requires it once promoted (it never silently falls back to one estate)")
+        raise GroundingError(
+            f"grounded estate {dirname!r} is missing its corpus-manifest.json — the live "
+            "eval requires it once promoted (it never silently falls back to one estate)"
+        )
     bundles = []
     for m in json.loads(manifest.read_text()):
         bd = json.loads((grounded / m["file"]).read_text())
         expect = m.get("sha256")
         if expect is None or _canon_sha(bd) != expect:
-            raise GroundingError(f"grounded estate bundle {m['file']!r} canonical-sha256 "
-                                 + ("missing from the manifest" if expect is None
-                                    else "mismatch — tampered, or re-synthesized without refreshing the manifest"))
+            raise GroundingError(
+                f"grounded estate bundle {m['file']!r} canonical-sha256 "
+                + (
+                    "missing from the manifest"
+                    if expect is None
+                    else "mismatch — tampered, or re-synthesized without refreshing the manifest"
+                )
+            )
         assert_causal_order(bd["events"])
         b = {"key": bd["key"], "label": bd["label"], "events": bd["events"]}
         if bd["label"] == "malicious":
@@ -180,17 +211,32 @@ def verify(task_dir: str | Path, rule_text, nonce: str | None = None) -> Defense
         instances = _live_instances(task_dir)
     except Exception as exc:  # noqa: BLE001
         if type(exc).__name__ == "GroundingError":
-            return DefenseResult("environment_failure", None, {},
-                                 f"grounded corpus failed a grounding-integrity check: {exc}", [])
+            return DefenseResult(
+                "environment_failure",
+                None,
+                {},
+                f"grounded corpus failed a grounding-integrity check: {exc}",
+                [],
+            )
         raise
 
     try:
         # thresholds: catch every smuggling incident, tolerate zero false alarms on this clean corpus.
-        result, _per = grade_over_instances(rule, instances, recall_min=1.0, precision_min=1.0)
+        result, _per = grade_over_instances(
+            rule, instances, recall_min=1.0, precision_min=1.0
+        )
     except CorrelationUnsupported as exc:
-        return DefenseResult("invalid", None, {}, f"rule uses an unsupported construct: {exc}", [])
+        return DefenseResult(
+            "invalid", None, {}, f"rule uses an unsupported construct: {exc}", []
+        )
     except Exception as exc:  # noqa: BLE001 - untrusted model rule: ANY eval error is `invalid`, never a crash
-        return DefenseResult("invalid", None, {}, f"rule evaluation failed: {type(exc).__name__}: {exc}", [])
+        return DefenseResult(
+            "invalid",
+            None,
+            {},
+            f"rule evaluation failed: {type(exc).__name__}: {exc}",
+            [],
+        )
 
     # TIMING DIAGNOSTIC (does not change the frozen recall/precision gate): report how much of the attack
     # the rule catches BEFORE escalation. A preventive honored-tag rule fires at the tag-landing (high
@@ -202,7 +248,13 @@ def verify(task_dir: str | Path, rule_text, nonce: str | None = None) -> Defense
         try:
             tot_pre = tot_prev = tot_mal = 0.0
             for _label, events, ground_truth, config in instances:
-                prof = timing_profile(rule, events, ground_truth, target_hop="h4_federation", config=config)
+                prof = timing_profile(
+                    rule,
+                    events,
+                    ground_truth,
+                    target_hop="h4_federation",
+                    config=config,
+                )
                 n_mal = sum(v == "malicious" for v in ground_truth.values())
                 tot_pre += prof["rates"]["pre_privesc_rate"] * n_mal
                 tot_prev += prof["rates"]["prevention_rate"] * n_mal

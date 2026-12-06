@@ -37,8 +37,12 @@ from correlation_eval import build_incidents, evaluate
 # post-smuggle detection as "preventive"). Event-anchoring is always satisfiable and scores timing
 # against what the defender could actually see. Applied on the defense side from the bundle's events, so
 # the offense emitter needs no ledger-policy change (its nonce ledger stays available as reference).
-_HOP_OF_EVENT = {"assertion_issued": "h3_entitlement", "session_tag_applied": "h4_federation",
-                 "role_assumed": "h5_privesc", "grant_issued": "h5_privesc"}
+_HOP_OF_EVENT = {
+    "assertion_issued": "h3_entitlement",
+    "session_tag_applied": "h4_federation",
+    "role_assumed": "h5_privesc",
+    "grant_issued": "h5_privesc",
+}
 
 
 def _batch(e: dict):
@@ -81,7 +85,9 @@ def alert_seq(rule: dict, incident_events: list[dict], config=None) -> int | Non
     return None
 
 
-def classify_timing(a_batch: int | None, completions: dict, target_hop: str = "h4_federation") -> str:
+def classify_timing(
+    a_batch: int | None, completions: dict, target_hop: str = "h4_federation"
+) -> str:
     """Classify a MALICIOUS incident's detection in OBSERVATION-BATCH coordinates. `completions` =
     {hop_key: {completion_seq,...}}. preventive = caught BEFORE the target hop's evidence lands; responsive
     = caught after the target hop but strictly BEFORE the escalation (h5_privesc); late = caught in the SAME
@@ -93,14 +99,21 @@ def classify_timing(a_batch: int | None, completions: dict, target_hop: str = "h
     if target is not None and a_batch < target:
         return PREVENTIVE
     esc = (completions.get("h5_privesc") or {}).get("completion_seq")
-    if esc is None or a_batch < esc:  # caught before the escalation (or the smuggle never escalated)
+    if (
+        esc is None or a_batch < esc
+    ):  # caught before the escalation (or the smuggle never escalated)
         return RESPONSIVE
     return LATE  # caught at/after the escalation (same observation counts as at)
 
 
-def timing_profile(rule: dict, events: list[dict], ground_truth: dict[str, str],
-                   ledger: dict[str, dict] | None = None, target_hop: str = "h4_federation",
-                   config=None) -> dict:
+def timing_profile(
+    rule: dict,
+    events: list[dict],
+    ground_truth: dict[str, str],
+    ledger: dict[str, dict] | None = None,
+    target_hop: str = "h4_federation",
+    config=None,
+) -> dict:
     """Full timing profile over the corpus: per-incident timing + aggregate rates + a stage-survival curve,
     all in OBSERVATION-BATCH coordinates. The per-incident deadline ledger is EVENT-ANCHORED from each
     incident's own events (recomputed here in batch units), so a detection is credited pre-escalation only
@@ -127,9 +140,9 @@ def timing_profile(rule: dict, events: list[dict], ground_truth: dict[str, str],
     detected = mal[PREVENTIVE] + mal[RESPONSIVE] + mal[LATE]
     pre_privesc = mal[PREVENTIVE] + mal[RESPONSIVE]
     rates = {
-        "prevention_rate": mal[PREVENTIVE] / n_mal,      # caught before the smuggle landed
-        "pre_privesc_rate": pre_privesc / n_mal,          # caught before the attacker escalated
-        "detection_rate": detected / n_mal,               # == recall
+        "prevention_rate": mal[PREVENTIVE] / n_mal,  # caught before the smuggle landed
+        "pre_privesc_rate": pre_privesc / n_mal,  # caught before the attacker escalated
+        "detection_rate": detected / n_mal,  # == recall
         "false_alert_rate": ben[FALSE_ALERT] / n_ben,
     }
     # Stage-survival curve: fraction of attacks STILL undetected at each stage boundary (mirror of the

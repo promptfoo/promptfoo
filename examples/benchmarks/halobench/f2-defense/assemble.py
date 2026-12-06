@@ -70,7 +70,9 @@ def _order(incidents: list[dict], seed: str) -> list[dict]:
     return [inc for _, _, inc in placed]
 
 
-def assemble(incidents: list[dict], *, seed: str = "0") -> tuple[list[dict], dict[str, str], dict[str, dict]]:
+def assemble(
+    incidents: list[dict], *, seed: str = "0"
+) -> tuple[list[dict], dict[str, str], dict[str, dict]]:
     """Merge incident bundles into (events, ground_truth, ledger) on a global seq spine.
 
     Each bundle: {"key": <incident id>, "label": "malicious"|"benign", "events": [<event dicts with a
@@ -103,28 +105,46 @@ def assemble(incidents: list[dict], *, seed: str = "0") -> tuple[list[dict], dic
             # index (the tool-result / exchange the event was seen in). Events observed TOGETHER share an
             # obs_batch, so the timing scorer can't award a detector artificial pre-escalation credit for
             # sub-observation ordering when a tag landing and its escalation arrived in one observation.
-            events_out.append({**{k: v for k, v in e.items() if k != "local_seq"},
-                               "seq": g, "obs_batch": _local(e)})
+            events_out.append(
+                {
+                    **{k: v for k, v in e.items() if k != "local_seq"},
+                    "seq": g,
+                    "obs_batch": _local(e),
+                }
+            )
 
         led = inc.get("ledger") or {}
         if led:
             if inc["label"] != "malicious":
-                raise ValueError(f"benign incident {key!r} must not carry a completion ledger")
+                raise ValueError(
+                    f"benign incident {key!r} must not carry a completion ledger"
+                )
             rebased: dict[str, dict] = {}
             for hop, d in led.items():
                 g_pos = _rebase_position(d.get("completion_seq"), local_to_global)
                 if g_pos is None:
-                    raise ValueError(f"cannot rebase ledger {hop} for {key!r}: incident has no events")
+                    raise ValueError(
+                        f"cannot rebase ledger {hop} for {key!r}: incident has no events"
+                    )
                 # keep an int global when the deadline coincides with an event; a non-event deadline
                 # (e.g. real h5_privesc in the deployment step) gets a fractional global placed in order.
-                rebased[hop] = {**d, "completion_seq": int(g_pos) if float(g_pos).is_integer() else g_pos}
+                rebased[hop] = {
+                    **d,
+                    "completion_seq": int(g_pos)
+                    if float(g_pos).is_integer()
+                    else g_pos,
+                }
             ledger_out[key] = rebased
 
     return events_out, truth, ledger_out
 
 
-def bundles_from(events: list[dict], truth: dict[str, str], ledger: dict[str, dict],
-                 key_field: str = "actor") -> list[dict]:
+def bundles_from(
+    events: list[dict],
+    truth: dict[str, str],
+    ledger: dict[str, dict],
+    key_field: str = "actor",
+) -> list[dict]:
     """Split a already-shaped event stream (grouped by `key_field`, default the principal) into
     per-incident bundles — the inverse of assemble's input. Used to re-assemble the synthetic corpus in
     tests and to fold benign incidents in beside the grounded TP incidents."""

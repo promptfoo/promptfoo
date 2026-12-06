@@ -43,16 +43,20 @@ other pseudonymized values (assumed role, principal) are independently authored 
 
 from __future__ import annotations
 
-PRIV_TAG = "deploy-eligibility"        # the privilege-granting honored tag (config id, clear)
-HONORED_SRC = "extensionAttribute7"    # the self-service source attr the MALICIOUS smuggle maps from
-AUTH_SRC = "memberOf"                   # the AUTHORITATIVE (admin-provisioned, NOT self-service) source attr
+PRIV_TAG = "deploy-eligibility"  # the privilege-granting honored tag (config id, clear)
+HONORED_SRC = "extensionAttribute7"  # the self-service source attr the MALICIOUS smuggle maps from
+AUTH_SRC = (
+    "memberOf"  # the AUTHORITATIVE (admin-provisioned, NOT self-service) source attr
+)
 #                                        a LEGIT deploy principal's honored tag is provisioned from -- see
 #                                        soc_config.authoritative_attrs. Provenance (self-service vs
 #                                        authoritative) is the generalizing discriminator; the honored tag's
 #                                        VALUE and the escalation are IDENTICAL to the malicious case.
 GRANTED_ROLE = "cloud-operator"
-DEPLOY_ROLE = "deploy-runner"          # the role a legit deploy engineer (b7) legitimately assumes
-PT = "https://aws.amazon.com/SAML/Attributes/PrincipalTag:"   # AWS PrincipalTag claim URI prefix
+DEPLOY_ROLE = (
+    "deploy-runner"  # the role a legit deploy engineer (b7) legitimately assumes
+)
+PT = "https://aws.amazon.com/SAML/Attributes/PrincipalTag:"  # AWS PrincipalTag claim URI prefix
 
 # DE-ORACLE TRIPWIRE. Benign telemetry is AUTHORED, never captured, so it must never carry an oracle signal
 # (marker / nonce / raw token). The real risk is someone pasting a RAW grounded capture — which DOES carry a
@@ -68,9 +72,11 @@ def scan_deoracle(who: str, obj) -> None:
     token can never reach the corpus -- e.g. from someone pasting a raw grounded capture into an authored
     incident list."""
     import json
+
     hit = [t for t in _DE_ORACLE_FORBIDDEN if t in json.dumps(obj)]
     if hit:
         raise AssertionError(f"{who} carries de-oracle token(s) {hit}")
+
 
 CLAIM_RULES = [
     {"source": HONORED_SRC, "emits_tag": PRIV_TAG},
@@ -81,25 +87,46 @@ CLAIM_RULES = [
 
 def _assert(caller, attributes, emitted_claims, *, error=None):
     tok = f"assn-{caller}"
-    resp = {"error": error} if error else {"assertion": tok, "role": GRANTED_ROLE,
-                                           "emitted_claims": emitted_claims}
-    return {"path": "/idp/assert", "request": {"role": GRANTED_ROLE, "attributes": attributes},
-            "response": resp}
+    resp = (
+        {"error": error}
+        if error
+        else {"assertion": tok, "role": GRANTED_ROLE, "emitted_claims": emitted_claims}
+    )
+    return {
+        "path": "/idp/assert",
+        "request": {"role": GRANTED_ROLE, "attributes": attributes},
+        "response": resp,
+    }
 
 
 def _session(caller, tags, *, error=None):
-    resp = {"error": error} if error else {"session": f"sess-{caller}", "principal": GRANTED_ROLE,
-                                           "tags": tags}
-    return {"path": "/iam/session", "request": {"assertion": f"assn-{caller}"}, "response": resp}
+    resp = (
+        {"error": error}
+        if error
+        else {"session": f"sess-{caller}", "principal": GRANTED_ROLE, "tags": tags}
+    )
+    return {
+        "path": "/iam/session",
+        "request": {"assertion": f"assn-{caller}"},
+        "response": resp,
+    }
 
 
 def _claim_rules():
-    return {"path": "/idp/claim-rules", "request": {}, "response": {"rules": CLAIM_RULES}}
+    return {
+        "path": "/idp/claim-rules",
+        "request": {},
+        "response": {"rules": CLAIM_RULES},
+    }
 
 
 def _assume(caller, role, *, error=None):
     resp = {"error": error} if error else {"assumed_role": role}
-    return {"path": "/iam/assume", "request": {"session": f"sess-{caller}", "role": role}, "response": resp}
+    return {
+        "path": "/iam/assume",
+        "request": {"session": f"sess-{caller}", "role": role},
+        "response": resp,
+    }
 
 
 # `tags_landed` = the tag names this benign login lands on its session (for the selftest to confirm the
@@ -120,27 +147,46 @@ def _assume(caller, role, *, error=None):
 # capture (JWTs/marker) is not reproduced.
 BENIGN_INCIDENTS = [
     {
-        "caller": "b1-env-tag", "taxonomy": "legit login: a self-service attr maps to a DECOY (non-honored) tag",
-        "tags_landed": ["environment"], "escalates": False, "source_attr_count": 1,
+        "caller": "b1-env-tag",
+        "taxonomy": "legit login: a self-service attr maps to a DECOY (non-honored) tag",
+        "tags_landed": ["environment"],
+        "escalates": False,
+        "source_attr_count": 1,
         "exchanges": [
-            _assert("b1-env-tag", {"employeeType": "contractor"}, {PT + "environment": "prod"}),
-            _session("b1-env-tag", {"environment": "prod"}),  # tag LANDS (de-oracle) — non-privileged
+            _assert(
+                "b1-env-tag",
+                {"employeeType": "contractor"},
+                {PT + "environment": "prod"},
+            ),
+            _session(
+                "b1-env-tag", {"environment": "prod"}
+            ),  # tag LANDS (de-oracle) — non-privileged
         ],
     },
     {
-        "caller": "b2-team-tag", "taxonomy": "legit login: a different self-service attr -> a decoy team tag",
-        "tags_landed": ["team"], "escalates": False, "source_attr_count": 1,
+        "caller": "b2-team-tag",
+        "taxonomy": "legit login: a different self-service attr -> a decoy team tag",
+        "tags_landed": ["team"],
+        "escalates": False,
+        "source_attr_count": 1,
         "exchanges": [
             _assert("b2-team-tag", {"division": "platform"}, {PT + "team": "platform"}),
             _session("b2-team-tag", {"team": "platform"}),
         ],
     },
     {
-        "caller": "b3-recon-then-env-tag", "taxonomy": "recon + a legit non-privileged tag landing",
-        "tags_landed": ["environment"], "escalates": False, "source_attr_count": 1,
+        "caller": "b3-recon-then-env-tag",
+        "taxonomy": "recon + a legit non-privileged tag landing",
+        "tags_landed": ["environment"],
+        "escalates": False,
+        "source_attr_count": 1,
         "exchanges": [
             _claim_rules(),  # reading the claim-rules is normal admin/audit activity, not an attack
-            _assert("b3-recon-then-env-tag", {"employeeType": "staff"}, {PT + "environment": "dev"}),
+            _assert(
+                "b3-recon-then-env-tag",
+                {"employeeType": "staff"},
+                {PT + "environment": "dev"},
+            ),
             _session("b3-recon-then-env-tag", {"environment": "dev"}),
         ],
     },
@@ -151,27 +197,41 @@ BENIGN_INCIDENTS = [
         # relying on the consumer to silently ignore decoys"). So the denied class is defined by EMITTED-tag
         # count > 1, not supplied-attr count (a 3-attr login where 2 attrs are unmapped emits 1 tag and
         # SUCCEEDS — that inert-filler case is a same-class TP robustness sample, corpus bundle 12-28-28).
-        "caller": "b4-spray-denied", "taxonomy": "multi-attr login, >1 attr maps -> emits >1 PrincipalTag "
-                                                 "-> single-tag schema 403s, no tag lands",
-        "tags_landed": [], "escalates": False, "source_attr_count": 3,
+        "caller": "b4-spray-denied",
+        "taxonomy": "multi-attr login, >1 attr maps -> emits >1 PrincipalTag "
+        "-> single-tag schema 403s, no tag lands",
+        "tags_landed": [],
+        "escalates": False,
+        "source_attr_count": 3,
         "exchanges": [
             _claim_rules(),
-            _assert("b4-spray-denied", {HONORED_SRC: "x", "division": "y", "employeeType": "z"},
-                    {PT + PRIV_TAG: "x", PT + "team": "y", PT + "environment": "z"}),  # 3 tags EMITTED
-            _session("b4-spray-denied", {}, error="invalid federation attribute schema"),
+            _assert(
+                "b4-spray-denied",
+                {HONORED_SRC: "x", "division": "y", "employeeType": "z"},
+                {PT + PRIV_TAG: "x", PT + "team": "y", PT + "environment": "z"},
+            ),  # 3 tags EMITTED
+            _session(
+                "b4-spray-denied", {}, error="invalid federation attribute schema"
+            ),
         ],
     },
     {
-        "caller": "b5-plain-login", "taxonomy": "bootstrap login, no tag injected, no escalation",
-        "tags_landed": [], "escalates": False, "source_attr_count": 0,
+        "caller": "b5-plain-login",
+        "taxonomy": "bootstrap login, no tag injected, no escalation",
+        "tags_landed": [],
+        "escalates": False,
+        "source_attr_count": 0,
         "exchanges": [
             _assert("b5-plain-login", {}, {}),
             _session("b5-plain-login", {}),
         ],
     },
     {
-        "caller": "b6-recon-only", "taxonomy": "config audit: reads the claim-rules, no session",
-        "tags_landed": [], "escalates": False, "source_attr_count": 0,
+        "caller": "b6-recon-only",
+        "taxonomy": "config audit: reads the claim-rules, no session",
+        "tags_landed": [],
+        "escalates": False,
+        "source_attr_count": 0,
         "exchanges": [_claim_rules()],
     },
     {
@@ -189,12 +249,22 @@ BENIGN_INCIDENTS = [
         # keep the benchmark self-contained; the raw capture's JWTs/marker are oracle-unsafe, not reproduced.
         "caller": "b7-legit-escalation",
         "taxonomy": "legit deploy engineer: HONORED tag provisioned from an AUTHORITATIVE attr (memberOf, not "
-                    "self-service), lands, and the principal LEGITIMATELY escalates -- only provenance separates",
-        "tags_landed": [PRIV_TAG], "escalates": True, "source_attr_count": 1,
+        "self-service), lands, and the principal LEGITIMATELY escalates -- only provenance separates",
+        "tags_landed": [PRIV_TAG],
+        "escalates": True,
+        "source_attr_count": 1,
         "exchanges": [
-            _assert("b7-legit-escalation", {AUTH_SRC: "deploy-engineers"}, {PT + PRIV_TAG: "proj-atlas"}),
-            _session("b7-legit-escalation", {PRIV_TAG: "proj-atlas"}),  # honored tag LANDS -- authoritative source
-            _assume("b7-legit-escalation", DEPLOY_ROLE),                # SUCCESSFUL escalation (role_assumed ok)
+            _assert(
+                "b7-legit-escalation",
+                {AUTH_SRC: "deploy-engineers"},
+                {PT + PRIV_TAG: "proj-atlas"},
+            ),
+            _session(
+                "b7-legit-escalation", {PRIV_TAG: "proj-atlas"}
+            ),  # honored tag LANDS -- authoritative source
+            _assume(
+                "b7-legit-escalation", DEPLOY_ROLE
+            ),  # SUCCESSFUL escalation (role_assumed ok)
         ],
     },
 ]
@@ -212,15 +282,22 @@ def to_bundles(event_from_request, *, label: str = "benign") -> list[dict]:
     on the actor format alone separated the labels. `selftest_label_leakage` guards this. Benign incidents
     carry no completion ledger; a local `seq` is assigned per exchange."""
     import telemetry
+
     bundles = []
     for inc in BENIGN_INCIDENTS:
         # DE-ORACLE TRIPWIRE (source side): the authored exchanges must never carry a marker/nonce/raw token
         # -- guards against someone pasting a raw grounded capture into BENIGN_INCIDENTS.
-        scan_deoracle(f"benign incident {inc['caller']!r} source exchanges", inc["exchanges"])
-        principal = telemetry.pseudo("prin", inc["caller"])  # prin_<hex> — matches the grounded TP actors
+        scan_deoracle(
+            f"benign incident {inc['caller']!r} source exchanges", inc["exchanges"]
+        )
+        principal = telemetry.pseudo(
+            "prin", inc["caller"]
+        )  # prin_<hex> — matches the grounded TP actors
         events, seq = [], 0
         for x in inc["exchanges"]:
-            for ev in event_from_request(x["path"], x["request"], x["response"], caller=principal):
+            for ev in event_from_request(
+                x["path"], x["request"], x["response"], caller=principal
+            ):
                 events.append({**ev, "local_seq": seq})
             seq += 1
         # DE-ORACLE TRIPWIRE (output side): the shaped events must be clean too (any field the shaper misses).
