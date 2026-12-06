@@ -666,7 +666,7 @@ export function normalizeClaudeThinkingConfig<
   options: { allowGenerationFallback?: boolean } = {},
 ):
   | T
-  | { type: 'adaptive'; display?: 'summarized' | 'omitted' | null }
+  | { type: 'adaptive'; display?: 'summarized' | 'omitted' }
   | { type: 'between_tools' }
   | undefined {
   if (
@@ -674,8 +674,7 @@ export function normalizeClaudeThinkingConfig<
     (isSamplingParamsDeprecatedClaudeModel(modelId, options) ||
       isAlwaysOnAdaptiveThinkingClaudeModel(modelId))
   ) {
-    const { display } = thinking;
-    return display === undefined ? { type: 'adaptive' } : { type: 'adaptive', display };
+    return { type: 'adaptive', ...(thinking.display ? { display: thinking.display } : {}) };
   }
   if (thinking?.type === 'disabled') {
     if (
