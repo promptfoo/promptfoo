@@ -1,3 +1,5 @@
+import { tmpdir } from 'node:os';
+
 import { afterEach, aroundEach, beforeEach, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import {
@@ -29,6 +31,7 @@ vi.mock('../../src/providers/google/util', { spy: true });
 vi.mock('../../src/providers/openai/codexDefaults', { spy: true });
 const adc = vi.mocked(hasGoogleDefaultCredentials);
 const codex = vi.mocked(hasCodexDefaultCredentials);
+const tempDir = tmpdir();
 const send = mockHttp('');
 const request = () => send.mock.lastCall![0];
 const roles = [
@@ -58,6 +61,7 @@ const chatReply = {
 };
 aroundEach(withoutCache);
 beforeEach(() => {
+  mockProcessEnv({ TMP: tempDir, TMPDIR: tempDir });
   adc.mockResolvedValue(false);
   codex.mockReturnValue(false);
 });
