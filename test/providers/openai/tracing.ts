@@ -1,46 +1,29 @@
-import { trace } from '@opentelemetry/api';
-import { vi } from 'vitest';
+import { context, propagation, trace } from '@opentelemetry/api';
+import { ExportResultCode } from '@opentelemetry/core';
+import { SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace';
+import { onTestFinished, vi } from 'vitest';
+import { registerTracerProvider } from '../../../src/tracing/tracerProvider';
+import type { ReadableSpan } from '@opentelemetry/sdk-trace';
 
-interface RecordedSpan {
-  name: string;
-  attributes: Record<string, any>;
-  status?: { code: number; message?: string };
-  ended: boolean;
-}
-
-export function installTracerSpy(): RecordedSpan[] {
-  const spans: RecordedSpan[] = [];
-  const make = (name: string, attributes: Record<string, any> = {}) => {
-    const entry: RecordedSpan = { name, attributes: { ...attributes }, ended: false };
-    spans.push(entry);
-    return {
-      setAttribute: (key: string, value: unknown) => {
-        entry.attributes[key] = value;
+export function installTracerSpy() {
+  const spans: ReadableSpan[] = [];
+  const processor = new SimpleSpanProcessor({
+    exporter: {
+      export(batch, done) {
+        spans.push(...batch);
+        done({ code: ExportResultCode.SUCCESS });
       },
-      setAttributes: (attrs: Record<string, unknown>) => Object.assign(entry.attributes, attrs),
-      setStatus: (status: { code: number; message?: string }) => {
-        entry.status = status;
-      },
-      end: () => {
-        entry.ended = true;
-      },
-      recordException: () => undefined,
-      addEvent: () => undefined,
-      spanContext: () => ({ traceId: 'x', spanId: 'y' }),
-      isRecording: () => true,
-      updateName: () => undefined,
-    };
-  };
-  vi.spyOn(trace, 'getTracer').mockReturnValue({
-    startSpan: (name: string, options?: { attributes?: Record<string, unknown> }) =>
-      make(name, options?.attributes),
-    startActiveSpan: (...args: any[]) => {
-      const name = args[0];
-      const options = typeof args[1] === 'object' ? args[1] : undefined;
-      const callback = args[args.length - 1];
-      return callback(make(name, options?.attributes));
+      async shutdown() {},
     },
-  } as any);
+  });
+  const provider = new TracerProvider({ spanProcessors: [processor] });
+  registerTracerProvider(provider);
+  onTestFinished(async () => {
+    trace.disable();
+    context.disable();
+    propagation.disable();
+    await provider.shutdown();
+  });
   return spans;
 }
 
