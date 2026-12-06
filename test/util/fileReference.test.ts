@@ -214,6 +214,17 @@ describe('fileReference utility functions', () => {
   });
 
   describe('processConfigFileReferences', () => {
+    it('resolves a literal __proto__ key as data without changing the object prototype', async () => {
+      const config = JSON.parse('{"payload":[{"__proto__":"file:///path/to/value.json"}]}');
+      readFileMock.mockResolvedValue('{"answer":"preserved"}');
+
+      const { payload } = await processConfigFileReferences(config);
+
+      expect(Object.getPrototypeOf(payload[0])).toBe(Object.prototype);
+      expect(Object.hasOwn(payload[0], '__proto__')).toBe(true);
+      expect(payload[0].__proto__).toEqual({ answer: 'preserved' });
+    });
+
     it('should return primitive values as is', async () => {
       await expect(processConfigFileReferences(42)).resolves.toBe(42);
       await expect(processConfigFileReferences('test')).resolves.toBe('test');
