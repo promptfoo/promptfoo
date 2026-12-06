@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+# Grades the recorded answers in tests.yaml with no model call: the echo provider returns each prompt as the model's
+# reply, and the prompt is the recorded answer.
+description: Recorded answers graded by running them
+prompts:
+  - '{{answer}}'
+providers:
+  - echo
+defaultTest:
+  assert:
+    - type: python
+      value: file://onlinecompiler_assert.py
+tests: file://tests.yaml
