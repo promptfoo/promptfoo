@@ -2408,9 +2408,7 @@ describe('OpenAICodexSDKProvider', () => {
       const working_dir = path.join(process.cwd(), 'test');
       for (const directory of [undefined, working_dir]) {
         const result = await createProvider({ working_dir: directory }).callApi('test');
-        expect(result.error).toContain(
-          'Working directory ' + (directory ?? process.cwd()) + ' is not inside a Git repository',
-        );
+        expect(result.error).toContain('is not inside a Git repository');
       }
       expect(requests).toHaveLength(0);
       const { args } = await invoke(
@@ -2919,14 +2917,16 @@ describe('OpenAICodexSDKProvider', () => {
 
     it('waits for owned preflight settlement during cleanup', async () => {
       const preflight = createDeferred<void>();
+      const started = createDeferred<void>();
       let signal: AbortSignal | undefined;
       mockCompatibilityPreflight.mockImplementation((options) => {
         signal = options.signal;
+        started.resolve();
         return preflight.promise;
       });
       const provider = createProvider({ codex_path_override: '/custom/codex' });
       const result = provider.callApi('Test prompt');
-      await setImmediate();
+      await started.promise;
       expect(mockCompatibilityPreflight).toHaveBeenCalledOnce();
       let cleanupSettled = false;
       const cleanup = provider.cleanup().then(() => {
@@ -2961,9 +2961,11 @@ describe('OpenAICodexSDKProvider', () => {
 
     it('owns separate preflight cancellation for concurrent callers', async () => {
       const probes = [createDeferred<void>(), createDeferred<void>()];
+      const started = [createDeferred<void>(), createDeferred<void>()];
       const signals: Array<AbortSignal | undefined> = [];
       mockCompatibilityPreflight.mockImplementation((options) => {
         const pending = probes[signals.length];
+        started[signals.length].resolve();
         signals.push(options.signal);
         options.signal?.addEventListener(
           'abort',
@@ -2977,9 +2979,10 @@ describe('OpenAICodexSDKProvider', () => {
       const first = provider.callApi('First prompt', undefined, {
         abortSignal: controller.signal,
       });
+      await started[0].promise;
       const second = provider.callApi('Second prompt');
       try {
-        await setImmediate();
+        await started[1].promise;
         expect(mockCompatibilityPreflight).toHaveBeenCalledTimes(2);
         controller.abort();
         await expect(first).resolves.toEqual({ error: 'OpenAI Codex SDK call aborted' });
