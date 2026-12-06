@@ -518,24 +518,38 @@ export class VertexChatProvider extends GoogleGenericProvider {
     // A zero-token request warms Claude's prompt cache and must reach the server.
     const useCache = maxTokens !== 0 && isCacheEnabled() && !shouldBustProviderCache(context);
     const cache = useCache ? await getCache() : undefined;
-    let cacheKey: string | undefined;
-    let data: ClaudeResponse;
+    let url: string;
     try {
       const projectId = await this.getProjectId();
-      const url = `https://${apiHost}/v1/projects/${projectId}/locations/${this.getRegion()}/publishers/anthropic/models/${this.modelName}:rawPredict`;
-
-      if (cache) {
-        const { cost, inputCost, outputCost } = effectiveConfig;
-        cacheKey = getVertexBodyCacheKey(
+      url = `https://${apiHost}/v1/projects/${projectId}/locations/${this.getRegion()}/publishers/anthropic/models/${this.modelName}:rawPredict`;
+    } catch (err) {
+      return { error: `API call error: ${String(err)}` };
+    }
+    const { cost, inputCost, outputCost } = effectiveConfig;
+    const cacheKey = cache
+      ? getVertexBodyCacheKey(
           `vertex:claude:${this.modelName}:showThinking=${showThinking}`,
           { body, cost, inputCost, outputCost },
           url,
+        )
+      : undefined;
+
+    if (cache && cacheKey) {
+      const cachedResponse = await cache.get(cacheKey);
+      if (cachedResponse) {
+        logger.debug('Returning cached Vertex Claude response', {
+          model: this.modelName,
+          cacheKey,
+        });
+        return withResponseCacheMetadata(
+          JSON.parse(cachedResponse as string) as ProviderResponse,
+          true,
         );
-        const cached = await cache.get(cacheKey);
-        if (cached) {
-          return withResponseCacheMetadata(JSON.parse(cached as string) as ProviderResponse, true);
-        }
       }
+    }
+
+    let data: ClaudeResponse;
+    try {
       const client = await this.getClientWithCredentials();
       const res = await client.request({
         url,
