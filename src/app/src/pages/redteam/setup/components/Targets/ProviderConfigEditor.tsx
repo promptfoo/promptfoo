@@ -301,6 +301,9 @@ function ProviderConfigEditor({
         }
       }
     } else {
+      if (field === 'apiBaseUrl' && resolveGoogleTokenLimit(updatedTarget.id)?.googleStyle) {
+        delete updatedTarget.config.apiHost;
+      }
       updatedTarget.config[field] = value;
     }
 
