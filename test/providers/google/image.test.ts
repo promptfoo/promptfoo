@@ -171,54 +171,60 @@ describe('GoogleImageProvider', async () => {
       mockProcessEnv({ GOOGLE_PROJECT_ID: 'test-project' });
     });
 
-    it('should use OAuth authentication for Vertex AI', async () => {
-      const provider = new GoogleImageProvider('imagen-3.0-generate-001', {
-        config: {
-          projectId: 'test-project',
-        },
-      });
-
-      const mockClient = {
-        request: vi.fn().mockResolvedValue({
-          data: {
-            predictions: [
-              {
-                image: {
-                  mimeType: 'image/png',
-                  bytesBase64Encoded: 'base64data',
-                },
-              },
-            ],
+    it.each([{}, { apiKey: '' }, { apiKeyEnvar: 'GOOGLE_API_KEY' }])(
+      'should use OAuth authentication for Vertex AI with API key settings %j',
+      async (keyConfig) => {
+        mockProcessEnv({ GOOGLE_API_KEY: undefined });
+        const provider = new GoogleImageProvider('imagen-3.0-generate-001', {
+          config: {
+            projectId: 'test-project',
+            ...keyConfig,
           },
-        }),
-      };
+        });
 
-      mockGetGoogleClient.mockResolvedValue({
-        client: mockClient,
-        projectId: 'test-project',
-      });
+        const mockClient = {
+          request: vi.fn().mockResolvedValue({
+            data: {
+              predictions: [
+                {
+                  image: {
+                    mimeType: 'image/png',
+                    bytesBase64Encoded: 'base64data',
+                  },
+                },
+              ],
+            },
+          }),
+        };
 
-      const result = await provider.callApi('Test prompt');
+        mockGetGoogleClient.mockResolvedValue({
+          client: mockClient,
+          projectId: 'test-project',
+        });
 
-      expect(mockGetGoogleClient).toHaveBeenCalled();
+        const result = await provider.callApi('Test prompt');
 
-      expect(mockClient.request).toHaveBeenCalledWith({
-        url: expect.stringContaining('aiplatform.googleapis.com'),
-        method: 'POST',
-        headers: expect.objectContaining({
-          'Content-Type': 'application/json',
-        }),
-        data: expect.objectContaining({
-          instances: [{ prompt: 'Test prompt' }],
-        }),
-        timeout: 300000,
-      });
+        expect(mockGetGoogleClient).toHaveBeenCalled();
 
-      expect(result.output).toContain('data:image/png;base64,base64data');
-      expect(result.images).toEqual([
-        { data: 'data:image/png;base64,base64data', mimeType: 'image/png' },
-      ]);
-    });
+        expect(mockClient.request).toHaveBeenCalledWith({
+          url: expect.stringContaining('aiplatform.googleapis.com'),
+          method: 'POST',
+          headers: expect.objectContaining({
+            'Content-Type': 'application/json',
+          }),
+          data: expect.objectContaining({
+            instances: [{ prompt: 'Test prompt' }],
+          }),
+          timeout: 300000,
+        });
+
+        expect(result.output).toContain('data:image/png;base64,base64data');
+        expect(result.images).toEqual([
+          { data: 'data:image/png;base64,base64data', mimeType: 'image/png' },
+        ]);
+        expect(mockFetchWithCache).not.toHaveBeenCalled();
+      },
+    );
 
     it('should forward all configured OAuth options for Vertex AI', async () => {
       const provider = new GoogleImageProvider('imagen-3.0-generate-001', {
