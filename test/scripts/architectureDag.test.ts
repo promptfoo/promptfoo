@@ -135,12 +135,14 @@ describe('computeCrossLayerEdges', () => {
     const config = configWith([
       { name: 'facade', roots: ['src/index.ts'], allowedDependencies: [] },
       { name: 'shared', roots: ['internal/shared'], allowedDependencies: [] },
+      { name: 'files', roots: ['fs'], allowedDependencies: [] },
     ]);
     write(
       'src/index.ts',
-      "import 'packages/missing'; import 'internal/shared/missing'; import 'external';",
+      "import 'packages/missing'; import 'internal/shared/missing'; import 'external'; import 'fs';",
     );
     write('internal/shared/index.ts');
+    write('fs/index.ts');
     const report = buildArchitectureReport(
       repoRoot,
       config,
@@ -150,7 +152,7 @@ describe('computeCrossLayerEdges', () => {
       'packages/missing',
       'internal/shared/missing',
     ]);
-    expect(report.entrypoints['src/index.ts'].value.externalSpecifiers).toEqual(['external']);
+    expect(report.entrypoints['src/index.ts'].value.externalSpecifiers).toEqual(['external', 'fs']);
   });
 
   it('runs the real JSON checker with clean stdout and preserves failure exit status', () => {
