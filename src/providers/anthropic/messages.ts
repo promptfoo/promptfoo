@@ -273,6 +273,14 @@ type CachedAnthropicMessage = Anthropic.Messages.Message & {
   fileReferences?: ReturnType<typeof getFileReferences>;
 };
 
+/** Within one config scope, native `output_config` fields win over the aliases. */
+function getOutputSettings(config?: AnthropicMessageOptions) {
+  return {
+    format: config?.output_config?.format ?? config?.output_format,
+    effort: config?.output_config?.effort ?? config?.effort,
+  };
+}
+
 function toCachedMessage(
   message: Anthropic.Messages.Message,
   responses: Anthropic.Messages.Message[],
@@ -863,9 +871,15 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       logger.warn(refusalDetails);
     }
 
+    const metadata = {
+      // The model that served the reply, which can differ from the requested alias.
+      ...(message.model && { model: message.model }),
+      ...(fileReferences.length > 0 && { fileReferences }),
+    };
+
     return {
       output,
-      ...(fileReferences.length > 0 && { metadata: { fileReferences } }),
+      ...(Object.keys(metadata).length > 0 && { metadata }),
       tokenUsage: getTokenUsage(message, cached),
       ...(finishReason && { finishReason }),
       ...(refusalDetails && { guardrails: { flagged: true, reason: refusalDetails } }),
@@ -903,9 +917,13 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     // Combine all tools
     const allTools = [...mcpTools, ...processedConfigTools];
 
-    // Process output_format with external file loading and variable rendering
+    // Resolve aliases per scope so prompt settings still override provider settings.
+    const providerOutput = getOutputSettings(this.config);
+    const promptOutput = getOutputSettings(context?.prompt?.config);
+    const effort = promptOutput.effort ?? providerOutput.effort;
+    // Process the output format with external file loading and variable rendering
     const processedOutputFormat = maybeLoadResponseFormatFromExternalFile(
-      config.output_format,
+      promptOutput.format ?? providerOutput.format,
       context?.vars,
     );
 
@@ -921,7 +939,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     const resolvedThinking = this.resolveModelThinking(
       // Provider config wins over a thinking block embedded in the prompt.
       config.thinking ?? thinking,
-      config.effort,
+      effort,
       { samplingParamsDeprecated, alwaysOnAdaptiveThinking, modelWarningName },
     );
 
@@ -999,11 +1017,11 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       ...(resolvedThinking
         ? { thinking: resolvedThinking as Anthropic.Messages.ThinkingConfigParam }
         : {}),
-      ...(processedOutputFormat || config.effort
+      ...(processedOutputFormat || effort
         ? {
             output_config: {
               ...(processedOutputFormat ? { format: processedOutputFormat } : {}),
-              ...(config.effort ? { effort: config.effort } : {}),
+              ...(effort ? { effort } : {}),
             } as Anthropic.Messages.OutputConfig,
           }
         : {}),

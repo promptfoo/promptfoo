@@ -10,7 +10,7 @@ This provider supports the [Anthropic Claude](https://www.anthropic.com/claude) 
 
 For TypeScript or API authoring, `promptfoo/contracts` exports `AnthropicProviderOptionsInputSchema` and `AnthropicProviderOptionsInput` for explicit `anthropic:messages:<model>` and legacy `anthropic:completion:<model>` routes. Each config schema also exports a matching `*InputJsonSchema`. These portable contracts check serializable input without resolving credentials, connecting to MCP servers, loading files, or applying execution defaults; runtime and YAML editor validation remain unchanged. Shorthand model IDs and Agent SDK providers use their existing runtime configuration paths.
 
-> **Note:** Anthropic models can also be accessed through [Azure AI Foundry](/docs/providers/azure/#using-claude-models), [AWS Bedrock](/docs/providers/aws-bedrock/), and [Google Vertex](/docs/providers/vertex/).
+> **Note:** Anthropic models can also be accessed through [Azure AI Foundry](/docs/providers/azure/#using-claude-models), [AWS Bedrock](/docs/providers/aws-bedrock/), [Google Vertex](/docs/providers/vertex/), and [Cloudflare AI Gateway](/docs/providers/cloudflare-gateway/#provider-specific-options).
 
 :::tip Agentic Evals
 For agentic evaluations that need built-in file access and skill plugins on top of the Messages API, see the [Claude Agent SDK provider](/docs/providers/claude-agent-sdk/). The Messages provider documented here speaks directly to MCP servers via the [`mcp` config](#model-context-protocol-mcp) so you can plug in your own tools without changing providers.
@@ -171,6 +171,7 @@ Claude models are available across multiple platforms. Here's how the model name
 | tool_choice     | -                     | An object specifying the tool to call                                                                                                                                                 |
 | effort          | -                     | Output effort level: `low`, `medium`, `high`, `xhigh`, or `max`                                                                                                                       |
 | output_format   | -                     | JSON schema configuration for structured outputs                                                                                                                                      |
+| output_config   | -                     | Native `format` and `effort` settings; they take precedence over `output_format` and `effort`                                                                                         |
 | thinking        | -                     | Configuration for Claude's extended thinking (`enabled`, `adaptive`, `disabled`, or `between_tools`)                                                                                  |
 | showThinking    | -                     | Whether to include thinking content in the output (default: true)                                                                                                                     |
 | cache_control   | -                     | Auto-apply cache_control to the last cacheable block in the request                                                                                                                   |
@@ -1060,6 +1061,10 @@ Structured outputs constrain responses to a JSON schema and are supported by
 current Claude models. Promptfoo maps `config.output_format` to the API's
 `output_config.format` and adds the `structured-outputs-2025-11-13` beta flag to
 the `anthropic-beta` header.
+
+You can also set the API's native `output_config` directly. Within one config, its `format` and
+`effort` fields take precedence over `output_format` and `effort`. Prompt config still overrides
+provider config for each field.
 
 #### JSON Outputs
 
