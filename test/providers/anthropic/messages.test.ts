@@ -3947,6 +3947,37 @@ describe('AnthropicMessagesProvider', () => {
       expect(result.output).toEqual({ name: 'John' });
     });
 
+    it('lets prompt aliases override native provider output_config', async () => {
+      const promptFormat = createStatusOutputFormat();
+      const provider = createProvider('claude-opus-5', {
+        config: { output_config: { format: createRequiredNameOutputFormat(), effort: 'high' } },
+      });
+      const mockCreate = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
+        content: [{ type: 'text', text: '{"status":"ok"}' }],
+        id: 'msg_123',
+        model: 'claude-opus-5',
+        role: 'assistant',
+        stop_reason: 'end_turn',
+        stop_sequence: null,
+        type: 'message',
+        usage: { input_tokens: 10, output_tokens: 5 },
+      } as Anthropic.Messages.Message);
+
+      await provider.callApi('Report status', {
+        prompt: {
+          raw: 'Report status',
+          label: 'test',
+          config: { effort: 'low', output_format: promptFormat },
+        },
+        vars: {},
+      });
+
+      expect(mockCreate.mock.calls[0][0].output_config).toEqual({
+        format: promptFormat,
+        effort: 'low',
+      });
+    });
+
     it('should support all effort levels', async () => {
       for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
         const provider = createProvider('claude-opus-4-6', {

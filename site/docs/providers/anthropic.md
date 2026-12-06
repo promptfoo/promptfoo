@@ -1062,8 +1062,9 @@ current Claude models. Promptfoo maps `config.output_format` to the API's
 `output_config.format` and adds the `structured-outputs-2025-11-13` beta flag to
 the `anthropic-beta` header.
 
-You can also set the API's native `output_config` directly. Its `format` and `effort` fields
-take precedence over `output_format` and `effort`.
+You can also set the API's native `output_config` directly. Within one config, its `format` and
+`effort` fields take precedence over `output_format` and `effort`. Prompt config still overrides
+provider config for each field.
 
 #### JSON Outputs
 

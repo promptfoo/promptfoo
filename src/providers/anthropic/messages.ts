@@ -272,6 +272,14 @@ type CachedAnthropicMessage = Anthropic.Messages.Message & {
   fileReferences?: ReturnType<typeof getFileReferences>;
 };
 
+/** Within one config scope, native `output_config` fields win over the aliases. */
+function getOutputSettings(config?: AnthropicMessageOptions) {
+  return {
+    format: config?.output_config?.format ?? config?.output_format,
+    effort: config?.output_config?.effort ?? config?.effort,
+  };
+}
+
 function toCachedMessage(
   message: Anthropic.Messages.Message,
   responses: Anthropic.Messages.Message[],
@@ -932,11 +940,13 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     // Combine all tools
     const allTools = [...mcpTools, ...processedConfigTools];
 
-    // Native output_config fields win over the output_format and effort aliases.
-    const effort = config.output_config?.effort ?? config.effort;
+    // Resolve aliases per scope so prompt settings still override provider settings.
+    const providerOutput = getOutputSettings(this.config);
+    const promptOutput = getOutputSettings(context?.prompt?.config);
+    const effort = promptOutput.effort ?? providerOutput.effort;
     // Process the output format with external file loading and variable rendering
     const processedOutputFormat = maybeLoadResponseFormatFromExternalFile(
-      config.output_config?.format ?? config.output_format,
+      promptOutput.format ?? providerOutput.format,
       context?.vars,
     );
 
