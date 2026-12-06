@@ -25,6 +25,23 @@ interface LlamaCompletionOptions {
   logit_bias?: Record<string, number> | [string | number, number | false][];
 }
 
+function extractLlamaErrorMessage(data: unknown): string | undefined {
+  if (typeof data !== 'object' || data === null || !('error' in data)) {
+    return undefined;
+  }
+  const { error } = data as { error: unknown };
+  if (typeof error === 'string') {
+    return error;
+  }
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    const { message } = error as { message: unknown };
+    if (typeof message === 'string') {
+      return message;
+    }
+  }
+  return error == null ? undefined : JSON.stringify(error);
+}
+
 export class LlamaProvider implements ApiProvider {
   modelName: string;
   config?: LlamaCompletionOptions;
@@ -71,7 +88,9 @@ export class LlamaProvider implements ApiProvider {
       logit_bias: this.config?.logit_bias,
     };
 
-    const url = resolveProviderEnv(this.env, ['LLAMA_BASE_URL'])?.value || 'http://localhost:8080';
+    const url = (
+      resolveProviderEnv(this.env, ['LLAMA_BASE_URL'])?.value || 'http://localhost:8080'
+    ).replace(/\/+$/, '');
 
     interface LlamaCompletionResponse {
       content: string;
@@ -80,21 +99,44 @@ export class LlamaProvider implements ApiProvider {
     let data: LlamaCompletionResponse;
     let cached = false;
     let latencyMs: number | undefined;
+    let status: number;
+    let statusText: string;
     try {
-      ({ data, cached, latencyMs } = await fetchWithCache<LlamaCompletionResponse>(
-        `${url}/completion`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
+      ({ data, cached, latencyMs, status, statusText } =
+        await fetchWithCache<LlamaCompletionResponse>(
+          `${url}/completion`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(body),
           },
-          body: JSON.stringify(body),
-        },
-        getRequestTimeoutMs(),
-      ));
+          getRequestTimeoutMs(),
+        ));
     } catch (err) {
       return {
         error: `API call error: ${String(err)}`,
+      };
+    }
+
+    const errorMessage = extractLlamaErrorMessage(data);
+    if (status < 200 || status >= 300) {
+      const rawData: unknown = data;
+      const detail =
+        errorMessage ??
+        (typeof rawData === 'string'
+          ? rawData.trim()
+          : rawData == null
+            ? ''
+            : JSON.stringify(rawData));
+      return {
+        error: `API error: ${status} ${statusText}${detail ? `: ${detail}` : ''}`,
+      };
+    }
+    if (errorMessage !== undefined) {
+      return {
+        error: `API error: ${errorMessage}`,
       };
     }
 
