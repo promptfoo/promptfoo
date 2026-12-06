@@ -214,6 +214,7 @@ describe('Provider Registry', () => {
       'openai:image:gpt-image-1',
       'openai:video:sora-2',
       'openai:chat:ft:gpt-4.1-nano-2025-04-14:example:classifier:abc',
+      'openai:ft:gpt-4.1-nano-2025-04-14:example:classifier:abc',
     ])('rejects %s on the first-party FedRAMP endpoint', async (id) => {
       await expect(
         loadApiProvider(id, {
@@ -953,8 +954,10 @@ describe('Provider Registry', () => {
         'gpt-daybreak-blue-latest-custom',
         'custom-gpt-daybreak-red-latest',
         'openai/gpt-daybreak-blue-latest',
-      ])('preserves custom Daybreak-like shorthand %s', async (model) => {
-        const provider = await registry.create(`openai:${model}`);
+      ])('preserves custom Daybreak-like shorthand %s on gateways', async (model) => {
+        const provider = await registry.create(`openai:${model}`, {
+          options: { config: { apiBaseUrl: 'https://gateway.example/v1' } },
+        });
         expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
         expect(provider).toHaveProperty('modelName', model);
       });
@@ -970,6 +973,16 @@ describe('Provider Registry', () => {
       });
 
       it.each([
+        'gpt-4o',
+        'gpt-4o-mini-2024-07-18',
+        'gpt-4.1',
+        'ft:gpt-4.1-2025-04-14:example::abc',
+        'chat-latest',
+        'o3',
+        'gpt-5',
+        'gpt-5.5',
+        'gpt-5.5-2026-04-23',
+        'future-text-model',
         'gpt-5.6',
         'gpt-5.6-sol',
         'gpt-5.6-terra',
@@ -1025,12 +1038,56 @@ describe('Provider Registry', () => {
         'GPT-5.6',
         'custom-gpt-6-astra',
         'gpt-oss-120b',
-      ])('preserves the Chat default for %s', async (model) => {
-        const provider = await registry.create(`openai:${model}`);
+      ])('preserves the Chat default for %s on a custom gateway', async (model) => {
+        const provider = await loadApiProvider(`openai:${model}`, {
+          env: { OPENAI_BASE_URL: 'https://gateway.example/v1' },
+        });
 
         expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
         expect(provider).toHaveProperty('modelName', model);
       });
+
+      it('selects Responses for a provider-scoped regional host over a suite gateway', async () => {
+        const provider = await loadApiProvider('openai:gpt-4.1', {
+          env: { OPENAI_API_BASE_URL: 'https://gateway.example/v1' },
+          options: { env: { OPENAI_API_HOST: 'eu.api.openai.com' }, id: 'regional' },
+        });
+        expect(provider).toBeInstanceOf(OpenAiResponsesProvider);
+        expect(provider.id()).toBe('regional');
+        expect((provider as OpenAiResponsesProvider).getApiUrl()).toBe(
+          'https://eu.api.openai.com/v1',
+        );
+      });
+
+      it.each([
+        { seed: 0 },
+        { stop: ['END'] },
+        { frequency_penalty: 0.5 },
+        { functions: [{ name: 'find' }] },
+        { functionToolCallbacks: { find: '() => 1' } },
+        { passthrough: { model: 'gpt-audio' } },
+        { passthrough: { model: 'gpt-5-search-api-2025-10-14' } },
+        { passthrough: { prediction: { type: 'content', content: 'ok' } } },
+        { max_tokens: 15 },
+      ])('uses Chat for existing GPT-4.1 settings %j', async (config) => {
+        const provider = await loadApiProvider('openai:gpt-4.1', { options: { config } });
+        expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
+      });
+
+      it('uses Chat when a suite configures a Chat penalty', async () => {
+        const provider = await loadApiProvider('openai:gpt-4.1', {
+          env: { OPENAI_PRESENCE_PENALTY: '0.3' },
+        });
+        expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
+      });
+
+      it.each(['openai:gpt-5.5-pro', 'openai:gpt-6-sol', 'openai:responses:gpt-4.1'])(
+        'retains the existing Responses route for %s with shared config',
+        async (id) => {
+          const provider = await loadApiProvider(id, { options: { config: { seed: 0 } } });
+          expect(provider).toBeInstanceOf(OpenAiResponsesProvider);
+        },
+      );
 
       it('keeps earlier Responses-only models on Responses', async () => {
         const provider = await registry.create('openai:gpt-5.5-pro');
@@ -1715,7 +1772,7 @@ describe('Provider Registry', () => {
     });
 
     it.each([
-      ['openai:gpt-4.1', 'OpenAiChatCompletionProvider', 'gpt-4.1'],
+      ['openai:gpt-4.1', 'OpenAiResponsesProvider', 'gpt-4.1'],
       ['openai:gpt-5.2-pro', 'OpenAiResponsesProvider', 'gpt-5.2-pro'],
     ])(
       'validates the route model for bare provider %s when config.model is ignored',
@@ -1738,7 +1795,7 @@ describe('Provider Registry', () => {
     );
 
     it.each([
-      ['openai:gpt-4.1', 'gpt-4.1', OpenAiChatCompletionProvider.OPENAI_CHAT_MODEL_NAMES],
+      ['openai:gpt-4.1', 'gpt-4.1', OpenAiResponsesProvider.OPENAI_RESPONSES_MODEL_NAMES],
       ['openai:gpt-4o-mini-tts', 'gpt-4o-mini-tts', OpenAiTtsProvider.OPENAI_TTS_MODEL_NAMES],
     ])(
       'validates the passthrough model sent by bare catalog provider %s',

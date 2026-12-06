@@ -214,6 +214,26 @@ describe('FoundationModelConfiguration', () => {
     expect(mockUpdateCustomTarget).toHaveBeenLastCalledWith('config', { max_output_tokens: 512 });
   });
 
+  it.each([
+    ['openai:gpt-4.1-mini', 'max_output_tokens'],
+    ['openai:gpt-5.4', 'max_completion_tokens'],
+  ])('edits an imported %s cap using its configured %s field', async (id, field) => {
+    const user = userEvent.setup();
+    render(
+      <FoundationModelConfiguration
+        selectedTarget={{ id, config: { [field]: 256, max_tokens: 128 } }}
+        updateCustomTarget={mockUpdateCustomTarget}
+        providerType="openai"
+      />,
+    );
+    await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
+    const cap = screen.getByLabelText(/Max (Output )?Tokens/);
+    expect(cap).toHaveValue(256);
+    await user.tripleClick(cap);
+    await user.paste('512');
+    expect(mockUpdateCustomTarget).toHaveBeenLastCalledWith('config', { [field]: 512 });
+  });
+
   it('keeps the deployment ID when editing its Azure model hint', async () => {
     const user = userEvent.setup();
     render(
