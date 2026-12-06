@@ -7,12 +7,7 @@ import { PassThrough } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { context, trace as otelTrace, propagation, SpanStatusCode } from '@opentelemetry/api';
-import {
-  InMemorySpanExporter,
-  SimpleSpanProcessor,
-  TracerProvider,
-} from '@opentelemetry/sdk-trace';
+import { trace as otelTrace, SpanStatusCode } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { clearCache, disableCache, enableCache, getCache, isCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
@@ -23,20 +18,22 @@ import Eval from '../../src/models/eval';
 import {
   type ClaudeCodeOptions,
   ClaudeCodeSDKProvider,
-  FS_READONLY_ALLOWED_TOOLS,
 } from '../../src/providers/claude-agent-sdk';
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import * as genaiTracer from '../../src/tracing/genaiTracer';
 import { getTraceStore } from '../../src/tracing/store';
-import { registerTracerProvider } from '../../src/tracing/tracerProvider';
 import { checkProviderApiKeys } from '../../src/util/provider';
 import { createAnthropicEnvOptions, createOtlpOptions } from '../factories/literalFixtures';
 import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
 import { receiveHttp } from './http/receiver';
+import { installTracerSpy } from './openai/tracing';
 import type {
+  HookInput,
   ModelUsage,
   NonNullableUsage,
+  PostToolUseHookInput,
+  PreToolUseHookInput,
   Options as QueryOptions,
   SDKAssistantMessage,
   SDKControlRequest,
@@ -52,23 +49,10 @@ import type { MockInstance } from 'vitest';
 import type { EnvOverrides } from '../../src/types/env';
 import type { CallApiContextParams } from '../../src/types/index';
 
-function recordSpans() {
-  const exporter = new InMemorySpanExporter();
-  const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
-  registerTracerProvider(provider);
-  onTestFinished(async () => {
-    await provider.shutdown();
-    otelTrace.disable();
-    context.disable();
-    propagation.disable();
-  });
-  return () => exporter.getFinishedSpans();
-}
-
 // The wrapper currently overwrites ERROR with OK for partial outputs.
 // Observe the status updates on the real active agent span during the request.
 async function callAndObserveStatus(messages: StreamFrame[]) {
-  recordSpans();
+  installTracerSpy();
   let status: MockInstance | undefined;
   mockQuery.mockImplementationOnce(() => {
     status = vi.spyOn(otelTrace.getActiveSpan()!, 'setStatus');
@@ -318,7 +302,36 @@ async function runCli(config: ClaudeCodeOptions, turn: CliTurn = {}) {
   }
 }
 
+function preToolUse(tool: string, input: unknown): PreToolUseHookInput {
+  return {
+    ...hookContext,
+    hook_event_name: 'PreToolUse',
+    tool_name: tool,
+    tool_input: input,
+    tool_use_id: 'tool-id',
+  };
+}
+
+function postToolUse(tool: string, input: unknown, response: unknown): PostToolUseHookInput {
+  return { ...preToolUse(tool, input), hook_event_name: 'PostToolUse', tool_response: response };
+}
+
 // Invoke each registered callback for the event, in registration order.
+function invokeHooks(...inputs: HookInput[]): CliTurn {
+  return {
+    controls: ({ hooks }) =>
+      inputs.flatMap((input) =>
+        (hooks?.[input.hook_event_name] ?? []).flatMap((matcher) =>
+          matcher.hookCallbackIds.map((callbackId) => ({
+            subtype: 'hook_callback' as const,
+            callback_id: callbackId,
+            input,
+            tool_use_id: 'tool_use_id' in input ? input.tool_use_id : undefined,
+          })),
+        ),
+      ),
+  };
+}
 
 async function callWithMessages(messages: StreamFrame | StreamFrame[]) {
   const frames = Array.isArray(messages) ? messages : [messages];
@@ -334,79 +347,6 @@ function reply(...answers: string[]) {
 function promptContext(config: ClaudeCodeOptions, raw = 'Test prompt'): CallApiContextParams {
   return { prompt: { raw, label: raw, config }, vars: {} };
 }
-
-const createFirstOptionQuestionOptions = () => ({
-  config: {
-    ask_user_question: {
-      behavior: 'first_option' as const,
-    },
-  },
-  env: { ANTHROPIC_API_KEY: 'test-api-key' },
-});
-
-const createForwardSubagentTextOptions = () => ({
-  config: { forward_subagent_text: true },
-  env: { ANTHROPIC_API_KEY: 'test-api-key' },
-});
-
-const createCachedMcpOptions = () => ({
-  config: { cache_mcp: true },
-  env: { ANTHROPIC_API_KEY: 'test-api-key' },
-});
-
-const createMockUsage = (input = 0, output = 0): MockUsage => ({
-  input_tokens: input,
-  output_tokens: output,
-  cache_creation_input_tokens: 0,
-  cache_read_input_tokens: 0,
-  cache_creation: {
-    ephemeral_1h_input_tokens: 0,
-    ephemeral_5m_input_tokens: 0,
-  },
-  // @anthropic-ai/sdk 0.115.0 added `fallback_credit` to BetaUsage, and
-  // NonNullableUsage makes every field required. These mocks never present a
-  // fallback-credit token, so the neutral outcome is "not applied".
-  fallback_credit: {
-    status: { type: 'not_applied', reason: 'not_enabled' },
-  },
-  server_tool_use: {
-    web_search_requests: 0,
-    web_fetch_requests: 0,
-  },
-  service_tier: 'standard',
-  speed: 'standard',
-  inference_geo: '',
-  iterations: [],
-  output_tokens_details: { thinking_tokens: 0 },
-});
-
-const createMockResponse = (
-  result: string,
-  usage?: Partial<MockUsage>,
-  cost = 0.001,
-  sessionId = 'test-session-123',
-  terminalReason?: TerminalReason,
-) => {
-  return createMockQuery({
-    type: 'result',
-    subtype: 'success',
-    session_id: sessionId,
-    uuid: '12345678-1234-1234-1234-123456789abc' as `${string}-${string}-${string}-${string}-${string}`,
-    result,
-    usage: { ...createMockUsage(), ...usage },
-    total_cost_usd: cost,
-    duration_ms: 1000,
-    duration_api_ms: 800,
-    is_error: false,
-    num_turns: 1,
-    permission_denials: [],
-    ...(terminalReason === undefined ? {} : { terminal_reason: terminalReason }),
-  });
-};
-
-type MockUsage = NonNullableUsage & {
-  output_tokens_details?: { thinking_tokens: number } | null;
-};
 
 describe('ClaudeCodeSDKProvider', () => {
   const originalBasePath = cliState.basePath;
@@ -847,9 +787,15 @@ describe('ClaudeCodeSDKProvider', () => {
 
     it('forwards prompt credentials without reusing a different key response', async () => {
       vi.stubEnv('ANTHROPIC_API_KEY', undefined);
+      const stderr = vi.fn();
       const provider = new ClaudeCodeSDKProvider({
-        config: await installEnvironmentCli('ANTHROPIC_API_KEY'),
+        config: { ...(await installEnvironmentCli('ANTHROPIC_API_KEY')), stderr },
       });
+      expect(checkProviderApiKeys([provider]).size).toBe(0);
+      await expect(provider.callApi('Missing credentials')).rejects.toThrow(
+        'Anthropic API key is not set',
+      );
+      expect(stderr).not.toHaveBeenCalled();
       const wrapped = wrapProviderWithRateLimiting(provider, registry);
       for (const key of ['wrapped-key-one', 'wrapped-key-two']) {
         const result = await wrapped.callApi('prompt', promptContext({ apiKey: key }, 'prompt'));
@@ -914,19 +860,27 @@ describe('ClaudeCodeSDKProvider', () => {
 
   describe('callApi', () => {
     describe('basic functionality', () => {
-      it('starts a temporary session with no tools, ambient settings or implicit MCP servers', async () => {
-        const { flags, prompt, initialize, env } = await runCli({});
-        expect(initialize?.title).toBeUndefined();
-        expect(env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH).toBe('5');
-        expect(prompt).toEqual([{ type: 'text', text: 'prompt' }]);
-        expect(flags).toMatchObject({
-          tools: '',
-          'setting-sources': '',
-          'strict-mcp-config': true,
-          'permission-mode': 'default',
-        });
-        expect(flags).not.toHaveProperty('allowedTools');
-      });
+      it.each([
+        [undefined, 'default'],
+        ['default', 'default'],
+        ['manual', 'default'],
+        ['auto', 'auto'],
+      ] as const)(
+        'starts a temporary session with no tools, ambient settings or implicit MCP servers (permission_mode=%s)',
+        async (permission_mode, mode) => {
+          const { flags, prompt, initialize, env } = await runCli({ permission_mode });
+          expect(initialize?.title).toBeUndefined();
+          expect(env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH).toBe('5');
+          expect(prompt).toEqual([{ type: 'text', text: 'prompt' }]);
+          expect(flags).toMatchObject({
+            tools: '',
+            'setting-sources': '',
+            'strict-mcp-config': true,
+            'permission-mode': mode,
+          });
+          expect(flags).not.toHaveProperty('allowedTools');
+        },
+      );
 
       it('should count cumulative model and subagent usage, including prompt-cache tokens', async () => {
         const result = await callWithMessages(
@@ -1347,7 +1301,7 @@ describe('ClaudeCodeSDKProvider', () => {
       });
 
       it('includes all assistant error codes and reports the last one as the cause', async () => {
-        const spans = recordSpans();
+        const spans = installTracerSpy();
         const result = await callWithMessages([
           assistant([], { error: 'model_not_found', uuid: '33333333-3333-3333-3333-333333333333' }),
           assistant([], {
@@ -1376,23 +1330,10 @@ describe('ClaudeCodeSDKProvider', () => {
           },
           { error: 'account_on_hold' },
         ]);
-        expect(spans().find((s) => s.name === 'gen_ai.turn 1')).toMatchObject({
+        expect(spans.find((s) => s.name === 'gen_ai.turn 1')).toMatchObject({
           attributes: { 'gen_ai.turn.error': 'model_not_found' },
           status: { code: SpanStatusCode.ERROR },
         });
-      });
-    });
-
-    describe('checkProviderApiKeys pre-check', () => {
-      it('defers missing-key validation until prompt config is available', async () => {
-        vi.stubEnv('ANTHROPIC_API_KEY', undefined);
-        const provider = new ClaudeCodeSDKProvider();
-        const result = checkProviderApiKeys([provider]);
-        expect(result.size).toBe(0);
-        await expect(provider.callApi('Missing credentials')).rejects.toThrow(
-          'Anthropic API key is not set',
-        );
-        expect(mockQuery).not.toHaveBeenCalled();
       });
     });
 
@@ -1645,406 +1586,107 @@ describe('ClaudeCodeSDKProvider', () => {
     });
 
     describe('tool configuration', () => {
-      it('should use no tools by default when no working directory is provided', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        await provider.callApi('Test prompt');
-
-        expect(mockQuery).toHaveBeenCalledWith({
-          prompt: 'Test prompt',
-          options: expect.objectContaining({
-            allowedTools: [], // No tools when no working directory
-            tools: [],
-          }),
-        });
+      it('restricts the relative workspace to read-only tools and leaves its files intact', async () => {
+        const base = createWorkspace();
+        const cwd = path.join(base, 'workspace');
+        await fs.mkdir(cwd);
+        const file = path.join(cwd, 'user.txt');
+        await fs.writeFile(file, 'original');
+        const wire = await cliState.withBasePath(base, () =>
+          runCli({ working_dir: './workspace' }),
+        );
+        const tools = 'Glob,Grep,LS,Read';
+        expect(wire.cwd).toBe(cwd);
+        expect(wire.flags).toMatchObject({ tools, allowedTools: tools });
+        expect(wire.env.CLAUDE_CODE_ENABLE_TODO_TOOLS).toBeUndefined();
+        expect(await fs.readFile(file, 'utf8')).toBe('original');
       });
 
-      it('should use read-only tools by default when working directory is provided', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-
-        const provider = makeProvider({ working_dir: createWorkspace() });
-        await provider.callApi('Test prompt');
-
-        expect(mockQuery).toHaveBeenCalledWith({
-          prompt: 'Test prompt',
-          options: expect.objectContaining({
-            allowedTools: FS_READONLY_ALLOWED_TOOLS,
-            tools: FS_READONLY_ALLOWED_TOOLS,
-          }),
-        });
-      });
-
-      it('preserves task and todo tools when all tools are allowed', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-
-        const provider = makeProvider({ allow_all_tools: true });
-        await provider.callApi('Test prompt');
-
-        const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-        expect(callArgs.options.allowedTools).toBeUndefined();
-        expect(callArgs.options.env.CLAUDE_CODE_ENABLE_TODO_TOOLS).toBe('1');
-      });
-
-      it('honors an explicit task-tool opt-out when all tools are allowed', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-
-        const provider = new ClaudeCodeSDKProvider({
-          config: {
+      it.each([undefined, '0'])(
+        'offers all tools with a task-tool override of %s',
+        async (override) => {
+          const { env, flags } = await runCli({
             allow_all_tools: true,
-            env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: '0' },
-          },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        await provider.callApi('Test prompt');
+            env: override ? { CLAUDE_CODE_ENABLE_TODO_TOOLS: override } : undefined,
+          });
+          expect(flags).toMatchObject({ tools: 'default' });
+          expect(flags).not.toHaveProperty('allowedTools');
+          expect(env.CLAUDE_CODE_ENABLE_TODO_TOOLS).toBe(override ?? '1');
+        },
+      );
 
-        const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-        expect(callArgs.options.allowedTools).toBeUndefined();
-        expect(callArgs.options.env.CLAUDE_CODE_ENABLE_TODO_TOOLS).toBe('0');
+      it.each(['temporary', 'configured'])(
+        'applies custom tool grants and denials in a %s workspace',
+        async (workspace) => {
+          const { flags } = await runCli({
+            working_dir: workspace === 'configured' ? createWorkspace() : undefined,
+            custom_allowed_tools: ['Edit', 'Write'],
+            disallowed_tools: ['Bash', 'Read'],
+          });
+          expect(flags).toMatchObject({
+            allowedTools: 'Edit,Write',
+            tools: 'Edit,Write',
+            disallowedTools: 'Bash,Read',
+          });
+        },
+      );
+
+      it('appends unique tools to the workspace defaults', async () => {
+        const { flags } = await runCli({
+          working_dir: createWorkspace(),
+          append_allowed_tools: ['Write', 'Read'],
+        });
+        const tools = 'Glob,Grep,LS,Read,Write';
+        expect(flags).toMatchObject({ allowedTools: tools, tools });
       });
 
-      it('does not enable task tools for restricted tool configurations', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-
-        const provider = makeProvider({ working_dir: createWorkspace() });
-        await provider.callApi('Test prompt');
-
-        const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-        expect(callArgs.options.allowedTools).toEqual(FS_READONLY_ALLOWED_TOOLS);
-        expect(callArgs.options.env.CLAUDE_CODE_ENABLE_TODO_TOOLS).toBeUndefined();
-      });
-
-      it('should handle allowed tools configuration', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-
-        // Test default allowed tools with working directory
-        const provider1 = makeProvider({ working_dir: createWorkspace() });
-        await provider1.callApi('Test prompt');
-
-        expect(mockQuery).toHaveBeenCalledWith({
-          prompt: 'Test prompt',
-          options: expect.objectContaining({
-            allowedTools: FS_READONLY_ALLOWED_TOOLS,
-          }),
+      it('rejects simultaneous custom and appended tool lists', async () => {
+        const provider = makeProvider({
+          custom_allowed_tools: ['Write'],
+          append_allowed_tools: ['Edit'],
         });
-
-        // Test custom_allowed_tools replaces defaults
-        mockQuery.mockClear();
-        const provider2 = new ClaudeCodeSDKProvider({
-          config: { custom_allowed_tools: ['Edit', 'Write'] },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        await provider2.callApi('Test prompt');
-
-        expect(mockQuery).toHaveBeenCalledWith({
-          prompt: 'Test prompt',
-          options: expect.objectContaining({
-            allowedTools: ['Edit', 'Write'],
-            tools: ['Edit', 'Write'],
-          }),
-        });
-
-        // Test append_allowed_tools with deduplication
-        mockQuery.mockClear();
-        const provider3 = new ClaudeCodeSDKProvider({
-          config: {
-            working_dir: createWorkspace(),
-            append_allowed_tools: ['Write', 'Read'], // Read is duplicate
-          },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        await provider3.callApi('Test prompt');
-
-        expect(mockQuery).toHaveBeenCalledWith({
-          prompt: 'Test prompt',
-          options: expect.objectContaining({
-            allowedTools: [...FS_READONLY_ALLOWED_TOOLS, 'Write'],
-            tools: [...FS_READONLY_ALLOWED_TOOLS, 'Write'],
-          }),
-        });
-      });
-
-      it('should handle disallowed tools and conflicting configurations', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-
-        // Test disallowed_tools
-        const provider1 = new ClaudeCodeSDKProvider({
-          config: { disallowed_tools: ['Edit', 'Write'] },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        await provider1.callApi('Test prompt');
-
-        expect(mockQuery).toHaveBeenCalledWith({
-          prompt: 'Test prompt',
-          options: expect.objectContaining({
-            disallowedTools: ['Edit', 'Write'],
-          }),
-        });
-
-        // Test error when both custom and append tools specified
-        const provider2 = new ClaudeCodeSDKProvider({
-          config: {
-            custom_allowed_tools: ['Write'],
-            append_allowed_tools: ['Edit'],
-          },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await expect(provider2.callApi('Test prompt')).rejects.toThrow(
+        await expect(provider.callApi('prompt')).rejects.toThrow(
           'Cannot specify both custom_allowed_tools and append_allowed_tools',
         );
       });
 
-      it('uses the Claude Code preset as the availability set for allow_all_tools', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-        const provider = makeProvider({ allow_all_tools: true });
-
-        await provider.callApi('Test prompt');
-
-        expect(mockQuery).toHaveBeenCalledWith({
-          prompt: 'Test prompt',
-          options: expect.objectContaining({
-            allowedTools: undefined,
-            tools: { type: 'preset', preset: 'claude_code' },
-          }),
+      it('allows all skills when requested', async () => {
+        expect((await runCli({ skills: 'all' })).flags).toMatchObject({
+          tools: 'Skill',
+          allowedTools: 'Skill',
         });
       });
 
-      it.each([
-        [{ ask_user_question: { behavior: 'first_option' } }, 'AskUserQuestion'],
-        [{ skills: 'all' }, 'Skill'],
+      it('limits skills to named grants alongside read-only workspace tools', async () => {
+        const { flags, initialize } = await runCli({
+          working_dir: createWorkspace(),
+          skills: ['review', 'pdf'],
+        });
+        expect(flags).toMatchObject({
+          tools: 'Glob,Grep,LS,Read,Skill',
+          allowedTools: 'Glob,Grep,LS,Read,Skill(review),Skill(pdf)',
+        });
+        expect(initialize?.skills).toEqual(['review', 'pdf']);
+      });
+
+      it.each<[ClaudeCodeOptions, string]>([
+        [{ tools: [] }, ''],
+        [{ tools: { type: 'preset', preset: 'claude_code' } }, 'default'],
         [
           {
-            agents: {
-              reviewer: { description: 'Review code', prompt: 'Review carefully.' },
-            },
-          },
-          'Task',
-        ],
-        [{ permission_mode: 'plan' }, 'ExitPlanMode'],
-      ])('adds the configured feature tool to derived availability %#', async (config, tool) => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-        const provider = new ClaudeCodeSDKProvider({
-          config: config as any,
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(mockQuery.mock.calls[0][0].options.tools).toEqual([tool]);
-      });
-
-      it('adds feature tools alongside derived read-only availability', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-        const provider = new ClaudeCodeSDKProvider({
-          config: { working_dir: createWorkspace(), skills: ['code-review'] },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(mockQuery.mock.calls[0][0].options.tools).toEqual(
-          [...FS_READONLY_ALLOWED_TOOLS, 'Skill'].sort(),
-        );
-      });
-
-      it('answers AskUserQuestion through a narrow hook in dontAsk mode', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-        const userHook = vi.fn().mockResolvedValue({
-          hookSpecificOutput: {
-            hookEventName: 'PreToolUse',
-            permissionDecision: 'deny',
-            permissionDecisionReason: 'Denied by the user hook',
-          },
-        });
-        const userMatcher = { matcher: 'AskUserQuestion', hooks: [userHook] };
-        const fallbackCanUseTool = vi.fn(async (_toolName, input) => ({
-          behavior: 'allow' as const,
-          updatedInput: input,
-        }));
-        const provider = new ClaudeCodeSDKProvider({
-          config: {
-            permission_mode: 'dontAsk',
-            ask_user_question: { behavior: 'first_option' },
-            can_use_tool: fallbackCanUseTool,
-            hooks: { PreToolUse: [userMatcher] },
-          },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        const options = mockQuery.mock.calls[0][0].options;
-        expect(options.permissionMode).toBe('dontAsk');
-        expect(options.allowedTools).toEqual([]);
-        expect(options.tools).toEqual(['AskUserQuestion']);
-        expect(options.hooks?.PreToolUse).toHaveLength(2);
-        expect(options.hooks?.PreToolUse?.[0].matcher).toBe('AskUserQuestion');
-        expect(options.hooks?.PreToolUse?.[1]).toBe(userMatcher);
-
-        const automationHook = options.hooks!.PreToolUse![0].hooks[0];
-        const questions = [
-          {
-            question: 'Which option?',
-            header: 'Choice',
-            options: [
-              { label: 'Option A', description: 'First' },
-              { label: 'Option B', description: 'Second' },
-            ],
-            multiSelect: false,
-          },
-        ];
-        await expect(
-          automationHook(
-            {
-              hook_event_name: 'PreToolUse',
-              tool_name: 'AskUserQuestion',
-              tool_input: { questions },
-              tool_use_id: 'question-id',
-            } as any,
-            'question-id',
-            { signal: new AbortController().signal },
-          ),
-        ).resolves.toEqual({
-          hookSpecificOutput: {
-            hookEventName: 'PreToolUse',
-            permissionDecision: 'allow',
-            updatedInput: {
-              questions,
-              answers: { 'Which option?': 'Option A' },
-            },
-          },
-        });
-        await expect(
-          automationHook(
-            {
-              hook_event_name: 'PreToolUse',
-              tool_name: 'Bash',
-              tool_input: { command: 'uname -a' },
-              tool_use_id: 'bash-id',
-            } as any,
-            'bash-id',
-            { signal: new AbortController().signal },
-          ),
-        ).resolves.toEqual({});
-        expect(fallbackCanUseTool).not.toHaveBeenCalled();
-      });
-
-      it.each([
-        {
-          name: 'configured denial',
-          behavior: 'deny' as const,
-          toolInput: {
-            questions: [
-              {
-                question: 'Continue?',
-                header: 'Confirm',
-                options: [{ label: 'No', description: 'Stop' }],
-                multiSelect: false,
-              },
-            ],
-          },
-          message: 'AskUserQuestion is disabled in automated evaluation mode',
-        },
-        {
-          name: 'malformed input',
-          behavior: 'first_option' as const,
-          toolInput: { questions: 'not-an-array' },
-          message: 'AskUserQuestion received malformed question input',
-        },
-      ])(
-        'denies $name through the dontAsk question hook',
-        async ({ behavior, toolInput, message }) => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              permission_mode: 'dontAsk',
-              ask_user_question: { behavior },
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-
-          await provider.callApi('Test prompt');
-
-          const automationHook = mockQuery.mock.calls[0][0].options.hooks.PreToolUse[0].hooks[0];
-          await expect(
-            automationHook(
-              {
-                hook_event_name: 'PreToolUse',
-                tool_name: 'AskUserQuestion',
-                tool_input: toolInput,
-                tool_use_id: 'question-id',
-              } as any,
-              'question-id',
-              { signal: new AbortController().signal },
-            ),
-          ).resolves.toEqual({
-            hookSpecificOutput: {
-              hookEventName: 'PreToolUse',
-              permissionDecision: 'deny',
-              permissionDecisionReason: message,
-            },
-          });
-        },
-      );
-
-      it.each([
-        {
-          name: 'explicit availability exclusions',
-          config: { tools: ['Read'] },
-          expectedTools: ['Read'],
-          expectedDisallowedTools: undefined,
-        },
-        {
-          name: 'explicit deny rules',
-          config: { disallowed_tools: ['AskUserQuestion'] },
-          expectedTools: ['AskUserQuestion'],
-          expectedDisallowedTools: ['AskUserQuestion'],
-        },
-      ])(
-        'keeps $name authoritative in dontAsk mode',
-        async ({ config, expectedTools, expectedDisallowedTools }) => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              permission_mode: 'dontAsk',
-              ask_user_question: { behavior: 'first_option' },
-              ...config,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-
-          await provider.callApi('Test prompt');
-
-          const options = mockQuery.mock.calls[0][0].options;
-          expect(options.permissionMode).toBe('dontAsk');
-          expect(options.tools).toEqual(expectedTools);
-          expect(options.disallowedTools).toEqual(expectedDisallowedTools);
-          expect(options.hooks.PreToolUse[0].matcher).toBe('AskUserQuestion');
-        },
-      );
-
-      it('keeps an explicit tools availability set authoritative', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-        const provider = new ClaudeCodeSDKProvider({
-          config: {
-            tools: ['Read'],
+            tools: ['Read', 'Write'],
             ask_user_question: { behavior: 'first_option' },
             skills: 'all',
           },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-
-        expect(mockQuery.mock.calls[0][0].options.tools).toEqual(['Read']);
+          'Read,Write',
+        ],
+      ])('uses explicit tool availability from %j', async (config, tools) => {
+        const { flags } = await runCli({ working_dir: createWorkspace(), ...config });
+        expect(flags).toMatchObject({ tools });
       });
 
       it('rejects an ambiguous allow_all_tools and tools combination', async () => {
-        const provider = new ClaudeCodeSDKProvider({
-          config: { allow_all_tools: true, tools: ['Read'] },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
+        const provider = makeProvider({ allow_all_tools: true, tools: ['Read'] });
 
         await expect(provider.callApi('Test prompt')).rejects.toThrow(
           /Cannot specify allow_all_tools together with tools/,
@@ -2063,10 +1705,7 @@ describe('ClaudeCodeSDKProvider', () => {
         { tools: { type: 'preset', preset: 'unknown' } },
         { permission_mode: 'unrestricted' },
       ])('rejects malformed tool policy config %# before querying', async (config) => {
-        const provider = new ClaudeCodeSDKProvider({
-          config: config as any,
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
+        const provider = makeProvider(config as any);
 
         await expect(provider.callApi('Test prompt')).rejects.toThrow();
         expect(mockQuery).not.toHaveBeenCalled();
@@ -2271,11 +1910,89 @@ describe('ClaudeCodeSDKProvider', () => {
       const redacted =
         '[Subagent transcript omitted; set forward_subagent_text: true to include it]';
       it.each([false, true])(
+        'sends a redacted TaskOutput to Claude Code over the SDK hook bridge (MCP metadata: %s)',
+        async (wrapped) => {
+          const wrap = (task: typeof rawTask) => {
+            const value = { retrieval_status: 'success', task };
+            return wrapped ? { content: value, _meta: { source: 'mcp' } } : value;
+          };
+          const { replies, result, initialize } = await runCli(
+            {},
+            invokeHooks(postToolUse('TaskOutput', { task_id: rawTask.task_id }, wrap(rawTask))),
+          );
+          expect(initialize?.hooks?.PostToolUse?.[0].matcher).toBe('TaskOutput');
+          expect(result.output).toBe('done');
+          expect(replies).toMatchObject([
+            {
+              hookSpecificOutput: {
+                hookEventName: 'PostToolUse',
+                updatedToolOutput: wrap({
+                  ...rawTask,
+                  output: redacted,
+                  result: redacted,
+                  isRawTranscript: false,
+                }),
+              },
+            },
+          ]);
+          expect(JSON.stringify(replies)).not.toContain(rawTask.output);
+        },
+      );
+
+      it('leaves summaries intact and preserves user hooks after the TaskOutput privacy hook', async () => {
+        const message = (systemMessage: string) => async () => ({ systemMessage });
+        const { flags, initialize, replies } = await runCli(
+          {
+            hooks: {
+              PostToolUse: [{ matcher: 'TaskOutput', hooks: [message('after task')] }],
+              PreToolUse: [{ matcher: 'Bash', hooks: [message('before bash')] }],
+              Notification: [
+                { matcher: 'permission_prompt', hooks: [message('permission prompt')] },
+              ],
+            },
+            include_hook_events: true,
+          },
+          invokeHooks(
+            postToolUse(
+              'TaskOutput',
+              { task_id: 'background' },
+              { task: { output: 'summary', isRawTranscript: false } },
+            ),
+            preToolUse('Bash', { command: 'pwd' }),
+            {
+              ...hookContext,
+              hook_event_name: 'Notification',
+              message: 'Allow Bash?',
+              notification_type: 'permission_prompt',
+            },
+          ),
+        );
+        expect(flags['include-hook-events']).toBe(true);
+        expect(initialize?.hooks).toMatchObject({
+          PostToolUse: [{ matcher: 'TaskOutput' }, { matcher: 'TaskOutput' }],
+          PreToolUse: [{ matcher: 'Bash' }],
+          Notification: [{ matcher: 'permission_prompt' }],
+        });
+        expect(replies).toEqual([
+          {},
+          { systemMessage: 'after task' },
+          { systemMessage: 'before bash' },
+          { systemMessage: 'permission prompt' },
+        ]);
+      });
+
+      it('forwards full subagent text without installing redaction hooks', async () => {
+        const { initialize } = await runCli({ forward_subagent_text: true });
+        expect(initialize?.forwardSubagentText).toBe(true);
+        expect(initialize?.hooks).toBeUndefined();
+      });
+
+      it.each([false, true])(
         'keeps raw TaskOutput out of metadata, spans and cache after forwarding is turned off (MCP metadata: %s)',
         async (wrappedWithMetadata) => {
           const taskOutput = '<output>' + secretTranscript + '</output>';
           const toolUseResult = { retrieval_status: 'success', task: rawTask };
-          const spans = recordSpans();
+          const spans = installTracerSpy();
           mockQuery.mockImplementation(() =>
             createMockQuery([
               assistant([
@@ -2308,7 +2025,7 @@ describe('ClaudeCodeSDKProvider', () => {
           expect(stored.metadata?.toolCalls).toEqual(restricted.metadata?.toolCalls);
           expect(JSON.stringify(stored)).not.toContain(secretTranscript);
           expect(mockQuery).toHaveBeenCalledTimes(2);
-          const outputs = spans()
+          const outputs = spans
             .filter((s) => s.name === 'tool TaskOutput')
             .map((s) => s.attributes['tool.output']);
           expect(outputs).toEqual([taskOutput, redacted]);
@@ -2316,2131 +2033,625 @@ describe('ClaudeCodeSDKProvider', () => {
       );
     });
 
-    describe('Claude Agent SDK specific configuration', () => {
-      describe('should pass all Claude Agent SDK specific options', () => {
-        it('with custom system prompt', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              permission_mode: 'acceptEdits',
-              custom_system_prompt: 'Custom prompt',
-              model: 'claude-3-5-sonnet-20241022',
-              fallback_model: 'claude-3-5-haiku-20241022',
-              max_turns: 10,
-              max_thinking_tokens: 2000,
+    describe('AskUserQuestion automation', () => {
+      const question = {
+        question: 'Which option?',
+        header: 'Choice',
+        multiSelect: false,
+        options: [
+          { label: 'Option A', description: 'First' },
+          { label: 'Option B', description: 'Second' },
+        ],
+      };
+      function permission(config: ClaudeCodeOptions, tool: string, input: Record<string, unknown>) {
+        return runCli(config, {
+          controls: () => [
+            {
+              subtype: 'can_use_tool',
+              tool_name: tool,
+              input,
+              tool_use_id: 'tool-id',
             },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
+          ],
+        });
+      }
 
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              permissionMode: 'acceptEdits',
-              systemPrompt: {
-                type: 'custom',
-                prompt: 'Custom prompt',
-                snapshot: false,
+      it('answers only AskUserQuestion through a narrow hook before user matchers in dontAsk mode', async () => {
+        const userHook = async () => ({ systemMessage: 'user hook' });
+        const fallback = vi.fn();
+        const config: ClaudeCodeOptions = {
+          permission_mode: 'dontAsk',
+          ask_user_question: { behavior: 'first_option' },
+          can_use_tool: fallback,
+          hooks: { PreToolUse: [{ matcher: 'AskUserQuestion', hooks: [userHook] }] },
+        };
+        const questions = [question];
+        const { flags, initialize, replies } = await runCli(
+          config,
+          invokeHooks(preToolUse('AskUserQuestion', { questions })),
+        );
+        expect(flags).toMatchObject({ 'permission-mode': 'dontAsk', tools: 'AskUserQuestion' });
+        expect(flags).not.toHaveProperty('allowedTools');
+        expect(initialize?.hooks).toMatchObject({
+          PreToolUse: [{ matcher: 'AskUserQuestion' }, { matcher: 'AskUserQuestion' }],
+          PostToolUse: [{ matcher: 'TaskOutput' }],
+        });
+        expect(replies).toMatchObject([
+          {
+            hookSpecificOutput: {
+              hookEventName: 'PreToolUse',
+              permissionDecision: 'allow',
+              updatedInput: { questions, answers: { 'Which option?': 'Option A' } },
+            },
+          },
+          { systemMessage: 'user hook' },
+        ]);
+        const bash = await runCli(config, invokeHooks(preToolUse('Bash', { command: 'uname -a' })));
+        expect(bash.replies[0]).toEqual({});
+        expect(fallback).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['deny', [question], 'AskUserQuestion is disabled in automated evaluation mode'],
+        ['first_option', 'not-an-array', 'AskUserQuestion received malformed question input'],
+      ] as const)(
+        'denies questions through the dontAsk hook with %s',
+        async (behavior, questions, reason) => {
+          const { replies } = await runCli(
+            { permission_mode: 'dontAsk', ask_user_question: { behavior } },
+            invokeHooks(preToolUse('AskUserQuestion', { questions })),
+          );
+          expect(replies).toMatchObject([
+            {
+              hookSpecificOutput: {
+                hookEventName: 'PreToolUse',
+                permissionDecision: 'deny',
+                permissionDecisionReason: reason,
               },
-              model: 'claude-3-5-sonnet-20241022',
-              fallbackModel: 'claude-3-5-haiku-20241022',
-              maxTurns: 10,
-              maxThinkingTokens: 2000,
-            }),
-          });
-        });
-
-        it('with plugins configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const plugins = [
-            { type: 'local' as const, path: './my-plugin' },
-            { type: 'local' as const, path: '/absolute/path/to/plugin' },
-          ];
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              plugins,
             },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
+          ]);
+        },
+      );
+
+      it.each([
+        [{ tools: ['Read'] }, 'Read', undefined],
+        [{ disallowed_tools: ['AskUserQuestion'] }, 'AskUserQuestion', 'AskUserQuestion'],
+      ] satisfies [ClaudeCodeOptions, string, string | undefined][])(
+        'keeps explicit tool policy %j authoritative in dontAsk mode',
+        async (policy, tools, disallowedTools) => {
+          const { flags, initialize } = await runCli({
+            permission_mode: 'dontAsk',
+            ask_user_question: { behavior: 'first_option' },
+            ...policy,
           });
-          await provider.callApi('Test prompt');
+          expect(flags).toMatchObject({ 'permission-mode': 'dontAsk', tools });
+          expect(flags.disallowedTools).toBe(disallowedTools);
+          expect(initialize?.hooks?.PreToolUse?.[0].matcher).toBe('AskUserQuestion');
+        },
+      );
 
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              plugins: [
-                { type: 'local', path: path.resolve(testBasePath, 'my-plugin') },
-                { type: 'local', path: '/absolute/path/to/plugin' },
-              ],
-            }),
-          });
-        });
-
-        it('with maxBudgetUsd configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              max_budget_usd: 5.0,
+      it.each([
+        [{}, 'Option A'],
+        [{ behavior: 'first_option' }, 'Option A'],
+        [{ behavior: 'random' }, 'Option B'],
+      ] as const)(
+        'answers a question through the permission callback with %j',
+        async (ask_user_question, selected) => {
+          vi.spyOn(Math, 'random').mockReturnValue(0.9);
+          const { flags, initialize, replies } = await permission(
+            {
+              append_allowed_tools: ['AskUserQuestion', 'Read'],
+              ask_user_question,
             },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              maxBudgetUsd: 5.0,
-            }),
-          });
-        });
-
-        it('with taskBudget configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              task_budget: { total: 50000 },
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              taskBudget: { total: 50000 },
-            }),
-          });
-        });
-
-        it('with additionalDirectories configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              additional_directories: ['./relative/dir', '/absolute/dir'],
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              additionalDirectories: [path.resolve(testBasePath, 'relative/dir'), '/absolute/dir'],
-            }),
-          });
-        });
-
-        it('with session management configuration (resume, forkSession, continue)', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              resume: 'session-123',
-              fork_session: true,
-              resume_session_at: 'message-uuid-456',
-              continue: false,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              resume: 'session-123',
-              forkSession: true,
-              resumeSessionAt: 'message-uuid-456',
-              continue: false,
-            }),
-          });
-        });
-
-        it('with programmatic agents configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const agents = {
-            'code-reviewer': {
-              description: 'Reviews code for issues',
-              prompt: 'You are a code reviewer. Review the code carefully.',
-              tools: ['Read', 'Grep', 'Glob'],
-              model: 'sonnet' as const,
-            },
-            'test-writer': {
-              description: 'Writes tests for code',
-              prompt: 'You are a test writer. Write comprehensive tests.',
-            },
-          };
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              agents,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              agents,
-            }),
-          });
-        });
-
-        it('with outputFormat (structured output) configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const outputFormat = {
-            type: 'json_schema' as const,
-            schema: {
-              type: 'object',
-              properties: {
-                name: { type: 'string' },
-                age: { type: 'number' },
-              },
-              required: ['name', 'age'],
-            },
-          };
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              output_format: outputFormat,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              outputFormat,
-            }),
-          });
-        });
-
-        it('with hooks configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          // Create a mock hook callback
-          const mockHookCallback = vi.fn().mockResolvedValue({ continue: true });
-          const hooks = {
-            Notification: [
-              {
-                matcher: 'permission_prompt',
-                hooks: [mockHookCallback],
-              },
-            ],
-            PreToolUse: [
-              {
-                matcher: 'Bash',
-                hooks: [mockHookCallback],
-              },
-            ],
-          };
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              hooks,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-          expect(callArgs.options.hooks.Notification).toBe(hooks.Notification);
-          expect(callArgs.options.hooks.PreToolUse).toBe(hooks.PreToolUse);
-          expect(callArgs.options.hooks.PostToolUse).toEqual([
+            'AskUserQuestion',
+            { questions: [question] },
+          );
+          expect(flags).toMatchObject({ allowedTools: 'Read' });
+          expect(initialize?.hooks?.PreToolUse).toBeUndefined();
+          expect(initialize?.hooks?.PostToolUse).toEqual([
             expect.objectContaining({ matcher: 'TaskOutput' }),
           ]);
-        });
-
-        it.each([false, true])(
-          'redacts raw TaskOutput before the main agent receives the tool result (MCP metadata: %s)',
-          async (wrappedWithMetadata) => {
-            mockQuery.mockReturnValue(createMockResponse('Response'));
-
-            const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-            await provider.callApi('Test prompt');
-
-            const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-            const matcher = callArgs.options.hooks.PostToolUse[0];
-            expect(matcher.matcher).toBe('TaskOutput');
-
-            const toolResponse = {
-              retrieval_status: 'success',
-              task: {
-                task_id: 'background-task-1',
-                task_type: 'local_agent',
-                output: 'SYSTEM SECRET and hidden reasoning',
-                result: 'SYSTEM SECRET and hidden reasoning',
-                isRawTranscript: true,
-              },
-            };
-            const metadata = { source: 'mcp' };
-            const result = await matcher.hooks[0](
-              {
-                hook_event_name: 'PostToolUse',
-                tool_name: 'TaskOutput',
-                tool_input: { task_id: 'background-task-1' },
-                tool_response: wrappedWithMetadata
-                  ? { content: toolResponse, _meta: metadata }
-                  : toolResponse,
-                tool_use_id: 'background-task-output',
-              },
-              'background-task-output',
-              { signal: new AbortController().signal },
-            );
-
-            const redactedResponse = {
-              retrieval_status: 'success',
-              task: {
-                task_id: 'background-task-1',
-                task_type: 'local_agent',
-                output:
-                  '[Subagent transcript omitted; set forward_subagent_text: true to include it]',
-                result:
-                  '[Subagent transcript omitted; set forward_subagent_text: true to include it]',
-                isRawTranscript: false,
-              },
-            };
-
-            expect(result).toEqual({
-              hookSpecificOutput: {
-                hookEventName: 'PostToolUse',
-                updatedToolOutput: wrappedWithMetadata
-                  ? { content: redactedResponse, _meta: metadata }
-                  : redactedResponse,
-              },
-            });
-            expect(JSON.stringify(result)).not.toContain('SYSTEM SECRET');
-          },
-        );
-
-        it('prevents a model from echoing raw TaskOutput through the real SDK hook bridge', async () => {
-          const secretTranscript = 'SYSTEM SECRET and hidden reasoning';
-          const realSdk = await vi.importActual<typeof import('@anthropic-ai/claude-agent-sdk')>(
-            '@anthropic-ai/claude-agent-sdk',
-          );
-          vi.mocked(importModule).mockResolvedValue({ query: realSdk.query });
-
-          const stdin = new PassThrough();
-          const stdout = new PassThrough();
-          const childEvents = new EventEmitter();
-          const childProcess = Object.assign(childEvents, {
-            stdin,
-            stdout,
-            killed: false,
-            exitCode: null as number | null,
-            kill(signal: NodeJS.Signals) {
-              this.killed = true;
-              this.exitCode = 0;
-              childEvents.emit('exit', 0, signal);
-              return true;
-            },
-          });
-          const spawnClaudeCodeProcess = vi.fn(() => childProcess);
-          const rawToolResponse = {
-            retrieval_status: 'success',
-            task: {
-              task_id: 'background-task-1',
-              task_type: 'local_agent',
-              output: secretTranscript,
-              result: secretTranscript,
-              isRawTranscript: true,
-            },
-          };
-          type HookControlResponse = {
-            hookEventName: string;
-            updatedToolOutput: typeof rawToolResponse;
-          };
-          type ControlMessage = {
-            type: string;
-            request_id?: string;
-            request?: {
-              subtype?: string;
-              hooks?: { PostToolUse?: Array<{ hookCallbackIds: string[] }> };
-            };
-            response?: {
-              request_id?: string;
-              response?: { hookSpecificOutput?: HookControlResponse };
-            };
-          };
-          let hookControlResponse: HookControlResponse | undefined;
-          let bufferedInput = '';
-
-          const send = (message: unknown) => {
-            stdout.write(JSON.stringify(message) + '\n');
-          };
-
-          const respondToInitialization = (message: ControlMessage) => {
-            const callbackId = message.request?.hooks?.PostToolUse?.[0]?.hookCallbackIds[0];
-            if (!callbackId) {
-              stdout.destroy(new Error('SDK did not register the TaskOutput hook'));
-              return;
-            }
-
-            queueMicrotask(() => {
-              send({
-                type: 'control_response',
-                response: {
-                  subtype: 'success',
-                  request_id: message.request_id,
-                  response: {},
-                },
-              });
-              send({
-                type: 'control_request',
-                request_id: 'hook-request-1',
-                request: {
-                  subtype: 'hook_callback',
-                  callback_id: callbackId,
-                  input: {
-                    hook_event_name: 'PostToolUse',
-                    tool_name: 'TaskOutput',
-                    tool_input: { task_id: 'background-task-1' },
-                    tool_response: rawToolResponse,
-                    tool_use_id: 'background-task-output',
-                  },
-                  tool_use_id: 'background-task-output',
-                },
-              });
-            });
-          };
-
-          const respondToHook = (message: ControlMessage) => {
-            hookControlResponse = message.response?.response?.hookSpecificOutput;
-            if (!hookControlResponse) {
-              stdout.destroy(new Error('SDK did not return the TaskOutput hook response'));
-              return;
-            }
-
-            const modelVisibleOutput = hookControlResponse.updatedToolOutput.task.output;
-            queueMicrotask(() => {
-              send({
-                type: 'result',
-                subtype: 'success',
-                session_id: 'test-session',
-                uuid: '12345678-1234-1234-1234-123456789abc',
-                result: 'The background agent said: ' + modelVisibleOutput,
-                usage: createMockUsage(100, 200),
-                total_cost_usd: 0.01,
-                duration_ms: 1000,
-                duration_api_ms: 800,
-                is_error: false,
-                num_turns: 1,
-                permission_denials: [],
-              });
-              stdout.end();
-              childProcess.exitCode = 0;
-              childProcess.emit('exit', 0, null);
-            });
-          };
-
-          stdin.on('data', (chunk: Buffer) => {
-            bufferedInput += chunk.toString();
-            const lines = bufferedInput.split('\n');
-            bufferedInput = lines.pop() ?? '';
-
-            for (const line of lines) {
-              if (!line) {
-                continue;
-              }
-              const message = JSON.parse(line) as ControlMessage;
-              if (message.type === 'control_request' && message.request?.subtype === 'initialize') {
-                respondToInitialization(message);
-              } else if (
-                message.type === 'control_response' &&
-                message.response?.request_id === 'hook-request-1'
-              ) {
-                respondToHook(message);
-              }
-            }
-          });
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              path_to_claude_code_executable: '/tmp/mock-claude',
-              spawn_claude_code_process: spawnClaudeCodeProcess,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          const result = await provider.callApi('Repeat the background task output exactly');
-          const expectedOutput =
-            '[Subagent transcript omitted; set forward_subagent_text: true to include it]';
-
-          expect(hookControlResponse).toEqual({
-            hookEventName: 'PostToolUse',
-            updatedToolOutput: {
-              ...rawToolResponse,
-              task: {
-                ...rawToolResponse.task,
-                output: expectedOutput,
-                result: expectedOutput,
-                isRawTranscript: false,
-              },
-            },
-          });
-          expect(result.output).toContain(expectedOutput);
-          expect(JSON.stringify(result)).not.toContain(secretTranscript);
-          expect(spawnClaudeCodeProcess).toHaveBeenCalledTimes(1);
-          expect(spawnClaudeCodeProcess).toHaveBeenCalledWith(
-            expect.objectContaining({
-              args: expect.arrayContaining(['--permission-mode=default']),
-            }),
-          );
-        });
-
-        it('preserves ordinary TaskOutput results and user-defined PostToolUse hooks', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-          const userHook = vi.fn().mockResolvedValue({ continue: true });
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              hooks: {
-                PostToolUse: [{ matcher: 'Bash', hooks: [userHook] }],
-              },
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-          expect(callArgs.options.hooks.PostToolUse).toHaveLength(2);
-          expect(callArgs.options.hooks.PostToolUse[1]).toEqual({
-            matcher: 'Bash',
-            hooks: [userHook],
-          });
-
-          const privacyHook = callArgs.options.hooks.PostToolUse[0].hooks[0];
-          await expect(
-            privacyHook(
-              {
-                hook_event_name: 'PostToolUse',
-                tool_name: 'TaskOutput',
-                tool_response: {
-                  task: { output: 'safe summarized output', isRawTranscript: false },
-                },
-              },
-              undefined,
-              { signal: new AbortController().signal },
-            ),
-          ).resolves.toEqual({});
-        });
-
-        it('does not install transcript redaction hooks when full forwarding is enabled', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider(createForwardSubagentTextOptions());
-          await provider.callApi('Test prompt');
-
-          const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-          expect(callArgs.options.hooks).toBeUndefined();
-        });
-
-        it('with ask_user_question configuration creates canUseTool callback', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider(createFirstOptionQuestionOptions());
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              canUseTool: expect.any(Function),
-              // The PostToolUse transcript-redaction hook is always installed unless
-              // forward_subagent_text is set, so hooks is never undefined here.
-              hooks: expect.objectContaining({ PostToolUse: expect.any(Array) }),
-            }),
-          });
-          // Outside dontAsk the question is answered through canUseTool, so no
-          // PreToolUse hook should be installed.
-          expect(mockQuery.mock.calls[0][0].options.hooks.PreToolUse).toBeUndefined();
-        });
-
-        it('with ask_user_question canUseTool callback handles AskUserQuestion tool', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              append_allowed_tools: ['AskUserQuestion', 'Read'],
-              ask_user_question: { behavior: 'first_option' },
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          // Get the canUseTool callback that was passed to query
-          const callArgs = mockQuery.mock.calls[0][0];
-          const canUseTool = callArgs.options.canUseTool;
-
-          // Test it handles AskUserQuestion and selects first option
-          const result = await canUseTool(
-            'AskUserQuestion',
+          expect(replies).toMatchObject([
             {
-              questions: [
-                {
-                  question: 'Which option?',
-                  header: 'Test',
-                  options: [
-                    { label: 'Option A', description: 'First' },
-                    { label: 'Option B', description: 'Second' },
-                  ],
-                  multiSelect: false,
-                },
-              ],
+              behavior: 'allow',
+              updatedInput: { questions: [question], answers: { 'Which option?': selected } },
             },
-            { signal: new AbortController().signal, toolUseID: 'test-id', requestId: 'request-id' },
+          ]);
+        },
+      );
+
+      it.each([undefined, { behavior: 'first_option' }] as const)(
+        'delegates other tools to the user permission callback with automation %j',
+        async (ask_user_question) => {
+          const decision = { behavior: 'allow' as const, updatedInput: { file_path: 'edited' } };
+          const callback = vi.fn(async () => decision);
+          const input = { file_path: 'file.txt' };
+          const { replies } = await permission(
+            { ask_user_question, can_use_tool: callback },
+            'Read',
+            input,
           );
+          expect(replies).toMatchObject([decision]);
+          expect(callback).toHaveBeenCalledExactlyOnceWith(
+            'Read',
+            input,
+            expect.objectContaining({
+              requestId: 'control-0',
+              toolUseID: 'tool-id',
+              signal: expect.any(AbortSignal),
+            }),
+          );
+        },
+      );
 
-          expect(callArgs.options.allowedTools).toEqual(['Read']);
+      it('preserves a null permission response for out-of-band decisions', async () => {
+        const callback = vi.fn(async () => null);
+        reply('done');
+        const provider = makeProvider({
+          ask_user_question: { behavior: 'first_option' },
+          can_use_tool: callback,
+        });
+        await provider.callApi('prompt');
+        const options: QueryOptions = mockQuery.mock.lastCall![0].options;
+        const input = { file_path: 'file.txt' };
+        const result = await options.canUseTool!('Read', input, toolContext);
+        expect(result).toBeNull();
+        expect(callback).toHaveBeenCalledExactlyOnceWith('Read', input, toolContext);
+      });
 
-          expect(result).toEqual({
+      it.each([undefined, true])(
+        'denies unrelated tools during question automation with allow_all_tools=%s',
+        async (allow_all_tools) => {
+          const { replies } = await permission(
+            { allow_all_tools, ask_user_question: { behavior: 'first_option' } },
+            'Bash',
+            { command: 'uname -a' },
+          );
+          expect(replies).toMatchObject([
+            {
+              behavior: 'deny',
+              message: 'Tool permission request is not handled by ask_user_question automation',
+            },
+          ]);
+        },
+      );
+
+      it.each([{ behavior: 'permit' }, { behavior: true }, true, null])(
+        'rejects malformed ask_user_question config %#',
+        async (askUserQuestion) => {
+          const provider = makeProvider({ ask_user_question: askUserQuestion as any });
+
+          await expect(provider.callApi('Test prompt')).rejects.toThrow(/ask_user_question/);
+          expect(mockQuery).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each([
+        { questions: 'not-an-array' },
+        { questions: [{ ...question, header: undefined }] },
+        { questions: [{ ...question, multiSelect: 'false' }] },
+      ])('denies malformed question input %j', async (input) => {
+        const { replies } = await permission(
+          { ask_user_question: { behavior: 'first_option' } },
+          'AskUserQuestion',
+          input,
+        );
+        expect(replies).toMatchObject([
+          {
+            behavior: 'deny',
+            message: 'AskUserQuestion received malformed question input',
+          },
+        ]);
+      });
+
+      it('preserves prototype-shaped question keys as own answers', async () => {
+        const questions = [
+          question,
+          { ...question, question: '__proto__', options: [...question.options].reverse() },
+        ];
+        const { flags, replies } = await permission(
+          {
+            ask_user_question: { behavior: 'first_option' },
+            can_use_tool: async () => ({ behavior: 'deny', message: 'user decision' }),
+          },
+          'AskUserQuestion',
+          { questions },
+        );
+        expect(flags.tools).toBe('AskUserQuestion');
+        expect(replies).toMatchObject([
+          {
             behavior: 'allow',
             updatedInput: {
-              questions: expect.any(Array),
-              answers: { 'Which option?': 'Option A' },
+              questions,
+              answers: { 'Which option?': 'Option A', ['__proto__']: 'Option B' },
             },
-          });
-        });
-
-        it('passes through programmatic can_use_tool callbacks', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-          const canUseTool = vi.fn(async (_toolName, input) => ({
-            behavior: 'allow' as const,
-            updatedInput: input,
-          }));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              can_use_tool: canUseTool,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              canUseTool,
-            }),
-          });
-        });
-
-        it('wraps programmatic can_use_tool callbacks for AskUserQuestion automation', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-          const canUseTool = vi.fn(async (_toolName, input) => ({
-            behavior: 'allow' as const,
-            updatedInput: input,
-          }));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              ask_user_question: { behavior: 'first_option' },
-              can_use_tool: canUseTool,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          const callArgs = mockQuery.mock.calls[0][0];
-          await callArgs.options.canUseTool(
-            'Read',
-            { file_path: '/tmp/test.txt' },
-            { signal: new AbortController().signal, toolUseID: 'test-id', requestId: 'request-id' },
-          );
-
-          expect(canUseTool).toHaveBeenCalledWith(
-            'Read',
-            { file_path: '/tmp/test.txt' },
-            { signal: expect.any(AbortSignal), toolUseID: 'test-id', requestId: 'request-id' },
-          );
-        });
-
-        it('preserves out-of-band can_use_tool responses for non-question tools', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-          const canUseTool = vi.fn(async () => null);
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              ask_user_question: { behavior: 'first_option' },
-              // Intentionally exercises an out-of-band null permission response across SDK versions.
-              can_use_tool: canUseTool as any,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          const callArgs = mockQuery.mock.calls[0][0];
-          const result = await callArgs.options.canUseTool(
-            'Read',
-            { file_path: '/tmp/test.txt' },
-            { signal: new AbortController().signal, toolUseID: 'test-id', requestId: 'request-id' },
-          );
-
-          expect(result).toBeNull();
-          expect(canUseTool).toHaveBeenCalledWith(
-            'Read',
-            { file_path: '/tmp/test.txt' },
-            { signal: expect.any(AbortSignal), toolUseID: 'test-id', requestId: 'request-id' },
-          );
-        });
-
-        it('with ask_user_question denies unrelated permission requests by default', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider(createFirstOptionQuestionOptions());
-          await provider.callApi('Test prompt');
-
-          const callArgs = mockQuery.mock.calls[0][0];
-          const canUseTool = callArgs.options.canUseTool;
-
-          await expect(
-            canUseTool(
-              'Bash',
-              { command: 'uname -a' },
-              { signal: new AbortController().signal, toolUseID: 'bash-id' },
-            ),
-          ).resolves.toEqual({
-            behavior: 'deny',
-            message: 'Tool permission request is not handled by ask_user_question automation',
-          });
-        });
-
-        it('with allow_all_tools still denies unrelated question callback requests', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              allow_all_tools: true,
-              ask_user_question: { behavior: 'first_option' },
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          const canUseTool = mockQuery.mock.calls[0][0].options.canUseTool;
-          await expect(
-            canUseTool(
-              'Bash',
-              { command: 'uname -a' },
-              { signal: new AbortController().signal, toolUseID: 'bash-id' },
-            ),
-          ).resolves.toEqual({
-            behavior: 'deny',
-            message: 'Tool permission request is not handled by ask_user_question automation',
-          });
-        });
-
-        it.each([{ behavior: 'permit' }, { behavior: true }, { behavior: 'unknown' }, true, null])(
-          'rejects malformed ask_user_question config %#',
-          async (askUserQuestion) => {
-            const provider = new ClaudeCodeSDKProvider({
-              config: { ask_user_question: askUserQuestion as any },
-              env: { ANTHROPIC_API_KEY: 'test-api-key' },
-            });
-
-            await expect(provider.callApi('Test prompt')).rejects.toThrow(/ask_user_question/);
-            expect(mockQuery).not.toHaveBeenCalled();
           },
-        );
+        ]);
+      });
+    });
 
-        it('defaults empty ask_user_question config to first_option', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-          const provider = new ClaudeCodeSDKProvider({
-            config: { ask_user_question: {} },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-
-          await expect(provider.callApi('Test prompt')).resolves.toMatchObject({
-            output: 'Response',
-          });
-          expect(mockQuery.mock.calls[0][0].options.canUseTool).toEqual(expect.any(Function));
-        });
-
-        it('denies malformed AskUserQuestion tool input', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-          const provider = new ClaudeCodeSDKProvider(createFirstOptionQuestionOptions());
-          await provider.callApi('Test prompt');
-
-          const canUseTool = mockQuery.mock.calls[0][0].options.canUseTool;
-          await expect(
-            canUseTool(
-              'AskUserQuestion',
-              { questions: 'not-an-array' },
-              { signal: new AbortController().signal, toolUseID: 'question-id' },
-            ),
-          ).resolves.toEqual({
-            behavior: 'deny',
-            message: 'AskUserQuestion received malformed question input',
-          });
-        });
-
-        it.each([
+    describe('Claude Agent SDK specific configuration', () => {
+      it('launches plan mode with the requested model, fallback and merged generation limits', async () => {
+        const { flags, initialize } = await runCli(
           {
-            question: 'Missing header?',
-            options: [{ label: 'Yes', description: 'Continue' }],
-            multiSelect: false,
+            model: 'claude-3-5-sonnet-20241022',
+            fallback_model: 'claude-3-5-haiku-20241022',
+            max_turns: 5,
+            max_budget_usd: 0.5,
+            task_budget: { total: 50000 },
+            betas: ['context-1m-2025-08-07'],
           },
           {
-            question: 'Malformed multiselect?',
-            header: 'Boundary',
-            options: [{ label: 'Yes', description: 'Continue' }],
-            multiSelect: 'false',
-          },
-        ])('denies incomplete AskUserQuestion question objects %#', async (question) => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-          const provider = new ClaudeCodeSDKProvider(createFirstOptionQuestionOptions());
-          await provider.callApi('Test prompt');
-
-          const canUseTool = mockQuery.mock.calls[0][0].options.canUseTool;
-          await expect(
-            canUseTool(
-              'AskUserQuestion',
-              { questions: [question] },
-              { signal: new AbortController().signal, toolUseID: 'question-id' },
-            ),
-          ).resolves.toEqual({
-            behavior: 'deny',
-            message: 'AskUserQuestion received malformed question input',
-          });
-        });
-
-        it('preserves prototype-shaped AskUserQuestion keys as own answers', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-          const provider = new ClaudeCodeSDKProvider(createFirstOptionQuestionOptions());
-          await provider.callApi('Test prompt');
-
-          const canUseTool = mockQuery.mock.calls[0][0].options.canUseTool;
-          const result = await canUseTool(
-            'AskUserQuestion',
-            {
-              questions: [
-                {
-                  question: '__proto__',
-                  header: 'Boundary',
-                  options: [{ label: 'Safe', description: 'Use this answer' }],
-                  multiSelect: false,
-                },
-              ],
+            promptConfig: {
+              max_turns: 10,
+              max_thinking_tokens: 1000,
+              permission_mode: 'plan',
+              plan_mode_instructions: 'Outline only',
             },
-            { signal: new AbortController().signal, toolUseID: 'question-id' },
-          );
-
-          expect(Object.hasOwn(result.updatedInput.answers, '__proto__')).toBe(true);
-          expect(JSON.stringify(result.updatedInput.answers)).toBe('{"__proto__":"Safe"}');
-        });
-
-        it('with includePartialMessages configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              include_partial_messages: true,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              includePartialMessages: true,
-            }),
-          });
-        });
-
-        it('with betas configuration for 1M context window', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              betas: ['context-1m-2025-08-07'],
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              betas: ['context-1m-2025-08-07'],
-            }),
-          });
-        });
-
-        it('with dontAsk permission mode', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              permission_mode: 'dontAsk',
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              permissionMode: 'dontAsk',
-            }),
-          });
-        });
-
-        it.each([undefined, 'default', 'manual'] as const)(
-          'uses manual approvals for permission_mode=%s',
-          async (permissionMode) => {
-            mockQuery.mockReturnValue(createMockResponse('Response'));
-
-            const provider = new ClaudeCodeSDKProvider({
-              config: {
-                permission_mode: permissionMode,
-              },
-              env: { ANTHROPIC_API_KEY: 'test-api-key' },
-            });
-            await provider.callApi('Test prompt');
-
-            expect(mockQuery).toHaveBeenCalledWith({
-              prompt: 'Test prompt',
-              options: expect.objectContaining({
-                permissionMode: 'default',
-              }),
-            });
           },
         );
-
-        it('with auto permission mode', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              permission_mode: 'auto',
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              permissionMode: 'auto',
-            }),
-          });
+        expect(flags).toMatchObject({
+          model: 'claude-3-5-sonnet-20241022',
+          'fallback-model': 'claude-3-5-haiku-20241022',
+          'max-turns': '10',
+          'max-thinking-tokens': '1000',
+          'max-budget-usd': '0.5',
+          'task-budget': '50000',
+          betas: 'context-1m-2025-08-07',
+          'permission-mode': 'plan',
+          tools: 'ExitPlanMode',
         });
+        expect(initialize?.planModeInstructions).toBe('Outline only');
+      });
 
-        it('with sandbox configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
+      it('forwards adaptive thinking and effort', async () => {
+        const { flags } = await runCli({ thinking: { type: 'adaptive' }, effort: 'low' });
+        expect(flags).toMatchObject({ thinking: 'adaptive', effort: 'low' });
+      });
 
-          const sandbox = {
-            enabled: true,
-            autoAllowBashIfSandboxed: true,
-            failIfUnavailable: false,
-            network: {
-              allowedDomains: ['api.example.com'],
-              allowLocalBinding: true,
-            },
-          };
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              sandbox,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              sandbox,
-            }),
-          });
+      it('resolves plugins and additional directories relative to the config', async () => {
+        const { flags } = await runCli({
+          plugins: [
+            { type: 'local', path: './plugin' },
+            { type: 'local', path: '/global/plugin' },
+          ],
+          additional_directories: ['./lib', '/global/lib'],
+          setting_sources: ['user', 'project', 'local'],
         });
-
-        it('with sandbox network proxy configuration (httpProxyPort, socksProxyPort)', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const sandbox = {
-            enabled: true,
-            network: {
-              httpProxyPort: 8080,
-              socksProxyPort: 1080,
-              allowedDomains: ['api.example.com'],
-              allowAllUnixSockets: true,
-            },
-          };
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              sandbox,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              sandbox,
-            }),
-          });
+        expect(flags).toMatchObject({
+          'plugin-dir': [path.resolve(testBasePath, 'plugin'), '/global/plugin'],
+          'add-dir': [path.resolve(testBasePath, 'lib'), '/global/lib'],
+          'setting-sources': 'user,project,local',
         });
+      });
 
-        it('with sandbox excludedCommands and enableWeakerNestedSandbox', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const sandbox = {
-            enabled: true,
-            enableWeakerNestedSandbox: true,
-            excludedCommands: ['docker', 'podman', 'kubectl'],
-            allowUnsandboxedCommands: true,
-          };
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              sandbox,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              sandbox,
-            }),
-          });
+      it('forks at the requested message instead of continuing the latest session', async () => {
+        const { flags } = await runCli({
+          resume: 'session-123',
+          resume_session_at: 'message-456',
+          fork_session: true,
+          continue: false,
         });
-
-        it('with sandbox ripgrep configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const sandbox = {
-            enabled: true,
-            ripgrep: {
-              command: '/usr/local/bin/rg',
-              args: ['--hidden', '--no-ignore'],
-            },
-          };
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              sandbox,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              sandbox,
-            }),
-          });
+        expect(flags).toMatchObject({
+          resume: 'session-123',
+          'resume-session-at': 'message-456',
+          'fork-session': true,
         });
+        expect(flags).not.toHaveProperty('continue');
+      });
 
-        it('with sandbox ignoreViolations configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const sandbox = {
-            enabled: true,
-            ignoreViolations: {
-              'git*': ['network'],
-              'npm*': ['filesystem', 'network'],
-            },
-          };
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              sandbox,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              sandbox,
-            }),
-          });
+      it('requests edit checkpoints and disables session persistence for a named session', async () => {
+        const id = '550e8400-e29b-41d4-a716-446655440000';
+        const { flags, env } = await runCli({
+          session_id: id,
+          persist_session: false,
+          enable_file_checkpointing: true,
+          permission_mode: 'acceptEdits',
         });
-
-        it('with sandbox network allowUnixSockets configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const sandbox = {
-            enabled: true,
-            network: {
-              allowUnixSockets: ['/var/run/docker.sock', '/tmp/mysql.sock'],
-              allowLocalBinding: true,
-            },
-          };
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              sandbox,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              sandbox,
-            }),
-          });
+        expect(flags).toMatchObject({
+          'session-id': id,
+          'no-session-persistence': true,
+          'permission-mode': 'acceptEdits',
         });
+        expect(env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING).toBe('true');
+      });
 
-        it('with bypassPermissions mode requires allow_dangerously_skip_permissions', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          // Should fail without the safety flag
-          const provider1 = new ClaudeCodeSDKProvider({
-            config: {
-              permission_mode: 'bypassPermissions',
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-
-          await expect(provider1.callApi('Test prompt')).rejects.toThrow(
-            "permission_mode 'bypassPermissions' requires allow_dangerously_skip_permissions: true as a safety measure",
-          );
-
-          const malformedFlagProvider = new ClaudeCodeSDKProvider({
-            config: {
-              permission_mode: 'bypassPermissions',
-              allow_dangerously_skip_permissions: 'false' as any,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await expect(malformedFlagProvider.callApi('Test prompt')).rejects.toThrow(
-            /allow_dangerously_skip_permissions must be a boolean/,
-          );
-          expect(mockQuery).not.toHaveBeenCalled();
-
-          // Should succeed with the safety flag
-          const provider2 = new ClaudeCodeSDKProvider({
-            config: {
-              permission_mode: 'bypassPermissions',
-              allow_dangerously_skip_permissions: true,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-
-          const result = await provider2.callApi('Test prompt');
-
-          expect(result.output).toBe('Response');
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              permissionMode: 'bypassPermissions',
-              allowDangerouslySkipPermissions: true,
-            }),
-          });
+      it('launches the selected agent with Task available and forwards definitions and progress summaries', async () => {
+        const agents = {
+          reviewer: {
+            description: 'Review',
+            prompt: 'Check changes',
+            tools: ['Read'],
+            model: 'sonnet' as const,
+          },
+          writer: { description: 'Write', prompt: 'Edit files' },
+        };
+        const { flags, initialize } = await runCli({
+          agents: structuredClone(agents),
+          agent: 'writer',
+          agent_progress_summaries: true,
         });
+        expect(initialize).toMatchObject({ agents, agentProgressSummaries: true });
+        expect(flags).toMatchObject({ agent: 'writer', tools: 'Task' });
+      });
 
-        it('with permission_prompt_tool_name configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
+      it('preserves sandbox options including nested network and command policies', async () => {
+        const sandbox = {
+          enabled: true,
+          autoAllowBashIfSandboxed: true,
+          failIfUnavailable: false,
+          network: {
+            allowedDomains: ['api.example.com'],
+            allowLocalBinding: true,
+            allowAllUnixSockets: true,
+            allowUnixSockets: ['/tmp/mysql.sock'],
+            httpProxyPort: 8080,
+            socksProxyPort: 1080,
+          },
+          enableWeakerNestedSandbox: true,
+          excludedCommands: ['docker'],
+          allowUnsandboxedCommands: true,
+          ripgrep: { command: '/usr/local/bin/rg', args: ['--hidden'] },
+          ignoreViolations: { 'git*': ['network'], 'npm*': ['filesystem', 'network'] },
+        };
+        const { flags } = await runCli({ sandbox: structuredClone(sandbox) });
+        expect(JSON.parse(String(flags['settings'])).sandbox).toEqual(sandbox);
+      });
 
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              permission_prompt_tool_name: 'my-mcp-permission-tool',
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              permissionPromptToolName: 'my-mcp-permission-tool',
-            }),
-          });
+      it('requires explicit opt-in to bypass permissions', async () => {
+        const config = { permission_mode: 'bypassPermissions' } as const;
+        await expect(makeProvider(config).callApi('prompt')).rejects.toThrow(
+          /bypassPermissions.*requires allow_dangerously_skip_permissions: true/,
+        );
+        await expect(
+          makeProvider({ ...config, allow_dangerously_skip_permissions: 'false' as any }).callApi(
+            'prompt',
+          ),
+        ).rejects.toThrow(/allow_dangerously_skip_permissions must be a boolean/);
+        expect(mockQuery).not.toHaveBeenCalled();
+        const { flags } = await runCli({ ...config, allow_dangerously_skip_permissions: true });
+        expect(flags).toMatchObject({
+          'permission-mode': 'bypassPermissions',
+          'allow-dangerously-skip-permissions': true,
         });
+      });
 
-        it('with stderr callback configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const stderrCallback = vi.fn();
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              stderr: stderrCallback,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              stderr: stderrCallback,
-            }),
-          });
-        });
-
-        it('with executable and executable_args configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              executable: 'bun',
-              executable_args: ['--smol'],
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              executable: 'bun',
-              executableArgs: ['--smol'],
-            }),
-          });
-        });
-
-        it('with extra_args configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              extra_args: {
-                verbose: null, // Boolean flag
-                name: 'promptfoo-eval',
+      it('sends the permission tool and answers an MCP elicitation', async () => {
+        const { flags, replies } = await runCli(
+          {
+            permission_prompt_tool_name: 'permission-tool',
+            on_elicitation: async () => ({ action: 'accept', content: { name: 'Alex' } }),
+          },
+          {
+            controls: () => [
+              {
+                subtype: 'elicitation',
+                mcp_server_name: 'search',
+                message: 'User name?',
               },
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
+            ],
+          },
+        );
+        expect(flags).toMatchObject({ 'permission-prompt-tool': 'permission-tool' });
+        expect(replies).toMatchObject([{ action: 'accept', content: { name: 'Alex' } }]);
+      });
 
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              extraArgs: {
-                verbose: null,
-                name: 'promptfoo-eval',
-              },
-            }),
-          });
-        });
+      it.each([
+        'allowedTools',
+        'allowed-tools',
+        'tools=default',
+        'agents',
+        'bare',
+        'brief',
+        'chrome',
+        'permission_mode',
+        'permission-mode=bypassPermissions',
+        'dangerously-skip-permissions',
+        'dangerously-skip-permissions=true',
+        'mcp-config',
+        'strictMcpConfig',
+        'add-dir',
+        'settings',
+        'plugin-dir',
+        'plugin-url',
+        'remote-control',
+        'safe-mode',
+        'agent',
+      ])('rejects policy override extra_args key %s', async (key) => {
+        const provider = makeProvider({ extra_args: { [key]: null } });
 
-        it.each([
-          'allowedTools',
-          'allowed-tools',
-          'tools=default',
-          'agents',
-          'bare',
-          'brief',
-          'chrome',
-          'permission_mode',
-          'permission-mode=bypassPermissions',
-          'dangerously-skip-permissions',
-          'dangerously-skip-permissions=true',
-          'mcp-config',
-          'strictMcpConfig',
-          'add-dir',
-          'settings',
-          'plugin-dir',
-          'plugin-url',
-          'remote-control',
-          'safe-mode',
-          'agent',
-        ])('rejects policy override extra_args key %s', async (key) => {
-          const provider = new ClaudeCodeSDKProvider({
-            config: { extra_args: { [key]: null } },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
+        await expect(provider.callApi('Test prompt')).rejects.toThrow(
+          /extra_args cannot override Claude runtime policy/,
+        );
+        expect(mockQuery).not.toHaveBeenCalled();
+      });
+
+      it.each([true, [], { verbose: true }])(
+        'rejects malformed extra_args configuration %#',
+        async (extra_args) => {
+          const provider = makeProvider({ extra_args: extra_args as any });
 
           await expect(provider.callApi('Test prompt')).rejects.toThrow(
-            /extra_args cannot override Claude runtime policy/,
+            /extra_args must be an object with string or null values/,
           );
           expect(mockQuery).not.toHaveBeenCalled();
+        },
+      );
+
+      it('resolves relative CLI and settings paths and keeps an absolute debug path', async () => {
+        const { command, args, flags } = await runCli({
+          executable: 'bun',
+          executable_args: ['--smol'],
+          path_to_claude_code_executable: './bin/cli.js',
+          settings: './settings.json',
+          debug_file: '/tmp/debug.log',
+          extra_args: { 'replay-user-messages': null, name: 'eval' },
         });
-
-        it.each([true, [], { verbose: true }])(
-          'rejects malformed extra_args configuration %#',
-          async (extra_args) => {
-            const provider = new ClaudeCodeSDKProvider({
-              config: { extra_args: extra_args as any },
-              env: { ANTHROPIC_API_KEY: 'test-api-key' },
-            });
-
-            await expect(provider.callApi('Test prompt')).rejects.toThrow(
-              /extra_args must be an object with string or null values/,
-            );
-            expect(mockQuery).not.toHaveBeenCalled();
-          },
-        );
-
-        it('with relative path_to_claude_code_executable configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              path_to_claude_code_executable: './bin/claude-code',
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              pathToClaudeCodeExecutable: path.resolve(testBasePath, 'bin/claude-code'),
-            }),
-          });
+        expect(command).toBe('bun');
+        expect(args).not.toContain('null');
+        expect(args.slice(0, 2)).toEqual(['--smol', path.resolve(testBasePath, 'bin/cli.js')]);
+        expect(flags).toMatchObject({
+          settings: path.resolve(testBasePath, 'settings.json'),
+          'debug-file': '/tmp/debug.log',
+          'replay-user-messages': true,
+          name: 'eval',
         });
+      });
 
-        it('with absolute path_to_claude_code_executable configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              path_to_claude_code_executable: '/custom/path/to/claude-code',
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              pathToClaudeCodeExecutable: '/custom/path/to/claude-code',
-            }),
-          });
+      it('resolves a relative debug file and keeps absolute CLI and settings paths', async () => {
+        const { command, flags } = await runCli({
+          path_to_claude_code_executable: '/custom/cli',
+          settings: '/global/settings.json',
+          debug_file: './logs/debug.log',
         });
-
-        it('with setting_sources configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              setting_sources: ['user', 'project', 'local'],
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              settingSources: ['user', 'project', 'local'],
-            }),
-          });
+        expect(command).toBe('/custom/cli');
+        expect(flags).toMatchObject({
+          settings: '/global/settings.json',
+          'debug-file': path.resolve(testBasePath, 'logs/debug.log'),
         });
+      });
 
-        it('with tools configuration as array', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              tools: ['Bash', 'Read', 'Edit'],
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              tools: ['Bash', 'Read', 'Edit'],
-            }),
-          });
+      it('passes a new session title to the SDK and reuses the answer across title changes', async () => {
+        const warn = vi.spyOn(logger, 'warn');
+        reply('cached');
+        const provider = makeProvider({ title: 'First title' });
+        expect((await provider.callApi('Test prompt')).output).toBe('cached');
+        expect(mockQuery.mock.lastCall![0].options.title).toBe('First title');
+        expect(
+          await provider.callApi('Test prompt', promptContext({ title: 'Second title' })),
+        ).toMatchObject({
+          output: 'cached',
+          cached: true,
         });
+        expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('`title` is ignored'));
+      });
 
-        it('with tools configuration as preset', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
+      it.each([{ resume: 'session-123' }, { continue: true }])(
+        'warns about ignored title with %j',
+        async (config) => {
+          const warn = vi.spyOn(logger, 'warn');
+          await runCli({ title: 'ignored', ...config });
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining('`title` is ignored'));
+        },
+      );
 
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              tools: { type: 'preset', preset: 'claude_code' },
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              tools: { type: 'preset', preset: 'claude_code' },
-            }),
-          });
+      it('forwards question preview and prompt suggestion options', async () => {
+        const { env, initialize } = await runCli({
+          tool_config: { askUserQuestion: { previewFormat: 'html' } },
+          prompt_suggestions: true,
         });
+        expect(env.CLAUDE_CODE_QUESTION_PREVIEW_FORMAT).toBe('html');
+        expect(initialize?.promptSuggestions).toBe(true);
+      });
 
-        it('with tools as empty array to disable all tools', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
+      it('forwards managed settings on an SDK that enforces hook policy', async () => {
+        await installSdk('0.3.309');
+        const settings = {
+          disableAllHooks: true,
+          allowedHttpHookUrls: [],
+          sandbox: { network: { allowManagedDomainsOnly: true } },
+        };
+        const { flags } = await runCli({ managed_settings: structuredClone(settings) });
+        expect(JSON.parse(String(flags['managed-settings']))).toEqual(settings);
+      });
 
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              tools: [],
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
+      it('launches debug mode with an empty settings path and serializes inline settings', async () => {
+        const { flags } = await runCli({ settings: '', debug: true });
+        expect(flags).not.toHaveProperty('settings');
+        expect(flags.debug).toBe(true);
+        const settings = { permissions: { allow: ['Bash(*)'] } };
+        expect(
+          JSON.parse(
+            String((await runCli({ settings: structuredClone(settings) })).flags.settings),
+          ),
+        ).toEqual(settings);
+      });
 
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              tools: [],
-            }),
-          });
+      it('opts out of dynamic sections only when requested', async () => {
+        const { initialize } = await runCli({
+          append_system_prompt: 'Extras',
+          exclude_dynamic_sections: true,
         });
-
-        it('with enable_file_checkpointing configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              enable_file_checkpointing: true,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              enableFileCheckpointing: true,
-            }),
-          });
+        expect(initialize).toMatchObject({
+          appendSystemPrompt: 'Extras',
+          excludeDynamicSections: true,
+          systemPromptSnapshot: false,
         });
-
-        it('with persist_session configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              persist_session: false,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              persistSession: false,
-            }),
-          });
-        });
-
-        it('with title configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              title: 'promptfoo eval — release regression',
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              title: 'promptfoo eval — release regression',
-            }),
-          });
-        });
-
-        it('omits title when not configured', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {},
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          const call = mockQuery.mock.calls.at(-1)?.[0] as
-            | { options: Record<string, unknown> }
-            | undefined;
-          expect(call?.options).toBeDefined();
-          expect(call?.options.title).toBeUndefined();
-        });
-
-        it('does not bust the cache when only title differs between runs', async () => {
-          const wasEnabled = isCacheEnabled();
-          enableCache();
-          try {
-            mockQuery.mockImplementation(() => createMockResponse('cached-output'));
-
-            const provider = new ClaudeCodeSDKProvider({
-              config: { title: 'eval run A' },
-              env: { ANTHROPIC_API_KEY: 'test-api-key' },
-            });
-            const first = await provider.callApi('same prompt');
-            expect(first.cached).toBeFalsy();
-
-            const second = await provider.callApi('same prompt', {
-              prompt: {
-                raw: 'same prompt',
-                label: 'same prompt',
-                config: { title: 'eval run B — totally different label' },
-              },
-              vars: {},
-            });
-            expect(second.cached).toBe(true);
-            expect(second.output).toBe('cached-output');
-          } finally {
-            await clearCache();
-            if (wasEnabled) {
-              enableCache();
-            } else {
-              disableCache();
-            }
-          }
-        });
-
-        it('warns when title is combined with resume', async () => {
-          const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(function () {});
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: { title: 'ignored on resume', resume: 'session-123' },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(warnSpy).toHaveBeenCalledWith(
-            expect.stringContaining('`title` is ignored when `resume` or `continue` is set'),
-          );
-          warnSpy.mockRestore();
-        });
-
-        it('warns when title is combined with continue', async () => {
-          const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(function () {});
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: { title: 'ignored on continue', continue: true },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(warnSpy).toHaveBeenCalledWith(
-            expect.stringContaining('`title` is ignored when `resume` or `continue` is set'),
-          );
-          warnSpy.mockRestore();
-        });
-
-        it('does not warn when title is set without resume/continue', async () => {
-          const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(function () {});
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: { title: 'brand new session' },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          const titleWarn = warnSpy.mock.calls.find(
-            (call) => typeof call[0] === 'string' && call[0].includes('`title` is ignored'),
-          );
-          expect(titleWarn).toBeUndefined();
-          warnSpy.mockRestore();
-        });
-
-        it('with thinking configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              thinking: { type: 'adaptive' },
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              thinking: { type: 'adaptive' },
-            }),
-          });
-        });
-
-        it('with effort configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              effort: 'low',
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              effort: 'low',
-            }),
-          });
-        });
-
-        it('with agent configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              agent: 'code-reviewer',
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              agent: 'code-reviewer',
-            }),
-          });
-        });
-
-        it('with session_id configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              session_id: '550e8400-e29b-41d4-a716-446655440000',
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              sessionId: '550e8400-e29b-41d4-a716-446655440000',
-            }),
-          });
-        });
-
-        it('with debug configuration and relative debug_file', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              debug: true,
-              debug_file: './logs/debug.log',
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              debug: true,
-              debugFile: path.resolve(testBasePath, 'logs/debug.log'),
-            }),
-          });
-        });
-
-        it('with debug configuration and absolute debug_file', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              debug: true,
-              debug_file: '/tmp/debug.log',
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              debug: true,
-              debugFile: '/tmp/debug.log',
-            }),
-          });
-        });
-
-        it('with spawn_claude_code_process callback', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const spawnCallback = vi.fn();
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              spawn_claude_code_process: spawnCallback,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              spawnClaudeCodeProcess: spawnCallback,
-            }),
-          });
-        });
-
-        it('with include_hook_events configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              include_hook_events: true,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              includeHookEvents: true,
-            }),
-          });
-        });
-
-        it('with tool_config configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              tool_config: {
-                askUserQuestion: { previewFormat: 'html' },
-              },
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              toolConfig: {
-                askUserQuestion: { previewFormat: 'html' },
-              },
-            }),
-          });
-        });
-
-        it('with prompt_suggestions configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              prompt_suggestions: true,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              promptSuggestions: true,
-            }),
-          });
-        });
-
-        it('with agent_progress_summaries configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              agent_progress_summaries: true,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              agentProgressSummaries: true,
-            }),
-          });
-        });
-
-        it("with skills set to 'all'", async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              skills: 'all',
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              skills: 'all',
-            }),
-          });
-        });
-
-        it('with skills as a name list', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              skills: ['code-review', 'pdf'],
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              skills: ['code-review', 'pdf'],
-            }),
-          });
-        });
-
-        it('with forward_subagent_text configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider(createForwardSubagentTextOptions());
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              forwardSubagentText: true,
-            }),
-          });
-        });
-
-        it('forwards managed settings on an SDK that enforces hook policy', async () => {
-          await installSdk('0.3.309');
-          const settings = {
-            disableAllHooks: true,
-            allowedHttpHookUrls: [],
-            sandbox: { network: { allowManagedDomainsOnly: true } },
-          };
-          const { flags } = await runCli({ managed_settings: structuredClone(settings) });
-          expect(JSON.parse(String(flags['managed-settings']))).toEqual(settings);
-        });
-
-        it('with plan_mode_instructions configuration', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              permission_mode: 'plan',
-              plan_mode_instructions: 'Outline a step-by-step migration plan only.',
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              permissionMode: 'plan',
-              planModeInstructions: 'Outline a step-by-step migration plan only.',
-            }),
-          });
-        });
-
-        it('with settings as absolute file path', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              settings: '/path/to/settings.json',
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              settings: '/path/to/settings.json',
-            }),
-          });
-        });
-
-        it('with settings as relative file path resolves to absolute', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              settings: './my-settings.json',
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              settings: path.resolve(testBasePath, './my-settings.json'),
-            }),
-          });
-        });
-
-        it('with settings as empty file path passes through unchanged', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              settings: '',
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              settings: '',
-            }),
-          });
-        });
-
-        it('with settings as object', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              settings: {
-                permissions: { allow: ['Bash(*)'] },
-              },
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              settings: {
-                permissions: { allow: ['Bash(*)'] },
-              },
-            }),
-          });
-        });
-
-        it('with on_elicitation callback', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const elicitationCallback = vi.fn();
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              on_elicitation: elicitationCallback,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              onElicitation: elicitationCallback,
-            }),
-          });
-        });
-
-        it('with append system prompt', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              permission_mode: 'acceptEdits',
-              append_system_prompt: 'Append this',
-              model: 'claude-3-5-sonnet-20241022',
-              fallback_model: 'claude-3-5-haiku-20241022',
-              max_turns: 10,
-              max_thinking_tokens: 2000,
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              permissionMode: 'acceptEdits',
-              systemPrompt: {
-                type: 'preset',
-                preset: 'claude_code',
-                append: 'Append this',
-                snapshot: false,
-              },
-              model: 'claude-3-5-sonnet-20241022',
-              fallbackModel: 'claude-3-5-haiku-20241022',
-              maxTurns: 10,
-              maxThinkingTokens: 2000,
-            }),
-          });
-        });
-
-        it('forwards exclude_dynamic_sections to the preset system prompt', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: { exclude_dynamic_sections: true, append_system_prompt: 'Extras' },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              systemPrompt: {
-                type: 'preset',
-                preset: 'claude_code',
-                append: 'Extras',
-                excludeDynamicSections: true,
-                snapshot: false,
-              },
-            }),
-          });
-        });
-
-        it('omits excludeDynamicSections when exclude_dynamic_sections is false/unset', async () => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: { exclude_dynamic_sections: false },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              systemPrompt: {
-                type: 'preset',
-                preset: 'claude_code',
-                append: undefined,
-                snapshot: false,
-              },
-            }),
-          });
-        });
+        const defaults = await runCli({ exclude_dynamic_sections: false });
+        expect(defaults.initialize?.excludeDynamicSections).toBeFalsy();
+        expect(defaults.initialize?.systemPromptSnapshot).toBe(false);
       });
     });
 
     describe('caching behavior', () => {
-      const createCacheBypassCheck = () => async (config: ClaudeCodeOptions) => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-        await clearCache();
-        const provider = new ClaudeCodeSDKProvider({
-          config,
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-        await provider.callApi('Test prompt');
-
+      async function expectFreshResponses(
+        provider: ClaudeCodeSDKProvider,
+        context?: CallApiContextParams,
+      ) {
+        reply('first', 'second');
+        const first = await provider.callApi('same prompt', context);
+        const second = await provider.callApi('same prompt', context);
+        expect(first.output).toBe('first');
+        expect(second.output).toBe('second');
         expect(mockQuery).toHaveBeenCalledTimes(2);
-      };
+      }
 
-      it('should cache responses', async () => {
-        mockQuery.mockImplementation(function () {
-          return createMockResponse('Cached response', { input_tokens: 10, output_tokens: 20 });
+      it('refreshes only the selected prompt and replays both answers', async () => {
+        reply('first', 'second', 'fresh');
+        const provider = makeProvider();
+        expect((await provider.callApi('one')).output).toBe('first');
+        expect((await provider.callApi('two')).output).toBe('second');
+        const refreshed = await provider.callApi('one', {
+          ...promptContext({}, 'one'),
+          bustCache: true,
         });
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-
-        // First call - should hit the API
-        const result1 = await provider.callApi('Test prompt');
-        expect(result1.output).toBe('Cached response');
-        expect(mockQuery).toHaveBeenCalledTimes(1);
-
-        // Second call with same prompt - should use cache
-        const result2 = await provider.callApi('Test prompt');
-        // Check if we got a result at all
-        expect(result2).toBeDefined();
-        // If cache worked, mockQuery should still only be called once
-        expect(mockQuery).toHaveBeenCalledTimes(1);
-        // And we should get the same output
-        expect(result2.output).toBe('Cached response');
-
-        // Third call with different prompt - should hit API again
-        const result3 = await provider.callApi('Different prompt');
-        expect(result3.output).toBe('Cached response');
-        expect(mockQuery).toHaveBeenCalledTimes(2);
+        expect(refreshed.output).toBe('fresh');
+        expect(await provider.callApi('two')).toMatchObject({ output: 'second', cached: true });
+        expect(await provider.callApi('one')).toMatchObject({ output: 'fresh', cached: true });
+        expect(mockQuery).toHaveBeenCalledTimes(3);
       });
 
-      it('should disable caching when MCP is configured', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-
-        const providerWithMcp = new ClaudeCodeSDKProvider({
-          config: {
-            mcp: {
-              enabled: true,
-              servers: [{ command: 'npx', args: ['-y', '@x402scan/mcp@latest'], name: 'x402' }],
-            },
-          },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        // Both calls should hit the API since caching is disabled with MCP
-        await providerWithMcp.callApi('Test prompt');
-        await providerWithMcp.callApi('Test prompt');
-        expect(mockQuery).toHaveBeenCalledTimes(2);
+      it('rejects colliding MCP tool namespaces before returning a cached answer', async () => {
+        const servers = [
+          { name: 'tools.local', command: 'first' },
+          { name: 'tools_local', command: 'second' },
+        ];
+        vi.spyOn(await getCache(), 'get').mockResolvedValue(
+          JSON.stringify({ output: 'stale result' }),
+        );
+        const provider = makeProvider({ cache_mcp: true, mcp: { servers } });
+        await expect(provider.callApi('Test prompt')).rejects.toThrow(/MCP servers.*unique/);
       });
 
-      it('should not reuse a no-MCP cache entry for singular MCP config', async () => {
-        mockQuery
-          .mockReturnValueOnce(createMockResponse('No MCP'))
-          .mockReturnValueOnce(createMockResponse('Singular MCP'));
-        const provider = new ClaudeCodeSDKProvider(createCachedMcpOptions());
-        await provider.callApi('Same prompt');
-
-        const result = await provider.callApi('Same prompt', {
-          prompt: {
-            raw: 'Same prompt',
-            label: 'Same prompt',
-            config: {
-              mcp: {
-                enabled: true,
-                server: { command: 'singular-mcp-server', name: 'singular' },
-              },
-            },
-          },
-          vars: {},
+      it('requires cache_mcp to reuse responses from named MCP servers', async () => {
+        const mcp = { enabled: true, servers: [{ command: 'server', name: 'search' }] };
+        await expectFreshResponses(makeProvider({ mcp }));
+        reply('cacheable');
+        const provider = makeProvider({ mcp, cache_mcp: true });
+        expect((await provider.callApi('same prompt')).output).toBe('cacheable');
+        await expect(provider.callApi('same prompt')).resolves.toMatchObject({
+          output: 'cacheable',
+          cached: true,
         });
-        const noMcpAgain = await provider.callApi('Same prompt');
-
-        expect(result.output).toBe('Singular MCP');
-        expect(noMcpAgain.output).toBe('No MCP');
-        expect(noMcpAgain.cached).toBe(true);
-        expect(mockQuery).toHaveBeenCalledTimes(2);
+        expect(mockQuery).toHaveBeenCalledTimes(3);
       });
 
-      it('should cache MCP responses when cache_mcp is true', async () => {
-        mockQuery.mockReturnValue(createMockResponse('MCP cached response'));
-
-        const provider = new ClaudeCodeSDKProvider({
-          config: {
-            cache_mcp: true,
-            mcp: {
-              enabled: true,
-              servers: [{ command: 'deterministic-mcp-server', name: 'deterministic' }],
-            },
-          },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        // First call - should hit the API
-        const result1 = await provider.callApi('Test prompt');
-        expect(result1.output).toBe('MCP cached response');
-        expect(mockQuery).toHaveBeenCalledTimes(1);
-
-        // Second call with same prompt - should use cache
-        const result2 = await provider.callApi('Test prompt');
-        expect(result2.output).toBe('MCP cached response');
-        expect(mockQuery).toHaveBeenCalledTimes(1);
+      it('partitions answers by the effective singular MCP server', async () => {
+        reply('no MCP', 'local', 'remote');
+        const provider = makeProvider({ cache_mcp: true });
+        const withSearch = (command: string) =>
+          promptContext({
+            mcp: { enabled: true, server: { name: 'search', command } },
+          });
+        const read = (context?: CallApiContextParams) => provider.callApi('Test prompt', context);
+        const local = withSearch('search-local');
+        const remote = withSearch('search-remote');
+        expect((await read()).output).toBe('no MCP');
+        expect((await read(local)).output).toBe('local');
+        expect((await read(remote)).output).toBe('remote');
+        expect(await read()).toMatchObject({ output: 'no MCP', cached: true });
+        expect(await read(local)).toMatchObject({ output: 'local', cached: true });
+        expect(mockQuery).toHaveBeenCalledTimes(3);
       });
 
       it.each([
@@ -4452,187 +2663,42 @@ describe('ClaudeCodeSDKProvider', () => {
         { command: 'mcp-server', args: ['postgres://user:password@db.example.test/app'] },
         { command: 'mcp-server', env: { API_KEY: 'secret-token' } },
       ])('should not cache credential-bearing MCP configurations %#', async (server) => {
-        mockQuery.mockReturnValue(createMockResponse('Sensitive MCP response'));
-        const provider = new ClaudeCodeSDKProvider({
-          config: {
+        await expectFreshResponses(
+          makeProvider({
             cache_mcp: true,
             mcp: { enabled: true, server: { ...server, name: 'sensitive' } },
-          },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Same prompt');
-        await provider.callApi('Same prompt');
-
-        expect(mockQuery).toHaveBeenCalledTimes(2);
+          }),
+        );
       });
 
-      it('should bypass cache for MCP elicitation callbacks', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Elicitation response'));
-        const provider = new ClaudeCodeSDKProvider({
-          config: {
+      it('bypasses cache for MCP elicitation callbacks even on a cacheable server', async () => {
+        await expectFreshResponses(
+          makeProvider({
             cache_mcp: true,
-            mcp: {
-              enabled: true,
-              server: { command: 'node', args: ['server.js'], name: 'elicitation' },
-            },
+            mcp: { enabled: true, server: { name: 'elicitation', command: 'server' } },
             on_elicitation: async () => ({ action: 'decline' }),
-          },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Same prompt');
-        await provider.callApi('Same prompt');
-
-        expect(mockQuery).toHaveBeenCalledTimes(2);
+          }),
+        );
       });
 
-      it.each([
-        ['hooks', { hooks: { PreToolUse: [] } }],
-        ['custom process spawner', { spawn_claude_code_process: vi.fn() }],
-      ])('should bypass cache for %s callbacks', async (_name, config) => {
-        mockQuery.mockReturnValue(createMockResponse('Callback response'));
-        const provider = new ClaudeCodeSDKProvider({
-          config: config as any,
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
+      it.each(['first-key', 'different-key'])(
+        'keeps provider instances isolated with second credential %s',
+        async (key) => {
+          reply('first', 'second');
+          const first = new ClaudeCodeSDKProvider({ env: { ANTHROPIC_API_KEY: 'first-key' } });
+          const second = new ClaudeCodeSDKProvider({ env: { ANTHROPIC_API_KEY: key } });
+          expect((await first.callApi('same prompt')).output).toBe('first');
+          expect((await second.callApi('same prompt')).output).toBe('second');
+          expect(mockQuery).toHaveBeenCalledTimes(2);
+        },
+      );
 
-        await provider.callApi('Same prompt');
-        await provider.callApi('Same prompt');
-
-        expect(mockQuery).toHaveBeenCalledTimes(2);
-      });
-
-      it('does not reuse credential-scoped cache entries across provider instances', async () => {
-        mockQuery.mockReturnValueOnce(createMockResponse('Tenant A'));
-        const providerA = new ClaudeCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'tenant-a-key' },
-        });
-        await expect(providerA.callApi('Same prompt')).resolves.toMatchObject({
-          output: 'Tenant A',
-        });
-
-        mockQuery.mockReturnValueOnce(createMockResponse('Tenant B'));
-        const providerB = new ClaudeCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'tenant-b-key' },
-        });
-        await expect(providerB.callApi('Same prompt')).resolves.toMatchObject({
-          output: 'Tenant B',
-        });
-        expect(mockQuery).toHaveBeenCalledTimes(2);
-      });
-
-      it('isolates cache entries across provider instances even with the same credential', async () => {
-        mockQuery
-          .mockReturnValueOnce(createMockResponse('First provider'))
-          .mockReturnValueOnce(createMockResponse('Second provider'));
-        const providerA = new ClaudeCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'shared-key' },
-        });
-        const providerB = new ClaudeCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'shared-key' },
-        });
-
-        await expect(providerA.callApi('Same prompt')).resolves.toMatchObject({
-          output: 'First provider',
-        });
-        await expect(providerB.callApi('Same prompt')).resolves.toMatchObject({
-          output: 'Second provider',
-        });
-        expect(mockQuery).toHaveBeenCalledTimes(2);
-      });
-
-      it.each([
+      it.each<Record<string, string>>([
         { SERVICE_TOKEN: 'prompt-token' },
         { SERVICE_URL: 'https://user:password@service.example.test/api' },
         { FEATURE_FLAG: 'enabled' },
       ])('bypasses cache for prompt-level environment override %#', async (env) => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-        const provider = new ClaudeCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'base-key' },
-        });
-
-        await provider.callApi('Same prompt', {
-          prompt: {
-            raw: 'Same prompt',
-            label: 'Same prompt',
-            config: { env },
-          },
-          vars: {},
-        });
-        await provider.callApi('Same prompt', {
-          prompt: {
-            raw: 'Same prompt',
-            label: 'Same prompt',
-            config: { env },
-          },
-          vars: {},
-        });
-
-        expect(mockQuery).toHaveBeenCalledTimes(2);
-      });
-
-      it('should produce different cache keys for different MCP configs when cache_mcp is true', async () => {
-        mockQuery
-          .mockReturnValueOnce(createMockResponse('Response A'))
-          .mockReturnValueOnce(createMockResponse('Response B'));
-        const provider = new ClaudeCodeSDKProvider(createCachedMcpOptions());
-        const contextFor = (name: string): CallApiContextParams => ({
-          prompt: {
-            raw: 'Test prompt',
-            label: 'Test prompt',
-            config: {
-              mcp: {
-                enabled: true,
-                server: { command: `${name}-mcp-server`, name },
-              },
-            },
-          },
-          vars: {},
-        });
-
-        const firstA = await provider.callApi('Test prompt', contextFor('a'));
-        const firstB = await provider.callApi('Test prompt', contextFor('b'));
-        const secondA = await provider.callApi('Test prompt', contextFor('a'));
-
-        expect(firstA.output).toBe('Response A');
-        expect(firstB.output).toBe('Response B');
-        expect(secondA.output).toBe('Response A');
-        expect(secondA.cached).toBe(true);
-        expect(mockQuery).toHaveBeenCalledTimes(2);
-      });
-
-      it('should respect bustCache parameter', async () => {
-        mockQuery.mockReturnValue(
-          createMockResponse('Response v1', { input_tokens: 10, output_tokens: 20 }),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-
-        // First call - populates cache
-        await provider.callApi('Test prompt');
-        expect(mockQuery).toHaveBeenCalledTimes(1);
-
-        // Second call without bustCache - uses cache
-        await provider.callApi('Test prompt');
-        expect(mockQuery).toHaveBeenCalledTimes(1);
-
-        // Update mock response for next call
-        mockQuery.mockReturnValue(
-          createMockResponse('Response v2', { input_tokens: 15, output_tokens: 25 }),
-        );
-
-        // Third call with bustCache - bypasses cache for read but still writes
-        const result = await provider.callApi('Test prompt', {
-          bustCache: true,
-        } as CallApiContextParams);
-        expect(result.output).toBe('Response v2');
-        expect(mockQuery).toHaveBeenCalledTimes(2);
-
-        // Fourth call without bustCache - should get the updated cached value
-        const result2 = await provider.callApi('Test prompt');
-        expect(result2.output).toBe('Response v2');
-        expect(mockQuery).toHaveBeenCalledTimes(2); // Still only 2 calls total
+        await expectFreshResponses(makeProvider(), promptContext({ env }, 'same prompt'));
       });
 
       it('invalidates the cached response after a workspace file changes', async () => {
@@ -4657,156 +2723,59 @@ describe('ClaudeCodeSDKProvider', () => {
         expect(mockQuery).toHaveBeenCalledTimes(2);
       });
 
-      it('should handle cache disabled globally', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-
+      it('bypasses cache when disabled globally', async () => {
         disableCache();
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-
-        // Even with read-only config, should not cache when disabled
-        await provider.callApi('Test prompt');
-        await provider.callApi('Test prompt');
-        expect(mockQuery).toHaveBeenCalledTimes(2);
-
-        // Re-enable cache for other tests
-        enableCache();
+        await expectFreshResponses(makeProvider());
       });
 
-      it('should bypass cache when can_use_tool callback is provided', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-
-        await clearCache();
-
-        const canUseTool = vi.fn(async (_toolName: string, input: Record<string, unknown>) => ({
-          behavior: 'allow' as const,
-          updatedInput: input,
-        }));
-
-        const provider = new ClaudeCodeSDKProvider({
-          config: { can_use_tool: canUseTool },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-        await provider.callApi('Test prompt');
-
-        // Two real SDK calls — cache must be skipped because the user-supplied
-        // callback can change tool decisions in ways the cache key can't model.
-        expect(mockQuery).toHaveBeenCalledTimes(2);
-      });
-
-      it.each([
+      it.each<[string, ClaudeCodeOptions]>([
+        ['permission callback', { can_use_tool: vi.fn() }],
+        ['hooks', { hooks: { PreToolUse: [] } }],
+        ['custom process spawner', { spawn_claude_code_process: vi.fn() }],
+        ['random answers', { ask_user_question: { behavior: 'random' } }],
         ['inline settings', { settings: { permissions: { allow: ['Read'] } } }],
         ['settings file', { settings: '/tmp/claude-settings.json' }],
         ['managed settings', { managed_settings: { permissions: { deny: ['Bash'] } } }],
-      ])('should bypass cache for %s', (_name, config) => createCacheBypassCheck()(config));
+        ['valueless CLI flag', { extra_args: { verbose: null } }],
+        ['credential argument', { extra_args: { 'api-key': 'test' } }],
+        ['proxy argument', { extra_args: { proxy: 'http://user:password@proxy.example.test' } }],
+        ['continued session', { continue: true }],
+        ['resumed session', { resume: '11111111-1111-4111-8111-111111111111' }],
+        ['session ID', { session_id: '22222222-2222-4222-8222-222222222222' }],
+      ])('bypasses cache for %s', (_name, config) => expectFreshResponses(makeProvider(config)));
 
-      it.each([
-        { verbose: null },
-        { 'api-key': 'cli-secret' },
-        { proxy: 'http://user:password@proxy.example.test' },
-      ] as Array<Record<string, string | null>>)(
-        'should bypass cache whenever extra_args is configured %#',
-        async (extra_args) => {
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-          await clearCache();
-          const provider = new ClaudeCodeSDKProvider({
-            config: { extra_args },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-
-          await provider.callApi('Test prompt');
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledTimes(2);
-        },
-      );
-
-      it.each([
-        { continue: true },
-        { resume: '11111111-1111-4111-8111-111111111111' },
-        { session_id: '22222222-2222-4222-8222-222222222222' },
-      ])('should bypass cache for mutable session history %#', createCacheBypassCheck());
-
-      it.each([
+      it.each<ClaudeCodeOptions>([
         { apiKeyRequired: false },
-        { apiKeyRequired: false, env: { CLAUDE_CODE_USE_BEDROCK: '1' } },
-        { apiKeyRequired: false, env: { CLAUDE_CODE_USE_VERTEX: '1' } },
-      ])('should bypass cache for external credential provider config %#', async (config) => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-        await clearCache();
-        const provider = new ClaudeCodeSDKProvider({ config: config as any });
-
-        await provider.callApi('Test prompt');
-        await provider.callApi('Test prompt');
-
-        expect(mockQuery).toHaveBeenCalledTimes(2);
+        { env: { CLAUDE_CODE_USE_BEDROCK: '1' } },
+        { env: { CLAUDE_CODE_USE_VERTEX: '1' } },
+      ])('runs without a key and bypasses cache for external credentials %j', async (config) => {
+        vi.stubEnv('ANTHROPIC_API_KEY', undefined);
+        const provider = new ClaudeCodeSDKProvider({ config });
+        expect(checkProviderApiKeys([provider]).size).toBe(0);
+        await expectFreshResponses(provider);
       });
 
-      it('should partition cache entries by ask_user_question behavior', async () => {
-        mockQuery
-          .mockImplementationOnce(() => createMockResponse('First option response'))
-          .mockImplementationOnce(() => createMockResponse('Denied question response'));
-
-        await clearCache();
-
-        const provider = new ClaudeCodeSDKProvider(createFirstOptionQuestionOptions());
-
-        const first = await provider.callApi('Test prompt');
-        const denied = await provider.callApi('Test prompt', {
-          prompt: {
-            raw: 'Test prompt',
-            label: 'Test prompt',
-            config: { ask_user_question: { behavior: 'deny' } },
-          },
-          vars: {},
+      it('partitions cached answers by question automation behavior', async () => {
+        reply('allowed', 'denied');
+        const provider = makeProvider({ ask_user_question: { behavior: 'first_option' } });
+        const deny = promptContext({ ask_user_question: { behavior: 'deny' } });
+        expect((await provider.callApi('Test prompt')).output).toBe('allowed');
+        expect((await provider.callApi('Test prompt', deny)).output).toBe('denied');
+        expect(await provider.callApi('Test prompt')).toMatchObject({
+          output: 'allowed',
+          cached: true,
         });
-        const firstAgain = await provider.callApi('Test prompt');
-
-        expect(first.output).toBe('First option response');
-        expect(denied.output).toBe('Denied question response');
-        expect(firstAgain.cached).toBe(true);
-        expect(firstAgain.output).toBe('First option response');
         expect(mockQuery).toHaveBeenCalledTimes(2);
       });
 
-      it('should bypass cache for random ask_user_question automation', async () => {
-        mockQuery.mockImplementation(() => createMockResponse('Randomized response'));
-
-        await clearCache();
-
-        const provider = new ClaudeCodeSDKProvider({
-          config: { ask_user_question: { behavior: 'random' } },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await provider.callApi('Test prompt');
-        await provider.callApi('Test prompt');
-
-        expect(mockQuery).toHaveBeenCalledTimes(2);
-      });
-
-      it('should handle cache errors gracefully', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-
-        // Mock cache.set to throw an error
+      it('preserves the SDK answer when the cache write fails', async () => {
         const cache = await getCache();
-        const setSpy = vi.spyOn(cache, 'set').mockImplementation(async function () {
-          throw new Error('Cache write failed');
-        });
-
-        const errorSpy = vi.spyOn(logger, 'error').mockImplementation(function () {});
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-
-        // Should complete successfully even if cache write fails
-        const result = await provider.callApi('Test prompt');
-        expect(result.output).toBe('Response');
-        expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Error caching response'));
-
-        errorSpy.mockRestore();
-        setSpy.mockRestore();
+        vi.spyOn(cache, 'set').mockRejectedValue(new Error('Cache write failed'));
+        const error = vi.spyOn(logger, 'error');
+        reply('answer');
+        const result = await makeProvider().callApi('Test prompt');
+        expect(result.output).toBe('answer');
+        expect(error).toHaveBeenCalledWith(expect.stringContaining('Error caching response'));
       });
     });
 
@@ -4833,7 +2802,7 @@ describe('ClaudeCodeSDKProvider', () => {
       });
 
       it('attributes parallel and nested tools to the assistant frame that requested them', async () => {
-        const spans = recordSpans();
+        const spans = installTracerSpy();
         const result = await callWithMessages([
           assistant([
             toolUse('parent', 'Task', { prompt: 'Locate tests' }),
@@ -4902,7 +2871,7 @@ describe('ClaudeCodeSDKProvider', () => {
           },
         ]);
 
-        const turns = spans().filter((s) => s.name.startsWith('gen_ai.turn '));
+        const turns = spans.filter((s) => s.name.startsWith('gen_ai.turn '));
         expect(turns.map((t) => [t.name, t.attributes['gen_ai.turn.index']])).toEqual([
           ['gen_ai.turn 1', 1],
           ['gen_ai.turn 2', 2],
@@ -4919,7 +2888,7 @@ describe('ClaudeCodeSDKProvider', () => {
           'gen_ai.turn.subagent_type': 'researcher',
         });
         expect(turns[2].attributes['gen_ai.turn.is_subagent']).not.toBe(true);
-        const tools = spans().filter((s) => s.name.startsWith('tool '));
+        const tools = spans.filter((s) => s.name.startsWith('tool '));
         expect(tools).toHaveLength(5);
         const byId = Object.fromEntries(
           tools.map(({ attributes }) => [attributes['gen_ai.tool.call.id'], attributes]),
@@ -4966,7 +2935,7 @@ describe('ClaudeCodeSDKProvider', () => {
         user([toolResult('tool-1', 'file contents here', false)]);
 
       it('emits a child span per completed tool call with tool.* attributes', async () => {
-        const spans = recordSpans();
+        const spans = installTracerSpy();
 
         const start = Date.now();
         const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
@@ -4978,7 +2947,7 @@ describe('ClaudeCodeSDKProvider', () => {
         });
         await makeProvider().callApi('prompt');
 
-        const toolSpan = spans().find((s) => s.name === 'tool Read');
+        const toolSpan = spans.find((s) => s.name === 'tool Read');
         expect(toolSpan).toBeDefined();
         expect(toolSpan!.attributes['gen_ai.operation.name']).toBe('execute_tool');
         expect(toolSpan!.attributes['gen_ai.tool.call.id']).toBe('tool-1');
@@ -4988,7 +2957,7 @@ describe('ClaudeCodeSDKProvider', () => {
         expect(toolSpan!.attributes['tool.input']).toContain('/test/file.ts');
         expect(toolSpan!.attributes['tool.output']).toContain('file contents here');
         expect(toolSpan!.duration).toEqual([0, 250_000_000]);
-        const parent = spans().find((s) => s.name === 'invoke_agent Claude Code');
+        const parent = spans.find((s) => s.name === 'invoke_agent Claude Code');
         expect(toolSpan!.parentSpanContext?.spanId).toBe(parent!.spanContext().spanId);
         expect(toolSpan!.status?.code).toBe(1); // SpanStatusCode.OK
       });
@@ -5062,7 +3031,7 @@ describe('ClaudeCodeSDKProvider', () => {
           incompleteTool,
           absent,
         }, expected) => {
-          const spans = recordSpans();
+          const spans = installTracerSpy();
           const warn = vi.spyOn(logger, 'warn');
           await runDbMigrations();
           const evaluation = await Eval.create({}, []);
@@ -5123,7 +3092,7 @@ describe('ClaudeCodeSDKProvider', () => {
             expect(result.error).toBe("Claude Agent SDK call didn't return a result");
             expect(lookup).toHaveBeenCalled();
             if (absent) {
-              expect(spans()[1].attributes['tool.incomplete']).toBe(incompleteTool);
+              expect(spans[1].attributes['tool.incomplete']).toBe(incompleteTool);
             }
           } else {
             expect(result.output).toBe('ok');
@@ -5131,7 +3100,7 @@ describe('ClaudeCodeSDKProvider', () => {
               expect.objectContaining({ id: 'tool-1', name: 'Read' }),
             ]);
           }
-          expect(spans().map((s) => s.name)).toEqual([...expected, 'invoke_agent Claude Code']);
+          expect(spans.map((s) => s.name)).toEqual([...expected, 'invoke_agent Claude Code']);
           if (sibling) {
             expect(warn).toHaveBeenCalledWith(
               expect.stringContaining('Native trace spans did not reach the receiver'),
@@ -5148,7 +3117,7 @@ describe('ClaudeCodeSDKProvider', () => {
         '00-0af7651916cd43dd8448eb211c80319c-0000000000000000-01',
         '00-not-a-trace-id-not-a-span-id-01',
       ])('preserves synthetic spans without a valid traceparent (%s)', async (traceparent) => {
-        const spans = recordSpans();
+        const spans = installTracerSpy();
         vi.spyOn(genaiTracer, 'getTraceparent').mockReturnValue(undefined);
         const lookup = vi.spyOn(getTraceStore(), 'getTrace');
         cliState.setActiveOtlpReceiver(createOtlpOptions());
@@ -5168,12 +3137,12 @@ describe('ClaudeCodeSDKProvider', () => {
         );
         expect(mockQuery.mock.lastCall![0].options.env.TRACEPARENT).toBeUndefined();
         expect(result.output).toBe('ok');
-        expect(spans().map((s) => s.name)).toEqual([...synthetic, 'invoke_agent Claude Code']);
+        expect(spans.map((s) => s.name)).toEqual([...synthetic, 'invoke_agent Claude Code']);
         expect(lookup).not.toHaveBeenCalled();
       });
 
       it('marks tool spans as ERROR when the tool_result reports an error', async () => {
-        const spans = recordSpans();
+        const spans = installTracerSpy();
 
         await callWithMessages([
           assistant([toolUse('tool-err', 'Bash', { command: 'rm -rf /' })]),
@@ -5181,14 +3150,14 @@ describe('ClaudeCodeSDKProvider', () => {
           success('done'),
         ]);
 
-        const toolSpan = spans().find((s) => s.name === 'tool Bash');
+        const toolSpan = spans.find((s) => s.name === 'tool Bash');
         expect(toolSpan).toBeDefined();
         expect(toolSpan!.attributes['tool.is_error']).toBe(true);
         expect(toolSpan!.status?.code).toBe(2); // SpanStatusCode.ERROR
       });
 
       it('waits for late tool results and emits each incomplete span once across interleaved results', async () => {
-        const spans = recordSpans();
+        const spans = installTracerSpy();
         const result = await callWithMessages([
           assistant([
             toolUse('lost', 'Read', { file_path: 'a' }),
@@ -5218,10 +3187,10 @@ describe('ClaudeCodeSDKProvider', () => {
             parentToolUseId: null,
           },
         ]);
-        expect(spans().filter((s) => s.name === 'tool Read')).toMatchObject([
+        expect(spans.filter((s) => s.name === 'tool Read')).toMatchObject([
           { attributes: { 'tool.incomplete': true }, status: { code: SpanStatusCode.ERROR } },
         ]);
-        expect(spans().filter((s) => s.name === 'tool Glob')).toMatchObject([
+        expect(spans.filter((s) => s.name === 'tool Glob')).toMatchObject([
           { attributes: { 'tool.output': 'found' }, status: { code: SpanStatusCode.OK } },
         ]);
       });
@@ -5249,7 +3218,7 @@ describe('ClaudeCodeSDKProvider', () => {
       });
 
       it('exports the highest-usage model and finish reason on the provider span', async () => {
-        const spans = recordSpans();
+        const spans = installTracerSpy();
         const modelUsage = {
           haiku: { inputTokens: 10, outputTokens: 1 },
           sonnet: { inputTokens: 8, outputTokens: 8 },
@@ -5259,7 +3228,7 @@ describe('ClaudeCodeSDKProvider', () => {
           success('ok', { modelUsage, terminal_reason: 'max_turns' as TerminalReason }),
         );
         expect(result.metadata).toMatchObject({ modelUsage, terminalReason: 'max_turns' });
-        const providerSpan = spans().find((s) => s.name === 'invoke_agent Claude Code');
+        const providerSpan = spans.find((s) => s.name === 'invoke_agent Claude Code');
         expect(providerSpan?.attributes).toMatchObject({
           'gen_ai.response.model': 'sonnet',
           'gen_ai.response.finish_reasons': ['max_turns'],
@@ -5284,7 +3253,7 @@ describe('ClaudeCodeSDKProvider', () => {
       });
 
       it('sanitizes secrets in tool.input and tool.output on the span', async () => {
-        const spans = recordSpans();
+        const spans = installTracerSpy();
         const secret = 'sk-proj-' + 'a'.repeat(40);
         const output = ' '.repeat(4050) + secret + ' tail'.repeat(30);
 
@@ -5294,7 +3263,7 @@ describe('ClaudeCodeSDKProvider', () => {
           success('ok'),
         ]);
 
-        const toolSpan = spans().find((s) => s.name === 'tool Bash');
+        const toolSpan = spans.find((s) => s.name === 'tool Bash');
         expect(toolSpan).toBeDefined();
         expect(toolSpan!.attributes['tool.input']).not.toContain(secret);
         expect(toolSpan!.attributes['tool.output']).not.toContain(secret);
