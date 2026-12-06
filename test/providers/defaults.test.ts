@@ -416,6 +416,21 @@ describe('Provider override tests', () => {
       expect(body.max_output_tokens).toBe(cap);
     });
 
+    it.each([{ max_tokens: 64 }, { passthrough: { max_completion_tokens: 64 } }])(
+      'resolves prompt token limits before provider defaults for %j',
+      async (config) => {
+        const { gradingProvider } = await getAzureProviders();
+        const provider = gradingProvider as AzureResponsesProvider;
+        provider.config.max_output_tokens = 128;
+        const body = await provider.getAzureResponsesBody('Hello', {
+          prompt: { raw: 'Hello', label: 'test', config },
+          vars: {},
+        });
+        expect(body.max_output_tokens).toBe(64);
+        expect(body).not.toHaveProperty('max_completion_tokens');
+      },
+    );
+
     it('validates the API override when Azure is selected', async () => {
       const badConfig = { AZURE_OPENAI_DEFAULT_API: 'invalid' };
       await expect(getAzureProviders(badConfig)).rejects.toThrow('AZURE_OPENAI_DEFAULT_API');

@@ -10,6 +10,7 @@ import invariant from '../../util/invariant';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { hasUnpricedAzureResponsesToolUsage } from '../openai/billing';
 import { getOpenAiRateLimitResponse } from '../openai/chat';
+import { clearShorthandOutputLimits, resolveShorthandOutputLimit } from '../openai/config';
 import {
   applyGpt6RequestRules,
   getGpt6ResponsesReasoning,
@@ -173,14 +174,16 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
       useChatDefaults && !/^gpt-5-(?:chat|pro)(?:-|$)/.test(capabilityModelName)
         ? 'medium'
         : undefined;
-    const legacyOutputLimit = this.isDefaultTextProvider
-      ? (config.max_completion_tokens ?? config.max_tokens)
-      : undefined;
-    const maxOutputTokens =
-      config.max_output_tokens ??
-      legacyOutputLimit ??
+    const defaultLimit =
       (isReasoningModel ? getOpenAICompletionTokenLimitFromEnv() : undefined) ??
       getOpenAIDefaultMaxTokens(isReasoningModel ? !useChatDefaults : config.omitDefaults);
+    const maxOutputTokens = this.isDefaultTextProvider
+      ? resolveShorthandOutputLimit(this.config, context?.prompt?.config, defaultLimit)
+      : (config.max_output_tokens ?? defaultLimit);
+    const passthrough = { ...config.passthrough };
+    if (this.isDefaultTextProvider) {
+      clearShorthandOutputLimits(passthrough);
+    }
 
     const temperature =
       isGPT6Model || this.supportsTemperature(capabilityModelName)
@@ -228,7 +231,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     const body = {
       model: this.deploymentName,
       input,
-      ...(maxOutputTokens === undefined ? {} : { max_output_tokens: maxOutputTokens }),
+      ...(maxOutputTokens == null ? {} : { max_output_tokens: maxOutputTokens }),
       ...(reasoningEffort ? { reasoning: { effort: reasoningEffort } } : {}),
       ...(temperature === undefined ? {} : { temperature }),
       ...(instructions ? { instructions } : {}),
@@ -257,7 +260,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
       ...(config.service_tier === undefined || config.service_tier === null
         ? {}
         : { service_tier: config.service_tier }),
-      ...(config.passthrough || {}),
+      ...passthrough,
     };
 
     if (isFixedReasoningModel && body.reasoning && typeof body.reasoning === 'object') {
@@ -366,7 +369,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
         },
         timeout,
         'json',
-        context?.bustCache ?? context?.debug,
+        Boolean(body.conversation) || (context?.bustCache ?? context?.debug),
       ));
 
       if (status < 200 || status >= 300) {
