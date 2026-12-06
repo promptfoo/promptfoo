@@ -49,11 +49,6 @@ export const createMcpServerOptions = (command = 'npm', args = 'start') => ({
   server: createMcpServerConfig(command, args),
 });
 
-export const createBasePathOptions = () => ({
-  id: 'testId',
-  config: { basePath: '/base' },
-});
-
 export const createTokenOutput = (
   output = 'Test output',
   total = 10,
