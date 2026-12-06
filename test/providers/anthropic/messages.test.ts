@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 import { APIError } from '@anthropic-ai/sdk';
 import dedent from 'dedent';
 import { satisfies } from 'semver';
@@ -15,13 +17,15 @@ import { hashAnthropicCacheValue } from '../../../src/providers/anthropic/generi
 import { AnthropicMessagesProvider } from '../../../src/providers/anthropic/messages';
 import { MCPClient } from '../../../src/providers/mcp/client';
 import { providerRegistry } from '../../../src/providers/providerRegistry';
-import { maybeLoadResponseFormatFromExternalFile } from '../../../src/util/file';
 import { createMcpServerOptions, createTypeConfig } from '../../factories/literalFixtures';
 import { mockProcessEnv } from '../../util/utils';
+import { mockHttp } from '../mockHttp';
+import { message, streamed, textResponse, type WireMessage } from './wireMessage';
 import type Anthropic from '@anthropic-ai/sdk';
-import type { Mocked, MockedFunction } from 'vitest';
+import type { Mocked } from 'vitest';
 
 import type { AnthropicMessageOptions } from '../../../src/providers/anthropic/types';
+import type { EnvOverrides } from '../../../src/types/env';
 
 const { createProxyAgentFactory } = await vi.hoisted(() => import('../../factories/moduleMocks'));
 
@@ -30,21 +34,6 @@ const createSearchToolUse = (query: string) => ({
   id: 'toolu_search',
   name: 'search_companies',
   input: { query },
-});
-
-const createNameSchemaOptions = () => ({
-  config: {
-    output_format: {
-      type: 'json_schema' as const,
-      schema: {
-        type: 'object' as const,
-        properties: {
-          name: { type: 'string' as const },
-        },
-        additionalProperties: false as const,
-      },
-    },
-  },
 });
 
 const createSearchTurn = (
@@ -72,27 +61,6 @@ const createAnswerOutputFormat = () => ({
   },
 });
 
-const createRequiredNameOutputFormat = () => ({
-  type: 'json_schema' as const,
-  schema: {
-    type: 'object' as const,
-    properties: {
-      name: { type: 'string' as const },
-    },
-    required: ['name'],
-    additionalProperties: false as const,
-  },
-});
-
-const createStatusOutputFormat = () => ({
-  type: 'json_schema' as const,
-  schema: {
-    type: 'object' as const,
-    properties: { status: { type: 'string' as const } },
-    additionalProperties: false as const,
-  },
-});
-
 const createFinalAnswerText = () => ({
   type: 'text' as const,
   text: 'Final answer',
@@ -102,10 +70,6 @@ const createAdaptiveThinkingOptions = () => ({
   config: {
     thinking: createTypeConfig('adaptive'),
   },
-});
-
-const createBudgetedThinkingOptions = () => ({
-  config: { thinking: { type: 'enabled' as const, budget_tokens: 5000 }, max_tokens: 10000 },
 });
 
 const createWeatherToolUse = () => ({
@@ -129,19 +93,6 @@ const createEnabledThinkingConfig = () => ({
   type: 'enabled' as const,
   budget_tokens: 2048,
 });
-
-const createTemperatureEnvOptions = () => ({
-  config: {},
-  env: { ANTHROPIC_TEMPERATURE: '0.3' },
-});
-
-type AnthropicUsageWithOutputDetails = NonNullable<Anthropic.Messages.Message['usage']> & {
-  output_tokens_details?: { thinking_tokens?: number } | null;
-};
-
-type AnthropicTestMessage = Anthropic.Messages.Message & {
-  usage: AnthropicUsageWithOutputDetails;
-};
 
 const mcpMocks = vi.hoisted(() => {
   const initialize = vi.fn();
@@ -185,27 +136,16 @@ vi.mock('../../../src/providers/mcp/client', async (importOriginal) => {
   };
 });
 
-vi.mock('../../../src/util/file', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    maybeLoadResponseFormatFromExternalFile: vi.fn((input: any) => input),
-  };
-});
-
-const mockMaybeLoadResponseFormatFromExternalFile =
-  maybeLoadResponseFormatFromExternalFile as MockedFunction<
-    typeof maybeLoadResponseFormatFromExternalFile
-  >;
-
 const TEST_API_KEY = 'test-api-key';
 const originalEnv = { ...process.env };
 let mockMCPClient: Mocked<MCPClient> | undefined;
 
 const createProvider = (
-  ...args: ConstructorParameters<typeof AnthropicMessagesProvider>
+  model = 'claude-sonnet-4-6',
+  options?: ConstructorParameters<typeof AnthropicMessagesProvider>[1],
 ): AnthropicMessagesProvider => {
-  const created = new AnthropicMessagesProvider(...args);
-  created.label ||= `test:${args[0]}`;
+  const created = new AnthropicMessagesProvider(model, options);
+  created.label ||= `test:${model}`;
   const lastInstance = mcpMocks.instances[mcpMocks.instances.length - 1] as
     | Mocked<MCPClient>
     | undefined;
@@ -244,11 +184,115 @@ const createMockWeatherToolResponse = () => ({
   ],
 });
 
+const http = mockHttp('ANTHROPIC_');
+
+function reply(...messages: unknown[]) {
+  for (const message of messages) {
+    http.mockResolvedValueOnce(message instanceof Response ? message : Response.json(message));
+  }
+}
+
+function rejection(message: string) {
+  return Response.json(
+    { type: 'error', error: { type: 'invalid_request_error', message } },
+    { status: 400 },
+  );
+}
+
+function body(index = 0) {
+  return http.mock.calls[index][0].clone().json();
+}
+
+function bodies() {
+  return Promise.all(http.mock.calls.map((_, i) => body(i)));
+}
+
+function sentHeaders(index = 0) {
+  return Object.fromEntries(http.mock.calls[index][0].headers);
+}
+
+function replyWithTurns(stream: boolean, messages: WireMessage[]) {
+  reply(...messages.map((message) => (stream ? streamed(message) : message)));
+}
+
+const statusFormat = {
+  type: 'json_schema',
+  schema: {
+    type: 'object',
+    properties: { status: { type: 'string' } },
+    required: ['status'],
+    additionalProperties: false,
+  },
+} satisfies AnthropicMessageOptions['output_format'];
+
+const upload = { type: 'container_upload', file_id: 'file_upload' };
+
+function codeFiles(...ids: string[]) {
+  return ids.map((file_id) => ({ type: 'code_execution_output', file_id }));
+}
+
+const bashFiles = [
+  { type: 'bash_code_execution_output', file_id: 'file_bash' },
+  { type: 'bash_code_execution_output', file_id: 'file_chart' },
+];
+
+const pythonFiles = codeFiles('file_python', 'file_report');
+
+const encryptedFiles = codeFiles('file_encrypted', 'file_table');
+
+const execution = { stderr: 'Warning', return_code: 0 };
+
+const bashResult = {
+  type: 'bash_code_execution_tool_result',
+  tool_use_id: 'srvtoolu_bash',
+  content: {
+    type: 'bash_code_execution_result',
+    stdout: 'Bash log',
+    ...execution,
+    content: bashFiles,
+  },
+};
+
+const pythonResult = {
+  type: 'code_execution_tool_result',
+  tool_use_id: 'srvtoolu_python',
+  content: {
+    type: 'code_execution_result',
+    stdout: 'Python log',
+    ...execution,
+    content: pythonFiles,
+  },
+};
+
+const encryptedResult = {
+  type: 'code_execution_tool_result',
+  tool_use_id: 'srvtoolu_encrypted',
+  content: {
+    type: 'encrypted_code_execution_result',
+    encrypted_stdout: 'Encrypted payload',
+    ...execution,
+    content: encryptedFiles,
+  },
+};
+
+async function requestParams(model: string, config?: AnthropicMessageOptions, env?: EnvOverrides) {
+  const provider = createProvider(model, { config, env });
+  const result = await provider.callApi('Test prompt');
+  expect(result.error).toBeUndefined();
+  return body(http.mock.calls.length - 1);
+}
+
+const weatherTools: Anthropic.Tool[] = [{ name: 'get_weather', input_schema: { type: 'object' } }];
+
+const legacySearchKey =
+  'anthropic:messages:claude-sonnet-4-6:69266b738600992b474e878e4557602e11e8ac3fc6b690d9e0115bcc5916f9d3:e273f053ec58c7da61244c3a76fadaf53a8d4742a9ac724658a411e704a1c314:ff54c95f8b888fc56516792d8e0d9b8878310500321b829b160f814d15d219ed';
+
 describe('AnthropicMessagesProvider', () => {
   let provider: AnthropicMessagesProvider;
 
   beforeEach(() => {
-    vi.resetAllMocks();
+    vi.clearAllMocks();
+    http.mockImplementation(async () => Response.json(textResponse()));
     mockProcessEnv({ ...originalEnv, ANTHROPIC_API_KEY: TEST_API_KEY }, { clear: true });
     mockMCPClient = undefined;
     mcpMocks.instances.length = 0;
@@ -262,6 +306,8 @@ describe('AnthropicMessagesProvider', () => {
 
   afterEach(async () => {
     await providerRegistry.shutdownAll();
+    vi.restoreAllMocks();
+    enableCache();
     vi.clearAllMocks();
     await clearCache();
     mockProcessEnv(originalEnv, { clear: true });
@@ -3344,165 +3390,113 @@ describe('AnthropicMessagesProvider', () => {
   });
 
   describe('Structured Outputs - output_format', () => {
-    it('should add structured-outputs beta header when output_format is used', async () => {
-      const provider = createProvider('claude-sonnet-4-5-20250929', {
+    it.each([
+      ['file://{{ format }}.json'],
+      [{ type: 'json_schema', schema: 'file://{{ schema }}.json' }],
+    ])('loads the nested schema from %j and parses the response', async (format) => {
+      const provider = createProvider('claude-opus-4-6', {
         config: {
-          output_format: createRequiredNameOutputFormat(),
+          output_format: format as unknown as AnthropicMessageOptions['output_format'],
+          effort: 'high',
         },
       });
-
-      const mockCreate = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: '{"name":"John"}' }],
-        id: 'msg_123',
-        model: 'claude-sonnet-4-5-20250929',
-        role: 'assistant',
-        stop_details: null,
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Extract the name');
-
-      expect(mockCreate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          output_config: {
-            format: {
-              type: 'json_schema',
-              schema: {
-                type: 'object',
-                properties: {
-                  name: { type: 'string' },
-                },
-                required: ['name'],
-                additionalProperties: false,
-              },
-            },
-          },
-        }),
-        expect.objectContaining({
-          headers: expect.objectContaining({
-            'anthropic-beta': 'structured-outputs-2025-11-13',
-          }),
+      const customer = {
+        customer_name: 'Alice',
+        customer_email: 'alice@example.org',
+        current_plan: 'free',
+        requested_plan: 'pro',
+        demo_requested: true,
+      };
+      reply(textResponse(JSON.stringify(customer)));
+      const example = path.resolve(__dirname, '../../../examples/anthropic/structured-outputs');
+      const result = await cliState.withBasePath(example, () =>
+        provider.callApi('Extract customer', {
+          prompt: { raw: 'Extract customer', label: 'customer' },
+          vars: { format: 'nested_format', schema: 'customer_schema' },
         }),
       );
-    });
 
-    it('should automatically parse JSON when output_format is json_schema', async () => {
-      const provider = createProvider('claude-sonnet-4-5-20250929', {
-        config: {
-          output_format: {
-            type: 'json_schema',
-            schema: {
-              type: 'object',
-              properties: {
-                name: { type: 'string' },
-                age: { type: 'integer' },
-              },
-              required: ['name', 'age'],
-              additionalProperties: false,
-            },
+      const params = await body();
+      expect(params.output_config).toMatchObject({
+        effort: 'high',
+        format: {
+          type: 'json_schema',
+          schema: {
+            type: 'object',
+            properties: { demo_requested: { type: 'boolean' } },
+            required: expect.arrayContaining(['demo_requested']),
+            additionalProperties: false,
           },
         },
       });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: '{"name":"Alice","age":30}' }],
-        id: 'msg_123',
-        model: 'claude-sonnet-4-5-20250929',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 8 },
-      } as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('Extract the person data');
-
-      expect(result.output).toEqual({
-        name: 'Alice',
-        age: 30,
-      });
+      expect(sentHeaders()).toMatchObject({ 'anthropic-beta': 'structured-outputs-2025-11-13' });
+      expect(result.output).toEqual(customer);
       expect(result.metadata?.fileReferences).toBeUndefined();
     });
 
-    it('should preserve structured JSON and generated files in fresh and cached responses', async () => {
-      enableCache();
-      const provider = createProvider('claude-sonnet-5', {
-        config: {
-          showThinking: true,
-          output_format: {
-            type: 'json_schema',
-            schema: {
-              type: 'object',
-              properties: { status: { type: 'string' } },
-              required: ['status'],
-              additionalProperties: false,
-            },
-          },
-        },
-      });
-      const fileReferences = [
-        { type: 'container_upload', file_id: 'file_upload' },
-        { type: 'bash_code_execution_output', file_id: 'file_bash' },
-        { type: 'code_execution_output', file_id: 'file_python' },
-        { type: 'code_execution_output', file_id: 'file_encrypted' },
-      ] as const;
-      const create = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
+    it.each([true, false])(
+      'retains generated files in fresh and cached answers (structured: %s)',
+      async (structured) => {
+        const provider = createProvider('claude-sonnet-5', {
+          config: { output_format: structured ? statusFormat : undefined },
+        });
+        const fileReferences = [upload, ...bashFiles, ...pythonFiles, ...encryptedFiles];
+        reply(
+          message([
+            { type: 'thinking', thinking: 'Checking files.', signature: 'sig' },
+            { type: 'text', text: '{"status":"com' },
+            upload,
+            bashResult,
+            pythonResult,
+            encryptedResult,
+            { type: 'text', text: 'plete"}' },
+          ]),
+        );
+        const text = [
+          '{"status":"com',
+          ...fileReferences.map((f) => JSON.stringify(f)),
+          'plete"}',
+        ].join('\n\n');
+        const status = { status: 'complete' };
+        const fresh = await provider.callApi('Create reports');
+        provider.config.showThinking = false;
+        const cached = await provider.callApi('Create reports');
+        expect(fresh.output).toEqual(
+          structured ? status : 'Thinking: Checking files.\nSignature: sig\n\n' + text,
+        );
+        expect(cached.output).toEqual(structured ? status : text);
+        expect(fresh.metadata?.fileReferences).toEqual(fileReferences);
+        expect(cached.metadata?.fileReferences).toEqual(fileReferences);
+        expect(cached.cached).toBe(true);
+        expect(http).toHaveBeenCalledOnce();
+      },
+    );
+
+    it('omits execution diagnostics from completed results without generated files', async () => {
+      reply({
+        stop_reason: 'end_turn',
         content: [
-          { type: 'thinking', thinking: 'Checking generated files.', signature: 'signature' },
-          { type: 'text', text: '{"status":"com', citations: null },
-          fileReferences[0],
+          ...[bashResult, pythonResult, encryptedResult].map((result) => ({
+            ...result,
+            content: { ...result.content, content: [] },
+          })),
           {
             type: 'bash_code_execution_tool_result',
-            tool_use_id: 'srvtoolu_bash',
-            content: {
-              type: 'bash_code_execution_result',
-              stdout: 'Bash execution log',
-              stderr: '',
-              return_code: 0,
-              content: [fileReferences[1]],
-            },
+            tool_use_id: 'bash_error',
+            content: { type: 'bash_code_execution_tool_result_error', error_code: 'unavailable' },
           },
           {
             type: 'code_execution_tool_result',
-            tool_use_id: 'srvtoolu_python',
-            content: {
-              type: 'code_execution_result',
-              stdout: 'Python execution log',
-              stderr: '',
-              return_code: 0,
-              content: [fileReferences[2]],
-            },
+            tool_use_id: 'python_error',
+            content: { type: 'code_execution_tool_result_error', error_code: 'unavailable' },
           },
-          {
-            type: 'code_execution_tool_result',
-            tool_use_id: 'srvtoolu_encrypted',
-            content: {
-              type: 'encrypted_code_execution_result',
-              encrypted_stdout: 'Encrypted execution log',
-              stderr: '',
-              return_code: 0,
-              content: [fileReferences[3]],
-            },
-          },
-          { type: 'text', text: 'plete"}', citations: null },
-        ] satisfies Anthropic.Messages.ContentBlock[],
-        stop_reason: 'end_turn',
-        usage: { input_tokens: 10, output_tokens: 8 },
-      } as Anthropic.Messages.Message);
-
-      const fresh = await provider.callApi('Create reports and return their status');
-      const cached = await provider.callApi('Create reports and return their status');
-
-      for (const response of [fresh, cached]) {
-        expect(response.output).toEqual({ status: 'complete' });
-        expect(response.metadata).toEqual({ fileReferences });
-      }
-      expect(fresh.cached).not.toBe(true);
-      expect(cached.cached).toBe(true);
-      expect(create).toHaveBeenCalledTimes(1);
+          { type: 'text', text: 'Done' },
+        ],
+      });
+      const provider = createProvider('claude-sonnet-5', { config: { showThinking: false } });
+      const result = await provider.callApi('Create reports');
+      expect(result.output).toBe('Done');
+      expect(result.metadata?.fileReferences).toBeUndefined();
     });
 
     it.each([
@@ -3525,21 +3519,22 @@ describe('AnthropicMessagesProvider', () => {
         },
       },
     ] as const)(
-      'should preserve pending $stopReason tool blocks with structured JSON text',
+      'preserves pending $stopReason tool blocks with structured JSON text',
       async ({ stopReason, block }) => {
         const provider = createProvider('claude-sonnet-5', {
           config: {
-            output_format: createStatusOutputFormat(),
+            output_format: statusFormat,
           },
         });
         const text = '{"status":"pending"}';
-        vi.spyOn(provider.anthropic.messages, 'create')
-          .mockResolvedValueOnce({
+        reply(
+          {
             content: [{ type: 'text', text, citations: null }, block],
             stop_reason: stopReason,
             usage: { input_tokens: 10, output_tokens: 8 },
-          } as Anthropic.Messages.Message)
-          .mockRejectedValueOnce(new Error('Resume failed'));
+          },
+          rejection('Resume failed'),
+        );
 
         const result = await provider.callApi('Create a report');
 
@@ -3547,1298 +3542,303 @@ describe('AnthropicMessagesProvider', () => {
       },
     );
 
-    it('should handle JSON parsing errors gracefully', async () => {
-      const provider = createProvider('claude-sonnet-4-5-20250929', createNameSchemaOptions());
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Invalid JSON {name}' }],
-        id: 'msg_123',
-        model: 'claude-sonnet-4-5-20250929',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 8 },
-      } as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('Extract data');
-
-      // Should return the raw string if JSON parsing fails
-      expect(result.output).toBe('Invalid JSON {name}');
+    it('returns raw text when structured JSON parsing fails', async () => {
+      const provider = createProvider('claude-sonnet-4-6', {
+        config: { output_format: statusFormat },
+      });
+      reply(textResponse('Invalid JSON {status}'));
+      expect((await provider.callApi('Extract status')).output).toBe('Invalid JSON {status}');
     });
 
-    it('should handle nested output_format with file:// references', async () => {
-      // This test verifies that the code can handle external file loading
-      // In a real scenario, maybeLoadFromExternalFile would load the schema
-      const provider = createProvider('claude-sonnet-4-5-20250929', createNameSchemaOptions());
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: '{"name":"Bob"}' }],
-        id: 'msg_123',
-        model: 'claude-sonnet-4-5-20250929',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('Extract name');
-
-      expect(result.output).toEqual({ name: 'Bob' });
-    });
-
-    it('should combine output_format with strict tools beta headers', async () => {
-      const provider = createProvider('claude-sonnet-4-5-20250929', {
+    it('separates streamed replies by rendered schema and effort with a strict tool', async () => {
+      const provider = createProvider('claude-sonnet-4-6', {
         config: {
-          output_format: {
-            type: 'json_schema',
-            schema: {
-              type: 'object',
-              properties: { result: { type: 'string' } },
-              additionalProperties: false,
-            },
-          },
+          stream: true,
           tools: [
             {
               name: 'calculate',
-              description: 'Perform calculation',
               strict: true,
-              input_schema: {
-                type: 'object',
-                properties: { expression: { type: 'string' } },
-                required: ['expression'],
-                additionalProperties: false,
-              },
-            } as any,
+              input_schema: { type: 'object', additionalProperties: false },
+            },
           ],
         },
       });
-
-      const mockCreate = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: '{"result":"42"}' }],
-        id: 'msg_123',
-        model: 'claude-sonnet-4-5-20250929',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Calculate 2+2');
-
-      expect(mockCreate).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({
-          headers: expect.objectContaining({
-            'anthropic-beta': 'structured-outputs-2025-11-13',
-          }),
-        }),
-      );
-    });
-
-    it('should not duplicate beta headers when both strict tools and output_format are used', async () => {
-      const provider = createProvider('claude-sonnet-4-5-20250929', {
-        config: {
-          output_format: {
-            type: 'json_schema',
-            schema: {
-              type: 'object',
-              properties: { value: { type: 'number' } },
-              additionalProperties: false,
-            },
-          },
-          tools: [
-            {
-              name: 'get_data',
-              description: 'Get data',
-              strict: true,
-              input_schema: {
-                type: 'object',
-                properties: { id: { type: 'string' } },
-                required: ['id'],
-                additionalProperties: false,
-              },
-            } as any,
-          ],
-        },
-      });
-
-      const mockCreate = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: '{"value":100}' }],
-        id: 'msg_123',
-        model: 'claude-sonnet-4-5-20250929',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Get value');
-
-      const headers = mockCreate.mock.calls[0][1]?.headers as Record<string, string> | undefined;
-      const betaHeader = headers?.['anthropic-beta'] || '';
-
-      // Should only have one instance of the beta feature
-      const betaFeatures = betaHeader.split(',');
-      const structuredOutputsCount = betaFeatures.filter((f: string) =>
-        f.includes('structured-outputs'),
-      ).length;
-
-      expect(structuredOutputsCount).toBe(1);
-    });
-
-    it('should handle streaming with output_format and parse JSON', async () => {
-      const provider = createProvider('claude-sonnet-4-5-20250929', {
-        config: {
-          stream: true,
-          output_format: createStatusOutputFormat(),
-        },
-      });
-
-      const mockFinalMessage: AnthropicTestMessage = {
-        content: [{ type: 'text', text: '{"status":"complete"}', citations: [] }],
-        id: 'msg_123',
-        model: 'claude-sonnet-4-5-20250929',
-        role: 'assistant',
-        stop_details: null,
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        type: 'message',
-        container: null,
-        diagnostics: null,
-        usage: {
-          input_tokens: 10,
-          output_tokens: 5,
-          cache_creation: null,
-          cache_creation_input_tokens: 0,
-          cache_read_input_tokens: 0,
-          server_tool_use: null,
-          service_tier: null,
-          speed: null,
-          inference_geo: null,
-          output_tokens_details: null,
-        },
-      };
-
-      const mockStream = {
-        finalMessage: vi.fn().mockResolvedValue(mockFinalMessage),
-      };
-
-      vi.spyOn(provider.anthropic.messages, 'stream').mockResolvedValue(mockStream as any);
-
-      const result = await provider.callApi('Check status');
-
-      expect(result.output).toEqual({ status: 'complete' });
-    });
-
-    it('should load output_format from external file', async () => {
-      const mockSchema = {
-        type: 'json_schema' as const,
+      const output_format = {
+        type: 'json_schema',
         schema: {
           type: 'object',
-          properties: { name: { type: 'string' } },
+          properties: { value: { type: '{{ kind }}' } },
           additionalProperties: false,
         },
       };
-
-      mockMaybeLoadResponseFormatFromExternalFile.mockReturnValue(mockSchema);
-
-      const provider = createProvider('claude-sonnet-4-5-20250929', {
-        config: {
-          output_format: 'file://test-schema.json' as any,
-        },
-      });
-
-      const mockCreate = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: '{"name":"Alice"}' }],
-        id: 'msg_123',
-        model: 'claude-sonnet-4-5-20250929',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('Extract name');
-
-      expect(mockMaybeLoadResponseFormatFromExternalFile).toHaveBeenCalledWith(
-        'file://test-schema.json',
-        undefined,
-      );
-      expect(mockCreate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          output_config: { format: mockSchema },
-        }),
-        expect.any(Object),
-      );
-      expect(result.output).toEqual({ name: 'Alice' });
-    });
-
-    it('should load nested schema from external file in output_format', async () => {
-      const loadedFormat = {
-        type: 'json_schema' as const,
-        schema: {
-          type: 'object',
-          properties: { result: { type: 'number' } },
-          additionalProperties: false,
-        },
-      };
-
-      // Simulating that the helper loaded both the outer format and nested schema
-      mockMaybeLoadResponseFormatFromExternalFile.mockReturnValue(loadedFormat);
-
-      const provider = createProvider('claude-sonnet-4-5-20250929', {
-        config: {
-          output_format: {
-            type: 'json_schema',
-            schema: 'file://nested-schema.json',
-          } as any,
-        },
-      });
-
-      const mockCreate = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: '{"result":42}' }],
-        id: 'msg_123',
-        model: 'claude-sonnet-4-5-20250929',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('Calculate');
-
-      expect(mockMaybeLoadResponseFormatFromExternalFile).toHaveBeenCalled();
-      expect(mockCreate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          output_config: { format: loadedFormat },
-        }),
-        expect.any(Object),
-      );
-      expect(result.output).toEqual({ result: 42 });
-    });
-
-    it('should pass effort in output_config when set with output_format', async () => {
-      const provider = createProvider('claude-opus-4-6', {
-        config: {
-          effort: 'high',
-          output_format: createRequiredNameOutputFormat(),
-        },
-      });
-
-      const mockCreate = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: '{"name":"John"}' }],
-        id: 'msg_123',
-        model: 'claude-opus-4-6',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Extract the name');
-
-      expect(mockCreate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          output_config: {
-            format: {
-              type: 'json_schema',
-              schema: {
-                type: 'object',
-                properties: {
-                  name: { type: 'string' },
-                },
-                required: ['name'],
-                additionalProperties: false,
-              },
-            },
-            effort: 'high',
-          },
-        }),
-        expect.any(Object),
-      );
-    });
-
-    it('should pass effort alone in output_config without output_format', async () => {
-      const provider = createProvider('claude-opus-4-6', {
-        config: {
-          effort: 'low',
-        },
-      });
-
-      const mockCreate = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Quick response' }],
-        id: 'msg_123',
-        model: 'claude-opus-4-6',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Hello');
-
-      expect(mockCreate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          output_config: {
-            effort: 'low',
-          },
-        }),
-        {},
-      );
-    });
-
-    it('should not include output_config when neither effort nor output_format is set', async () => {
-      const provider = createProvider('claude-sonnet-4-5-20250929', {
-        config: {},
-      });
-
-      const mockCreate = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test' }],
-        id: 'msg_123',
-        model: 'claude-sonnet-4-5-20250929',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Hello');
-
-      const callArgs = mockCreate.mock.calls[0][0];
-      expect(callArgs).not.toHaveProperty('output_config');
-    });
-
-    it('should support all effort levels', async () => {
-      for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
-        const provider = createProvider('claude-opus-4-6', {
-          config: { effort },
+      const ask = (kind: string, effort = 'low') =>
+        provider.callApi('Calculate', {
+          prompt: { raw: 'Calculate', label: 'p', config: { output_format, effort } },
+          vars: { kind },
         });
+      replyWithTurns(true, [
+        textResponse('{"value":2}'),
+        textResponse('{"value":"two"}'),
+        textResponse('{"value":3}'),
+      ]);
+      expect((await ask('number')).output).toEqual({ value: 2 });
+      expect((await ask('string')).output).toEqual({ value: 'two' });
+      expect((await ask('number', 'high')).output).toEqual({ value: 3 });
+      expect(await ask('number')).toMatchObject({ output: { value: 2 }, cached: true });
+      expect(
+        (await bodies()).map(({ output_config: { format, effort } }) => [
+          format.schema.properties.value.type,
+          effort,
+        ]),
+      ).toEqual([
+        ['number', 'low'],
+        ['string', 'low'],
+        ['number', 'high'],
+      ]);
+      expect(sentHeaders()['anthropic-beta']).toBe('structured-outputs-2025-11-13');
+    });
+  });
 
-        const mockCreate = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-          content: [{ type: 'text', text: 'Response' }],
-          id: 'msg_123',
-          model: 'claude-opus-4-6',
-          role: 'assistant',
-          stop_reason: 'end_turn',
-          stop_sequence: null,
-          type: 'message',
-          usage: { input_tokens: 10, output_tokens: 5 },
-        } as Anthropic.Messages.Message);
-
-        await provider.callApi('Hello');
-
-        expect(mockCreate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            output_config: { effort },
-          }),
-          {},
+  describe('scoped sampling controls', () => {
+    it.each([
+      [0, '0.9', 0],
+      [undefined, '0.42', 0.42],
+      [undefined, '0', 0],
+      [undefined, '', 0],
+      [undefined, 'invalid', 0],
+    ] as const)(
+      'resolves config %s and provider env %j over suite temperature',
+      async (temperature, scoped, expected) => {
+        const params = await cliState.withEnv({ ANTHROPIC_TEMPERATURE: '0.8' }, () =>
+          requestParams('claude-sonnet-4-6', { temperature }, { ANTHROPIC_TEMPERATURE: scoped }),
         );
-      }
-    });
-
-    it('should pass context vars for variable rendering in output_format', async () => {
-      const loadedFormat = {
-        type: 'json_schema' as const,
-        schema: {
-          type: 'object',
-          properties: { value: { type: 'string' } },
-          additionalProperties: false,
-        },
-      };
-
-      mockMaybeLoadResponseFormatFromExternalFile.mockReturnValue(loadedFormat);
-
-      const provider = createProvider('claude-sonnet-4-5-20250929', {
-        config: {
-          output_format: 'file://{{ schema_name }}.json' as any,
-        },
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: '{"value":"test"}' }],
-        id: 'msg_123',
-        model: 'claude-sonnet-4-5-20250929',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Test', {
-        prompt: { raw: 'Test', label: 'test' },
-        vars: { schema_name: 'my-schema' },
-      });
-
-      expect(mockMaybeLoadResponseFormatFromExternalFile).toHaveBeenCalledWith(
-        'file://{{ schema_name }}.json',
-        { schema_name: 'my-schema' },
-      );
-    });
-  });
-
-  describe('temperature: 0 handling', () => {
-    const mockResponse = {
-      content: [{ type: 'text', text: 'Test output' }],
-      model: 'claude-sonnet-4-6',
-      id: 'test-id',
-      role: 'assistant',
-      stop_reason: 'end_turn',
-      stop_sequence: null,
-      type: 'message',
-      usage: { input_tokens: 10, output_tokens: 5 },
-    } as Anthropic.Messages.Message;
-
-    it('should send temperature: 0 to the API when explicitly configured', async () => {
-      const provider = createProvider('claude-sonnet-4-6', {
-        config: { temperature: 0 },
-      });
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResponse);
-
-      await provider.callApi('Test prompt');
-
-      expect(provider.anthropic.messages.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          temperature: 0,
-        }),
-        {},
-      );
-    });
-
-    it('should use provider-scoped env temperature when config temperature is not set', async () => {
-      const provider = createProvider('claude-sonnet-4-6', {
-        config: {},
-        env: { ANTHROPIC_TEMPERATURE: '0.42' },
-      });
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResponse);
-
-      await provider.callApi('Test prompt');
-
-      expect(provider.anthropic.messages.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          temperature: 0.42,
-        }),
-        {},
-      );
-    });
-
-    it('should use provider-scoped env temperature: 0 when config temperature is not set', async () => {
-      const provider = createProvider('claude-sonnet-4-6', {
-        config: {},
-        env: { ANTHROPIC_TEMPERATURE: '0' },
-      });
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResponse);
-
-      await provider.callApi('Test prompt');
-
-      expect(provider.anthropic.messages.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          temperature: 0,
-        }),
-        {},
-      );
-    });
-
-    it.each(['', 'invalid'])(
-      'does not revive ambient sampling after a provider temperature mask of %j',
-      async (temperature) => {
-        await cliState.withEnv({ ANTHROPIC_TEMPERATURE: '0.9' }, async () => {
-          const provider = createProvider('claude-sonnet-4-6', {
-            config: {},
-            env: { ANTHROPIC_TEMPERATURE: temperature },
-          });
-          const create = vi
-            .spyOn(provider.anthropic.messages, 'create')
-            .mockResolvedValue(mockResponse);
-          await provider.callApi('Masked sampling');
-          expect(create.mock.calls[0][0]).toHaveProperty('temperature', 0);
-        });
+        expect(params).toHaveProperty('temperature', expected);
       },
     );
-
-    it('should prefer config temperature over provider-scoped env', async () => {
-      const provider = createProvider('claude-sonnet-4-6', {
-        config: { temperature: 0.1 },
-        env: { ANTHROPIC_TEMPERATURE: '0.9' },
-      });
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResponse);
-
-      await provider.callApi('Test prompt');
-
-      expect(provider.anthropic.messages.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          temperature: 0.1,
-        }),
-        {},
-      );
-    });
-  });
-
-  describe('Claude generation detection with Anthropic-compatible gateways', () => {
-    const mockResp = {
-      content: [{ type: 'text', text: 'ok' }],
-      model: 'claude-prod-5',
-      id: 'test-id',
-      role: 'assistant',
-      stop_reason: 'end_turn',
-      stop_details: null,
-      stop_sequence: null,
-      type: 'message',
-      usage: { input_tokens: 10, output_tokens: 5 },
-    } as Anthropic.Messages.Message;
-
-    const proxyConfigs = [
-      {
-        source: 'apiBaseUrl',
-        apiBaseUrl: 'https://gateway.example.com/v1',
-        env: undefined,
-      },
-      {
-        source: 'ANTHROPIC_BASE_URL',
-        apiBaseUrl: undefined,
-        env: { ANTHROPIC_BASE_URL: 'https://gateway.example.com/v1' },
-      },
-    ];
-
-    it.each(proxyConfigs)(
-      'preserves sampling parameters for a numbered alias behind $source',
-      async ({ apiBaseUrl, env }) => {
-        const provider = createProvider('claude-prod-5', {
-          config: {
-            ...(apiBaseUrl ? { apiBaseUrl } : {}),
-            temperature: 0.5,
-            top_k: 40,
-          },
-          env,
-        });
-        const createSpy = vi
-          .spyOn(provider.anthropic.messages, 'create')
-          .mockResolvedValue(mockResp);
-
-        await provider.callApi('Hello');
-
-        expect(createSpy.mock.calls[0][0]).toMatchObject({
-          model: 'claude-prod-5',
-          temperature: 0.5,
-          top_k: 40,
-        });
-      },
-    );
-
-    it.each(proxyConfigs)(
-      'preserves top_p for a numbered alias behind $source',
-      async ({ apiBaseUrl, env }) => {
-        const provider = createProvider('claude-prod-5', {
-          config: { ...(apiBaseUrl ? { apiBaseUrl } : {}), top_p: 0.9 },
-          env,
-        });
-        const createSpy = vi
-          .spyOn(provider.anthropic.messages, 'create')
-          .mockResolvedValue(mockResp);
-
-        await provider.callApi('Hello');
-
-        expect(createSpy.mock.calls[0][0]).toMatchObject({
-          model: 'claude-prod-5',
-          top_p: 0.9,
-        });
-      },
-    );
-
-    it.each(proxyConfigs)(
-      'preserves manual thinking for a numbered alias behind $source',
-      async ({ apiBaseUrl, env }) => {
-        const provider = createProvider('claude-prod-5', {
-          config: {
-            ...(apiBaseUrl ? { apiBaseUrl } : {}),
-            thinking: { type: 'enabled', budget_tokens: 5000 },
-            max_tokens: 10000,
-          },
-          env,
-        });
-        const createSpy = vi
-          .spyOn(provider.anthropic.messages, 'create')
-          .mockResolvedValue(mockResp);
-
-        await provider.callApi('Hello');
-
-        expect(createSpy.mock.calls[0][0]).toMatchObject({
-          model: 'claude-prod-5',
-          thinking: { type: 'enabled', budget_tokens: 5000 },
-        });
-      },
-    );
-
-    it('detects future Claude generations at an explicitly configured Anthropic API URL', async () => {
-      const provider = createProvider('claude-haiku-5', {
-        config: { apiBaseUrl: 'https://api.anthropic.com/v1', temperature: 0.5 },
-      });
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ ...mockResp, model: 'claude-haiku-5' });
-
-      await provider.callApi('Hello');
-
-      expect(createSpy.mock.calls[0][0]).not.toHaveProperty('temperature');
-    });
-
-    it('retains explicit Claude family capabilities behind a compatible gateway', async () => {
-      const provider = createProvider('claude-opus-5', {
-        config: { apiBaseUrl: 'https://gateway.example.com/v1', temperature: 0.5 },
-      });
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ ...mockResp, model: 'claude-opus-5' });
-
-      await provider.callApi('Hello');
-
-      expect(createSpy.mock.calls[0][0]).not.toHaveProperty('temperature');
-    });
-  });
-
-  describe('thinking budget vs max_tokens', () => {
-    const mockResp = {
-      content: [{ type: 'text', text: 'ok' }],
-      model: 'claude-sonnet-4-5',
-      id: 'test-id',
-      role: 'assistant',
-      stop_reason: 'end_turn',
-      stop_details: null,
-      stop_sequence: null,
-      type: 'message',
-      usage: { input_tokens: 10, output_tokens: 5 },
-    } as Anthropic.Messages.Message;
-
-    it('raises the default max_tokens above a manual thinking budget', async () => {
-      // Anthropic 400s on max_tokens <= budget_tokens. The default here is 2048 once
-      // thinking consumes tokens, so an 8000-token budget used to fail the request.
-      const provider = createProvider('claude-sonnet-4-5', {
-        config: { thinking: { type: 'enabled', budget_tokens: 8000 } },
-      });
-      const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResp);
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as any;
-      expect(params.max_tokens).toBe(9024);
-      expect(params.max_tokens).toBeGreaterThan(params.thinking.budget_tokens);
-    });
-
-    it('raises max_tokens when it exactly matches the manual thinking budget', async () => {
-      const provider = createProvider('claude-sonnet-4-5', {
-        config: { max_tokens: 8000, thinking: { type: 'enabled', budget_tokens: 8000 } },
-      });
-      const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResp);
-
-      await provider.callApi('Hello');
-
-      expect(createSpy.mock.calls[0][0].max_tokens).toBe(9024);
-    });
-
-    it('leaves an explicit max_tokens that already clears the budget', async () => {
-      const provider = createProvider('claude-sonnet-4-5', {
-        config: { max_tokens: 20000, thinking: { type: 'enabled', budget_tokens: 8000 } },
-      });
-      const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResp);
-
-      await provider.callApi('Hello');
-
-      expect((createSpy.mock.calls[0][0] as any).max_tokens).toBe(20000);
-    });
-
-    it('does not inflate max_tokens when the budget was converted to adaptive', async () => {
-      // Opus 5 is sampling-deprecated: the manual budget is normalized away, so there is
-      // nothing to clamp against and the default must stand.
-      const provider = createProvider('claude-opus-5', {
-        config: { thinking: { type: 'enabled', budget_tokens: 8000 } },
-      });
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ ...mockResp, model: 'claude-opus-5' });
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as any;
-      expect(params.thinking).toEqual({ type: 'adaptive' });
-      expect(params.max_tokens).toBe(2048);
-    });
-  });
-
-  describe('Opus 4.7 temperature handling', () => {
-    const mockResp = {
-      content: [{ type: 'text', text: 'ok' }],
-      model: 'claude-opus-4-7',
-      id: 'test-id',
-      role: 'assistant',
-      stop_reason: 'end_turn',
-      stop_details: null,
-      stop_sequence: null,
-      type: 'message',
-      usage: { input_tokens: 10, output_tokens: 5 },
-    } as Anthropic.Messages.Message;
-
-    it('omits temperature entirely for Opus 4.7 (no explicit config)', async () => {
-      const provider = createProvider('claude-opus-4-7', { config: {} });
-      const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResp);
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
-      expect(params).not.toHaveProperty('temperature');
-    });
-
-    it('omits temperature and warns when explicitly set on Opus 4.7', async () => {
-      const provider = createProvider('claude-opus-4-7', { config: { temperature: 0.5 } });
-      const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResp);
-      const warnSpy = vi.spyOn(logger, 'warn');
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
-      expect(params).not.toHaveProperty('temperature');
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('temperature is deprecated on Claude Opus 4.7'),
-      );
-    });
-
-    it('omits temperature when config.temperature is 0 on Opus 4.7', async () => {
-      const provider = createProvider('claude-opus-4-7', { config: { temperature: 0 } });
-      const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResp);
-      const warnSpy = vi.spyOn(logger, 'warn');
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
-      expect(params).not.toHaveProperty('temperature');
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('temperature is deprecated on Claude Opus 4.7'),
-      );
-    });
-
-    it('warns once per provider when called multiple times on Opus 4.7', async () => {
-      const provider = createProvider('claude-opus-4-7', { config: { temperature: 0.5 } });
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResp);
-      const warnSpy = vi.spyOn(logger, 'warn');
-
-      await provider.callApi('Hello');
-      await provider.callApi('Hello again');
-      await provider.callApi('Hello once more');
-
-      const warnings = warnSpy.mock.calls.filter((call) =>
-        String(call[0] ?? '').includes('temperature is deprecated on Claude Opus 4.7'),
-      );
-      expect(warnings).toHaveLength(1);
-    });
 
     it.each(['suite', 'file'] as const)(
       'warns for deprecated sampling supplied by the %s layer',
       async (layer) => {
-        const provider = createProvider('claude-sonnet-5', { config: {} });
-        const createSpy = vi
-          .spyOn(provider.anthropic.messages, 'create')
-          .mockResolvedValue(mockResp);
-        const warnSpy = vi.spyOn(logger, 'warn');
+        const provider = createProvider('claude-sonnet-5');
+        const warn = vi.spyOn(logger, 'warn');
         const run =
           layer === 'suite'
             ? cliState.withEnv.bind(cliState)
             : cliState.withEnvFileOverrides.bind(cliState);
         await run({ ANTHROPIC_TEMPERATURE: '0.3' }, () => provider.callApi('Scoped sampling test'));
-        expect(createSpy.mock.calls[0][0]).not.toHaveProperty('temperature');
-        expect(warnSpy).toHaveBeenCalledWith(
+        expect(await body()).not.toHaveProperty('temperature');
+        expect(warn).toHaveBeenCalledWith(
           expect.stringContaining('temperature is deprecated on Claude Sonnet 5'),
         );
       },
     );
 
     it.each(['', 'invalid'])(
-      'does not warn for masked deprecated sampling: %j',
+      'stays silent for masked deprecated sampling %j',
       async (temperature) => {
-        await cliState.withEnv({ ANTHROPIC_TEMPERATURE: '0.9' }, async () => {
-          const provider = createProvider('claude-sonnet-5', {
-            config: {},
-            env: { ANTHROPIC_TEMPERATURE: temperature },
-          });
-          const create = vi
-            .spyOn(provider.anthropic.messages, 'create')
-            .mockResolvedValue(mockResp);
-          const warn = vi.spyOn(logger, 'warn');
-          await provider.callApi('Masked sampling');
-          expect(create.mock.calls[0][0]).not.toHaveProperty('temperature');
-          expect(warn).not.toHaveBeenCalledWith(
-            expect.stringContaining('temperature is deprecated'),
-          );
+        const warn = vi.spyOn(logger, 'warn');
+        const params = await cliState.withEnv({ ANTHROPIC_TEMPERATURE: '0.9' }, () =>
+          requestParams('claude-sonnet-5', {}, { ANTHROPIC_TEMPERATURE: temperature }),
+        );
+        expect(params).not.toHaveProperty('temperature');
+        expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('temperature is deprecated'));
+      },
+    );
+
+    it('warns for a provider-scoped temperature on Opus 4.8', async () => {
+      const warn = vi.spyOn(logger, 'warn');
+      const params = await requestParams('claude-opus-4-8', {}, { ANTHROPIC_TEMPERATURE: '0' });
+      expect(params).not.toHaveProperty('temperature');
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('temperature is deprecated on Claude Opus 4.7 and 4.8'),
+      );
+    });
+  });
+
+  describe('Claude generation detection with Anthropic-compatible gateways', () => {
+    const apiBaseUrl = 'https://gateway.example.com/v1';
+
+    it('keeps sampling on a numbered gateway alias', async () => {
+      const params = await requestParams('claude-prod-5', {
+        apiBaseUrl,
+        temperature: 0.5,
+        top_k: 40,
+      });
+      expect(params).toMatchObject({ model: 'claude-prod-5', temperature: 0.5, top_k: 40 });
+    });
+
+    it('keeps manual thinking and top_p on a numbered alias with a scoped gateway URL', async () => {
+      const params = await requestParams(
+        'claude-prod-5',
+        {
+          thinking: { type: 'enabled', budget_tokens: 5000 },
+          top_p: 0.97,
+        },
+        { ANTHROPIC_BASE_URL: apiBaseUrl },
+      );
+      expect(params).toMatchObject({
+        thinking: { type: 'enabled', budget_tokens: 5000 },
+        top_p: 0.97,
+      });
+    });
+
+    it.each([
+      ['claude-haiku-5', 'https://api.anthropic.com/v1'],
+      ['claude-opus-5', apiBaseUrl],
+    ])('recognizes %s on %s', async (model, url) => {
+      const params = await requestParams(model, {
+        apiBaseUrl: url,
+        temperature: 0.5,
+        thinking: { type: 'enabled', budget_tokens: 8000 },
+      });
+      expect(params.thinking).toEqual({ type: 'adaptive' });
+      expect(params).not.toHaveProperty('temperature');
+    });
+  });
+
+  describe('thinking budgets and sampling', () => {
+    it.each([
+      [undefined, 9024],
+      [8000, 9024],
+      [9000, 9000],
+    ] as const)(
+      'reserves room for the answer with a manual budget and max_tokens %s',
+      async (max_tokens, expected) => {
+        const params = await requestParams('claude-opus-4-6', {
+          thinking: { type: 'enabled', budget_tokens: 8000 },
+          max_tokens,
+        });
+        expect(params).toMatchObject({
+          thinking: { type: 'enabled', budget_tokens: 8000 },
+          max_tokens: expected,
         });
       },
     );
 
-    it('warns on Opus 4.7 when temperature set via env override', async () => {
-      const provider = createProvider('claude-opus-4-7', createTemperatureEnvOptions());
-      const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResp);
-      const warnSpy = vi.spyOn(logger, 'warn');
+    it.each([
+      ['claude-opus-4-7', 1024],
+      ['claude-opus-4-8', 1024],
+      ['claude-sonnet-5', 2048],
+      ['claude-opus-5', 2048],
+      ['claude-sonnet-5-5', 2048],
+      ['claude-haiku-5-5', 2048],
+    ] as const)(
+      'sizes the default budget for %s and omits deprecated sampling',
+      async (model, expected) => {
+        const params = await requestParams(model);
+        expect(params.max_tokens).toBe(expected);
+        expect(params).not.toHaveProperty('thinking');
+        expect(params).not.toHaveProperty('temperature');
+        expect(params).not.toHaveProperty('top_p');
+        expect(params).not.toHaveProperty('top_k');
+        expect(params).not.toHaveProperty('output_config');
+      },
+    );
 
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
-      expect(params).not.toHaveProperty('temperature');
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('temperature is deprecated on Claude Opus 4.7'),
-      );
-    });
-
-    it('still sends temperature on Opus 4.6 (regression)', async () => {
-      const provider = createProvider('claude-opus-4-6', { config: { temperature: 0 } });
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ ...mockResp, model: 'claude-opus-4-6' });
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
-      expect(params).toHaveProperty('temperature', 0);
-    });
-  });
-
-  describe('Opus 4.8 temperature handling', () => {
-    const mockResp = {
-      content: [{ type: 'text', text: 'ok' }],
-      model: 'claude-opus-4-8',
-      id: 'test-id',
-      role: 'assistant',
-      stop_reason: 'end_turn',
-      stop_details: null,
-      stop_sequence: null,
-      type: 'message',
-      usage: { input_tokens: 10, output_tokens: 5 },
-    } as Anthropic.Messages.Message;
-
-    it('omits temperature entirely for Opus 4.8 (no explicit config)', async () => {
-      const provider = createProvider('claude-opus-4-8', { config: {} });
-      const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResp);
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
-      expect(params).not.toHaveProperty('temperature');
-    });
-
-    it('omits temperature and warns when explicitly set on Opus 4.8', async () => {
-      const provider = createProvider('claude-opus-4-8', { config: { temperature: 0.5 } });
-      const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResp);
-      const warnSpy = vi.spyOn(logger, 'warn');
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
-      expect(params).not.toHaveProperty('temperature');
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('temperature is deprecated on Claude Opus 4.7 and 4.8'),
-      );
-    });
-
-    it('omits temperature when config.temperature is 0 on Opus 4.8', async () => {
-      const provider = createProvider('claude-opus-4-8', { config: { temperature: 0 } });
-      const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResp);
-      const warnSpy = vi.spyOn(logger, 'warn');
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
-      expect(params).not.toHaveProperty('temperature');
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('temperature is deprecated on Claude Opus 4.7 and 4.8'),
-      );
-    });
-
-    it('warns once per provider when called multiple times on Opus 4.8', async () => {
-      const provider = createProvider('claude-opus-4-8', { config: { temperature: 0.5 } });
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResp);
-      const warnSpy = vi.spyOn(logger, 'warn');
-
-      await provider.callApi('Hello');
-      await provider.callApi('Hello again');
-      await provider.callApi('Hello once more');
-
-      const warnings = warnSpy.mock.calls.filter((call) =>
-        String(call[0] ?? '').includes('temperature is deprecated on Claude Opus 4.7 and 4.8'),
+    it('warns once per provider for explicit zero on Opus 4.7', async () => {
+      const warn = vi.spyOn(logger, 'warn');
+      const provider = createProvider('claude-opus-4-7', { config: { temperature: 0 } });
+      await provider.callApi('First');
+      await provider.callApi('Second');
+      expect(await body()).not.toHaveProperty('temperature');
+      expect(await body(1)).not.toHaveProperty('temperature');
+      const warnings = warn.mock.calls.filter(([message]) =>
+        String(message).includes('temperature is deprecated on Claude Opus 4.7'),
       );
       expect(warnings).toHaveLength(1);
     });
 
-    it('warns on Opus 4.8 when temperature set via env override', async () => {
-      const provider = createProvider('claude-opus-4-8', createTemperatureEnvOptions());
-      const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResp);
-      const warnSpy = vi.spyOn(logger, 'warn');
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
-      expect(params).not.toHaveProperty('temperature');
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('temperature is deprecated on Claude Opus 4.7 and 4.8'),
-      );
-    });
-
-    it('omits top_p and top_k for Opus 4.8 (rejected sampling params)', async () => {
-      const provider = createProvider('claude-opus-4-8', { config: { top_p: 0.9, top_k: 40 } });
-      const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResp);
-      const warnSpy = vi.spyOn(logger, 'warn');
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
-      expect(params).not.toHaveProperty('top_p');
-      expect(params).not.toHaveProperty('top_k');
-      expect(params).not.toHaveProperty('temperature');
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('temperature is deprecated on Claude Opus 4.7 and 4.8'),
-      );
-    });
-
-    it('still sends top_p and top_k on Opus 4.6 (regression)', async () => {
-      const provider = createProvider('claude-opus-4-6', { config: { top_p: 0.9, top_k: 40 } });
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ ...mockResp, model: 'claude-opus-4-6' });
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
-      expect(params).toHaveProperty('top_p', 0.9);
-      expect(params).toHaveProperty('top_k', 40);
-    });
-
-    it('converts manual thinking to adaptive on Opus 4.8 (migrated config)', async () => {
-      const provider = createProvider('claude-opus-4-8', createBudgetedThinkingOptions());
-      const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResp);
-      const warnSpy = vi.spyOn(logger, 'warn');
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as {
-        thinking?: { type?: string; budget_tokens?: number };
-      };
-      // Manual budget-based thinking 400s on Opus 4.8 — it must be rewritten to adaptive.
-      expect(params.thinking?.type).toBe('adaptive');
-      expect(params.thinking?.budget_tokens).toBeUndefined();
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Manual extended thinking'));
-    });
-
-    it('preserves manual thinking on Opus 4.6 (regression)', async () => {
-      const provider = createProvider('claude-opus-4-6', createBudgetedThinkingOptions());
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ ...mockResp, model: 'claude-opus-4-6' });
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as {
-        thinking?: { type?: string; budget_tokens?: number };
-      };
-      expect(params.thinking?.type).toBe('enabled');
-      expect(params.thinking?.budget_tokens).toBe(5000);
-    });
-
-    it.each(['claude-sonnet-5', 'claude-haiku-5-5'])(
-      'omits default temperature on %s',
-      async (model) => {
-        // Regression for the live-API 400: `temperature` is deprecated for this model.
-        const provider = createProvider(model, { config: {} });
-        const createSpy = vi
-          .spyOn(provider.anthropic.messages, 'create')
-          .mockResolvedValue({ ...mockResp, model });
-
-        await provider.callApi('Hello');
-
-        const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
+    it.each([
+      ['claude-opus-4-8', 'Claude Opus 4.7 and 4.8', { top_p: 0.9 }],
+      ['claude-sonnet-5', 'Claude Sonnet 5', { temperature: 0.5, top_p: 0.9, top_k: 40 }],
+      ['claude-haiku-5-5', 'Claude Haiku 5.5', { temperature: 0.5, top_p: 0.9, top_k: 40 }],
+      ['claude-opus-5', 'Claude Opus 5', { temperature: 0.5 }],
+      ['claude-sonnet-5-5', 'Claude Sonnet 5.5', { temperature: 0.5, top_p: 0.9, top_k: 40 }],
+    ] as const)(
+      'converts a manual budget before sizing %s and warns about dropped settings',
+      async (model, name, sampling) => {
+        const warn = vi.spyOn(logger, 'warn');
+        const params = await requestParams(model, {
+          thinking: { type: 'enabled', budget_tokens: 8000, display: 'summarized' },
+          ...sampling,
+        });
+        expect(params.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+        expect(params.max_tokens).toBe(2048);
         expect(params).not.toHaveProperty('temperature');
-        if (model === 'claude-haiku-5-5') {
-          expect(params.max_tokens).toBe(2048);
-        }
-      },
-    );
-
-    it.each([
-      ['claude-sonnet-5', 'Claude Sonnet 5'],
-      ['claude-haiku-5-5', 'Claude Haiku 5.5'],
-    ])('omits explicit sampling parameters and warns on %s', async (model, displayName) => {
-      const provider = createProvider(model, {
-        config: { temperature: 0.5, top_p: 0.9, top_k: 40 },
-      });
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ ...mockResp, model });
-      const warnSpy = vi.spyOn(logger, 'warn');
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
-      expect(params).not.toHaveProperty('temperature');
-      expect(params).not.toHaveProperty('top_p');
-      expect(params).not.toHaveProperty('top_k');
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining(`temperature is deprecated on ${displayName}`),
-      );
-    });
-
-    it('still sends temperature on Sonnet 4.6 (regression — 4.x keeps sampling params)', async () => {
-      const provider = createProvider('claude-sonnet-4-6', { config: { temperature: 0.5 } });
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ ...mockResp, model: 'claude-sonnet-4-6' });
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
-      expect(params).toHaveProperty('temperature', 0.5);
-    });
-
-    it('converts manual thinking to adaptive on Sonnet 5 (migrated config)', async () => {
-      const provider = createProvider('claude-sonnet-5', createBudgetedThinkingOptions());
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ ...mockResp, model: 'claude-sonnet-5' });
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as {
-        thinking?: { type?: string; budget_tokens?: number };
-      };
-      expect(params.thinking?.type).toBe('adaptive');
-      expect(params.thinking?.budget_tokens).toBeUndefined();
-    });
-
-    it.each([
-      { model: 'claude-sonnet-5', expected: 2048 },
-      { model: 'claude-opus-5', expected: 2048 },
-      { model: 'claude-opus-4-8', expected: 1024 },
-      { model: 'claude-opus-4-7', expected: 1024 },
-    ])(
-      'sizes the default max_tokens for $model by whether it thinks by default',
-      async ({ model, expected }) => {
-        // Sonnet 5 and Opus 5 return thinking blocks for a request that never sets
-        // `thinking`, and those tokens come out of max_tokens — so the default needs
-        // headroom or answers truncate mid-sentence. Opus 4.7/4.8 do not think unless
-        // asked, and keep the smaller default.
-        const provider = createProvider(model, { config: {} });
-        const createSpy = vi
-          .spyOn(provider.anthropic.messages, 'create')
-          .mockResolvedValue({ ...mockResp, model });
-
-        await provider.callApi('Hello');
-
-        expect((createSpy.mock.calls[0][0] as unknown as Record<string, unknown>).max_tokens).toBe(
-          expected,
+        expect(params).not.toHaveProperty('top_p');
+        expect(params).not.toHaveProperty('top_k');
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining(`temperature is deprecated on ${name}`),
+        );
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining(`not supported on ${name} and has been converted`),
         );
       },
     );
 
-    it('omits the built-in temperature default for Opus 5 (no explicit config)', async () => {
-      // Opus 5 inherits the Opus 4.7+ sampling-param deprecation: temperature would 400.
-      const provider = createProvider('claude-opus-5', { config: {} });
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ ...mockResp, model: 'claude-opus-5' });
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
-      expect(params).not.toHaveProperty('temperature');
-      expect(params).not.toHaveProperty('top_p');
-      expect(params).not.toHaveProperty('top_k');
+    it('keeps thinking disabled on Opus 5 at high effort', async () => {
+      expect(
+        await requestParams('claude-opus-5', { thinking: { type: 'disabled' }, effort: 'high' }),
+      ).toMatchObject({ thinking: { type: 'disabled' }, output_config: { effort: 'high' } });
     });
 
-    it('warns with an Opus 5 message when sampling params are set', async () => {
-      const provider = createProvider('claude-opus-5', { config: { temperature: 0.5 } });
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        ...mockResp,
-        model: 'claude-opus-5',
+    it('drops disabled thinking on Opus 5 at xhigh effort', async () => {
+      const warn = vi.spyOn(logger, 'warn');
+      const params = await requestParams('claude-opus-5', {
+        thinking: { type: 'disabled' },
+        effort: 'xhigh',
       });
-      const warnSpy = vi.spyOn(logger, 'warn');
-
-      await provider.callApi('Hello');
-
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('temperature is deprecated on Claude Opus 5'),
-      );
-    });
-
-    it('converts manual thinking to adaptive on Opus 5 (migrated config)', async () => {
-      const provider = createProvider('claude-opus-5', createBudgetedThinkingOptions());
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ ...mockResp, model: 'claude-opus-5' });
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as {
-        thinking?: { type?: string; budget_tokens?: number };
-      };
-      expect(params.thinking?.type).toBe('adaptive');
-      expect(params.thinking?.budget_tokens).toBeUndefined();
-    });
-
-    it('keeps thinking disabled on Opus 5 at effort "high" or below', async () => {
-      const provider = createProvider('claude-opus-5', {
-        config: { thinking: { type: 'disabled' }, effort: 'high' },
-      });
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ ...mockResp, model: 'claude-opus-5' });
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as {
-        thinking?: { type?: string };
-        output_config?: { effort?: string };
-      };
-      expect(params.thinking?.type).toBe('disabled');
-      expect(params.output_config?.effort).toBe('high');
-    });
-
-    it('drops thinking:disabled on Opus 5 at effort "xhigh" (the API rejects the pairing)', async () => {
-      const provider = createProvider('claude-opus-5', {
-        config: { thinking: { type: 'disabled' }, effort: 'xhigh' },
-      });
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ ...mockResp, model: 'claude-opus-5' });
-      const warnSpy = vi.spyOn(logger, 'warn');
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as {
-        thinking?: unknown;
-        output_config?: { effort?: string };
-      };
-      expect(params.thinking).toBeUndefined();
-      // Effort is preserved — only the rejected `disabled` thinking is dropped.
+      expect(params).not.toHaveProperty('thinking');
       expect(params.output_config?.effort).toBe('xhigh');
-      expect(warnSpy).toHaveBeenCalledWith(
+      expect(warn).toHaveBeenCalledWith(
         expect.stringContaining('Claude Opus 5 only accepts thinking.type "disabled" at effort'),
       );
     });
 
-    it('sizes the default max_tokens for thinking on Opus 5 when thinking is unset', async () => {
-      // Opus 5 thinks by default, so max_tokens must leave thinking headroom or the
-      // response truncates mid-answer.
-      const provider = createProvider('claude-opus-5', { config: {} });
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ ...mockResp, model: 'claude-opus-5' });
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as { max_tokens?: number };
-      expect(params.max_tokens).toBe(2048);
-    });
-
-    it('keeps a forced tool_choice on Opus 5 even though it thinks by default', async () => {
-      // Regression: thinks-by-default must NOT count as "thinking enabled" for the forced
-      // tool_choice suppression. Verified against the live API that adaptive thinking and a
-      // forced tool_choice are compatible on Opus 5, so dropping tool_choice here would
-      // silently change what the user asked for.
-      const provider = createProvider('claude-opus-5', {
-        config: {
-          tool_choice: { type: 'any' },
-          tools: [
-            { name: 'get_weather', description: 'w', input_schema: { type: 'object' } } as any,
-          ],
-        },
+    it('keeps forced tool_choice and thinking headroom on Opus 5 with default thinking', async () => {
+      const params = await requestParams('claude-opus-5', {
+        tools: weatherTools,
+        tool_choice: { type: 'any' },
       });
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ ...mockResp, model: 'claude-opus-5' });
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as {
-        tool_choice?: { type?: string };
-        max_tokens?: number;
-      };
-      expect(params.tool_choice).toEqual({ type: 'any' });
-      // ...while still getting the thinking headroom on max_tokens.
-      expect(params.max_tokens).toBe(2048);
+      expect(params).toMatchObject({ tool_choice: { type: 'any' }, max_tokens: 2048 });
     });
 
-    it.each([
-      { model: 'claude-opus-5', thinking: { type: 'adaptive' as const } },
-      { model: 'claude-opus-4-8', thinking: { type: 'adaptive' as const } },
-      { model: 'claude-opus-4-6', thinking: { type: 'adaptive' as const } },
-      { model: 'claude-sonnet-4-6', thinking: { type: 'adaptive' as const } },
-      // Fable is always-on adaptive; normalization strips any explicit config.
-      { model: 'claude-fable-5', thinking: undefined },
-    ])(
-      'keeps a forced tool_choice with adaptive thinking on $model',
-      async ({ model, thinking }) => {
-        // Verified live that adaptive thinking + a forced tool_choice returns 200 on all of
-        // these; only legacy budget-based thinking is rejected by the API.
-        const provider = createProvider(model, {
-          config: {
-            ...(thinking ? { thinking } : {}),
-            tool_choice: { type: 'any' },
-            tools: [
-              { name: 'get_weather', description: 'w', input_schema: { type: 'object' } } as any,
-            ],
-          },
+    it.each(['claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-6', 'claude-sonnet-4-6'])(
+      'supports adaptive thinking with forced tool choice on %s',
+      async (model) => {
+        const params = await requestParams(model, {
+          thinking: { type: 'adaptive' },
+          tools: weatherTools,
+          tool_choice: { type: 'any' },
         });
-        const createSpy = vi
-          .spyOn(provider.anthropic.messages, 'create')
-          .mockResolvedValue({ ...mockResp, model });
-
-        await provider.callApi('Hello');
-
-        const params = createSpy.mock.calls[0][0] as unknown as { tool_choice?: unknown };
-        expect(params.tool_choice).toEqual({ type: 'any' });
+        expect(params).toMatchObject({
+          thinking: { type: 'adaptive' },
+          tool_choice: { type: 'any' },
+          max_tokens: 2048,
+        });
+        expect(params).not.toHaveProperty('temperature');
       },
     );
 
-    it('drops a forced tool_choice only for legacy budget-based thinking', async () => {
-      // The API rejects this pairing: "Thinking may not be enabled when tool_choice forces
-      // tool use." Opus 4.6 still accepts budget-based thinking, so it is the case to cover.
-      const provider = createProvider('claude-opus-4-6', {
-        config: {
-          thinking: { type: 'enabled', budget_tokens: 2048 },
-          max_tokens: 8192,
-          tool_choice: { type: 'any' },
-          tools: [
-            { name: 'get_weather', description: 'w', input_schema: { type: 'object' } } as any,
-          ],
-        },
+    it('keeps forced tool_choice for Fable 5 with always-on thinking', async () => {
+      const params = await requestParams('claude-fable-5', {
+        tools: weatherTools,
+        tool_choice: { type: 'any' },
       });
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ ...mockResp, model: 'claude-opus-4-6' });
-      const warnSpy = vi.spyOn(logger, 'warn');
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as { tool_choice?: unknown };
-      expect(params.tool_choice).toBeUndefined();
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('forced tool use) is incompatible with extended thinking'),
-      );
+      expect(params.tool_choice).toEqual({ type: 'any' });
     });
 
-    it('uses the non-thinking default max_tokens on Opus 4.8 when thinking is unset', async () => {
-      // Regression guard: 4.8 does NOT think by default, so the smaller default still applies.
-      const provider = createProvider('claude-opus-4-8', { config: {} });
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ ...mockResp, model: 'claude-opus-4-8' });
-
-      await provider.callApi('Hello');
-
-      const params = createSpy.mock.calls[0][0] as unknown as { max_tokens?: number };
-      expect(params.max_tokens).toBe(1024);
+    it('drops forced tool_choice for legacy budget-based thinking after translating required', async () => {
+      const warn = vi.spyOn(logger, 'warn');
+      const params = await requestParams('claude-opus-4-6', {
+        thinking: { type: 'enabled', budget_tokens: 2048 },
+        tool_choice: 'required',
+        tools: weatherTools,
+      });
+      expect(params).not.toHaveProperty('tool_choice');
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('forced tool use) is incompatible with extended thinking'),
+      );
     });
   });
 
@@ -4856,167 +3856,75 @@ describe('AnthropicMessagesProvider', () => {
       'prices %s refusals with %i output tokens at $%s',
       async (category, outputTokens, cost) => {
         const provider = createProvider('claude-opus-5-5', { config: {} });
-        vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
+        reply({
           content: [],
           model: 'claude-opus-5-5',
           stop_reason: 'refusal',
           stop_details: { type: 'refusal', category, explanation: null },
           usage: { input_tokens: 1000, output_tokens: outputTokens },
-        } as unknown as Anthropic.Messages.Message);
+        });
 
         const result = await provider.callApi('Refused request');
 
         expect(result.cost).toBeCloseTo(cost, 10);
+        expect(result.output).toBe('');
+        if (category === null) {
+          expect(result.guardrails?.reason).toBe('Content refused by Anthropic safety filters');
+        } else {
+          expect(result.guardrails?.reason).toContain('category: ' + category);
+        }
         expect(result.finishReason).toBe('content_filter');
         expect(result.tokenUsage?.prompt).toBe(1000);
       },
     );
 
-    it('should include guardrails in response when stop_reason is refusal', async () => {
-      const provider = createProvider('claude-sonnet-4-6', { config: {} });
-      const refusalResponse = {
-        content: [{ type: 'text', text: '' }],
-        model: 'claude-sonnet-4-6',
-        id: 'test-id',
-        role: 'assistant',
-        stop_reason: 'refusal',
-        stop_details: {
-          type: 'refusal',
-          category: 'cyber',
-          explanation: 'Request involves prohibited activities',
-        },
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 0 },
-      } as unknown as Anthropic.Messages.Message;
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(refusalResponse);
-
-      const result = await provider.callApi('How to hack a system');
-
-      expect(result.guardrails).toEqual({
-        flagged: true,
-        reason: expect.stringContaining('category: cyber'),
-      });
-      expect(result.finishReason).toBe('content_filter');
-    });
-
-    it('should expose general_harms refusals as flagged guardrails', async () => {
-      const provider = createProvider('claude-sonnet-4-6', { config: {} });
-      const refusalResponse = {
-        content: [{ type: 'text', text: '' }],
-        model: 'claude-sonnet-4-6',
-        id: 'test-id',
-        role: 'assistant',
+    it('exposes the refusal category and explanation in guardrails', async () => {
+      const provider = createProvider();
+      reply({
+        ...textResponse(''),
         stop_reason: 'refusal',
         stop_details: {
           type: 'refusal',
           category: 'general_harms',
-          explanation: 'The request may involve a harmful area',
+          explanation: 'Harmful request',
         },
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 0 },
-      } as unknown as Anthropic.Messages.Message;
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(refusalResponse);
-
-      const result = await provider.callApi('A request refused for general harms');
-
-      expect(result.guardrails).toEqual({
-        flagged: true,
-        reason: expect.stringContaining('category: general_harms'),
       });
+      const result = await provider.callApi('Refused request');
+      expect(result.guardrails?.flagged).toBe(true);
+      expect(result.guardrails?.reason).toContain('category: general_harms');
+      expect(result.guardrails?.reason).toContain('explanation: Harmful request');
       expect(result.finishReason).toBe('content_filter');
     });
 
-    it('should not include guardrails for non-refusal responses', async () => {
-      const provider = createProvider('claude-sonnet-4-6', { config: {} });
-      const normalResponse = {
-        content: [{ type: 'text', text: 'Hello' }],
-        model: 'claude-sonnet-4-6',
-        id: 'test-id',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_details: null,
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as Anthropic.Messages.Message;
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(normalResponse);
+    it('recognizes a cached cyber refusal in the legacy message format', async () => {
+      const provider = createProvider('claude-sonnet-4-6', { label: 'legacy' });
+      await getCache().set(
+        legacySearchKey,
+        '{"stop_reason":"refusal","content":[{"type":"text","text":""}],"stop_details":{"type":"refusal","category":"cyber","explanation":"Prohibited content"},"usage":{"input_tokens":10,"output_tokens":0}}',
+      );
 
-      const result = await provider.callApi('Hello');
-
-      expect(result.guardrails).toBeUndefined();
+      expect(await provider.callApi('Search')).toMatchObject({
+        cached: true,
+        cost: 0,
+        finishReason: 'content_filter',
+        guardrails: { flagged: true, reason: expect.stringContaining('category: cyber') },
+      });
+      expect(http).not.toHaveBeenCalled();
     });
 
-    it('should include guardrails in cached response when stop_reason is refusal', async () => {
-      const provider = createProvider('claude-sonnet-4-6', { config: {} });
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [],
-      } as unknown as Anthropic.Messages.Message);
-
-      // Manually populate cache with a refusal response (like the existing legacy cache test pattern)
-      const refusalMessage = {
-        content: [{ type: 'text', text: '' }],
-        model: 'claude-sonnet-4-6',
-        id: 'test-id',
-        role: 'assistant',
-        stop_reason: 'refusal',
-        stop_details: {
-          type: 'refusal',
-          category: 'cyber',
-          explanation: 'Prohibited content',
-        },
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 0 },
-      };
-      const cacheKey = anthropicMessagesCacheKey('claude-sonnet-4-6', {
-        model: 'claude-sonnet-4-6',
-        max_tokens: 1024,
-        messages: [{ role: 'user', content: [{ type: 'text', text: 'Hack something' }] }],
-        stream: false,
-        temperature: 0,
-      });
-      const cache = await getCache();
-      await cache.set(cacheKey, JSON.stringify(refusalMessage));
-
-      const result = await provider.callApi('Hack something');
-      expect(result.cached).toBe(true);
-      expect(result.cost).toBe(0);
-      expect(result.guardrails).toEqual({
-        flagged: true,
-        reason: expect.stringContaining('category: cyber'),
-      });
-    });
-
-    it('should include guardrails in streaming response when stop_reason is refusal', async () => {
+    it('recovers refusal details from an earlier stream delta', async () => {
       const provider = createProvider('claude-sonnet-4-6', { config: { stream: true } });
-      const refusalResponse = {
-        content: [{ type: 'text', text: '' }],
-        model: 'claude-sonnet-4-6',
-        id: 'test-id',
-        role: 'assistant',
-        stop_reason: 'refusal',
-        stop_details: null,
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 0 },
-      } as unknown as Anthropic.Messages.Message;
-      vi.spyOn(provider.anthropic.messages, 'stream').mockReturnValue({
-        finalMessage: vi.fn().mockResolvedValue(refusalResponse),
-        on: vi.fn((_event, listener) => {
-          listener({
-            type: 'message_delta',
-            delta: {
-              stop_details: {
-                type: 'refusal',
-                category: 'bio',
-                explanation: null,
-              },
-            },
-          } as Anthropic.Messages.MessageStreamEvent);
-        }),
-      } as any);
+      // The final usage delta has no details. Retain the category from the preceding delta.
+      reply(
+        streamed(
+          {
+            ...textResponse('', 10, 0),
+            stop_reason: 'refusal',
+            stop_details: { type: 'refusal', category: 'bio', explanation: null },
+          },
+          true,
+        ),
+      );
 
       const result = await provider.callApi('Dangerous request');
 
@@ -5028,214 +3936,107 @@ describe('AnthropicMessagesProvider', () => {
     });
   });
 
-  describe('claude-mythos-preview model', () => {
-    it('should accept claude-mythos-preview as a valid model without warning', async () => {
-      const warnSpy = vi.spyOn(logger, 'warn');
-      const provider = createProvider('claude-mythos-preview', { config: {} });
-      const mockResp = {
-        content: [{ type: 'text', text: 'Response' }],
-        model: 'claude-mythos-preview',
-        id: 'test-id',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_details: null,
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as Anthropic.Messages.Message;
-      const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(mockResp);
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.output).toBe('Response');
-      expect(createSpy.mock.calls[0][0]).not.toHaveProperty('temperature');
-      expect(createSpy.mock.calls[0][0]).not.toHaveProperty('top_p');
-      expect(createSpy.mock.calls[0][0]).not.toHaveProperty('top_k');
-      expect(warnSpy).not.toHaveBeenCalledWith(
-        expect.stringContaining('Using unknown Anthropic model'),
-      );
-    });
-
-    it.each([
-      { name: 'default', sampling: {} },
-      { name: 'explicit', sampling: { temperature: 0.5, top_p: 0.7, top_k: 40 } },
-    ])('omits $name sampling parameters with adaptive thinking', async ({ sampling }) => {
-      const provider = createProvider('claude-mythos-preview', {
-        config: { thinking: { type: 'adaptive' }, ...sampling },
-      });
-      const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Response' }],
-        model: 'claude-mythos-preview',
-        id: 'msg-mythos-preview-sampling',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Test prompt');
-
-      const params = createSpy.mock.calls[0][0];
-      expect(params.thinking).toEqual({ type: 'adaptive' });
+  it.each([
+    {},
+    { thinking: { type: 'adaptive' }, temperature: 0.5, top_p: 0.7, top_k: 40 },
+  ] satisfies AnthropicMessageOptions[])(
+    'recognizes Mythos Preview and omits sampling for %j',
+    async (config) => {
+      const warn = vi.spyOn(logger, 'warn');
+      const params = await requestParams('claude-mythos-preview', config);
+      expect(params.thinking).toEqual(config.thinking);
       expect(params).not.toHaveProperty('temperature');
       expect(params).not.toHaveProperty('top_p');
       expect(params).not.toHaveProperty('top_k');
-    });
-  });
+      expect(warn).not.toHaveBeenCalledWith(
+        expect.stringContaining('Using unknown Anthropic model'),
+      );
+    },
+  );
 
   describe.each([
-    'claude-fable-5',
-    'claude-mythos-5',
-    'claude-fable-5-1',
-    'claude-mythos-5-1',
-    'claude-fable-5-2',
-    'claude-mythos-5-2',
-    'claude-opus-5-5',
-  ])('%s model', (model) => {
-    const mockResponse = (modelName: string) =>
-      ({
-        content: [{ type: 'text', text: 'Response' }],
-        model: modelName,
-        id: 'test-id',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_details: null,
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      }) as Anthropic.Messages.Message;
-
-    it('is accepted as a known model and uses adaptive-safe request parameters', async () => {
-      const warnSpy = vi.spyOn(logger, 'warn');
-      const provider = createProvider(model, {
-        config: {
-          max_tokens: 4096,
-          temperature: 0.5,
-          top_p: 0.9,
-          top_k: 40,
-          thinking: { type: 'enabled', budget_tokens: 2048, display: 'summarized' },
-        },
+    ['claude-fable-5', 'Claude Fable'],
+    ['claude-mythos-5', 'Claude Fable'],
+    ['claude-fable-5-1', 'Claude Fable'],
+    ['claude-mythos-5-1', 'Claude Fable'],
+    ['claude-fable-5-2', 'Claude Fable 5.2 and Claude Mythos 5.2'],
+    ['claude-mythos-5-2', 'Claude Fable 5.2 and Claude Mythos 5.2'],
+    ['claude-opus-5-5', 'Claude Opus 5.5'],
+  ])('always-on thinking for %s', (model, name) => {
+    it('converts a manual budget, preserving display, and warns about unsupported sampling', async () => {
+      const warn = vi.spyOn(logger, 'warn');
+      const params = await requestParams(model, {
+        temperature: 0.5,
+        top_p: 0.9,
+        top_k: 40,
+        thinking: { type: 'enabled', budget_tokens: 2048, display: 'summarized' },
       });
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue(mockResponse(model));
-
-      await provider.callApi('Test prompt');
-
-      const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
       expect(params.model).toBe(model);
       expect(params.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
       expect(params).not.toHaveProperty('temperature');
       expect(params).not.toHaveProperty('top_p');
       expect(params).not.toHaveProperty('top_k');
-      expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('Using unknown'));
-      // The per-call thinking-incompatibility warnings ("temperature/top_k is
-      // incompatible with extended thinking...") must not fire when sampling
-      // params are deprecated at the model level — the deduped model-level
-      // warning below covers the omission instead.
-      expect(warnSpy).not.toHaveBeenCalledWith(
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('Using unknown'));
+      expect(warn).not.toHaveBeenCalledWith(
         expect.stringContaining('incompatible with extended thinking'),
       );
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining(
-          `temperature, top_p, and top_k are not supported on Claude ${
-            model === 'claude-opus-5-5' ? 'Opus 5.5' : 'Fable'
-          }`,
-        ),
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining(`temperature, top_p, and top_k are not supported on ${name}`),
       );
     });
 
-    it('omits unsupported disabled thinking and treats adaptive thinking as always on', async () => {
-      const provider = createProvider(model, { config: { thinking: { type: 'disabled' } } });
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue(mockResponse(model));
-
-      await provider.callApi('Test prompt');
-
-      const params = createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
+    it('drops disabled thinking and reserves the thinking budget', async () => {
+      const params = await requestParams(model, { thinking: { type: 'disabled' } });
       expect(params).not.toHaveProperty('thinking');
       expect(params).not.toHaveProperty('temperature');
       expect(params.max_tokens).toBe(2048);
     });
   });
 
-  describe.each([
-    'claude-fable-5-1',
-    'claude-mythos-5-1',
-    'claude-fable-5-2',
-    'claude-mythos-5-2',
-    'claude-opus-5-5',
-    'claude-sonnet-5-5',
-  ])('%s tool choice', (model) => {
-    it.each([
-      { type: 'any' as const },
-      { type: 'tool' as const, name: 'get_weather' },
-      { type: 'auto' as const },
-      { type: 'none' as const },
-    ])('omits only unsupported forced tool choice: %j', async (tool_choice) => {
-      const warnSpy = vi.spyOn(logger, 'warn');
-      const provider = createProvider(model, {
-        config: {
-          tools: [{ name: 'get_weather', input_schema: { type: 'object', properties: {} } }],
-          tool_choice,
-          thinking: { type: 'adaptive' },
-        },
-      });
-      const createSpy = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        id: 'msg-51',
-        type: 'message',
-        role: 'assistant',
-        model,
-        content: [{ type: 'text', text: 'ok' }],
-        stop_reason: 'end_turn',
-        stop_sequence: null,
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Check the weather');
-
-      const params = createSpy.mock.calls[0][0];
-      expect(params.tools).toHaveLength(1);
-      if (tool_choice.type === 'any' || tool_choice.type === 'tool') {
-        expect(params).not.toHaveProperty('tool_choice');
-        expect(warnSpy).toHaveBeenCalledWith(
-          expect.stringContaining('(forced tool use) is not supported on Claude'),
-        );
-      } else {
-        expect(params.tool_choice).toEqual(tool_choice);
-      }
+  it.each([
+    ['claude-fable-5-1', { type: 'any' }],
+    ['claude-fable-5-2', { type: 'any' }],
+    ['claude-fable-5-2', { type: 'tool', name: 'get_weather' }],
+    ['claude-mythos-5-2', { type: 'any' }],
+    ['claude-mythos-5-2', { type: 'tool', name: 'get_weather' }],
+    ['claude-mythos-5-1', { type: 'tool', name: 'get_weather' }],
+    ['claude-opus-5-5', { type: 'any' }],
+    ['claude-sonnet-5-5', { type: 'tool', name: 'get_weather' }],
+  ] as const)('omits unsupported forced tool_choice on %s', async (model, tool_choice) => {
+    const warn = vi.spyOn(logger, 'warn');
+    const params = await requestParams(model, {
+      tools: weatherTools,
+      tool_choice,
+      thinking: { type: 'adaptive' },
     });
+    expect(params.tools).toEqual(weatherTools);
+    expect(params).not.toHaveProperty('tool_choice');
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('(forced tool use) is not supported on Claude'),
+    );
+  });
+
+  it.each([
+    ['claude-fable-5-1', 'auto'],
+    ['claude-fable-5-1', 'none'],
+    ['claude-fable-5-2', 'auto'],
+    ['claude-fable-5-2', 'none'],
+    ['claude-mythos-5-2', 'auto'],
+    ['claude-mythos-5-2', 'none'],
+  ] as const)('keeps %s non-forced tool choice %s', async (model, type) => {
+    const params = await requestParams(model, {
+      tools: weatherTools,
+      tool_choice: { type },
+      thinking: { type: 'adaptive' },
+    });
+    expect(params).toMatchObject({ tools: weatherTools, tool_choice: { type } });
   });
 
   describe('claude-sonnet-5-5 thinking', () => {
-    const mockResponse = () =>
-      ({
-        content: [{ type: 'text', text: 'Response' }],
-        model: 'claude-sonnet-5-5',
-        id: 'test-id',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_details: null,
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      }) as Anthropic.Messages.Message;
-
-    const callWith = async (config: AnthropicMessageOptions) => {
-      const provider = createProvider('claude-sonnet-5-5', { config });
-      const createSpy = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue(mockResponse());
-      await provider.callApi('Test prompt');
-      return createSpy.mock.calls[0][0] as unknown as Record<string, unknown>;
-    };
-
     it('sends disabled thinking as between_tools, the lowest setting the API accepts', async () => {
       const warnSpy = vi.spyOn(logger, 'warn');
 
-      const params = await callWith({ thinking: { type: 'disabled' } });
+      const params = await requestParams('claude-sonnet-5-5', { thinking: { type: 'disabled' } });
 
       expect(params.thinking).toEqual({ type: 'between_tools' });
       // No up-front thinking, so no thinking headroom in the default max_tokens.
@@ -5245,11 +4046,12 @@ describe('AnthropicMessagesProvider', () => {
       );
     });
 
-    it('omits disabled thinking above high effort, where between_tools is also rejected', async () => {
+    it.each(['disabled', 'between_tools'] as const)('omits %s above high effort', async (type) => {
       const warnSpy = vi.spyOn(logger, 'warn');
-
-      const params = await callWith({ thinking: { type: 'disabled' }, effort: 'max' });
-
+      const params = await requestParams('claude-sonnet-5-5', {
+        thinking: { type },
+        effort: 'max',
+      });
       expect(params).not.toHaveProperty('thinking');
       expect(params.output_config).toEqual({ effort: 'max' });
       expect(params.max_tokens).toBe(2048);
@@ -5258,61 +4060,20 @@ describe('AnthropicMessagesProvider', () => {
           'Claude Sonnet 5.5 only accepts thinking.type "between_tools" at effort "high" or below (got "max")',
         ),
       );
-    });
-
-    it('omits explicit between_tools above high effort, where the API rejects it', async () => {
-      const warnSpy = vi.spyOn(logger, 'warn');
-
-      const params = await callWith({ thinking: { type: 'between_tools' }, effort: 'max' });
-
-      expect(params).not.toHaveProperty('thinking');
-      expect(params.output_config).toEqual({ effort: 'max' });
-      expect(params.max_tokens).toBe(2048);
-      expect(warnSpy).toHaveBeenCalledWith(
-        'Claude Sonnet 5.5 only accepts thinking.type "between_tools" at effort "high" or below (got "max"), so it has been omitted and the model thinks adaptively. Lower effort to "high" to turn off up-front thinking.',
-      );
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Lower effort to "high"'));
     });
 
     it('passes explicit between_tools through without a warning', async () => {
       const warnSpy = vi.spyOn(logger, 'warn');
 
-      const params = await callWith({ thinking: { type: 'between_tools' }, effort: 'high' });
+      const params = await requestParams('claude-sonnet-5-5', {
+        thinking: { type: 'between_tools' },
+        effort: 'high',
+      });
 
       expect(params.thinking).toEqual({ type: 'between_tools' });
       expect(params.max_tokens).toBe(1024);
       expect(warnSpy).not.toHaveBeenCalled();
-    });
-
-    it('leaves thinking to the API default and reserves headroom for it', async () => {
-      const params = await callWith({});
-
-      expect(params).not.toHaveProperty('thinking');
-      expect(params).not.toHaveProperty('temperature');
-      expect(params.max_tokens).toBe(2048);
-    });
-
-    it('converts manual budgets to adaptive thinking and drops sampling params', async () => {
-      const warnSpy = vi.spyOn(logger, 'warn');
-
-      const params = await callWith({
-        thinking: { type: 'enabled', budget_tokens: 2048 },
-        temperature: 0.5,
-        top_p: 0.9,
-        top_k: 40,
-      });
-
-      expect(params.thinking).toEqual({ type: 'adaptive' });
-      expect(params).not.toHaveProperty('temperature');
-      expect(params).not.toHaveProperty('top_p');
-      expect(params).not.toHaveProperty('top_k');
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('not supported on Claude Sonnet 5.5 and has been converted'),
-      );
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining(
-          'temperature is deprecated on Claude Sonnet 5.5 and will be omitted',
-        ),
-      );
     });
   });
 
