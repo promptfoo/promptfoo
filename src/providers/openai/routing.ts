@@ -1,3 +1,5 @@
+import { resolveShorthandOutputLimit } from './config';
+
 /** GPT models whose shorthand already selects Responses on every host, including gateways. */
 export function shouldDefaultToOpenAiResponses(modelName: string): boolean {
   // Some compatible gateways spell the legacy GPT-3.5 family as GPT-35.
@@ -47,40 +49,24 @@ const chatOnlyPassthrough = [
   'verbosity',
 ];
 
-export const OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS = [
-  'max_output_tokens',
-  'max_completion_tokens',
-  'max_tokens',
-] as const;
-
 export class OpenAiChatOnlyRequestError extends Error {
   constructor() {
     super('This request requires Chat Completions. Use openai:chat:<model>.');
   }
 }
 
-export function resolveShorthandOutputLimit(provider?: object, prompt?: object, fallback?: number) {
-  for (const config of [prompt, provider]) {
-    if (!config) {
-      continue;
-    }
-    const fields = config as Record<string, unknown>;
-    const passthrough = fields.passthrough as Record<string, unknown> | undefined;
-    for (const key of OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS) {
-      const value = passthrough?.[key] === undefined ? fields[key] : passthrough[key];
-      if (value !== undefined) {
-        return value;
-      }
-    }
+/** Response IDs and server-side conversations cannot be replayed as a Chat prompt. */
+export function assertChatHasNoResponseHistory(config: { passthrough?: object }, provider: string) {
+  const fields: Record<string, unknown> = { ...config, ...config.passthrough };
+  if (fields.previous_response_id || fields.conversation) {
+    throw new Error(
+      `previous_response_id and conversation require Responses. Remove Chat-only options or select ${provider}:responses:<model> with supported options.`,
+    );
   }
-  if (isOpenAiShortOutputLimit(fallback)) {
-    throw new OpenAiChatOnlyRequestError();
-  }
-  return fallback;
 }
 
 /** Responses requires at least 16 output tokens. Chat allows shorter answers. */
-function isOpenAiShortOutputLimit(limit: unknown): boolean {
+export function isOpenAiShortOutputLimit(limit: unknown): boolean {
   return typeof limit === 'number' && limit < 16;
 }
 
