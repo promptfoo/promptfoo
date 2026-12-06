@@ -1,24 +1,15 @@
 import assert from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import * as yaml from 'js-yaml';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { createTempDir, removeTempDir } from './util/utils';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const MAX_COMMIT_BATCH_SIZE = 25;
-const MAX_RELEASE_HISTORY_SEARCH_COMMITS = 500;
-const MIN_RELEASE_HISTORY_HEADROOM = 100;
 const RELEASE_PLEASE_ACTION = 'googleapis/release-please-action';
-
-type ReleasePleaseConfig = {
-  'commit-batch-size'?: unknown;
-  'commit-search-depth'?: unknown;
-  'last-release-sha'?: unknown;
-};
 
 type WorkflowStep = {
   run?: string;
@@ -36,19 +27,14 @@ type WorkflowJob = {
 type ReleasePleaseWorkflow = {
   jobs?: Record<string, WorkflowJob>;
 };
-type ReleaseDriftWorkflow = {
-  jobs?: {
-    'check-drift'?: { steps?: { name?: unknown; env?: Record<string, unknown> }[] };
-  };
-};
 
 function readRepoFile(relativePath: string) {
   return fs.readFileSync(path.join(REPO_ROOT, relativePath), 'utf8');
 }
 
-function readReleasePleaseConfig(): ReleasePleaseConfig {
-  return JSON.parse(readRepoFile('release-please-config.json')) as ReleasePleaseConfig;
-}
+const config = JSON.parse(readRepoFile('release-please-config.json'));
+const workflowYaml = readRepoFile('.github/workflows/release-please.yml');
+const workflow = yaml.load(workflowYaml) as ReleasePleaseWorkflow;
 
 function isShallowClone(): boolean {
   const result = spawnSync('git', ['rev-parse', '--is-shallow-repository'], {
@@ -63,51 +49,33 @@ function isShallowClone(): boolean {
 // either times out or emits a giant changelog when something perturbs the prior tag.
 describe('release-please automation', () => {
   it('pins last-release-sha to a 40-char commit SHA', () => {
-    const sha = readReleasePleaseConfig()['last-release-sha'];
-    assert(typeof sha === 'string', 'last-release-sha must be a string');
+    const sha = config['last-release-sha'];
     expect(sha).toMatch(/^[0-9a-f]{40}$/);
 
     // CI uses fetch-depth: 2, so the pinned SHA isn't reachable there. Only enforce
     // reachability in full local clones, which catches typos before they ship.
     if (!isShallowClone()) {
-      const result = spawnSync('git', ['cat-file', '-e', sha], {
+      const result = spawnSync('git', ['cat-file', '-t', sha], {
         cwd: REPO_ROOT,
-        stdio: 'ignore',
+        encoding: 'utf8',
       });
-      expect(result.status).toBe(0);
+      expect(result.stdout.trim(), result.stderr).toBe('commit');
     }
   });
 
-  it('batches release history requests without exceeding the supported batch size', () => {
-    const batchSize = readReleasePleaseConfig()['commit-batch-size'];
-    assert(typeof batchSize === 'number', 'commit-batch-size must be a number');
-    expect(batchSize).toBe(MAX_COMMIT_BATCH_SIZE);
-  });
-
-  it('pins the release history search depth', () => {
-    const searchDepth = readReleasePleaseConfig()['commit-search-depth'];
-    assert(typeof searchDepth === 'number', 'commit-search-depth must be a number');
-    expect(searchDepth).toBe(MAX_RELEASE_HISTORY_SEARCH_COMMITS);
-  });
-
-  it('keeps the drift guard below the release history search limit', () => {
-    const searchDepth = readReleasePleaseConfig()['commit-search-depth'];
-    assert(typeof searchDepth === 'number', 'commit-search-depth must be a number');
-    const workflow = yaml.load(
+  it('bounds the history scan and keeps 100 commits of drift headroom', () => {
+    expect(config['commit-batch-size']).toBe(25);
+    expect(config['commit-search-depth']).toBe(500);
+    const drift = yaml.load(
       readRepoFile('.github/workflows/release-please-sha-drift.yml'),
-    ) as ReleaseDriftWorkflow;
-    const driftStep = workflow.jobs?.['check-drift']?.steps?.find(
-      (step) => step.name === 'Check last-release-sha drift',
+    ) as ReleasePleaseWorkflow;
+    const check = drift.jobs?.['check-drift']?.steps?.find(
+      (s) => s.name === 'Check last-release-sha drift',
     );
-    assert(driftStep, 'release drift workflow must include the drift-check step');
-
-    expect(Number(driftStep.env?.MAX_DRIFT)).toBe(searchDepth - MIN_RELEASE_HISTORY_HEADROOM);
+    expect(Number(check?.env?.MAX_DRIFT)).toBe(400);
   });
 
   it('pins the release-please job action to an immutable commit that Renovate can track', () => {
-    const workflowYaml = readRepoFile('.github/workflows/release-please.yml');
-    const workflow = yaml.load(workflowYaml) as ReleasePleaseWorkflow;
-
     // Scope to the actual step in the release-please job so the assertion can't
     // be satisfied by a stray match elsewhere (other job, commented-out line).
     const releaseStep = workflow.jobs?.['release-please']?.steps?.find(
@@ -126,9 +94,6 @@ describe('release-please automation', () => {
   });
 
   it('gates code-scan mirror publication on isolated artifact attestation', () => {
-    const workflow = yaml.load(
-      readRepoFile('.github/workflows/release-please.yml'),
-    ) as ReleasePleaseWorkflow;
     const buildJob = workflow.jobs?.['build-code-scan-action-release'];
     const attestJob = workflow.jobs?.['attest-code-scan-action'];
     const publishJob = workflow.jobs?.['publish-code-scan-action'];
@@ -211,61 +176,60 @@ describe('release-please automation', () => {
     expect(publishJob.steps?.[publishDownloadIndex]?.with?.name).toBe(
       'code-scan-action-release-payload',
     );
+  });
 
-    const publishScript = publishJob.steps?.find(
+  it('prepares the mirror branch with checkout hooks disabled', () => {
+    const publishScript = workflow.jobs?.['publish-code-scan-action']?.steps?.find(
       (step) => step.name === 'Open mirror release PR',
     )?.run;
     const switchCommand = publishScript?.split('\n').find((line) => /\bswitch -C\b/.test(line));
     assert(switchCommand, 'the release branch must be prepared');
-    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'release-hook-test-'));
+    const cwd = createTempDir();
+    onTestFinished(() => removeTempDir(cwd));
     const marker = path.join(cwd, 'hook-ran');
-    try {
-      for (const args of [
-        ['init', '--initial-branch=main'],
-        [
-          '-c',
-          'user.name=Test',
-          '-c',
-          'user.email=test@example.com',
-          '-c',
-          'commit.gpgsign=false',
-          'commit',
-          '--allow-empty',
-          '-m',
-          'initial',
-        ],
-        ['branch', 'origin/main'],
-        ['config', 'core.hooksPath', path.join(cwd, '.git/hooks')],
-      ]) {
-        expect(spawnSync('git', args, { cwd, encoding: 'utf8' }).status).toBe(0);
-      }
-      fs.writeFileSync(
-        path.join(cwd, '.git/hooks/post-checkout'),
-        '#!/bin/sh\nprintf hook-ran > "$HOOK_MARKER"\n',
-        { mode: 0o755 },
-      );
-      const [command, ...args] = switchCommand.trim().split(/\s+/);
-      expect(command).toBe('git');
-      const checkout = spawnSync(
-        command,
-        args.map((arg) => (arg === '"$branch"' ? 'release/test' : arg)),
-        {
-          cwd,
-          encoding: 'utf8',
-          env: { ...process.env, HOOK_MARKER: marker },
-        },
-      );
-      expect(checkout.status, checkout.stderr).toBe(0);
-      expect(fs.existsSync(marker)).toBe(false);
-      const controlCheckout = spawnSync('git', ['switch', 'main'], {
+    for (const args of [
+      ['init', '--initial-branch=main'],
+      [
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.com',
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '--allow-empty',
+        '-m',
+        'initial',
+      ],
+      ['branch', 'origin/main'],
+      ['config', 'core.hooksPath', path.join(cwd, '.git/hooks')],
+    ]) {
+      expect(spawnSync('git', args, { cwd, encoding: 'utf8' }).status).toBe(0);
+    }
+    fs.writeFileSync(
+      path.join(cwd, '.git/hooks/post-checkout'),
+      '#!/bin/sh\nprintf hook-ran > "$HOOK_MARKER"\n',
+      { mode: 0o755 },
+    );
+    const [command, ...args] = switchCommand.trim().split(/\s+/);
+    expect(command).toBe('git');
+    const checkout = spawnSync(
+      command,
+      args.map((arg) => (arg === '"$branch"' ? 'release/test' : arg)),
+      {
         cwd,
         encoding: 'utf8',
         env: { ...process.env, HOOK_MARKER: marker },
-      });
-      expect(controlCheckout.status, controlCheckout.stderr).toBe(0);
-      expect(fs.existsSync(marker)).toBe(true);
-    } finally {
-      fs.rmSync(cwd, { recursive: true, force: true });
-    }
+      },
+    );
+    expect(checkout.status, checkout.stderr).toBe(0);
+    expect(fs.existsSync(marker)).toBe(false);
+    const controlCheckout = spawnSync('git', ['switch', 'main'], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, HOOK_MARKER: marker },
+    });
+    expect(controlCheckout.status, controlCheckout.stderr).toBe(0);
+    expect(fs.existsSync(marker)).toBe(true);
   });
 });
