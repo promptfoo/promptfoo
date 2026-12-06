@@ -17,7 +17,7 @@ import {
 } from '../../src/database/index';
 import logger from '../../src/logger';
 import { setConfigDirectoryPath } from '../../src/util/config/manage';
-import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
+import { createDeferred, createTempDir, mockProcessEnv } from '../util/utils';
 
 vi.mock('os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('os')>();
@@ -69,7 +69,7 @@ afterEach(async () => {
   cliState.config = undefined;
   vi.unstubAllEnvs();
   setConfigDirectoryPath(undefined);
-  removeTempDir(tempConfigDir);
+  await fs.promises.rm(tempConfigDir, { recursive: true, force: true, maxRetries: 6 });
 });
 
 describe('runner detection', () => {
@@ -129,8 +129,10 @@ describe('database path aliases', () => {
 
     const isolated = path.join(tempConfigDir, 'isolated');
     setConfigDirectoryPath(isolated);
-    await getDb();
-    expect(fs.existsSync(path.join(isolated, 'promptfoo.db'))).toBe(true);
+    const isolatedDbPath = path.join(isolated, 'promptfoo.db');
+    expect(getDbPath()).toBe(isolatedDbPath);
+    await runProbe(shutdownQueueProbe, 'wal-enabled', isolated);
+    expect(fs.existsSync(isolatedDbPath)).toBe(true);
   });
   it('refuses a hard link to the database', () => {
     fs.writeFileSync(defaultDbPath, 'db');
