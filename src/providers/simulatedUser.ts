@@ -99,13 +99,17 @@ export class SimulatedUser implements ApiProvider {
   /**
    * Safely renders a Nunjucks template string, falling back to the original value on error.
    */
-  private renderTemplate(template: unknown, vars: Record<string, any> | undefined): unknown {
+  private renderTemplate(
+    template: unknown,
+    vars: Record<string, any> | undefined,
+    filters?: CallApiContextParams['filters'],
+  ): unknown {
     if (typeof template !== 'string') {
       return template;
     }
 
     try {
-      return getNunjucksEngine().renderString(template, vars || {});
+      return getNunjucksEngine(filters).renderString(template, vars || {});
     } catch (err) {
       logger.warn(
         `[SimulatedUser] Failed to render template: ${template.substring(0, 100)}. Error: ${err instanceof Error ? err.message : err}`,
@@ -253,7 +257,7 @@ export class SimulatedUser implements ApiProvider {
     // Include the assistant's prompt/instructions as a system message
     const renderedPrompt = context.prompt.function
       ? prompt
-      : getNunjucksEngine().renderString(context.prompt.raw, context.vars);
+      : getNunjucksEngine(context.filters).renderString(context.prompt.raw, context.vars);
 
     // For stateful providers:
     //   - First turn (no sessionId): send system prompt + user message to establish session
@@ -296,7 +300,10 @@ export class SimulatedUser implements ApiProvider {
     invariant(context?.originalProvider, 'Expected originalProvider to be set');
     const targetProvider = context.originalProvider;
 
-    const instructions = getNunjucksEngine().renderString(this.rawInstructions, context?.vars);
+    const instructions = getNunjucksEngine(context?.filters).renderString(
+      this.rawInstructions,
+      context?.vars,
+    );
 
     const userProvider = new PromptfooSimulatedUserProvider(
       { instructions, redteamGenerationContext: this.redteamGenerationContext },
@@ -315,8 +322,8 @@ export class SimulatedUser implements ApiProvider {
 
     // Template both role and content fields with context variables, then validate
     const templatedMessages = resolvedMessages.map((msg) => ({
-      role: this.renderTemplate(msg.role, context?.vars),
-      content: this.renderTemplate(msg.content, context?.vars),
+      role: this.renderTemplate(msg.role, context?.vars, context?.filters),
+      content: this.renderTemplate(msg.content, context?.vars, context?.filters),
     }));
     const messages: Message[] = this.validateMessages(templatedMessages);
 
