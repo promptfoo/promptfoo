@@ -29,6 +29,8 @@ function git(cwd: string, ...args: string[]): string {
       'user.email=test@example.com',
       '-c',
       'commit.gpgsign=false',
+      '-c',
+      'maintenance.auto=false',
       ...args,
     ],
     { encoding: 'utf8' },

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 
 import { load } from 'js-yaml';
@@ -22,7 +22,7 @@ describe('generating datasets over MCP', () => {
   let dir: string;
   aroundEach((run) => withCacheEnabled(false, run));
   beforeEach(() => {
-    dir = createTempDir();
+    dir = realpathSync.native(createTempDir());
     const restore = mockProcessEnv({
       ANTHROPIC_API_KEY: 'anthropic-key',
       OPENAI_API_KEY: 'openai-key',

@@ -177,8 +177,17 @@ it('creates the watched file and delivers the scoped ID after a filesystem chang
   });
   try {
     expect(text()).toBe(now);
-    update(alpha);
-    await vi.waitFor(() => expect(seen).toBe(alpha), { timeout: 5000 });
+    // Some platforms register the watcher on a later event loop turn. Space writes
+    // beyond the debounce window so a delivered event can reach the callback.
+    await vi.waitFor(
+      () => {
+        if (seen === undefined) {
+          update(alpha);
+        }
+        expect(seen).toBe(alpha);
+      },
+      { interval: 500, timeout: 5000 },
+    );
   } finally {
     watcher.close();
   }
