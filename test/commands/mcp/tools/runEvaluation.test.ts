@@ -6,8 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../../../src/cliState';
 import * as resultFormatter from '../../../../src/commands/mcp/lib/resultFormatter';
 import { AnthropicMessagesProvider } from '../../../../src/providers/anthropic/messages';
-import type { AtomicTestCase } from '../../../../src/types/index';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+
+import type { AtomicTestCase } from '../../../../src/types/index';
 
 vi.mock('../../../../src/telemetry', () => ({
   default: { record: vi.fn() },
