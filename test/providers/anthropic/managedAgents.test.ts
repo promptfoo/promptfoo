@@ -208,10 +208,11 @@ describe('AnthropicManagedAgentsProvider', () => {
     expect(calls[0].body).toEqual(agent);
     expect(calls[1].body).toEqual(environment);
     expect(calls[2].body).toEqual({ agent: 'agent_new', environment_id: 'env_new' });
-    expect(routes().slice(-3)).toEqual([
-      `GET /v1/sessions/${SESSION}`,
+    expect(routes().slice(-4)).toEqual([
+      `POST /v1/sessions/${SESSION}/archive`,
       'POST /v1/agents/agent_new/archive',
       'POST /v1/environments/env_new/archive',
+      `GET /v1/sessions/${SESSION}`,
     ]);
     expect(response.metadata).toMatchObject({ agentId: 'agent_new', environmentId: 'env_new' });
   });
@@ -591,6 +592,26 @@ describe('AnthropicManagedAgentsProvider', () => {
     expect(response.error).toBeUndefined();
     expect(response.tokenUsage).toBeUndefined();
     expect(response.metadata?.usageError).toContain('HTTP 500');
+  });
+
+  it('archives created definitions even when the usage read stalls', async () => {
+    const { provider, routes } = setup(
+      { agent: { name: 'n', model: 'm' }, environment: { name: 'e' }, cleanupTimeoutMs: 200 },
+      undefined,
+      { [`GET /v1/sessions/${SESSION}`]: () => new Promise<Response>(() => {}) },
+    );
+
+    const response = await provider.callApi('prompt');
+
+    expect(response.output).toBe('answer');
+    expect(response.error).toBeUndefined();
+    expect(response.metadata?.usageError).toBeDefined();
+    expect(routes()).toEqual(
+      expect.arrayContaining([
+        'POST /v1/agents/agent_new/archive',
+        'POST /v1/environments/env_new/archive',
+      ]),
+    );
   });
 
   it('retains a successful session and its definitions on request', async () => {

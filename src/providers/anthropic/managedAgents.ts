@@ -509,12 +509,6 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
           : await attempt(`session ${sessionId}`, () =>
               this.archiveSession(sessionId, Boolean(response.error), options),
             );
-      // Totals read after the session stopped include what it used while being interrupted.
-      try {
-        applyUsage(response, (await beta.sessions.retrieve(sessionId, {}, options)).usage);
-      } catch (error) {
-        metadata.usageError = this.redact(describeError(error));
-      }
     }
     // Definitions are kept while their session is, so it can still be inspected.
     if (metadata.sessionArchived !== false) {
@@ -525,6 +519,15 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
         await attempt(`environment ${environmentId}`, () =>
           beta.environments.archive(environmentId, {}, options),
         );
+      }
+    }
+    // Totals read after the session stopped include what it used while being interrupted.
+    // The read comes last, so a slow one cannot use up the deadline archival needs.
+    if (sessionId) {
+      try {
+        applyUsage(response, (await beta.sessions.retrieve(sessionId, {}, options)).usage);
+      } catch (error) {
+        metadata.usageError = this.redact(describeError(error));
       }
     }
     if (errors.length > 0) {
