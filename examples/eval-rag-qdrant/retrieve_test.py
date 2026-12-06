@@ -32,6 +32,11 @@ class RetrieveTest(unittest.TestCase):
 
         self.assertEqual([h["source"] for h in hits], ["setup#Guest network"])
 
+    def test_hybrid_top_k_above_ten_returns_every_section(self):
+        hits = retrieve.retrieve("router", mode="hybrid", top_k=13)
+
+        self.assertEqual(len(hits), 13)
+
     def test_unknown_mode_is_rejected(self):
         with self.assertRaises(ValueError):
             retrieve.retrieve("E-101", mode="sparse")

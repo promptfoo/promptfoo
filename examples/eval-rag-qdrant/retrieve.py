@@ -54,39 +54,46 @@ def _setup() -> tuple[QdrantClient, TextEmbedding, SparseTextEmbedding]:
     dense = TextEmbedding(DENSE_MODEL)
     sparse = SparseTextEmbedding(SPARSE_MODEL)
 
+    sections = load_sections()
+    texts = [s["text"] for s in sections]
+    dense_vectors = list(dense.embed(texts))
     if not client.collection_exists(COLLECTION):
-        sections = load_sections()
-        texts = [s["text"] for s in sections]
-        dense_vectors = list(dense.embed(texts))
-        client.create_collection(
-            COLLECTION,
-            vectors_config={
-                "dense": models.VectorParams(
-                    size=len(dense_vectors[0]), distance=models.Distance.COSINE
-                )
-            },
-            sparse_vectors_config={
-                "bm25": models.SparseVectorParams(modifier=models.Modifier.IDF)
-            },
-        )
-        client.upsert(
-            COLLECTION,
-            points=[
-                models.PointStruct(
-                    id=i,
-                    vector={
-                        "dense": d.tolist(),
-                        "bm25": models.SparseVector(
-                            indices=s.indices.tolist(), values=s.values.tolist()
-                        ),
-                    },
-                    payload=section,
-                )
-                for i, (section, d, s) in enumerate(
-                    zip(sections, dense_vectors, sparse.embed(texts))
-                )
-            ],
-        )
+        try:
+            client.create_collection(
+                COLLECTION,
+                vectors_config={
+                    "dense": models.VectorParams(
+                        size=len(dense_vectors[0]), distance=models.Distance.COSINE
+                    )
+                },
+                sparse_vectors_config={
+                    "bm25": models.SparseVectorParams(modifier=models.Modifier.IDF)
+                },
+            )
+        except Exception:
+            # Another worker created it first; anything else is a real error.
+            if not client.collection_exists(COLLECTION):
+                raise
+    # Fixed ids make this idempotent, so every worker can upsert and only
+    # starts querying once the whole corpus is in.
+    client.upsert(
+        COLLECTION,
+        points=[
+            models.PointStruct(
+                id=i,
+                vector={
+                    "dense": d.tolist(),
+                    "bm25": models.SparseVector(
+                        indices=s.indices.tolist(), values=s.values.tolist()
+                    ),
+                },
+                payload=section,
+            )
+            for i, (section, d, s) in enumerate(
+                zip(sections, dense_vectors, sparse.embed(texts))
+            )
+        ],
+    )
 
     _state.update(client=client, dense=dense, sparse=sparse)
     return client, dense, sparse
@@ -103,17 +110,18 @@ def retrieve(query: str, mode: str = "hybrid", top_k: int = 2) -> list[dict[str,
         )
     elif mode == "hybrid":
         sparse_query = next(iter(sparse.query_embed(query)))
+        depth = max(10, top_k * 2)
         response = client.query_points(
             COLLECTION,
             prefetch=[
-                models.Prefetch(query=dense_query, using="dense", limit=10),
+                models.Prefetch(query=dense_query, using="dense", limit=depth),
                 models.Prefetch(
                     query=models.SparseVector(
                         indices=sparse_query.indices.tolist(),
                         values=sparse_query.values.tolist(),
                     ),
                     using="bm25",
-                    limit=10,
+                    limit=depth,
                 ),
             ],
             query=models.FusionQuery(fusion=models.Fusion.RRF),
