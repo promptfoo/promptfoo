@@ -92,6 +92,37 @@ function settledLeavesFor(value: VarValue): ReadonlySet<string> {
 }
 
 /**
+ * The settled leaves of one container, expressed relative to the root of the
+ * walk that is visiting it.
+ *
+ * Standings are keyed to the container that holds them, so a value reused under
+ * a new parent — `{ bundle: { data: previousData } }` — has to be re-based to
+ * the path it now sits at. Without that, its settled leaves look like ordinary
+ * text and the payload they hold is loaded as a file.
+ */
+function settledBelow(
+  settled: ReadonlySet<string>,
+  container: VarValue,
+  relPath: LeafPath,
+): ReadonlySet<string> {
+  const own = settledLeavesFor(container);
+  if (own.size === 0) {
+    return settled;
+  }
+  const prefix = `${leafPathKey(relPath)},`;
+  let combined: Set<string> | undefined;
+  for (const relative of own) {
+    const key = `${prefix}${relative}`;
+    if (settled.has(key)) {
+      continue;
+    }
+    combined ??= new Set(settled);
+    combined.add(key);
+  }
+  return combined ?? settled;
+}
+
+/**
  * Resolves `{{ variableName }}` placeholders.
  *
  * Top-level string variables and placeholders nested inside object/array values
@@ -136,10 +167,11 @@ export function resolveVariables(
       // logger.warn(`Variable "${varName}" not found for substitution.`);
       return { value, replaced: false, skippedReference: false };
     }
-    if (settledLeavesFor(variables[varName]).size > 0) {
-      // This container already carries a skipped payload. Stringifying it into
-      // another variable would copy that payload out of its skip boundary, so
-      // the reference is left for Nunjucks and the leaf counts as settled.
+    if (isRuntimeVar(variables[varName]) || settledLeavesFor(variables[varName]).size > 0) {
+      // This is a register or a container that already carries a skipped
+      // payload. Coercing either one to a string would copy model output, or the
+      // payload, out of its opacity, so the reference is left for Nunjucks and
+      // the leaf counts as settled.
       return { value, replaced: false, skippedReference: true };
     }
     // A replacer function keeps `$&`, `$'` and `` $` `` in the value literal.
@@ -228,7 +260,11 @@ export function resolveVariables(
     // Only rebuild when something inside changed, so untouched values keep
     // their identity.
     const outcome: VarValue = replaced ? rebuilt : value;
-    if (skippedReference) {
+    if (replaced || skippedReference) {
+      // A rebuild makes a new object, and the standings are keyed by identity:
+      // they have to move to the copy even when this pass only substituted a
+      // sibling placeholder, or the next render treats the settled payload as
+      // plain text and loads it.
       recordSettledLeaves(outcome, path);
     }
     return { value: outcome, replaced, skippedReference };
@@ -696,6 +732,8 @@ function scanNestedReferences(
     return { files: false, scripts: false };
   }
   seen.add(container);
+  // A container reused under a new parent carries its own standings with it.
+  const view = settledBelow(settled, value, relPath);
   const children: [string | number, VarValue][] = Array.isArray(value)
     ? (value as VarValue[]).map((item, index) => [index, item])
     : Object.entries(value as Record<string, VarValue>)
@@ -703,7 +741,7 @@ function scanNestedReferences(
         .map(([key, item]) => [key, item]);
   const found: NestedScan = { files: false, scripts: false };
   for (const [key, child] of children) {
-    const result = scanNestedReferences(child, settled, [...relPath, key], seen);
+    const result = scanNestedReferences(child, view, [...relPath, key], seen);
     found.files = found.files || result.files;
     found.scripts = found.scripts || result.scripts;
     if (found.files && found.scripts) {
@@ -836,11 +874,13 @@ async function resolveNestedReferences(
     let changed = false;
     const resolved: VarValue[] = [];
     const view = createView(value, publish);
+    // A container reused under a new parent brings its own standings with it.
+    const nested: NestedWalk = { ...walk, settled: settledBelow(walk.settled, value, relPath) };
     for (const [index, item] of array.entries()) {
       const next = await resolveNestedReferences(
         item,
         `${varPath}[${index}]`,
-        walk,
+        nested,
         [...relPath, index],
         active,
         view.child(index),
@@ -865,6 +905,8 @@ async function resolveNestedReferences(
     // `__proto__` key in a JSON/YAML variable survives the rebuild.
     const entries: [string, VarValue][] = [];
     const view = createView(value, publish);
+    // Same as the array branch: standings travel with the container.
+    const nested: NestedWalk = { ...walk, settled: settledBelow(walk.settled, value, relPath) };
     for (const [key, item] of Object.entries(container)) {
       // Conversation history is runtime data and may contain untrusted model
       // output, so it is passed through untouched (see `renderVarsInObject`).
@@ -876,7 +918,7 @@ async function resolveNestedReferences(
       const next = await resolveNestedReferences(
         item,
         `${varPath}.${key}`,
-        walk,
+        nested,
         [...relPath, key],
         active,
         view.child(key),
