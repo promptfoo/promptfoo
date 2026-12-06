@@ -153,7 +153,7 @@ vi.mock('../../src/database/index', async (importOriginal) => {
     insert: vi.fn(() => ({
       values: vi.fn(() => ({
         onConflictDoNothing: vi.fn(() => ({
-          run: vi.fn(),
+          run: vi.fn(async () => ({ rowsAffected: 1 })),
         })),
         run: vi.fn(),
       })),
