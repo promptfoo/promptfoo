@@ -610,6 +610,44 @@ describe('evaluatorHelpers', () => {
       expect(seen).toEqual(['sales']);
     });
 
+    it('should leave a tagged array alone next to a file reference', async () => {
+      const vars = {
+        bundle: {
+          saved: markRuntimeVar(['file://data/secret.txt']),
+          report: 'file://data/report.txt',
+        },
+      };
+
+      vi.spyOn(fs, 'readFileSync').mockReturnValue('report body');
+
+      const renderedPrompt = await renderPrompt(toPrompt('{{ bundle.report }}'), vars, {});
+
+      expect(renderedPrompt).toBe('report body');
+      // The sibling forces the walk; the register inside the same variable must
+      // stay opaque anyway.
+      expect(fs.readFileSync).toHaveBeenCalledTimes(1);
+      expect((vars.bundle as Record<string, VarValue>).saved).toEqual(['file://data/secret.txt']);
+    });
+
+    it('should not load a skipped payload as a file on a later render', async () => {
+      // The iterative red team strategy renders the same variables once per turn.
+      const vars = {
+        payload: 'file://data/secret.txt',
+        data: { attack: '{{ payload }}' },
+      };
+      vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
+
+      const first = await renderPrompt(toPrompt('{{ data.attack }}'), vars, {}, undefined, [
+        'payload',
+      ]);
+      const second = await renderPrompt(toPrompt('{{ data.attack }}'), vars, {}, undefined, [
+        'payload',
+      ]);
+
+      expect(first).toBe('file://data/secret.txt');
+      expect(second).toBe('file://data/secret.txt');
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
     it('should not load or rebuild conversation history nested in a variable', async () => {
       const prompt = toPrompt('{{ history.summary }}');
       const conversation = [{ role: 'assistant', content: 'file://data/ignored.txt' }];
@@ -1149,6 +1187,46 @@ describe('evaluatorHelpers', () => {
       // The injected leaf keeps the literal payload text; its sibling is still
       // resolved instead of the whole container being frozen.
       expect(result.data).toEqual({ attack: '{{ secret }}', text: 'one two' });
+    });
+
+    it('should leave a frozen register untouched', () => {
+      const saved = markRuntimeVar(Object.freeze({ result: '{{ secret }}' }));
+
+      const result = resolveVariables({ secret: 'DO-NOT-INLINE', saved });
+
+      expect(result.saved).toBe(saved);
+      expect((result.saved as Record<string, VarValue>).result).toBe('{{ secret }}');
+    });
+
+    it('should not stringify a container that carries a skipped payload', () => {
+      const variables = {
+        secret: 'DO-NOT-INLINE',
+        payload: '{{ secret }}',
+        data: ['{{ payload }}'],
+        alias: '{{ data }}',
+      };
+
+      const result = resolveVariables(variables, ['payload']);
+
+      // `String(['{{ payload }}'])` would copy the payload out of the array and
+      // past the skip boundary.
+      expect(result.alias).toBe('{{ data }}');
+      expect(result.data).toEqual(['{{ secret }}']);
+    });
+
+    it('should not mistake a dotted key for the path it spells', () => {
+      const variables = {
+        secret: 'DO-NOT-INLINE',
+        name: 'Bob',
+        payload: '{{ secret }}',
+        data: { section: { text: '{{ payload }}' }, 'section.text': '{{ name }}' },
+      };
+
+      const result = resolveVariables(variables, ['payload']);
+
+      // The nested leaf is settled; the sibling whose key merely spells the same
+      // path is not.
+      expect(result.data).toEqual({ section: { text: '{{ secret }}' }, 'section.text': 'Bob' });
     });
 
     it('should not recurse forever on self-referencing variables', () => {
