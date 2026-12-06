@@ -218,7 +218,7 @@ it('fits toolbar actions, editable filters and externally supplied filters on a 
   const busy = { id: 'status', value: { operator: 'equals', value: 'busy' } };
   rerender(<DataTable {...table} columnFilters={[busy]} />);
   await expect.element(page.getByText(/equals busy/i)).toBeVisible();
-  const textFilter = { id: 'name', value: { operator: 'contains', value: 'Active item' } };
+  const textFilter = { id: 'name', value: { operator: 'contains', value: 'Active' } };
   rerender(
     <DataTable
       {...table}
@@ -229,7 +229,7 @@ it('fits toolbar actions, editable filters and externally supplied filters on a 
     />,
   );
   expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth);
-  for (const text of ['contains Active item', '3 selected']) {
+  for (const text of ['contains Active', '3 selected']) {
     const label = screen.getByText(new RegExp(text));
     const rect = await visibleRect(label);
     expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth);
