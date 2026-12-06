@@ -589,8 +589,7 @@ describe.each([false, true])('WatsonX regional cost (chat=%s)', (chat) => {
     vi.mocked(isCacheEnabled).mockReturnValue(true);
     const cache = {
       get: vi.fn(async (key: string) =>
-        key.startsWith('watsonx:v2:') ||
-        (key.startsWith('watsonx:chat:') && !key.startsWith('watsonx:chat:v3:'))
+        !key.startsWith('watsonx:v4:') && !key.startsWith('watsonx:chat:v4:')
           ? JSON.stringify({ output: 'Old response', cost: 0 })
           : null,
       ),

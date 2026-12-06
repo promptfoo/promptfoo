@@ -388,6 +388,7 @@ describe('WatsonXProvider', () => {
           prompt: 5,
           completion: 10,
         },
+        finishReason: 'length',
         cost: undefined,
         cached: undefined,
         logProbs: undefined,
@@ -396,7 +397,7 @@ describe('WatsonXProvider', () => {
       const cacheKey = vi.mocked(cache.set).mock.calls[0][0] as string;
       expect(cacheKey).toMatch(
         new RegExp(
-          `^watsonx:v3:${modelName}:${generateConfigHash(config)}:[a-f0-9]{64}:[a-f0-9]{64}$`,
+          `^watsonx:v4:${modelName}:${generateConfigHash(config)}:[a-f0-9]{64}:[a-f0-9]{64}$`,
         ),
       );
       expect(cacheKey).not.toContain(prompt);
@@ -804,7 +805,7 @@ describe('WatsonXProvider', () => {
       const debugLogs = JSON.stringify(vi.mocked(logger.debug).mock.calls);
       expect(cacheKey).toMatch(
         new RegExp(
-          `^watsonx:v3:${modelName}:${generateConfigHash(config)}:[a-f0-9]{64}:[a-f0-9]{64}$`,
+          `^watsonx:v4:${modelName}:${generateConfigHash(config)}:[a-f0-9]{64}:[a-f0-9]{64}$`,
         ),
       );
       expect(cacheKey).not.toContain(prompt);
@@ -871,6 +872,30 @@ describe('WatsonXProvider', () => {
       expect(response.error).toContain('No results returned from text generation API.');
       expect(response.cost).toBeUndefined();
       expect(cache.set).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['eos_token', 'stop'],
+      ['stop_sequence', 'stop'],
+      ['max_tokens', 'length'],
+      ['token_limit', 'length'],
+      ['time_limit', 'time_limit'],
+      [undefined, undefined],
+    ])('reports stop_reason %s as finishReason %s', async (stopReason, finishReason) => {
+      const { result } = createWatsonGenerationResponse();
+      mockClient({
+        generateText: vi.fn().mockResolvedValue({
+          result: { ...result, results: [{ ...result.results[0], stop_reason: stopReason }] },
+        }),
+      });
+      vi.mocked(isCacheEnabled).mockReturnValue(false);
+
+      const response = await new WatsonXProvider(modelName, { config }).callApi(prompt);
+      expect(response.output).toBe('Test response');
+      expect(response.finishReason).toBe(finishReason);
+      if (!finishReason) {
+        expect(response).not.toHaveProperty('finishReason');
+      }
     });
   });
 
@@ -1604,6 +1629,31 @@ describe('WatsonXChatProvider', () => {
       completion: 8,
       total: 18,
     });
+    expect(response.finishReason).toBe('stop');
+  });
+
+  const toolCalls = [
+    { id: 'call_1', type: 'function', function: { name: 'weather', arguments: '{}' } },
+  ];
+  it.each([
+    { reason: 'length', message: { content: 'Cut off' }, output: 'Cut off' },
+    { reason: 'tool_calls', message: { tool_calls: toolCalls }, output: JSON.stringify(toolCalls) },
+    { reason: null, message: { content: 'In progress' }, output: 'In progress' },
+  ])('returns the chat output with finish_reason $reason', async ({ reason, message, output }) => {
+    mockClient({
+      textChat: vi.fn().mockResolvedValue({
+        result: { choices: [{ message, finish_reason: reason }] },
+      }),
+    });
+    vi.mocked(isCacheEnabled).mockReturnValue(false);
+
+    const response = await new WatsonXChatProvider(modelName, { config }).callApi(prompt);
+    expect(response.output).toBe(output);
+    if (reason) {
+      expect(response.finishReason).toBe(reason);
+    } else {
+      expect(response).not.toHaveProperty('finishReason');
+    }
   });
 
   it('should fall back to user message for plain text', async () => {
@@ -1648,7 +1698,7 @@ describe('WatsonXChatProvider', () => {
     const cacheKey = vi.mocked(cache.set).mock.calls[0][0] as string;
     expect(cacheKey).toMatch(
       new RegExp(
-        `^watsonx:chat:v3:${modelName}:${generateConfigHash(config)}:[a-f0-9]{64}:[a-f0-9]{64}$`,
+        `^watsonx:chat:v4:${modelName}:${generateConfigHash(config)}:[a-f0-9]{64}:[a-f0-9]{64}$`,
       ),
     );
     expect(cacheKey).not.toContain(chatPrompt);

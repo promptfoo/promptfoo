@@ -46,6 +46,7 @@ const cases = [
     model: 'fixture/model',
     create: () => new WatsonXProvider('fixture/model', { config: {} }),
     system: 'ibm.watsonx.ai',
+    finishReason: true,
   },
   {
     name: 'ollama chat',

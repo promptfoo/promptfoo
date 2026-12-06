@@ -41,6 +41,20 @@ describe('normalizeFinishReason', () => {
     });
   });
 
+  describe('IBM watsonx.ai mappings', () => {
+    it('should normalize text generation stop reasons to standard values', () => {
+      expect(normalizeFinishReason('eos_token')).toBe('stop');
+      expect(normalizeFinishReason('token_limit')).toBe('length');
+      expect(normalizeFinishReason('max_tokens')).toBe('length');
+      expect(normalizeFinishReason('stop_sequence')).toBe('stop');
+    });
+
+    it('should preserve other stop reasons as-is', () => {
+      expect(normalizeFinishReason('time_limit')).toBe('time_limit');
+      expect(normalizeFinishReason('cancelled')).toBe('cancelled');
+    });
+  });
+
   describe('case normalization', () => {
     it('should handle uppercase input', () => {
       expect(normalizeFinishReason('STOP')).toBe('stop');
