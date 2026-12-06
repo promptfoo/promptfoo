@@ -1,0 +1,550 @@
+import { describe, expect, it } from 'vitest';
+import { AssertionsResult } from '../../../src/assertions/assertionsResult';
+import {
+  calculateGraderCalibration,
+  GraderCalibrationCalculator,
+} from '../../../src/util/eval/graderCalibration';
+
+import type { GradingResult } from '../../../src/types/index';
+
+interface TestComponent {
+  assertion?: { type: string; value?: string };
+  metadata?: { classification?: Record<string, number>; renderedAssertionValue?: string };
+  componentResults?: TestComponent[];
+}
+
+function classifierComponent(
+  expected: string | undefined,
+  classification: Record<string, number> | undefined,
+  type: 'classifier' | 'not-classifier' = 'classifier',
+): TestComponent {
+  return {
+    assertion: { type, ...(expected !== undefined && { value: expected }) },
+    ...(classification !== undefined && { metadata: { classification } }),
+  };
+}
+
+function resultWith(components: TestComponent[]) {
+  return { gradingResult: { componentResults: components } };
+}
+
+// Fixture computed by hand. Per item: predicted = argmax of the distribution,
+// Brier = sum over the distribution's labels (plus the expected label when
+// absent) of (p - o)^2 with o = 1 for the expected label.
+//   1. expected cat, {cat: 0.8, dog: 0.2}        -> cat,  conf 0.8, correct, Brier 0.04 + 0.04 = 0.08
+//   2. expected dog, {cat: 0.6, dog: 0.4}        -> cat,  conf 0.6, wrong,   Brier 0.36 + 0.36 = 0.72
+//   3. expected dog, {dog: 0.9, cat: 0.1}        -> dog,  conf 0.9, correct, Brier 0.01 + 0.01 = 0.02
+//   4. expected bird, {cat: 0.5, dog: 0.3, bird: 0.2} -> cat, conf 0.5, wrong,
+//      Brier 0.25 + 0.09 + 0.64 = 0.98
+// Mean Brier = (0.08 + 0.72 + 0.02 + 0.98) / 4 = 0.45. Accuracy = 2 / 4 = 0.5.
+// ECE (10 bins): bin 5 {conf 0.5, wrong} -> (1/4) * 0.5 = 0.125;
+// bin 6 {conf 0.6, wrong} -> (1/4) * 0.6 = 0.15; bin 8 {conf 0.8, correct}
+// -> (1/4) * 0.2 = 0.05; bin 9 {conf 0.9, correct} -> (1/4) * 0.1 = 0.025.
+// ECE = 0.125 + 0.15 + 0.05 + 0.025 = 0.35.
+const FIXTURE_RESULTS = [
+  resultWith([classifierComponent('cat', { cat: 0.8, dog: 0.2 })]),
+  resultWith([classifierComponent('dog', { cat: 0.6, dog: 0.4 })]),
+  // Item 3 nested inside a wrapper component (assert-set shape) to prove the
+  // walk reaches nested component results.
+  {
+    gradingResult: {
+      componentResults: [
+        { componentResults: [classifierComponent('dog', { dog: 0.9, cat: 0.1 })] },
+      ],
+    },
+  },
+  resultWith([classifierComponent('bird', { cat: 0.5, dog: 0.3, bird: 0.2 })]),
+];
+
+describe('calculateGraderCalibration', () => {
+  it('returns undefined when there are no results or no classifier assertions', () => {
+    expect(calculateGraderCalibration([])).toBeUndefined();
+    expect(calculateGraderCalibration([{}])).toBeUndefined();
+    expect(calculateGraderCalibration([{ gradingResult: null }])).toBeUndefined();
+    expect(
+      calculateGraderCalibration([
+        { gradingResult: { componentResults: [{ assertion: { type: 'equals', value: 'x' } }] } },
+      ]),
+    ).toBeUndefined();
+  });
+
+  it('computes the confusion matrix, per-class stats, Brier score, and ECE by hand', () => {
+    const summary = calculateGraderCalibration(FIXTURE_RESULTS);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(4);
+    expect(summary!.excludedAssertions).toBe(0);
+    expect(summary!.labels).toEqual(['bird', 'cat', 'dog']);
+    expect(summary!.confusionMatrix).toEqual({
+      bird: { bird: 0, cat: 1, dog: 0 },
+      cat: { bird: 0, cat: 1, dog: 0 },
+      dog: { bird: 0, cat: 1, dog: 1 },
+    });
+    expect(summary!.accuracy).toBeCloseTo(0.5);
+    expect(summary!.brierScore).toBeCloseTo(0.45);
+    expect(summary!.expectedCalibrationError).toBeCloseTo(0.35);
+
+    const byLabel = Object.fromEntries(summary!.perClass.map((stats) => [stats.label, stats]));
+    // bird: never predicted, so precision (and F1) are undefined; recall 0 / 1.
+    expect(byLabel.bird).toEqual({
+      label: 'bird',
+      support: 1,
+      predicted: 0,
+      truePositives: 0,
+      recall: 0,
+    });
+    // cat: precision 1 / 3, recall 1 / 1, F1 = 2 * (1/3) / (4/3) = 0.5.
+    expect(byLabel.cat.support).toBe(1);
+    expect(byLabel.cat.predicted).toBe(3);
+    expect(byLabel.cat.truePositives).toBe(1);
+    expect(byLabel.cat.precision).toBeCloseTo(1 / 3);
+    expect(byLabel.cat.recall).toBeCloseTo(1);
+    expect(byLabel.cat.f1).toBeCloseTo(0.5);
+    // dog: precision 1 / 1, recall 1 / 2, F1 = 2 * 0.5 / 1.5 = 2 / 3.
+    expect(byLabel.dog.support).toBe(2);
+    expect(byLabel.dog.predicted).toBe(1);
+    expect(byLabel.dog.truePositives).toBe(1);
+    expect(byLabel.dog.precision).toBeCloseTo(1);
+    expect(byLabel.dog.recall).toBeCloseTo(0.5);
+    expect(byLabel.dog.f1).toBeCloseTo(2 / 3);
+
+    expect(summary!.bins).toHaveLength(10);
+    expect(summary!.bins[5]).toEqual({
+      index: 5,
+      lower: 0.5,
+      upper: 0.6,
+      count: 1,
+      meanConfidence: 0.5,
+      accuracy: 0,
+    });
+    expect(summary!.bins[9]).toEqual({
+      index: 9,
+      lower: 0.9,
+      upper: 1,
+      count: 1,
+      meanConfidence: 0.9,
+      accuracy: 1,
+    });
+    expect(summary!.bins[0]).toEqual({ index: 0, lower: 0, upper: 0.1, count: 0 });
+  });
+
+  it('counts classifier assertions it cannot score as excluded', () => {
+    const summary = calculateGraderCalibration([
+      resultWith([
+        classifierComponent('cat', { cat: 0.8, dog: 0.2 }),
+        // Inverse: the retained distribution is over the original class.
+        classifierComponent('cat', { cat: 0.9, dog: 0.1 }, 'not-classifier'),
+        // No retained distribution (result graded before retention, or grader failure).
+        classifierComponent('cat', undefined),
+        { assertion: { type: 'classifier', value: 'cat' }, metadata: {} },
+        // Distribution with a score outside [0, 1] is not a probability.
+        classifierComponent('cat', { cat: 1.2, dog: 0.1 }),
+        // No expected class: matches any classification, so no expected label.
+        classifierComponent(undefined, { cat: 0.7, dog: 0.3 }),
+      ]),
+    ]);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(1);
+    expect(summary!.excludedAssertions).toBe(5);
+  });
+
+  it('uses the rendered assertion value as the expected class when present', () => {
+    const summary = calculateGraderCalibration([
+      {
+        gradingResult: {
+          componentResults: [
+            {
+              assertion: { type: 'classifier', value: '{{label}}' },
+              metadata: {
+                classification: { cat: 0.7, dog: 0.3 },
+                renderedAssertionValue: 'cat',
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(1);
+    // Labels are the union of expected and predicted labels; 'dog' is
+    // neither here, so it does not appear.
+    expect(summary!.labels).toEqual(['cat']);
+    expect(summary!.accuracy).toBeCloseTo(1);
+    // Brier = (0.7 - 1)^2 + (0.3 - 0)^2 = 0.18. ECE: one item at conf 0.7 in
+    // bin 7, correct -> |1 - 0.7| = 0.3.
+    expect(summary!.brierScore).toBeCloseTo(0.18);
+    expect(summary!.expectedCalibrationError).toBeCloseTo(0.3);
+    expect(summary!.bins[7].count).toBe(1);
+  });
+
+  it('scores a classifier nested in an assert-set exactly once', async () => {
+    // AssertionsResult.testResult() flattens nested component results, so the
+    // parent's component list holds both the assert-set node (whose own
+    // componentResults are the original children) and a shallow copy of each
+    // child. Both occurrences carry the same assertion and metadata, so the
+    // calculator must score only one of them: one correct nested classifier
+    // plus one incorrect top-level classifier is 1 / 2 accurate, not 2 / 3.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+
+    const set = new AssertionsResult({
+      parentAssertionSet: {
+        index: 0,
+        assertionSet: {
+          type: 'assert-set',
+          assert: [{ type: 'classifier', value: 'cat' }],
+        },
+      },
+    });
+    set.addResult({
+      index: 0,
+      result: classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1),
+    });
+    const setResult = await set.testResult();
+
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: setResult });
+    parent.addResult({
+      index: 1,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const parentResult = await parent.testResult();
+
+    const summary = calculateGraderCalibration([{ gradingResult: parentResult }]);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(2);
+    expect(summary!.excludedAssertions).toBe(0);
+    expect(summary!.accuracy).toBeCloseTo(0.5);
+    // The nested classifier is correct and the top-level one is wrong:
+    // Brier = (0.08 + 0.72) / 2 = 0.4.
+    expect(summary!.brierScore).toBeCloseTo(0.4);
+  });
+
+  it('scores a classifier inside a flattened component group exactly once', async () => {
+    // A custom grader can return a nested component group holding the
+    // classifier. testResult() flattens that group the same way it
+    // flattens an assert-set child: the parent list holds the grader
+    // result and a shallow copy of the group, and the copy still carries
+    // the classifier child. The copy of the group is a duplicate
+    // occurrence, not a second evaluation: one correct nested classifier
+    // plus one incorrect top-level classifier is 1 / 2 accurate, not
+    // 2 / 3. In memory the shared child reference hides the double
+    // count, so the persisted shape (a JSON round trip) is the case
+    // that proves it.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+
+    const graderResult: GradingResult = {
+      pass: true,
+      score: 1,
+      reason: 'grader ok',
+      assertion: { type: 'javascript', value: 'return { pass: true };' },
+      componentResults: [
+        {
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1)],
+        },
+      ],
+    };
+
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: graderResult });
+    parent.addResult({
+      index: 1,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const parentResult = await parent.testResult();
+
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+      // Brier = (0.08 + 0.72) / 2 = 0.4.
+      expect(summary!.brierScore).toBeCloseTo(0.4);
+    }
+  });
+
+  it('keeps tied distributions with different key order as separate occurrences', async () => {
+    // Ties break on the distribution's key order, so two classifiers
+    // whose distributions hold the same scores in a different order can
+    // predict different labels. A standalone classifier that precedes an
+    // assert-set child must not be consumed as the child's flattened
+    // copy when their occurrence keys differ only by that order: the
+    // standalone predicts dog (wrong, expected cat) while the set child
+    // predicts cat (correct), so the summary is 1 / 2 accurate, not 1.
+    // Both grading results carry the fields the classifier matcher
+    // actually produces (src/matchers/classification.ts): the score is
+    // the expected class's probability, 0.5 for each, so both pass with
+    // the same reason, and only the distribution's key order differs.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+    ): GradingResult {
+      return {
+        pass: true,
+        score: 0.5,
+        reason: `Classification ${expected} has score 0.50 >= 0.5`,
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+
+    const set = new AssertionsResult({
+      parentAssertionSet: {
+        index: 0,
+        assertionSet: {
+          type: 'assert-set',
+          assert: [{ type: 'classifier', value: 'cat' }],
+        },
+      },
+    });
+    set.addResult({
+      index: 0,
+      result: classifierResult('cat', { cat: 0.5, dog: 0.5 }),
+    });
+    const setResult = await set.testResult();
+
+    const parent = new AssertionsResult({});
+    parent.addResult({
+      index: 0,
+      result: classifierResult('cat', { dog: 0.5, cat: 0.5 }),
+    });
+    parent.addResult({ index: 1, result: setResult });
+    const parentResult = await parent.testResult();
+
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+      // Each tied distribution scores Brier 0.5:
+      // (0.5 - 1)^2 + (0.5 - 0)^2 for the correct one, and the mirror
+      // image for the wrong one.
+      expect(summary!.brierScore).toBeCloseTo(0.5);
+    }
+  });
+
+  it('scores two separate identical classifier assertions as two', () => {
+    // Two assertion positions in one test case can carry the same
+    // classifier, and a deterministic provider returns the same grading
+    // result for each. They are two evaluations, not one: with a third,
+    // different classifier the summary is 3 scored assertions and
+    // accuracy 2 / 3. Only the flattened copies testResult() emits next
+    // to a nested result are duplicate occurrences.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+
+    const gradingResult = {
+      componentResults: [
+        classifierResult('cat', { cat: 0.9, dog: 0.1 }, true, 1),
+        classifierResult('cat', { cat: 0.9, dog: 0.1 }, true, 1),
+        classifierResult('cat', { cat: 0.2, dog: 0.8 }, false, 0),
+      ],
+    };
+    // The multiplicity survives a JSON round trip: persisted results hold
+    // no shared references the calculator could lean on.
+    for (const candidate of [gradingResult, JSON.parse(JSON.stringify(gradingResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(3);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      // Brier = (0.02 + 0.02 + 1.28) / 3 = 0.44.
+      expect(summary!.brierScore).toBeCloseTo(0.44);
+    }
+  });
+
+  it('scores a standalone classifier that matches an assert-set child alongside the set', async () => {
+    // The flattened copy of the set child is skipped, but a separate
+    // top-level assertion with the same content is a genuine second
+    // evaluation: the child counts once inside the set and the standalone
+    // counts once more.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+
+    const set = new AssertionsResult({
+      parentAssertionSet: {
+        index: 0,
+        assertionSet: {
+          type: 'assert-set',
+          assert: [{ type: 'classifier', value: 'cat' }],
+        },
+      },
+    });
+    set.addResult({
+      index: 0,
+      result: classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1),
+    });
+    const setResult = await set.testResult();
+
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: setResult });
+    parent.addResult({
+      index: 1,
+      result: classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1),
+    });
+    const parentResult = await parent.testResult();
+
+    const summary = calculateGraderCalibration([{ gradingResult: parentResult }]);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(2);
+    expect(summary!.excludedAssertions).toBe(0);
+    expect(summary!.accuracy).toBeCloseTo(1);
+  });
+
+  it('excludes an explicitly empty rendered label instead of scoring the template', () => {
+    const summary = calculateGraderCalibration([
+      {
+        gradingResult: {
+          componentResults: [
+            classifierComponent('cat', { cat: 0.8, dog: 0.2 }),
+            // The template rendered to nothing: there is no expected class,
+            // so this assertion is excluded rather than scored against the
+            // literal template text '{{label}}'.
+            {
+              assertion: { type: 'classifier', value: '{{label}}' },
+              metadata: {
+                classification: { cat: 0.7, dog: 0.3 },
+                renderedAssertionValue: '',
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(1);
+    expect(summary!.excludedAssertions).toBe(1);
+    // Labels are the union of expected and predicted labels; 'dog' is
+    // neither here, so it does not appear.
+    expect(summary!.labels).toEqual(['cat']);
+    expect(summary!.labels).not.toContain('{{label}}');
+    expect(summary!.accuracy).toBeCloseTo(1);
+  });
+
+  it('puts a confidence of exactly 1.0 in the final bin and charges an absent expected label in Brier', () => {
+    const summary = calculateGraderCalibration([
+      resultWith([classifierComponent('fish', { cat: 1.0 })]),
+    ]);
+    expect(summary).toBeDefined();
+    expect(summary!.accuracy).toBeCloseTo(0);
+    // Brier = (1 - 0)^2 for cat + (0 - 1)^2 for the absent expected label = 2.
+    expect(summary!.brierScore).toBeCloseTo(2);
+    expect(summary!.expectedCalibrationError).toBeCloseTo(1);
+    expect(summary!.bins[9].count).toBe(1);
+    expect(summary!.confusionMatrix).toEqual({
+      cat: { cat: 0, fish: 0 },
+      fish: { cat: 1, fish: 0 },
+    });
+  });
+
+  it('accumulates across results with the calculator class', () => {
+    const calculator = new GraderCalibrationCalculator();
+    for (const result of FIXTURE_RESULTS) {
+      calculator.addResult(result);
+    }
+    const summary = calculator.getSummary();
+    expect(summary!.scoredAssertions).toBe(4);
+    expect(summary!.brierScore).toBeCloseTo(0.45);
+    expect(summary!.expectedCalibrationError).toBeCloseTo(0.35);
+  });
+
+  it('excludes distributions whose scores do not sum to 1 within tolerance', () => {
+    const summary = calculateGraderCalibration([
+      resultWith([
+        classifierComponent('cat', { cat: 0.8, dog: 0.2 }),
+        // Per label sigmoid scores from a multi label model: every score
+        // is inside [0, 1], but the map is not a probability
+        // distribution.
+        classifierComponent('dog', { cat: 0.9, dog: 0.85 }),
+        // The shape the repo's matcher test stub emits: sum 1.1.
+        classifierComponent('classA', { classA: 0.6, classB: 0.5 }),
+        // A partial map: sum 0.5.
+        classifierComponent('cat', { cat: 0.3, dog: 0.2 }),
+        // Just outside the tolerance: sum 1.02.
+        classifierComponent('cat', { cat: 0.51, dog: 0.51 }),
+        // Inside the tolerance the repo's decision providers apply
+        // (0.01): scored.
+        classifierComponent('dog', { cat: 0.495, dog: 0.5 }),
+      ]),
+    ]);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(2);
+    expect(summary!.excludedAssertions).toBe(4);
+  });
+
+  it('keeps a __proto__ label in the confusion matrix', () => {
+    // Stored results arrive through JSON, where "__proto__" is an own
+    // key; build the distributions with JSON.parse, as persistence
+    // does.
+    const asExpected = JSON.parse('{"__proto__":0.6,"cat":0.4}') as Record<string, number>;
+    const asPredicted = JSON.parse('{"__proto__":0.7,"cat":0.3}') as Record<string, number>;
+    const summary = calculateGraderCalibration([
+      resultWith([classifierComponent('__proto__', asExpected)]),
+      resultWith([classifierComponent('cat', asPredicted)]),
+    ]);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(2);
+    expect(summary!.labels).toEqual(['__proto__', 'cat']);
+    const expectedMatrix = {
+      ['__proto__']: { ['__proto__']: 1, cat: 0 },
+      cat: { ['__proto__']: 1, cat: 0 },
+    };
+    expect(summary!.confusionMatrix).toEqual(expectedMatrix);
+    // The matrix survives the JSON round trip the summary itself takes.
+    expect(JSON.parse(JSON.stringify(summary!.confusionMatrix))).toEqual(expectedMatrix);
+    expect(summary!.accuracy).toBeCloseTo(0.5);
+  });
+});
