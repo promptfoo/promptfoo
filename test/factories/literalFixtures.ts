@@ -133,19 +133,6 @@ export const createSingleAssertionTest = <TType extends string>(type: TType, val
   assert: [createStringAssertion(type, value)],
 });
 
-export const createVideoRequest = (
-  provider = 'azure',
-  prompt = 'A cat playing piano',
-  model = 'sora',
-  seconds = 5,
-) => ({
-  provider,
-  prompt,
-  model,
-  size: '1280x720',
-  seconds,
-});
-
 export const createTypeConfig = <TType extends string>(type: TType) => ({
   type,
 });
