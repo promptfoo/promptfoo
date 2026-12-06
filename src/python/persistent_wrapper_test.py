@@ -1,4 +1,5 @@
 import asyncio
+import importlib.util
 import io
 import json
 import os
@@ -10,6 +11,18 @@ from unittest.mock import MagicMock, patch
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from python import persistent_wrapper
+
+NUMPY_INSTALLED = importlib.util.find_spec("numpy") is not None
+
+
+class NumpyLikeValue:
+    """Stands in for a NumPy scalar or array: not JSON serializable, but has tolist()."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def tolist(self):
+        return self.value
 
 
 class TestCallMethod(unittest.TestCase):
@@ -350,6 +363,49 @@ class TestTracedCall(unittest.TestCase):
         self.assertNotIn("gen_ai.request.model", attribute_names)
         self.assertNotIn("gen_ai.usage.total_tokens", attribute_names)
 
+    def test_numpy_like_output_is_recorded_once(self) -> None:
+        span = MagicMock()
+        tracer = MagicMock()
+        tracer.start_as_current_span.return_value.__enter__.return_value = span
+        provider = MagicMock(
+            return_value={
+                "output": {"label": "positive", "score": NumpyLikeValue(0.75)}
+            }
+        )
+
+        propagate_module = ModuleType("opentelemetry.propagate")
+        propagate_module.extract = MagicMock(return_value=object())
+        trace_module = ModuleType("opentelemetry.trace")
+        trace_module.SpanKind = SimpleNamespace(CLIENT="client")
+        trace_module.Status = MagicMock()
+        trace_module.StatusCode = SimpleNamespace(OK="ok", ERROR="error")
+
+        with patch.dict(
+            sys.modules,
+            {
+                "opentelemetry.propagate": propagate_module,
+                "opentelemetry.trace": trace_module,
+            },
+        ):
+            with patch.object(persistent_wrapper, "_tracer", tracer):
+                with patch.object(persistent_wrapper, "_tracing_enabled", True):
+                    persistent_wrapper._traced_call(
+                        provider,
+                        [
+                            "prompt",
+                            {},
+                            {
+                                "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+                            },
+                        ],
+                        "call_api",
+                    )
+
+        provider.assert_called_once()
+        span.set_attribute.assert_any_call(
+            "promptfoo.response.body", '{"label": "positive", "score": 0.75}'
+        )
+
 
 class TestMain(unittest.TestCase):
     """Tests for main function."""
@@ -577,6 +633,61 @@ class TestHandleCall(unittest.TestCase):
         self.assertIn("not JSON serializable", response["error"])
         self.assertIn(response["error"], response["traceback"])
         self.assertIn(response["error"], stderr.getvalue())
+
+    def _call_and_read_response(self, func):
+        self.mock_module.test_func = func
+        with open(self.request_file, "w") as f:
+            json.dump([], f)
+        with patch("sys.stdout", new_callable=io.StringIO):
+            persistent_wrapper.handle_call(
+                f"CALL|{self.request_file}|{self.response_file}",
+                self.mock_module,
+                "test_func",
+            )
+        with open(self.response_file) as f:
+            return json.load(f)
+
+    def test_numpy_like_values_are_written_as_json(self) -> None:
+        response = self._call_and_read_response(
+            lambda: {
+                "output": "positive",
+                "tokenUsage": {"total": NumpyLikeValue(5)},
+                "metadata": {"probs": NumpyLikeValue([0.25, 0.75])},
+            }
+        )
+        self.assertEqual(
+            response,
+            {
+                "type": "result",
+                "data": {
+                    "output": "positive",
+                    "tokenUsage": {"total": 5},
+                    "metadata": {"probs": [0.25, 0.75]},
+                },
+            },
+        )
+
+    @unittest.skipUnless(NUMPY_INSTALLED, "numpy is not installed")
+    def test_numpy_values_are_written_as_json(self) -> None:
+        import numpy as np
+
+        response = self._call_and_read_response(
+            lambda: {
+                "pass": np.bool_(True),
+                "score": np.float32(0.25),
+                "tokenUsage": {"total": np.int64(5)},
+                "metadata": {"probs": np.array([0.25, 0.75], dtype=np.float32)},
+            }
+        )
+        self.assertEqual(
+            response["data"],
+            {
+                "pass": True,
+                "score": 0.25,
+                "tokenUsage": {"total": 5},
+                "metadata": {"probs": [0.25, 0.75]},
+            },
+        )
 
     def test_invalid_format_writes_error(self) -> None:
         """Tests that invalid command format reports the error without emitting a bogus DONE marker."""

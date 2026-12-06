@@ -1,10 +1,17 @@
+import importlib.util
+import io
+import json
 import os
+import runpy
 import sys
+import tempfile
 import unittest
 from unittest.mock import MagicMock, mock_open, patch
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from python import wrapper
+
+NUMPY_INSTALLED = importlib.util.find_spec("numpy") is not None
 
 
 class TestWrapper(unittest.TestCase):
@@ -104,6 +111,65 @@ class TestClass:
                 script_path, "TestClass.test_classmethod", 4, 1
             )
             self.assertEqual(result, 3)
+
+    def _run_wrapper_main(self, script_content: str) -> dict:
+        """Runs wrapper.py as a script on a grader that returns script_content's result."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            script_path = os.path.join(temp_dir, "grader.py")
+            args_path = os.path.join(temp_dir, "args.json")
+            output_path = os.path.join(temp_dir, "output.json")
+            with open(script_path, "w", encoding="utf-8") as f:
+                f.write(script_content)
+            with open(args_path, "w", encoding="utf-8") as f:
+                json.dump(["positive", {"vars": {}}], f)
+            argv = ["wrapper.py", script_path, "get_assert", args_path, output_path]
+            # The wrapper puts the script's folder on sys.path; restore it afterwards.
+            with (
+                patch.object(sys, "argv", argv),
+                patch.object(sys, "path", list(sys.path)),
+                patch("sys.stdout", new=io.StringIO()),
+            ):
+                runpy.run_path(wrapper.__file__, run_name="__main__")
+            with open(output_path, encoding="utf-8") as f:
+                return json.load(f)
+
+    def test_main_writes_numpy_like_values_as_json(self) -> None:
+        """A grader may return NumPy scalars, which are not JSON serializable but have tolist()."""
+        output = self._run_wrapper_main(
+            """
+class NumpyLikeValue:
+    def __init__(self, value):
+        self.value = value
+
+    def tolist(self):
+        return self.value
+
+
+def get_assert(output, context):
+    return {"pass": NumpyLikeValue(True), "score": NumpyLikeValue(0.25), "reason": "ok"}
+"""
+        )
+        self.assertEqual(
+            output,
+            {
+                "type": "final_result",
+                "data": {"pass": True, "score": 0.25, "reason": "ok"},
+            },
+        )
+
+    @unittest.skipUnless(NUMPY_INSTALLED, "numpy is not installed")
+    def test_main_writes_numpy_values_as_json(self) -> None:
+        output = self._run_wrapper_main(
+            """
+import numpy as np
+
+
+def get_assert(output, context):
+    hit = (np.array(["positive"]) == output).all()
+    return {"pass": hit, "score": np.float32(hit), "reason": "ok"}
+"""
+        )
+        self.assertEqual(output["data"], {"pass": True, "score": 1.0, "reason": "ok"})
 
 
 if __name__ == "__main__":
