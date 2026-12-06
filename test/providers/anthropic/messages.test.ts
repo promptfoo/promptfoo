@@ -1,7 +1,5 @@
 import path from 'node:path';
 
-import { APIError } from '@anthropic-ai/sdk';
-import dedent from 'dedent';
 import { satisfies } from 'semver';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -12,16 +10,22 @@ import {
   withCacheNamespace,
 } from '../../../src/cache';
 import cliState from '../../../src/cliState';
+import { getEnvOverridesProvider, setEnvOverridesProvider } from '../../../src/envOverrides';
 import logger from '../../../src/logger';
+import * as oauth from '../../../src/providers/anthropic/claudeCodeAuth';
+import { AnthropicCompletionProvider } from '../../../src/providers/anthropic/completion';
 import { hashAnthropicCacheValue } from '../../../src/providers/anthropic/generic';
 import { AnthropicMessagesProvider } from '../../../src/providers/anthropic/messages';
+import { loadApiProvider } from '../../../src/providers/index';
 import { MCPClient } from '../../../src/providers/mcp/client';
 import { providerRegistry } from '../../../src/providers/providerRegistry';
-import { createMcpServerOptions, createTypeConfig } from '../../factories/literalFixtures';
+import { checkProviderApiKeys } from '../../../src/util/provider';
+import { createMcpServerOptions } from '../../factories/literalFixtures';
 import { mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 import { message, streamed, textResponse, type WireMessage } from './wireMessage';
 import type Anthropic from '@anthropic-ai/sdk';
+import type { ClientOptions } from '@anthropic-ai/sdk';
 import type { Mocked } from 'vitest';
 
 import type { AnthropicMessageOptions } from '../../../src/providers/anthropic/types';
@@ -61,17 +65,6 @@ const createAnswerOutputFormat = () => ({
   },
 });
 
-const createFinalAnswerText = () => ({
-  type: 'text' as const,
-  text: 'Final answer',
-});
-
-const createAdaptiveThinkingOptions = () => ({
-  config: {
-    thinking: createTypeConfig('adaptive'),
-  },
-});
-
 const createWeatherToolUse = () => ({
   type: 'tool_use' as const,
   id: 'toolu_weather',
@@ -79,19 +72,8 @@ const createWeatherToolUse = () => ({
   input: { location: 'San Francisco' },
 });
 
-const createUserMetadataOptions = () => ({
-  config: {
-    metadata: { user_id: 'user-123' },
-  },
-});
-
 const createOptionalApiKeyOptions = () => ({
   config: { apiKeyRequired: false },
-});
-
-const createEnabledThinkingConfig = () => ({
-  type: 'enabled' as const,
-  budget_tokens: 2048,
 });
 
 const mcpMocks = vi.hoisted(() => {
@@ -167,21 +149,6 @@ const createMcpOptions = () => ({
   config: {
     mcp: createMcpServerOptions(),
   },
-});
-
-const createMockWeatherToolResponse = () => ({
-  content: [
-    {
-      type: 'text',
-      text: '<thinking>I need to use the get_weather, and the user wants SF, which is likely San Francisco, CA.</thinking>',
-    },
-    {
-      type: 'tool_use',
-      id: 'toolu_01A09q90qw90lq917835lq9',
-      name: 'get_weather',
-      input: { location: 'San Francisco, CA', unit: 'celsius' },
-    },
-  ],
 });
 
 const http = mockHttp('ANTHROPIC_');
@@ -306,7 +273,6 @@ describe('AnthropicMessagesProvider', () => {
 
   afterEach(async () => {
     await providerRegistry.shutdownAll();
-    vi.restoreAllMocks();
     enableCache();
     vi.clearAllMocks();
     await clearCache();
@@ -314,15 +280,12 @@ describe('AnthropicMessagesProvider', () => {
     mcpMocks.instances.length = 0;
   });
 
-  it('keeps Anthropic provider identity when a custom ID has an unrelated prefix', () => {
-    const provider = createProvider('claude-3-5-sonnet-20241022', { id: 'customer:reviewer' });
-
-    expect(provider['getGenAISystem']()).toBe('anthropic');
-  });
-
   it('keeps cache policy independent of transport-managed authentication', async () => {
     class TransportAuthenticatedProvider extends AnthropicMessagesProvider {
       protected override validateAuthentication(): void {}
+      protected override buildAnthropicClientOptions(options: ClientOptions) {
+        return { ...options, authToken: 'managed-session' };
+      }
     }
     const restore = mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
     try {
@@ -330,15 +293,12 @@ describe('AnthropicMessagesProvider', () => {
       const provider = new TransportAuthenticatedProvider('claude-3-5-sonnet-20241022', {
         config: { stream: false },
       });
-      const create = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Paris' }],
-        usage: { input_tokens: 2, output_tokens: 1 },
-      } as Anthropic.Messages.Message);
+      reply(textResponse('Paris'));
       await withCacheNamespace('transport-auth-policy', async () => {
         expect((await provider.callApi('Capital?')).output).toBe('Paris');
         expect((await provider.callApi('Capital?')).cached).toBe(true);
       });
-      expect(create).toHaveBeenCalledTimes(1);
+      expect(http).toHaveBeenCalledTimes(1);
     } finally {
       restore();
     }
@@ -360,27 +320,7 @@ describe('AnthropicMessagesProvider', () => {
   });
 
   describe('callApi', () => {
-    const tools: Anthropic.Tool[] = [
-      {
-        name: 'get_weather',
-        description: 'Get the current weather in a given location',
-        input_schema: {
-          type: 'object',
-          properties: {
-            location: {
-              type: 'string',
-              description: 'The city and state, e.g. San Francisco, CA',
-            },
-            unit: {
-              type: 'string',
-              enum: ['celsius', 'fahrenheit'],
-            },
-          },
-          required: ['location'],
-        },
-      },
-    ];
-
+    const tools = weatherTools;
     let provider: AnthropicMessagesProvider;
 
     beforeEach(() => {
@@ -389,1370 +329,546 @@ describe('AnthropicMessagesProvider', () => {
       });
     });
 
-    it('should use cache by default for ToolUse requests', async () => {
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(
-        createMockWeatherToolResponse() as Anthropic.Messages.Message,
-      );
-
-      const result = await provider.callApi('What is the forecast in San Francisco?');
-      expect(provider.anthropic.messages.create).toHaveBeenCalledTimes(1);
-      expect(provider.anthropic.messages.create).toHaveBeenNthCalledWith(
-        1,
-        {
-          model: 'claude-3-5-sonnet-20241022',
-          max_tokens: 1024,
-          messages: [
-            {
-              role: 'user',
-              content: [
-                {
-                  text: 'What is the forecast in San Francisco?',
-                  type: 'text',
-                },
-              ],
-            },
-          ],
-          tools,
-          temperature: 0,
-          stream: false,
-        },
-        {},
-      );
-
-      expect(result).toMatchObject({
-        cost: undefined,
-        output: dedent`<thinking>I need to use the get_weather, and the user wants SF, which is likely San Francisco, CA.</thinking>
-
-          {"type":"tool_use","id":"toolu_01A09q90qw90lq917835lq9","name":"get_weather","input":{"location":"San Francisco, CA","unit":"celsius"}}`,
-        tokenUsage: {},
+    it('sends default message options and replays text with consecutive tool calls', async () => {
+      const prompt = 'What is the forecast?';
+      const first = { ...createWeatherToolUse(), caller: { type: 'direct' } };
+      const second = { ...first, id: 'toolu_second', input: { location: 'London' } };
+      reply({
+        content: [
+          { type: 'text', text: 'Checking.' },
+          first,
+          second,
+          { type: 'text', text: 'Done.' },
+        ],
+        stop_reason: 'tool_use',
       });
-
-      const resultFromCache = await provider.callApi('What is the forecast in San Francisco?');
-      expect(provider.anthropic.messages.create).toHaveBeenCalledTimes(1);
-      expect(resultFromCache.cached).toBe(true);
-      // Both results should match except for the cached flag
-      expect(result.output).toEqual(resultFromCache.output);
-      expect(result.cost).toEqual(resultFromCache.cost);
-      expect(result.tokenUsage).toEqual(resultFromCache.tokenUsage);
-    });
-
-    it('should pass the tool choice if specified', async () => {
-      const toolChoice: Anthropic.MessageCreateParams['tool_choice'] = {
-        name: 'get_weather',
-        type: 'tool',
-      };
-      provider.config.tool_choice = toolChoice;
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(
-        createMockWeatherToolResponse() as Anthropic.Messages.Message,
-      );
-
-      await provider.callApi('What is the forecast in San Francisco?');
-      expect(provider.anthropic.messages.create).toHaveBeenCalledTimes(1);
-      expect(provider.anthropic.messages.create).toHaveBeenNthCalledWith(
-        1,
-        {
-          model: 'claude-3-5-sonnet-20241022',
-          max_tokens: 1024,
-          messages: [
-            {
-              role: 'user',
-              content: [
-                {
-                  text: 'What is the forecast in San Francisco?',
-                  type: 'text',
-                },
-              ],
-            },
-          ],
-          tools,
-          tool_choice: toolChoice,
-          temperature: 0,
-          stream: false,
-        },
-        {},
-      );
-
-      provider.config.tool_choice = undefined;
-    });
-
-    it('should include extra_body parameters in API call', async () => {
-      const provider = createProvider('claude-3-5-sonnet-20241022', {
-        config: {
-          extra_body: {
-            top_p: 0.9,
-            custom_param: 'test_value',
-          },
-        },
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Test prompt');
-
-      expect(provider.anthropic.messages.create).toHaveBeenCalledTimes(1);
-      expect(provider.anthropic.messages.create).toHaveBeenCalledWith(
-        {
-          model: 'claude-3-5-sonnet-20241022',
-          max_tokens: 1024,
-          messages: [
-            {
-              role: 'user',
-              content: [{ type: 'text', text: 'Test prompt' }],
-            },
-          ],
-          temperature: 0,
-          stream: false,
-          top_p: 0.9,
-          custom_param: 'test_value',
-        },
-        {},
-      );
-    });
-
-    it('should not include extra_body when it is not an object', async () => {
-      const provider = createProvider('claude-3-5-sonnet-20241022', {
-        config: {
-          extra_body: undefined,
-        },
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Test prompt');
-
-      expect(provider.anthropic.messages.create).toHaveBeenCalledTimes(1);
-      expect(provider.anthropic.messages.create).toHaveBeenCalledWith(
-        {
-          model: 'claude-3-5-sonnet-20241022',
-          max_tokens: 1024,
-          messages: [
-            {
-              role: 'user',
-              content: [{ type: 'text', text: 'Test prompt' }],
-            },
-          ],
-          temperature: 0,
-          stream: false,
-        },
-        {},
-      );
-    });
-
-    it('should include top_p and top_k in API call when configured', async () => {
-      const provider = createProvider('claude-3-5-sonnet-20241022', {
-        config: {
-          top_p: 0.9,
-          top_k: 40,
-        },
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Test prompt');
-
-      const callArgs = vi.mocked(provider.anthropic.messages.create).mock.calls[0][0];
-      expect(callArgs).toMatchObject({
-        top_p: 0.9,
-        top_k: 40,
-      });
-      // Anthropic rejects temperature + top_p together, so temperature should be omitted
-      expect(callArgs).not.toHaveProperty('temperature');
-    });
-
-    it('should suppress top_k when thinking is enabled', async () => {
-      const provider = createProvider('claude-3-5-sonnet-20241022', {
-        config: {
-          top_k: 40,
-          thinking: { type: 'enabled', budget_tokens: 5000 },
-          max_tokens: 8000,
-        },
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Test prompt');
-
-      const callArgs = vi.mocked(provider.anthropic.messages.create).mock.calls[0][0];
-      // top_k should be suppressed when thinking is enabled
-      expect(callArgs).not.toHaveProperty('top_k');
-      expect(callArgs).toHaveProperty('thinking');
-    });
-
-    it('should preserve non-thinking parameters when thinking is explicitly disabled', async () => {
-      const provider = createProvider('claude-3-5-sonnet-20241022', {
-        config: {
-          thinking: { type: 'disabled' },
-          top_k: 40,
-          temperature: 0.7,
-        },
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Test prompt');
-
-      const callArgs = vi.mocked(provider.anthropic.messages.create).mock.calls[0][0];
-      expect(callArgs).toMatchObject({
-        max_tokens: 1024,
-        temperature: 0.7,
-        thinking: { type: 'disabled' },
-        top_k: 40,
-      });
-    });
-
-    it('should include cache_control in API call when configured', async () => {
-      const provider = createProvider('claude-3-5-sonnet-20241022', {
-        config: {
-          cache_control: { type: 'ephemeral' },
-        },
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Test prompt');
-
-      expect(provider.anthropic.messages.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          cache_control: { type: 'ephemeral' },
-        }),
-        {},
-      );
-    });
-
-    it('should include stop_sequences in API call when configured', async () => {
-      const provider = createProvider('claude-3-5-sonnet-20241022', {
-        config: {
-          stop_sequences: ['\n\nHuman:', 'STOP'],
-        },
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Test prompt');
-
-      expect(provider.anthropic.messages.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          stop_sequences: ['\n\nHuman:', 'STOP'],
-        }),
-        {},
-      );
-    });
-
-    it('should include metadata in API call when configured', async () => {
-      const provider = createProvider('claude-3-5-sonnet-20241022', createUserMetadataOptions());
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Test prompt');
-
-      expect(provider.anthropic.messages.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          metadata: { user_id: 'user-123' },
-        }),
-        {},
-      );
-    });
-
-    it('should ignore metadata when deriving the cache key', async () => {
-      const provider = createProvider('claude-3-5-sonnet-20241022', createUserMetadataOptions());
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Test prompt');
-      provider.config.metadata = { user_id: 'user-456' };
-      const cachedResult = await provider.callApi('Test prompt');
-
-      expect(provider.anthropic.messages.create).toHaveBeenCalledTimes(1);
-      expect(cachedResult.cached).toBe(true);
-      expect(cachedResult.output).toBe('Test response');
-    });
-
-    it('should hash request params in cache keys', async () => {
-      const provider = createProvider('claude-3-5-sonnet-20241022');
-      const cache = await getCache();
-      const getSpy = vi.spyOn(cache, 'get');
-      const setSpy = vi.spyOn(cache, 'set');
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Sensitive prompt sk-ant-secret');
-
-      const cacheKey = getSpy.mock.calls[0]?.[0] as string;
-      expect(cacheKey).toMatch(
-        /^anthropic:messages:claude-3-5-sonnet-20241022:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}$/,
-      );
-      expect(cacheKey).not.toContain('Sensitive prompt');
-      expect(cacheKey).not.toContain('sk-ant-secret');
-      expect(setSpy).toHaveBeenCalledWith(cacheKey, expect.any(String));
-    });
-
-    it('should isolate hashed cache keys by non-secret provider label', async () => {
-      const providerA = createProvider('claude-3-5-sonnet-20241022', {
-        label: 'tenant-a',
-        config: { apiKey: 'sk-ant-tenant-a' },
-      });
-      const providerB = createProvider('claude-3-5-sonnet-20241022', {
-        label: 'tenant-b',
-        config: { apiKey: 'sk-ant-tenant-b' },
-      });
-      const cache = await getCache();
-      const getSpy = vi.spyOn(cache, 'get').mockResolvedValue(undefined);
-      vi.spyOn(cache, 'set').mockResolvedValue(undefined);
-      vi.spyOn(providerA.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Tenant A response' }],
-      } as Anthropic.Messages.Message);
-      vi.spyOn(providerB.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Tenant B response' }],
-      } as Anthropic.Messages.Message);
-
-      await providerA.callApi('Shared sensitive prompt');
-      await providerB.callApi('Shared sensitive prompt');
-
-      const [cacheKeyA, cacheKeyB] = getSpy.mock.calls.map(([key]) => key as string);
-      expect(cacheKeyA).toMatch(
-        /^anthropic:messages:claude-3-5-sonnet-20241022:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}$/,
-      );
-      expect(cacheKeyB).toMatch(
-        /^anthropic:messages:claude-3-5-sonnet-20241022:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}$/,
-      );
-      expect(cacheKeyA).not.toBe(cacheKeyB);
-      for (const cacheKey of [cacheKeyA, cacheKeyB]) {
-        expect(cacheKey).not.toContain('Shared sensitive prompt');
-        expect(cacheKey).not.toContain('sk-ant-tenant-a');
-        expect(cacheKey).not.toContain('sk-ant-tenant-b');
-      }
-    });
-
-    it('should isolate hashed cache keys when provider labels are assigned by the loader', async () => {
-      const providerA = createProvider('claude-3-5-sonnet-20241022', {
-        config: { apiKey: 'sk-ant-tenant-a' },
-      });
-      const providerB = createProvider('claude-3-5-sonnet-20241022', {
-        config: { apiKey: 'sk-ant-tenant-b' },
-      });
-      providerA.label = 'tenant-a';
-      providerB.label = 'tenant-b';
-      const cache = await getCache();
-      const getSpy = vi.spyOn(cache, 'get').mockResolvedValue(undefined);
-      vi.spyOn(cache, 'set').mockResolvedValue(undefined);
-      vi.spyOn(providerA.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Tenant A response' }],
-      } as Anthropic.Messages.Message);
-      vi.spyOn(providerB.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Tenant B response' }],
-      } as Anthropic.Messages.Message);
-
-      await providerA.callApi('Shared sensitive prompt');
-      await providerB.callApi('Shared sensitive prompt');
-
-      const [cacheKeyA, cacheKeyB] = getSpy.mock.calls.map(([key]) => key as string);
-      expect(cacheKeyA).not.toBe(cacheKeyB);
-      for (const cacheKey of [cacheKeyA, cacheKeyB]) {
-        expect(cacheKey).not.toContain('Shared sensitive prompt');
-        expect(cacheKey).not.toContain('sk-ant-tenant-a');
-        expect(cacheKey).not.toContain('sk-ant-tenant-b');
-      }
-    });
-
-    it('keeps unlabeled credentials isolated without persisting unreachable cache entries', async () => {
-      const providerA = new AnthropicMessagesProvider('claude-3-5-sonnet-20241022', {
-        config: { apiKey: 'sk-ant-tenant-a' },
-      });
-      const providerB = new AnthropicMessagesProvider('claude-3-5-sonnet-20241022', {
-        config: { apiKey: 'sk-ant-tenant-b' },
-      });
-      const persistentCache = await getCache();
-      const getSpy = vi.spyOn(persistentCache, 'get');
-      const setSpy = vi.spyOn(persistentCache, 'set');
-      vi.spyOn(providerA.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Tenant A response' }],
-      } as Anthropic.Messages.Message);
-      vi.spyOn(providerB.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Tenant B response' }],
-      } as Anthropic.Messages.Message);
-
-      const resultA = await providerA.callApi('Shared sensitive prompt');
-      const resultB = await providerB.callApi('Shared sensitive prompt');
-      const cachedResultA = await providerA.callApi('Shared sensitive prompt');
-      const cachedResultB = await providerB.callApi('Shared sensitive prompt');
-
-      expect(resultA.output).toBe('Tenant A response');
-      expect(resultB.output).toBe('Tenant B response');
-      expect(cachedResultA).toMatchObject({ output: 'Tenant A response', cached: true });
-      expect(cachedResultB).toMatchObject({ output: 'Tenant B response', cached: true });
-      expect(providerA.anthropic.messages.create).toHaveBeenCalledTimes(1);
-      expect(providerB.anthropic.messages.create).toHaveBeenCalledTimes(1);
-      expect(getSpy).not.toHaveBeenCalled();
-      expect(setSpy).not.toHaveBeenCalled();
-    });
-
-    it('isolates unlabeled message cache entries by repeat namespace and honors clearCache', async () => {
-      const provider = new AnthropicMessagesProvider('claude-3-5-sonnet-20241022', {
-        config: { apiKey: 'sk-ant-tenant-a' },
-      });
-      const create = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce({ content: [{ type: 'text', text: 'fresh-1' }] } as any)
-        .mockResolvedValueOnce({ content: [{ type: 'text', text: 'fresh-2' }] } as any)
-        .mockResolvedValueOnce({ content: [{ type: 'text', text: 'fresh-3' }] } as any);
-
-      const repeat0 = await withCacheNamespace('repeat:0', () => provider.callApi('Same prompt'));
-      const repeat1 = await withCacheNamespace('repeat:1', () => provider.callApi('Same prompt'));
-      await clearCache();
-      const afterClear = await withCacheNamespace('repeat:0', () =>
-        provider.callApi('Same prompt'),
-      );
-
-      expect(repeat0).toMatchObject({ output: 'fresh-1' });
-      expect(repeat1).toMatchObject({ output: 'fresh-2' });
-      expect(afterClear).toMatchObject({ output: 'fresh-3' });
-      expect(create).toHaveBeenCalledTimes(3);
-    });
-
-    it('expires unlabeled message cache entries using PROMPTFOO_CACHE_TTL', async () => {
-      const restoreEnv = mockProcessEnv({ PROMPTFOO_CACHE_TTL: '1' });
-      const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
-      const provider = new AnthropicMessagesProvider('claude-3-5-sonnet-20241022', {
-        config: { apiKey: 'sk-ant-tenant-a' },
-      });
-      const create = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce({ content: [{ type: 'text', text: 'fresh-1' }] } as any)
-        .mockResolvedValueOnce({ content: [{ type: 'text', text: 'fresh-2' }] } as any);
-
-      try {
-        const first = await provider.callApi('Same prompt');
-        now.mockReturnValue(2_001);
-        const second = await provider.callApi('Same prompt');
-
-        expect(first).toMatchObject({ output: 'fresh-1' });
-        expect(second).toMatchObject({ output: 'fresh-2' });
-        expect(create).toHaveBeenCalledTimes(2);
-      } finally {
-        restoreEnv();
-        now.mockRestore();
-      }
-    });
-
-    it('invalidates unlabeled message cache entries when the cache is cleared directly', async () => {
-      const provider = new AnthropicMessagesProvider('claude-3-5-sonnet-20241022', {
-        config: { apiKey: 'sk-ant-tenant-a' },
-      });
-      const create = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce({ content: [{ type: 'text', text: 'fresh-1' }] } as any)
-        .mockResolvedValueOnce({ content: [{ type: 'text', text: 'fresh-2' }] } as any);
-
-      await provider.callApi('Same prompt');
-      await getCache().clear();
-      const afterClear = await provider.callApi('Same prompt');
-
-      expect(afterClear).toMatchObject({ output: 'fresh-2' });
-      expect(create).toHaveBeenCalledTimes(2);
-    });
-
-    it('invalidates unlabeled message cache entries when a namespaced cache is cleared', async () => {
-      const provider = new AnthropicMessagesProvider('claude-3-5-sonnet-20241022', {
-        config: { apiKey: 'sk-ant-tenant-a' },
-      });
-      const create = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValueOnce({ content: [{ type: 'text', text: 'fresh-1' }] } as any)
-        .mockResolvedValueOnce({ content: [{ type: 'text', text: 'fresh-2' }] } as any);
-
-      await withCacheNamespace('repeat:0', () => provider.callApi('Same prompt'));
-      await withCacheNamespace('repeat:0', async () => getCache().clear());
-      const afterClear = await withCacheNamespace('repeat:0', () =>
-        provider.callApi('Same prompt'),
-      );
-
-      expect(afterClear).toMatchObject({ output: 'fresh-2' });
-      expect(create).toHaveBeenCalledTimes(2);
-    });
-
-    it('keeps unlabeled message cache entries when PROMPTFOO_CACHE_TTL is zero', async () => {
-      const restoreEnv = mockProcessEnv({ PROMPTFOO_CACHE_TTL: '0' });
-      const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
-      const provider = new AnthropicMessagesProvider('claude-3-5-sonnet-20241022', {
-        config: { apiKey: 'sk-ant-tenant-a' },
-      });
-      const create = vi
-        .spyOn(provider.anthropic.messages, 'create')
-        .mockResolvedValue({ content: [{ type: 'text', text: 'fresh-1' }] } as any);
-
-      try {
-        await provider.callApi('Same prompt');
-        now.mockReturnValue(10_000_000);
-        const cached = await provider.callApi('Same prompt');
-
-        expect(cached).toMatchObject({ output: 'fresh-1', cached: true });
-        expect(create).toHaveBeenCalledTimes(1);
-      } finally {
-        restoreEnv();
-        now.mockRestore();
-      }
-    });
-
-    it('should include beta request headers in hashed cache keys without leaking them', async () => {
-      const providerA = createProvider('claude-3-5-sonnet-20241022', {
-        config: {
-          beta: ['web-search-2025-03-05'],
-        },
-      });
-      const providerB = createProvider('claude-3-5-sonnet-20241022', {
-        config: {
-          beta: ['web-fetch-2025-09-10'],
-        },
-      });
-      const cache = await getCache();
-      const getSpy = vi.spyOn(cache, 'get');
-      vi.spyOn(providerA.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Tenant A response' }],
-      } as Anthropic.Messages.Message);
-      vi.spyOn(providerB.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Tenant B response' }],
-      } as Anthropic.Messages.Message);
-
-      await providerA.callApi('Shared sensitive prompt');
-      await providerB.callApi('Shared sensitive prompt');
-
-      const [cacheKeyA, cacheKeyB] = getSpy.mock.calls.map(([key]) => key as string);
-      expect(cacheKeyA).toMatch(
-        /^anthropic:messages:claude-3-5-sonnet-20241022:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}$/,
-      );
-      expect(cacheKeyB).toMatch(
-        /^anthropic:messages:claude-3-5-sonnet-20241022:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}$/,
-      );
-      expect(cacheKeyA).not.toBe(cacheKeyB);
-      expect(providerA.anthropic.messages.create).toHaveBeenCalledTimes(1);
-      expect(providerB.anthropic.messages.create).toHaveBeenCalledTimes(1);
-      for (const cacheKey of [cacheKeyA, cacheKeyB]) {
-        expect(cacheKey).not.toContain('Shared sensitive prompt');
-        expect(cacheKey).not.toContain('web-search-2025-03-05');
-        expect(cacheKey).not.toContain('web-fetch-2025-09-10');
-      }
-    });
-
-    it('should bypass the response cache for custom request auth headers', async () => {
-      const providerA = createProvider('claude-3-5-sonnet-20241022', {
-        config: {
-          headers: {
-            'x-api-key': 'sk-ant-header-a',
-          },
-        },
-      });
-      const providerB = createProvider('claude-3-5-sonnet-20241022', {
-        config: {
-          headers: {
-            'x-api-key': 'sk-ant-header-b',
-          },
-        },
-      });
-      const cache = await getCache();
-      const getSpy = vi.spyOn(cache, 'get');
-      const setSpy = vi.spyOn(cache, 'set');
-      vi.spyOn(providerA.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Tenant A response' }],
-      } as Anthropic.Messages.Message);
-      vi.spyOn(providerB.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Tenant B response' }],
-      } as Anthropic.Messages.Message);
-
-      await providerA.callApi('Shared sensitive prompt');
-      await providerB.callApi('Shared sensitive prompt');
-
-      expect(getSpy).not.toHaveBeenCalled();
-      expect(setSpy).not.toHaveBeenCalled();
-      expect(providerA.anthropic.messages.create).toHaveBeenCalledTimes(1);
-      expect(providerB.anthropic.messages.create).toHaveBeenCalledTimes(1);
-    });
-
-    it('should bypass the response cache for scoped Anthropic custom headers', async () => {
-      const providerA = createProvider('claude-3-5-sonnet-20241022', {
-        config: { apiKey: 'shared-api-key', apiBaseUrl: 'https://gateway.example' },
-        env: { ANTHROPIC_CUSTOM_HEADERS: 'X-Tenant: tenant-a-secret' },
-      });
-      const providerB = createProvider('claude-3-5-sonnet-20241022', {
-        config: { apiKey: 'shared-api-key', apiBaseUrl: 'https://gateway.example' },
-        env: { ANTHROPIC_CUSTOM_HEADERS: 'X-Tenant: tenant-b-secret' },
-      });
-      const cache = await getCache();
-      const getSpy = vi.spyOn(cache, 'get');
-      const setSpy = vi.spyOn(cache, 'set');
-      vi.spyOn(providerA.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Tenant A response' }],
-      } as Anthropic.Messages.Message);
-      vi.spyOn(providerB.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Tenant B response' }],
-      } as Anthropic.Messages.Message);
-
-      await providerA.callApi('Shared prompt');
-      await providerB.callApi('Shared prompt');
-
-      expect(getSpy).not.toHaveBeenCalled();
-      expect(setSpy).not.toHaveBeenCalled();
-      expect(providerA.anthropic.messages.create).toHaveBeenCalledTimes(1);
-      expect(providerB.anthropic.messages.create).toHaveBeenCalledTimes(1);
-    });
-
-    it('should keep bypassing the response cache after captured ambient custom headers are cleared', async () => {
-      mockProcessEnv({ ANTHROPIC_CUSTOM_HEADERS: 'X-Tenant: captured-secret' });
-      const provider = createProvider('claude-3-5-sonnet-20241022', {
-        config: { apiKey: 'shared-api-key', apiBaseUrl: 'https://gateway.example' },
-      });
-      mockProcessEnv({ ANTHROPIC_CUSTOM_HEADERS: undefined });
-      const cache = await getCache();
-      const getSpy = vi.spyOn(cache, 'get');
-      const setSpy = vi.spyOn(cache, 'set');
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Tenant response' }],
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Shared prompt');
-      await provider.callApi('Shared prompt');
-
-      expect(getSpy).not.toHaveBeenCalled();
-      expect(setSpy).not.toHaveBeenCalled();
-      expect(provider.anthropic.messages.create).toHaveBeenCalledTimes(2);
-    });
-
-    it('should bypass the response cache for duplicate-case custom auth headers', async () => {
-      const providerA = createProvider('claude-3-5-sonnet-20241022', {
-        config: {
-          headers: {
-            'X-API-Key': 'sk-ant-header-a',
-            'x-api-key': 'sk-ant-header-b',
-          },
-        },
-      });
-      const providerB = createProvider('claude-3-5-sonnet-20241022', {
-        config: {
-          headers: {
-            'X-API-Key': 'sk-ant-header-a',
-            'x-api-key': 'sk-ant-header-c',
-          },
-        },
-      });
-      const cache = await getCache();
-      const getSpy = vi.spyOn(cache, 'get');
-      const setSpy = vi.spyOn(cache, 'set');
-      vi.spyOn(providerA.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Tenant A response' }],
-      } as Anthropic.Messages.Message);
-      vi.spyOn(providerB.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Tenant B response' }],
-      } as Anthropic.Messages.Message);
-
-      await providerA.callApi('Shared sensitive prompt');
-      await providerB.callApi('Shared sensitive prompt');
-
-      expect(getSpy).not.toHaveBeenCalled();
-      expect(setSpy).not.toHaveBeenCalled();
-      expect(providerA.anthropic.messages.create).toHaveBeenCalledTimes(1);
-      expect(providerB.anthropic.messages.create).toHaveBeenCalledTimes(1);
-    });
-
-    it('should avoid logging prompts and generated outputs in debug metadata', async () => {
-      const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {});
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Generated secret response' }],
+      const fresh = await provider.callApi(prompt);
+      expect(await body()).toEqual({
         model: 'claude-3-5-sonnet-20241022',
-        stop_reason: 'end_turn',
-        type: 'message',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as Anthropic.Messages.Message);
+        max_tokens: 1024,
+        temperature: 0,
+        stream: false,
+        tools,
+        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+      });
+      const output = ['Checking.', JSON.stringify(first), JSON.stringify(second), 'Done.'].join(
+        '\n\n',
+      );
+      expect(fresh.output).toBe(output);
+      expect(fresh.cost).toBeUndefined();
+      expect(fresh.tokenUsage).toEqual({});
+      const cached = await provider.callApi(prompt);
+      expect(cached).toMatchObject({ cached: true, output });
+      expect(http).toHaveBeenCalledOnce();
 
-      await provider.callApi('Sensitive prompt with sk-ant-secret');
+      disableCache();
+      expect((await provider.callApi(prompt)).output).toBe('ok');
+      expect(http).toHaveBeenCalledTimes(2);
+    });
 
+    it('forwards configured message options and merges extra_body into the request', async () => {
+      const options = {
+        tools,
+        tool_choice: { type: 'tool' as const, name: 'get_weather' },
+        cache_control: { type: 'ephemeral' as const },
+        stop_sequences: ['\n\nHuman:', 'STOP'],
+      };
+      const extra_body = { top_p: 0.9, custom_param: 'test_value' };
+      const params = await requestParams('claude-sonnet-4-6', { ...options, extra_body });
+      expect(params).toMatchObject({ ...options, ...extra_body });
+      expect(params).not.toHaveProperty('extra_body');
+    });
+
+    it('sends metadata without including it in the cache key', async () => {
+      provider.config.metadata = { user_id: 'user-123' };
+      reply({
+        ...textResponse(),
+        usage: { input_tokens: 10, output_tokens: 5, output_tokens_details: null },
+      });
+      const result = await provider.callApi('Test prompt');
+      expect(result.tokenUsage).toEqual({ total: 15, prompt: 10, completion: 5 });
+      expect((await body()).metadata).toEqual({ user_id: 'user-123' });
+      provider.config.metadata = { user_id: 'user-456' };
+      expect(await provider.callApi('Test prompt')).toMatchObject({ cached: true, output: 'ok' });
+      expect(http).toHaveBeenCalledTimes(1);
+    });
+
+    it('separates replies when only the beta header changes and keeps the header out of the key', async () => {
+      const provider = createProvider('claude-sonnet-4-6', {
+        config: { beta: ['private-beta-a', 'second-beta'] },
+      });
+      const cache = await getCache();
+      const set = vi.spyOn(cache, 'set');
+      reply(textResponse('first'), textResponse('next'));
+
+      expect((await provider.callApi('private prompt')).output).toBe('first');
+      expect(sentHeaders()['anthropic-beta']).toBe('private-beta-a,second-beta');
+      provider.config.beta = ['private-beta-b'];
+      expect((await provider.callApi('private prompt')).output).toBe('next');
+      expect(await provider.callApi('private prompt')).toMatchObject({
+        output: 'next',
+        cached: true,
+      });
+      expect(set).toHaveBeenCalledTimes(2);
+      expect(set.mock.calls.map(([key]) => key).join(' ')).not.toMatch(
+        /private-beta|private prompt/,
+      );
+    });
+
+    it.each([
+      { 'x-api-key': 'secret' },
+      { 'x-api-key': 'secret', 'X-API-Key': 'duplicate' },
+    ] satisfies Record<string, string>[])(
+      'bypasses the response cache for prompt-level auth headers %j',
+      async (headers) => {
+        const provider = createProvider();
+        const cache = await getCache();
+        const get = vi.spyOn(cache, 'get');
+        const set = vi.spyOn(cache, 'set');
+        reply(textResponse('first'), textResponse('second'));
+
+        const context = { prompt: { raw: 'Q', label: 'Q', config: { headers } }, vars: {} };
+        expect((await provider.callApi('Q', context)).output).toBe('first');
+        expect((await provider.callApi('Q', context)).output).toBe('second');
+        expect(get).not.toHaveBeenCalled();
+        expect(set).not.toHaveBeenCalled();
+      },
+    );
+
+    it('keeps prompts and output out of debug logs', async () => {
+      const debugSpy = vi.spyOn(logger, 'debug');
+      reply(textResponse('Generated secret response'));
+      const result = await provider.callApi('Sensitive prompt with sk-ant-secret');
+      expect(result.output).toBe('Generated secret response');
       const debugLogs = JSON.stringify(debugSpy.mock.calls);
       expect(debugLogs).not.toContain('Sensitive prompt');
       expect(debugLogs).not.toContain('sk-ant-secret');
       expect(debugLogs).not.toContain('Generated secret response');
-      debugSpy.mockRestore();
     });
 
-    it('should not use cache if caching is disabled for ToolUse requests', async () => {
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue(
-        createMockWeatherToolResponse() as Anthropic.Messages.Message,
-      );
-
-      disableCache();
-
-      const result = await provider.callApi('What is the forecast in San Francisco?');
-      expect(provider.anthropic.messages.create).toHaveBeenCalledTimes(1);
-
-      expect(result).toMatchObject({
-        output: dedent`<thinking>I need to use the get_weather, and the user wants SF, which is likely San Francisco, CA.</thinking>
-
-          {"type":"tool_use","id":"toolu_01A09q90qw90lq917835lq9","name":"get_weather","input":{"location":"San Francisco, CA","unit":"celsius"}}`,
-        tokenUsage: {},
-      });
-
-      await provider.callApi('What is the forecast in San Francisco?');
-      expect(provider.anthropic.messages.create).toHaveBeenCalledTimes(2);
-      enableCache();
-    });
-
-    it('should return cached plain-string responses', async () => {
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [],
-      } as unknown as Anthropic.Messages.Message);
-
-      const cacheKey = anthropicMessagesCacheKey('claude-3-5-sonnet-20241022', {
-        model: 'claude-3-5-sonnet-20241022',
-        max_tokens: 1024,
-        messages: [
-          {
-            role: 'user',
-            content: [{ type: 'text', text: 'What is the forecast in San Francisco?' }],
-          },
-        ],
-        stream: false,
-        temperature: 0,
-        tools,
-      });
-
-      await getCache().set(cacheKey, 'Test output');
-
-      const result = await provider.callApi('What is the forecast in San Francisco?');
-      expect(result).toMatchObject({
-        output: 'Test output',
+    it('returns a plain-string cache entry with no usage', async () => {
+      const provider = createProvider('claude-sonnet-4-6', { label: 'legacy' });
+      await getCache().set(legacySearchKey, 'Old reply');
+      expect(await provider.callApi('Search')).toMatchObject({
+        output: 'Old reply',
         cached: true,
-        tokenUsage: {},
+        tokenUsage: { numRequests: 0 },
       });
-      expect(provider.anthropic.messages.create).toHaveBeenCalledTimes(0);
+      expect(http).not.toHaveBeenCalled();
     });
 
-    it('should handle API call error', async () => {
-      const provider = createProvider('claude-3-5-sonnet-20241022');
-      vi.spyOn(provider.anthropic.messages, 'create').mockRejectedValue(
-        new Error('API call failed'),
-      );
-
-      const result = await provider.callApi('What is the forecast in San Francisco?');
-      expect(result).toMatchObject({
-        error: 'API call error: API call failed',
-      });
-    });
-
-    it('should handle non-Error API call errors', async () => {
-      const provider = createProvider('claude-3-5-sonnet-20241022');
-      vi.spyOn(provider.anthropic.messages, 'create').mockRejectedValue('Non-error object');
-
-      const result = await provider.callApi('What is the forecast in San Francisco?');
-      expect(result).toMatchObject({
-        error: 'API call error: Non-error object',
-      });
-    });
-
-    it('should handle APIError with error details', async () => {
-      const provider = createProvider('claude-3-5-sonnet-20241022');
-
-      const mockApiError = Object.create(APIError.prototype);
-      Object.assign(mockApiError, {
-        name: 'APIError',
-        message: 'API Error',
-        status: 400,
-        error: {
-          error: {
-            message: 'Invalid request parameters',
-            type: 'invalid_params',
-          },
+    it('bills custom rates and reports zero reasoning without cache details', async () => {
+      const provider = createProvider('claude-3-5-sonnet-20241022', { config: { cost: 0.015 } });
+      reply({
+        ...textResponse(),
+        usage: {
+          input_tokens: 50,
+          output_tokens: 50,
+          output_tokens_details: { thinking_tokens: 0 },
         },
       });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockRejectedValue(mockApiError);
-
-      const result = await provider.callApi('What is the forecast in San Francisco?');
-      expect(result).toMatchObject({
-        error: 'API call error: Invalid request parameters, status 400, type invalid_params',
+      const result = await provider.callApi('Forecast?');
+      expect(result.cost).toBe(1.5);
+      expect(result.tokenUsage).toEqual({
+        total: 100,
+        prompt: 50,
+        completion: 50,
+        completionDetails: { reasoning: 0 },
       });
     });
 
-    it('should return token usage and cost', async () => {
-      const provider = createProvider('claude-3-5-sonnet-20241022', {
-        config: { max_tokens: 100, temperature: 0.5, cost: 0.015 },
-      });
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test output' }],
-        usage: { input_tokens: 50, output_tokens: 50, server_tool_use: null },
-      } as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('What is the forecast in San Francisco?');
-      expect(result).toMatchObject({
-        output: 'Test output',
-        tokenUsage: { total: 100, prompt: 50, completion: 50 },
-        cost: 1.5,
-      });
-    });
-
-    it('should handle thinking configuration', async () => {
-      const provider = createProvider('claude-3-7-sonnet-20250219', {
-        config: {
-          thinking: createEnabledThinkingConfig(),
-        },
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [
-          {
-            type: 'thinking',
-            thinking: 'Let me analyze this step by step...',
-            signature: 'test-signature',
-          },
-          createFinalAnswerText(),
-        ],
-      } as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('What is 2+2?');
-      expect(provider.anthropic.messages.create).toHaveBeenCalledWith(
-        {
-          model: 'claude-3-7-sonnet-20250219',
-          max_tokens: 3072,
-          messages: [
-            {
-              role: 'user',
-              content: [{ type: 'text', text: 'What is 2+2?' }],
-            },
-          ],
-          stream: false,
-          temperature: undefined,
-          thinking: {
-            type: 'enabled',
-            budget_tokens: 2048,
-          },
-        },
-        {},
-      );
-      expect(result.output).toBe(
-        'Thinking: Let me analyze this step by step...\nSignature: test-signature\n\nFinal answer',
-      );
-    });
-
-    it('should handle redacted thinking blocks', async () => {
+    it('uses a thinking budget embedded in a JSON prompt and excludes it from message content', async () => {
       const provider = createProvider('claude-3-7-sonnet-20250219');
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
+      const thinking = { type: 'enabled', budget_tokens: 3000 };
+      await provider.callApi(JSON.stringify([{ role: 'user', content: 'Question?', thinking }]));
+      const params = await body();
+      expect(params.thinking).toEqual(thinking);
+      expect(params.max_tokens).toBe(4024);
+      expect(params.messages).toEqual([
+        { role: 'user', content: [{ type: 'text', text: 'Question?' }] },
+      ]);
+      expect(params).not.toHaveProperty('system');
+    });
+
+    it.each([
+      [
+        undefined,
+        'Start\n\nThinking: Checking...\nSignature: sig\n\nRedacted Thinking: encrypted\n\nEnd',
+      ],
+      [false, 'Start\n\nEnd'],
+    ] as const)('renders thinking with showThinking=%s', async (showThinking, expected) => {
+      reply({
         content: [
-          {
-            type: 'redacted_thinking',
-            data: 'encrypted-data',
-          },
-          createFinalAnswerText(),
+          { type: 'text', text: 'Start' },
+          { type: 'thinking', thinking: 'Checking...', signature: 'sig' },
+          { type: 'redacted_thinking', data: 'encrypted' },
+          { type: 'thinking', thinking: '', signature: 'hidden' },
+          { type: 'text', text: 'End' },
         ],
-      } as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('What is 2+2?');
-      expect(result.output).toBe('Redacted Thinking: encrypted-data\n\nFinal answer');
+      });
+      const provider = createProvider('claude-sonnet-4-6', { config: { showThinking } });
+      expect((await provider.callApi('Question')).output).toBe(expected);
     });
 
-    it('should handle API errors for thinking configuration', async () => {
-      const provider = createProvider('claude-3-7-sonnet-20250219');
-
-      // Mock API error for invalid budget
-      const mockApiError = Object.create(APIError.prototype);
-      Object.assign(mockApiError, {
-        name: 'APIError',
-        message: 'API Error',
-        status: 400,
-        error: {
-          error: {
-            message: 'Thinking budget must be at least 1024 tokens when enabled',
-            type: 'invalid_request_error',
-          },
-        },
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockRejectedValue(mockApiError);
-
-      const result = await provider.callApi(
-        JSON.stringify([
-          {
-            role: 'user',
-            content: 'test',
-            thinking: {
-              type: 'enabled',
-              budget_tokens: 512,
-            },
-          },
-        ]),
-      );
-
-      expect(result.error).toBe(
-        'API call error: Thinking budget must be at least 1024 tokens when enabled, status 400, type invalid_request_error',
-      );
-
-      // Test budget exceeding max_tokens
-      const providerWithMaxTokens = createProvider('claude-3-7-sonnet-20250219', {
-        config: {
-          max_tokens: 2048,
-        },
-      });
-
-      const mockMaxTokensError = Object.create(APIError.prototype);
-      Object.assign(mockMaxTokensError, {
-        name: 'APIError',
-        message: 'API Error',
-        status: 400,
-        error: {
-          error: {
-            message: 'Thinking budget must be less than max_tokens',
-            type: 'invalid_request_error',
-          },
-        },
-      });
-
-      vi.spyOn(providerWithMaxTokens.anthropic.messages, 'create').mockRejectedValue(
-        mockMaxTokensError,
-      );
-
-      const result2 = await providerWithMaxTokens.callApi(
-        JSON.stringify([
-          {
-            role: 'user',
-            content: 'test',
-            thinking: {
-              type: 'enabled',
-              budget_tokens: 3000,
-            },
-          },
-        ]),
-      );
-
-      expect(result2.error).toBe(
-        'API call error: Thinking budget must be less than max_tokens, status 400, type invalid_request_error',
-      );
-    });
-
-    it('should handle adaptive thinking configuration', async () => {
-      const provider = createProvider('claude-opus-4-6', createAdaptiveThinkingOptions());
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [
-          {
-            type: 'thinking',
-            thinking: 'Let me think adaptively...',
-            signature: 'test-signature',
-          },
-          createFinalAnswerText(),
-        ],
-      } as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('What is 2+2?');
-      expect(provider.anthropic.messages.create).toHaveBeenCalledWith(
-        {
-          model: 'claude-opus-4-6',
-          max_tokens: 2048,
-          messages: [
-            {
-              role: 'user',
-              content: [{ type: 'text', text: 'What is 2+2?' }],
-            },
-          ],
-          stream: false,
-          temperature: undefined,
-          thinking: {
-            type: 'adaptive',
-          },
-        },
-        {},
-      );
-      expect(result.output).toBe(
-        'Thinking: Let me think adaptively...\nSignature: test-signature\n\nFinal answer',
-      );
-    });
-
-    it('should handle adaptive thinking without budget_tokens', async () => {
-      const provider = createProvider('claude-opus-4-6', createAdaptiveThinkingOptions());
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [
-          {
-            type: 'text',
-            text: 'Quick response without thinking',
-          },
-        ],
-      } as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('Hello');
-      expect(result.output).toBe('Quick response without thinking');
-    });
-
-    it('should omit explicit temperature when thinking is enabled', async () => {
-      const provider = createProvider('claude-3-7-sonnet-20250219', {
-        config: {
-          thinking: createEnabledThinkingConfig(),
-          temperature: 0.7,
-        },
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Test prompt');
-      const callArgs = vi.mocked(provider.anthropic.messages.create).mock.calls[0][0];
-      // Anthropic docs: temperature is incompatible with extended thinking
-      expect(callArgs).not.toHaveProperty('temperature');
-      expect(callArgs).toHaveProperty('thinking');
-    });
-
-    it('should clamp top_p to [0.95, 1.0] when thinking is enabled', async () => {
-      const provider = createProvider('claude-3-7-sonnet-20250219', {
-        config: {
-          thinking: { type: 'enabled', budget_tokens: 2048 },
-          top_p: 0.5,
-        },
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Test prompt');
-      const callArgs = vi.mocked(provider.anthropic.messages.create).mock.calls[0][0];
-      expect(callArgs).toMatchObject({ top_p: 0.95 });
-      expect(callArgs).not.toHaveProperty('temperature');
-    });
-
-    it('should not clamp top_p when thinking is explicitly disabled', async () => {
-      const provider = createProvider('claude-3-7-sonnet-20250219', {
-        config: {
-          thinking: { type: 'disabled' },
-          top_p: 0.5,
-        },
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Test prompt');
-      const callArgs = vi.mocked(provider.anthropic.messages.create).mock.calls[0][0];
-      expect(callArgs).toMatchObject({
-        max_tokens: 1024,
-        thinking: { type: 'disabled' },
-        top_p: 0.5,
-      });
-    });
-
-    it('should suppress forced tool_choice when thinking is enabled', async () => {
-      const provider = createProvider('claude-3-7-sonnet-20250219', {
-        config: {
-          thinking: { type: 'enabled', budget_tokens: 2048 },
-          tool_choice: 'required' as any,
-          tools: [
-            {
-              name: 'test_tool',
-              description: 'A test tool',
-              input_schema: { type: 'object' as const, properties: {} },
-            },
-          ],
-        },
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Test prompt');
-      const callArgs = vi.mocked(provider.anthropic.messages.create).mock.calls[0][0];
-      // Forced tool use (type: 'any' from 'required') is incompatible with thinking
-      expect(callArgs).not.toHaveProperty('tool_choice');
-    });
-
-    it('should allow tool_choice none when thinking is enabled', async () => {
-      const provider = createProvider('claude-3-7-sonnet-20250219', {
-        config: {
-          thinking: { type: 'enabled', budget_tokens: 2048 },
-          tool_choice: 'none',
-          tools: [
-            {
-              name: 'test_tool',
-              description: 'A test tool',
-              input_schema: { type: 'object' as const, properties: {} },
-            },
-          ],
-        },
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Test prompt');
-      const callArgs = vi.mocked(provider.anthropic.messages.create).mock.calls[0][0];
-      expect(callArgs).toMatchObject({
-        tool_choice: { type: 'none' },
-      });
-    });
-
-    it('should omit temperature when both temperature and top_p are set', async () => {
-      const provider = createProvider('claude-3-5-sonnet-20241022', {
-        config: {
-          temperature: 0.7,
-          top_p: 0.9,
-        },
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Test prompt');
-
-      const callArgs = vi.mocked(provider.anthropic.messages.create).mock.calls[0][0];
-      // temperature must be omitted (Anthropic rejects temperature + top_p)
-      expect(callArgs).not.toHaveProperty('temperature');
-      expect(callArgs).toMatchObject({ top_p: 0.9 });
-    });
-
-    it('should forward cache tokens to cost calculation and token usage', async () => {
-      const provider = createProvider('claude-3-5-sonnet-20241022');
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
+    it('omits completed search blocks and joins citation fragments within a paragraph', async () => {
+      const citations = [{ type: 'web_search_result_location', url: 'https://example.com' }];
+      reply({
         stop_reason: 'end_turn',
+        content: [
+          { type: 'thinking', thinking: '', signature: 'sig' },
+          { type: 'text', text: 'Searching.' },
+          {
+            type: 'server_tool_use',
+            id: 'srvtoolu_1',
+            name: 'web_search',
+            input: { query: 'population' },
+          },
+          { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_1', content: [] },
+          { type: 'text', text: '| Tokyo | ' },
+          { type: 'text', text: '14.2 million', citations },
+          { type: 'text', text: ' |\n| Delhi | ' },
+          { type: 'text', text: '34.6 million', citations },
+          { type: 'text', text: ' |' },
+        ],
+      });
+      expect((await provider.callApi('Population?')).output).toBe(
+        'Searching.\n\n| Tokyo | 14.2 million |\n| Delhi | 34.6 million |',
+      );
+    });
+
+    it('adjusts sampling for manual thinking and allows tool_choice none', async () => {
+      const warn = vi.spyOn(logger, 'warn');
+      const params = await requestParams('claude-3-7-sonnet-20250219', {
+        thinking: { type: 'enabled', budget_tokens: 2048 },
+        temperature: 0,
+        top_k: 40,
+        top_p: 0.5,
+        tools,
+        tool_choice: 'none',
+      });
+      expect(params).toMatchObject({
+        thinking: { type: 'enabled', budget_tokens: 2048 },
+        max_tokens: 3072,
+        tool_choice: { type: 'none' },
+        top_p: 0.95,
+      });
+      for (const key of ['temperature', 'top_k']) {
+        expect(params).not.toHaveProperty(key);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(key + ' is incompatible'));
+      }
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('top_p must be between 0.95 and 1.0'),
+      );
+    });
+
+    it('allows temperature and top_k when thinking is explicitly disabled', async () => {
+      expect(
+        await requestParams('claude-sonnet-4-6', {
+          thinking: { type: 'disabled' },
+          temperature: 0.7,
+          top_k: 40,
+        }),
+      ).toMatchObject({
+        thinking: { type: 'disabled' },
+        temperature: 0.7,
+        top_k: 40,
+        max_tokens: 1024,
+      });
+    });
+
+    it.each([undefined, 0.7])(
+      'keeps top_p unclamped with disabled thinking, omitting temperature %s',
+      async (temperature) => {
+        const warn = vi.spyOn(logger, 'warn');
+        const params = await requestParams('claude-opus-4-6', {
+          thinking: { type: 'disabled' },
+          temperature,
+          top_p: 0.5,
+          top_k: 40,
+        });
+        const diagnostic = expect.stringContaining('temperature is incompatible with top_p');
+        if (temperature === undefined) {
+          expect(warn).not.toHaveBeenCalledWith(diagnostic);
+        } else {
+          expect(warn).toHaveBeenCalledWith(diagnostic);
+        }
+        expect(params).toMatchObject({ top_p: 0.5, top_k: 40 });
+        expect(params).not.toHaveProperty('temperature');
+      },
+    );
+
+    it('prices fresh and cached replies with cache writes in the workspace inference region', async () => {
+      const provider = createProvider('claude-opus-4-8');
+      reply({
+        ...textResponse(),
         usage: {
           input_tokens: 50,
           output_tokens: 20,
           cache_read_input_tokens: 100,
           cache_creation_input_tokens: 30,
-          server_tool_use: null,
+          output_tokens_details: { thinking_tokens: 3 },
+          inference_geo: 'us',
         },
-      } as unknown as Anthropic.Messages.Message);
-
-      const result = await provider.callApi('Test prompt');
-
-      // Verify token usage includes cache tokens
-      expect(result.tokenUsage).toMatchObject({
-        prompt: 180, // 50 + 100 + 30
+      });
+      const fresh = await provider.callApi('Forecast?');
+      const cached = await provider.callApi('Forecast?');
+      expect(fresh.guardrails).toBeUndefined();
+      expect(fresh.tokenUsage).toEqual({
+        prompt: 180,
         completion: 20,
-        total: 200, // 180 + 20
+        total: 200,
         completionDetails: {
+          reasoning: 3,
           cacheReadInputTokens: 100,
           cacheCreationInputTokens: 30,
         },
       });
-
-      // Verify cost is calculated (should be defined for known model)
-      expect(result.cost).toBeDefined();
-      expect(typeof result.cost).toBe('number');
-      expect(result.cost).toBeGreaterThan(0);
+      // $5 input + $25 output + $0.50 reads + $6.25 writes per MTok. US inference adds 10%.
+      expect(fresh.cost).toBeCloseTo(0.00108625, 10);
+      expect(cached).toMatchObject({ cached: true, finishReason: 'stop' });
+      expect(cached.tokenUsage).toEqual({ cached: 200, total: 200 });
+      expect(cached.cost).toBeCloseTo(0.00108625, 10);
+      expect(http).toHaveBeenCalledOnce();
     });
 
-    it('prices the actual response inference geography from workspace defaults', async () => {
-      const provider = createProvider('claude-opus-4-8');
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
-        stop_reason: 'end_turn',
-        usage: {
-          input_tokens: 1_000_000,
-          output_tokens: 1_000_000,
-          cache_read_input_tokens: 0,
-          cache_creation_input_tokens: 0,
-          inference_geo: 'us',
-          server_tool_use: null,
-        },
-      } as unknown as Anthropic.Messages.Message);
-
+    it.each([
+      ['model_context_window_exceeded', 'length'],
+      [null, undefined],
+      ['unknown_reason', 'unknown_reason'],
+    ])('handles stop_reason %s', async (stop_reason, finishReason) => {
+      reply({
+        ...textResponse(),
+        stop_reason,
+      });
       const result = await provider.callApi('Test prompt');
-
-      expect(result.cost).toBeCloseTo(33, 10);
+      expect(result.output).toBe('ok');
+      expect(result.finishReason).toBe(finishReason);
     });
+  });
 
-    it('should forward cache tokens from cached responses', async () => {
-      const provider = createProvider('claude-3-5-sonnet-20241022');
+  describe('message input', () => {
+    async function submit(raw: string) {
+      await createProvider().callApi(raw);
+      return body();
+    }
+    const text = (text: string) => ({ type: 'text', text });
 
-      // First call populates cache
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Cached response' }],
-        stop_reason: 'end_turn',
-        usage: {
-          input_tokens: 50,
-          output_tokens: 20,
-          cache_read_input_tokens: 100,
-          cache_creation_input_tokens: 0,
-          server_tool_use: null,
-        },
-      } as unknown as Anthropic.Messages.Message);
-
-      await provider.callApi('Cache test prompt');
-
-      // Second call should return cached response with cache-aware cost
-      const cachedResult = await provider.callApi('Cache test prompt');
-      expect(cachedResult.cached).toBe(true);
-      expect(cachedResult.cost).toBeDefined();
-    });
-
-    it('should include beta features header when specified', async () => {
-      const provider = createProvider('claude-3-7-sonnet-20250219', {
-        config: {
-          beta: ['output-128k-2025-02-19'],
-        },
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Test prompt');
-      expect(provider.anthropic.messages.create).toHaveBeenCalledWith(expect.anything(), {
-        headers: {
-          'anthropic-beta': 'output-128k-2025-02-19',
-        },
+    it('sends empty text as a user message', async () => {
+      const prompt = '';
+      expect(await submit(prompt)).toMatchObject({
+        messages: [{ role: 'user', content: [text(prompt)] }],
       });
     });
 
-    it('should include multiple beta features in header', async () => {
-      const provider = createProvider('claude-3-7-sonnet-20250219', {
-        config: {
-          beta: ['output-128k-2025-02-19', 'another-beta-feature'],
-        },
-      });
-
-      vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-        content: [{ type: 'text', text: 'Test response' }],
-      } as Anthropic.Messages.Message);
-
-      await provider.callApi('Test prompt');
-      expect(provider.anthropic.messages.create).toHaveBeenCalledWith(expect.anything(), {
-        headers: {
-          'anthropic-beta': 'output-128k-2025-02-19,another-beta-feature',
-        },
+    it('reads role headers, keeping repeated turns and continuation lines', async () => {
+      const prompt = [
+        'system: Be brief.',
+        'user: Question: what season?',
+        'In London.',
+        'user: What month?',
+        'assistant: Winter.',
+        'December.',
+      ].join('\n');
+      expect(await submit(prompt)).toMatchObject({
+        system: [text('Be brief.')],
+        messages: [
+          { role: 'user', content: [text('Question: what season?\nIn London.')] },
+          { role: 'user', content: [text('What month?')] },
+          { role: 'assistant', content: [text('Winter.\nDecember.')] },
+        ],
       });
     });
 
-    describe('finish reason handling', () => {
-      it('should surface a normalized finishReason for Anthropic reasons', async () => {
-        const provider = createProvider('claude-3-5-sonnet-20241022');
-        vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-          content: [{ type: 'text', text: 'Test response' }],
-          stop_reason: 'end_turn', // Should be normalized to 'stop'
-          usage: { input_tokens: 10, output_tokens: 10, server_tool_use: null },
-        } as Anthropic.Messages.Message);
-
-        const result = await provider.callApi('Test prompt');
-        expect(result.finishReason).toBe('stop');
+    it('keeps a system-only prompt out of the user turns', async () => {
+      expect(await submit('system: Be brief.')).toMatchObject({
+        system: [text('Be brief.')],
+        messages: [],
       });
+    });
 
-      it('should normalize max_tokens to length', async () => {
-        const provider = createProvider('claude-3-5-sonnet-20241022');
-        vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-          content: [{ type: 'text', text: 'Test response' }],
-          stop_reason: 'max_tokens', // Should be normalized to 'length'
-          usage: { input_tokens: 10, output_tokens: 10, server_tool_use: null },
-        } as Anthropic.Messages.Message);
+    it('preserves mixed JSON content, decoding data URLs and keeping bare image data', async () => {
+      const barePng = {
+        type: 'image',
+        source: { type: 'base64', media_type: 'image/png', data: 'iVBORw==' },
+      };
+      const bareJpeg = {
+        type: 'image',
+        source: { type: 'base64', media_type: 'image/jpeg', data: '/9j/' },
+      };
+      const pngUrl = {
+        type: 'image',
+        source: { type: 'base64', data: 'data:image/png;base64,iVBORw==' },
+      };
+      const prompt = JSON.stringify([
+        { role: 'system', content: 'Compare them.' },
+        { role: 'user', content: [text('Describe these:'), bareJpeg, barePng, pngUrl] },
+        { role: 'assistant', content: 'Two portraits.' },
+      ]);
 
-        const result = await provider.callApi('Test prompt');
-        expect(result.finishReason).toBe('length');
+      expect(await submit(prompt)).toMatchObject({
+        system: [text('Compare them.')],
+        messages: [
+          {
+            role: 'user',
+            content: [text('Describe these:'), bareJpeg, barePng, barePng],
+          },
+          { role: 'assistant', content: [text('Two portraits.')] },
+        ],
       });
+    });
 
-      it('should normalize model_context_window_exceeded to length', async () => {
-        const provider = createProvider('claude-3-5-sonnet-20241022');
-        vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-          content: [{ type: 'text', text: 'Test response' }],
-          stop_reason: 'model_context_window_exceeded',
-          usage: { input_tokens: 10, output_tokens: 10, server_tool_use: null },
-        } as Anthropic.Messages.Message);
-
-        const result = await provider.callApi('Test prompt');
-        expect(result.finishReason).toBe('length');
+    it('preserves separate system blocks and wraps plain JSON message text', async () => {
+      const system = [text('Be brief.'), text('Use French.')];
+      const prompt = JSON.stringify([
+        { role: 'system', content: system },
+        { role: 'user', content: 'Hi' },
+      ]);
+      expect(await submit(prompt)).toMatchObject({
+        system,
+        messages: [{ role: 'user', content: [text('Hi')] }],
       });
+    });
+  });
 
-      it('should normalize tool_use to tool_calls', async () => {
-        const provider = createProvider('claude-3-5-sonnet-20241022');
-        vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-          content: [{ type: 'text', text: 'Test response' }],
-          stop_reason: 'tool_use', // Should be normalized to 'tool_calls'
-          usage: { input_tokens: 10, output_tokens: 10, server_tool_use: null },
-        } as Anthropic.Messages.Message);
+  describe('tool options and beta headers', () => {
+    async function dispatch(tools: Anthropic.Messages.ToolUnion[]) {
+      const params = await requestParams('claude-sonnet-4-6', { tools });
+      const beta = sentHeaders()['anthropic-beta'];
+      return { tools: params.tools, betas: beta ? beta.split(',') : [] };
+    }
+    const fetchBeta = 'web-fetch-2025-09-10';
+    const structuredBeta = 'structured-outputs-2025-11-13';
+    const custom: Anthropic.Tool = {
+      name: 'get_weather',
+      description: 'Get weather information',
+      input_schema: {
+        type: 'object',
+        properties: { location: { type: 'string' } },
+        required: ['location'],
+      },
+    };
 
-        const result = await provider.callApi('Test prompt');
-        expect(result.finishReason).toBe('tool_calls');
+    it('omits the empty tool list and beta header', async () => {
+      expect(await dispatch([])).toEqual({ tools: undefined, betas: [] });
+    });
+
+    it('passes through custom and memory tools without enabling strict mode', async () => {
+      const tools: Anthropic.Messages.ToolUnion[] = [
+        custom,
+        { ...custom, name: 'second_tool', strict: false },
+        {
+          type: 'memory_20250818',
+          name: 'memory',
+          allowed_callers: ['direct'],
+          defer_loading: true,
+          input_examples: [{ command: 'view', path: 'memories/project.md' }],
+        },
+      ];
+      expect(await dispatch(structuredClone(tools))).toEqual({
+        tools: tools,
+        betas: [],
       });
+    });
 
-      it('should exclude finishReason when stop_reason is null', async () => {
-        const provider = createProvider('claude-3-5-sonnet-20241022');
-        vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-          content: [{ type: 'text', text: 'Test response' }],
-          stop_reason: null,
-          usage: { input_tokens: 10, output_tokens: 10, server_tool_use: null },
-        } as Anthropic.Messages.Message);
-
-        const result = await provider.callApi('Test prompt');
-        expect(result.finishReason).toBeUndefined();
+    it('passes through tool types that collide with Object.prototype members', async () => {
+      const tools = ['constructor', '__proto__'].map((type) => ({
+        type,
+        name: 'custom',
+        max_uses: 1,
+      }));
+      expect(await dispatch(tools as unknown as Anthropic.Tool[])).toEqual({
+        tools: tools,
+        betas: [],
       });
+    });
 
-      it('should exclude finishReason when stop_reason is undefined', async () => {
-        const provider = createProvider('claude-3-5-sonnet-20241022');
-        vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-          content: [{ type: 'text', text: 'Test response' }],
-          stop_reason: undefined as any,
-          usage: { input_tokens: 10, output_tokens: 10, server_tool_use: null },
-        } as Anthropic.Messages.Message);
-
-        const result = await provider.callApi('Test prompt');
-        expect(result.finishReason).toBeUndefined();
-      });
-
-      it('should handle cached responses with finishReason', async () => {
-        const provider = createProvider('claude-3-5-sonnet-20241022');
-
-        // Set up specific cache key for our test
-        vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({} as any);
-
-        const specificCacheKey = anthropicMessagesCacheKey('claude-3-5-sonnet-20241022', {
-          model: 'claude-3-5-sonnet-20241022',
-          max_tokens: 1024,
-          messages: [{ role: 'user', content: [{ type: 'text', text: 'Test prompt' }] }],
-          stream: false,
-          temperature: 0,
+    it.each([
+      ['web_fetch_20250910', {}, [fetchBeta]],
+      ['web_fetch_20260209', {}, []],
+      ['web_fetch_20260309', { use_cache: false }, []],
+      ['web_fetch_20260318', { use_cache: false, response_inclusion: 'excluded' }, []],
+    ] as const)(
+      'forwards the supported options and URL restrictions for %s',
+      async (type, options, betas) => {
+        const expected = {
+          type,
+          name: 'web_fetch',
+          allowed_callers: ['direct', 'code_execution_20260521'],
+          max_uses: 10,
+          allowed_domains: ['docs.example.com', 'help.example.com'],
+          blocked_domains: ['ads.example.com'],
+          citations: { enabled: true },
+          defer_loading: true,
+          max_content_tokens: 50000,
+          cache_control: { type: 'ephemeral' },
+          strict: false,
+          url_sources: { user_input: { type: 'none' }, server_tool_results: { type: 'all' } },
+          ...options,
+        } satisfies Anthropic.Messages.ToolUnion;
+        // YAML config can contain a custom name and options introduced after this tool version.
+        const config = {
+          ...structuredClone(expected),
+          name: 'fetch',
+          use_cache: false,
+          response_inclusion: 'excluded',
+        };
+        expect(await dispatch([config as Anthropic.Messages.ToolUnion])).toEqual({
+          tools: [expected],
+          betas: betas,
         });
+      },
+    );
 
-        await getCache().set(
-          specificCacheKey,
-          JSON.stringify({
-            content: [{ type: 'text', text: 'Cached response' }],
-            stop_reason: 'end_turn',
-            usage: { input_tokens: 5, output_tokens: 5, server_tool_use: null },
-          }),
-        );
-
-        const result = await provider.callApi('Test prompt');
-        expect(result.finishReason).toBe('stop');
-        expect(result.output).toBe('Cached response');
+    it.each([
+      ['web_search_20250305', {}],
+      ['web_search_20260209', {}],
+      ['web_search_20260318', { response_inclusion: 'excluded' }],
+    ] as const)('forwards the supported options for %s without a beta', async (type, options) => {
+      const expected = {
+        type,
+        name: 'web_search',
+        allowed_callers: ['direct', 'code_execution_20260521'],
+        allowed_domains: ['docs.example.com', 'help.example.com'],
+        blocked_domains: ['ads.example.com'],
+        cache_control: { type: 'ephemeral' },
+        defer_loading: true,
+        max_uses: 3,
+        user_location: { type: 'approximate', city: 'San Francisco', country: 'US' },
+        ...options,
+      } satisfies Anthropic.Messages.ToolUnion;
+      const config = {
+        ...structuredClone(expected),
+        name: 'search',
+        response_inclusion: 'excluded',
+      };
+      expect(await dispatch([config as Anthropic.Messages.ToolUnion])).toEqual({
+        tools: [expected],
+        betas: [],
       });
+    });
 
-      it('should handle unknown stop reasons by passing them through', async () => {
-        const provider = createProvider('claude-3-5-sonnet-20241022');
-        vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
-          content: [{ type: 'text', text: 'Test response' }],
-          stop_reason: 'unknown_reason' as any,
-          usage: { input_tokens: 10, output_tokens: 10, server_tool_use: null },
-        } as Anthropic.Messages.Message);
+    it('preserves mixed tools in order and requests each required beta once', async () => {
+      const tools: Anthropic.Messages.ToolUnion[] = [
+        { ...custom, strict: true },
+        { type: 'web_fetch_20250910', name: 'web_fetch' },
+        { type: 'web_fetch_20260309', name: 'web_fetch', use_cache: true },
+        { type: 'web_fetch_20250910', name: 'web_fetch', max_uses: 2 },
+        { type: 'web_search_20250305', name: 'web_search' },
+        { ...custom, name: 'second_tool', strict: true },
+      ];
+      const { tools: processedTools, betas: requiredBetaFeatures } = await dispatch(
+        structuredClone(tools),
+      );
+      expect(processedTools).toEqual(tools);
+      expect(requiredBetaFeatures).toHaveLength(2);
+      expect(requiredBetaFeatures).toEqual(expect.arrayContaining([fetchBeta, structuredBeta]));
+    });
 
-        const result = await provider.callApi('Test prompt');
-        expect(result.finishReason).toBe('unknown_reason');
+    it('adds the structured outputs beta for a strict server tool alone', async () => {
+      const tool = { type: 'web_search_20250305', name: 'web_search', strict: true } as const;
+      expect(await dispatch([{ ...tool }])).toEqual({
+        tools: [tool],
+        betas: [structuredBeta],
       });
     });
   });
@@ -4077,296 +3193,234 @@ describe('AnthropicMessagesProvider', () => {
     });
   });
 
+  it.each([
+    [undefined, 'provider-value'],
+    ['X-Scoped-Header: explicit-value', 'explicit-value'],
+    ['', undefined],
+  ])('loads provider-only custom headers with explicit override %j', async (headers, expected) => {
+    mockProcessEnv({ ANTHROPIC_CUSTOM_HEADERS: 'X-Ambient-Secret: inherited-secret' });
+    const previous = getEnvOverridesProvider();
+    setEnvOverridesProvider(
+      (layer) => ({ ANTHROPIC_CUSTOM_HEADERS: 'X-Scoped-Header: ' + layer + '-value' }),
+      { providerLayer: true },
+    );
+    try {
+      const provider = await loadApiProvider('anthropic:messages:claude-sonnet-4-6', {
+        env: { ANTHROPIC_CUSTOM_HEADERS: 'X-Scoped-Header: suite-value' },
+        options: {
+          config: { apiKey: 'test-key', apiBaseUrl: 'https://third-party.example' },
+          env: headers === undefined ? undefined : { ANTHROPIC_CUSTOM_HEADERS: headers },
+        },
+      });
+      expect((await provider.callApi('Question')).output).toBe('ok');
+      expect(http.mock.calls[0][0].url).toBe('https://third-party.example/v1/messages');
+      const sent = sentHeaders();
+      expect(sent['x-scoped-header']).toBe(expected);
+      expect(sent['x-ambient-secret']).toBeUndefined();
+      expect(sent['x-api-key']).toBe('test-key');
+    } finally {
+      setEnvOverridesProvider(previous);
+    }
+  });
+
+  it.each([
+    ['', undefined],
+    ['X-Target-Header: configured-value', 'configured-value'],
+  ])(
+    'clears inherited headers on a direct gateway request with override %j',
+    async (override, expected) => {
+      mockProcessEnv({
+        ANTHROPIC_CUSTOM_HEADERS:
+          'x-api-key: first-wrong-key\nX-Api-Key: second-wrong-key\nX-Proxy-Secret: first-proxy\nx-proxy-secret: second-proxy\nX-Gateway: internal',
+      });
+      const provider = createProvider('claude-sonnet-4-6', {
+        config: { apiKey: 'test-key', apiBaseUrl: 'https://third-party.example' },
+        env: { ANTHROPIC_CUSTOM_HEADERS: override },
+      });
+      expect((await provider.callApi('Question')).output).toBe('ok');
+      const sent = sentHeaders();
+      expect(sent['x-api-key']).toBe('test-key');
+      expect(sent['x-proxy-secret']).toBeUndefined();
+      expect(sent['x-gateway']).toBeUndefined();
+      expect(sent['x-target-header']).toBe(expected);
+    },
+  );
+
   describe('Claude Code OAuth authentication', () => {
     const validCredential = () => ({
       accessToken: 'sk-ant-oat-test',
       expiresAt: Date.now() + 60_000,
     });
 
-    const mockMessageResponse = (model = 'claude-sonnet-4-6') =>
-      ({
-        content: [{ type: 'text', text: 'ok' }],
-        model,
-        id: 'id',
-        role: 'assistant',
-        stop_reason: 'end_turn',
-        stop_details: null,
-        stop_sequence: null,
-        type: 'message',
-        usage: { input_tokens: 1, output_tokens: 2 },
-      }) as Anthropic.Messages.Message;
+    const identity = {
+      type: 'text',
+      text: "You are Claude Code, Anthropic's official CLI for Claude.",
+    };
+
+    beforeEach(() => {
+      mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
+      vi.mocked(oauth.loadClaudeCodeCredential).mockReturnValue(validCredential());
+    });
+
+    it('reports missing keys for default Messages and legacy completion without reading the profile', () => {
+      const messages = createProvider();
+      const completion = new AnthropicCompletionProvider('claude-2.1', {
+        id: 'anthropic:custom',
+        config: { apiKeyRequired: false } as never,
+      });
+      expect(checkProviderApiKeys([messages, completion]).get('ANTHROPIC_API_KEY')).toEqual([
+        'anthropic:claude-sonnet-4-6',
+        'anthropic:custom',
+      ]);
+      expect(oauth.loadClaudeCodeCredential).not.toHaveBeenCalled();
+    });
 
     it('throws with guidance when no API key and no Claude Code credential are available', async () => {
-      mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-      claudeCodeAuthMocks.loadClaudeCodeCredential.mockReturnValue(null);
-      const oauthProvider = createProvider('claude-sonnet-4-6');
-
+      vi.mocked(oauth.loadClaudeCodeCredential).mockReturnValue(null);
+      const oauthProvider = createProvider('claude-sonnet-4-6', createOptionalApiKeyOptions());
+      const gateway = createProvider('claude-sonnet-4-6', {
+        id: 'anthropic:gateway',
+        config: { apiBaseUrl: 'https://custom.anthropic.api', apiKeyRequired: false },
+      });
+      expect(checkProviderApiKeys([oauthProvider, gateway])).toEqual(
+        new Map([['ANTHROPIC_API_KEY', ['anthropic:claude-sonnet-4-6', 'anthropic:gateway']]]),
+      );
       await expect(oauthProvider.callApi('hello')).rejects.toThrow(
         /Anthropic API key is not set.*apiKeyRequired: false/s,
       );
-    });
-
-    it('injects the Claude Code identity block and beta headers when constructed with apiKeyRequired: false', async () => {
-      mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-      claudeCodeAuthMocks.loadClaudeCodeCredential.mockReturnValue(validCredential());
-      const oauthProvider = createProvider('claude-sonnet-4-6', createOptionalApiKeyOptions());
-
-      expect(oauthProvider.usingClaudeCodeOAuth).toBe(true);
-
-      const createSpy = vi
-        .spyOn(oauthProvider.anthropic.messages, 'create')
-        .mockResolvedValue(mockMessageResponse());
-
-      await oauthProvider.callApi('system: Grade this response\nuser: the response');
-
-      expect(createSpy).toHaveBeenCalledTimes(1);
-      const [params, requestOptions] = createSpy.mock.calls[0];
-      expect(params.system).toEqual([
-        { type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." },
-        { type: 'text', text: 'Grade this response' },
-      ]);
-      const headers = (requestOptions?.headers ?? {}) as Record<string, string>;
-      expect(headers['anthropic-beta']).toContain('claude-code-20250219');
-      expect(headers['anthropic-beta']).toContain('oauth-2025-04-20');
-      expect(headers['user-agent']).toBe('claude-cli/2.1.285 (external, promptfoo)');
-      expect(headers['x-app']).toBe('cli');
+      expect(http).not.toHaveBeenCalled();
     });
 
     it.each([false, true])(
-      'sends a supported OAuth client version to newer models (stream: %s)',
+      'sends the OAuth identity, supported client version and merged beta flags (stream: %s)',
       async (stream) => {
-        mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-        claudeCodeAuthMocks.loadClaudeCodeCredential.mockReturnValue(validCredential());
         const model = 'claude-opus-5-5';
-        const oauthProvider = createProvider(model, {
-          config: { apiKeyRequired: false, stream },
+        const provider = createProvider(model, {
+          config: {
+            apiKeyRequired: false,
+            stream,
+            beta: ['config-beta', 'oauth-2025-04-20'],
+            headers: {
+              'anthropic-beta': 'header-beta, second-beta',
+              'user-agent': 'custom/1.2.3',
+              'x-app': 'custom-app',
+            },
+          },
         });
-        const message = mockMessageResponse(model);
-        const createSpy = vi
-          .spyOn(oauthProvider.anthropic.messages, 'create')
-          .mockResolvedValue(message);
-        const streamSpy = vi.spyOn(oauthProvider.anthropic.messages, 'stream').mockReturnValue({
-          finalMessage: async () => message,
-        } as ReturnType<typeof oauthProvider.anthropic.messages.stream>);
+        replyWithTurns(stream, [textResponse()]);
 
-        const response = await oauthProvider.callApi('hello');
-
-        expect(response.error).toBeUndefined();
-        expect(response.output).toBe('ok');
-        const requestSpy = stream ? streamSpy : createSpy;
-        expect(requestSpy).toHaveBeenCalledTimes(1);
-        const [params, requestOptions] = requestSpy.mock.calls[0];
+        expect(checkProviderApiKeys([provider])).toEqual(new Map());
+        expect((await provider.callApi('system: Grade\nuser: Hello')).output).toBe('ok');
+        expect(http).toHaveBeenCalledOnce();
+        const params = await body();
         expect(params.model).toBe(model);
-        const headers = (requestOptions?.headers ?? {}) as Record<string, string>;
-        const match = /^claude-cli\/(\d+\.\d+\.\d+) \(external, promptfoo\)$/.exec(
+        expect(params.system).toEqual([identity, { type: 'text', text: 'Grade' }]);
+        const headers = sentHeaders();
+        const flags = headers['anthropic-beta'].split(',').map((value) => value.trim());
+        expect(flags).toEqual(
+          expect.arrayContaining([
+            'config-beta',
+            'header-beta',
+            'second-beta',
+            'claude-code-20250219',
+            'oauth-2025-04-20',
+          ]),
+        );
+        expect(new Set(flags).size).toBe(flags.length);
+        expect(headers['x-app']).toBe('cli');
+        expect(headers.authorization).toBe('Bearer sk-ant-oat-test');
+        expect(headers['x-api-key']).toBeUndefined();
+        const version = /^claude-cli\/(\d+\.\d+\.\d+) \(external, promptfoo\)$/.exec(
           headers['user-agent'],
         );
-        expect(match).not.toBeNull();
-        // The API rejects this model below 2.1.280; compare semver components
-        // correctly across minor/major releases. See issue #11322.
-        expect(satisfies(match?.[1] ?? '', '>=2.1.280')).toBe(true);
+        // Opus 5.5 rejects Claude Code versions below 2.1.280 (#11322).
+        expect(satisfies(version?.[1] ?? '', '>=2.1.280')).toBe(true);
       },
     );
 
-    it('isolates response-cache namespaces for distinct Claude Code OAuth tenants', async () => {
-      mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-      claudeCodeAuthMocks.loadClaudeCodeCredential
-        .mockReturnValueOnce({ accessToken: 'sk-ant-oat-tenant-a', expiresAt: Date.now() + 60_000 })
-        .mockReturnValueOnce({
-          accessToken: 'sk-ant-oat-tenant-b',
-          expiresAt: Date.now() + 60_000,
+    it('isolates cached responses by OAuth tenant label without storing access tokens in keys', async () => {
+      const set = vi.spyOn(getCache(), 'set');
+      for (const label of ['tenant-a', 'tenant-b']) {
+        vi.mocked(oauth.loadClaudeCodeCredential).mockReturnValue({
+          accessToken: 'secret-' + label,
         });
-      const providerA = createProvider('claude-sonnet-4-6', {
-        label: 'tenant-a',
-        config: { apiKeyRequired: false },
-      });
-      const providerB = createProvider('claude-sonnet-4-6', {
-        label: 'tenant-b',
-        config: { apiKeyRequired: false },
-      });
-      const cache = await getCache();
-      const getSpy = vi.spyOn(cache, 'get').mockResolvedValue(undefined);
-      vi.spyOn(cache, 'set').mockResolvedValue(undefined);
-      vi.spyOn(providerA.anthropic.messages, 'create').mockResolvedValue(mockMessageResponse());
-      vi.spyOn(providerB.anthropic.messages, 'create').mockResolvedValue(mockMessageResponse());
-
-      await providerA.callApi('Shared sensitive prompt');
-      await providerB.callApi('Shared sensitive prompt');
-
-      const [cacheKeyA, cacheKeyB] = getSpy.mock.calls.map(([key]) => key as string);
-      expect(cacheKeyA).not.toBe(cacheKeyB);
-      for (const cacheKey of [cacheKeyA, cacheKeyB]) {
-        expect(cacheKey).not.toContain('sk-ant-oat-tenant-a');
-        expect(cacheKey).not.toContain('sk-ant-oat-tenant-b');
-        expect(cacheKey).not.toContain('Shared sensitive prompt');
+        const provider = createProvider('claude-sonnet-4-6', {
+          label,
+          config: { apiKeyRequired: false },
+        });
+        reply(textResponse(label));
+        expect((await provider.callApi('private prompt')).output).toBe(label);
+        expect(await provider.callApi('private prompt')).toMatchObject({
+          output: label,
+          cached: true,
+        });
       }
-    });
-
-    it('adds the Claude Code identity block even when no user system prompt is provided', async () => {
-      mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-      claudeCodeAuthMocks.loadClaudeCodeCredential.mockReturnValue(validCredential());
-      const oauthProvider = createProvider('claude-sonnet-4-6', createOptionalApiKeyOptions());
-
-      const createSpy = vi
-        .spyOn(oauthProvider.anthropic.messages, 'create')
-        .mockResolvedValue(mockMessageResponse());
-
-      await oauthProvider.callApi('hello world');
-
-      const [params] = createSpy.mock.calls[0];
-      expect(params.system).toEqual([
-        { type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." },
-      ]);
-    });
-
-    it('does not inject the Claude Code identity block for API-key authenticated calls', async () => {
-      mockProcessEnv({ ANTHROPIC_API_KEY: TEST_API_KEY });
-      const apiKeyProvider = createProvider('claude-sonnet-4-6');
-      expect(apiKeyProvider.usingClaudeCodeOAuth).toBe(false);
-
-      const createSpy = vi
-        .spyOn(apiKeyProvider.anthropic.messages, 'create')
-        .mockResolvedValue(mockMessageResponse());
-
-      await apiKeyProvider.callApi('system: Grade this\nuser: hi');
-
-      const [params, requestOptions] = createSpy.mock.calls[0];
-      expect(params.system).toEqual([{ type: 'text', text: 'Grade this' }]);
-      const headers = (requestOptions?.headers ?? {}) as Record<string, string>;
-      expect(headers['anthropic-beta'] ?? '').not.toContain('oauth-2025-04-20');
-      expect(headers['user-agent']).toBeUndefined();
-      expect(headers['x-app']).toBeUndefined();
-    });
-
-    it('throws at request time when the Claude Code credential is expired', async () => {
-      mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-      claudeCodeAuthMocks.loadClaudeCodeCredential.mockReturnValue({
-        accessToken: 'sk-ant-oat-expired',
-        expiresAt: Date.now() - 1000,
-      });
-      const oauthProvider = createProvider('claude-sonnet-4-6', createOptionalApiKeyOptions());
-
-      await expect(oauthProvider.callApi('hello')).rejects.toThrow(
-        /Claude Code OAuth credential is expired.*claude \/login/s,
+      expect(set).toHaveBeenCalledTimes(2);
+      expect(set.mock.calls.map(([key]) => key).join(' ')).not.toMatch(
+        /secret-tenant|private prompt/,
       );
     });
 
-    it('preserves user config.beta entries alongside the Claude Code beta features', async () => {
-      mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-      claudeCodeAuthMocks.loadClaudeCodeCredential.mockReturnValue(validCredential());
-      const oauthProvider = createProvider('claude-sonnet-4-6', {
-        config: {
-          apiKeyRequired: false,
-          beta: ['prompt-caching-2024-07-31'],
-        },
-      });
-
-      const createSpy = vi
-        .spyOn(oauthProvider.anthropic.messages, 'create')
-        .mockResolvedValue(mockMessageResponse());
-
-      await oauthProvider.callApi('hello');
-
-      const [, requestOptions] = createSpy.mock.calls[0];
-      const betaHeader = (requestOptions?.headers as Record<string, string>)['anthropic-beta'];
-      expect(betaHeader).toContain('prompt-caching-2024-07-31');
-      expect(betaHeader).toContain('claude-code-20250219');
-      expect(betaHeader).toContain('oauth-2025-04-20');
-    });
-
-    it('merges user-supplied config.headers[anthropic-beta] with OAuth beta flags', async () => {
-      mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-      claudeCodeAuthMocks.loadClaudeCodeCredential.mockReturnValue(validCredential());
-      const oauthProvider = createProvider('claude-sonnet-4-6', {
-        config: {
-          apiKeyRequired: false,
-          headers: { 'anthropic-beta': 'user-supplied-beta, another-beta' },
-        },
-      });
-
-      const createSpy = vi
-        .spyOn(oauthProvider.anthropic.messages, 'create')
-        .mockResolvedValue(mockMessageResponse());
-
-      await oauthProvider.callApi('hello');
-
-      const [, requestOptions] = createSpy.mock.calls[0];
-      const betaHeader = (requestOptions?.headers as Record<string, string>)['anthropic-beta'];
-      expect(betaHeader).toContain('user-supplied-beta');
-      expect(betaHeader).toContain('another-beta');
-      expect(betaHeader).toContain('claude-code-20250219');
-      expect(betaHeader).toContain('oauth-2025-04-20');
-    });
-
-    it('deduplicates Claude Code beta features when the user also supplies them', async () => {
-      mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-      claudeCodeAuthMocks.loadClaudeCodeCredential.mockReturnValue(validCredential());
-      const oauthProvider = createProvider('claude-sonnet-4-6', {
-        config: {
-          apiKeyRequired: false,
-          beta: ['oauth-2025-04-20'],
-        },
-      });
-
-      const createSpy = vi
-        .spyOn(oauthProvider.anthropic.messages, 'create')
-        .mockResolvedValue(mockMessageResponse());
-
-      await oauthProvider.callApi('hello');
-
-      const [, requestOptions] = createSpy.mock.calls[0];
-      const betaHeader = (requestOptions?.headers as Record<string, string>)['anthropic-beta'];
-      const occurrences = betaHeader.split(',').filter((f) => f.trim() === 'oauth-2025-04-20');
-      expect(occurrences).toHaveLength(1);
-    });
-
-    it('forces the Claude Code user-agent even when config.headers tries to override it', async () => {
-      mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-      claudeCodeAuthMocks.loadClaudeCodeCredential.mockReturnValue(validCredential());
-      const oauthProvider = createProvider('claude-sonnet-4-6', {
-        config: {
-          apiKeyRequired: false,
-          headers: { 'user-agent': 'custom/1.2.3', 'x-app': 'custom-app' },
-        },
-      });
-
-      const createSpy = vi
-        .spyOn(oauthProvider.anthropic.messages, 'create')
-        .mockResolvedValue(mockMessageResponse());
-
-      await oauthProvider.callApi('hello');
-
-      const [, requestOptions] = createSpy.mock.calls[0];
-      const headers = (requestOptions?.headers ?? {}) as Record<string, string>;
-      expect(headers['user-agent']).toBe('claude-cli/2.1.285 (external, promptfoo)');
-      expect(headers['x-app']).toBe('cli');
-    });
-
-    it('injects the Claude Code identity block and beta headers on the streaming path', async () => {
-      mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-      claudeCodeAuthMocks.loadClaudeCodeCredential.mockReturnValue(validCredential());
-      const oauthProvider = createProvider('claude-sonnet-4-6', {
-        config: { apiKeyRequired: false, stream: true },
-      });
-
-      const finalMessage = mockMessageResponse();
-      const streamSpy = vi.spyOn(oauthProvider.anthropic.messages, 'stream').mockReturnValue({
-        finalMessage: () => Promise.resolve(finalMessage),
-      } as any);
-
-      await oauthProvider.callApi('system: Grade\nuser: hi');
-
-      expect(streamSpy).toHaveBeenCalledTimes(1);
-      const [params, requestOptions] = streamSpy.mock.calls[0];
-      expect(params.system).toEqual([
-        { type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." },
-        { type: 'text', text: 'Grade' },
-      ]);
-      const headers = (requestOptions?.headers ?? {}) as Record<string, string>;
-      expect(headers['anthropic-beta']).toContain('claude-code-20250219');
+    it('adds the OAuth identity and beta flags when the caller supplies neither', async () => {
+      const provider = createProvider('claude-sonnet-4-6', createOptionalApiKeyOptions());
+      await provider.callApi('hello');
+      const params = await body();
+      expect(params.system).toEqual([identity]);
+      const headers = sentHeaders();
       expect(headers['anthropic-beta']).toContain('oauth-2025-04-20');
-      expect(headers['user-agent']).toBe('claude-cli/2.1.285 (external, promptfoo)');
-      expect(headers['x-app']).toBe('cli');
+      expect(headers['anthropic-beta']).toContain('claude-code-20250219');
     });
+
+    it.each([
+      ['https://ambient.example', 'ambient-key', undefined],
+      [
+        'https://target.example',
+        'target-key',
+        { apiBaseUrl: 'https://target.example', apiKey: 'target-key', apiKeyRequired: false },
+      ],
+    ] as const)(
+      'sends the API key, protocol and caller system message to %s',
+      async (url, key, config) => {
+        mockProcessEnv({
+          ANTHROPIC_API_KEY: 'ambient-key',
+          ANTHROPIC_BASE_URL: 'https://ambient.example',
+        });
+        const provider = createProvider('claude-sonnet-4-6', { config });
+        expect(checkProviderApiKeys([provider])).toEqual(new Map());
+        expect((await provider.callApi('system: Grade this\nuser: hi')).output).toBe('ok');
+        expect(oauth.loadClaudeCodeCredential).not.toHaveBeenCalled();
+        expect(http.mock.calls[0][0].url).toBe(url + '/v1/messages');
+        const params = await body();
+        expect(params.system).toEqual([{ type: 'text', text: 'Grade this' }]);
+        const headers = sentHeaders();
+        expect(headers['anthropic-beta'] ?? '').not.toContain('oauth-2025-04-20');
+        expect(headers['user-agent']).not.toContain('claude-cli');
+        expect(headers['x-api-key']).toBe(key);
+        expect(headers['anthropic-version']).toBe('2023-06-01');
+        expect(headers.authorization).toBeUndefined();
+        expect(headers['x-app']).toBeUndefined();
+      },
+    );
+
+    it.each(['during setup', 'after setup'])(
+      'rejects credentials that expire %s before sending a request',
+      async (when) => {
+        const now = vi.spyOn(Date, 'now').mockReturnValue(when === 'during setup' ? 3000 : 1000);
+        const warn = vi.spyOn(logger, 'warn');
+        vi.mocked(oauth.loadClaudeCodeCredential).mockReturnValue({
+          accessToken: 'sk-ant-oat-expired',
+          expiresAt: 2000,
+        });
+        const provider = createProvider('claude-sonnet-4-6', createOptionalApiKeyOptions());
+        if (when === 'during setup') {
+          expect(warn).toHaveBeenCalledWith(expect.stringMatching(/expired.*claude \/login/));
+        }
+        now.mockReturnValue(3000);
+        await expect(provider.callApi('hello')).rejects.toThrow(
+          /Claude Code OAuth credential is expired.*claude \/login/s,
+        );
+        expect(http).not.toHaveBeenCalled();
+      },
+    );
   });
 });

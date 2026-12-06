@@ -97,10 +97,6 @@ export const createResponseMessage = (text: string) => ({
   ],
 });
 
-export const createTypeConfig = <TType extends string>(type: TType) => ({
-  type,
-});
-
 export const createDebugContextFixture = (raw: string, label: string) => ({
   debug: true,
   prompt: { raw, label },
