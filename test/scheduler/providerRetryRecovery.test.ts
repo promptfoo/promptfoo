@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { NodeHttpHandler } from '@smithy/node-http-handler';
+import { NodeHttp2Handler, NodeHttpHandler } from '@smithy/node-http-handler';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { getCache } from '../../src/cache';
 import { loadApiProvider } from '../../src/providers';
@@ -205,7 +205,7 @@ describe('scheduler recovery outside provider transport retries', () => {
     // Stream decoding can schedule its retry after invoke advances the clock.
     vi.setTimerTickMode('nextTimerAsync');
     const send = vi
-      .spyOn(NodeHttpHandler.prototype, 'handle')
+      .fn<NodeHttpHandler['handle']>()
       .mockRejectedValue(new Error('Unexpected request'))
       .mockResolvedValueOnce(
         eventStream(
@@ -219,6 +219,8 @@ describe('scheduler recovery outside provider transport retries', () => {
           { chunk: { bytes: Buffer.from('recovered').toString('base64') } },
         ),
       );
+    vi.spyOn(NodeHttpHandler.prototype, 'handle').mockImplementation(send);
+    vi.spyOn(NodeHttp2Handler.prototype, 'handle').mockImplementation(send);
     const result = await call('bedrock-agent:agent-fixture', {
       agentAliasId: 'alias-fixture',
       region: 'us-east-1',
