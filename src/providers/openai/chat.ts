@@ -41,7 +41,6 @@ import {
 } from '../tracing';
 import { OpenAiGenericProvider } from './';
 import { calculateOpenAIUsageCost, usesAzureOpenAiBilling } from './billing';
-import { clearShorthandOutputLimits, resolveShorthandOutputLimit } from './config';
 import {
   applyGpt6RequestRules,
   getGpt6ChatReasoningEffort,
@@ -49,6 +48,7 @@ import {
   isGpt6Model,
   resolveGpt6ChatOutputCap,
 } from './gpt6';
+import { OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS, resolveShorthandOutputLimit } from './outputLimit';
 import {
   getChatRequestAttributes,
   isOpenAiJsonSchemaFormat,
@@ -520,7 +520,9 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       }
     }
     if (translateShorthand) {
-      clearShorthandOutputLimits(overrides);
+      for (const key of OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS) {
+        delete overrides[key];
+      }
     }
 
     const supportsTemperature =
