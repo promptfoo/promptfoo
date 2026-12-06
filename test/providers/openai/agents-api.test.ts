@@ -1,37 +1,20 @@
+import { trace } from '@opentelemetry/api';
+import {
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+  TracerProvider,
+} from '@opentelemetry/sdk-trace';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import logger from '../../../src/logger';
+import { loadApiProvider } from '../../../src/providers';
 import { OpenAiAgentsApiProvider } from '../../../src/providers/openai/agents-api';
-import { withGenAISpan } from '../../../src/providers/tracing';
+import * as fetching from '../../../src/util/fetch/index';
 import { fetchWithRetries } from '../../../src/util/fetch/index';
 import { checkProviderApiKeys } from '../../../src/util/provider';
 import { createDeferred, mockProcessEnv } from '../../util/utils';
+import { mockHttp } from '../mockHttp';
 
-const createGatewayKeyEnvironment = () => ({
-  OPENAI_API_KEY: 'ambient-openai-key',
-  GATEWAY_OPENAI_KEY: 'explicit-gateway-key',
-});
-
-const createGatewayHeaderConfig = () => ({
-  config: {
-    apiBaseUrl: 'https://gateway.example/v1',
-    headers: { 'api-key': 'gateway-credential' },
-  },
-});
-
-const createAgentModelContext = () => ({
-  vars: {},
-  prompt: { raw: 'hi', label: 'test', config: { agent: { model: 'gpt-5.6' } } },
-});
-
-vi.mock('../../../src/util/fetch/index', async (importOriginal) => ({
-  ...(await importOriginal()),
-  fetchWithRetries: vi.fn(),
-}));
-
-vi.mock('../../../src/providers/tracing', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../src/providers/tracing')>();
-  return { ...actual, withGenAISpan: vi.fn(actual.withGenAISpan) };
-});
+import type { Vars } from '../../../src/types';
 
 const usage = {
   input_tokens: 100,
@@ -76,61 +59,976 @@ const page = (data: unknown[], more = false, lastId: string | null = null) => ({
   has_more: more,
   last_id: lastId,
 });
-const json = (data: unknown) => new Response(JSON.stringify(data));
 const apiError = (status: number, message: string) =>
-  new Response(JSON.stringify({ error: { message } }), { status });
+  Response.json({ error: { message } }, { status });
+const failedTurn = (message: string) => page([{ ...turn, status: 'failed', error: { message } }]);
 
-function defaultResponse(pathname: string, method?: string) {
-  if (method === 'DELETE') {
-    return json({ deleted: true });
-  }
-  if (pathname.endsWith('/turns/turn_test')) {
-    return json(turn);
-  }
-  if (pathname.endsWith('/turns')) {
-    return json(page([turn]));
-  }
-  if (pathname.endsWith('/subagents')) {
-    return json(page([]));
-  }
-  if (pathname.endsWith('/items')) {
-    return json(page([message]));
-  }
-  return json(session);
+const send = mockHttp('OPENAI_');
+const requests = () => send.mock.calls.map(([request]) => request);
+const creation = () => send.mock.calls[0][0].json();
+type Reply = (request: Request) => unknown;
+let respond: Reply;
+
+// Routes other than creation are relative to the ID returned by the service.
+function sessionApi(overrides: Record<string, Reply> = {}, id = session.id): Reply {
+  const base = '/agents/sessions';
+  const endpoint = `${base}/${encodeURIComponent(id)}`;
+  const current = { ...session, id };
+  const routes: Record<string, Reply> = {
+    'POST /agents/sessions': () => current,
+    'GET /': () => current,
+    'GET /turns': () => page([turn]),
+    'GET /turns/turn_test': () => turn,
+    'GET /items': () => page([message]),
+    'GET /subagents': () => page([]),
+    'GET /subagents/:id/items': () => page([]),
+    'GET /subagents/:id/turns': () => page([]),
+    'POST /events': () => new Response(null, { status: 202 }),
+    'DELETE /': () => new Response(null, { status: 204 }),
+    ...overrides,
+  };
+  return (request) => {
+    const { pathname } = new URL(request.url);
+    const index = pathname.lastIndexOf(base);
+    const path = index < 0 ? '' : pathname.slice(index);
+    const relative = path === endpoint ? '/' : path.replace(endpoint + '/', '/');
+    const route = relative.replace(/^\/subagents\/[^/]+\//, '/subagents/:id/');
+    const handler = routes[`${request.method} ${route}`];
+    return handler
+      ? handler(request)
+      : apiError(400, `Unexpected request: ${request.method} ${path}`);
+  };
 }
 
-/** Override selected API routes; unmatched requests use the default successful session. */
-function mockApi(route: (pathname: string, method: string) => Response | undefined) {
-  vi.mocked(fetchWithRetries).mockImplementation(async (url, options) => {
-    const pathname = new URL(String(url)).pathname;
-    const method = options?.method ?? 'GET';
-    return route(pathname, method) ?? defaultResponse(pathname, method);
-  });
-}
-
-const calls = () =>
-  vi.mocked(fetchWithRetries).mock.calls.map(([url, options]) => ({
-    pathname: new URL(String(url)).pathname,
-    method: options?.method ?? 'GET',
-    options,
-  }));
-
-const withoutUsage = (pathname: string, method: string) => {
-  if (method === 'DELETE') {
-    return undefined;
-  }
-  if (pathname.endsWith('/turns/turn_test')) {
-    return json({ ...turn, usage: null });
-  }
-  if (pathname.endsWith('/turns')) {
-    return json(page([{ ...turn, usage: null }]));
-  }
-  return pathname.endsWith('/sess_test') || pathname.endsWith('/sessions')
-    ? json({ ...session, usage: null })
-    : undefined;
+const expectedUsage = {
+  prompt: 100,
+  completion: 20,
+  total: 120,
+  cached: 40,
+  completionDetails: { reasoning: 5 },
 };
 
+type Config = NonNullable<
+  NonNullable<ConstructorParameters<typeof OpenAiAgentsApiProvider>[1]>['config']
+>;
+const keyless = (config: Config) => new OpenAiAgentsApiProvider('', { config });
+const provider = (config: Config = {}) => keyless({ apiKey: 'test-key', ...config });
+
+const promptContext = (config: Record<string, unknown>, vars: Vars = {}) => ({
+  vars,
+  prompt: { raw: 'hi', label: 'test', config },
+});
+
+function expectHeaders(expected: Record<string, string | null>, hostname?: string) {
+  expect(send).toHaveBeenCalled();
+  for (const { url, headers } of requests()) {
+    if (hostname) {
+      expect(new URL(url).hostname).toBe(hostname);
+    }
+    for (const [name, value] of Object.entries(expected)) {
+      expect(headers.get(name), name + ' on ' + new URL(url).pathname).toBe(value);
+    }
+  }
+}
+
 describe('OpenAiAgentsApiProvider', () => {
+  beforeEach(() => {
+    respond = sessionApi();
+    send.mockImplementation(async (request) => {
+      request.signal.throwIfAborted();
+      const result = await respond(request);
+      return result instanceof Response ? result : Response.json(result);
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('creates an isolated session, prices the final answer and deletes the session', async () => {
+    respond = sessionApi({
+      'GET /items': () =>
+        page([
+          { id: 'rs', type: 'reasoning', turn_id: turn.id },
+          { id: 'msg', type: 'agent_message', turn_id: turn.id },
+          { id: 'cmd', type: 'command_execution', status: 'failed', turn_id: turn.id },
+          message,
+        ]),
+    });
+    const result = await provider().callApi('Compute six times seven');
+    expect(requests()[0].url).toBe('https://api.openai.com/v1/agents/sessions');
+    expectHeaders(
+      {
+        'OpenAI-Beta': 'agents=v1',
+        Authorization: 'Bearer test-key',
+        'Content-Type': 'application/json',
+      },
+      'api.openai.com',
+    );
+    expect(await creation()).toEqual({
+      agent: { model: 'gpt-6-astra' },
+      environment: { type: 'none' },
+      input: 'Compute six times seven',
+      stream: false,
+    });
+    expect(result).toMatchObject({
+      output: '42',
+      cached: false,
+      tokenUsage: expectedUsage,
+      metadata: {
+        sessionId: session.id,
+        turnId: turn.id,
+        sessionDeleted: true,
+        costScope: 'model tokens only; excludes tools and sandbox charges',
+      },
+    });
+    expect(result.cost).toBeCloseTo(0.00164, 10);
+    expect(result.metadata?.toolCalls).toEqual([
+      { id: 'cmd', type: 'command_execution', status: 'failed', turnId: turn.id },
+    ]);
+    expect(result.metadata).not.toHaveProperty('usageMayExcludeSubagents');
+    expect(result.metadata).not.toHaveProperty('subagentUsage');
+    expect(requests().some(({ url }) => new URL(url).pathname.includes('/subagents'))).toBe(false);
+    expect(requests().at(-1)).toMatchObject({
+      method: 'DELETE',
+      url: 'https://api.openai.com/v1/agents/sessions/sess_test',
+    });
+  });
+
+  it('attributes an exported invocation to the saved agent and the model that answered', async () => {
+    const exporter = new InMemorySpanExporter();
+    const tracer = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
+    trace.setGlobalTracerProvider(tracer);
+    try {
+      const config = {
+        agent_id: 'agent_saved',
+        agent: { instructions: 'Be concise' },
+        environment: { type: 'openai_hosted' as const, network: { access: 'disabled' } },
+        vault_ids: ['vault_test'],
+        metadata: { purpose: 'eval' },
+      };
+      vi.stubEnv('OPENAI_API_KEY', 'ambient-key');
+      const instance = await loadApiProvider('openai:agents-api', {
+        env: { OPENAI_API_KEY: 'suite-key' },
+        options: { id: 'hosted-agent', config },
+      });
+      expect(provider(config).id()).toBe('openai:agents-api');
+      await instance.callApi('Hello');
+      expectHeaders({ Authorization: 'Bearer suite-key' });
+      expect(await creation()).toEqual({ ...config, input: 'Hello', stream: false });
+      expect(exporter.getFinishedSpans()).toContainEqual(
+        expect.objectContaining({
+          name: 'invoke_agent',
+          attributes: expect.objectContaining({
+            'gen_ai.agent.id': 'agent_saved',
+            'promptfoo.provider.id': 'hosted-agent',
+            'gen_ai.response.model': 'gpt-6-astra',
+            'gen_ai.usage.input_tokens': 100,
+            'gen_ai.usage.output_tokens': 20,
+          }),
+        }),
+      );
+    } finally {
+      trace.disable();
+      await tracer.shutdown();
+    }
+  });
+
+  const gateway = 'https://gateway.example/v1';
+  const ambient = 'Bearer ambient-openai-key';
+  const query = gateway + '?tenant=a;api-key=gateway-query-secret';
+  const passwordUrl = 'https://gateway-user:p%40ss@gateway.example/v1';
+  const fragment = gateway + '#access_token=offline-fragment';
+  const header = { 'api-key': 'gateway-credential' };
+  const opaque = { 'X-Gateway-Auth': 'opaque' };
+  const basic = (decoded: string) => 'Basic ' + Buffer.from(decoded).toString('base64');
+
+  describe('gateway authentication', () => {
+    it.each([{}, { apiBaseUrl: gateway, headers: opaque }, { apiBaseUrl: fragment }])(
+      'requires a key without a recognized credential %j',
+      async (config) => {
+        expect((await keyless(config).callApi('hi')).error).toContain('OPENAI_API_KEY');
+        expect(send).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      { apiBaseUrl: gateway, headers: header },
+      { apiBaseUrl: query },
+      { apiBaseUrl: passwordUrl },
+    ])('accepts a prompt credential supplied after CLI preflight %j', async (config) => {
+      const instance = new OpenAiAgentsApiProvider();
+      expect(checkProviderApiKeys([instance])).toEqual(new Map());
+      expect((await instance.callApi('hi', promptContext(config))).output).toBe('42');
+    });
+
+    const credentials: Array<[Config, string | null]> = [
+      [{ apiBaseUrl: gateway, headers: header }, null],
+      [{ apiBaseUrl: gateway, headers: opaque }, null],
+      [
+        {
+          apiBaseUrl: gateway,
+          headers: { Accept: 'application/json', 'OpenAI-Project': 'proj_eval' },
+        },
+        ambient,
+      ],
+      [{ apiBaseUrl: gateway, headers: opaque, apiKeyEnvar: 'GATEWAY_KEY' }, 'Bearer chosen'],
+      [{ headers: header }, ambient],
+      [{ apiBaseUrl: 'https://api.openai.com/v1?api-key=ignored' }, ambient],
+      [{ apiBaseUrl: fragment }, ambient],
+      [{ apiBaseUrl: gateway + '/auth/proxy/v1' }, ambient],
+      [{ apiBaseUrl: gateway + '/token/count/v1' }, ambient],
+      [{ apiHost: 'user@gateway.example' }, basic('user:')],
+      [
+        { apiBaseUrl: 'https://us%40er:p%40ss%3Aword@gateway.example/v1' },
+        basic('us@er:p@ss:word'),
+      ],
+      [
+        { apiBaseUrl: 'https://user:bad%zz%40secret@gateway.example/v1' },
+        basic('user:bad%zz%40secret'),
+      ],
+      [{ apiBaseUrl: passwordUrl, apiKey: 'literal' }, 'Bearer literal'],
+      [{ apiBaseUrl: passwordUrl, apiKeyEnvar: 'GATEWAY_KEY' }, 'Bearer chosen'],
+      [
+        {
+          apiBaseUrl: passwordUrl,
+          apiKeyEnvar: 'GATEWAY_KEY',
+          headers: { authorization: 'Bearer supplied' },
+        },
+        'Bearer supplied',
+      ],
+    ];
+    it.each(credentials)('selects the credential for %j', async (config, expected) => {
+      mockProcessEnv({ OPENAI_API_KEY: 'ambient-openai-key', GATEWAY_KEY: 'chosen' });
+      expect((await keyless(config).callApi('hi')).output).toBe('42');
+      expectHeaders({ ...config.headers, Authorization: expected });
+    });
+
+    it.each([
+      ['OPENAI_BASE_URL', query, null],
+      ['OPENAI_API_HOST', 'user:secret@gateway.example', basic('user:secret')],
+    ] as const)(
+      'carries %s credentials into cancellation and cleanup',
+      async (name, url, authorization) => {
+        mockProcessEnv({ OPENAI_API_KEY: 'ambient-openai-key', [name]: url });
+        respond = sessionApi({ 'GET /turns': () => failedTurn('stopped') });
+        expect(await keyless({}).callApi('hi')).toMatchObject({
+          error: expect.stringContaining('stopped'),
+          metadata: { sessionCancelled: true, sessionDeleted: true },
+        });
+        expectHeaders({ Authorization: authorization }, 'gateway.example');
+        if (url === query) {
+          for (const request of requests()) {
+            expect(new URL(request.url).search).toContain('tenant=a;api-key=gateway-query-secret');
+          }
+        }
+      },
+    );
+
+    it.each([
+      [query, 'gateway-query-secret'],
+      ['https://gateway.example/auth/opaquegateway7294/v1', 'opaquegateway7294'],
+      ['https://gateway.example/%61uth/%6Fpaquegateway7294/v1', 'opaquegateway7294'],
+      [gateway + '?code=' + 'FunctionKey0123456789'.repeat(4), 'FunctionKey0123456789'.repeat(4)],
+    ])(
+      'recognizes and redacts a prompt path or query credential %s',
+      async (apiBaseUrl, secret) => {
+        vi.stubEnv('OPENAI_API_KEY', 'ambient-openai-key');
+        respond = () => apiError(401, 'Rejected ' + secret);
+        const result = await keyless({}).callApi('hi', promptContext({ apiBaseUrl }));
+        expectHeaders({ Authorization: null });
+        expect(result.error).toContain('Rejected [REDACTED]');
+        expect(JSON.stringify(result)).not.toContain(secret);
+      },
+    );
+
+    const decoded = 'gateway-user-name:p@ss:word-value';
+    it.each([
+      { apiBaseUrl: 'https://gateway-user-name:p%40ss%3Aword-value@gateway.example/v1' },
+      { apiBaseUrl: gateway, headers: { Authorization: basic(decoded) } },
+    ])('redacts the Basic token and decoded credential components %j', async (config) => {
+      const secrets = [
+        Buffer.from(decoded).toString('base64'),
+        'gateway-user-name',
+        'p@ss:word-value',
+        decoded,
+      ];
+      respond = () => apiError(401, 'Rejected ' + secrets.join(', '));
+      const result = await keyless(config).callApi('hi');
+      expectHeaders({ Authorization: basic(decoded) });
+      expect(result.error).toContain('HTTP 401');
+      for (const secret of secrets) {
+        expect(result.error).not.toContain(secret);
+      }
+    });
+  });
+
+  it('renders nested settings once without interpreting literal braces in commands or substitutions', async () => {
+    const setupCommands = [
+      { command: "docker inspect -f '{{.State.Running}}' app" },
+      { command: `python -c "print(f'{{name}}')"` },
+      { command: 'echo "{{"answer": 42}}"' },
+    ];
+    const instance = provider({
+      agent: { instructions: 'Follow {{role}}', tools: [{ server_label: '{{tool}}' }] },
+      metadata: { purpose: '{{purpose}}' },
+      environment: { type: 'openai_hosted', setup_commands: setupCommands },
+    });
+    await instance.callApi(
+      'hi',
+      promptContext({}, { role: '{{ 6 * 7 }}', tool: 'docs', purpose: 'qa' }),
+    );
+    expect(await creation()).toMatchObject({
+      agent: { instructions: 'Follow {{ 6 * 7 }}', tools: [{ server_label: 'docs' }] },
+      metadata: { purpose: 'qa' },
+      environment: { setup_commands: setupCommands },
+    });
+    expect(instance.config.agent?.instructions).toBe('Follow {{role}}');
+  });
+
+  it('selects the saved agent from the prompt without invoking its attached provider', async () => {
+    const callApi = vi.fn();
+    const config = {
+      agent_id: '{{saved}}',
+      agent: { instructions: '{{role}}' },
+      environment: { type: 'openai_hosted' },
+      provider: { callApi },
+    };
+    await provider().callApi(
+      'hi',
+      promptContext(config, { role: 'Be concise', saved: 'agent_prompt' }),
+    );
+    expect(await creation()).toEqual({
+      agent_id: 'agent_prompt',
+      agent: { instructions: 'Be concise' },
+      environment: { type: 'openai_hosted' },
+      input: 'hi',
+      stream: false,
+    });
+    expect(callApi).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['openai:agents-api:gpt-6-astra', 'gpt-6-astra'],
+    ['openai:agents-api', 'gpt-5.6'],
+  ])(
+    'selects the prompt model unless the provider specifies a suffix (%s)',
+    async (path, model) => {
+      vi.stubEnv('OPENAI_API_KEY', 'ambient-key');
+      const instance = await loadApiProvider(path, {
+        env: { OPENAI_API_KEY: 'suite-key' },
+        options: {
+          id: 'hosted-agent',
+          env: { OPENAI_API_KEY: 'provider-key' },
+          config: { model: 'gpt-6-astra', agent_id: 'agent_saved' },
+        },
+      });
+      await instance.callApi('hi', promptContext({ agent: { model: 'gpt-5.6' } }));
+      expect(instance.id()).toBe('hosted-agent');
+      expectHeaders({ Authorization: 'Bearer provider-key' });
+      expect(await creation()).toMatchObject({ agent_id: 'agent_saved', agent: { model } });
+    },
+  );
+
+  it('keeps credentials, outputs and cleanup isolated when prompt sessions overlap', async () => {
+    const secondCreated = createDeferred<void>();
+    const first = sessionApi(
+      {
+        'POST /agents/sessions': async () => {
+          await secondCreated.promise;
+          return { ...session, id: 'sess_first' };
+        },
+      },
+      'sess_first',
+    );
+    const second = sessionApi(
+      {
+        'POST /agents/sessions': () => {
+          secondCreated.resolve();
+          return { ...session, id: 'sess_second' };
+        },
+        'GET /items': () => page([{ ...message, content: [{ type: 'output_text', text: '99' }] }]),
+      },
+      'sess_second',
+    );
+    respond = (request) =>
+      new URL(request.url).hostname === 'first.example' ? first(request) : second(request);
+    const instance = provider();
+    const run = (name: string) =>
+      instance.callApi(
+        name,
+        promptContext(
+          {
+            apiKey: '{{name}}-key',
+            apiBaseUrl: 'https://{{name}}.example/v1',
+            agent: { instructions: '{{name}}' },
+            retainSession: name === 'first',
+          },
+          { name },
+        ),
+      );
+    const results = await Promise.all([run('first'), run('second')]);
+    expect(results).toMatchObject([
+      { output: '42', metadata: { sessionId: 'sess_first' } },
+      { output: '99', metadata: { sessionId: 'sess_second', sessionDeleted: true } },
+    ]);
+    for (const request of requests()) {
+      const { method, url, headers } = request;
+      const name = new URL(url).hostname.split('.')[0];
+      expect(headers.get('Authorization')).toBe(`Bearer ${name}-key`);
+      if (method === 'POST') {
+        expect(await request.json()).toMatchObject({ input: name, agent: { instructions: name } });
+      }
+    }
+    expect(
+      requests()
+        .filter(({ method }) => method === 'DELETE')
+        .map(({ url }) => url),
+    ).toEqual(['https://second.example/v1/agents/sessions/sess_second']);
+    expect(instance.config.apiKey).toBe('test-key');
+    expect(instance.config.apiBaseUrl).toBeUndefined();
+  });
+
+  it.each([
+    [
+      { apiHost: 'provider.example', apiKey: 'literal' },
+      { apiBaseUrl: gateway, apiKeyEnvar: 'NAMED_KEY' },
+      'Bearer named',
+    ],
+    [
+      { apiBaseUrl: 'https://provider.example/v1', apiKeyEnvar: 'NAMED_KEY' },
+      { apiHost: 'gateway.example', apiKey: 'literal' },
+      'Bearer literal',
+    ],
+  ] as const)(
+    'gives prompt aliases precedence over %j',
+    async (config, override, authorization) => {
+      vi.stubEnv('NAMED_KEY', 'named');
+      expect((await keyless(config).callApi('hi', promptContext(override))).output).toBe('42');
+      expectHeaders({ Authorization: authorization }, 'gateway.example');
+    },
+  );
+
+  describe('changing the endpoint in a prompt', () => {
+    const target = { apiBaseUrl: 'https://prompt.example/v1' };
+    const sensitive = 'X-Goog-Iap-Jwt-Assertion';
+    const original = { [sensitive]: 'opaque-original-key', 'X-Tenant-Id': 'tenant-a' };
+    beforeEach(() => {
+      mockProcessEnv({ OPENAI_API_KEY: 'ambient-openai-key', REPLACEMENT_KEY: 'replacement' });
+    });
+
+    function change(config: Config, override: Record<string, unknown> = {}, vars: Vars = {}) {
+      return keyless({ apiBaseUrl: gateway, ...config }).callApi(
+        'hi',
+        promptContext({ ...target, ...override }, vars),
+      );
+    }
+
+    it.each([target, { apiHost: 'prompt.example' }])(
+      'filters secrets and retains ordinary headers across %j without changing the original provider',
+      async (endpoint) => {
+        const instance = provider({
+          apiBaseUrl: gateway,
+          headers: {
+            ...original,
+            'X-Custom-Gateway': 123,
+            'X-Organization-Id': '{{ credential }}',
+            'User-Agent': false,
+          } as unknown as Record<string, string>,
+        });
+        const result = await instance.callApi(
+          'hi',
+          promptContext(endpoint, { credential: 'Bearer old-secret' }),
+        );
+        expect(result.output).toBe('42');
+        expectHeaders(
+          {
+            [sensitive]: null,
+            'X-Custom-Gateway': null,
+            'X-Organization-Id': null,
+            'X-Tenant-Id': 'tenant-a',
+            'User-Agent': 'false',
+          },
+          'prompt.example',
+        );
+        send.mockClear();
+        expect((await instance.callApi('hi')).output).toBe('42');
+        expectHeaders(original, 'gateway.example');
+      },
+    );
+
+    it.each([
+      ['Bearer {{ auth.token.trim() }}', {}],
+      ['Bearer {{ auth.token | trim }}', { headers: { Authorization: 'Bearer replacement' } }],
+      ['Bearer {{ (auth.token | load).access_token }}', { headers: {} }],
+    ] as const)(
+      'discards a failing credential template %s before using its replacement',
+      async (template, override) => {
+        const result = await change(
+          { headers: { Authorization: template }, apiKey: 'replacement' },
+          override,
+          { auth: {} },
+        );
+        expect(result.output).toBe('42');
+        expectHeaders({ Authorization: 'Bearer replacement' });
+      },
+    );
+
+    it('surfaces a rendering error in an ordinary retained header', async () => {
+      const result = await change(
+        { headers: { 'Content-Type': '{{ auth.token | trim }}' } },
+        {},
+        { auth: {} },
+      );
+      expect(result.error).toContain('TypeError');
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['   ', ambient],
+      ['{{ optional }}', ambient],
+      ['Bearer {{ auth.token | trim }}', null],
+    ] as const)(
+      'distinguishes blank and unrenderable old credentials (%s)',
+      async (value, expected) => {
+        const result = await change(
+          { headers: { 'X-Gateway-Auth': value }, apiKeyRequired: false },
+          {},
+          { optional: '', auth: {} },
+        );
+        expect(result.output).toBe('42');
+        expectHeaders({ Authorization: expected });
+      },
+    );
+
+    it.each([undefined, {}, { Accept: 'application/json' }])(
+      'requires replacement credentials unless the caller allows anonymous requests (%j)',
+      async (headers) => {
+        const blocked = await change({ headers: { [sensitive]: 'old' } }, { headers });
+        expect(blocked.error).toContain('API key');
+        expect(send).not.toHaveBeenCalled();
+        const allowed = await change({ headers: original, apiKeyRequired: false }, { headers });
+        expect(allowed.output).toBe('42');
+        expectHeaders({
+          Authorization: null,
+          [sensitive]: null,
+          'X-Tenant-Id': headers ? null : 'tenant-a',
+        });
+      },
+    );
+
+    it.each([
+      [{ headers: { [sensitive]: 'replacement' } }, null],
+      [{ headers: { 'api-key': 'chosen' } }, null],
+      [{ headers: { Authorization: 'Bearer selected' } }, 'Bearer selected'],
+      [{ apiKey: 'replacement' }, 'Bearer replacement'],
+      [{ apiKeyEnvar: 'REPLACEMENT_KEY' }, 'Bearer replacement'],
+    ] as const)(
+      'uses explicit replacement %j after discarding previous headers',
+      async (override, authorization) => {
+        const result = await change({ headers: original }, { headers: {}, ...override });
+        expect(result.output).toBe('42');
+        expectHeaders({
+          [sensitive]: null,
+          'X-Tenant-Id': null,
+          ...('headers' in override ? override.headers : {}),
+          Authorization: authorization,
+        });
+      },
+    );
+
+    it('uses ambient auth after removing only ordinary headers', async () => {
+      expect(
+        (await change({ headers: { Accept: 'application/json' } }, { headers: {} })).output,
+      ).toBe('42');
+      expectHeaders({ Authorization: ambient });
+    });
+
+    const secret = 'offline-url-credential';
+    const explicit = ' https://gateway.example/v1?access_token=' + secret + ' ';
+    it.each([
+      explicit,
+      'https://user:' + secret + '@gateway.example/v1',
+      gateway + '?api-key=offline%2Durl%2Dcredential',
+      gateway + '#access_token=offline%2Durl%2Dcredential',
+    ])('filters and redacts credentials inside a rendered URL %s', async (url) => {
+      respond = sessionApi({
+        'GET /turns': () => failedTurn('Rejected ' + secret),
+        'DELETE /': () => apiError(400, 'Cleanup ' + secret),
+      });
+      const ordinary = { 'X-Organization-Id': gateway + '/orgs/a', Accept: 'application/json' };
+      const result = await change(
+        { apiKeyRequired: false, headers: { 'X-Tenant-Id': '{{ url }}', ...ordinary } },
+        {},
+        { url },
+      );
+      expect(result.error).toContain('Rejected [REDACTED]');
+      expect(result.metadata?.cleanupError).toContain('Cleanup [REDACTED]');
+      expect(JSON.stringify(result)).not.toContain(secret);
+      expectHeaders({ ...ordinary, Authorization: null, 'X-Tenant-Id': null }, 'prompt.example');
+    });
+
+    it('sends a credential URL explicitly selected for the destination', async () => {
+      await change(
+        { headers: { 'X-Tenant-Id': query } },
+        { headers: { 'X-Tenant-Id': explicit }, apiKey: 'replacement' },
+      );
+      expectHeaders({ 'X-Tenant-Id': explicit.trim() }, 'prompt.example');
+    });
+
+    it.each(['Authorization', 'X-Custom-Gateway'])(
+      'redacts discarded %s echoed in an instruction validation error',
+      async (name) => {
+        respond = () => apiError(400, 'Invalid instructions: ' + secret);
+        const result = await change(
+          {
+            headers: { [name]: 'Bearer {{ credential }}' },
+            agent: { instructions: '{{ credential }}' },
+          },
+          { headers: {}, apiKeyEnvar: 'REPLACEMENT_KEY' },
+          { credential: secret },
+        );
+        expect(result.error).toContain('Invalid instructions: [REDACTED]');
+        expect(result.error).not.toContain(secret);
+        expect(await creation()).toMatchObject({ agent: { instructions: secret } });
+        expectHeaders({ [name]: null, Authorization: 'Bearer replacement' });
+      },
+    );
+
+    it.each([
+      [{ apiBaseUrl: gateway }, null],
+      [{ apiHost: 'api.openai.com' }, ambient],
+    ] as const)('preserves ambient-key routing for %j', async (endpoint, authorization) => {
+      const instance = keyless({
+        apiBaseUrl: gateway,
+        apiKeyRequired: false,
+        headers: { [sensitive]: 'gateway-credential' },
+      });
+      expect((await instance.callApi('hi', promptContext(endpoint))).output).toBe('42');
+      expectHeaders({ Authorization: authorization, [sensitive]: null });
+    });
+
+    it('redacts provider and prompt credentials from one error', async () => {
+      respond = () =>
+        apiError(
+          401,
+          'Rejected replacement; provider-key and provider-user:provider-pass are stale',
+        );
+      const instance = provider({
+        apiKey: 'provider-key',
+        apiHost: 'provider-user:provider-pass@provider.example',
+      });
+      const result = await instance.callApi(
+        'hi',
+        promptContext({ ...target, apiKeyEnvar: 'REPLACEMENT_KEY' }),
+      );
+      expect(result.error).toContain('HTTP 401');
+      expect(result.error).not.toMatch(/replacement|provider-key|provider-user|provider-pass/);
+      expectHeaders({ Authorization: 'Bearer replacement' }, 'prompt.example');
+    });
+  });
+
+  it('redacts the named prompt credential when validation quotes its rejected value', async () => {
+    vi.stubEnv('PROMPT_KEY', 'prompt!secret\nsecond!line');
+    const result = await keyless({}).callApi('hi', promptContext({ apiKeyEnvar: 'PROMPT_KEY' }));
+    expect(result.error).toContain('invalid header value');
+    expect(result.error).not.toMatch(/prompt!secret|second!line/);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('carries the scoped organization and tenant alongside a case-insensitive credential override', async () => {
+    vi.stubEnv('OPENAI_ORGANIZATION', 'ambient-org');
+    const instance = new OpenAiAgentsApiProvider('', {
+      env: { OPENAI_API_KEY: 'scoped-key', OPENAI_ORGANIZATION: 'scoped-org' },
+      config: {
+        apiBaseUrl: gateway + '/?tenant=one',
+        headers: { authorization: 'Bearer header-key' },
+      },
+    });
+    expect((await instance.callApi('hi')).output).toBe('42');
+    expectHeaders({ Authorization: 'Bearer header-key', 'OpenAI-Organization': 'scoped-org' });
+    for (const { url } of requests()) {
+      expect(new URL(url).searchParams.get('tenant')).toBe('one');
+    }
+  });
+
+  it.each([
+    { timeoutMs: 0 },
+    { timeoutMs: -1 },
+    { pollIntervalMs: NaN },
+    { pollIntervalMs: 1.5 },
+    { cleanupTimeoutMs: 2_147_483_648 },
+    { usageTimeoutMs: -1 },
+    { usageTimeoutMs: NaN },
+    { usageTimeoutMs: 0.5 },
+    { usageTimeoutMs: 2_147_483_648 },
+  ])('rejects invalid timer setting %j', (config) => {
+    expect(() => provider(config)).toThrow(/integer/);
+  });
+
+  it.each([
+    [{ timeoutMs: 0 }, 'timeoutMs must be a positive integer'],
+    [
+      { environment: { type: 'self_hosted' } },
+      'environment.type must be "none" or "openai_hosted"',
+    ],
+  ] as const)(
+    'validates %j after merging prompt settings before creating a session',
+    async (config, diagnostic) => {
+      expect((await provider().callApi('hi', promptContext(config))).error).toContain(diagnostic);
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  describe('diagnostics', () => {
+    it('redacts inline and nested credentials while preserving useful HTTP diagnostics', async () => {
+      const secrets = [
+        'test-key',
+        'opaque-tenant',
+        'nested-token',
+        'opaquegateway7294',
+        'auth-supersecretvalue123',
+      ];
+      respond = () =>
+        apiError(
+          400,
+          'Invalid environment for ' +
+            secrets.join(' ') +
+            ', type application/json, user promptfoo-eval',
+        );
+      const result = await provider({
+        headers: { 'X-Tenant': 'opaque-tenant', 'User-Agent': 'promptfoo-eval' },
+        agent: {
+          tools: [
+            {
+              type: 'mcp',
+              server_url: 'https://mcp.example/auth/opaquegateway7294',
+              headers: {
+                'X-Outer': { 'X-Inner': 'nested-token' },
+                'Content-Type': 'application/json',
+              },
+            },
+            { type: 'mcp', server_url: 'https://mcp.example/auth-supersecretvalue123' },
+          ],
+        },
+      }).callApi('hi');
+      for (const secret of secrets) {
+        expect(result.error).not.toContain(secret);
+      }
+      expect(result.error).toMatch(
+        /400.*Invalid environment.*REDACTED.*application.json.*promptfoo-eval/,
+      );
+    });
+
+    it('protects MCP credentials echoed in failed turns without replacing single digits', async () => {
+      const detail =
+        'MCP rejected Authorization: Bearer nested-token (nested-token), subscription-secret and query-secret for req_1a2b at index 1';
+      respond = sessionApi({ 'GET /turns': () => failedTurn(detail) });
+      const result = await provider({
+        headers: { 'x-api-key': '1' },
+        agent: {
+          tools: [
+            {
+              type: 'mcp',
+              server_url: 'https://mcp.example/sse?key=query-secret',
+              headers: {
+                Authorization: 'Bearer nested-token',
+                'X-Subscription-Key': 'subscription-secret',
+              },
+            },
+          ],
+        },
+      }).callApi('hi');
+      expect(result.error).toContain('Agents API turn failed: MCP rejected Authorization:');
+      expect(result.error).toContain('for req_1a2b at index 1');
+      expect(result.error).not.toMatch(/nested-token|subscription-secret|query-secret/);
+    });
+
+    const credentialUrl =
+      'https://gateway-user-name:gateway-password-value@gateway.example/v1?api-key=query+secret/value';
+    it.each(['config', 'ambient', 'scoped'])(
+      'redacts %s URL credentials from API errors',
+      async (source) => {
+        if (source === 'ambient') {
+          vi.stubEnv('OPENAI_BASE_URL', credentialUrl);
+        }
+        const instance = new OpenAiAgentsApiProvider('', {
+          config: {
+            apiKey: 'test-key',
+            apiBaseUrl: source === 'config' ? credentialUrl : undefined,
+          },
+          env: source === 'scoped' ? { OPENAI_API_BASE_URL: credentialUrl } : undefined,
+        });
+        respond = () => apiError(401, 'Gateway rejected ' + credentialUrl);
+        const result = await instance.callApi('hi');
+        expect(result.error).toMatch(/HTTP 401.*Gateway rejected https:\/\//);
+        expect(result.error).not.toMatch(
+          /gateway-user-name|gateway-password-value|query\+secret\/value/,
+        );
+      },
+    );
+
+    it.each([
+      ['https://[bad]/auth-supersecretvalue123', 'auth-supersecretvalue123'],
+      ['https://[bad]/?key=s3cr3t', 's3cr3t'],
+      ['https://user:gateway-pass@[bad]/', 'gateway-pass'],
+    ])(
+      'protects credentials in malformed URL %s when fetch rejects it',
+      async (apiBaseUrl, secret) => {
+        const result = await provider({ apiBaseUrl }).callApi('hi');
+        expect(result.error).toBeTruthy();
+        expect(result.error).not.toContain(secret);
+      },
+    );
+
+    it('redacts short header tokens inside diagnostics while preserving unrelated words', async () => {
+      respond = () =>
+        apiError(
+          400,
+          'Invalid api-key: s3cr3t in {"api-key":"s3cr3t"} and ?api-key=s3cr3t, see s3cr3tive, xs3cr3t and s3cr3t_id.',
+        );
+      const result = await keyless({
+        apiBaseUrl: gateway,
+        headers: { 'api-key': 's3cr3t' },
+      }).callApi('hi');
+      expect(result.error).toContain('HTTP 400');
+      expect(result.error).toContain(
+        'Invalid api-key: [REDACTED] in {"api-key":"[REDACTED]"} and ?api-key=[REDACTED], see s3cr3tive, xs3cr3t and s3cr3t_id.',
+      );
+    });
+
+    it('keeps bodies and short credentials out of debug logs even if cancellation fails', async () => {
+      const debug = vi.spyOn(logger, 'debug');
+      respond = sessionApi({
+        'GET /turns': () =>
+          failedTurn('Gateway rejected password pa55wd for gw-user:pa55wd@gateway.example'),
+        'POST /events': () => apiError(400, 'no active turn to cancel for api-key s3cr3t'),
+      });
+      const result = await keyless({
+        apiBaseUrl: 'https://gw-user:pa55wd@gateway.example/v1',
+        headers: { 'api-key': 's3cr3t' },
+      }).callApi('private prompt');
+      expect(result.error).toContain(
+        'Agents API turn failed: Gateway rejected password [REDACTED]',
+      );
+      expect(result.error).not.toContain('pa55wd');
+      expect(result.metadata?.sessionDeleted).toBe(true);
+      expect(result.metadata).not.toHaveProperty('sessionCancelled');
+      const logged = JSON.stringify(debug.mock.calls);
+      expect(logged).toContain('no active turn to cancel for api-key [REDACTED]');
+      expect(logged).not.toMatch(/s3cr3t|pa55wd|private prompt|Gateway rejected password/);
+    });
+
+    it('bounds long validation details after redacting credentials', async () => {
+      respond = () => apiError(400, 'x'.repeat(1020) + 'test-key' + 'y'.repeat(3000));
+      const result = await provider().callApi('hi');
+      expect(result.error).toContain('HTTP 400');
+      expect(result.error).not.toContain('test');
+      expect(result.error!.length).toBeLessThan(1100);
+    });
+
+    it.each([
+      [200, 16 * 1024 * 1024],
+      [400, 8192],
+    ])(
+      'cancels an oversized %s stream before reading the full JSON payload',
+      async (status, limit) => {
+        const payload = JSON.stringify(
+          status === 200 ? session : { error: { message: 'oversized detail' } },
+        );
+        const cancel = vi.fn();
+        const body = new ReadableStream({
+          start(controller) {
+            controller.enqueue(Buffer.from(payload.slice(0, -1).padEnd(limit)));
+            controller.enqueue(Buffer.from('}'));
+            controller.close();
+          },
+          cancel,
+        });
+        respond = sessionApi({ 'POST /agents/sessions': () => new Response(body, { status }) });
+        const result = await provider().callApi('hi');
+        expect(result.error).toBeTruthy();
+        expect(result.error).not.toContain('oversized detail');
+        expect(result.output).toBeUndefined();
+        expect(cancel).toHaveBeenCalled();
+      },
+    );
+  });
+});
+
+describe('OpenAiAgentsApiProvider session responses', () => {
+  const session = { id: 'sess_test', status: 'idle', agent: { model: 'gpt-6-astra' }, usage };
+  const turn = { id: 'turn_test', status: 'completed', subagent_id: null, usage };
+  const message = {
+    id: 'msg_final',
+    type: 'message',
+    role: 'assistant',
+    phase: 'final_answer',
+    status: 'completed',
+    turn_id: turn.id,
+    content: [{ type: 'output_text', text: '42' }],
+  };
+  const page = (data: unknown[], more = false, lastId: string | null = null) => ({
+    data,
+    has_more: more,
+    last_id: lastId,
+  });
+  const json = (data: unknown) => new Response(JSON.stringify(data));
+  const apiError = (status: number, message: string) =>
+    new Response(JSON.stringify({ error: { message } }), { status });
+
+  function defaultResponse(pathname: string, method?: string) {
+    if (method === 'DELETE') {
+      return json({ deleted: true });
+    }
+    if (pathname.endsWith('/turns/turn_test')) {
+      return json(turn);
+    }
+    if (pathname.endsWith('/turns')) {
+      return json(page([turn]));
+    }
+    if (pathname.endsWith('/subagents')) {
+      return json(page([]));
+    }
+    if (pathname.endsWith('/items')) {
+      return json(page([message]));
+    }
+    return json(session);
+  }
+
+  /** Override selected API routes; unmatched requests use the default successful session. */
+  function mockApi(route: (pathname: string, method: string) => Response | undefined) {
+    vi.mocked(fetchWithRetries).mockImplementation(async (url, options) => {
+      const pathname = new URL(String(url)).pathname;
+      const method = options?.method ?? 'GET';
+      return route(pathname, method) ?? defaultResponse(pathname, method);
+    });
+  }
+
+  const calls = () =>
+    vi.mocked(fetchWithRetries).mock.calls.map(([url, options]) => ({
+      pathname: new URL(String(url)).pathname,
+      method: options?.method ?? 'GET',
+      options,
+    }));
+
+  const withoutUsage = (pathname: string, method: string) => {
+    if (method === 'DELETE') {
+      return undefined;
+    }
+    if (pathname.endsWith('/turns/turn_test')) {
+      return json({ ...turn, usage: null });
+    }
+    if (pathname.endsWith('/turns')) {
+      return json(page([{ ...turn, usage: null }]));
+    }
+    return pathname.endsWith('/sess_test') || pathname.endsWith('/sessions')
+      ? json({ ...session, usage: null })
+      : undefined;
+  };
+
   let restoreEnv: () => void;
 
   beforeEach(() => {
@@ -142,7 +1040,7 @@ describe('OpenAiAgentsApiProvider', () => {
       OPENAI_BASE_URL: undefined,
       OPENAI_ORGANIZATION: undefined,
     });
-    vi.mocked(fetchWithRetries).mockReset();
+    vi.spyOn(fetching, 'fetchWithRetries');
     vi.mocked(fetchWithRetries).mockImplementation(async (url, options) =>
       defaultResponse(new URL(String(url)).pathname, options?.method),
     );
@@ -160,1256 +1058,6 @@ describe('OpenAiAgentsApiProvider', () => {
   ) {
     return new OpenAiAgentsApiProvider('', { config: { apiKey: 'test-key', ...config } });
   }
-
-  it('creates an isolated session, reads its final answer and usage, and deletes it', async () => {
-    const result = await provider().callApi('Compute six times seven');
-    expect(result).toMatchObject({
-      output: '42',
-      cached: false,
-      tokenUsage: {
-        prompt: 100,
-        completion: 20,
-        total: 120,
-        cached: 40,
-        completionDetails: { reasoning: 5 },
-      },
-      metadata: { sessionId: session.id, turnId: turn.id, sessionDeleted: true },
-    });
-    expect(result.cost).toBeGreaterThan(0);
-    // Single-agent sessions neither read nor mark subagent usage.
-    expect(result.metadata).not.toHaveProperty('usageMayExcludeSubagents');
-    expect(result.metadata).not.toHaveProperty('subagentUsage');
-    const [url, request, , retries] = vi.mocked(fetchWithRetries).mock.calls[0];
-    expect(url).toBe('https://api.openai.com/v1/agents/sessions');
-    expect(JSON.parse(request!.body as string)).toEqual({
-      agent: { model: 'gpt-6-astra' },
-      environment: { type: 'none' },
-      input: 'Compute six times seven',
-      stream: false,
-    });
-    expect(new Headers(request!.headers).get('OpenAI-Beta')).toBe('agents=v1');
-    expect(new Headers(request!.headers).get('Authorization')).toBe('Bearer test-key');
-    expect(retries).toBe(0);
-    expect(vi.mocked(fetchWithRetries).mock.calls.at(-1)?.[1]?.method).toBe('DELETE');
-  });
-
-  it('preserves saved-agent configuration without injecting a default model', async () => {
-    const agentProvider = provider({
-      agent_id: 'agent_saved',
-      agent: { instructions: 'Be concise' },
-      environment: { type: 'openai_hosted', network: { access: 'disabled' } },
-      vault_ids: ['vault_test'],
-      metadata: { purpose: 'eval' },
-    });
-    expect(agentProvider.id()).toBe('openai:agents-api');
-    await agentProvider.callApi('Hello');
-    expect(JSON.parse(vi.mocked(fetchWithRetries).mock.calls[0][1]!.body as string)).toMatchObject({
-      agent_id: 'agent_saved',
-      agent: { instructions: 'Be concise' },
-      environment: { type: 'openai_hosted', network: { access: 'disabled' } },
-      vault_ids: ['vault_test'],
-      metadata: { purpose: 'eval' },
-    });
-    expect(
-      JSON.parse(vi.mocked(fetchWithRetries).mock.calls[0][1]!.body as string).agent,
-    ).not.toHaveProperty('model');
-  });
-
-  it('uses the model suffix before agent.model and preserves custom IDs', () => {
-    const agentProvider = new OpenAiAgentsApiProvider('gpt-5.6', {
-      id: 'my-agent',
-      config: { agent: { model: 'gpt-6-astra' } },
-    });
-    expect(agentProvider.id()).toBe('my-agent');
-    expect(agentProvider.modelName).toBe('gpt-5.6');
-  });
-
-  it('attributes invoke_agent spans to the configured provider and saved agent', async () => {
-    vi.mocked(withGenAISpan).mockClear();
-    const agentProvider = new OpenAiAgentsApiProvider('', {
-      id: 'hosted-agent',
-      config: { apiKey: 'test-key', agent_id: 'agent_saved' },
-    });
-    const result = await agentProvider.callApi('hi');
-    const [spanContext, , extractAttributes] = vi.mocked(withGenAISpan).mock.calls[0];
-    expect(spanContext).toMatchObject({
-      operationName: 'invoke_agent',
-      providerId: 'hosted-agent',
-      agentId: 'agent_saved',
-    });
-    expect(extractAttributes?.(result)).toMatchObject({ responseModel: 'gpt-6-astra' });
-  });
-
-  it('fails before making requests when credentials are absent', async () => {
-    expect(await new OpenAiAgentsApiProvider().callApi('hi')).toMatchObject({
-      error: expect.stringContaining('OPENAI_API_KEY'),
-    });
-    expect(fetchWithRetries).not.toHaveBeenCalled();
-  });
-
-  it('accepts a credential header for compatible gateways without an API key', async () => {
-    const result = await new OpenAiAgentsApiProvider('', createGatewayHeaderConfig()).callApi('hi');
-    expect(result.output).toBe('42');
-    const headers = new Headers(vi.mocked(fetchWithRetries).mock.calls[0][1]!.headers);
-    expect(headers.get('api-key')).toBe('gateway-credential');
-    expect(headers.has('Authorization')).toBe(false);
-  });
-
-  it('does not forward an ambient OpenAI key to a gateway with its own credential header', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: 'ambient-openai-key' });
-    const authorizationHeaders = async (config: { apiBaseUrl?: string; apiKeyEnvar?: string }) => {
-      vi.mocked(fetchWithRetries).mockClear();
-      await new OpenAiAgentsApiProvider('', {
-        config: { headers: { 'api-key': 'gateway-credential' }, ...config },
-      }).callApi('hi');
-      return vi
-        .mocked(fetchWithRetries)
-        .mock.calls.map(([, request]) => new Headers(request!.headers).get('Authorization'));
-    };
-
-    const gateway = await authorizationHeaders({ apiBaseUrl: 'https://gateway.example/v1' });
-    expect(gateway.length).toBeGreaterThan(0);
-    expect(gateway.every((value) => value === null)).toBe(true);
-    // An explicit key source or the official API still receives the OpenAI key.
-    expect(
-      await authorizationHeaders({
-        apiBaseUrl: 'https://gateway.example/v1',
-        apiKeyEnvar: 'OPENAI_API_KEY',
-      }),
-    ).toContain('Bearer ambient-openai-key');
-    expect(await authorizationHeaders({})).toContain('Bearer ambient-openai-key');
-  });
-
-  describe('custom header gateways', () => {
-    type AgentsConfig = NonNullable<
-      NonNullable<ConstructorParameters<typeof OpenAiAgentsApiProvider>[1]>['config']
-    >;
-    const authorizationsFor = async (config: AgentsConfig) => {
-      vi.mocked(fetchWithRetries).mockClear();
-      const result = await new OpenAiAgentsApiProvider('', { config }).callApi('hi');
-      const authorizations = new Set(
-        vi
-          .mocked(fetchWithRetries)
-          .mock.calls.map(([, request]) => new Headers(request!.headers).get('Authorization')),
-      );
-      return { result, authorizations };
-    };
-
-    beforeEach(() => {
-      mockProcessEnv(createGatewayKeyEnvironment());
-    });
-
-    // X-Gateway-Auth does not look like a credential name; any custom header may still authenticate.
-    it.each(['X-Gateway-Key', 'X-Gateway-Auth'])(
-      'does not forward an ambient OpenAI key to a gateway authenticated by %s',
-      async (name) => {
-        const { result, authorizations } = await authorizationsFor({
-          apiBaseUrl: 'https://gateway.example/v1',
-          headers: { [name]: 'gateway-custom-value' },
-        });
-        expect(result.output).toBe('42');
-        expect(authorizations).toEqual(new Set([null]));
-      },
-    );
-
-    it('still sends an explicit apiKeyEnvar key to a custom header gateway', async () => {
-      const { authorizations } = await authorizationsFor({
-        apiBaseUrl: 'https://gateway.example/v1',
-        apiKeyEnvar: 'GATEWAY_OPENAI_KEY',
-        headers: { 'X-Gateway-Auth': 'gateway-custom-value' },
-      });
-      expect(authorizations).toEqual(new Set(['Bearer explicit-gateway-key']));
-    });
-
-    it('still sends the ambient key to api.openai.com with a custom header', async () => {
-      const { authorizations } = await authorizationsFor({
-        headers: { 'X-Request-Source': 'promptfoo-eval' },
-      });
-      expect(authorizations).toEqual(new Set(['Bearer ambient-openai-key']));
-    });
-
-    it('does not treat non-credential headers as gateway authentication', async () => {
-      const { authorizations } = await authorizationsFor({
-        apiBaseUrl: 'https://gateway.example/v1',
-        headers: { Accept: 'application/json', 'OpenAI-Project': 'proj_eval' },
-      });
-      expect(authorizations).toEqual(new Set(['Bearer ambient-openai-key']));
-    });
-
-    it('still requires a key when a gateway has only headers that are not credential-named', async () => {
-      mockProcessEnv({ OPENAI_API_KEY: undefined });
-      const { result } = await authorizationsFor({
-        apiBaseUrl: 'https://gateway.example/v1',
-        headers: { 'X-Gateway-Auth': 'gateway-custom-value' },
-      });
-      expect(result.error).toContain('OPENAI_API_KEY');
-      expect(fetchWithRetries).not.toHaveBeenCalled();
-    });
-  });
-
-  it('defers CLI credential preflight to the call-level gateway check', async () => {
-    const gateway = new OpenAiAgentsApiProvider('', {
-      config: { apiBaseUrl: 'https://gateway-token-value:@gateway.example/v1' },
-    });
-    expect(checkProviderApiKeys([gateway])).toEqual(new Map());
-    expect((await gateway.callApi('hi')).output).toBe('42');
-  });
-
-  it('redacts an echoed MCP path credential', async () => {
-    vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-      apiError(401, 'Rejected auth-supersecretvalue123'),
-    );
-    const result = await provider({
-      agent: {
-        tools: [{ type: 'mcp', server_url: 'https://mcp.example/auth-supersecretvalue123' }],
-      },
-    }).callApi('hi');
-    expect(result.error).toContain('HTTP 401');
-    expect(result.error).not.toContain('auth-supersecretvalue123');
-  });
-
-  describe('URL-authenticated gateways', () => {
-    it.each(['auth/opaquegateway7294', '%61uth/%6Fpaquegateway7294'])(
-      'recognizes split path authentication at %s',
-      async (credentialPath) => {
-        mockProcessEnv({ OPENAI_API_KEY: 'ambient-openai-key' });
-        const gateway = new OpenAiAgentsApiProvider('', {
-          config: { apiBaseUrl: `https://gateway.example/${credentialPath}/v1` },
-        });
-        expect((await gateway.callApi('hi')).output).toBe('42');
-        for (const [, options] of vi.mocked(fetchWithRetries).mock.calls) {
-          expect(new Headers(options?.headers).get('Authorization')).toBeNull();
-        }
-        vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-          apiError(401, 'Rejected opaquegateway7294'),
-        );
-        expect((await gateway.callApi('hi')).error).not.toContain('opaquegateway7294');
-      },
-    );
-
-    const queryGatewayUrl = 'https://gateway.example/v1?api-key=gateway-query-secret';
-    const userinfoGatewayUrl = 'https://gateway-user:gateway-password@gateway.example/v1';
-    const authorizations = () =>
-      vi
-        .mocked(fetchWithRetries)
-        .mock.calls.map(([, request]) => new Headers(request!.headers).get('Authorization'));
-    const basic = (userinfo: string) => `Basic ${Buffer.from(userinfo).toString('base64')}`;
-    // The fetch helper would Base64-encode URL userinfo while still escaped, so none may reach it.
-    const noRequestUrlHasUserinfo = () =>
-      vi
-        .mocked(fetchWithRetries)
-        .mock.calls.every(
-          ([url]) => !new URL(String(url)).username && !new URL(String(url)).password,
-        );
-
-    it.each([
-      {
-        source: 'a query parameter',
-        config: { apiBaseUrl: queryGatewayUrl },
-        processEnv: {},
-        authorization: null,
-      },
-      {
-        source: 'a semicolon-separated query parameter',
-        config: { apiBaseUrl: 'https://gateway.example/v1?tenant=a;api-key=gateway-query-secret' },
-        processEnv: {},
-        authorization: null,
-      },
-      {
-        source: 'userinfo',
-        config: { apiBaseUrl: userinfoGatewayUrl },
-        processEnv: {},
-        authorization: basic('gateway-user:gateway-password'),
-      },
-      {
-        source: 'username-only userinfo in apiHost',
-        config: { apiHost: 'gateway-token-value@gateway.example' },
-        processEnv: {},
-        authorization: basic('gateway-token-value:'),
-      },
-      {
-        source: 'an OPENAI_BASE_URL query parameter',
-        config: {},
-        processEnv: { OPENAI_BASE_URL: 'https://gateway.example/v1?key=gateway-query-secret' },
-        authorization: null,
-      },
-      {
-        source: 'OPENAI_API_HOST userinfo',
-        config: {},
-        processEnv: { OPENAI_API_HOST: 'gateway-user:gateway-password@gateway.example' },
-        authorization: basic('gateway-user:gateway-password'),
-      },
-    ])(
-      'never sends an ambient OpenAI key to a gateway authenticated by $source',
-      async ({ config, processEnv, authorization }) => {
-        mockProcessEnv({ OPENAI_API_KEY: 'ambient-openai-key', ...processEnv });
-        const gateway = new OpenAiAgentsApiProvider('', { config });
-        expect((await gateway.callApi('hi')).output).toBe('42');
-        // A failed turn also exercises cancellation before deletion.
-        mockApi((pathname) =>
-          pathname.endsWith('/turns')
-            ? json(page([{ ...turn, status: 'failed', error: { message: 'stopped' } }]))
-            : undefined,
-        );
-        expect(await gateway.callApi('hi')).toMatchObject({
-          error: expect.stringContaining('turn failed: stopped'),
-          metadata: { sessionCancelled: true, sessionDeleted: true },
-        });
-        expect(new Set(calls().map(({ method, pathname }) => `${method} ${pathname}`))).toEqual(
-          new Set([
-            'POST /v1/agents/sessions',
-            'GET /v1/agents/sessions/sess_test/turns',
-            'GET /v1/agents/sessions/sess_test',
-            'GET /v1/agents/sessions/sess_test/items',
-            'POST /v1/agents/sessions/sess_test/events',
-            'DELETE /v1/agents/sessions/sess_test',
-          ]),
-        );
-        // Only the gateway's own URL credential is sent, never the ambient key.
-        expect(new Set(authorizations())).toEqual(new Set([authorization]));
-        expect(noRequestUrlHasUserinfo()).toBe(true);
-      },
-    );
-
-    it.each([
-      { userinfo: 'us%40er:p%40ss%3Aword', decoded: 'us@er:p@ss:word' },
-      // A malformed escape is kept as written, as Node's HTTP client does.
-      { userinfo: 'gateway-user:bad%zz%40secret', decoded: 'gateway-user:bad%zz%40secret' },
-    ])(
-      'sends userinfo $userinfo as decoded Basic auth outside the request URL',
-      async ({ userinfo, decoded }) => {
-        mockProcessEnv({ OPENAI_API_KEY: 'ambient-openai-key' });
-        const result = await new OpenAiAgentsApiProvider('', {
-          config: { apiBaseUrl: `https://${userinfo}@gateway.example/v1` },
-        }).callApi('hi');
-        expect(result.output).toBe('42');
-        expect(new Set(authorizations())).toEqual(new Set([basic(decoded)]));
-        expect(noRequestUrlHasUserinfo()).toBe(true);
-      },
-    );
-
-    it('accepts a URL credential for a compatible gateway without an API key', async () => {
-      const result = await new OpenAiAgentsApiProvider('', {
-        config: { apiBaseUrl: queryGatewayUrl },
-      }).callApi('hi');
-      expect(result.output).toBe('42');
-      for (const [url] of vi.mocked(fetchWithRetries).mock.calls) {
-        expect(new URL(String(url)).searchParams.get('api-key')).toBe('gateway-query-secret');
-      }
-      expect(authorizations().every((value) => value === null)).toBe(true);
-    });
-
-    it.each([
-      {
-        description: 'the apiKeyEnvar key to a gateway',
-        config: { apiBaseUrl: queryGatewayUrl, apiKeyEnvar: 'GATEWAY_OPENAI_KEY' },
-        expected: 'Bearer explicit-gateway-key',
-      },
-      {
-        description: 'an explicit apiKey to a gateway',
-        config: { apiBaseUrl: userinfoGatewayUrl, apiKey: 'literal-gateway-key' },
-        expected: 'Bearer literal-gateway-key',
-      },
-      {
-        description: 'only the apiKeyEnvar key to a userinfo gateway',
-        config: {
-          apiBaseUrl: 'https://gateway-user:p%40ss@gateway.example/v1',
-          apiKeyEnvar: 'GATEWAY_OPENAI_KEY',
-        },
-        expected: 'Bearer explicit-gateway-key',
-      },
-      {
-        description: 'the ambient key to the official API',
-        config: { apiBaseUrl: 'https://api.openai.com/v1?api-key=unused-query-value' },
-        expected: 'Bearer ambient-openai-key',
-      },
-    ])('sends $description despite URL credentials', async ({ config, expected }) => {
-      mockProcessEnv(createGatewayKeyEnvironment());
-      await new OpenAiAgentsApiProvider('', { config }).callApi('hi');
-      const values = authorizations();
-      expect(values.length).toBeGreaterThan(0);
-      expect(values.every((value) => value === expected)).toBe(true);
-      // Without userinfo in the URL, the fetch helper cannot append a second Basic credential.
-      expect(noRequestUrlHasUserinfo()).toBe(true);
-    });
-
-    it('lets a configured Authorization header win over keys and URL userinfo', async () => {
-      mockProcessEnv(createGatewayKeyEnvironment());
-      const result = await new OpenAiAgentsApiProvider('', {
-        config: {
-          apiBaseUrl: 'https://gateway-user:p%40ss@gateway.example/v1',
-          apiKeyEnvar: 'GATEWAY_OPENAI_KEY',
-          headers: { Authorization: 'Bearer configured-token' },
-        },
-      }).callApi('hi');
-      expect(result.output).toBe('42');
-      expect(new Set(authorizations())).toEqual(new Set(['Bearer configured-token']));
-      expect(noRequestUrlHasUserinfo()).toBe(true);
-    });
-
-    it('redacts an echoed semicolon-separated query credential', async () => {
-      vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-        apiError(401, 'Rejected gateway-query-secret'),
-      );
-      const result = await new OpenAiAgentsApiProvider('', {
-        config: { apiBaseUrl: 'https://gateway.example/v1?tenant=a;api-key=gateway-query-secret' },
-      }).callApi('hi');
-      expect(result.error).toContain('HTTP 401');
-      expect(result.error).not.toContain('gateway-query-secret');
-    });
-
-    it('redacts an echoed Basic token and decoded userinfo from errors', async () => {
-      const decoded = 'gateway-user-name:p@ss:word-value';
-      const token = Buffer.from(decoded).toString('base64');
-      vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-        apiError(401, `Rejected ${token} with password p@ss:word-value for ${decoded}`),
-      );
-      const result = await new OpenAiAgentsApiProvider('', {
-        config: { apiBaseUrl: 'https://gateway-user-name:p%40ss%3Aword-value@gateway.example/v1' },
-      }).callApi('hi');
-      expect(result.error).toContain('HTTP 401');
-      for (const secret of [token, 'p@ss:word-value', decoded]) {
-        expect(result.error).not.toContain(secret);
-      }
-    });
-  });
-
-  it('renders nested config once and preserves variable values as literal data', async () => {
-    const agentProvider = provider({
-      agent: { instructions: 'Follow {{role}}', tools: [{ server_label: '{{tool}}' }] },
-      metadata: { purpose: '{{purpose}}' },
-    });
-    const result = await agentProvider.callApi('hi', {
-      vars: { role: '{{ 6 * 7 }}', tool: 'docs', purpose: 'qa' },
-      prompt: { raw: 'hi', label: 'test' },
-    });
-    expect(result.output).toBe('42');
-    expect(JSON.parse(vi.mocked(fetchWithRetries).mock.calls[0][1]!.body as string)).toMatchObject({
-      agent: { instructions: 'Follow {{ 6 * 7 }}', tools: [{ server_label: 'docs' }] },
-      metadata: { purpose: 'qa' },
-    });
-    expect(agentProvider.config.agent?.instructions).toBe('Follow {{role}}');
-  });
-
-  it('sends literal template braces unchanged unless they reference test variables', async () => {
-    const setupCommands = [
-      { command: "docker inspect -f '{{.State.Running}}' app" },
-      { command: `python -c "print(f'{{name}}')"` },
-      { command: 'echo "{{"answer": 42}}"' },
-    ];
-    await provider({
-      agent: { instructions: 'Answer as {{role}}' },
-      environment: { type: 'openai_hosted', setup_commands: setupCommands },
-    }).callApi('hi', { vars: { role: 'a tester' }, prompt: { raw: 'hi', label: 'test' } });
-    expect(JSON.parse(vi.mocked(fetchWithRetries).mock.calls[0][1]!.body as string)).toMatchObject({
-      agent: { instructions: 'Answer as a tester' },
-      environment: { setup_commands: setupCommands },
-    });
-  });
-
-  it('applies per-prompt config without injecting a default model into a saved agent', async () => {
-    const attachedProviderMethod = vi.fn();
-    const result = await provider().callApi('hi', {
-      vars: { role: 'Be concise', saved: 'agent_prompt' },
-      prompt: {
-        raw: 'hi',
-        label: 'test',
-        config: {
-          agent_id: '{{saved}}',
-          agent: { instructions: '{{role}}' },
-          environment: { type: 'openai_hosted' },
-          retainSession: true,
-          provider: { callApi: attachedProviderMethod },
-        },
-      },
-    });
-    expect(result.output).toBe('42');
-    expect(JSON.parse(vi.mocked(fetchWithRetries).mock.calls[0][1]!.body as string)).toMatchObject({
-      agent_id: 'agent_prompt',
-      agent: { instructions: 'Be concise' },
-      environment: { type: 'openai_hosted' },
-    });
-    expect(
-      JSON.parse(vi.mocked(fetchWithRetries).mock.calls[0][1]!.body as string).agent,
-    ).not.toHaveProperty('model');
-    expect(
-      vi.mocked(fetchWithRetries).mock.calls.some(([, request]) => request?.method === 'DELETE'),
-    ).toBe(false);
-    expect(attachedProviderMethod).not.toHaveBeenCalled();
-  });
-
-  it.each(['', 'gpt-6-astra'])('preserves model suffix precedence (%s)', async (suffix) => {
-    const agentProvider = new OpenAiAgentsApiProvider(suffix, { config: { apiKey: 'test-key' } });
-    await agentProvider.callApi('hi', createAgentModelContext());
-    expect(
-      JSON.parse(vi.mocked(fetchWithRetries).mock.calls[0][1]!.body as string).agent.model,
-    ).toBe(suffix || 'gpt-5.6');
-  });
-
-  it('allows prompt config to override a configured model without a suffix', async () => {
-    await provider({ model: 'gpt-6-astra' }).callApi('hi', createAgentModelContext());
-
-    expect(
-      JSON.parse(vi.mocked(fetchWithRetries).mock.calls[0][1]!.body as string).agent.model,
-    ).toBe('gpt-5.6');
-  });
-
-  it('isolates per-prompt credentials and lifecycle settings across concurrent calls', async () => {
-    const agentProvider = provider();
-    const results = await Promise.all(
-      ['first', 'second'].map((name) =>
-        agentProvider.callApi(name, {
-          vars: { name },
-          prompt: {
-            raw: name,
-            label: name,
-            config: {
-              apiKey: '{{name}}-key',
-              apiBaseUrl: 'https://{{name}}.example/v1',
-              agent: { instructions: '{{name}}' },
-              retainSession: name === 'first',
-            },
-          },
-        }),
-      ),
-    );
-    expect(results.every((result) => result.output === '42')).toBe(true);
-    for (const [url, request] of vi.mocked(fetchWithRetries).mock.calls) {
-      const name = new URL(String(url)).hostname.split('.')[0];
-      expect(new Headers(request!.headers).get('Authorization')).toBe(`Bearer ${name}-key`);
-      if (request?.method === 'POST') {
-        expect(JSON.parse(request.body as string).agent.instructions).toBe(name);
-      }
-      if (request?.method === 'DELETE') {
-        expect(name).toBe('second');
-      }
-    }
-    expect(results[1].metadata?.sessionDeleted).toBe(true);
-    expect(agentProvider.config.apiKey).toBe('test-key');
-    expect(agentProvider.config.apiBaseUrl).toBeUndefined();
-  });
-
-  it('resolves prompt-level keys, key opt-in, and URL credentials from the merged config', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: 'ambient-openai-key', PROMPT_OPENAI_KEY: 'prompt-envar-key' });
-    const authorizationsFor = async (
-      agentProvider: OpenAiAgentsApiProvider,
-      config: Record<string, unknown>,
-    ) => {
-      vi.mocked(fetchWithRetries).mockClear();
-      const result = await agentProvider.callApi('hi', {
-        vars: {},
-        prompt: { raw: 'hi', label: 'test', config },
-      });
-      expect(result.output).toBe('42');
-      return new Set(
-        vi
-          .mocked(fetchWithRetries)
-          .mock.calls.map(([, request]) => new Headers(request!.headers).get('Authorization')),
-      );
-    };
-    const headerGateway = new OpenAiAgentsApiProvider('', createGatewayHeaderConfig());
-    expect(await authorizationsFor(headerGateway, {})).toEqual(new Set([null]));
-    expect(await authorizationsFor(headerGateway, { apiKeyEnvar: 'PROMPT_OPENAI_KEY' })).toEqual(
-      new Set(['Bearer prompt-envar-key']),
-    );
-    expect(await authorizationsFor(headerGateway, { apiKey: 'prompt-literal-key' })).toEqual(
-      new Set(['Bearer prompt-literal-key']),
-    );
-    // A prompt-level base URL credential identifies a gateway as well.
-    expect(
-      await authorizationsFor(new OpenAiAgentsApiProvider(), {
-        apiBaseUrl: 'https://gateway.example/v1?api-key=prompt-gateway-secret',
-      }),
-    ).toEqual(new Set([null]));
-  });
-
-  it.each([false, true])(
-    'does not authenticate with fragment-only endpoint credentials: %s',
-    async (ambient) => {
-      mockProcessEnv({ OPENAI_API_KEY: ambient ? 'offline-ambient-key' : undefined });
-      const result = await new OpenAiAgentsApiProvider('', {
-        config: { apiBaseUrl: 'https://gateway.example/v1#access_token=offline-fragment' },
-      }).callApi('hi');
-
-      if (!ambient) {
-        expect(result.error).toContain('API key');
-        expect(fetchWithRetries).not.toHaveBeenCalled();
-        return;
-      }
-      expect(result.output).toBe('42');
-      expect(result.metadata?.sessionDeleted).toBe(true);
-      for (const [, request] of vi.mocked(fetchWithRetries).mock.calls) {
-        expect(new Headers(request!.headers).get('Authorization')).toBe(
-          'Bearer offline-ambient-key',
-        );
-      }
-    },
-  );
-
-  describe('prompt setting groups', () => {
-    const promptContext = (config: Record<string, unknown>) => ({
-      vars: {},
-      prompt: { raw: 'hi', label: 'test', config },
-    });
-    const requestAuthorizations = () =>
-      new Set(
-        vi
-          .mocked(fetchWithRetries)
-          .mock.calls.map(([, request]) => new Headers(request!.headers).get('Authorization')),
-      );
-
-    it.each([
-      {
-        name: 'a prompt apiBaseUrl replaces a provider apiHost',
-        providerConfig: { apiHost: 'provider.example' },
-        promptConfig: { apiBaseUrl: 'https://prompt.example/v1' },
-      },
-      {
-        name: 'a prompt apiHost replaces a provider apiBaseUrl',
-        providerConfig: { apiBaseUrl: 'https://provider.example/v1' },
-        promptConfig: { apiHost: 'prompt.example' },
-      },
-    ])(
-      'sends every request to the prompt endpoint when $name',
-      async ({ providerConfig, promptConfig }) => {
-        const result = await provider(providerConfig).callApi('hi', promptContext(promptConfig));
-        expect(result.output).toBe('42');
-        expect(
-          new Set(
-            vi.mocked(fetchWithRetries).mock.calls.map(([url]) => new URL(String(url)).hostname),
-          ),
-        ).toEqual(new Set(['prompt.example']));
-      },
-    );
-
-    it.each([
-      {
-        name: 'a prompt apiKeyEnvar replaces a provider apiKey',
-        providerConfig: { apiKey: 'provider-literal-key' },
-        promptConfig: { apiKeyEnvar: 'PROMPT_OPENAI_KEY' },
-        authorization: 'Bearer prompt-envar-key',
-      },
-      {
-        name: 'a prompt apiKey replaces a provider apiKeyEnvar',
-        providerConfig: { apiKeyEnvar: 'PROVIDER_OPENAI_KEY' },
-        promptConfig: { apiKey: 'prompt-literal-key' },
-        authorization: 'Bearer prompt-literal-key',
-      },
-    ])(
-      'uses the prompt credential when $name',
-      async ({ providerConfig, promptConfig, authorization }) => {
-        mockProcessEnv({
-          PROMPT_OPENAI_KEY: 'prompt-envar-key',
-          PROVIDER_OPENAI_KEY: 'provider-envar-key',
-        });
-        const agentProvider = new OpenAiAgentsApiProvider('', { config: providerConfig });
-        const result = await agentProvider.callApi('hi', promptContext(promptConfig));
-        expect(result.output).toBe('42');
-        expect(requestAuthorizations()).toEqual(new Set([authorization]));
-      },
-    );
-
-    describe.each([{ apiBaseUrl: 'https://prompt.example/v1' }, { apiHost: 'prompt.example' }])(
-      'endpoint header isolation with %j',
-      (endpointConfig) => {
-        const createCredentialFailureHandler =
-          (phase: string, credential: string) => (pathname: string, method: string) => {
-            if (method === 'DELETE') {
-              return apiError(400, `Cleanup failed: ${credential}`);
-            }
-            if (phase === 'creation' && method === 'POST') {
-              return apiError(400, `Invalid instructions: ${credential}`);
-            }
-            if (pathname.endsWith('/turns')) {
-              return json(
-                page([
-                  {
-                    ...turn,
-                    status: 'failed',
-                    error: { message: `Invalid instructions: ${credential}` },
-                  },
-                ]),
-              );
-            }
-            return undefined;
-          };
-
-        const fakeJwt = 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJvZmZsaW5lIn0.offline';
-        const inheritedHeaders = {
-          'X-Goog-Iap-Jwt-Assertion': fakeJwt,
-          'X-Custom-Gateway': 'opaque-offline-credential',
-          'X-Tenant-Id': 'tenant-a',
-          'Content-Type': 'application/json',
-          'User-Agent': 'promptfoo-test',
-        };
-
-        describe.each([undefined, { Authorization: 'Bearer offline-replacement-key' }])(
-          'discarded templates with replacement headers %j',
-          (headers) => {
-            it.each([
-              'Bearer {{ auth.token.trim() }}',
-              'Bearer {{ auth.token | trim }}',
-              'Bearer {{ (auth.token | load).access_token }}',
-            ])('does not require discarded credential inputs: %s', async (authorization) => {
-              const result = await provider({
-                apiBaseUrl: 'https://gateway.example/v1',
-                apiKey: 'offline-replacement-key',
-                headers: { Authorization: authorization },
-              }).callApi('hi', {
-                ...promptContext({ ...endpointConfig, headers }),
-                vars: { auth: {} },
-              });
-
-              expect(result.output).toBe('42');
-              expect(result.metadata?.sessionDeleted).toBe(true);
-              expect(requestAuthorizations()).toEqual(new Set(['Bearer offline-replacement-key']));
-            });
-          },
-        );
-
-        describe.each([undefined, {}])('blank inherited headers replaced by %j', (headers) => {
-          it.each(['', '   ', '{{ optional }}'])(
-            'retains ambient authentication when the old header is absent: %j',
-            async (value) => {
-              mockProcessEnv({ OPENAI_API_KEY: 'offline-ambient-key' });
-              const result = await new OpenAiAgentsApiProvider('', {
-                config: {
-                  apiBaseUrl: 'https://gateway.example/v1',
-                  headers: { 'X-Gateway-Auth': value },
-                },
-              }).callApi('hi', {
-                ...promptContext({ ...endpointConfig, headers }),
-                vars: { optional: '' },
-              });
-
-              expect(result.output).toBe('42');
-              expect(result.metadata?.sessionDeleted).toBe(true);
-              expect(requestAuthorizations()).toEqual(new Set(['Bearer offline-ambient-key']));
-            },
-          );
-        });
-
-        it.each([123, false])('normalizes inherited scalar header values: %j', async (value) => {
-          const result = await provider({
-            apiBaseUrl: 'https://gateway.example/v1',
-            headers: {
-              'X-Tenant-Id': value,
-              'X-Goog-Iap-Jwt-Assertion': value,
-            } as unknown as Record<string, string>,
-          }).callApi('hi', promptContext(endpointConfig));
-
-          expect(result.output).toBe('42');
-          expect(result.metadata?.sessionDeleted).toBe(true);
-          for (const [, request] of vi.mocked(fetchWithRetries).mock.calls) {
-            const headers = new Headers(request!.headers);
-            expect(headers.get('X-Tenant-Id')).toBe(String(value));
-            expect(headers.get('X-Goog-Iap-Jwt-Assertion')).toBeNull();
-          }
-        });
-
-        it('redacts filtered rendered credentials echoed in a validation error', async () => {
-          const credential = 'offline-opaque-gateway-credential';
-          vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-            apiError(400, `Invalid instructions: ${credential}`),
-          );
-          const result = await provider({
-            apiBaseUrl: 'https://gateway.example/v1',
-            headers: { 'X-Custom-Gateway': '{{ credential }}' },
-            agent: { model: 'gpt-6-astra', instructions: '{{ credential }}' },
-          }).callApi('hi', {
-            ...promptContext(endpointConfig),
-            vars: { credential },
-          });
-
-          expect(result.error).toContain('HTTP 400');
-          expect(result.error).toContain('Invalid instructions: [REDACTED]');
-          expect(result.error).not.toContain(credential);
-          const request = vi.mocked(fetchWithRetries).mock.calls[0][1]!;
-          expect(new Headers(request.headers).get('X-Custom-Gateway')).toBeNull();
-          expect(JSON.parse(request.body as string).agent.instructions).toBe(credential);
-        });
-
-        describe.each([
-          { name: 'retained key', apiKey: 'test-key', headers: {} },
-          {
-            name: 'replacement Authorization',
-            apiKey: undefined,
-            headers: { Authorization: 'Bearer offline-replacement-key' },
-          },
-          {
-            name: 'replacement gateway header',
-            apiKey: undefined,
-            headers: { 'X-Goog-Iap-Jwt-Assertion': 'offline-replacement-key' },
-          },
-          {
-            name: 'replacement key variable',
-            apiKey: undefined,
-            apiKeyEnvar: 'REPLACEMENT_KEY',
-            headers: {},
-          },
-        ])('discarded credential redaction with $name', ({ apiKey, apiKeyEnvar, headers }) => {
-          it.each(['creation', 'turn'])('redacts %s and cleanup errors', async (phase) => {
-            const credential = 'offline-discarded-opaque-credential';
-            mockProcessEnv({ REPLACEMENT_KEY: 'offline-replacement-key' });
-            mockApi(createCredentialFailureHandler(phase, credential));
-            const result = await provider({
-              apiBaseUrl: 'https://gateway.example/v1',
-              apiKey,
-              headers: { Authorization: 'Bearer {{ credential }}' },
-              agent: { model: 'gpt-6-astra', instructions: '{{ credential }}' },
-            }).callApi('hi', {
-              ...promptContext({ ...endpointConfig, apiKeyEnvar, headers, apiKeyRequired: false }),
-              vars: { credential },
-            });
-
-            expect(result.error).toContain('Invalid instructions: [REDACTED]');
-            expect(result.error).not.toContain(credential);
-            if (phase === 'turn') {
-              expect(result.metadata?.cleanupError).toContain('Cleanup failed: [REDACTED]');
-              expect(result.metadata?.cleanupError).not.toContain(credential);
-            }
-            for (const [url, request] of vi.mocked(fetchWithRetries).mock.calls) {
-              expect(new URL(String(url)).hostname).toBe('prompt.example');
-              const requestHeaders = new Headers(request!.headers);
-              expect(requestHeaders.get('Authorization') ?? '').not.toContain(credential);
-              expect(requestHeaders.get('Authorization')).toBe(
-                'X-Goog-Iap-Jwt-Assertion' in headers
-                  ? null
-                  : `Bearer ${apiKey ?? 'offline-replacement-key'}`,
-              );
-            }
-          });
-        });
-
-        describe.each([
-          'https://gateway.example/v1?api-key=offline-url-credential',
-          'https://offline-user:offline-url-credential@gateway.example/v1',
-          'https://gateway.example/v1?api-key=offline%2Durl%2Dcredential',
-          'https://gateway.example/v1#access_token=offline-url-credential',
-          'https://gateway.example/v1#access_token=offline%2Durl%2Dcredential',
-        ])('discarded rendered URL header %s', (gatewayUrl) => {
-          it.each(['creation', 'turn'])(
-            'redacts credential components from %s and cleanup errors',
-            async (phase) => {
-              const credential = 'offline-url-credential';
-              mockApi(createCredentialFailureHandler(phase, credential));
-              const result = await provider({
-                apiBaseUrl: 'https://gateway.example/v1',
-                headers: { 'X-Gateway-Url': '{{ gatewayUrl }}' },
-                agent: { model: 'gpt-6-astra', instructions: '{{ credential }}' },
-              }).callApi('hi', {
-                ...promptContext(endpointConfig),
-                vars: { gatewayUrl, credential },
-              });
-
-              expect(result.error).toContain('Invalid instructions: [REDACTED]');
-              expect(result.error).not.toContain(credential);
-              if (phase === 'turn') {
-                expect(result.metadata?.cleanupError).toContain('Cleanup failed: [REDACTED]');
-                expect(result.metadata?.cleanupError).not.toContain(credential);
-              }
-              for (const [url, request] of vi.mocked(fetchWithRetries).mock.calls) {
-                expect(new URL(String(url)).hostname).toBe('prompt.example');
-                expect(new Headers(request!.headers).get('X-Gateway-Url')).toBeNull();
-              }
-            },
-          );
-        });
-
-        it('still validates templates in retained non-credential headers', async () => {
-          const result = await provider({
-            apiBaseUrl: 'https://gateway.example/v1',
-            headers: { 'Content-Type': '{{ auth.token | trim }}' },
-          }).callApi('hi', { ...promptContext(endpointConfig), vars: { auth: {} } });
-
-          expect(result.error).toContain('TypeError');
-          expect(fetchWithRetries).not.toHaveBeenCalled();
-        });
-
-        it('does not replace an unrenderable discarded credential with the ambient key', async () => {
-          mockProcessEnv({ OPENAI_API_KEY: 'offline-ambient-key' });
-          const result = await new OpenAiAgentsApiProvider('', {
-            config: {
-              apiBaseUrl: 'https://gateway.example/v1',
-              apiKeyRequired: false,
-              headers: { Authorization: 'Bearer {{ auth.token | trim }}' },
-            },
-          }).callApi('hi', { ...promptContext(endpointConfig), vars: { auth: {} } });
-
-          expect(result.output).toBe('42');
-          expect(result.metadata?.sessionDeleted).toBe(true);
-          expect(requestAuthorizations()).toEqual(new Set([null]));
-        });
-
-        it.each([false, true])(
-          'filters credential values after rendering: %s',
-          async (templated) => {
-            const agentProvider = provider({
-              apiBaseUrl: 'https://gateway.example/v1',
-              headers: {
-                ...inheritedHeaders,
-                'X-Organization-Id': templated ? '{{credential}}' : 'Bearer offline-gateway-key',
-              },
-            });
-            const result = await agentProvider.callApi('hi', {
-              ...promptContext(endpointConfig),
-              vars: { credential: 'Bearer offline-gateway-key' },
-            });
-
-            expect(result.output).toBe('42');
-            expect(result.metadata?.sessionDeleted).toBe(true);
-            expect(calls().length).toBeGreaterThan(1);
-            for (const [url, request] of vi.mocked(fetchWithRetries).mock.calls) {
-              expect(new URL(String(url)).hostname).toBe('prompt.example');
-              const headers = new Headers(request!.headers);
-              expect(headers.get('X-Goog-Iap-Jwt-Assertion')).toBeNull();
-              expect(headers.get('X-Custom-Gateway')).toBeNull();
-              expect(headers.get('X-Organization-Id')).toBeNull();
-              expect(headers.get('X-Tenant-Id')).toBe('tenant-a');
-              expect(headers.get('Content-Type')).toBe('application/json');
-              expect(headers.get('User-Agent')).toBe('promptfoo-test');
-            }
-
-            vi.mocked(fetchWithRetries).mockClear();
-            expect((await agentProvider.callApi('hi')).output).toBe('42');
-            for (const [url, request] of vi.mocked(fetchWithRetries).mock.calls) {
-              expect(new URL(String(url)).hostname).toBe('gateway.example');
-              expect(new Headers(request!.headers).get('X-Goog-Iap-Jwt-Assertion')).toBe(fakeJwt);
-            }
-          },
-        );
-
-        describe.each([
-          'https://gateway.example/v1?access_token=offline-url-credential',
-          ' https://gateway.example/v1?access_token=offline-url-credential ',
-          'https://offline-user:offline-url-credential@gateway.example/v1',
-          'https://gateway.example/v1#access_token=offline-url-credential',
-        ])('credential URL in an allowlisted header %s', (gatewayUrl) => {
-          it.each([false, true])(
-            'filters inherited values after rendering: %s',
-            async (templated) => {
-              mockProcessEnv({ OPENAI_API_KEY: 'offline-ambient-key' });
-              const agentProvider = new OpenAiAgentsApiProvider('', {
-                config: {
-                  apiBaseUrl: 'https://gateway.example/v1',
-                  apiKeyRequired: false,
-                  headers: {
-                    'X-Tenant-Id': templated ? '{{ gatewayUrl }}' : gatewayUrl,
-                    'X-Organization-Id': 'https://gateway.example/organizations/tenant-a',
-                    Accept: 'application/json',
-                  },
-                },
-              });
-              const result = await agentProvider.callApi('hi', {
-                ...promptContext(endpointConfig),
-                vars: { gatewayUrl },
-              });
-
-              expect(result.output).toBe('42');
-              expect(result.metadata?.sessionDeleted).toBe(true);
-              expect(calls().length).toBeGreaterThan(1);
-              for (const [url, request] of vi.mocked(fetchWithRetries).mock.calls) {
-                expect(new URL(String(url)).hostname).toBe('prompt.example');
-                const headers = new Headers(request!.headers);
-                expect(headers.get('X-Tenant-Id')).toBeNull();
-                expect(headers.get('Authorization')).toBeNull();
-                expect(headers.get('X-Organization-Id')).toBe(
-                  'https://gateway.example/organizations/tenant-a',
-                );
-                expect(headers.get('Accept')).toBe('application/json');
-              }
-            },
-          );
-
-          it('preserves explicitly supplied replacement values', async () => {
-            const result = await provider({
-              apiBaseUrl: 'https://gateway.example/v1',
-              headers: { 'X-Tenant-Id': 'https://gateway.example/?token=offline-old-key' },
-            }).callApi(
-              'hi',
-              promptContext({ ...endpointConfig, headers: { 'X-Tenant-Id': gatewayUrl } }),
-            );
-
-            expect(result.output).toBe('42');
-            expect(result.metadata?.sessionDeleted).toBe(true);
-            for (const [, request] of vi.mocked(fetchWithRetries).mock.calls) {
-              expect(new Headers(request!.headers).get('X-Tenant-Id')).toBe(gatewayUrl.trim());
-            }
-          });
-        });
-
-        it.each([{}, { 'X-Goog-Iap-Jwt-Assertion': 'explicit-replacement-credential' }])(
-          'respects explicitly supplied replacement headers %j',
-          async (headers) => {
-            const result = await provider({
-              apiBaseUrl: 'https://gateway.example/v1',
-              headers: inheritedHeaders,
-            }).callApi('hi', promptContext({ ...endpointConfig, headers }));
-
-            expect(result.output).toBe('42');
-            for (const [, request] of vi.mocked(fetchWithRetries).mock.calls) {
-              const requestHeaders = new Headers(request!.headers);
-              expect(requestHeaders.get('X-Goog-Iap-Jwt-Assertion')).toBe(
-                headers['X-Goog-Iap-Jwt-Assertion'] ?? null,
-              );
-              expect(requestHeaders.get('X-Custom-Gateway')).toBeNull();
-              expect(requestHeaders.get('X-Tenant-Id')).toBeNull();
-            }
-          },
-        );
-
-        it.each([false, true])(
-          'isolates headers without an explicit API key: %s',
-          async (ambient) => {
-            if (ambient) {
-              mockProcessEnv({ OPENAI_API_KEY: 'offline-ambient-key' });
-            }
-            const result = await new OpenAiAgentsApiProvider('', {
-              config: {
-                apiBaseUrl: 'https://gateway.example/v1',
-                apiKeyRequired: false,
-                headers: { 'X-Goog-Iap-Jwt-Assertion': fakeJwt },
-              },
-            }).callApi('hi', promptContext(endpointConfig));
-
-            expect(result.output).toBe('42');
-            for (const [, request] of vi.mocked(fetchWithRetries).mock.calls) {
-              expect(new Headers(request!.headers).get('X-Goog-Iap-Jwt-Assertion')).toBeNull();
-              expect(new Headers(request!.headers).get('Authorization')).toBeNull();
-            }
-          },
-        );
-
-        it.each([{}, { 'Content-Type': 'application/json' }, { Accept: 'application/json' }])(
-          'does not substitute ambient credentials for explicit non-credential headers %j',
-          async (headers) => {
-            mockProcessEnv({ OPENAI_API_KEY: 'offline-ambient-key' });
-            const result = await new OpenAiAgentsApiProvider('', {
-              config: {
-                apiBaseUrl: 'https://gateway.example/v1',
-                apiKeyRequired: false,
-                headers: { 'X-Goog-Iap-Jwt-Assertion': fakeJwt },
-              },
-            }).callApi('hi', promptContext({ ...endpointConfig, headers }));
-
-            expect(result.output).toBe('42');
-            expect(result.metadata?.sessionDeleted).toBe(true);
-            for (const [, request] of vi.mocked(fetchWithRetries).mock.calls) {
-              expect(new Headers(request!.headers).get('Authorization')).toBeNull();
-              expect(new Headers(request!.headers).get('X-Goog-Iap-Jwt-Assertion')).toBeNull();
-            }
-          },
-        );
-
-        it.each([undefined, {}, { Accept: 'application/json' }])(
-          'requires replacement credentials instead of falling back to an ambient key: %j',
-          async (headers) => {
-            mockProcessEnv({ OPENAI_API_KEY: 'offline-ambient-key' });
-            const result = await new OpenAiAgentsApiProvider('', {
-              config: {
-                apiBaseUrl: 'https://gateway.example/v1',
-                headers: { 'X-Goog-Iap-Jwt-Assertion': fakeJwt },
-              },
-            }).callApi('hi', promptContext({ ...endpointConfig, headers }));
-
-            expect(result.error).toContain('API key');
-            expect(fetchWithRetries).not.toHaveBeenCalled();
-          },
-        );
-
-        it.each([
-          { 'X-Goog-Iap-Jwt-Assertion': 'offline-replacement-credential' },
-          { 'api-key': 'offline-replacement-credential' },
-          { Authorization: 'Bearer offline-replacement-credential' },
-        ])('preserves explicitly supplied gateway credentials %j', async (headers) => {
-          mockProcessEnv({ OPENAI_API_KEY: 'offline-ambient-key' });
-          const result = await new OpenAiAgentsApiProvider('', {
-            config: {
-              apiBaseUrl: 'https://gateway.example/v1',
-              headers: { 'X-Goog-Iap-Jwt-Assertion': fakeJwt },
-            },
-          }).callApi('hi', promptContext({ ...endpointConfig, headers }));
-
-          expect(result.output).toBe('42');
-          for (const [, request] of vi.mocked(fetchWithRetries).mock.calls) {
-            const requestHeaders = new Headers(request!.headers);
-            for (const [name, value] of Object.entries(headers)) {
-              expect(requestHeaders.get(name)).toBe(value);
-            }
-            expect(requestHeaders.get('Authorization')).toBe(headers.Authorization ?? null);
-          }
-        });
-
-        it('preserves ambient authentication when only standard headers were inherited', async () => {
-          mockProcessEnv({ OPENAI_API_KEY: 'offline-ambient-key' });
-          const result = await new OpenAiAgentsApiProvider('', {
-            config: {
-              apiBaseUrl: 'https://gateway.example/v1',
-              headers: { Accept: 'application/json' },
-            },
-          }).callApi('hi', promptContext({ ...endpointConfig, headers: {} }));
-
-          expect(result.output).toBe('42');
-          expect(requestAuthorizations()).toEqual(new Set(['Bearer offline-ambient-key']));
-        });
-
-        it.each([{ apiKey: 'offline-replacement-key' }, { apiKeyEnvar: 'REPLACEMENT_KEY' }])(
-          'honors an explicitly selected replacement key %j',
-          async (credentialConfig) => {
-            mockProcessEnv({
-              OPENAI_API_KEY: 'offline-ambient-key',
-              REPLACEMENT_KEY: 'offline-replacement-key',
-            });
-            const result = await new OpenAiAgentsApiProvider('', {
-              config: {
-                apiBaseUrl: 'https://gateway.example/v1',
-                headers: { 'X-Goog-Iap-Jwt-Assertion': fakeJwt },
-              },
-            }).callApi(
-              'hi',
-              promptContext({ ...endpointConfig, ...credentialConfig, headers: {} }),
-            );
-
-            expect(result.output).toBe('42');
-            for (const [, request] of vi.mocked(fetchWithRetries).mock.calls) {
-              const headers = new Headers(request!.headers);
-              expect(headers.get('X-Goog-Iap-Jwt-Assertion')).toBeNull();
-              expect(headers.get('Authorization')).toBe('Bearer offline-replacement-key');
-            }
-          },
-        );
-
-        it('keeps inherited credentials out of failure and cleanup requests', async () => {
-          mockApi((pathname) =>
-            pathname.endsWith('/turns')
-              ? json(page([{ ...turn, status: 'failed', error: { message: 'stopped' } }]))
-              : undefined,
-          );
-          const result = await provider({
-            apiBaseUrl: 'https://gateway.example/v1',
-            headers: inheritedHeaders,
-          }).callApi('hi', promptContext(endpointConfig));
-
-          expect(result.error).toContain('turn failed: stopped');
-          expect(result.metadata?.sessionDeleted).toBe(true);
-          expect(calls().at(-1)?.method).toBe('DELETE');
-          for (const [, request] of vi.mocked(fetchWithRetries).mock.calls) {
-            expect(new Headers(request!.headers).get('X-Goog-Iap-Jwt-Assertion')).toBeNull();
-          }
-        });
-      },
-    );
-
-    it.each([
-      { apiBaseUrl: 'https://gateway.example/v1', expectedKey: null },
-      { apiHost: 'gateway.example', expectedKey: null },
-      { apiBaseUrl: 'https://api.openai.com/v1', expectedKey: 'Bearer offline-ambient-key' },
-      { apiHost: 'api.openai.com', expectedKey: 'Bearer offline-ambient-key' },
-    ])('preserves ambient-key routing for %j', async ({ expectedKey, ...endpointConfig }) => {
-      mockProcessEnv({ OPENAI_API_KEY: 'offline-ambient-key' });
-      const result = await new OpenAiAgentsApiProvider('', {
-        config: {
-          apiBaseUrl: 'https://gateway.example/v1',
-          apiKeyRequired: false,
-          headers: { 'X-Goog-Iap-Jwt-Assertion': 'fake-gateway-credential' },
-        },
-      }).callApi('hi', promptContext(endpointConfig));
-
-      expect(result.output).toBe('42');
-      for (const [, request] of vi.mocked(fetchWithRetries).mock.calls) {
-        expect(new Headers(request!.headers).get('Authorization')).toBe(expectedKey);
-        expect(new Headers(request!.headers).get('X-Goog-Iap-Jwt-Assertion')).toBeNull();
-      }
-    });
-
-    it('redacts both provider and prompt credentials after group overrides', async () => {
-      mockProcessEnv({ PROMPT_OPENAI_KEY: 'prompt-envar-key' });
-      vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-        apiError(
-          401,
-          'Rejected prompt-envar-key; provider-literal-key and provider-user:provider-pass-value are stale',
-        ),
-      );
-      const agentProvider = new OpenAiAgentsApiProvider('', {
-        config: {
-          apiKey: 'provider-literal-key',
-          apiHost: 'provider-user:provider-pass-value@provider.example',
-        },
-      });
-      const result = await agentProvider.callApi(
-        'hi',
-        promptContext({
-          apiKeyEnvar: 'PROMPT_OPENAI_KEY',
-          apiBaseUrl: 'https://prompt.example/v1',
-        }),
-      );
-      expect(result.error).toContain('HTTP 401');
-      for (const secret of ['prompt-envar-key', 'provider-literal-key', 'provider-pass-value']) {
-        expect(result.error).not.toContain(secret);
-      }
-      const [url, request] = vi.mocked(fetchWithRetries).mock.calls[0];
-      expect(new URL(String(url)).hostname).toBe('prompt.example');
-      expect(new Headers(request!.headers).get('Authorization')).toBe('Bearer prompt-envar-key');
-    });
-  });
-
-  it('redacts a prompt-level key variable when request headers cannot be built', async () => {
-    // Header validation errors quote the rejected value, which here includes the API key.
-    mockProcessEnv({ PROMPT_OPENAI_KEY: 'prompt!envar!secret\nsecond!line' });
-    const result = await new OpenAiAgentsApiProvider().callApi('hi', {
-      vars: {},
-      prompt: { raw: 'hi', label: 'test', config: { apiKeyEnvar: 'PROMPT_OPENAI_KEY' } },
-    });
-    expect(result.error).toContain('invalid header value');
-    expect(result.error).not.toContain('prompt!envar!secret');
-    expect(result.error).not.toContain('second!line');
-    expect(fetchWithRetries).not.toHaveBeenCalled();
-  });
-
-  it('validates per-prompt lifecycle settings before creating a session', async () => {
-    const result = await provider().callApi('hi', {
-      vars: {},
-      prompt: { raw: 'hi', label: 'test', config: { timeoutMs: 0 } },
-    });
-    expect(result.error).toContain('timeoutMs must be a positive integer');
-    expect(fetchWithRetries).not.toHaveBeenCalled();
-  });
-
-  it('honors scoped credentials and case-insensitive header overrides on custom URLs', async () => {
-    const agentProvider = new OpenAiAgentsApiProvider('', {
-      env: { OPENAI_API_KEY: 'scoped-key', OPENAI_ORGANIZATION: 'scoped-org' },
-      config: {
-        apiBaseUrl: 'https://gateway.example/v1/?tenant=one',
-        headers: { authorization: 'Bearer header-key' },
-      },
-    });
-    await agentProvider.callApi('hi');
-    for (const [url, request] of vi.mocked(fetchWithRetries).mock.calls) {
-      expect(new URL(String(url)).searchParams.get('tenant')).toBe('one');
-      const headers = new Headers(request!.headers);
-      expect(headers.get('Authorization')).toBe('Bearer header-key');
-      expect(headers.get('OpenAI-Organization')).toBe('scoped-org');
-    }
-  });
-
-  it.each([0, -1, NaN, Infinity, 1.5, 2_147_483_648])(
-    'rejects invalid timeout, poll, and cleanup values: %s',
-    (value) => {
-      expect(() => provider({ timeoutMs: value })).toThrow('positive integer');
-      expect(() => provider({ pollIntervalMs: value })).toThrow('positive integer');
-      expect(() => provider({ cleanupTimeoutMs: value })).toThrow('positive integer');
-    },
-  );
-
-  it.each([-1, NaN, 1.5, 2_147_483_648])('rejects invalid usage wait values: %s', (value) => {
-    expect(() => provider({ usageTimeoutMs: value })).toThrow('non-negative integer');
-  });
-
-  it('rejects an unsupported environment type', () => {
-    expect(() =>
-      provider({ environment: { type: 'self_hosted' } as unknown as { type: 'none' } }),
-    ).toThrow('environment.type must be "none" or "openai_hosted"');
-  });
 
   it.each([400, 401, 403, 429, 500])(
     'reports HTTP %s as an error with no false output',
@@ -2697,327 +2345,6 @@ describe('OpenAiAgentsApiProvider', () => {
       .mockResolvedValueOnce(json(session))
       .mockResolvedValueOnce(json(page([{ ...message, phase: null }])));
     expect(await provider().callApi('hi')).toMatchObject({ output: '42' });
-  });
-
-  describe('configured header redaction', () => {
-    const mcpTools = [
-      {
-        type: 'mcp',
-        server_label: 'docs',
-        server_url: 'https://mcp.example/sse',
-        headers: { 'X-MCP-Custom': 'opaque-value-7294', 'Content-Type': 'application/json' },
-      },
-    ];
-    const echoed =
-      'MCP rejected X-MCP-Custom: opaque-value-7294 with Content-Type application/json';
-
-    it('redacts an echoed MCP header value from HTTP errors', async () => {
-      vi.mocked(fetchWithRetries).mockResolvedValueOnce(apiError(400, echoed));
-      const result = await provider({ agent: { tools: mcpTools } }).callApi('hi');
-      expect(result.error).toContain('HTTP 400');
-      expect(result.error).not.toContain('opaque-value-7294');
-      // Values of known non-credential headers stay readable.
-      expect(result.error).toContain('Content-Type application/json');
-    });
-
-    it('redacts an echoed MCP header value from turn errors', async () => {
-      mockApi((pathname) =>
-        pathname.endsWith('/turns')
-          ? json(page([{ ...turn, status: 'failed', error: { message: echoed } }]))
-          : undefined,
-      );
-      const result = await provider({ agent: { tools: mcpTools } }).callApi('hi');
-      expect(result.error).toContain(
-        'Agents API turn failed: MCP rejected X-MCP-Custom: [REDACTED]',
-      );
-      expect(result.error).not.toContain('opaque-value-7294');
-    });
-
-    it('redacts provider and nested header values outside the allowlist', async () => {
-      vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-        apiError(
-          400,
-          'Rejected tenant-routing-value and nested-header-value for promptfoo-eval-agent',
-        ),
-      );
-      const result = await provider({
-        headers: { 'X-Tenant': 'tenant-routing-value', 'User-Agent': 'promptfoo-eval-agent' },
-        agent: {
-          tools: [{ type: 'mcp', headers: { 'X-Outer': { 'X-Inner': 'nested-header-value' } } }],
-        },
-      }).callApi('hi');
-      expect(result.error).not.toContain('tenant-routing-value');
-      expect(result.error).not.toContain('nested-header-value');
-      expect(result.error).toContain('promptfoo-eval-agent');
-    });
-  });
-
-  it('preserves API validation details while redacting echoed credentials', async () => {
-    vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          error: {
-            message:
-              'Invalid environment promptfoo-qa for test-key, alternate_credential_value, and nested_secret',
-          },
-        }),
-        { status: 400 },
-      ),
-    );
-    const result = await provider({
-      headers: { 'X-Api-Key': 'alternate_credential_value' },
-      agent: { tools: [{ headers: { Authorization: 'nested_secret' } }] },
-    }).callApi('hi');
-    expect(result.error).toContain('Invalid environment promptfoo-qa');
-    expect(result.error).not.toContain('test-key');
-    expect(result.error).not.toContain('alternate_credential_value');
-    expect(result.error).not.toContain('nested_secret');
-    expect(result.error).toContain('[REDACTED]');
-  });
-
-  it('redacts credentials echoed in failed turn errors without mangling short values', async () => {
-    vi.mocked(fetchWithRetries)
-      .mockResolvedValueOnce(json(session))
-      .mockResolvedValueOnce(
-        json(
-          page([
-            {
-              ...turn,
-              status: 'failed',
-              error: {
-                code: 'mcp_error',
-                message:
-                  'MCP rejected Authorization: Bearer nested-token-value (nested-token-value), subscription-secret-value, and query-secret-value for req_1a2b at index 1',
-              },
-            },
-          ]),
-        ),
-      );
-    const result = await provider({
-      headers: { 'x-api-key': '1' },
-      agent: {
-        tools: [
-          {
-            type: 'mcp',
-            server_url: 'https://mcp.example/sse?key=query-secret-value',
-            headers: {
-              Authorization: 'Bearer nested-token-value',
-              'X-Subscription-Key': 'subscription-secret-value',
-            },
-          },
-        ],
-      },
-    }).callApi('hi');
-    expect(result.error).toContain('Agents API turn failed: MCP rejected Authorization:');
-    expect(result.error).toContain('for req_1a2b at index 1');
-    for (const secret of [
-      'nested-token-value',
-      'subscription-secret-value',
-      'query-secret-value',
-    ]) {
-      expect(result.error).not.toContain(secret);
-    }
-    expect(result.metadata).toMatchObject({ sessionDeleted: true });
-  });
-
-  const credentialUrl =
-    'https://gateway-user-name:gateway-password-value@gateway.example/v1?api-key=query+secret/value';
-
-  it.each([
-    {
-      source: 'provider config',
-      options: { config: { apiKey: 'test-key', apiBaseUrl: credentialUrl } },
-      processEnv: {},
-    },
-    {
-      source: 'OPENAI_BASE_URL',
-      options: { config: { apiKey: 'test-key' } },
-      processEnv: { OPENAI_BASE_URL: credentialUrl },
-    },
-    {
-      source: 'scoped env overrides',
-      options: { config: { apiKey: 'test-key' }, env: { OPENAI_API_BASE_URL: credentialUrl } },
-      processEnv: {},
-    },
-  ])('redacts base URL credentials from $source in API errors', async ({ options, processEnv }) => {
-    mockProcessEnv(processEnv);
-    vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-      apiError(401, `Gateway rejected ${credentialUrl}`),
-    );
-    const result = await new OpenAiAgentsApiProvider('', options).callApi('hi');
-    expect(result.error).toContain('HTTP 401');
-    expect(result.error).toContain('Gateway rejected https://');
-    for (const secret of ['gateway-user-name', 'gateway-password-value', 'query+secret/value']) {
-      expect(result.error).not.toContain(secret);
-    }
-  });
-
-  describe('short credential redaction', () => {
-    const shortHeaderGateway = () =>
-      new OpenAiAgentsApiProvider('', {
-        config: { apiBaseUrl: 'https://gateway.example/v1', headers: { 'api-key': 's3cr3t' } },
-      });
-
-    it('redacts a short header credential echoed in an HTTP error', async () => {
-      vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-        apiError(400, 'Invalid api-key: s3cr3t in {"api-key":"s3cr3t"} and ?api-key=s3cr3t'),
-      );
-      const result = await shortHeaderGateway().callApi('hi');
-      expect(result.error).toContain('HTTP 400');
-      expect(result.error).toContain('Invalid api-key: [REDACTED] in {"api-key":"[REDACTED]"}');
-      expect(result.error).not.toContain('s3cr3t');
-    });
-
-    it('redacts a short URL password echoed in a turn error', async () => {
-      mockApi((pathname) =>
-        pathname.endsWith('/turns')
-          ? json(
-              page([
-                {
-                  ...turn,
-                  status: 'failed',
-                  error: {
-                    message: 'Gateway rejected password pa55wd for gw-user:pa55wd@gateway.example',
-                  },
-                },
-              ]),
-            )
-          : undefined,
-      );
-      const result = await new OpenAiAgentsApiProvider('', {
-        config: { apiBaseUrl: 'https://gw-user:pa55wd@gateway.example/v1' },
-      }).callApi('hi');
-      expect(result.error).toContain(
-        'Agents API turn failed: Gateway rejected password [REDACTED]',
-      );
-      expect(result.error).not.toContain('pa55wd');
-      expect(result.metadata).toMatchObject({ sessionDeleted: true });
-    });
-
-    it('redacts a short credential in provider debug logs', async () => {
-      const debug = vi.spyOn(logger, 'debug');
-      mockApi((pathname) => {
-        if (pathname.endsWith('/events')) {
-          return apiError(400, 'no active turn to cancel for api-key s3cr3t');
-        }
-        return pathname.endsWith('/turns')
-          ? json(page([{ ...turn, status: 'failed', error: { message: 'stopped' } }]))
-          : undefined;
-      });
-      const result = await shortHeaderGateway().callApi('hi');
-      expect(result.metadata).toMatchObject({ sessionDeleted: true });
-      const logged = JSON.stringify(debug.mock.calls);
-      expect(logged).toContain('Session cancellation was not accepted');
-      expect(logged).toContain('api-key [REDACTED]');
-      expect(logged).not.toContain('s3cr3t');
-    });
-
-    it('keeps Agents API response bodies out of the generic request log', async () => {
-      await shortHeaderGateway().callApi('hi');
-      const silent = vi
-        .mocked(fetchWithRetries)
-        .mock.calls.map(([, request]) => new Headers(request!.headers).get('x-promptfoo-silent'));
-      expect(silent.length).toBeGreaterThan(0);
-      expect(silent.every((value) => value === 'true')).toBe(true);
-    });
-
-    it('leaves a short credential inside unrelated words', async () => {
-      vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-        apiError(400, 's3cr3tive, xs3cr3t, and s3cr3t_id are unrelated; api-key s3cr3t is not'),
-      );
-      const result = await shortHeaderGateway().callApi('hi');
-      expect(result.error).toContain(
-        's3cr3tive, xs3cr3t, and s3cr3t_id are unrelated; api-key [REDACTED] is not',
-      );
-    });
-  });
-
-  it('redacts failed session errors and OpenAI-style keys', async () => {
-    vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-      json({
-        ...session,
-        status: 'failed',
-        error: 'Rejected sk-live1234567890abcdefXYZ for test-key',
-      }),
-    );
-    const result = await provider().callApi('hi');
-    expect(result.error).toBe('Agents API session failed: Rejected [REDACTED] for [REDACTED]');
-    expect(result.metadata).toMatchObject({ sessionCancelled: true, sessionDeleted: true });
-  });
-
-  it('limits error detail length', async () => {
-    vi.mocked(fetchWithRetries).mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          error: { message: 'x'.repeat(4_000) },
-        }),
-        { status: 400 },
-      ),
-    );
-    const result = await provider().callApi('hi');
-    expect(result.error).toContain('HTTP 400');
-    expect(result.error!.length).toBeLessThan(1_100);
-  });
-
-  it('reads successful streamless polyfill responses', async () => {
-    vi.mocked(fetchWithRetries).mockImplementation(async (url, options) => {
-      const response = defaultResponse(new URL(String(url)).pathname, options?.method);
-      return {
-        ok: response.ok,
-        status: response.status,
-        statusText: response.statusText,
-        headers: response.headers,
-        body: null,
-        text: () => response.text(),
-      } as unknown as Response;
-    });
-    expect(await provider().callApi('hi')).toMatchObject({ output: '42' });
-  });
-
-  it('preserves error details from a streamless polyfill', async () => {
-    vi.mocked(fetchWithRetries).mockResolvedValueOnce({
-      ok: false,
-      status: 400,
-      statusText: 'Bad Request',
-      headers: new Headers(),
-      body: null,
-      text: async () => JSON.stringify({ error: { message: 'invalid session option' } }),
-    } as unknown as Response);
-    expect(await provider().callApi('hi')).toMatchObject({
-      error: expect.stringContaining('invalid session option'),
-    });
-  });
-
-  it('stops reading oversized successful response streams', async () => {
-    let cancelled = false;
-    const body = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        controller.enqueue(new Uint8Array(16 * 1024 * 1024));
-      },
-      cancel() {
-        cancelled = true;
-      },
-    });
-    vi.mocked(fetchWithRetries).mockResolvedValueOnce(new Response(body));
-    expect((await provider().callApi('hi')).error).toBeDefined();
-    expect(cancelled).toBe(true);
-  });
-
-  it('stops reading oversized error streams and cancels the body', async () => {
-    let cancelled = false;
-    const body = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        controller.enqueue(new TextEncoder().encode('x'.repeat(1_024)));
-      },
-      cancel() {
-        cancelled = true;
-      },
-    });
-    vi.mocked(fetchWithRetries).mockResolvedValueOnce(new Response(body, { status: 400 }));
-    expect(await provider().callApi('hi')).toMatchObject({
-      error: expect.stringContaining('HTTP 400'),
-    });
-    expect(cancelled).toBe(true);
   });
 
   it.each([true, false])(
