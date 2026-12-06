@@ -59,7 +59,7 @@ import { writeMultipleOutputs } from '../../src/util/index';
 import { checkProviderApiKeys } from '../../src/util/provider';
 import { TokenUsageTracker } from '../../src/util/tokenUsage';
 import { createEvaluateResult } from '../factories/eval';
-import { mockProcessEnv } from '../util/utils';
+import { mockProcessEnv, stripAnsi } from '../util/utils';
 
 import type EvalResult from '../../src/models/evalResult';
 import type {
@@ -2979,6 +2979,7 @@ describe('evalCommand', () => {
   });
 
   it('should handle redteam config', async () => {
+    using loggerInfo = vi.spyOn(logger, 'info').mockImplementation(() => logger);
     const cmdObj = {};
     const config = {
       redteam: { plugins: ['test-plugin'] as any },
@@ -3002,6 +3003,9 @@ describe('evalCommand', () => {
 
     expect(promptForEmailUnverified).toHaveBeenCalledTimes(1);
     expect(checkEmailStatusAndMaybeExit).toHaveBeenCalledTimes(1);
+    expect(loggerInfo.mock.calls.map(([message]) => stripAnsi(String(message)))).toContain(
+      '  Probes: 0',
+    );
   });
 
   it('should handle share option when enabled', async () => {
