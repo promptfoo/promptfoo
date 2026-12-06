@@ -146,18 +146,6 @@ export const createVideoRequest = (
   seconds,
 });
 
-export const createToolCall = (
-  name = 'getCurrentTemperature',
-  argumentsValue = '{"location": "San Francisco, CA"}',
-) => ({
-  id: 'call_123',
-  type: 'function' as const,
-  function: {
-    name,
-    arguments: argumentsValue,
-  },
-});
-
 export const createTypeConfig = <TType extends string>(type: TType) => ({
   type,
 });
