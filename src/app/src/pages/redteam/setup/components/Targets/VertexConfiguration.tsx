@@ -110,17 +110,14 @@ export default function VertexConfiguration({
             aria-describedby={modelError ? 'vertex-model-error' : 'vertex-responses-model-help'}
             onChange={(event) => {
               const value = event.target.value.trim();
-              const modelFromId = getVertexResponsesModel(value);
+              const model = getVertexResponsesModel(value, value) ?? value;
               if (id === VERTEX_RESPONSES_ID) {
-                updateCustomTarget('model', modelFromId ?? value);
+                updateCustomTarget('model', model);
               } else {
                 if (config?.model !== undefined) {
                   updateCustomTarget('model', undefined);
                 }
-                updateCustomTarget(
-                  'id',
-                  modelFromId === undefined ? VERTEX_RESPONSES_PREFIX + value : value,
-                );
+                updateCustomTarget('id', model === value ? VERTEX_RESPONSES_PREFIX + model : value);
               }
             }}
           />

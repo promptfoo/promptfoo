@@ -152,7 +152,8 @@ describe('VertexConfiguration', () => {
     const model = screen.getByLabelText(/Model ID/);
     await replaceText(user, model, 'vertex:gemini-3.8-flash');
     expect(model).toHaveAttribute('aria-invalid', 'true');
-    await replaceText(user, model, ' vertex:responses:model:v1 ');
+    await user.clear(model);
+    await user.type(model, ' vertex:responses:model:v1 ');
     expect(model).toHaveValue('model:v1');
     expect(model).toHaveAttribute('aria-invalid', 'false');
 
