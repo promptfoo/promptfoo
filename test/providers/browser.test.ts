@@ -75,6 +75,28 @@ it.each([
   expect((await create([step]).callApi('p')).error).toContain(message);
 });
 
+it('runs setup once across two prompts on a persisted page', async () => {
+  const target = create(
+    [
+      { action: 'click', args: { selector: '#start' }, runOnce: true },
+      { action: 'type', args: { selector: '#input', text: '{{prompt}}' } },
+    ],
+    {
+      persistSession: true,
+      connectOptions: { mode: 'websocket', wsEndpoint: 'ws://browser.example' },
+    },
+  );
+  await target.callApi('first');
+  expect(page.click).toHaveBeenCalledWith('#start');
+  await target.callApi('second');
+  expect(context.newPage).toHaveBeenCalledOnce();
+  expect(page.click).toHaveBeenCalledOnce();
+  expect(page.fill.mock.calls).toEqual([
+    ['#input', 'first'],
+    ['#input', 'second'],
+  ]);
+});
+
 it('types the terminal key in a connected WebSocket session and replaces a closed page', async () => {
   const target = create([{ action: 'type', args: { selector: '#input', text: '{{prompt}}' } }], {
     persistSession: true,
