@@ -1,7 +1,7 @@
 import { context, propagation, trace } from '@opentelemetry/api';
 import { ExportResultCode } from '@opentelemetry/core';
 import { SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace';
-import { onTestFinished, vi } from 'vitest';
+import { onTestFinished } from 'vitest';
 import { registerTracerProvider } from '../../../src/tracing/tracerProvider';
 import type { ReadableSpan } from '@opentelemetry/sdk-trace';
 
@@ -26,20 +26,3 @@ export function installTracerSpy() {
   });
   return spans;
 }
-
-export const createAttributeRecordingSpan =
-  (attributes: Record<string, unknown>) =>
-  (
-    _name: string,
-    options: { attributes: Record<string, unknown> },
-    _context: unknown,
-    callback: any,
-  ) => {
-    Object.assign(attributes, options.attributes);
-    return callback({
-      setAttribute: vi.fn(),
-      setStatus: vi.fn(),
-      recordException: vi.fn(),
-      end: vi.fn(),
-    });
-  };
