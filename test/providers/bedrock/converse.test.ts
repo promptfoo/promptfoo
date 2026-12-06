@@ -458,6 +458,156 @@ describe('AwsBedrockConverseProvider', () => {
   });
 
   describe('callApi', () => {
+    it.each(['callApi', 'callApiStreaming'] as const)(
+      'reports the complete Ergo prompt and bills cache reads and writes separately in %s',
+      async (method) => {
+        const provider = new AwsBedrockConverseProvider('global.amazon.ergo-1.0');
+        const usage = {
+          inputTokens: 600,
+          outputTokens: 300,
+          totalTokens: 3300,
+          cacheReadInputTokens: 1300,
+          cacheWriteInputTokens: 1100,
+        };
+        mockSend.mockResolvedValueOnce(
+          method === 'callApi'
+            ? createMockConverseResponse('ok', { usage })
+            : { stream: [{ metadata: { usage } }] },
+        );
+
+        const result = await provider[method]('Say ok');
+
+        expect(result.tokenUsage).toEqual({
+          prompt: 3000,
+          completion: 300,
+          total: 3300,
+          numRequests: 1,
+          completionDetails: { cacheReadInputTokens: 1300, cacheCreationInputTokens: 1100 },
+        });
+        expect(result.cost).toBeCloseTo(0.002914, 12);
+      },
+    );
+
+    it.each([
+      ['global.amazon.ergo-1.0', undefined],
+      ['us.amazon.ergo-1.0', undefined],
+      ['arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.amazon.ergo-1.0', undefined],
+      ['arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/test', 'ergo'],
+    ] as const)(
+      'sends only supported Ergo settings and returns the answer for %s',
+      async (model, inferenceModelType) => {
+        const provider = new AwsBedrockConverseProvider(model, {
+          config: {
+            inferenceModelType,
+            max_tokens: 8192,
+            temperature: 0,
+            top_p: 0.9,
+            stop: ['END'],
+            reasoning_effort: 'xhigh',
+            additionalModelRequestFields: {
+              reasoning: { effort: 'low', summary: 'auto' },
+              temperature: 0,
+              topP: 0.9,
+              stopSequences: ['END'],
+            },
+          },
+        });
+        const response = createMockConverseResponse('{"count":4}');
+        response.output!.message!.content!.unshift({
+          reasoningContent: { redactedContent: new Uint8Array([1, 2, 3]) },
+        });
+        mockSend.mockResolvedValueOnce(response);
+
+        const result = await provider.callApi('Return JSON');
+
+        expect(mockSend).toHaveBeenCalledWith({
+          input: {
+            modelId: model,
+            messages: [{ role: 'user', content: [{ text: 'Return JSON' }] }],
+            inferenceConfig: { maxTokens: 8192 },
+            additionalModelRequestFields: { reasoning: { effort: 'xhigh', summary: 'auto' } },
+          },
+        });
+        expect(result.output).toBe('{"count":4}');
+      },
+    );
+
+    it.each(['', 'Partial'])(
+      'handles token-limited Ergo Converse output %j in JSON and streams',
+      async (text) => {
+        const provider = new AwsBedrockConverseProvider('us.amazon.ergo-1.0', {
+          config: { region: 'us-east-1' },
+        });
+        const usage = { inputTokens: 80, outputTokens: 16, totalTokens: 96 };
+        const redacted = { reasoningContent: { redactedContent: new Uint8Array([1, 2, 3]) } };
+        const response = createMockConverseResponse(text, { stopReason: 'max_tokens', usage });
+        response.output!.message!.content!.unshift(redacted);
+        mockSend.mockResolvedValueOnce(response).mockResolvedValueOnce({
+          stream: [
+            { contentBlockDelta: { delta: redacted } },
+            { contentBlockDelta: { delta: { text } } },
+            { messageStop: { stopReason: 'max_tokens' } },
+            { metadata: { usage } },
+          ],
+        });
+        for (const result of [
+          await provider.callApi('hello'),
+          await provider.callApiStreaming('hello'),
+        ]) {
+          expect(result).toMatchObject({
+            output: text,
+            finishReason: 'length',
+            metadata: { stopReason: 'max_tokens' },
+            tokenUsage: { completion: 16 },
+          });
+          expect(result.cost).toBeGreaterThan(0);
+          if (text) {
+            expect(result.error).toBeUndefined();
+          } else {
+            expect(result.error).toContain('token limit');
+          }
+        }
+      },
+    );
+
+    it.each(['callApi', 'callApiStreaming'] as const)(
+      'uses prompt effort and omits environment sampling for Ergo %s',
+      async (method) => {
+        mockProcessEnv({
+          AWS_BEDROCK_TEMPERATURE: '0.8',
+          AWS_BEDROCK_TOP_P: '0.95',
+          AWS_BEDROCK_STOP: '["END"]',
+        });
+        const model = 'us.amazon.ergo-1.0';
+        const provider = new AwsBedrockConverseProvider(model, {
+          config: { reasoning_effort: 'low' },
+        });
+        mockSend.mockResolvedValueOnce(
+          method === 'callApi'
+            ? createMockConverseResponse('ok')
+            : {
+                stream: [
+                  { contentBlockDelta: { delta: { text: 'ok' } } },
+                  { messageStop: { stopReason: 'end_turn' } },
+                ],
+              },
+        );
+        const result = await provider[method]('Say ok', {
+          prompt: { raw: 'Say ok', label: 'test', config: { reasoning_effort: 'medium' } },
+          vars: {},
+        });
+        expect(mockSend).toHaveBeenCalledWith({
+          input: {
+            modelId: model,
+            messages: [{ role: 'user', content: [{ text: 'Say ok' }] }],
+            additionalModelRequestFields: { reasoning: { effort: 'medium' } },
+          },
+        });
+        expect(result.output).toBe('ok');
+        expect(provider.config.reasoning_effort).toBe('low');
+      },
+    );
+
     it('should make Converse API call with basic text prompt', async () => {
       const provider = new AwsBedrockConverseProvider('anthropic.claude-3-5-sonnet-20241022-v2:0', {
         config: { region: 'us-east-1' },
