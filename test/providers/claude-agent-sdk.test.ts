@@ -1,9 +1,11 @@
 import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import fs from 'fs';
 
 import { context, trace as otelTrace, propagation, SpanStatusCode } from '@opentelemetry/api';
 import {
@@ -14,33 +16,29 @@ import {
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { clearCache, disableCache, enableCache, getCache, isCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
-import { getDirectory, importModule, resolvePackageEntryPoint } from '../../src/esm';
+import { getDirectory, importModule } from '../../src/esm';
 import logger from '../../src/logger';
 import {
-  CLAUDE_CODE_MODEL_ALIASES,
   type ClaudeCodeOptions,
   ClaudeCodeSDKProvider,
   FS_READONLY_ALLOWED_TOOLS,
 } from '../../src/providers/claude-agent-sdk';
-import { transformMCPConfigToClaudeCode } from '../../src/providers/mcp/transform';
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import * as genaiTracer from '../../src/tracing/genaiTracer';
 import * as traceStore from '../../src/tracing/store';
 import { registerTracerProvider } from '../../src/tracing/tracerProvider';
-import { getPackageVersion } from '../../src/util/packageVersion';
 import { checkProviderApiKeys } from '../../src/util/provider';
 import { createAnthropicEnvOptions, createOtlpOptions } from '../factories/literalFixtures';
-import { createDeferred, mockProcessEnv } from '../util/utils';
+import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
+import { receiveHttp } from './http/receiver';
 import type {
   ModelUsage,
   NonNullableUsage,
-  Query,
   Options as QueryOptions,
   SDKAssistantMessage,
   SDKControlRequest,
   SDKControlResponse,
-  SDKMessage,
   SDKResultError,
   SDKResultMessage,
   SDKResultSuccess,
@@ -51,266 +49,6 @@ import type { MockInstance } from 'vitest';
 
 import type { EnvOverrides } from '../../src/types/env';
 import type { CallApiContextParams } from '../../src/types/index';
-
-const { createFsModuleFactory } = await vi.hoisted(() => import('../factories/moduleMocks'));
-
-const createFirstOptionQuestionOptions = () => ({
-  config: {
-    ask_user_question: {
-      behavior: 'first_option' as const,
-    },
-  },
-  env: { ANTHROPIC_API_KEY: 'test-api-key' },
-});
-
-const createReadToolUse = () => ({
-  type: 'tool_use' as const,
-  id: 'tool-1',
-  name: 'Read',
-  input: { file_path: '/test/file.ts' },
-});
-
-const createReadToolResultMessage = () => ({
-  type: 'user' as const,
-  message: {
-    role: 'user' as const,
-    content: [
-      {
-        type: 'tool_result' as const,
-        tool_use_id: 'tool-1',
-        content: 'file contents here',
-        is_error: false,
-      },
-    ],
-  },
-  session_id: 'test-session',
-});
-
-const createTracedClaudeOptions = () => ({
-  env: { ANTHROPIC_API_KEY: 'test-api-key' },
-  config: { deep_tracing: true },
-});
-
-const createMinimalModelUsage = () => ({
-  inputTokens: 1,
-  outputTokens: 1,
-  cacheReadInputTokens: 0,
-  cacheCreationInputTokens: 0,
-  webSearchRequests: 0,
-  costUSD: 0,
-  contextWindow: 200000,
-  maxOutputTokens: 8192,
-});
-
-const createWorkingDirectoryOptions = (workingDir: string) => ({
-  config: { working_dir: workingDir },
-  env: { ANTHROPIC_API_KEY: 'test-api-key' },
-});
-
-const createGlobToolUse = () => ({
-  type: 'tool_use' as const,
-  id: 'sub-1',
-  name: 'Glob',
-  input: { pattern: '**/*.ts' },
-});
-
-const createMetaGatewayEnv = () => ({
-  ANTHROPIC_BASE_URL: 'https://api.meta.ai',
-  ANTHROPIC_CUSTOM_HEADERS: '',
-});
-
-const createAllToolsOptions = () => ({
-  config: { allow_all_tools: true },
-  env: { ANTHROPIC_API_KEY: 'test-api-key' },
-});
-
-const createForwardSubagentTextOptions = () => ({
-  config: { forward_subagent_text: true },
-  env: { ANTHROPIC_API_KEY: 'test-api-key' },
-});
-
-const createCachedMcpOptions = () => ({
-  config: { cache_mcp: true },
-  env: { ANTHROPIC_API_KEY: 'test-api-key' },
-});
-
-const testBasePath = path.resolve('/test/basePath');
-const fsMocks = vi.hoisted(() => ({
-  statSync: vi.fn(),
-  mkdtempSync: vi.fn(),
-  rmSync: vi.fn(),
-  readdirSync: vi.fn(),
-}));
-
-const createFsPromisesModule = vi.hoisted(() => () => () => {
-  const fsPromisesMock = {
-    stat: vi.fn((filePath: any) => fsMocks.statSync(filePath)),
-    mkdtemp: vi.fn((prefix: string) => fsMocks.mkdtempSync(prefix)),
-    rm: vi.fn((filePath: any, options?: any) => fsMocks.rmSync(filePath, options)),
-    readdir: vi.fn((filePath: any, options?: any) => fsMocks.readdirSync(filePath, options)),
-  };
-  return {
-    default: fsPromisesMock,
-    ...fsPromisesMock,
-  };
-});
-
-vi.mock('../../src/cliState', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/cliState')>();
-  return {
-    ...actual,
-    default: {
-      ...actual.default,
-      basePath: '/test/basePath',
-      get requestTracingConfig() {
-        return actual.default.requestTracingConfig;
-      },
-      get activeOtlpReceiver() {
-        return actual.default.activeOtlpReceiver;
-      },
-    },
-    basePath: '/test/basePath',
-  };
-});
-vi.mock('fs', createFsModuleFactory(fsMocks));
-vi.mock('../../src/esm', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    getDirectory: vi.fn(),
-    importModule: vi.fn(),
-    resolvePackageEntryPoint: vi.fn(() => '@anthropic-ai/claude-agent-sdk'),
-  };
-});
-vi.mock('../../src/providers/mcp/transform');
-vi.mock('../../src/util/packageVersion', () => ({ getPackageVersion: vi.fn() }));
-vi.mock('node:module', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    createRequire: vi.fn(() => ({
-      resolve: vi.fn(() => '@anthropic-ai/claude-agent-sdk'),
-    })),
-  };
-});
-
-vi.mock('node:fs/promises', createFsPromisesModule());
-
-vi.mock('fs/promises', createFsPromisesModule());
-
-const mockQuery = vi.fn();
-const mockTransformMCPConfigToClaudeCode = vi.mocked(transformMCPConfigToClaudeCode);
-
-type MockUsage = NonNullableUsage & {
-  output_tokens_details?: { thinking_tokens: number } | null;
-};
-
-// Helper to create a complete NonNullableUsage object
-const createMockUsage = (input = 0, output = 0): MockUsage => ({
-  input_tokens: input,
-  output_tokens: output,
-  cache_creation_input_tokens: 0,
-  cache_read_input_tokens: 0,
-  cache_creation: {
-    ephemeral_1h_input_tokens: 0,
-    ephemeral_5m_input_tokens: 0,
-  },
-  // @anthropic-ai/sdk 0.115.0 added `fallback_credit` to BetaUsage, and
-  // NonNullableUsage makes every field required. These mocks never present a
-  // fallback-credit token, so the neutral outcome is "not applied".
-  fallback_credit: {
-    status: { type: 'not_applied', reason: 'not_enabled' },
-  },
-  server_tool_use: {
-    web_search_requests: 0,
-    web_fetch_requests: 0,
-  },
-  service_tier: 'standard',
-  speed: 'standard',
-  inference_geo: '',
-  iterations: [],
-  output_tokens_details: { thinking_tokens: 0 },
-});
-
-// Helper to create a mock BetaMessage with required fields
-// The BetaMessage type requires: id, container, content, context_management, diagnostics, model, role, stop_details, stop_reason, stop_sequence, type, usage
-// We use 'as any' for content since test mocks don't need the full BetaContentBlock discriminated union
-const createMockBetaMessage = (
-  content: Array<{ type: string; id?: string; name?: string; input?: unknown; text?: string }>,
-) => ({
-  id: 'msg_mock',
-  container: null,
-  content: content as any,
-  context_management: null,
-  diagnostics: null,
-  model: 'claude-sonnet-4-20250514' as const,
-  role: 'assistant' as const,
-  stop_details: null,
-  stop_reason: 'tool_use' as const,
-  stop_sequence: null,
-  type: 'message' as const,
-  usage: {
-    input_tokens: 0,
-    output_tokens: 0,
-    cache_creation_input_tokens: null,
-    cache_read_input_tokens: null,
-    cache_creation: null,
-    fallback_credit: null,
-    inference_geo: null,
-    iterations: null,
-    server_tool_use: null,
-    service_tier: 'standard' as const,
-    speed: 'standard' as const,
-    output_tokens_details: null,
-  },
-});
-
-// Helper to create mock Query response (accepts a single message or an array)
-const createMockQuery = (
-  messages: Partial<SDKMessage> | StreamFrame | (Partial<SDKMessage> | StreamFrame)[],
-): Query => {
-  const msgs = Array.isArray(messages) ? messages : [messages];
-  const generator = async function* (): AsyncGenerator<SDKMessage, void> {
-    for (const message of msgs) {
-      yield message as SDKMessage;
-    }
-  };
-
-  const query = generator() as Query;
-  // Add the interrupt and setPermissionMode methods that Query extends with
-  query.interrupt = vi.fn().mockResolvedValue(undefined);
-  query.setPermissionMode = vi.fn().mockResolvedValue(undefined);
-
-  return query;
-};
-
-// Helper to create mock success response
-const createMockResponse = (
-  result: string,
-  usage?: Partial<MockUsage>,
-  cost = 0.001,
-  sessionId = 'test-session-123',
-  terminalReason?: TerminalReason,
-): Query => {
-  return createMockQuery({
-    type: 'result',
-    subtype: 'success',
-    session_id: sessionId,
-    uuid: '12345678-1234-1234-1234-123456789abc' as `${string}-${string}-${string}-${string}-${string}`,
-    result,
-    usage: { ...createMockUsage(), ...usage },
-    total_cost_usd: cost,
-    duration_ms: 1000,
-    duration_api_ms: 800,
-    is_error: false,
-    num_turns: 1,
-    permission_denials: [],
-    ...(terminalReason === undefined ? {} : { terminal_reason: terminalReason }),
-  });
-};
-
-// Helper to create mock success response with structured output
-
-// Helper to create mock error response
 
 function recordSpans() {
   const exporter = new InMemorySpanExporter();
@@ -325,6 +63,8 @@ function recordSpans() {
   return () => exporter.getFinishedSpans();
 }
 
+// The wrapper currently overwrites ERROR with OK for partial outputs.
+// Observe the status updates on the real active agent span during the request.
 async function callAndObserveStatus(messages: StreamFrame[]) {
   recordSpans();
   let status: MockInstance | undefined;
@@ -336,20 +76,90 @@ async function callAndObserveStatus(messages: StreamFrame[]) {
   return { result, status };
 }
 
+function createWorkspace() {
+  const directory = createTempDir();
+  onTestFinished(() => removeTempDir(directory));
+  return directory;
+}
+
 function makeProvider(config: ClaudeCodeOptions = {}) {
   return new ClaudeCodeSDKProvider({ config, ...createAnthropicEnvOptions() });
 }
 
+async function installEnvironmentCli(...keys: string[]) {
+  const cli = path.join(createWorkspace(), 'cli.mjs');
+  await fs.writeFile(
+    cli,
+    `
+    const env = Object.fromEntries(${JSON.stringify(keys)}.map(key => [key, process.env[key]]));
+    console.error('environment read');
+    console.log(JSON.stringify({ type: 'result', subtype: 'success', structured_output: env }));
+  `,
+  );
+  vi.mocked(importModule).mockResolvedValueOnce(await import('@anthropic-ai/claude-agent-sdk'));
+  return { path_to_claude_code_executable: cli };
+}
+
+const testBasePath = path.resolve('/test/basePath');
 const hookContext = {
   session_id: 'session',
   transcript_path: '/synthetic',
   cwd: '/synthetic',
 };
-
 const toolContext = {
   signal: new AbortController().signal,
   toolUseID: 'tool-id',
   requestId: 'request-id',
+};
+
+const packageName = '@anthropic-ai/claude-agent-sdk';
+
+async function installSdk(version: string | null, project = createWorkspace()) {
+  const dir = path.join(project, 'node_modules', packageName);
+  await fs.mkdir(path.join(dir, 'dist'), { recursive: true });
+  await fs.writeFile(
+    path.join(dir, 'package.json'),
+    JSON.stringify({ name: packageName, version, exports: { import: './dist/sdk.mjs' } }),
+  );
+  const entry = path.join(dir, 'dist/sdk.mjs');
+  await fs.writeFile(
+    entry,
+    `export async function* query({ prompt, options: { systemPrompt } }) {
+       yield { type: 'result', subtype: 'success', structured_output: { url: import.meta.url, prompt, systemPrompt } };
+     }`,
+  );
+  cliState.basePath = project;
+  return entry;
+}
+
+async function expectSdkToLoad(entry: string) {
+  const expected = await fs.realpath(entry);
+  const esm = await vi.importActual<typeof import('../../src/esm')>('../../src/esm');
+  vi.mocked(importModule).mockImplementation(async (resolved) => {
+    // Execute only the synthetic package.
+    expect(await fs.realpath(resolved)).toBe(expected);
+    return esm.importModule(resolved);
+  });
+  const provider = makeProvider({ custom_system_prompt: 'You are a pirate.' });
+  for (const prompt of ['Hello', 'Hello again']) {
+    expect((await provider.callApi(prompt)).output).toEqual({
+      url: pathToFileURL(expected).href,
+      prompt,
+      systemPrompt: { type: 'custom', prompt: 'You are a pirate.', snapshot: false },
+    });
+  }
+}
+
+vi.mock('../../src/esm', async (importOriginal) => {
+  const esm = await importOriginal<typeof import('../../src/esm')>();
+  return { ...esm, getDirectory: vi.fn(esm.getDirectory), importModule: vi.fn() };
+});
+
+const mockQuery = vi.fn();
+
+type ResultSample<T extends SDKResultMessage> = Partial<Omit<T, 'usage' | 'modelUsage'>> & {
+  usage?: Partial<NonNullableUsage>;
+  modelUsage?: Record<string, Partial<ModelUsage>>;
 };
 
 type StreamFrame =
@@ -409,6 +219,19 @@ function failure(
   return { type: 'result', subtype, is_error: true, errors: [], ...fields };
 }
 
+async function* createMockQuery(messages: StreamFrame | StreamFrame[]) {
+  yield* Array.isArray(messages) ? messages : [messages];
+}
+
+type Initialize = Extract<SDKControlRequest['request'], { subtype: 'initialize' }>;
+interface CliTurn {
+  controls?: (init: Initialize) => SDKControlRequest['request'][];
+  promptConfig?: ClaudeCodeOptions;
+  traceparent?: string;
+  frames?: StreamFrame[];
+}
+
+// Speak stream-json with the installed SDK. Each turn accepts a user prompt and optional control requests.
 async function runCli(config: ClaudeCodeOptions, turn: CliTurn = {}) {
   const sdk = await import('@anthropic-ai/claude-agent-sdk');
   vi.mocked(importModule).mockResolvedValueOnce(sdk);
@@ -493,67 +316,194 @@ async function runCli(config: ClaudeCodeOptions, turn: CliTurn = {}) {
   }
 }
 
+// Invoke each registered callback for the event, in registration order.
+
 async function callWithMessages(messages: StreamFrame | StreamFrame[]) {
   const frames = Array.isArray(messages) ? messages : [messages];
   return (await runCli({}, { frames })).result;
 }
 
-type ResultSample<T extends SDKResultMessage> = Partial<Omit<T, 'usage' | 'modelUsage'>> & {
-  usage?: Partial<NonNullableUsage>;
-  modelUsage?: Record<string, Partial<ModelUsage>>;
-};
-
-type Initialize = Extract<SDKControlRequest['request'], { subtype: 'initialize' }>;
-
-interface CliTurn {
-  controls?: (init: Initialize) => SDKControlRequest['request'][];
-  promptConfig?: ClaudeCodeOptions;
-  traceparent?: string;
-  frames?: StreamFrame[];
+function reply(...answers: string[]) {
+  for (const answer of answers) {
+    mockQuery.mockReturnValueOnce(createMockQuery(success(answer)));
+  }
 }
 
 function promptContext(config: ClaudeCodeOptions, raw = 'Test prompt'): CallApiContextParams {
   return { prompt: { raw, label: raw, config }, vars: {} };
 }
 
+const createFirstOptionQuestionOptions = () => ({
+  config: {
+    ask_user_question: {
+      behavior: 'first_option' as const,
+    },
+  },
+  env: { ANTHROPIC_API_KEY: 'test-api-key' },
+});
+
+const createReadToolUse = () => ({
+  type: 'tool_use' as const,
+  id: 'tool-1',
+  name: 'Read',
+  input: { file_path: '/test/file.ts' },
+});
+
+const createReadToolResultMessage = () => ({
+  type: 'user' as const,
+  message: {
+    role: 'user' as const,
+    content: [
+      {
+        type: 'tool_result' as const,
+        tool_use_id: 'tool-1',
+        content: 'file contents here',
+        is_error: false,
+      },
+    ],
+  },
+  session_id: 'test-session',
+});
+
+const createTracedClaudeOptions = () => ({
+  env: { ANTHROPIC_API_KEY: 'test-api-key' },
+  config: { deep_tracing: true },
+});
+
+const createMinimalModelUsage = () => ({
+  inputTokens: 1,
+  outputTokens: 1,
+  cacheReadInputTokens: 0,
+  cacheCreationInputTokens: 0,
+  webSearchRequests: 0,
+  costUSD: 0,
+  contextWindow: 200000,
+  maxOutputTokens: 8192,
+});
+
+const createGlobToolUse = () => ({
+  type: 'tool_use' as const,
+  id: 'sub-1',
+  name: 'Glob',
+  input: { pattern: '**/*.ts' },
+});
+
+const createForwardSubagentTextOptions = () => ({
+  config: { forward_subagent_text: true },
+  env: { ANTHROPIC_API_KEY: 'test-api-key' },
+});
+
+const createCachedMcpOptions = () => ({
+  config: { cache_mcp: true },
+  env: { ANTHROPIC_API_KEY: 'test-api-key' },
+});
+
+type MockUsage = NonNullableUsage & {
+  output_tokens_details?: { thinking_tokens: number } | null;
+};
+
+const createMockUsage = (input = 0, output = 0): MockUsage => ({
+  input_tokens: input,
+  output_tokens: output,
+  cache_creation_input_tokens: 0,
+  cache_read_input_tokens: 0,
+  cache_creation: {
+    ephemeral_1h_input_tokens: 0,
+    ephemeral_5m_input_tokens: 0,
+  },
+  // @anthropic-ai/sdk 0.115.0 added `fallback_credit` to BetaUsage, and
+  // NonNullableUsage makes every field required. These mocks never present a
+  // fallback-credit token, so the neutral outcome is "not applied".
+  fallback_credit: {
+    status: { type: 'not_applied', reason: 'not_enabled' },
+  },
+  server_tool_use: {
+    web_search_requests: 0,
+    web_fetch_requests: 0,
+  },
+  service_tier: 'standard',
+  speed: 'standard',
+  inference_geo: '',
+  iterations: [],
+  output_tokens_details: { thinking_tokens: 0 },
+});
+
+const createMockBetaMessage = (
+  content: Array<{ type: string; id?: string; name?: string; input?: unknown; text?: string }>,
+) => ({
+  id: 'msg_mock',
+  container: null,
+  content: content as any,
+  context_management: null,
+  diagnostics: null,
+  model: 'claude-sonnet-4-20250514' as const,
+  role: 'assistant' as const,
+  stop_details: null,
+  stop_reason: 'tool_use' as const,
+  stop_sequence: null,
+  type: 'message' as const,
+  usage: {
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_creation_input_tokens: null,
+    cache_read_input_tokens: null,
+    cache_creation: null,
+    fallback_credit: null,
+    inference_geo: null,
+    iterations: null,
+    server_tool_use: null,
+    service_tier: 'standard' as const,
+    speed: 'standard' as const,
+    output_tokens_details: null,
+  },
+});
+
+const createMockResponse = (
+  result: string,
+  usage?: Partial<MockUsage>,
+  cost = 0.001,
+  sessionId = 'test-session-123',
+  terminalReason?: TerminalReason,
+) => {
+  return createMockQuery({
+    type: 'result',
+    subtype: 'success',
+    session_id: sessionId,
+    uuid: '12345678-1234-1234-1234-123456789abc' as `${string}-${string}-${string}-${string}-${string}`,
+    result,
+    usage: { ...createMockUsage(), ...usage },
+    total_cost_usd: cost,
+    duration_ms: 1000,
+    duration_api_ms: 800,
+    is_error: false,
+    num_turns: 1,
+    permission_denials: [],
+    ...(terminalReason === undefined ? {} : { terminal_reason: terminalReason }),
+  });
+};
+
 describe('ClaudeCodeSDKProvider', () => {
-  let tempDirSpy: MockInstance;
-  let statSyncSpy: MockInstance;
-  let rmSyncSpy: MockInstance;
+  const originalBasePath = cliState.basePath;
+  const cacheWasEnabled = isCacheEnabled();
 
-  beforeEach(async () => {
+  beforeEach(() => {
+    enableCache();
+    cliState.basePath = testBasePath;
     vi.clearAllMocks();
-    vi.mocked(getDirectory)
-      .mockReset()
-      .mockReturnValue(path.resolve('/global/node_modules/promptfoo/dist/src'));
-    vi.mocked(resolvePackageEntryPoint)
-      .mockReset()
-      .mockReturnValue('@anthropic-ai/claude-agent-sdk');
     mockQuery.mockReset();
-    vi.mocked(getPackageVersion).mockReset().mockReturnValue('0.3.273');
-    Object.values(fsMocks).forEach((mock) => mock.mockReset());
-
-    // Setup importModule to return our mockQuery
-    vi.mocked(importModule).mockResolvedValue({ query: mockQuery });
-
-    // Default mocks
-    mockTransformMCPConfigToClaudeCode.mockResolvedValue({});
-
-    // File system mocks
-    tempDirSpy = vi.spyOn(fs, 'mkdtempSync').mockReturnValue('/tmp/test-temp-dir');
-    statSyncSpy = vi.spyOn(fs, 'statSync').mockReturnValue({
-      isDirectory: () => true,
-    } as fs.Stats);
-    rmSyncSpy = vi.spyOn(fs, 'rmSync').mockImplementation(function () {});
+    vi.mocked(importModule).mockReset().mockResolvedValue({ query: mockQuery });
   });
 
   afterEach(async () => {
+    cliState.basePath = originalBasePath;
     vi.mocked(getDirectory).mockReset();
-    vi.mocked(resolvePackageEntryPoint).mockReset();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     cliState.setActiveOtlpReceiver();
     await clearCache();
+    if (!cacheWasEnabled) {
+      disableCache();
+    }
   });
 
   describe('resumed-session accounting', () => {
@@ -810,42 +760,24 @@ describe('ClaudeCodeSDKProvider', () => {
     });
   });
 
-  it('loads the SDK installed beside a global Promptfoo installation', async () => {
-    const installRoot = path.resolve('/global/node_modules/promptfoo');
-    const sdkPath = path.resolve('/global/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs');
-    vi.mocked(resolvePackageEntryPoint).mockImplementation((_name, basePath) =>
-      basePath === installRoot ? sdkPath : null,
-    );
-    mockQuery.mockReturnValue(createMockResponse('Response'));
-    const provider = new ClaudeCodeSDKProvider({ config: { apiKey: 'test-key' } });
+  it('validates the SDK chosen from the config, project or global installation', async () => {
+    disableCache();
+    const global = createWorkspace();
+    const empty = createWorkspace();
+    const fallback = await installSdk('0.3.999', global);
+    vi.mocked(getDirectory).mockReturnValue(path.join(global, 'node_modules/promptfoo/dist/src'));
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(empty);
+    cliState.basePath = empty;
+    await expectSdkToLoad(fallback);
 
-    const result = await provider.callApi('test');
+    const project = createWorkspace();
+    await installSdk('0.3.235', project);
+    cwd.mockReturnValue(project);
+    cliState.basePath = undefined;
+    expect((await makeProvider().callApi('Hello')).error).toContain('found 0.3.235');
 
-    expect(result.error).toBeUndefined();
-    expect(result.output).toBe('Response');
-    expect(resolvePackageEntryPoint).toHaveBeenNthCalledWith(
-      1,
-      '@anthropic-ai/claude-agent-sdk',
-      cliState.basePath,
-    );
-    expect(getPackageVersion).toHaveBeenCalledWith('@anthropic-ai/claude-agent-sdk', sdkPath);
-    expect(importModule).toHaveBeenCalledWith(sdkPath);
-  });
-
-  it('checks the project SDK before a compatible global sibling', async () => {
-    const localPath = path.resolve(
-      '/test/basePath/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs',
-    );
-    vi.mocked(resolvePackageEntryPoint).mockReturnValue(localPath);
-    vi.mocked(getPackageVersion).mockReturnValue('0.3.235');
-    const provider = new ClaudeCodeSDKProvider({ config: { apiKey: 'test-key' } });
-
-    const result = await provider.callApi('test');
-
-    expect(result.error).toContain('found 0.3.235');
-    expect(resolvePackageEntryPoint).toHaveBeenCalledTimes(1);
-    expect(getPackageVersion).toHaveBeenCalledWith('@anthropic-ai/claude-agent-sdk', localPath);
-    expect(importModule).not.toHaveBeenCalled();
+    const local = await installSdk('0.3.273');
+    await expectSdkToLoad(local);
   });
 
   it('reports installation guidance for an asynchronously rejected SDK import', async () => {
@@ -856,11 +788,11 @@ describe('ClaudeCodeSDKProvider', () => {
     expect(result.error).toContain('npm install promptfoo @anthropic-ai/claude-agent-sdk@^0.3.273');
   });
 
-  it.each(['0.3.235', '0.4.0', '1.0.0', 'invalid', null])(
+  it.each(['0.2.129', '0.3.252', '0.3.272', '0.4.0', '1.0.0', 'invalid', null])(
     'rejects incompatible SDK %s before importing it',
     async (version) => {
-      vi.mocked(getPackageVersion).mockReturnValue(version);
-      const provider = new ClaudeCodeSDKProvider({ config: { apiKey: 'test-key' } });
+      await installSdk(version);
+      const provider = makeProvider({ custom_system_prompt: 'You are a pirate.' });
       const response = await provider.callApi('test');
       expect(response.error).toContain('requires @anthropic-ai/claude-agent-sdk@^0.3.273');
       expect(response.error).toContain(
@@ -870,206 +802,57 @@ describe('ClaudeCodeSDKProvider', () => {
     },
   );
 
-  // Renovate bumps the pinned devDependency, so later 0.3.x releases must keep working.
-  it.each(['0.3.273', '0.3.277', '0.3.999'])('accepts compatible SDK %s', async (version) => {
-    vi.mocked(getPackageVersion).mockReturnValue(version);
-    mockQuery.mockReturnValue(createMockResponse('Response'));
-    const provider = new ClaudeCodeSDKProvider({ config: { apiKey: 'test-key' } });
-    const response = await provider.callApi('test');
-    expect(response.error).toBeUndefined();
-    expect(response.output).toBe('Response');
-  });
-
   it.each([
     { disableAllHooks: true },
     { disableSkillShellExecution: true },
     { allowedHttpHookUrls: [] },
     { httpHookAllowedEnvVars: [] },
   ])('rejects a managed hook policy the loaded SDK would drop (%j)', async (managed_settings) => {
-    vi.mocked(getPackageVersion).mockReturnValue('0.3.308');
-    mockQuery.mockImplementation(() => createMockResponse('Response'));
+    await installSdk('0.3.308');
+    reply('Response', 'Response');
     const provider = new ClaudeCodeSDKProvider({ config: { apiKey: 'test-key' } });
     expect((await provider.callApi('Warm up')).error).toBeUndefined();
-    const result = await provider.callApi('Apply policy', {
-      prompt: { raw: 'Apply policy', label: 'restricted', config: { managed_settings } },
-      vars: {},
-    });
+    const result = await provider.callApi(
+      'Apply policy',
+      promptContext({ managed_settings }, 'Apply policy'),
+    );
     expect(result.error).toContain(
       'Managed hook settings require @anthropic-ai/claude-agent-sdk@^0.3.309',
     );
     expect(mockQuery).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['', null])(
-    'honors empty system prompts while defaulting null (%j)',
-    async (systemPrompt) => {
-      mockQuery.mockReturnValue(createMockResponse('Response'));
-      const provider = new ClaudeCodeSDKProvider({
-        config: { apiKey: 'test-key', custom_system_prompt: systemPrompt as unknown as string },
-      });
-      await provider.callApi('Empty system prompt');
-      expect(mockQuery).toHaveBeenCalledWith(
-        expect.objectContaining({
-          options: expect.objectContaining({
-            systemPrompt:
-              systemPrompt === null
-                ? expect.objectContaining({ preset: 'claude_code', snapshot: false })
-                : { type: 'custom', prompt: '', snapshot: false },
-          }),
-        }),
-      );
-    },
-  );
-
-  it.each(['0.2.129', '0.3.159', '0.3.252', '0.3.257'])(
-    'rejects SDK %s before it can ignore custom system prompt settings',
-    async (sdkVersion) => {
-      vi.mocked(getPackageVersion).mockReturnValue(sdkVersion);
-      const provider = new ClaudeCodeSDKProvider({
-        config: { apiKey: 'test-key', custom_system_prompt: 'You are a pirate.' },
-      });
-      const result = await provider.callApi('Hello');
-      expect(result.error).toContain('requires @anthropic-ai/claude-agent-sdk@^0.3.273');
-      expect(mockQuery).not.toHaveBeenCalled();
-      expect(importModule).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(['0.3.273', '0.3.283'])(
-    'preserves the unrecorded custom system prompt with supported SDK %s across calls',
-    async (sdkVersion) => {
-      vi.mocked(getPackageVersion).mockReturnValue(sdkVersion);
-      mockQuery.mockImplementation(() => createMockResponse('Response'));
-      const provider = new ClaudeCodeSDKProvider({
-        config: { apiKey: 'test-key', custom_system_prompt: 'You are a pirate.' },
-      });
-      expect((await provider.callApi('Hello')).error).toBeUndefined();
-      expect((await provider.callApi('Hello again')).error).toBeUndefined();
-      expect(getPackageVersion).toHaveBeenCalledExactlyOnceWith(
-        '@anthropic-ai/claude-agent-sdk',
-        '@anthropic-ai/claude-agent-sdk',
-      );
-      expect(mockQuery).toHaveBeenCalledTimes(2);
-      for (const [queryParams] of mockQuery.mock.calls) {
-        expect(queryParams.options.systemPrompt).toEqual({
-          type: 'custom',
-          prompt: 'You are a pirate.',
-          snapshot: false,
-        });
-      }
-    },
-  );
+  it('honors an empty custom system prompt and defaults a null prompt', async () => {
+    expect((await runCli({ custom_system_prompt: '' })).initialize).toMatchObject({
+      systemPrompt: [''],
+      systemPromptSnapshot: false,
+    });
+    const preset = (await runCli({ custom_system_prompt: null as unknown as string })).initialize;
+    expect(preset?.systemPromptSnapshot).toBe(false);
+    expect(preset?.systemPrompt).toBeUndefined();
+  });
 
   it('preserves a manifest read error without executing the SDK', async () => {
-    vi.mocked(getPackageVersion).mockImplementation(() => {
-      throw new SyntaxError('Unexpected token in package.json');
-    });
-    const provider = new ClaudeCodeSDKProvider({
-      config: { apiKey: 'test-key', custom_system_prompt: 'You are a pirate.' },
-    });
-    const result = await provider.callApi('Hello');
-    expect(result.error).toContain('Unexpected token in package.json');
-    expect(mockQuery).not.toHaveBeenCalled();
+    const entry = await installSdk('0.3.273');
+    await fs.writeFile(path.join(path.dirname(entry), 'package.json'), '{');
+
+    const result = await makeProvider().callApi('Hello');
+    expect(result.error).toMatch(/JSON/i);
     expect(importModule).not.toHaveBeenCalled();
   });
 
-  it('leaves the preset system prompt unchanged for a supported Agent SDK', async () => {
-    mockQuery.mockReturnValue(createMockResponse('Response'));
-    const provider = new ClaudeCodeSDKProvider({
-      config: { apiKey: 'test-key', append_system_prompt: 'Be brief.' },
-    });
-    expect((await provider.callApi('Hello')).error).toBeUndefined();
-    expect(mockQuery.mock.calls[0][0].options.systemPrompt).toEqual({
-      type: 'preset',
-      preset: 'claude_code',
-      append: 'Be brief.',
-      snapshot: false,
-    });
-  });
-
   it.each([
-    {
-      sessionConfig: { resume: 'session-to-resume' },
-      promptConfig: { custom_system_prompt: 'Updated custom prompt' },
-      expected: {
-        type: 'custom',
-        prompt: 'Updated custom prompt',
-        snapshot: false,
-      },
-    },
-    {
-      sessionConfig: { continue: true },
-      promptConfig: { append_system_prompt: 'Updated appended prompt' },
-      expected: {
-        type: 'preset',
-        preset: 'claude_code',
-        append: 'Updated appended prompt',
-        snapshot: false,
-      },
-    },
-  ])(
-    'renders changed system prompts for resumed sessions instead of reusing snapshots',
-    async ({ sessionConfig, promptConfig, expected }) => {
-      mockQuery.mockReturnValue(createMockResponse('Response'));
-      const provider = new ClaudeCodeSDKProvider({
-        config: { apiKey: 'test-key', ...sessionConfig },
+    [{ resume: 'session' }, { custom_system_prompt: 'Updated' }, { systemPrompt: ['Updated'] }],
+    [{ continue: true }, { append_system_prompt: 'Extras' }, { appendSystemPrompt: 'Extras' }],
+  ] as const)(
+    'renders changed system prompts for %j instead of reusing snapshots',
+    async (config, promptConfig, expected) => {
+      expect((await runCli(config, { promptConfig })).initialize).toMatchObject({
+        ...expected,
+        systemPromptSnapshot: false,
       });
-
-      await provider.callApi('Resume with updated instructions', {
-        vars: {},
-        prompt: {
-          raw: 'Resume with updated instructions',
-          label: 'test',
-          config: promptConfig,
-        },
-      });
-
-      expect(mockQuery).toHaveBeenCalledWith(
-        expect.objectContaining({
-          options: expect.objectContaining({ systemPrompt: expected }),
-        }),
-      );
     },
   );
-
-  it('uses prompt API keys without reusing responses across credentials', async () => {
-    vi.stubEnv('ANTHROPIC_API_KEY', undefined);
-    enableCache();
-    const provider = new ClaudeCodeSDKProvider();
-    for (const key of ['prompt-key-one', 'prompt-key-two']) {
-      mockQuery.mockReturnValue(createMockResponse(key));
-      const result = await provider.callApi('Same prompt', {
-        vars: {},
-        prompt: { raw: 'Same prompt', label: 'test', config: { apiKey: key } },
-      });
-      expect(result.error).toBeUndefined();
-      expect(result.output).toBe(key);
-      expect(mockQuery).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          options: expect.objectContaining({
-            env: expect.objectContaining({ ANTHROPIC_API_KEY: key }),
-          }),
-        }),
-      );
-    }
-    expect(mockQuery).toHaveBeenCalledTimes(2);
-  });
-
-  it('gives the merged prompt API key precedence over the provider key', async () => {
-    mockQuery.mockReturnValue(createMockResponse('Response'));
-    const provider = new ClaudeCodeSDKProvider({ config: { apiKey: 'provider-key' } });
-    await provider.callApi('Override', {
-      vars: {},
-      prompt: { raw: 'Override', label: 'test', config: { apiKey: 'prompt-key' } },
-    });
-    expect(mockQuery).toHaveBeenCalledWith(
-      expect.objectContaining({
-        options: expect.objectContaining({
-          env: expect.objectContaining({ ANTHROPIC_API_KEY: 'prompt-key' }),
-        }),
-      }),
-    );
-  });
 
   describe('scheduler composition', () => {
     let registry: RateLimitRegistry;
@@ -1095,24 +878,22 @@ describe('ClaudeCodeSDKProvider', () => {
       ).rejects.toBe(reason);
       expect(rawCall).not.toHaveBeenCalled();
       expect(mockQuery).not.toHaveBeenCalled();
-      expect(tempDirSpy).not.toHaveBeenCalled();
     });
 
-    it('forwards an in-flight caller reason to the SDK controller and cleans up', async () => {
-      let started!: (signal: AbortSignal) => void;
-      const queryStarted = new Promise<AbortSignal>((resolve) => {
-        started = resolve;
-      });
+    it('forwards an in-flight caller reason to the SDK controller and releases the slot', async () => {
+      // A user workspace lets the SDK error settle in the scheduler's abort turn.
+      const cwd = createWorkspace();
+      const started = createDeferred<AbortSignal>();
       mockQuery.mockImplementation(({ options }) => {
         const signal: AbortSignal = options.abortController.signal;
         return (async function* () {
-          started(signal);
+          started.resolve(signal);
           await new Promise<never>((_resolve, reject) => {
             signal.addEventListener('abort', () => reject(signal.reason), { once: true });
           });
         })();
       });
-      const provider = new ClaudeCodeSDKProvider({ config: { apiKey: 'test-key' } });
+      const provider = makeProvider({ working_dir: cwd });
       const wrapped = wrapProviderWithRateLimiting(provider, registry);
       const controller = new AbortController();
       const reason = Object.freeze(new Error('caller stopped during SDK query'));
@@ -1120,7 +901,7 @@ describe('ClaudeCodeSDKProvider', () => {
         abortSignal: controller.signal,
       });
       try {
-        const sdkSignal = await queryStarted;
+        const sdkSignal = await started.promise;
         expect(sdkSignal).not.toBe(controller.signal);
         expect(sdkSignal.aborted).toBe(false);
         controller.abort(reason);
@@ -1128,10 +909,7 @@ describe('ClaudeCodeSDKProvider', () => {
         const result = await pending;
         expect(result.error).toBe('Claude Agent SDK call aborted');
         expect(mockQuery).toHaveBeenCalledOnce();
-        expect(rmSyncSpy).toHaveBeenCalledWith('/tmp/test-temp-dir', {
-          recursive: true,
-          force: true,
-        });
+        expect(existsSync(cwd)).toBe(true);
         expect(Object.values(registry.getMetrics())).toMatchObject([
           { activeRequests: 0, queueDepth: 0, failedRequests: 1, retriedRequests: 0 },
         ]);
@@ -1143,27 +921,16 @@ describe('ClaudeCodeSDKProvider', () => {
 
     it('forwards prompt credentials without reusing a different key response', async () => {
       vi.stubEnv('ANTHROPIC_API_KEY', undefined);
-      enableCache();
-      const provider = new ClaudeCodeSDKProvider();
+      const provider = new ClaudeCodeSDKProvider({
+        config: await installEnvironmentCli('ANTHROPIC_API_KEY'),
+      });
       const wrapped = wrapProviderWithRateLimiting(provider, registry);
       for (const key of ['wrapped-key-one', 'wrapped-key-two']) {
-        mockQuery.mockReturnValue(createMockResponse(key));
-        const result = await wrapped.callApi('Same wrapped prompt', {
-          vars: {},
-          prompt: { raw: 'Same wrapped prompt', label: 'test', config: { apiKey: key } },
-        });
-        expect(result.output).toBe(key);
+        const result = await wrapped.callApi('prompt', promptContext({ apiKey: key }, 'prompt'));
+        expect(result.output).toEqual({ ANTHROPIC_API_KEY: key });
         expect(result.error).toBeUndefined();
         expect(result.cached).not.toBe(true);
-        expect(mockQuery).toHaveBeenLastCalledWith(
-          expect.objectContaining({
-            options: expect.objectContaining({
-              env: expect.objectContaining({ ANTHROPIC_API_KEY: key }),
-            }),
-          }),
-        );
       }
-      expect(mockQuery).toHaveBeenCalledTimes(2);
       expect(Object.values(registry.getMetrics())).toMatchObject([
         { totalRequests: 2, completedRequests: 2, activeRequests: 0, queueDepth: 0 },
       ]);
@@ -1171,178 +938,68 @@ describe('ClaudeCodeSDKProvider', () => {
   });
 
   describe('constructor', () => {
-    it('should initialize with default config', () => {
-      const provider = new ClaudeCodeSDKProvider();
-
-      expect(provider.config).toEqual({});
-      expect(provider.id()).toBe('anthropic:claude-agent-sdk');
+    it('uses the canonical provider ID unless overridden', () => {
+      expect(new ClaudeCodeSDKProvider().id()).toBe('anthropic:claude-agent-sdk');
+      expect(new ClaudeCodeSDKProvider({ id: 'alias' }).id()).toBe('alias');
     });
 
-    it('should initialize with custom config', () => {
-      const config = {
-        apiKey: 'test-key',
-        model: 'claude-3-5-sonnet-20241022',
-        max_turns: 5,
-      };
-
-      const provider = new ClaudeCodeSDKProvider({ config });
-
-      expect(provider.config).toEqual(config);
-      expect(provider.apiKey).toBe('test-key');
+    it('names the unknown model in its warning', () => {
+      const warn = vi.spyOn(logger, 'warn');
+      makeProvider({ model: 'unknown-model' });
+      expect(warn).toHaveBeenCalledWith('Using unknown model for Claude Agent SDK: unknown-model');
     });
 
-    it('should use custom id when provided', () => {
-      const provider = new ClaudeCodeSDKProvider({ id: 'custom-provider-id' });
-
-      expect(provider.id()).toBe('custom-provider-id');
-    });
-
-    it('should warn about unknown model', () => {
-      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(function () {});
-
-      new ClaudeCodeSDKProvider({ config: { model: 'unknown-model' } });
-
-      expect(warnSpy).toHaveBeenCalledWith(
-        'Using unknown model for Claude Agent SDK: unknown-model',
-      );
-
-      warnSpy.mockRestore();
-    });
-
-    it('should warn about unknown fallback model', () => {
-      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(function () {});
-
-      new ClaudeCodeSDKProvider({ config: { fallback_model: 'unknown-fallback' } });
-
-      expect(warnSpy).toHaveBeenCalledWith(
+    it('warns only for unknown models in a comma-separated fallback list', () => {
+      const warn = vi.spyOn(logger, 'warn');
+      makeProvider({
+        fallback_model: 'claude-3-5-sonnet-20241022, unknown-fallback, claude-3-5-haiku-20241022',
+      });
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
         'Using unknown model for Claude Agent SDK fallback: unknown-fallback',
       );
-
-      warnSpy.mockRestore();
     });
 
-    it('should not warn about comma-separated fallback models that are all known', () => {
-      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(function () {});
-
-      new ClaudeCodeSDKProvider({
-        config: { fallback_model: 'claude-3-5-sonnet-20241022, claude-3-5-haiku-20241022' },
-      });
-
-      expect(warnSpy).not.toHaveBeenCalled();
-
-      warnSpy.mockRestore();
-    });
-
-    it('should warn only about the unknown entries in a comma-separated fallback list', () => {
-      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(function () {});
-
-      new ClaudeCodeSDKProvider({
-        config: { fallback_model: 'claude-3-5-sonnet-20241022,unknown-fallback' },
-      });
-
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(warnSpy).toHaveBeenCalledWith(
-        'Using unknown model for Claude Agent SDK fallback: unknown-fallback',
-      );
-
-      warnSpy.mockRestore();
-    });
-
-    it('should not warn about Claude Agent SDK model aliases', () => {
-      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(function () {});
-
-      // Test all Claude Agent SDK aliases
-      CLAUDE_CODE_MODEL_ALIASES.forEach((alias) => {
-        new ClaudeCodeSDKProvider({ config: { model: alias } });
-        new ClaudeCodeSDKProvider({ config: { fallback_model: alias } });
-      });
-
-      expect(warnSpy).not.toHaveBeenCalled();
-
-      warnSpy.mockRestore();
-    });
-
-    it.each(['best', 'fable', 'fable[1m]', 'opus[1m]', 'opusplan[1m]'])(
-      'recognizes the documented Claude Code %s model selector',
-      (model) => {
-        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(function () {});
-
-        new ClaudeCodeSDKProvider({ config: { model } });
-        new ClaudeCodeSDKProvider({ config: { fallback_model: `sonnet,${model}` } });
-
-        expect(warnSpy).not.toHaveBeenCalled();
-        warnSpy.mockRestore();
-      },
-    );
-
-    it('should not warn about known Anthropic models', () => {
-      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(function () {});
-
-      new ClaudeCodeSDKProvider({ config: { model: 'claude-3-5-sonnet-20241022' } });
-      new ClaudeCodeSDKProvider({ config: { model: 'claude-fable-5-1' } });
-      new ClaudeCodeSDKProvider({ config: { model: 'claude-fable-5-2' } });
-      new ClaudeCodeSDKProvider({ config: { model: 'claude-mythos-5-2' } });
-      new ClaudeCodeSDKProvider({ config: { fallback_model: 'claude-3-5-haiku-20241022' } });
-
-      expect(warnSpy).not.toHaveBeenCalled();
-
-      warnSpy.mockRestore();
+    it('recognizes documented model IDs and selectors for primary and fallback models', () => {
+      const warn = vi.spyOn(logger, 'warn');
+      const models = [
+        'default',
+        'best',
+        'fable',
+        'fable[1m]',
+        'haiku',
+        'sonnet',
+        'sonnet[1m]',
+        'opus',
+        'opus[1m]',
+        'opusplan',
+        'opusplan[1m]',
+        'claude-fable-5-1',
+        'claude-fable-5-2',
+        'claude-mythos-5-2',
+        'claude-3-5-sonnet-20241022',
+      ];
+      for (const model of models) {
+        makeProvider({ model });
+      }
+      makeProvider({ fallback_model: models.join(', ') });
+      expect(warn).not.toHaveBeenCalled();
     });
   });
 
   describe('callApi', () => {
     describe('basic functionality', () => {
-      it('should successfully call API with simple prompt', async () => {
-        mockQuery.mockReturnValue(
-          createMockResponse('Test response', { input_tokens: 10, output_tokens: 20 }, 0.002),
-        );
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Test prompt');
-
-        expect(result).toEqual({
-          output: 'Test response',
-          tokenUsage: {
-            prompt: 10,
-            completion: 20,
-            total: 30,
-            completionDetails: {
-              reasoning: 0,
-              cacheReadInputTokens: 0,
-              cacheCreationInputTokens: 0,
-            },
-          },
-          cost: 0.002,
-          raw: expect.stringContaining('"type":"result"'),
-          sessionId: 'test-session-123',
-          metadata: {
-            skillCalls: [],
-            toolCalls: [],
-            numTurns: 1,
-            durationMs: 1000,
-            durationApiMs: 800,
-            modelUsage: undefined,
-            permissionDenials: [],
-          },
+      it('starts a temporary session with no tools, ambient settings or implicit MCP servers', async () => {
+        const { flags, prompt, initialize, env } = await runCli({});
+        expect(initialize?.title).toBeUndefined();
+        expect(env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH).toBe('5');
+        expect(prompt).toEqual([{ type: 'text', text: 'prompt' }]);
+        expect(flags).toMatchObject({
+          tools: '',
+          'setting-sources': '',
+          'strict-mcp-config': true,
+          'permission-mode': 'default',
         });
-
-        // Verify the raw contains the expected data
-        const rawData = JSON.parse(result.raw as string);
-        expect(rawData.type).toBe('result');
-        expect(rawData.subtype).toBe('success');
-        expect(rawData.result).toBe('Test response');
-        expect(rawData.session_id).toBe('test-session-123');
-
-        expect(mockQuery).toHaveBeenCalledWith({
-          prompt: 'Test prompt',
-          options: expect.objectContaining({
-            cwd: '/tmp/test-temp-dir',
-            allowedTools: [], // no tools with no working directory
-            tools: [],
-            strictMcpConfig: true,
-            settingSources: [],
-          }),
-        });
+        expect(flags).not.toHaveProperty('allowedTools');
       });
 
       it('should count cumulative model and subagent usage, including prompt-cache tokens', async () => {
@@ -1718,48 +1375,17 @@ describe('ClaudeCodeSDKProvider', () => {
         expect(result.error).toBe("Claude Agent SDK call didn't return a result");
       });
 
-      it('should return error when API key is missing', async () => {
-        // ensure process env won't provide the key or any other Claude Agent SDK env vars
-        mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-        mockProcessEnv({ CLAUDE_CODE_USE_BEDROCK: undefined });
-        mockProcessEnv({ CLAUDE_CODE_USE_VERTEX: undefined });
-
-        const provider = new ClaudeCodeSDKProvider();
-        await expect(provider.callApi('Test prompt')).rejects.toThrow(
-          /Anthropic API key is not set/,
-        );
-      });
-
-      it('should not throw when apiKeyRequired is explicitly set to false', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-
-        const provider = new ClaudeCodeSDKProvider({
-          config: {
-            apiKeyRequired: false,
-          },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBeUndefined();
-        expect(result.output).toBe('Response');
-      });
-
-      it('should not throw when using Bedrock or Vertex env vars', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-
-        const provider = new ClaudeCodeSDKProvider();
-
-        // Set the env var in process.env for the test
-        mockProcessEnv({ CLAUDE_CODE_USE_BEDROCK: 'true' });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBeUndefined();
-        expect(result.output).toBe('Response');
-
-        mockProcessEnv({ CLAUDE_CODE_USE_BEDROCK: undefined });
-      });
+      it.each(['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX'])(
+        'reads %s at dispatch without a key',
+        async (key) => {
+          vi.stubEnv('ANTHROPIC_API_KEY', undefined);
+          vi.stubEnv(key, undefined);
+          const provider = new ClaudeCodeSDKProvider({ config: await installEnvironmentCli(key) });
+          vi.stubEnv(key, 'true');
+          expect(checkProviderApiKeys([provider]).size).toBe(0);
+          expect((await provider.callApi('prompt')).output).toEqual({ [key]: 'true' });
+        },
+      );
     });
 
     describe('assistant errors and api_error_status', () => {
@@ -1832,33 +1458,8 @@ describe('ClaudeCodeSDKProvider', () => {
     });
 
     describe('checkProviderApiKeys pre-check', () => {
-      it('should not report missing key when CLAUDE_CODE_USE_VERTEX is set in process.env', () => {
-        mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-        mockProcessEnv({ CLAUDE_CODE_USE_VERTEX: 'true' });
-
-        const provider = new ClaudeCodeSDKProvider();
-        const result = checkProviderApiKeys([provider]);
-        expect(result.size).toBe(0);
-
-        mockProcessEnv({ CLAUDE_CODE_USE_VERTEX: undefined });
-      });
-
-      it('should not report missing key when CLAUDE_CODE_USE_BEDROCK is set in process.env', () => {
-        mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-        mockProcessEnv({ CLAUDE_CODE_USE_BEDROCK: 'true' });
-
-        const provider = new ClaudeCodeSDKProvider();
-        const result = checkProviderApiKeys([provider]);
-        expect(result.size).toBe(0);
-
-        mockProcessEnv({ CLAUDE_CODE_USE_BEDROCK: undefined });
-      });
-
       it('defers missing-key validation until prompt config is available', async () => {
-        mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-        mockProcessEnv({ CLAUDE_CODE_USE_VERTEX: undefined });
-        mockProcessEnv({ CLAUDE_CODE_USE_BEDROCK: undefined });
-
+        vi.stubEnv('ANTHROPIC_API_KEY', undefined);
         const provider = new ClaudeCodeSDKProvider();
         const result = checkProviderApiKeys([provider]);
         expect(result.size).toBe(0);
@@ -1867,159 +1468,96 @@ describe('ClaudeCodeSDKProvider', () => {
         );
         expect(mockQuery).not.toHaveBeenCalled();
       });
-
-      it('should not report missing key when apiKeyRequired is false', () => {
-        mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-        mockProcessEnv({ CLAUDE_CODE_USE_VERTEX: undefined });
-        mockProcessEnv({ CLAUDE_CODE_USE_BEDROCK: undefined });
-
-        const provider = new ClaudeCodeSDKProvider({
-          config: { apiKeyRequired: false },
-        });
-        const result = checkProviderApiKeys([provider]);
-        expect(result.size).toBe(0);
-      });
     });
 
     describe('provider-level env overrides via loadApiProvider', () => {
-      it('should pass provider-level env through to the provider', async () => {
-        mockProcessEnv({ ANTHROPIC_API_KEY: undefined });
-        mockProcessEnv({ CLAUDE_CODE_USE_VERTEX: undefined });
-
-        const provider = new ClaudeCodeSDKProvider({
-          env: { CLAUDE_CODE_USE_VERTEX: 'true' } as EnvOverrides,
-        });
-
-        const result = checkProviderApiKeys([provider]);
-        expect(result.size).toBe(0);
-      });
-
-      // Regression for the Meta Model API recipe: a suite-level
-      // ANTHROPIC_BASE_URL (e.g. an Anthropic gateway) must not out-rank the
-      // recipe's provider-level pin — otherwise the explicitly supplied Meta
-      // credential would be sent to that gateway URL.
-      it('keeps a provider-level ANTHROPIC_BASE_URL pin ahead of suite-level env', async () => {
-        mockQuery.mockReturnValue(createMockResponse('ok'));
+      it('launches a registered provider with its Vertex override and delivers subprocess diagnostics', async () => {
+        vi.stubEnv('ANTHROPIC_API_KEY', undefined);
+        vi.stubEnv('CLAUDE_CODE_USE_VERTEX', undefined);
+        const stderr = vi.fn();
+        const env = { CLAUDE_CODE_USE_VERTEX: 'true' };
         const { loadApiProvider } = await import('../../src/providers/index');
-
-        // Expected env precedence for this regression: suite-level env < options.env < options.config.env.
-        // We intentionally set a conflicting suite-level base URL and assert the provider-level pin wins.
         const provider = await loadApiProvider('anthropic:claude-agent-sdk', {
           options: {
-            config: {
-              apiKey: 'meta-model-api-key',
-              env: createMetaGatewayEnv(),
-            },
-            env: createMetaGatewayEnv() as EnvOverrides,
+            env: env as EnvOverrides,
+            config: { ...(await installEnvironmentCli('CLAUDE_CODE_USE_VERTEX')), stderr },
           },
+        });
+        expect(checkProviderApiKeys([provider]).size).toBe(0);
+        await expect(provider.callApi('prompt')).resolves.toMatchObject({ output: env });
+        expect(stderr.mock.calls.flat().join('')).toContain('environment read');
+      });
+
+      it('keeps a provider-level ANTHROPIC_BASE_URL pin ahead of suite-level env', async () => {
+        const { loadApiProvider } = await import('../../src/providers/index');
+        const env = { ANTHROPIC_BASE_URL: 'https://api.meta.ai', ANTHROPIC_CUSTOM_HEADERS: '' };
+        const cli = await installEnvironmentCli(...Object.keys(env), 'ANTHROPIC_API_KEY');
+        const provider = await loadApiProvider('anthropic:claude-agent-sdk', {
+          options: { config: { ...cli, apiKey: 'meta-model-api-key' }, env: env as EnvOverrides },
           env: { ANTHROPIC_BASE_URL: 'https://anthropic-gateway.example' } as EnvOverrides,
         });
-        await provider.callApi('prompt');
-
-        const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-        expect(callArgs.options.env.ANTHROPIC_BASE_URL).toBe('https://api.meta.ai');
-        expect(callArgs.options.env.ANTHROPIC_CUSTOM_HEADERS).toBe('');
-        expect(callArgs.options.env.ANTHROPIC_API_KEY).toBe('meta-model-api-key');
+        const first = await provider.callApi('prompt');
+        expect(first.output).toEqual({ ...env, ANTHROPIC_API_KEY: 'meta-model-api-key' });
+        const second = await provider.callApi('prompt', promptContext({ apiKey: 'prompt-key' }));
+        expect(second.output).toEqual({ ...env, ANTHROPIC_API_KEY: 'prompt-key' });
       });
     });
 
-    describe('config.env passthrough (OTEL / subprocess env)', () => {
-      let restoreEnv: () => void;
+    describe('subprocess environment', () => {
+      const traceId = '0af7651916cd43dd8448eb211c80319c';
+      const spanId = 'b7ad6b7169203331';
+      const valid = `00-${traceId}-${spanId}-01`;
+      const malformed = `00-${traceId}`;
+      const attributes = [`promptfoo.parent_span_id=${spanId}`, `promptfoo.trace_id=${traceId}`];
+      const withParent = (traceparent: string) => ({ ...promptContext({}, 'prompt'), traceparent });
 
       beforeEach(() => {
-        restoreEnv = mockProcessEnv({ OTEL_RESOURCE_ATTRIBUTES: undefined });
+        vi.stubEnv('OTEL_RESOURCE_ATTRIBUTES', undefined);
       });
 
-      afterEach(() => {
-        restoreEnv();
-      });
-
-      it('passes file defaults below explicit subprocess environment values', async () => {
-        mockQuery.mockReturnValue(createMockResponse('ok'));
+      it('merges provider, config and file environment in priority order at dispatch', async () => {
+        const expected = {
+          ANTHROPIC_API_KEY: 'provider',
+          OTEL_SERVICE_NAME: 'explicit',
+          CLAUDE_FILE_ONLY: 'file',
+        };
+        const cli = await installEnvironmentCli(...Object.keys(expected));
         const provider = new ClaudeCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          config: { env: { PROMPTFOO_REVIEW_ENV_OVERRIDE: 'explicit' } },
+          env: { ANTHROPIC_API_KEY: 'provider' },
+          config: { ...cli, env: { ANTHROPIC_API_KEY: 'config', OTEL_SERVICE_NAME: 'explicit' } },
         });
-        await cliState.withEnvFileOverrides(
-          {
-            PROMPTFOO_REVIEW_ENV_PROBE: 'file',
-            PROMPTFOO_REVIEW_ENV_OVERRIDE: 'file',
-          },
+        const result = await cliState.withEnvFileOverrides(
+          { CLAUDE_FILE_ONLY: 'file', OTEL_SERVICE_NAME: 'file' },
           () => provider.callApi('prompt'),
         );
-        expect(mockQuery.mock.calls.at(-1)?.[0].options.env).toMatchObject({
-          PROMPTFOO_REVIEW_ENV_PROBE: 'file',
-          PROMPTFOO_REVIEW_ENV_OVERRIDE: 'explicit',
-        });
+        expect(result.output).toEqual(expected);
       });
 
-      it('preserves the previous five-level subagent nesting default', async () => {
-        mockQuery.mockReturnValue(createMockResponse('ok'));
+      function limits(depth: string, concurrent: string) {
+        return {
+          CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: depth,
+          CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: concurrent,
+        };
+      }
 
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        await provider.callApi('prompt');
-
-        const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-        expect(callArgs.options.env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH).toBe('5');
-      });
-
-      it('forwards configured subagent depth and concurrency limits', async () => {
-        mockQuery.mockReturnValue(createMockResponse('ok'));
-
+      it('overrides configured and provider env limits with explicit subagent options', async () => {
+        const env = limits('2', '80');
+        const cli = await installEnvironmentCli(...Object.keys(env));
         const provider = new ClaudeCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          config: {
-            max_subagent_spawn_depth: 8,
-            max_concurrent_subagents: 40,
-          },
+          env: { ANTHROPIC_API_KEY: 'key', ...env },
+          config: { ...cli, env: limits('3', '60') },
         });
-        await provider.callApi('prompt');
-
-        const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-        expect(callArgs.options.env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH).toBe('8');
-        expect(callArgs.options.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS).toBe('40');
+        expect((await provider.callApi('inherited')).output).toEqual(env);
+        const explicit = promptContext(
+          { max_subagent_spawn_depth: 8, max_concurrent_subagents: 40 },
+          'explicit',
+        );
+        expect((await provider.callApi('explicit', explicit)).output).toEqual(limits('8', '40'));
       });
 
-      it('lets explicit subagent limit options override config.env and provider env', async () => {
-        mockQuery.mockReturnValue(createMockResponse('ok'));
-
-        const provider = new ClaudeCodeSDKProvider({
-          env: {
-            ANTHROPIC_API_KEY: 'test-api-key',
-            CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '2',
-            CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: '80',
-          } as EnvOverrides,
-          config: {
-            max_subagent_spawn_depth: 8,
-            max_concurrent_subagents: 40,
-            env: {
-              CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '3',
-              CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: '60',
-            },
-          },
-        });
-        await provider.callApi('prompt');
-
-        const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-        expect(callArgs.options.env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH).toBe('8');
-        expect(callArgs.options.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS).toBe('40');
-      });
-
-      it('preserves environment-configured subagent limits without explicit options', async () => {
-        mockQuery.mockReturnValue(createMockResponse('ok'));
-
-        const provider = new ClaudeCodeSDKProvider({
-          env: {
-            ANTHROPIC_API_KEY: 'test-api-key',
-            CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '3',
-            CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: '60',
-          } as EnvOverrides,
-        });
-        await provider.callApi('prompt');
-
-        const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-        expect(callArgs.options.env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH).toBe('3');
-        expect(callArgs.options.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS).toBe('60');
+      it('sets explicit subagent limits with no prior environment values', async () => {
+        const { env } = await runCli({ max_subagent_spawn_depth: 4, max_concurrent_subagents: 25 });
+        expect(env).toMatchObject(limits('4', '25'));
       });
 
       it.each([
@@ -2029,45 +1567,17 @@ describe('ClaudeCodeSDKProvider', () => {
         ['max_concurrent_subagents', 0],
         ['max_concurrent_subagents', Number.POSITIVE_INFINITY],
       ])('rejects invalid %s value %s', async (option, value) => {
-        const provider = new ClaudeCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          config: { [option]: value },
-        });
-
+        const provider = makeProvider({ [option]: value });
         await expect(provider.callApi('prompt')).rejects.toThrow(
           `${option} must be a positive safe integer`,
         );
         expect(mockQuery).not.toHaveBeenCalled();
       });
 
-      it('should forward config.env entries to the SDK subprocess env', async () => {
-        mockQuery.mockReturnValue(createMockResponse('ok'));
-
-        const provider = new ClaudeCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          config: {
-            env: {
-              CLAUDE_CODE_ENABLE_TELEMETRY: '1',
-              OTEL_EXPORTER_OTLP_ENDPOINT: 'http://localhost:4318',
-              OTEL_EXPORTER_OTLP_PROTOCOL: 'http/protobuf',
-            },
-          },
-        });
-        await provider.callApi('prompt');
-
-        const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-        expect(callArgs.options.env.CLAUDE_CODE_ENABLE_TELEMETRY).toBe('1');
-        expect(callArgs.options.env.OTEL_EXPORTER_OTLP_ENDPOINT).toBe('http://localhost:4318');
-        expect(callArgs.options.env.OTEL_EXPORTER_OTLP_PROTOCOL).toBe('http/protobuf');
-      });
-
-      it('enables native model and tool tracing only when deep tracing is requested', async () => {
-        mockQuery.mockReturnValue(createMockResponse('ok'));
-
-        const provider = new ClaudeCodeSDKProvider(createTracedClaudeOptions());
-        await provider.callApi('prompt');
-
-        const env = mockQuery.mock.calls.at(-1)?.[0].options.env;
+      it('enables native tracing by request and leaves prompt and tool content private', async () => {
+        const defaults = (await runCli({})).env;
+        expect(defaults.CLAUDE_CODE_ENABLE_TELEMETRY).toBeUndefined();
+        const { env } = await runCli({ deep_tracing: true });
         expect(env).toMatchObject({
           CLAUDE_CODE_ENABLE_TELEMETRY: '1',
           CLAUDE_CODE_ENHANCED_TELEMETRY_BETA: '1',
@@ -2081,393 +1591,130 @@ describe('ClaudeCodeSDKProvider', () => {
         expect(env.OTEL_LOG_TOOL_CONTENT).toBeUndefined();
       });
 
-      it('preserves explicit collector settings when enabling native Claude traces', async () => {
-        mockQuery.mockReturnValue(createMockResponse('ok'));
-
-        const provider = new ClaudeCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          config: {
-            deep_tracing: true,
-            env: {
-              OTEL_EXPORTER_OTLP_ENDPOINT: 'https://collector.example.com',
-              OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
-              OTEL_TRACES_EXPORT_INTERVAL: '2500',
-            },
-          },
-        });
-        await provider.callApi('prompt');
-
-        expect(mockQuery.mock.calls.at(-1)?.[0].options.env).toMatchObject({
-          OTEL_EXPORTER_OTLP_ENDPOINT: 'https://collector.example.com',
-          OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
-          OTEL_TRACES_EXPORT_INTERVAL: '2500',
-        });
-      });
-
-      it('routes native Claude spans to the receiver configured for the active eval', async () => {
-        mockQuery.mockReturnValue(createMockResponse('ok'));
-
-        await cliState.withRequestTracingConfig(
-          {
-            enabled: true,
-            otlp: { http: { enabled: true, host: '127.0.0.2', port: 14318 } },
-          },
-          async () => {
-            const provider = new ClaudeCodeSDKProvider(createTracedClaudeOptions());
-            await provider.callApi('prompt');
-
-            expect(mockQuery.mock.calls.at(-1)?.[0].options.env.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(
-              'http://127.0.0.2:14318',
-            );
-          },
-        );
-      });
+      it.each([false, true])(
+        'preserves explicit collector settings with deep tracing %s',
+        async (deep_tracing) => {
+          const env = {
+            CLAUDE_CODE_ENABLE_TELEMETRY: '1',
+            OTEL_EXPORTER_OTLP_ENDPOINT: 'https://collector.example.com',
+            OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
+            OTEL_TRACES_EXPORT_INTERVAL: '2500',
+          };
+          expect((await runCli({ deep_tracing, env: { ...env } })).env).toMatchObject(env);
+        },
+      );
 
       it.each([
-        [['json'], 'http/json'],
-        [['protobuf'], 'http/protobuf'],
-        [['protobuf', 'json'], 'http/json'],
-      ])(
-        'selects an accepted protocol for receiver formats %j',
-        async (acceptFormats, protocol) => {
-          mockQuery.mockReturnValue(createMockResponse('ok'));
-
-          await cliState.withRequestTracingConfig(
+        ['::1', ['json'], 'http://[::1]:14318', 'http/json'],
+        ['127.0.0.2', ['protobuf'], 'http://127.0.0.2:14318', 'http/protobuf'],
+        ['localhost', ['protobuf', 'json'], 'http://localhost:14318', 'http/json'],
+      ] as const)(
+        'routes native spans to %s with accepted formats %j',
+        async (host, formats, endpoint, protocol) => {
+          const { env } = await cliState.withRequestTracingConfig(
             {
               enabled: true,
-              otlp: {
-                http: {
-                  enabled: true,
-                  port: 4318,
-                  acceptFormats: acceptFormats as Array<'json' | 'protobuf'>,
-                },
-              },
+              otlp: { http: { enabled: true, host, port: 14318, acceptFormats: [...formats] } },
             },
-            async () => {
-              const provider = new ClaudeCodeSDKProvider(createTracedClaudeOptions());
-              await provider.callApi('prompt');
-
-              expect(mockQuery.mock.calls.at(-1)?.[0].options.env.OTEL_EXPORTER_OTLP_PROTOCOL).toBe(
-                protocol,
-              );
-            },
+            () => runCli({ deep_tracing: true }),
           );
+          expect(env).toMatchObject({
+            OTEL_EXPORTER_OTLP_ENDPOINT: endpoint,
+            OTEL_EXPORTER_OTLP_PROTOCOL: protocol,
+          });
         },
       );
 
-      it('formats IPv6 receiver endpoints for native Claude traces', async () => {
-        mockQuery.mockReturnValue(createMockResponse('ok'));
+      it('forwards the trace ID and identifies the parent in resource attributes', async () => {
+        expect((await runCli({})).env.TRACEPARENT).toBeUndefined();
+        const { env } = await runCli({}, { traceparent: valid });
+        expect(env.TRACEPARENT?.split('-')[1]).toBe(traceId);
+        expect(env.OTEL_RESOURCE_ATTRIBUTES?.split(',').sort()).toEqual(attributes);
+      });
 
-        await cliState.withRequestTracingConfig(
-          { enabled: true, otlp: { http: { enabled: true, host: '::1', port: 14318 } } },
-          async () => {
-            const provider = new ClaudeCodeSDKProvider(createTracedClaudeOptions());
-            await provider.callApi('prompt');
-
-            expect(mockQuery.mock.calls.at(-1)?.[0].options.env.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(
-              'http://[::1]:14318',
-            );
-          },
+      it('replays a cached response under a new traceparent', async () => {
+        reply('cached');
+        const provider = makeProvider();
+        const first = await provider.callApi('prompt', withParent(valid));
+        expect(first.output).toBe('cached');
+        expect(first.cached).toBeFalsy();
+        const second = await provider.callApi(
+          'prompt',
+          withParent('00-ffffffffffffffffffffffffffffffff-b7ad6b7169203331-01'),
         );
+        expect(second).toMatchObject({ output: 'cached', cached: true });
+        expect(mockQuery).toHaveBeenCalledOnce();
       });
 
-      it('should let EnvOverrides take precedence over config.env', async () => {
-        mockQuery.mockReturnValue(createMockResponse('ok'));
-
-        const provider = new ClaudeCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'override-key' },
-          config: {
-            env: {
-              ANTHROPIC_API_KEY: 'config-key',
-              OTEL_SERVICE_NAME: 'claude-agent-sdk',
-            },
-          },
-        });
-        await provider.callApi('prompt');
-
-        const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-        expect(callArgs.options.env.ANTHROPIC_API_KEY).toBe('override-key');
-        expect(callArgs.options.env.OTEL_SERVICE_NAME).toBe('claude-agent-sdk');
-      });
-
-      it('should propagate context.traceparent to env.TRACEPARENT for subprocess parenting', async () => {
-        mockQuery.mockReturnValue(createMockResponse('ok'));
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const traceparent = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01';
-        await provider.callApi('prompt', {
-          traceparent,
-          prompt: { raw: 'prompt', label: 'prompt' },
-          vars: {},
-        } as CallApiContextParams);
-
-        const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-        // The wrapping span creates a new child span under the provided trace, so the
-        // TRACEPARENT forwarded to the SDK should share the same 32-char trace_id.
-        const forwarded: string | undefined = callArgs.options.env.TRACEPARENT;
-        expect(forwarded).toBeDefined();
-        const [, traceId] = forwarded!.split('-');
-        expect(traceId).toBe('0af7651916cd43dd8448eb211c80319c');
-      });
-
-      it('should not set TRACEPARENT when no active trace context is provided', async () => {
-        mockQuery.mockReturnValue(createMockResponse('ok'));
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        await provider.callApi('prompt');
-
-        const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-        expect(callArgs.options.env.TRACEPARENT).toBeUndefined();
-      });
-
-      it('should not bust the cache when only TRACEPARENT differs between runs', async () => {
-        const wasEnabled = isCacheEnabled();
-        enableCache();
-        try {
-          mockQuery.mockImplementation(() => createMockResponse('cached-output'));
-
-          const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-
-          const first = await provider.callApi('same prompt', {
-            traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01',
-            prompt: { raw: 'same prompt', label: 'same prompt' },
-            vars: {},
-          } as CallApiContextParams);
-          expect(first.cached).toBeFalsy();
-
-          const second = await provider.callApi('same prompt', {
-            // Different traceparent → must not affect cache key
-            traceparent: '00-ffffffffffffffffffffffffffffffff-b7ad6b7169203331-01',
-            prompt: { raw: 'same prompt', label: 'same prompt' },
-            vars: {},
-          } as CallApiContextParams);
-          expect(second.cached).toBe(true);
-        } finally {
-          await clearCache();
-          if (wasEnabled) {
-            enableCache();
-          } else {
-            disableCache();
-          }
-        }
-      });
-
-      it('injects promptfoo.trace_id and promptfoo.parent_span_id as OTEL_RESOURCE_ATTRIBUTES', async () => {
-        mockQuery.mockReturnValue(createMockResponse('ok'));
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const traceId = '0af7651916cd43dd8448eb211c80319c';
-        const spanId = 'b7ad6b7169203331';
-        await provider.callApi('prompt', {
-          traceparent: `00-${traceId}-${spanId}-01`,
-          prompt: { raw: 'prompt', label: 'prompt' },
-          vars: {},
-        } as CallApiContextParams);
-
-        const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-        expect(callArgs.options.env.OTEL_RESOURCE_ATTRIBUTES).toBe(
-          `promptfoo.trace_id=${traceId},promptfoo.parent_span_id=${spanId}`,
-        );
-      });
-
-      it('preserves a pre-existing OTEL_RESOURCE_ATTRIBUTES and trims trailing commas', async () => {
-        mockQuery.mockReturnValue(createMockResponse('ok'));
-
-        const provider = new ClaudeCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          config: {
-            env: {
-              OTEL_RESOURCE_ATTRIBUTES: 'deployment.environment=prod, service.owner=team-x,',
-            },
-          },
-        });
-        const traceId = '0af7651916cd43dd8448eb211c80319c';
-        const spanId = 'b7ad6b7169203331';
-        await provider.callApi('prompt', {
-          traceparent: `00-${traceId}-${spanId}-01`,
-          prompt: { raw: 'prompt', label: 'prompt' },
-          vars: {},
-        } as CallApiContextParams);
-
-        const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-        expect(callArgs.options.env.OTEL_RESOURCE_ATTRIBUTES).toBe(
-          `deployment.environment=prod,service.owner=team-x,promptfoo.trace_id=${traceId},promptfoo.parent_span_id=${spanId}`,
-        );
-      });
-
-      it.each([
-        {
-          label: 'valid',
-          traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01',
-          expected:
-            'service.name=host-app,promptfoo.trace_id=0af7651916cd43dd8448eb211c80319c,promptfoo.parent_span_id=b7ad6b7169203331',
-        },
-        {
-          label: 'malformed',
-          traceparent: '00-0af7651916cd43dd8448eb211c80319c',
-          expected: 'service.name=host-app',
-        },
-      ])(
-        'preserves inherited OTEL resource attributes with $label traceparent',
-        async ({ traceparent, expected }) => {
-          const restoreEnv = mockProcessEnv({ OTEL_RESOURCE_ATTRIBUTES: 'service.name=host-app' });
-          try {
-            mockQuery.mockReturnValue(createMockResponse('ok'));
-            const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-
-            await provider.callApi('prompt', {
-              traceparent,
-              prompt: { raw: 'prompt', label: 'prompt' },
-              vars: {},
-            } as CallApiContextParams);
-
-            expect(mockQuery.mock.calls.at(-1)?.[0].options.env.OTEL_RESOURCE_ATTRIBUTES).toBe(
-              expected,
-            );
-          } finally {
-            restoreEnv();
-          }
-        },
-      );
-
-      it('overrides a user-provided promptfoo.trace_id rather than duplicating it', async () => {
-        mockQuery.mockReturnValue(createMockResponse('ok'));
-
-        const provider = new ClaudeCodeSDKProvider({
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          config: {
+      it('replaces stale parent identifiers and trims configured resource attributes', async () => {
+        const { env } = await runCli(
+          {
             env: {
               OTEL_RESOURCE_ATTRIBUTES:
-                'promptfoo.trace_id=stale,promptfoo.parent_span_id=stale,other.key=keep',
+                'promptfoo.trace_id=stale, other.key=keep, promptfoo.parent_span_id=stale,',
             },
           },
-        });
-        const traceId = '0af7651916cd43dd8448eb211c80319c';
-        const spanId = 'b7ad6b7169203331';
-        await provider.callApi('prompt', {
-          traceparent: `00-${traceId}-${spanId}-01`,
-          prompt: { raw: 'prompt', label: 'prompt' },
-          vars: {},
-        } as CallApiContextParams);
-
-        const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-        const attrs = callArgs.options.env.OTEL_RESOURCE_ATTRIBUTES as string;
-        // User's `other.key` is kept; the stale promptfoo.* kvs are stripped;
-        // the fresh values land at the end so last-wins semantics in OTEL
-        // parsers pick ours even for parsers that don't dedupe.
-        expect(attrs).toBe(
-          `other.key=keep,promptfoo.trace_id=${traceId},promptfoo.parent_span_id=${spanId}`,
+          { traceparent: valid },
         );
-        expect(attrs.match(/promptfoo\.trace_id=/g)?.length).toBe(1);
+        expect(env.OTEL_RESOURCE_ATTRIBUTES?.split(',').sort()).toEqual([
+          'other.key=keep',
+          ...attributes,
+        ]);
       });
 
-      it('skips OTEL_RESOURCE_ATTRIBUTES entirely when traceparent is malformed', async () => {
-        mockQuery.mockReturnValue(createMockResponse('ok'));
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        await provider.callApi('prompt', {
-          // Missing the span_id segment.
-          traceparent: '00-0af7651916cd43dd8448eb211c80319c',
-          prompt: { raw: 'prompt', label: 'prompt' },
-          vars: {},
-        } as CallApiContextParams);
-
-        const callArgs = mockQuery.mock.calls.at(-1)?.[0];
-        expect(callArgs.options.env.OTEL_RESOURCE_ATTRIBUTES).toBeUndefined();
+      it('preserves inherited attributes and adds only valid parent identifiers', async () => {
+        expect(
+          (await runCli({}, { traceparent: malformed })).env.OTEL_RESOURCE_ATTRIBUTES,
+        ).toBeUndefined();
+        vi.stubEnv('OTEL_RESOURCE_ATTRIBUTES', 'service.name=host-app');
+        const { env } = await runCli({}, { traceparent: valid });
+        expect(env.OTEL_RESOURCE_ATTRIBUTES?.split(',').sort()).toEqual([
+          ...attributes,
+          'service.name=host-app',
+        ]);
+        expect((await runCli({}, { traceparent: malformed })).env.OTEL_RESOURCE_ATTRIBUTES).toBe(
+          'service.name=host-app',
+        );
       });
     });
 
     describe('working directory management', () => {
-      it('should create temp directory when no working_dir specified', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
+      it.each([
+        ['success', { output: 'ok' }],
+        ['failure', { error: expect.stringContaining('SDK failed') }],
+        ['abort', { error: 'Claude Agent SDK call aborted' }],
+      ] as const)('removes the temporary workspace after SDK %s', async (outcome, expected) => {
+        const controller = new AbortController();
+        mockQuery.mockImplementation(async ({ options }) => {
+          await fs.writeFile(path.join(options.cwd, 'output.txt'), 'output');
+          if (outcome === 'failure') {
+            throw new Error('SDK failed');
+          }
+          if (outcome === 'abort') {
+            controller.abort(new Error('cancelled'));
+            options.abortController.signal.throwIfAborted();
+          }
+          return createMockQuery(success('ok'));
+        });
 
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        await provider.callApi('Test prompt');
+        const result = await makeProvider().callApi('Test prompt', undefined, {
+          abortSignal: controller.signal,
+        });
+        expect(result).toMatchObject(expected);
+        expect(existsSync(mockQuery.mock.lastCall![0].options.cwd)).toBe(false);
+      });
 
-        expect(tempDirSpy).toHaveBeenCalledWith(
-          expect.stringContaining('promptfoo-claude-agent-sdk-'),
+      it('rejects missing and non-directory workspaces before SDK dispatch', async () => {
+        const file = path.join(createWorkspace(), 'file');
+        const provider = makeProvider({ working_dir: file });
+        await expect(provider.callApi('prompt')).rejects.toThrow(
+          `Working dir ${file} does not exist`,
         );
-        expect(rmSyncSpy).toHaveBeenCalledWith('/tmp/test-temp-dir', {
-          recursive: true,
-          force: true,
-        });
-      });
-
-      it('should use custom working_dir when provided', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-
-        const provider = new ClaudeCodeSDKProvider(createWorkingDirectoryOptions('/custom/dir'));
-        await provider.callApi('Test prompt');
-
-        expect(statSyncSpy).toHaveBeenCalledWith('/custom/dir');
-        expect(tempDirSpy).not.toHaveBeenCalled();
-        expect(mockQuery).toHaveBeenCalledWith({
-          prompt: 'Test prompt',
-          options: expect.objectContaining({
-            cwd: '/custom/dir',
-          }),
-        });
-        expect(rmSyncSpy).not.toHaveBeenCalled();
-      });
-
-      it('should resolve working_dir relative paths from the cliState.basePath', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-
-        const provider = new ClaudeCodeSDKProvider({
-          config: { working_dir: './workspace' },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        await provider.callApi('Test prompt');
-
-        expect(statSyncSpy).toHaveBeenCalledWith(path.resolve(testBasePath, 'workspace'));
-        expect(mockQuery).toHaveBeenCalledWith({
-          prompt: 'Test prompt',
-          options: expect.objectContaining({
-            cwd: path.resolve(testBasePath, 'workspace'),
-          }),
-        });
-      });
-
-      it('should error when working_dir does not exist', async () => {
-        statSyncSpy.mockImplementation(function () {
-          throw new Error('ENOENT: no such file or directory');
-        });
-
-        const provider = new ClaudeCodeSDKProvider({
-          config: { working_dir: '/nonexistent/dir' },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await expect(provider.callApi('Test prompt')).rejects.toThrow(
-          /Working dir \/nonexistent\/dir does not exist/,
+        await fs.writeFile(file, '');
+        await expect(provider.callApi('prompt')).rejects.toThrow(
+          `Working dir ${file} is not a directory`,
         );
-      });
-
-      it('should error when working_dir is not a directory', async () => {
-        statSyncSpy.mockReturnValue({
-          isDirectory: () => false,
-        } as fs.Stats);
-
-        const provider = new ClaudeCodeSDKProvider({
-          config: { working_dir: '/path/to/file.txt' },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        await expect(provider.callApi('Test prompt')).rejects.toThrow(
-          'Working dir /path/to/file.txt is not a directory',
-        );
-      });
-
-      it('should cleanup temp dir even on error', async () => {
-        mockQuery.mockRejectedValue(new Error('API error'));
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        await provider.callApi('Test prompt');
-
-        expect(rmSyncSpy).toHaveBeenCalledWith('/tmp/test-temp-dir', {
-          recursive: true,
-          force: true,
-        });
+        expect(mockQuery).not.toHaveBeenCalled();
       });
     });
 
@@ -2490,7 +1737,7 @@ describe('ClaudeCodeSDKProvider', () => {
       it('should use read-only tools by default when working directory is provided', async () => {
         mockQuery.mockReturnValue(createMockResponse('Response'));
 
-        const provider = new ClaudeCodeSDKProvider(createWorkingDirectoryOptions('./test-dir'));
+        const provider = makeProvider({ working_dir: createWorkspace() });
         await provider.callApi('Test prompt');
 
         expect(mockQuery).toHaveBeenCalledWith({
@@ -2505,7 +1752,7 @@ describe('ClaudeCodeSDKProvider', () => {
       it('preserves task and todo tools when all tools are allowed', async () => {
         mockQuery.mockReturnValue(createMockResponse('Response'));
 
-        const provider = new ClaudeCodeSDKProvider(createAllToolsOptions());
+        const provider = makeProvider({ allow_all_tools: true });
         await provider.callApi('Test prompt');
 
         const callArgs = mockQuery.mock.calls.at(-1)?.[0];
@@ -2533,7 +1780,7 @@ describe('ClaudeCodeSDKProvider', () => {
       it('does not enable task tools for restricted tool configurations', async () => {
         mockQuery.mockReturnValue(createMockResponse('Response'));
 
-        const provider = new ClaudeCodeSDKProvider(createWorkingDirectoryOptions('./test-dir'));
+        const provider = makeProvider({ working_dir: createWorkspace() });
         await provider.callApi('Test prompt');
 
         const callArgs = mockQuery.mock.calls.at(-1)?.[0];
@@ -2545,7 +1792,7 @@ describe('ClaudeCodeSDKProvider', () => {
         mockQuery.mockReturnValue(createMockResponse('Response'));
 
         // Test default allowed tools with working directory
-        const provider1 = new ClaudeCodeSDKProvider(createWorkingDirectoryOptions('./test-dir'));
+        const provider1 = makeProvider({ working_dir: createWorkspace() });
         await provider1.callApi('Test prompt');
 
         expect(mockQuery).toHaveBeenCalledWith({
@@ -2575,7 +1822,7 @@ describe('ClaudeCodeSDKProvider', () => {
         mockQuery.mockClear();
         const provider3 = new ClaudeCodeSDKProvider({
           config: {
-            working_dir: './test-dir',
+            working_dir: createWorkspace(),
             append_allowed_tools: ['Write', 'Read'], // Read is duplicate
           },
           env: { ANTHROPIC_API_KEY: 'test-api-key' },
@@ -2624,7 +1871,7 @@ describe('ClaudeCodeSDKProvider', () => {
 
       it('uses the Claude Code preset as the availability set for allow_all_tools', async () => {
         mockQuery.mockReturnValue(createMockResponse('Response'));
-        const provider = new ClaudeCodeSDKProvider(createAllToolsOptions());
+        const provider = makeProvider({ allow_all_tools: true });
 
         await provider.callApi('Test prompt');
 
@@ -2664,7 +1911,7 @@ describe('ClaudeCodeSDKProvider', () => {
       it('adds feature tools alongside derived read-only availability', async () => {
         mockQuery.mockReturnValue(createMockResponse('Response'));
         const provider = new ClaudeCodeSDKProvider({
-          config: { working_dir: './test-dir', skills: ['code-review'] },
+          config: { working_dir: createWorkspace(), skills: ['code-review'] },
           env: { ANTHROPIC_API_KEY: 'test-api-key' },
         });
 
@@ -2900,251 +2147,168 @@ describe('ClaudeCodeSDKProvider', () => {
       });
     });
 
-    describe('config merging', () => {
-      it('should merge provider and prompt configs', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-
-        const provider = new ClaudeCodeSDKProvider({
-          config: {
-            max_turns: 5,
-            model: 'claude-3-5-sonnet-20241022',
-          },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        const context: CallApiContextParams = {
-          prompt: {
-            raw: 'Test prompt',
-            label: 'test',
-            config: {
-              max_thinking_tokens: 1000,
-              permission_mode: 'plan',
-            },
-          },
-          vars: {},
-        };
-
-        await provider.callApi('Test prompt', context);
-
-        expect(mockQuery).toHaveBeenCalledWith({
-          prompt: 'Test prompt',
-          options: expect.objectContaining({
-            maxTurns: 5,
-            model: 'claude-3-5-sonnet-20241022',
-            maxThinkingTokens: 1000,
-            permissionMode: 'plan',
-          }),
-        });
+    it('sends named and legacy MCP servers from both selectors to the CLI', async () => {
+      const search = {
+        command: 'node',
+        args: ['search.js'],
+        env: { INDEX: 'local', MODE: 'command', LOG: 'debug' },
+      };
+      const url = 'https://mcp.example.com/v1?token=abc';
+      const servers = [
+        { command: 'npx', args: ['-y', 'some-server'] },
+        { url, command: 'ignored', auth: { type: 'none' as const } },
+        { path: 'server.js' },
+        { name: '', command: 'named-empty' },
+        { name: 'python', path: 'server.py', env: { MODE: 'script' } },
+      ];
+      const original = structuredClone(servers);
+      const { flags } = await runCli({
+        mcp: { server: { name: 'search', ...search }, servers, exclude_tools: [] },
       });
-
-      it('should prioritize prompt config over provider config', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-
-        const provider = new ClaudeCodeSDKProvider({
-          config: { max_turns: 5 },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-
-        const context: CallApiContextParams = {
-          prompt: {
-            raw: 'Test prompt',
-            label: 'test',
-            config: { max_turns: 10 },
-          },
-          vars: {},
-        };
-
-        await provider.callApi('Test prompt', context);
-
-        expect(mockQuery).toHaveBeenCalledWith({
-          prompt: 'Test prompt',
-          options: expect.objectContaining({
-            maxTurns: 10,
-          }),
-        });
+      expect(servers).toEqual(original);
+      expect(flags).toMatchObject({ 'strict-mcp-config': true });
+      expect(JSON.parse(String(flags['mcp-config'])).mcpServers).toEqual({
+        search: { type: 'stdio', ...search },
+        npx: { type: 'stdio', command: 'npx', args: ['-y', 'some-server'] },
+        [url]: { type: 'http', url, headers: {} },
+        default: { type: 'stdio', command: process.execPath, args: ['server.js'] },
+        '': { type: 'stdio', command: 'named-empty', args: [] },
+        python: {
+          type: 'stdio',
+          command: process.platform === 'win32' ? 'python' : 'python3',
+          args: ['server.py'],
+          env: { MODE: 'script' },
+        },
       });
     });
 
-    describe('MCP configuration', () => {
-      it('should transform MCP config', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-        mockTransformMCPConfigToClaudeCode.mockResolvedValue({
-          'test-server': {
-            command: 'test-command',
-            args: ['arg1'],
-          },
-        });
-
-        const provider = new ClaudeCodeSDKProvider({
-          config: {
-            mcp: {
-              enabled: true,
-              server: {
-                name: 'test-server',
-                command: 'test-command',
-                args: ['arg1'],
-              },
-            },
-          },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        await provider.callApi('Test prompt');
-
-        expect(mockTransformMCPConfigToClaudeCode).toHaveBeenCalledWith({
-          enabled: true,
-          server: {
-            name: 'test-server',
-            command: 'test-command',
-            args: ['arg1'],
-          },
-        });
-
-        expect(mockQuery).toHaveBeenCalledWith({
-          prompt: 'Test prompt',
-          options: expect.objectContaining({
-            mcpServers: {
-              'test-server': {
-                command: 'test-command',
-                args: ['arg1'],
-              },
-            },
-            strictMcpConfig: true,
-          }),
-        });
+    it('omits disabled MCP servers even if their names collide and strict config is off', async () => {
+      const { flags } = await runCli({
+        mcp: {
+          enabled: false,
+          server: { name: 'disabled', command: 'npx', args: ['disabled-server'] },
+          servers: [{ name: 'disabled', command: 'other-server' }],
+        },
+        strict_mcp_config: false,
       });
+      expect(flags).not.toHaveProperty('strict-mcp-config');
+      expect(flags).not.toHaveProperty('mcp-config');
+    });
 
-      it('should transform MCP config with env', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-        mockTransformMCPConfigToClaudeCode.mockResolvedValue({
-          'test-server': {
-            type: 'stdio',
-            command: 'test-command',
-            args: ['arg1'],
-            env: { CUSTOM_VAR: 'custom_value' },
-          },
-        });
-
-        const provider = new ClaudeCodeSDKProvider({
-          config: {
-            mcp: {
-              enabled: true,
-              server: {
-                name: 'test-server',
-                command: 'test-command',
-                args: ['arg1'],
-                env: { CUSTOM_VAR: 'custom_value' },
-              },
-            },
-          },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        await provider.callApi('Test prompt');
-
-        expect(mockTransformMCPConfigToClaudeCode).toHaveBeenCalledWith({
-          enabled: true,
-          server: {
-            name: 'test-server',
-            command: 'test-command',
-            args: ['arg1'],
-            env: { CUSTOM_VAR: 'custom_value' },
-          },
-        });
-
-        expect(mockQuery).toHaveBeenCalledWith({
-          prompt: 'Test prompt',
-          options: expect.objectContaining({
-            mcpServers: {
-              'test-server': {
-                type: 'stdio',
-                command: 'test-command',
-                args: ['arg1'],
-                env: { CUSTOM_VAR: 'custom_value' },
-              },
-            },
-            strictMcpConfig: true,
-          }),
-        });
+    it('keeps distinct case, hyphen and prototype-property names in the CLI config', async () => {
+      const names = ['tools-local', 'tools_local', 'Tools-local', 'constructor', 'toString'];
+      const { flags } = await runCli({
+        mcp: { servers: names.map((name) => ({ name, command: 'mcp-server' })) },
       });
+      const servers = JSON.parse(String(flags['mcp-config'])).mcpServers;
+      expect(Object.keys(servers)).toHaveLength(names.length);
+      for (const name of names) {
+        expect(servers[name]).toEqual({ type: 'stdio', command: 'mcp-server', args: [] });
+      }
+    });
 
-      it('should handle strict_mcp_config false', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
+    it('validates the complete server list before OAuth and supplies discovered credentials to the CLI', async () => {
+      const { origin, requests } = await receiveHttp(({ url }, res) => {
+        res.setHeader('content-type', 'application/json');
+        res.end(
+          JSON.stringify(
+            url === '/token'
+              ? { access_token: 'fixture-token', expires_in: 3600 }
+              : { token_endpoint: origin + '/token' },
+          ),
+        );
+      });
+      const url = origin + '/mcp/';
+      const auth = {
+        type: 'oauth' as const,
+        clientId: 'fixture-client',
+        clientSecret: 'fixture-secret',
+      };
+      const remote = {
+        name: 'remote',
+        url,
+        auth,
+        headers: { Authorization: 'stale', 'X-Tenant': 'books' },
+      };
+      const duplicate = {
+        ...remote,
+        url: origin + '/other',
+        auth: { ...auth, tokenUrl: origin + '/token' },
+      };
+      await expect(
+        makeProvider({ mcp: { servers: [remote, duplicate] } }).callApi('duplicate'),
+      ).rejects.toThrow(/MCP servers.*unique/);
+      const invalid = { url, auth: { type: 'api_key' } } as const;
+      await expect(
+        // @ts-expect-error Exercise raw configuration missing both API key fields.
+        makeProvider({ mcp: { servers: [remote, invalid] } }).callApi('invalid'),
+      ).rejects.toThrow('api_key auth requires value or api_key');
+      expect(requests).toEqual([]);
 
-        const provider = new ClaudeCodeSDKProvider({
-          config: { strict_mcp_config: false },
-          env: { ANTHROPIC_API_KEY: 'test-api-key' },
-        });
-        await provider.callApi('Test prompt');
-
-        expect(mockQuery).toHaveBeenCalledWith({
-          prompt: 'Test prompt',
-          options: expect.objectContaining({
-            strictMcpConfig: false,
-          }),
-        });
+      const legacy = {
+        name: 'legacy',
+        url,
+        auth: { type: 'api_key' as const, value: '', api_key: 'legacy-key' },
+      };
+      const { flags } = await runCli({ mcp: { servers: [remote, legacy] } });
+      expect(requests.map((r) => [r.method, r.url])).toEqual([
+        ['GET', '/mcp/.well-known/oauth-authorization-server'],
+        ['POST', '/token'],
+      ]);
+      expect(Object.fromEntries(new URLSearchParams(requests[1].body.toString()))).toEqual({
+        grant_type: 'client_credentials',
+        client_id: 'fixture-client',
+        client_secret: 'fixture-secret',
+      });
+      expect(JSON.parse(String(flags['mcp-config'])).mcpServers).toEqual({
+        remote: {
+          type: 'http',
+          url,
+          headers: { Authorization: 'Bearer fixture-token', 'X-Tenant': 'books' },
+        },
+        legacy: { type: 'http', url, headers: { 'X-API-Key': 'legacy-key' } },
       });
     });
 
     describe('abort signal', () => {
-      it('should reject an aborted request instead of returning a cached response', async () => {
-        mockQuery.mockImplementation(() => createMockResponse('Cached response'));
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        await provider.callApi('Cached abort prompt');
-
-        const abortController = new AbortController();
-        abortController.abort();
-
-        const result = await provider.callApi('Cached abort prompt', undefined, {
-          abortSignal: abortController.signal,
+      it('stops before allocating a directory on cancellation before or during a cache hit', async () => {
+        reply('cached response');
+        const provider = makeProvider();
+        await provider.callApi('warm');
+        await expect(provider.callApi('warm')).resolves.toMatchObject({
+          output: 'cached response',
+          cached: true,
         });
-
-        expect(result.error).toBe('Claude Agent SDK call aborted before it started');
-        expect(result.output).toBeUndefined();
-        expect(mockQuery).toHaveBeenCalledTimes(1);
-      });
-
-      it('should reject a cached response when cancellation occurs during its lookup', async () => {
-        const abortController = new AbortController();
+        const allocate = vi.spyOn(fs, 'mkdtemp');
+        const controller = new AbortController();
+        const check = async (prompt: string, abortSignal: AbortSignal) => {
+          const result = await provider.callApi(prompt, undefined, { abortSignal });
+          expect(result.error).toBe('Claude Agent SDK call aborted before it started');
+          expect(result.output).toBeUndefined();
+        };
+        await check('warm', AbortSignal.abort());
+        await check('cold', AbortSignal.abort());
         const cache = await getCache();
-        vi.spyOn(cache, 'get').mockImplementation(async function () {
-          abortController.abort();
-          return JSON.stringify({ output: 'Cached response' });
+        const get = cache.get.bind(cache);
+        vi.spyOn(cache, 'get').mockImplementationOnce(async (key) => {
+          const hit = await get(key);
+          controller.abort();
+          return hit;
         });
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Cancellation during cache lookup', undefined, {
-          abortSignal: abortController.signal,
-        });
-
-        expect(result.error).toBe('Claude Agent SDK call aborted before it started');
-        expect(result.output).toBeUndefined();
-        expect(tempDirSpy).not.toHaveBeenCalled();
-        expect(mockQuery).not.toHaveBeenCalled();
-      });
-
-      it('should not create a temporary directory for an already-aborted request', async () => {
-        const abortController = new AbortController();
-        abortController.abort();
-
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-        const result = await provider.callApi('Abort before temporary directory', undefined, {
-          abortSignal: abortController.signal,
-        });
-
-        expect(result.error).toBe('Claude Agent SDK call aborted before it started');
-        expect(tempDirSpy).not.toHaveBeenCalled();
-        expect(rmSyncSpy).not.toHaveBeenCalled();
-        expect(mockQuery).not.toHaveBeenCalled();
+        await check('warm', controller.signal);
+        expect(allocate).not.toHaveBeenCalled();
+        expect(mockQuery).toHaveBeenCalledOnce();
       });
 
       it('should clean up the temporary directory when cancellation occurs during creation', async () => {
         const abortController = new AbortController();
-        tempDirSpy.mockImplementation(() => {
+        const tempDir = createWorkspace();
+        const createDir = vi.spyOn(fs, 'mkdtemp').mockImplementationOnce(async () => {
           abortController.abort();
-          return '/tmp/test-temp-dir';
+          return tempDir;
         });
 
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
+        const provider = makeProvider();
         const result = await provider.callApi(
           'Abort during temporary directory creation',
           undefined,
@@ -3154,59 +2318,18 @@ describe('ClaudeCodeSDKProvider', () => {
         );
 
         expect(result.error).toBe('Claude Agent SDK call aborted before it started');
-        expect(rmSyncSpy).toHaveBeenCalledWith('/tmp/test-temp-dir', {
-          recursive: true,
-          force: true,
-        });
+        expect(createDir).toHaveBeenCalledOnce();
+        expect(existsSync(tempDir)).toBe(false);
         expect(mockQuery).not.toHaveBeenCalled();
       });
 
-      it('should handle abort signal scenarios', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
+      it('maps SDK AbortError to an aborted response', async () => {
+        const warn = vi.spyOn(logger, 'warn');
+        mockQuery.mockRejectedValue(new DOMException('cancelled', 'AbortError'));
 
-        const provider = new ClaudeCodeSDKProvider(createAnthropicEnvOptions());
-
-        // Test normal abort signal propagation - use unique prompt
-        const abortController1 = new AbortController();
-        const result1 = await provider.callApi('Abort test prompt 1', undefined, {
-          abortSignal: abortController1.signal,
-        });
-
-        expect(mockQuery).toHaveBeenCalledWith({
-          prompt: 'Abort test prompt 1',
-          options: expect.objectContaining({
-            abortController: expect.any(AbortController),
-          }),
-        });
-
-        expect(result1.output).toBe('Response');
-
-        // Test pre-aborted signal
-        mockQuery.mockClear();
-        const abortController2 = new AbortController();
-        abortController2.abort();
-
-        const result2 = await provider.callApi('Abort test prompt 2', undefined, {
-          abortSignal: abortController2.signal,
-        });
-
-        expect(result2.error).toBe('Claude Agent SDK call aborted before it started');
-        expect(mockQuery).not.toHaveBeenCalled();
-
-        // Test abort during execution
-        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(function () {});
-        const abortError = new Error('AbortError');
-        abortError.name = 'AbortError';
-        mockQuery.mockRejectedValue(abortError);
-
-        const result3 = await provider.callApi('Abort test prompt 3', undefined, {
-          abortSignal: new AbortController().signal,
-        });
-
-        expect(result3.error).toBe('Claude Agent SDK call aborted');
-        expect(warnSpy).toHaveBeenCalledWith('Claude Agent SDK call aborted');
-
-        warnSpy.mockRestore();
+        const result = await makeProvider().callApi('prompt');
+        expect(result.error).toBe('Claude Agent SDK call aborted');
+        expect(warn).toHaveBeenCalledWith('Claude Agent SDK call aborted');
       });
     });
 
@@ -5067,32 +4190,15 @@ describe('ClaudeCodeSDKProvider', () => {
           });
         });
 
-        it('with managed_settings configuration', async () => {
-          vi.mocked(getPackageVersion).mockReturnValue('0.3.309');
-          mockQuery.mockReturnValue(createMockResponse('Response'));
-
-          const provider = new ClaudeCodeSDKProvider({
-            config: {
-              managed_settings: {
-                disableAllHooks: true,
-                allowedHttpHookUrls: [],
-                sandbox: { network: { allowManagedDomainsOnly: true } },
-              },
-            },
-            env: { ANTHROPIC_API_KEY: 'test-api-key' },
-          });
-          await provider.callApi('Test prompt');
-
-          expect(mockQuery).toHaveBeenCalledWith({
-            prompt: 'Test prompt',
-            options: expect.objectContaining({
-              managedSettings: {
-                disableAllHooks: true,
-                allowedHttpHookUrls: [],
-                sandbox: { network: { allowManagedDomainsOnly: true } },
-              },
-            }),
-          });
+        it('forwards managed settings on an SDK that enforces hook policy', async () => {
+          await installSdk('0.3.309');
+          const settings = {
+            disableAllHooks: true,
+            allowedHttpHookUrls: [],
+            sandbox: { network: { allowManagedDomainsOnly: true } },
+          };
+          const { flags } = await runCli({ managed_settings: structuredClone(settings) });
+          expect(JSON.parse(String(flags['managed-settings']))).toEqual(settings);
         });
 
         it('with plan_mode_instructions configuration', async () => {
@@ -5603,76 +4709,26 @@ describe('ClaudeCodeSDKProvider', () => {
         expect(mockQuery).toHaveBeenCalledTimes(2); // Still only 2 calls total
       });
 
-      it('should handle working directory fingerprinting', async () => {
-        mockQuery.mockReturnValue(createMockResponse('Response'));
-
-        // Mock filesystem for working directory fingerprinting
-        const readdirSyncSpy = vi.spyOn(fs, 'readdirSync');
-        readdirSyncSpy.mockReturnValue([
-          { name: 'file1.txt', isFile: () => true, isDirectory: () => false },
-          { name: 'file2.txt', isFile: () => true, isDirectory: () => false },
-        ] as any);
-
-        const originalStatSync = statSyncSpy.getMockImplementation();
-        statSyncSpy.mockImplementation(function (path: any) {
-          if (path === '/custom/dir') {
-            return {
-              isDirectory: () => true,
-              mtimeMs: 1234567890,
-            } as fs.Stats;
-          }
-          if (path.includes('file1.txt') || path.includes('file2.txt')) {
-            return {
-              isFile: () => true,
-              mtimeMs: 1234567890,
-            } as fs.Stats;
-          }
-          return originalStatSync?.(path) ?? ({} as fs.Stats);
+      it('invalidates the cached response after a workspace file changes', async () => {
+        const cwd = createWorkspace();
+        const file = path.join(cwd, 'data.txt');
+        await fs.writeFile(file, 'before');
+        await fs.utimes(file, 100, 100);
+        mockQuery.mockImplementation(async ({ options }) => {
+          return createMockQuery(
+            success(await fs.readFile(path.join(options.cwd, 'data.txt'), 'utf8')),
+          );
         });
 
-        const provider = new ClaudeCodeSDKProvider(createWorkingDirectoryOptions('/custom/dir'));
-
-        // First call with working directory
-        await provider.callApi('Test prompt');
-        expect(mockQuery).toHaveBeenCalledTimes(1);
-
-        // Second call with same working directory - should use cache
-        await provider.callApi('Test prompt');
-        expect(mockQuery).toHaveBeenCalledTimes(1);
-
-        // Simulate file change by updating mtime
-        statSyncSpy.mockImplementation(function (path: any) {
-          if (path === '/custom/dir') {
-            return {
-              isDirectory: () => true,
-              mtimeMs: 1234567890,
-            } as fs.Stats;
-          }
-          if (path.includes('file1.txt')) {
-            return {
-              isFile: () => true,
-              mtimeMs: 9999999999, // Changed mtime
-            } as fs.Stats;
-          }
-          if (path.includes('file2.txt')) {
-            return {
-              isFile: () => true,
-              mtimeMs: 1234567890,
-            } as fs.Stats;
-          }
-          return originalStatSync?.(path) ?? ({} as fs.Stats);
+        const provider = makeProvider({ working_dir: cwd });
+        await expect(provider.callApi('Read data.txt')).resolves.toMatchObject({
+          output: 'before',
         });
-
-        // Clear cache to simulate new provider instance
-        await clearCache();
-
-        const provider2 = new ClaudeCodeSDKProvider(createWorkingDirectoryOptions('/custom/dir'));
-
-        // Third call with changed file - should NOT use cache
-        await provider2.callApi('Test prompt');
+        await expect(provider.callApi('Read data.txt')).resolves.toMatchObject({ cached: true });
+        await fs.writeFile(file, 'after');
+        await fs.utimes(file, 200, 200);
+        await expect(provider.callApi('Read data.txt')).resolves.toMatchObject({ output: 'after' });
         expect(mockQuery).toHaveBeenCalledTimes(2);
-
-        readdirSyncSpy.mockRestore();
       });
 
       it('should handle cache disabled globally', async () => {
@@ -6074,7 +5130,13 @@ describe('ClaudeCodeSDKProvider', () => {
 
       function callWithLocalTraceReceiver(parent?: string) {
         cliState.setActiveOtlpReceiver(createOtlpOptions());
-        const provider = new ClaudeCodeSDKProvider(createTracedClaudeOptions());
+        const provider = makeProvider({
+          deep_tracing: true,
+          env: {
+            OTEL_TRACES_EXPORT_INTERVAL: '1',
+            OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: '1',
+          },
+        });
         return cliState.withRequestTracingConfig(
           { enabled: true, otlp: { http: { enabled: true, port: 4318 } } },
           () =>
@@ -6222,33 +5284,24 @@ describe('ClaudeCodeSDKProvider', () => {
       ])(
         'preserves missing-result evidence without duplicates (completed: $toolCompleted, native: $nativeSpansArrived)',
         async ({ toolCompleted, nativeSpansArrived }) => {
-          vi.useFakeTimers();
-          try {
-            const { emittedSpans } = installTracerSpy();
-            const getTrace = mockStoredSpans(nativeSpansArrived ? [nativeChildSpan] : []);
-            mockQuery.mockReturnValue(
-              createMockQuery([
-                readToolTurn,
-                ...(toolCompleted ? [createReadToolResultMessage()] : []),
-              ]),
-            );
-            const resultPromise = callWithLocalTraceReceiver(traceparent);
-            await vi.runAllTimersAsync();
-            const result = await resultPromise;
+          const { emittedSpans } = installTracerSpy();
+          const getTrace = mockStoredSpans(nativeSpansArrived ? [nativeChildSpan] : []);
+          mockQuery.mockReturnValue(
+            createMockQuery([
+              readToolTurn,
+              ...(toolCompleted ? [createReadToolResultMessage()] : []),
+            ]),
+          );
+          const result = await callWithLocalTraceReceiver(traceparent);
 
-            expect(result.error).toBe("Claude Agent SDK call didn't return a result");
-            expect(emittedSpans.map((span) => span.name)).toEqual(
-              nativeSpansArrived ? [] : ['gen_ai.turn 1', 'tool Read'],
-            );
-            if (!nativeSpansArrived) {
-              expect(emittedSpans[1].attrs['tool.incomplete']).toBe(
-                toolCompleted ? undefined : true,
-              );
-            }
-            expect(getTrace).toHaveBeenCalled();
-          } finally {
-            vi.useRealTimers();
+          expect(result.error).toBe("Claude Agent SDK call didn't return a result");
+          expect(emittedSpans.map((span) => span.name)).toEqual(
+            nativeSpansArrived ? [] : ['gen_ai.turn 1', 'tool Read'],
+          );
+          if (!nativeSpansArrived) {
+            expect(emittedSpans[1].attrs['tool.incomplete']).toBe(toolCompleted ? undefined : true);
           }
+          expect(getTrace).toHaveBeenCalled();
         },
       );
 
