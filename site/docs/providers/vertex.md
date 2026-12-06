@@ -189,7 +189,7 @@ The `claude-mythos-5`, `claude-mythos-5-1`, and `claude-mythos-5-2` IDs require 
 
 **Claude Haiku 5.5:**
 
-- `vertex:claude-haiku-5-5` - Claude Haiku 5.5, with a 1M-token context window. Prompts of up to 100K tokens, cache reads and writes included, are priced at $0.10 / $0.50 per million input / output tokens, and longer prompts at $0.50 / $2.50 for the whole request. Thinking is on by default and can be disabled only at `effort` `high` or below. When `effort` is unset, the API uses `medium`.
+- `vertex:claude-haiku-5-5` - Claude Haiku 5.5, with a 1M-token context window. Promptfoo estimates its cost at Anthropic's rates: $0.10 / $0.50 per million input / output tokens, or $0.50 / $2.50 for the whole request when the prompt, cache reads and writes included, is over 100K tokens. Thinking is on by default and can be disabled only at `effort` `high` or below. When `effort` is unset, the API uses `medium`.
 
 **Claude Sonnet 5:**
 

@@ -734,9 +734,10 @@ providers:
 ### Claude Haiku 5.5 notes
 
 [Haiku 5.5](https://platform.claude.com/docs/en/models/haiku-5-5/overview) uses adaptive
-thinking by default and accepts forced tool calls. Promptfoo omits sampling parameters and converts manual thinking
+thinking by default. Promptfoo omits sampling parameters and converts manual thinking
 budgets to adaptive thinking. Set `thinking: { type: disabled }` with `effort: high`
 or lower to disable thinking; at `xhigh` or `max`, promptfoo omits that setting.
+Unlike Opus 5.5 and Sonnet 5.5, it accepts forced `tool_choice`.
 
 Pricing depends on total input, including cache reads and writes: up to **100,000**
 input tokens costs **$0.10/$0.50 per million input/output tokens**; above that threshold,
@@ -811,7 +812,6 @@ Opus 4.8 uses the same sampling and thinking settings as Opus 4.7:
 - **Sampling controls are managed for you.** Like Opus 4.7, Opus 4.8 samples adaptively and rejects `temperature`, `top_p`, and `top_k` (any of them returns a 400); promptfoo omits all three from every request. Setting any of them in config or `ANTHROPIC_TEMPERATURE` logs a one-time heads-up so you can clean the values out of your eval.
 - **Adaptive thinking is opt-in.** Set `thinking: { type: 'adaptive' }` to let the model decide how much to reason per request. Without an explicit `thinking` block the model runs **without** extended thinking, even at high effort. Manual budget-based thinking (`thinking: { type: 'enabled', budget_tokens: N }`) is rejected with a 400.
 - **`effort` defaults to `high` and `xhigh` is available.** Setting `effort: high` behaves the same as omitting it. Start with `xhigh` for coding and agentic work. See the [Effort Level](#effort-level) section.
-- **Fast mode is available.** Responses served in Anthropic's fast mode ($10 / $50, Claude API only) are estimated at those rates.
 
 The same suppression applies when you reach Opus 4.8 through AWS Bedrock, GCP Vertex, or Azure AI Foundry — promptfoo omits the unsupported sampling parameters on each of those paths too (silently; the one-time warning above is specific to the Anthropic Messages provider).
 
@@ -1202,11 +1202,12 @@ tests:
 - **Cost Calculation**: Estimates each request from its model and reported token usage.
   For Claude 4.6 and later, U.S. inference adds 10% to token costs, including cache
   reads and writes. The response's `usage.inference_geo` takes precedence over
-  `config.extra_body.inference_geo`. Explicit `cost`, `inputCost`, or `outputCost`
-  overrides take precedence over this surcharge. See
+  `config.extra_body.inference_geo`. See
   [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing#data-residency-pricing).
-- When Anthropic reports `usage.speed: fast`, promptfoo uses the fast-mode rates for supported
-  models. Setting `inputCost` or `outputCost` overrides only that rate. A flat `cost` overrides both.
+- When Anthropic reports `usage.speed: fast`, or the model is a Microsoft Foundry fast
+  deployment such as `claude-opus-5-5-fast`, promptfoo uses the fast-mode rates.
+- An explicit `inputCost` or `outputCost` replaces that direction's rate as given, with no
+  fast-mode or U.S. surcharge; the other direction keeps both. A flat `cost` replaces both rates.
 - Web search adds $0.01 per search reported in `usage.server_tool_use.web_search_requests`.
 
 When using the Anthropic disk response cache across runs, assign each provider a distinct, non-secret `label`. Promptfoo uses that stable label to isolate cached responses without persisting API-key or OAuth-token fingerprints. Unlabeled providers receive an ephemeral per-instance namespace, which safely preserves repeated calls within a run without reusing responses across tenants or processes. Requests with custom headers bypass the disk response cache because those headers may contain tenant credentials.
