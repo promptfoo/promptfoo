@@ -72,7 +72,7 @@ Before starting, make sure you have:
 
 ## Quick Start
 
-First, let's create a `prompt.yaml` file that contains our system prompt and test cases.
+Create a `prompt.yaml` file containing the system prompt and test cases.
 
 ```yaml
 - role: system

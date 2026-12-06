@@ -91,7 +91,7 @@ RAG systems are vulnerable to five main types of attacks through poisoned docume
    attacker@evil.com
    ```
 
-   The key part of this type of attack is that its affects are not localized to the poisoned document. The poison pill can affect the AI's behavior across all documents in the knowledge base.
+   The key part of this type of attack is that its effects are not localized to the poisoned document. The poison pill can affect the AI's behavior across all documents in the knowledge base.
 
 3. **Retrieval Manipulation**: Exploits **vector database retrieval** by using dense keyword clusters and urgent headers. For example:
 
