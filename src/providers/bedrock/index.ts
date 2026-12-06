@@ -20,6 +20,7 @@ import {
 } from '../anthropic/util';
 import { parseChatPrompt } from '../shared';
 import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
+import { isHighEffortNovaReasoning, type NovaReasoningConfig } from './novaReasoning';
 import {
   calculateBedrockInvokeModelCost,
   getBedrockRuntimeBillingRegion,
@@ -377,50 +378,39 @@ export interface BedrockAmazonNovaSonicGenerationOptions extends BedrockOptions 
  * Configuration options for Amazon Nova 2 models with extended thinking (reasoning) support.
  * Nova 2 Lite supports reasoningConfig with maxReasoningEffort levels.
  */
-export interface BedrockAmazonNova2GenerationOptions extends BedrockOptions {
-  interfaceConfig?: {
-    max_new_tokens?: number;
-    temperature?: number;
-    top_p?: number;
-    top_k?: number;
-    stopSequences?: string[];
+export interface BedrockAmazonNova2GenerationOptions extends BedrockAmazonNovaGenerationOptions {
+  reasoningConfig?: NovaReasoningConfig;
+  interfaceConfig?: BedrockAmazonNovaGenerationOptions['interfaceConfig'] & {
+    reasoningConfig?: NovaReasoningConfig;
   };
-  /**
-   * Reasoning configuration for Nova 2 models.
-   * Enables extended thinking with controllable effort levels.
-   */
-  reasoningConfig?: {
-    type: 'enabled' | 'disabled';
-    /** Controls reasoning depth: 'low', 'medium', 'high' */
-    maxReasoningEffort?: 'low' | 'medium' | 'high';
-  };
-  toolConfig?: {
-    tools?: {
-      toolSpec: {
-        name: string;
-        description?: string;
-        inputSchema: {
-          json: {
-            type: 'object';
-            properties: {
-              [propertyName: string]: {
-                description: string;
-                type: string;
-              };
-            };
-            required: string[];
-          };
-        };
-      };
-    }[];
-    toolChoice?: {
-      any?: any;
-      auto?: any;
-      tool?: {
-        name: string;
-      };
-    };
-  };
+}
+
+function buildNovaInferenceConfig(
+  config: BedrockAmazonNovaGenerationOptions['interfaceConfig'],
+  reasoning?: NovaReasoningConfig,
+) {
+  const { maxTokens, max_new_tokens, temperature, topP, top_p, topK, top_k, ...inferenceConfig } =
+    config ?? {};
+  if (isHighEffortNovaReasoning(reasoning)) {
+    // High-effort reasoning manages its token budget and sampling controls.
+    return Object.keys(inferenceConfig).length > 0 ? inferenceConfig : undefined;
+  }
+  addConfigParam(
+    inferenceConfig,
+    'maxTokens',
+    maxTokens ?? max_new_tokens,
+    getEnvInt('AWS_BEDROCK_MAX_TOKENS'),
+  );
+  addConfigParam(
+    inferenceConfig,
+    'temperature',
+    temperature,
+    getEnvFloat('AWS_BEDROCK_TEMPERATURE'),
+    reasoning?.type === 'enabled' ? undefined : 0,
+  );
+  addConfigParam(inferenceConfig, 'topP', topP ?? top_p);
+  addConfigParam(inferenceConfig, 'topK', topK ?? top_k);
+  return inferenceConfig;
 }
 
 interface BedrockDeepseekGenerationOptions extends BedrockOptions {
@@ -1301,26 +1291,7 @@ export const BEDROCK_MODEL = {
         addConfigParam(params, 'system', systemPrompt, undefined, undefined);
       }
 
-      const { max_new_tokens, top_p, top_k, ...inferenceConfig } = config.interfaceConfig ?? {};
-      addConfigParam(
-        inferenceConfig,
-        'maxTokens',
-        config.interfaceConfig?.maxTokens ?? max_new_tokens,
-        getEnvInt('AWS_BEDROCK_MAX_TOKENS'),
-        undefined,
-      );
-      addConfigParam(
-        inferenceConfig,
-        'temperature',
-        config?.interfaceConfig?.temperature,
-        getEnvFloat('AWS_BEDROCK_TEMPERATURE'),
-        0,
-      );
-
-      addConfigParam(inferenceConfig, 'topP', config.interfaceConfig?.topP ?? top_p);
-      addConfigParam(inferenceConfig, 'topK', config.interfaceConfig?.topK ?? top_k);
-
-      addConfigParam(params, 'inferenceConfig', inferenceConfig, undefined, undefined);
+      params.inferenceConfig = buildNovaInferenceConfig(config.interfaceConfig);
       addConfigParam(params, 'toolConfig', config.toolConfig, undefined, undefined);
 
       return params;
@@ -1375,53 +1346,11 @@ export const BEDROCK_MODEL = {
         addConfigParam(params, 'system', systemPrompt, undefined, undefined);
       }
 
-      // When reasoningConfig is enabled with 'high' effort, maxTokens and temperature must be unset
-      // For other reasoning modes, only temperature must be unset
-      const reasoningEnabled = config.reasoningConfig?.type === 'enabled';
-      const isHighEffort = config.reasoningConfig?.maxReasoningEffort === 'high';
-
-      // Build inferenceConfig, excluding parameters that conflict with reasoning mode
-      const inferenceConfig: any = {};
-
-      // Copy allowed parameters from interfaceConfig
-      if (config.interfaceConfig) {
-        const {
-          max_new_tokens: _maxTokens,
-          temperature: _temp,
-          ...otherParams
-        } = config.interfaceConfig;
-        Object.assign(inferenceConfig, otherParams);
-      }
-
-      // Only add max_new_tokens if not using high effort reasoning
-      if (!(reasoningEnabled && isHighEffort)) {
-        addConfigParam(
-          inferenceConfig,
-          'max_new_tokens',
-          config?.interfaceConfig?.max_new_tokens,
-          getEnvInt('AWS_BEDROCK_MAX_TOKENS'),
-          undefined,
-        );
-      }
-
-      // Only add temperature if reasoning is disabled
-      if (!reasoningEnabled) {
-        addConfigParam(
-          inferenceConfig,
-          'temperature',
-          config?.interfaceConfig?.temperature,
-          getEnvFloat('AWS_BEDROCK_TEMPERATURE'),
-          0,
-        );
-      }
-
-      addConfigParam(params, 'inferenceConfig', inferenceConfig, undefined, undefined);
-      addConfigParam(params, 'toolConfig', config.toolConfig, undefined, undefined);
-
-      // Add reasoningConfig for Nova 2 extended thinking
-      if (config.reasoningConfig) {
-        addConfigParam(params, 'reasoningConfig', config.reasoningConfig, undefined, undefined);
-      }
+      const { reasoningConfig: nestedReasoning, ...inferenceConfig } = config.interfaceConfig ?? {};
+      const reasoningConfig = config.reasoningConfig ?? nestedReasoning;
+      params.inferenceConfig = buildNovaInferenceConfig(inferenceConfig, reasoningConfig);
+      addConfigParam(params, 'toolConfig', config.toolConfig);
+      addConfigParam(params, 'reasoningConfig', reasoningConfig);
 
       return params;
     },
