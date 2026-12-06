@@ -62,12 +62,20 @@ export function buildRemoteMaterializedInputVariables(
     inputs,
   );
 
+  // A fallback value is the attacker's own text. Callers skip template
+  // rendering for these names, so the evaluator neither substitutes a
+  // placeholder inside them nor loads a `file://` string they contain.
+  const attackerProvidedVars = Object.keys(filteredFallbackVars).filter(
+    (key) => !Object.prototype.hasOwnProperty.call(filteredMaterializedVars, key),
+  );
+
   return {
     ...(response.inputMaterialization
       ? {
           metadata: response.inputMaterialization as Record<string, MaterializedInputMetadata>,
         }
       : {}),
+    ...(attackerProvidedVars.length > 0 ? { attackerProvidedVars } : {}),
     vars: {
       ...filteredFallbackVars,
       ...filteredMaterializedVars,
