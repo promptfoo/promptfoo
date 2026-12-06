@@ -147,8 +147,7 @@ export class GoogleAuthManager {
     );
   }
 
-  private static cachedHasDefaultCredentials: boolean | undefined;
-  private static pendingHasDefaultCredentials: Promise<boolean> | undefined;
+  private static adcProbe?: { keyFilename?: string; result: Promise<boolean> };
 
   /**
    * Get API key with proper priority order.
@@ -567,45 +566,28 @@ export class GoogleAuthManager {
    *
    * @returns True if ADC is available
    */
-  static async hasDefaultCredentials(): Promise<boolean> {
-    if (this.cachedHasDefaultCredentials !== undefined) {
-      return this.cachedHasDefaultCredentials;
+  static async hasDefaultCredentials(env?: EnvOverrides): Promise<boolean> {
+    const keyFilename = this.getAdcFilename(env);
+    if (keyFilename !== undefined && !keyFilename.trim()) {
+      return false;
     }
-
-    if (!this.pendingHasDefaultCredentials) {
-      const probe = (async () => {
-        try {
-          await suppressExpectedGcpMetadataLookupWarning(() => this.getOAuthClient());
-          return true;
-        } catch {
-          return false;
-        }
-      })();
-      this.pendingHasDefaultCredentials = probe;
-
-      void probe
-        .then((result) => {
-          if (this.pendingHasDefaultCredentials === probe) {
-            this.cachedHasDefaultCredentials = result;
-          }
-          return result;
-        })
-        .finally(() => {
-          if (this.pendingHasDefaultCredentials === probe) {
-            this.pendingHasDefaultCredentials = undefined;
-          }
-        });
+    if (!this.adcProbe || this.adcProbe.keyFilename !== keyFilename) {
+      const result = suppressExpectedGcpMetadataLookupWarning(() =>
+        this.getOAuthClient({ keyFilename }),
+      ).then(
+        () => true,
+        () => false,
+      );
+      this.adcProbe = { keyFilename, result };
     }
-
-    return this.pendingHasDefaultCredentials;
+    return this.adcProbe.result;
   }
 
   /**
    * Clear internal auth detection caches (useful for testing).
    */
   static clearCache(): void {
-    this.cachedHasDefaultCredentials = undefined;
-    this.pendingHasDefaultCredentials = undefined;
+    this.adcProbe = undefined;
   }
 }
 
