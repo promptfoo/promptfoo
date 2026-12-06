@@ -105,10 +105,6 @@ export const createAnthropicEnvOptions = () => ({
   env: { ANTHROPIC_API_KEY: 'test-api-key' },
 });
 
-export const createTemperatureOptions = () => ({
-  config: { temperature: 0.7 },
-});
-
 export const createLocationProperties = () => ({
   location: { type: 'string' },
 });
@@ -185,11 +181,6 @@ export const createTextParts = (text: string, role: string) => ({
 export const createChatMessage = (role: string, content: string) => ({
   role,
   content,
-});
-
-export const createInputOutputUsage = (input_tokens: number, output_tokens: number) => ({
-  input_tokens,
-  output_tokens,
 });
 
 export const createMcpServerConfig = (command = 'npm', arg = 'start') => ({
