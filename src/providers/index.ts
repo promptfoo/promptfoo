@@ -10,7 +10,6 @@ import {
   isCloudProvider,
   validateLinkedTargetId,
 } from '../util/cloud';
-import { providerReferences } from '../util/gradingProvider';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import {
@@ -18,6 +17,7 @@ import {
   loadProviderConfigsFromFile,
   normalizeProviderRef,
   readProviderConfigFile,
+  registerProviderDeclaration,
 } from '../util/providerRef';
 import { renderEnvOnlyInObject } from '../util/render';
 import { sanitizeObject } from '../util/sanitizer';
@@ -167,6 +167,13 @@ async function createApiProvider(
     env: mergedEnv,
   };
 
+  // Extra names from a saved evaluation are selectors only, never adapter settings.
+  const aliases = providerOptions.config.__promptfooProviderAliases;
+  if (Array.isArray(aliases)) {
+    ids.push(...aliases.filter((id) => typeof id === 'string'));
+    delete providerOptions.config.__promptfooProviderAliases;
+  }
+
   // Validate linkedTargetId if present (Promptfoo Cloud feature)
   if (providerOptions.config?.linkedTargetId) {
     await validateLinkedTargetId(providerOptions.config.linkedTargetId);
@@ -231,10 +238,7 @@ async function createApiProvider(
     // Preserve the target already fetched above for per-evaluation grading context.
     provider.config ??= {};
     provider.config.linkedTargetId ??= renderedProviderPath;
-    providerReferences.set(provider, {
-      path: providerPath,
-      ids: ids.concat(providerReferences.get(provider)?.ids ?? []),
-    });
+    registerProviderDeclaration(provider, ids);
     return provider;
   }
 
@@ -301,7 +305,7 @@ async function createApiProvider(
       const ret = await cliState.withEnv(mergedEnv, () =>
         factory.create(renderedProviderPath, providerOptions, { ...context, env: mergedEnv }),
       );
-      providerReferences.set(ret, { path: providerPath, ids });
+      registerProviderDeclaration(ret, ids, renderedConfig ?? {});
       ret.transform = options.transform;
       ret.delay = options.delay;
       ret.inputs = options.inputs;

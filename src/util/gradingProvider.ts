@@ -1,7 +1,10 @@
 import { type ApiProvider, isApiProvider, type ProviderTypeMap } from '../types/providers';
 
-/** Keep the load path for replay and its resolved names for matching within the suite. */
-export const providerReferences = new WeakMap<ApiProvider, { path: string; ids: string[] }>();
+// The adapter path comes first, followed by the other names declared for this instance.
+export const providerDeclarations = new WeakMap<
+  ApiProvider,
+  { ids: string[]; config: Record<string, unknown> }
+>();
 
 type ProviderTypeValue = NonNullable<ProviderTypeMap[keyof ProviderTypeMap]>;
 
@@ -53,7 +56,7 @@ export function buildConfiguredProviderMap(providers: ApiProvider[]): Record<str
     }
   }
   for (const provider of providers) {
-    for (const id of providerReferences.get(provider)?.ids ?? []) {
+    for (const id of providerDeclarations.get(provider)?.ids ?? []) {
       providerMap[id] ??= provider;
     }
   }

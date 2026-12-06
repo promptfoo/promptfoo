@@ -65,6 +65,19 @@ describe('findProviderConfig', () => {
     expect(result.config!.config.generationConfig.thinkingConfig.thinkingLevel).toBe('HIGH');
   });
 
+  it('finds a saved model by its result ID across prompt columns and by its load path', () => {
+    const saved = { id: 'gpt-4o', config: { temperature: 0.7 } };
+    const providers = [{ 'portkey:gpt-4o': saved }, { id: 'other', config: { temperature: 0.2 } }];
+    expect(findProviderConfig('gpt-4o', providers, 1)).toMatchObject({
+      matchType: 'id',
+      config: saved,
+    });
+    expect(findProviderConfig('portkey:gpt-4o', providers, 2)).toMatchObject({
+      matchType: 'record-key',
+      config: saved,
+    });
+  });
+
   it('falls back to index when no id/label match found', () => {
     const providers = [
       { id: 'openai:gpt-4o', config: { temperature: 0.7 } },

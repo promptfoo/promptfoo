@@ -14,12 +14,10 @@ import { providerRegistry } from './providers/providerRegistry';
 import { createShareableUrl, isSharingEnabled } from './share';
 import { isApiProvider } from './types/providers';
 import { isTransformFunction } from './types/transform';
-import { isCloudProvider } from './util/cloud';
 import { maybeLoadFromExternalFile } from './util/file';
 import {
   buildConfiguredProviderMap,
   isProviderTypeMap,
-  providerReferences,
   resolveConfiguredProviderReference,
 } from './util/gradingProvider';
 import { readFilters, warnOnDegradedJsonlRecovery, writeMultipleOutputs } from './util/index';
@@ -73,7 +71,7 @@ function withSerializableProvider<T extends Record<string, unknown>>(record: T):
   }
   return {
     ...record,
-    provider: toSerializableProviderRef(record.provider),
+    provider: toSerializableProviderRef(record.provider, 'grader'),
   };
 }
 
@@ -173,23 +171,6 @@ function toSerializableScenario(scenario: unknown, droppedRef: { value: boolean 
   };
 }
 
-function serializeTarget(provider: unknown): unknown {
-  if (Array.isArray(provider)) {
-    return provider.map(serializeTarget);
-  }
-  const saved = toSerializableProviderRef(provider);
-  const path = isApiProvider(provider) && providerReferences.get(provider)?.path;
-  if (!path || !isRecord(saved) || path === saved.id) {
-    return saved;
-  }
-  // Transport URLs and commands can contain credentials that the result ID omits.
-  if ((path.includes('://') && !isCloudProvider(path)) || path.startsWith('exec:')) {
-    return saved;
-  }
-  // The map form loads the original adapter and preserves its result ID for test selectors.
-  return { [path]: saved };
-}
-
 function createSerializableUnifiedConfig(
   testSuite: EvaluateTestSuite,
   prompts: TestSuite['prompts'],
@@ -198,8 +179,9 @@ function createSerializableUnifiedConfig(
   const config = {
     ...testSuite,
     basePath: cliState.basePath,
-    providers: serializeTarget(
+    providers: toSerializableProviderRef(
       isApiProvider(testSuite.providers) ? [testSuite.providers] : testSuite.providers,
+      'target',
     ),
     defaultTest: toSerializableTestCase(testSuite.defaultTest, droppedRef),
     tests: Array.isArray(testSuite.tests)
