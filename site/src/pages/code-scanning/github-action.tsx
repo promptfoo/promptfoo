@@ -39,7 +39,12 @@ function GitHubActionHeader() {
         <div className={styles.heroContent}>
           <h1 className={styles.heroTitle}>Security scanning for LLM apps</h1>
           <p className={styles.heroSubtitle}>
-            Find AI-based vulnerabilities in pull requests before you merge.
+            Review potential security issues in AI application code during pull request review.
+          </p>
+          <p>
+            The hosted scanner can request files from the checked-out repository, beyond the changed
+            lines. Review repository access before installing the app, and keep credentials and
+            unrelated private files out of the checkout used by a manual action.
           </p>
           <div className={styles.heroButtons}>
             <Link
@@ -47,7 +52,7 @@ function GitHubActionHeader() {
               to="https://github.com/apps/promptfoo-scanner"
             >
               <GitHubIcon />
-              Install on GitHub
+              Install Scanner App
             </Link>
             <Link
               className={clsx('button button--secondary button--lg', styles.buttonSecondary)}
@@ -69,33 +74,37 @@ function BenefitsSection() {
       <div className="container">
         <div className={styles.sectionEyebrow}>Built for developers</div>
         <h2 className={styles.sectionTitle}>Real security that fits your workflow</h2>
-        <p className={styles.sectionSubtitle}>Flag dangerous code without adding friction.</p>
+        <p className={styles.sectionSubtitle}>
+          Investigate scanner findings alongside code changes.
+        </p>
         <div className={styles.benefitsList}>
           <BenefitItem
             styles={styles}
             icon={<BiotechIcon className={styles.benefitIcon} />}
             title="Deep tracing"
           >
-            Beyond the PR itself, the scanner agentically traces LLM inputs, outputs, and capability
-            changes deep into the larger repository to identify subtle yet critical issues that
-            human reviewers can struggle to catch.
+            The scanner can inspect related repository files to investigate model inputs, outputs,
+            and tool capabilities. The Action's generated configuration enables repository
+            exploration by default. A trusted custom <code>config-path</code> file with{' '}
+            <code>diffsOnly: true</code>, or a direct CLI run with <code>--diffs-only</code>, skips
+            the filesystem bridge. The diff and repository metadata still go to the scanning
+            service.
           </BenefitItem>
           <BenefitItem
             styles={styles}
             icon={<VolumeOffIcon className={styles.benefitIcon} />}
-            title="No noise"
+            title="Review findings"
           >
-            Despite the comprehensive approach, it has a high bar for reporting, avoiding false
-            positives and alert fatigue. Maintainers can configure severity levels and provide
-            custom instructions to tailor sensitivity to their needs.
+            Configure severity thresholds and custom instructions. Review findings for false
+            positives, and use other tests to check risks the scanner may miss.
           </BenefitItem>
           <BenefitItem
             styles={styles}
             icon={<AutoFixHighIcon className={styles.benefitIcon} />}
             title="Fix suggestions"
           >
-            Every finding includes a suggested remediation, as well as a prompt that can be passed
-            straight to an AI coding agent to further investigate and address the issue.
+            Findings can include suggested remediation or a prompt for further investigation. Review
+            changes before applying them.
           </BenefitItem>
         </div>
       </div>
@@ -108,14 +117,17 @@ function CallToActionSection() {
     <section className={styles.finalCTA}>
       <div className="container">
         <h2 className={styles.finalCTATitle}>Start scanning PRs right now</h2>
-        <p className={styles.finalCTASubtitle}>No account, credit card, or API keys required.</p>
+        <p className={styles.finalCTASubtitle}>
+          The Scanner App requires repository access and setup in GitHub. The manual GitHub Action
+          uses a Promptfoo Cloud account and API key; see the docs for its permissions and setup.
+        </p>
         <div className={styles.finalCTAButtons}>
           <Link
             className={clsx('button button--primary button--lg', styles.buttonPrimary)}
             to="https://github.com/apps/promptfoo-scanner"
           >
             <GitHubIcon />
-            Install on GitHub
+            Install Scanner App
           </Link>
           <Link
             className={clsx('button button--secondary button--lg', styles.buttonSecondary)}
@@ -133,7 +145,7 @@ export default function GitHubAction(): React.ReactElement {
   return (
     <Layout
       title="GitHub Action for LLM Security Scanning"
-      description="Automatically scan pull requests for LLM vulnerabilities. Find prompt injection, PII exposure, and AI security risks before you merge."
+      description="Review potential AI application security issues from GitHub pull requests using the Scanner App or manual GitHub Action."
     >
       <Head>
         <meta
@@ -147,10 +159,9 @@ export default function GitHubAction(): React.ReactElement {
         <main className={styles.mainContent}>
           <VulnerabilityTypesSection
             eyebrow="LLM-specific vulnerabilities"
-            title="Catch issues that other review tools miss"
+            title="Investigate AI-specific findings"
           >
-            Our scanner is laser-focused on the kinds of vulnerabilities that apps built on LLMs and
-            agents are uniquely susceptible to.
+            Investigate security risks in code that handles model inputs, outputs, and tools.
           </VulnerabilityTypesSection>
           <ProofBannerSection />
           <BenefitsSection />

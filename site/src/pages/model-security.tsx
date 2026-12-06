@@ -36,9 +36,15 @@ function ModelSecurityHeader() {
     <header className={clsx('hero', styles.heroBanner)}>
       <div className="container">
         <div className={styles.heroContent}>
-          <h1 className={styles.heroTitle}>Complete AI model security</h1>
+          <h1 className={styles.heroTitle}>AI model security assessments</h1>
           <p className={styles.heroSubtitle}>
-            End-to-end protection from model files to deployed instances
+            Inspect supported model files and evaluate the behavior of configured model endpoints.
+          </p>
+          <p>
+            A file scan can miss unknown or unsupported threats. Remote scans may download
+            artifacts; audit findings can be stored locally or shared with Promptfoo Cloud depending
+            on the command and settings. Behavioral targets and model graders receive the test data
+            sent to them.
           </p>
           <div className={styles.heroButtons}>
             <Link
@@ -65,10 +71,10 @@ function ComprehensiveApproachSection() {
   return (
     <section className={styles.actionOrientedSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>COMPREHENSIVE PROTECTION</div>
+        <div className={styles.sectionEyebrow}>MODEL ASSESSMENT</div>
         <h2 className={styles.sectionTitle}>Secure Models from Files to Deployment</h2>
         <p className={styles.sectionSubtitle}>
-          Test open-weight and proprietary models for security vulnerabilities and backdoors.
+          Scan supported model files for suspicious patterns and test configured model endpoints.
         </p>
 
         <div className={styles.securityFlowContainer}>
@@ -79,7 +85,7 @@ function ComprehensiveApproachSection() {
             <h3>1. Model File Security</h3>
             <p>Analyze model files for security risks before deployment</p>
             <ul>
-              <li>Detect malicious code or backdoors</li>
+              <li>Flag patterns associated with risky model loading</li>
               <li>Identify risky model configurations</li>
               <li>Flag suspicious operations</li>
             </ul>
@@ -100,7 +106,7 @@ function ComprehensiveApproachSection() {
               <SecurityIcon fontSize="large" />
             </div>
             <h3>2. Behavioral Testing</h3>
-            <p>Verify model behavior against advanced security threats</p>
+            <p>Evaluate model responses on selected adversarial cases</p>
             <ul>
               <li>Test against jailbreaks and injections</li>
               <li>Simulate real-world attacks</li>
@@ -108,7 +114,7 @@ function ComprehensiveApproachSection() {
             </ul>
             <div className={styles.capabilityDetails}>
               <p>
-                <strong>Works with:</strong> Any foundation or fine-tuned model
+                <strong>Works with:</strong> Configured, supported model providers
               </p>
               <Link
                 to="/docs/red-team/foundation-models/"
@@ -126,7 +132,7 @@ function ComprehensiveApproachSection() {
               <AssessmentIcon fontSize="large" />
             </div>
             <h3>3. Compliance Mapping</h3>
-            <p>Generate comprehensive compliance reports</p>
+            <p>Organize test evidence by selected framework categories</p>
             <ul>
               <li>Map to regulatory frameworks</li>
               <li>Create custom compliance policies</li>
@@ -155,9 +161,10 @@ function ComplianceFrameworksSection() {
     <section className={styles.featuresSection}>
       <div className="container">
         <div className={styles.sectionEyebrow}>COMPLIANCE FRAMEWORKS</div>
-        <h2 className={styles.sectionTitle}>Comprehensive Framework Coverage</h2>
+        <h2 className={styles.sectionTitle}>Selected framework mappings</h2>
         <p className={styles.sectionSubtitle}>
-          Built-in support for major security and compliance frameworks
+          Organize selected findings by framework category. Mapping results does not establish
+          compliance, certification, or complete coverage.
         </p>
         <div className={styles.features}>
           <div className={styles.featureItem}>
@@ -166,11 +173,14 @@ function ComplianceFrameworksSection() {
           </div>
           <div className={styles.featureItem}>
             <h3>NIST AI RMF</h3>
-            <p>Ensure compliance with the NIST AI Risk Management Framework requirements.</p>
+            <p>Map selected findings to the voluntary NIST AI Risk Management Framework.</p>
           </div>
           <div className={styles.featureItem}>
             <h3>EU AI Act</h3>
-            <p>Prepare for compliance with the European Union's AI regulations.</p>
+            <p>
+              Use relevant test evidence as one input to an EU AI Act assessment for your role and
+              system.
+            </p>
           </div>
           <div className={styles.featureItem}>
             <h3>MITRE ATLAS</h3>
@@ -195,9 +205,9 @@ function SecurityAssessmentSection() {
     <section className={styles.actionOrientedSection}>
       <div className="container">
         <div className={styles.sectionEyebrow}>UNIFIED WORKFLOW</div>
-        <h2 className={styles.sectionTitle}>Complete AI Model Security Assessment</h2>
+        <h2 className={styles.sectionTitle}>Model assessment workflow</h2>
         <p className={styles.sectionSubtitle}>
-          A unified workflow to identify, test, and document all aspects of your AI model security
+          Combine supported file scans with selected behavioral tests and document their limits.
         </p>
         <div className={styles.securityAssessmentSteps}>
           <div className={styles.assessmentStep}>
@@ -209,7 +219,7 @@ function SecurityAssessmentSection() {
                 alt="Model scanner results"
               />
             </div>
-            <p>Detect malicious code and suspicious operations before deployment</p>
+            <p>Flag potentially suspicious loading patterns and investigate each finding.</p>
           </div>
 
           <div className={styles.assessmentStep}>
@@ -221,7 +231,7 @@ function SecurityAssessmentSection() {
                 alt="Foundation model security report"
               />
             </div>
-            <p>Verify model behavior against real-world attack scenarios</p>
+            <p>Record model responses to the selected test scenarios.</p>
           </div>
         </div>
       </div>
@@ -236,26 +246,27 @@ function BenefitsSection() {
         <div className={styles.sectionEyebrow}>KEY BENEFITS</div>
         <h2 className={styles.sectionTitle}>Why choose our unified security platform?</h2>
         <p className={styles.sectionSubtitle}>
-          Complete lifecycle protection with seamless integration and compliance mapping
+          Combine file scans, behavioral tests, and framework mappings as separate sources of
+          evidence.
         </p>
         <div className={styles.benefitsList}>
           <div className={styles.benefitItem}>
             <ShieldIcon className={styles.benefitIcon} />
             <div className={styles.benefitContent}>
-              <h3>Complete AI lifecycle protection</h3>
+              <h3>File and behavioral checks</h3>
               <p>
-                The only platform that secures models from development through deployment with a
-                seamless, integrated security workflow.
+                Use file scanning and behavioral tests at the stages where they fit your workflow.
+                Neither check certifies that a model is safe to load or deploy.
               </p>
             </div>
           </div>
           <div className={styles.benefitItem}>
             <AssessmentIcon className={styles.benefitIcon} />
             <div className={styles.benefitContent}>
-              <h3>Universal compliance mapping</h3>
+              <h3>Selected framework mappings</h3>
               <p>
-                Automatically map security findings to any framework (OWASP, NIST, EU AI Act, MITRE)
-                or create custom policies for your organization.
+                Map supported findings to selected OWASP, NIST, EU AI Act, or MITRE categories, or
+                define a custom policy. Check the mapping and legal scope independently.
               </p>
             </div>
           </div>
@@ -264,8 +275,8 @@ function BenefitsSection() {
             <div className={styles.benefitContent}>
               <h3>Enterprise-ready integration</h3>
               <p>
-                Seamlessly fits into your existing AI pipeline with CI/CD support, API integration,
-                and team collaboration features.
+                Configure CI/CD or API integration and decide which findings may be shared with your
+                team.
               </p>
             </div>
           </div>
@@ -292,8 +303,8 @@ function ComparisonSection() {
         <div className={styles.sectionEyebrow}>MODEL BENCHMARKING</div>
         <h2 className={styles.sectionTitle}>Compare and Benchmark Foundation Models</h2>
         <p className={styles.sectionSubtitle}>
-          Run side-by-side security assessments of different models to identify the most secure
-          option for your requirements.
+          Compare model responses on the same defined cases, settings, attack budgets, and grading
+          criteria. Results describe that evaluation, not overall model security.
         </p>
         <div className={styles.screenshotPlaceholder}>
           <img
@@ -311,10 +322,9 @@ function CallToActionSection() {
   return (
     <section className={styles.finalCTA}>
       <div className="container">
-        <h2 className={styles.finalCTATitle}>Get complete AI model security coverage</h2>
+        <h2 className={styles.finalCTATitle}>Discuss model security assessments</h2>
         <p className={styles.finalCTASubtitle}>
-          Protect your entire AI pipeline with comprehensive security from model files to deployed
-          instances.
+          Ask about supported file scans, behavioral tests, and reporting for your setup.
         </p>
         <div className={styles.finalCTAButtons}>
           <Link className="button button--primary button--lg" to="/contact/">
@@ -328,7 +338,7 @@ function CallToActionSection() {
           </Link>
         </div>
         <div className={styles.finalCTATrust}>
-          <p>✓ File-level scanning • ✓ Behavioral testing • ✓ Framework compliance</p>
+          <p>File-level scanning • Behavioral testing • Selected framework mappings</p>
         </div>
       </div>
     </section>
@@ -339,7 +349,7 @@ export default function ModelSecurity(): React.ReactElement {
   return (
     <Layout
       title="AI Model Security"
-      description="Complete AI model security platform that protects your entire AI pipeline - from model files to deployed systems - with a unified security assessment workflow."
+      description="Inspect supported model files and evaluate configured model endpoints with separate security checks."
     >
       <Head>
         <meta property="og:image" content="https://www.promptfoo.dev/img/meta/homepage.png" />

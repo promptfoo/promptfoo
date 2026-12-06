@@ -8,7 +8,6 @@ import {
 } from '@site/src/components/Events/EventIcons';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
-import { SITE_CONSTANTS } from '../../constants';
 import styles from './bsides-seattle-2026.module.css';
 
 // Event configuration
@@ -194,7 +193,7 @@ export default function BSidesSeattle2026(): React.ReactElement {
                   <TargetIcon />
                 </div>
                 <h3>Our Talks</h3>
-                <p>Our engineers ran a session on Red Teaming for AI at 2:30PM each day.</p>
+                <p>Our engineers discussed red teaming for AI at the event.</p>
               </a>
               <a
                 href="https://discord.gg/gHPS9jjfbs"
@@ -264,12 +263,12 @@ export default function BSidesSeattle2026(): React.ReactElement {
           <div className={styles.container}>
             <div className={styles.statsGrid}>
               <div className={styles.stat}>
-                <div className={styles.statNumber}>{SITE_CONSTANTS.USER_COUNT_DISPLAY}+</div>
-                <div className={styles.statLabel}>Developers</div>
+                <div className={styles.statNumber}>CLI</div>
+                <div className={styles.statLabel}>Open-source project</div>
               </div>
               <div className={styles.stat}>
-                <div className={styles.statNumber}>{SITE_CONSTANTS.FORTUNE_500_COUNT}</div>
-                <div className={styles.statLabel}>Fortune 500</div>
+                <div className={styles.statNumber}>Tests</div>
+                <div className={styles.statLabel}>Configured evals</div>
               </div>
               <div className={styles.stat}>
                 <div className={styles.statNumberText}>Open Source</div>

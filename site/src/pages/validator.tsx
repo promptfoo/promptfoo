@@ -127,6 +127,11 @@ const ConfigValidator = () => {
             </Link>
             .
           </Typography>
+          <Typography variant="body2" gutterBottom align="center">
+            Use a synthetic or redacted configuration. This page loads editor code from jsDelivr; do
+            not paste API keys, private prompts, or other secrets. The validator checks the schema
+            in the browser and does not run the configured providers.
+          </Typography>
         </Box>
         <Grid container spacing={3}>
           <Grid size={{ xs: 12, md: 6 }}>

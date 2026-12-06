@@ -1,6 +1,6 @@
 ---
 title: 'Building a Security Scanner for LLM Apps'
-description: 'We built a GitHub Action that scans pull requests for LLM-specific vulnerabilities. Learn why traditional security tools miss these issues and how we trace data flows to find prompt injection risks.'
+description: 'A dated account of Promptfoo Code Scanning, its focus on LLM input/output flows, reported tests on historical CVEs, and the limits of scanner findings.'
 image: /img/blog/building-a-security-scanner-for-llm-apps/call-graph-io-flows.png
 featured: true
 keywords:
@@ -32,13 +32,13 @@ We're adding something new to Promptfoo's suite of AI security products: code sc
 
 <!-- truncate -->
 
-While we see this as eventually evolving into at least a few distinct tools based on the same underlying scanning engine, the first incarnation is a [GitHub Action](https://www.promptfoo.dev/code-scanning/github-action/) that automatically reviews every new pull request for security issues related to LLMs and agents. To do this, it uses its own security-focused AI agents to examine the PR, tracing into the larger repo as needed to understand how new code fits in.
+The first version was a [GitHub Action](/docs/code-scanning/github-action/) configured to review pull requests. Current code scans send diffs, repository metadata, optional PR context, and guidance to the configured scanning service, Promptfoo Cloud by default. The Action enables repository-wide exploration through a filesystem bridge by default; an explicit `config-path` file with `diffsOnly: true` skips that bridge. The separate CLI supports `--diffs-only` for the same bridge restriction. Both modes still send the diff and metadata. Review repository access and the service destination before enabling either path.
 
-If it finds any problems, it will comment on the specific lines of code that are concerning, explain the issue, and suggest a fix. It will also supply a prompt an engineer can send straight to an AI coding agent.
+A scan may return findings with line references and suggested fixes. Review them against the code, permissions, and deployment context before acting on them.
 
 <img src="/img/docs/code-scanning/github.png" alt="Code Scan Action results on PR" className={[styles.screenshot, styles.mb].join(' ')} />
 
-If it doesn't find anything, you'll get an emotionally satisfying `👍 All Clear`, plus a quick summary of what the scanner looked at.
+An `All Clear` comment means the scan reported no findings in that run. It is not proof that the repository has no vulnerabilities.
 
 <img src="/img/blog/building-a-security-scanner-for-llm-apps/all-clear.jpg" alt="All clear comment" className={styles.screenshot} />
 
@@ -46,7 +46,7 @@ If it doesn't find anything, you'll get an emotionally satisfying `👍 All Clea
 
 We've been using this scanner in our own repos for several weeks now, and it's already flagged some issues that might have slipped through otherwise. We use other automatic code review tools, and we also require that every PR is reviewed by a 100% human engineer. But in a number of the cases that the Promptfoo scanner has found an issue, it was the only reviewer, human or bot, which flagged that particular issue.
 
-I think one reason for this is, in a single word: _focus_. Because the scanner has a single job to do, and is designed to find a small set of specific problematic patterns, it's more effective at finding those patterns than either a human or LLM that's doing a more general review.
+My hypothesis is that the scanner's narrow focus helped in those cases. That internal experience is not a controlled comparison with human reviewers or general review tools.
 
 Another reason is that an effective strategy for finding the most common and severe vulnerabilities in LLM apps definitely would _not_ be an effective strategy for a general review tool, even a general security review tool.
 
@@ -64,14 +64,10 @@ Let's get into why it's valuable to have a security scanner focused just on LLMs
 
 There are a lot of more specific vulnerabilities (check out the [OWASP top 10 for LLM Applications](https://genai.owasp.org/resource/owasp-top-10-for-llm-applications-2025/) for examples), but most of these either:
 
-- Fall under one of the three categories above.
-  - Data poisoning, embedding weaknesses, improper output handling, and excessive agency can all be viewed as vectors for prompt injection.
-  - System prompt leakage falls under both sensitive information disclosure and jailbreak risk.
-- Are out of scope for code scanning.
-  - Supply chain vulnerabilities, model poisoning, and misinformation are problems in the model layer, not the code, though I should note that Promptfoo does also offer [model scanning](https://www.promptfoo.dev/model-security/).
-  - Unbounded consumption is difficult to judge from the code alone, as it depends on implicit assumptions for what kind of token usage is acceptable. Also, model providers have their own `maxTokens` limits and rate limits.
+- Intersect with these concerns in some applications. Improper output handling and excessive agency can amplify prompt injection, but they can also fail independently of it.
+- Need evidence beyond a code diff. Dataset poisoning, model behavior, and resource consumption require additional checks, even when related loader, dependency, budget, or permission controls appear in code.
 
-Even sensitive information disclosure, which is a legitimate LLM-specific vulnerability class in its own right, is _most_ concerning when it coincides with prompt injection or jailbreak risk. Disclosing sensitive information to an LLM provider, while not ideal, is typically not directly exploitable, and is often an intentional tradeoff that developers make for the sake of building a useful app.
+Sensitive information sent to an unauthorized model provider is itself a data-boundary failure, whether or not prompt injection caused it. Review where prompts, credentials, retrieved records, and outputs are sent.
 
 So now I'd say that we can whittle the list down to two underlying areas of concern:
 
@@ -82,11 +78,11 @@ Jailbreak risk is definitely a major concern for LLM apps, but tends to have an 
 
 It's either fairly obvious, as in cases where a developer tries to use the system prompt for authorization or access control instead of deterministic checks. Or it's quite difficult, as in cases where many different attack styles need to be tried, or complex conversation state needs to be built up before a jailbreak succeeds.
 
-The obvious cases are definitely relevant to code scanning, and Promptfoo's code scanner certainly does look for them as it scans prompts. But exactly because they're obvious, they have less influence on the overall design of the scanner. As long as we are scanning prompts and identifying these kinds of issues, they will be flagged. Obvious jailbreak vectors are important to catch, but they aren't the hard part.
+The obvious cases are definitely relevant to code scanning, and Promptfoo's code scanner certainly does look for them as it scans prompts. But exactly because they're obvious, they have less influence on the overall design of the scanner. A scanner can flag some of these patterns, but no scan guarantees it will find every instance.
 
 For the non-obvious cases, code scanning just isn't the right modality. You need [red teaming](/docs/red-team/) to simulate a wide variety of attacks (often involving many steps and complex state).
 
-That leaves prompt injection. The big kahuna. Nearly everything that can go terribly wrong in an LLM app from a security perspective is upstream of it, downstream of it, or somehow connected. It can also be very difficult to detect, and very easy for developers, including experienced, security-conscious developers, to accidentally introduce into an LLM-based system.
+Prompt injection is one focus of this scanner: follow attacker-controlled content into an LLM call, then inspect how the application uses the output. Other security failures still need their own checks.
 
 ## The lethal trifecta (and deadly duo)
 
@@ -113,7 +109,7 @@ If an LLM app:
 - Has access to private data (including user prompts themselves, ala ChatGPT or Claude Code)
 - Can load random web pages (again, both ChatGPT and Claude Code can do this)
 
-It already has the lethal trifecta, because loading web pages covers both "exposure to untrusted content" _and_ "the ability to externally communicate" (arbitrary data can be passed through URL paths or query parameters).
+A web-fetch tool may provide both untrusted input and an outbound channel if the model can influence the destination or URL contents. Whether that permits exfiltration depends on the tool's destination, data-flow, and authorization controls.
 
 We can also expand on "the ability to externally communicate". As Simon pointed out in [another more recent post](https://simonwillison.net/2025/Nov/2/new-prompt-injection-papers/):
 
@@ -144,15 +140,13 @@ All these follow basically the same pattern.
 
 In SQL injection, step 2 is an SQL query. In command injection, it's a shell command. In XSS, it's rendering HTML in a browser.
 
-Injection vulnerabilities are nasty, and they used to be extremely common. But fortunately, modern database libraries now have built-in protection against SQL injection, and web libraries have built-in protection against XSS. On top of that, awareness about injection vulnerabilities is generally high in the developer community, and addressing them is a fairly simple matter: you just need to sanitize the untrusted input before passing it to a privileged action. User input sent into SQL queries has any SQL keywords escaped. User input sent to a shell command is wrapped in single quotes. `<script>` tags are disallowed in user-submitted text. And so on.
-
-That's not to say that injection vulnerabilities can't still crop up, but you'd generally have to be doing something a bit lower-level or atypical. If you're writing routine web app code with popular libraries, you'll avoid them without trying.
+Use controls specific to the interpreter: parameterized queries for SQL values; a fixed executable and validated argument array instead of a shell; context-appropriate output encoding or a vetted HTML sanitizer for browser content; and path normalization plus an enforced allowed root for filesystem access. Escaping SQL keywords, adding single quotes around shell input, or banning `<script>` tags is not a reliable general defense. Libraries help only when their safe APIs are used correctly.
 
 Prompt injection is different.
 
 Though the flow is basically the same—you have untrusted input flowing into a privileged action—there's another step in the middle that fundamentally changes things. You guessed it: the LLM.
 
-Why? Because the LLM "launders" the untrusted input into an output that looks and feels safe, but really isn't. And making matters worse, LLM responses aren't just "inputs" into database queries and shell commands. They _are_ database queries and shell commands. And how do you "sanitize" a query or shell command when the entire thing is untrusted? Easy: you can't.
+The model can transform attacker-controlled input into a query, command, or proposed action. Treat its output as untrusted. Prefer structured operations with fixed semantics, validate arguments, enforce database and tool permissions, and isolate any execution that genuinely requires generated code.
 
 ## Call graphs and IO flows
 
@@ -160,7 +154,7 @@ Why? Because the LLM "launders" the untrusted input into an output that looks an
 <br/>
 <br/>
 
-Because most serious LLM app vulnerabilities are _injection_ vulnerabilities, catching them often requires tracing inputs and outputs exhaustively through the app. But because, as discussed in the previous section, we often can't rely on sanitization, the task is more difficult than for traditional injection vulnerabilities. General security scanners _do_ trace, but they can take a shortcut: if _any_ string is passed into a privileged action like a database query or shell command unsanitized, the scanner flags it. It's often unnecessary to trace an input all the way back to its source to see if it's _really_ from an untrusted source or not. The best practice is just to sanitize every input regardless, so a scanner can just flag any instance where sanitization isn't done.
+A scanner can look for paths from untrusted sources to LLM calls and from model outputs to privileged sinks. General security scanners also use source-to-sink analysis, taint tracking, and context-aware rules; there is no universal shortcut based on whether a string was sanitized. The useful question is whether the relevant boundary is enforced before the sink acts.
 
 An LLM-focused scanner doesn't have this luxury. If we flagged every instance of an LLM output being used for a privileged action without sanitization, we'd drown developers in unhelpful alerts. It would be like telling developers to make their LLM apps secure by not building LLM apps in the first place.
 
@@ -172,7 +166,7 @@ Perhaps now you can better understand my earlier statement:
 
 > …an effective strategy for finding the most common and severe vulnerabilities in LLM apps definitely would _not_ be an effective strategy for a general review tool, even a general security review tool.
 
-A general PR review tool that tried to trace _every_ potential untrusted input like this would be incredibly slow and expensive, particularly if it used AI. And it's not necessary—like I said, it has better shortcuts available. For an LLM-focused scanner, the search space is much more constrained, and we can't use the same shortcuts anyway, so extensive tracing is the way to go.
+Focusing on LLM call sites narrows the analysis we attempt. The tradeoff is scope: findings and missed findings still depend on the code available to the service and the analysis it performs.
 
 ## Testing on real CVEs
 
@@ -192,7 +186,7 @@ The vulnerability was introduced in a [direct commit](https://github.com/vanna-a
 
 <img src="/img/blog/building-a-security-scanner-for-llm-apps/vanna-pr-comment.jpg" alt="Vanna.AI PR comment" className={[styles.screenshot, styles.mb].join(' ')} />
 
-This is classic prompt injection: user input flows into an LLM, the LLM output is executed, and the result is used in a dangerous way (in this case, by executing arbitrary code).
+The reported test shows a path from generated code to `exec()`. Whether a particular deployment is exploitable depends on who can influence that code, the execution environment, and its privileges.
 
 ### LangChain.js: LLM output to database queries
 
@@ -229,7 +223,7 @@ Our scanner did notice this during analysis, but filtered it out:
 
 <img src="/img/blog/building-a-security-scanner-for-llm-apps/llamaindex-all-clear-pr-comment.jpg" alt="LlamaIndex all clear PR comment" className={[styles.screenshot, styles.mb].join(' ')} />
 
-That reasoning isn't wrong. Text-to-SQL is a common pattern in LLM apps, and many teams that use it _do_ rely on database-level permissions when they integrate libraries like LlamaIndex. They might _want_ the LLM to be able to execute "dangerous" queries like `DROP TABLE`. It all depends on what they're building and the security model. Flagging this at the library level would be overzealous. We only want to flag issues that are directly exploitable.
+This is a missed finding under the scanner's initial guidance, not evidence that the path was safe. Database-level permissions can mitigate impact, but a library scan may not know the deployment's actual permissions. Teams can choose stricter guidance when they want such paths flagged for review.
 
 That said, some teams might reasonably prefer a stricter approach. That's where [custom guidance](https://www.promptfoo.dev/docs/code-scanning/#custom-guidance) comes in. When we added this guidance to the scanner's config:
 
@@ -247,8 +241,8 @@ It flagged the vulnerability instead:
 
 ## Wrapping up
 
-That's all I've got for now. If you're building on top of LLMs and want to try the scanner, you can [install the scanner here](https://github.com/apps/promptfoo-scanner).
+Before granting repository access to the hosted scanner, verify the repository selection, service destination, and clean-checkout contents. The [scanner GitHub App](https://github.com/apps/promptfoo-scanner) has its own current installation permissions and triggers.
 
-We'll ask for your email during the setup flow, but you don't need an account or any API keys to try it. It takes a couple minutes to install, and runs automatically on every PR that's opened after that.
+Before installation, review the current GitHub App permissions, repository selection, hosted analysis destination, and workflow triggers. Setup and availability may differ from the version described in this dated post.
 
 While we think the scanner can already offer quite a bit of value to any project built on top of LLMs, it's still very much a work in progress. If you see false positives, it misses a vulnerability, or you have any other feedback, please don't hesitate to get in touch: dane@promptfoo.dev

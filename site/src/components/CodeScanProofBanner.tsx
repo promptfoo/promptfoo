@@ -13,8 +13,9 @@ export default function ProofBannerSection() {
         <div className={styles.proofBannerContent}>
           <h3 className={styles.proofBannerTitle}>See it in action</h3>
           <p className={styles.proofBannerText}>
-            We tested the scanner against real CVEs in LangChain, Vanna.AI, and LlamaIndex. Read the
-            technical deep dive to see how it catches vulnerabilities that other tools miss.
+            Read our technical report on testing the scanner against code associated with CVEs in
+            LangChain, Vanna.AI, and LlamaIndex. The report describes the examples and findings; it
+            does not establish complete detection coverage.
           </p>
         </div>
         <Link

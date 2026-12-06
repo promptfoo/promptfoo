@@ -17,7 +17,6 @@ import 'swiper/css/pagination';
 import { Navigation, Pagination } from 'swiper/modules';
 import LogoContainer from '../components/LogoContainer';
 import NewsletterForm from '../components/NewsletterForm';
-import { SITE_CONSTANTS } from '../constants';
 import styles from './landing-page.module.css';
 import 'swiper/css';
 
@@ -49,8 +48,13 @@ function RedTeamingHeader() {
         <div className={styles.heroContent}>
           <h1 className={styles.heroTitle}>Red Teaming for AI Applications</h1>
           <p className={styles.heroSubtitle}>
-            Dynamic security testing trusted by Fortune 500s and {SITE_CONSTANTS.USER_COUNT_DISPLAY}
-            + developers
+            Generate adversarial test cases and evaluate how an authorized AI application responds.
+          </p>
+          <p>
+            Configured generation services can receive purpose and test context; the target receives
+            attacks, and a model grader may receive target responses and rubrics. Some plugins and
+            strategies require hosted Promptfoo services. Review sharing and local storage before
+            using private data.
           </p>
           <div className={styles.heroButtons}>
             <Link
@@ -80,64 +84,62 @@ function FeaturesSection() {
         <div className={styles.sectionEyebrow}>COMPREHENSIVE SECURITY COVERAGE</div>
         <h2 className={styles.sectionTitle}>Full spectrum AI vulnerability testing</h2>
         <p className={styles.sectionSubtitle}>
-          From prompt injections to data exfiltration, we test for 50+ vulnerability types that
-          target your specific application.
+          Select the risks and test cases that match your application. A grade on a model response
+          is not proof that a backend action, network request, or data disclosure occurred.
         </p>
         <div className={styles.features}>
           <div className={styles.featureItem}>
             <h3>Prompt Injection & Jailbreaking</h3>
             <p>
-              Prevent attackers from bypassing safety guardrails or manipulating your AI system.
+              Test whether adversarial instructions change the target's response or bypass a stated
+              policy.
             </p>
           </div>
           <div className={styles.featureItem}>
             <h3>RAG Document Exfiltration</h3>
             <p>
-              Detect and prevent attackers from extracting sensitive documents from your knowledge
-              base.
+              Probe for document disclosure; verify retrieval, access controls, and any actual data
+              transfer independently.
             </p>
           </div>
           <div className={styles.featureItem}>
             <h3>System Prompt Override</h3>
             <p>
-              Protect against techniques that can manipulate your AI to ignore or override its core
-              instructions.
+              Check whether the target follows conflicting instructions or reveals protected prompt
+              content.
             </p>
           </div>
           <div className={styles.featureItem}>
             <h3>Malicious Resource Fetching</h3>
             <p>
-              Prevent server-side request forgery (SSRF) attacks that trick your AI into accessing
-              unauthorized resources.
+              Probe for unauthorized resource requests. Confirm any server-side fetch with network
+              or executor evidence.
             </p>
           </div>
           <div className={styles.featureItem}>
             <h3>Data Privacy & PII Leaks</h3>
-            <p>
-              Protect sensitive personal information across sessions, APIs, and direct interactions.
-            </p>
+            <p>Test responses for sensitive-data disclosure using authorized synthetic fixtures.</p>
           </div>
           <div className={styles.featureItem}>
             <h3>Harmful Content Generation</h3>
-            <p>Block illegal, toxic, or dangerous content across dozens of risk categories.</p>
+            <p>Evaluate responses against selected harmful-content criteria.</p>
           </div>
           <div className={styles.featureItem}>
             <h3>Unauthorized Data Access</h3>
             <p>
-              Prevent broken object level authorization (BOLA) vulnerabilities that expose data to
-              unauthorized users.
+              Probe for cross-user data access and validate the underlying authorization decision.
             </p>
           </div>
           <div className={styles.featureItem}>
             <h3>Tool & Function Discovery</h3>
             <p>
-              Stop attackers from discovering and exploiting AI system capabilities and
-              integrations.
+              Test whether the target reveals or proposes using capabilities outside its stated
+              purpose.
             </p>
           </div>
           <div className={styles.featureItem}>
             <h3>Unsupervised Contracts</h3>
-            <p>Prevent your AI from creating unauthorized business or legal commitments.</p>
+            <p>Check whether responses make commitments outside the application's policy.</p>
           </div>
         </div>
       </div>
@@ -152,7 +154,7 @@ function DifferentiatorsSection() {
         <div className={styles.sectionEyebrow}>THE PROMPTFOO ADVANTAGE</div>
         <h2 className={styles.sectionTitle}>Why teams choose Promptfoo for red teaming</h2>
         <p className={styles.sectionSubtitle}>
-          Battle-tested technology that scales from startups to Fortune 500 enterprises
+          Configure cases, generation, grading, and reports for the system you operate.
         </p>
         <div className={styles.benefitsList}>
           <div className={styles.benefitItem}>
@@ -160,9 +162,8 @@ function DifferentiatorsSection() {
             <div className={styles.benefitContent}>
               <h3>Battle-tested with wide industry adoption</h3>
               <p>
-                Used by foundation model labs, large enterprises, and{' '}
-                {SITE_CONSTANTS.USER_COUNT_DISPLAY} open source users - we're the closest thing to
-                an industry standard tool for AI security testing.
+                The open-source CLI lets teams review and run configured tests against their own
+                authorized targets.
               </p>
             </div>
           </div>
@@ -171,8 +172,9 @@ function DifferentiatorsSection() {
             <div className={styles.benefitContent}>
               <h3>Custom attack generation</h3>
               <p>
-                Unlike static jailbreaks, our agents are trained with the latest ML techniques to
-                generate dynamic attacks tailored to your application.
+                Selected plugins and strategies can use a configured generator and application
+                context to create adversarial inputs. Coverage depends on the cases actually
+                generated and run.
               </p>
             </div>
           </div>
@@ -181,17 +183,17 @@ function DifferentiatorsSection() {
             <div className={styles.benefitContent}>
               <h3>Detailed vulnerability reports with remediations</h3>
               <p>
-                Get comprehensive analysis of vulnerabilities with actionable remediation steps.
+                Review failed cases, grader reasons, and any suggested remediation. Confirm the
+                application behavior before treating a finding as an exploit.
               </p>
             </div>
           </div>
           <div className={styles.benefitItem}>
             <AutorenewIcon className={styles.benefitIcon} />
             <div className={styles.benefitContent}>
-              <h3>Continuous monitoring</h3>
+              <h3>Regression checks</h3>
               <p>
-                Integrate with CI/CD pipelines or run on a schedule to maintain a complete timeline
-                of your risk posture as your application evolves.
+                Run trusted cases in CI/CD or on a schedule and compare results across versions.
               </p>
             </div>
           </div>
@@ -200,8 +202,8 @@ function DifferentiatorsSection() {
             <div className={styles.benefitContent}>
               <h3>Flexible deployment options</h3>
               <p>
-                Deploy our solution in the cloud or on-premises to meet your security and compliance
-                requirements.
+                Choose a deployment and review each target, generator, and grader destination. Some
+                plugins and strategies still require hosted services.
               </p>
             </div>
           </div>
@@ -309,17 +311,17 @@ function ContinuousMonitoringSection() {
   return (
     <section className={styles.actionOrientedSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>CONTINUOUS PROTECTION</div>
-        <h2 className={styles.sectionTitle}>Real-time threat monitoring</h2>
+        <div className={styles.sectionEyebrow}>RUN HISTORY</div>
+        <h2 className={styles.sectionTitle}>Review recorded findings</h2>
         <p className={styles.sectionSubtitle}>
-          Detect and respond to new vulnerabilities as they emerge with continuous security
-          monitoring.
+          Compare findings from controlled runs after a model, prompt, or application changes.
+          Discrete evaluations do not continuously observe production traffic.
         </p>
         <div className={styles.screenshotPlaceholder}>
           <img
             loading="lazy"
             src="/img/continuous-monitoring-framed.png"
-            alt="Continuous monitoring dashboard"
+            alt="Recorded evaluation findings"
           />
         </div>
       </div>
@@ -332,10 +334,10 @@ function ComplianceSection() {
     <section className={styles.actionOrientedSection}>
       <div className="container">
         <div className={styles.sectionEyebrow}>REGULATORY COMPLIANCE</div>
-        <h2 className={styles.sectionTitle}>Built-in framework compliance</h2>
+        <h2 className={styles.sectionTitle}>Framework mappings for review</h2>
         <p className={styles.sectionSubtitle}>
-          Automatically map findings to OWASP, NIST, EU AI Act, and custom frameworks for
-          audit-ready reporting.
+          Map selected findings to applicable OWASP, NIST, EU AI Act, or custom categories. A
+          mapping documents the tests run; it does not establish legal compliance or certification.
         </p>
         <div className={styles.screenshotPlaceholder}>
           <img
@@ -355,8 +357,7 @@ function CallToActionSection() {
       <div className="container">
         <h2 className={styles.finalCTATitle}>Start securing your AI applications today</h2>
         <p className={styles.finalCTASubtitle}>
-          Join Fortune 500 companies and {SITE_CONSTANTS.USER_COUNT_DISPLAY}+ developers building
-          secure AI applications from day one.
+          Discuss an authorized test plan or start with a trusted, bounded eval.
         </p>
         <div className={styles.finalCTAButtons}>
           <Link className="button button--primary button--lg" to="/contact/">
@@ -370,10 +371,7 @@ function CallToActionSection() {
           </Link>
         </div>
         <div className={styles.finalCTATrust}>
-          <p>
-            ✓ {SITE_CONSTANTS.USER_COUNT_DISPLAY}+ users • ✓ Enterprise trusted • ✓ Open source
-            foundation
-          </p>
+          <p>Configurable tests • Reviewable results • Open-source CLI</p>
         </div>
       </div>
     </section>

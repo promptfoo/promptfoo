@@ -67,7 +67,7 @@ export default function HumanX2026(): React.ReactElement {
               {/* AI Thinking Animation */}
               <div className={styles.aiThinkingContainer}>
                 <div className={styles.aiThinking}>
-                  <span>AI is evaluating</span>
+                  <span>Evaluation illustration</span>
                   <div className={styles.aiThinkingDots}>
                     <div className={styles.aiThinkingDot} />
                     <div className={styles.aiThinkingDot} />

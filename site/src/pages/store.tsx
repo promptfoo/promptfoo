@@ -181,6 +181,10 @@ function StoreContent() {
           >
             Official Promptfoo merch for the AI testing community
           </Typography>
+          <Typography variant="body2" sx={{ color: 'var(--ifm-color-emphasis-700)', mt: 1 }}>
+            Product listings and cart operations use Fourthwall. Checkout opens Fourthwall, which
+            receives your cart and the information you enter there.
+          </Typography>
         </Box>
 
         <ProductGrid products={products} isLoading={isLoading} error={error} />

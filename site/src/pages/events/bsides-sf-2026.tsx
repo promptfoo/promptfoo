@@ -13,13 +13,13 @@ export default function BSidesSF2026(): React.ReactElement {
   return (
     <Layout
       title="Promptfoo at BSides SF 2026"
-      description="Recap of Promptfoo at BSides San Francisco 2026. Community connections, AI security workshops, and hacker culture during RSA week."
+      description="Recap of Promptfoo at BSides San Francisco 2026 during RSA week."
     >
       <Head>
         <meta property="og:title" content="Promptfoo at BSides SF 2026" />
         <meta
           property="og:description"
-          content="Recap of Promptfoo at BSides San Francisco 2026. Community-driven security and AI workshops."
+          content="Recap of Promptfoo at BSides San Francisco 2026 during RSA week."
         />
         <meta property="og:type" content="website" />
         <meta property="og:url" content="https://www.promptfoo.dev/events/bsides-sf-2026" />
@@ -96,7 +96,7 @@ export default function BSidesSF2026(): React.ReactElement {
         <section id="highlights" className={styles.highlightsSection}>
           <div className={styles.container}>
             <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>What to Expect</h2>
+              <h2 className={styles.sectionTitle}>Event recap</h2>
               <p className={styles.sectionSubtitle}>Two days of community-driven AI security</p>
             </div>
 
@@ -112,18 +112,12 @@ export default function BSidesSF2026(): React.ReactElement {
               <div className={styles.highlightCard}>
                 <div className={styles.cardIcon}>🤝</div>
                 <h3>Conversations with AI Teams</h3>
-                <p>
-                  We met AI security professionals working on evals, guardrails, and MCP security,
-                  and heard how they protect AI applications in production.
-                </p>
+                <p>We met people working on evals, guardrails, and MCP integrations.</p>
               </div>
               <div className={styles.highlightCard}>
                 <div className={styles.cardIcon}>🎬</div>
                 <h3>Demos on the Floor</h3>
-                <p>
-                  Quick-fire demos of the latest AI security research, tools, and techniques from
-                  our red teaming engineers.
-                </p>
+                <p>Our engineers showed the red team workflow on the conference floor.</p>
               </div>
             </div>
           </div>
@@ -136,8 +130,7 @@ export default function BSidesSF2026(): React.ReactElement {
               <div className={styles.ctaCard}>
                 <h3 className={styles.ctaCardTitle}>Want the same walkthrough?</h3>
                 <p className={styles.ctaCardText}>
-                  Book time with our AI security and red teaming engineers and we'll run it against
-                  your stack.
+                  Ask the team about a walkthrough using an authorized target and synthetic data.
                 </p>
                 <Link to="/contact" className={styles.primaryCta}>
                   Book a Demo
@@ -146,7 +139,7 @@ export default function BSidesSF2026(): React.ReactElement {
               <div className={styles.ctaCard}>
                 <h3 className={styles.ctaCardTitle}>Can't make it?</h3>
                 <p className={styles.ctaCardText}>
-                  Connect with our team and community on Discord.
+                  Ask questions and connect with our team and community on Discord.
                 </p>
                 <a
                   href="https://discord.gg/gHPS9jjfbs"

@@ -401,7 +401,7 @@ export function CartDrawer() {
             {isLoading ? (
               <CircularProgress size={20} sx={{ color: 'var(--ifm-button-color, #fff)' }} />
             ) : (
-              'Checkout'
+              'Continue to Fourthwall checkout'
             )}
           </Button>
         </Box>

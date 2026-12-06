@@ -12,7 +12,6 @@ import { createTheme, ThemeProvider } from '@mui/material/styles';
 import Typography from '@mui/material/Typography';
 import Layout from '@theme/Layout';
 import LogoPanda from '../../../static/img/logo-panda.svg';
-import { SITE_CONSTANTS } from '../../constants';
 import {
   type Article,
   COMPANY_INFO,
@@ -144,7 +143,7 @@ const EducationalResourceCard = ({ resource }: { resource: EducationalResource }
             color: 'text.secondary',
           }}
         >
-          {resource.duration}
+          {resource.format}
         </Typography>
         <Link href={resource.link}>View course →</Link>
       </Box>
@@ -241,15 +240,13 @@ const PressContent = () => {
         >
           <SectionHeading id="about-promptfoo">About Promptfoo</SectionHeading>
           <Typography variant="body1" component="p" sx={{ mb: 2 }}>
-            Promptfoo is a leading provider of AI security solutions, helping developers and
-            enterprises build secure, reliable AI applications. Based in {COMPANY_INFO.headquarters}
-            , Promptfoo is now part of OpenAI and continues as an open-source AI security project.
+            Promptfoo provides tools for evaluating model responses and testing AI applications for
+            security weaknesses. Based in {COMPANY_INFO.headquarters}, Promptfoo is part of OpenAI
+            and continues as an open-source AI security project.
           </Typography>
           <Typography variant="body1" component="p" sx={{ mb: 2 }}>
-            Our core product is an open-source pentesting and evaluation framework used by{' '}
-            {SITE_CONSTANTS.USER_COUNT_DISPLAY}+ developers. Promptfoo is among the most popular
-            evaluation frameworks and is the first product to adapt AI-specific pentesting
-            techniques to your application.
+            The open-source framework supports configured evaluations, adversarial test generation,
+            and result review. The services and data destinations involved depend on the test setup.
           </Typography>
         </Box>
 
@@ -264,6 +261,9 @@ const PressContent = () => {
           }}
         >
           <SectionHeading id="featured-podcasts">Podcast Appearances</SectionHeading>
+          <Typography variant="body1" component="p" sx={{ mb: 2 }}>
+            Three entries are a16z productions. Andreessen Horowitz was an early Promptfoo investor.
+          </Typography>
           <Grid container spacing={4}>
             {FEATURED_PODCASTS.map((podcast) => (
               <PodcastCard key={podcast.link} podcast={podcast} />
@@ -312,8 +312,9 @@ const PressContent = () => {
                   January 2025
                 </Typography>
                 <Typography variant="body1" component="p" sx={{ mb: 2 }}>
-                  Our groundbreaking research on AI censorship and content filtering in DeepSeek
-                  models has been widely covered by major technology and news publications.
+                  Promptfoo published an analysis of DeepSeek response patterns in January 2025. The
+                  articles below covered that work; response patterns alone do not establish a
+                  model's motive or the mechanism behind them.
                 </Typography>
                 <Typography variant="body2" component="p" sx={{ mb: 2 }}>
                   <Link to="/blog/deepseek-censorship/">Read the original research →</Link>
@@ -346,10 +347,8 @@ const PressContent = () => {
         >
           <SectionHeading id="educational-resources">Educational Resources</SectionHeading>
           <Typography variant="body1" component="p" sx={{ mb: 2 }}>
-            Leading AI platforms have integrated Promptfoo into their official educational
-            materials, recognizing it as an essential tool for LLM application development,
-            evaluation, and security. These courses and workshops, developed in partnership with
-            industry leaders, provide comprehensive training on building reliable AI applications.
+            These linked courses and workshops include material about Promptfoo. Their scope, dates,
+            and availability are set by the respective publishers.
           </Typography>
           <Grid container spacing={4}>
             {EDUCATIONAL_RESOURCES.map((resource) => (
@@ -388,7 +387,8 @@ const PressContent = () => {
         >
           <SectionHeading id="brand-assets">Brand Assets</SectionHeading>
           <Typography variant="body1" component="p" sx={{ mb: 2 }}>
-            Download official Promptfoo logos and brand assets for media use.
+            Download the Promptfoo logo below. Confirm the permissions and brand requirements for
+            your intended use.
           </Typography>
           <Grid container spacing={4}>
             <Grid size={{ xs: 12, md: 6 }}>
@@ -509,13 +509,13 @@ const PressPage = () => {
   return (
     <Layout
       title="Press | Promptfoo"
-      description="Press resources and media information for Promptfoo - Leading the future of AI security testing."
+      description="Press resources, company information, and published coverage of Promptfoo."
     >
       <Head>
         <meta property="og:title" content="Press Center - Promptfoo" />
         <meta
           property="og:description"
-          content="Press resources and media information for Promptfoo - Leading the future of AI security testing."
+          content="Press resources, company information, and published coverage of Promptfoo."
         />
         <meta property="og:image" content={`${siteUrl}/img/og/press-og.png`} />
         <meta property="og:image:width" content="1200" />
@@ -526,7 +526,7 @@ const PressPage = () => {
         <meta name="twitter:title" content="Press Center - Promptfoo" />
         <meta
           name="twitter:description"
-          content="Press resources and media information for Promptfoo - Leading the future of AI security testing."
+          content="Press resources, company information, and published coverage of Promptfoo."
         />
         <meta name="twitter:image" content={`${siteUrl}/img/og/press-og.png`} />
         <link rel="canonical" href={`${siteUrl}/press`} />

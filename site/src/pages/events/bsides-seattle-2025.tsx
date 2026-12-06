@@ -195,16 +195,16 @@ export default function BSidesSeattle2025(): React.ReactElement {
           <div className={styles.container}>
             <div className={styles.statsGrid}>
               <div className={styles.stat}>
-                <div className={styles.statNumber}>400+</div>
-                <div className={styles.statLabel}>Attendees</div>
+                <div className={styles.statNumber}>PNW</div>
+                <div className={styles.statLabel}>Security community</div>
               </div>
               <div className={styles.stat}>
                 <div className={styles.statNumber}>∞</div>
                 <div className={styles.statLabel}>Coffee Consumed</div>
               </div>
               <div className={styles.stat}>
-                <div className={styles.statNumber}>50+</div>
-                <div className={styles.statLabel}>Conversations</div>
+                <div className={styles.statNumber}>AI</div>
+                <div className={styles.statLabel}>Security conversations</div>
               </div>
               <div className={styles.stat}>
                 <div className={styles.statNumber}>0</div>

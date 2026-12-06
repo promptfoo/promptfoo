@@ -33,7 +33,12 @@ function McpHeader() {
       <div className="container">
         <h1 className={styles.heroTitle}>Enterprise MCP Proxy</h1>
         <p className={styles.heroSubtitle}>
-          Secure, monitor, and control Model Context Protocol servers in your organization
+          Apply access and monitoring policies to MCP traffic routed through the proxy.
+        </p>
+        <p>
+          The configured proxy can receive tool arguments and results, which may contain private
+          data. Approved servers still need independent review, and direct connections that bypass
+          the proxy are outside its controls.
         </p>
         <div className={styles.buttons}>
           <Link
@@ -60,8 +65,8 @@ function BenefitsSection() {
             <div className={styles.benefitContent}>
               <h3>Whitelist approved MCP servers</h3>
               <p>
-                Control which MCP servers can be accessed across your organization. Only approved,
-                vetted servers are allowed, preventing unauthorized tool access and data exposure.
+                Configure which servers routed clients may access. Approval is an access-policy
+                decision; it does not verify that a server or its tools are safe.
               </p>
             </div>
           </div>
@@ -70,9 +75,8 @@ function BenefitsSection() {
             <div className={styles.benefitContent}>
               <h3>Granular access control</h3>
               <p>
-                Grant specific MCP server access to individual applications and users based on their
-                needs. Ensure each application and user only has access to the tools and data it
-                requires.
+                Scope routed server access for applications and users. Enforce tool permissions and
+                data authorization in the server or executor as well.
               </p>
             </div>
           </div>
@@ -81,8 +85,8 @@ function BenefitsSection() {
             <div className={styles.benefitContent}>
               <h3>Real-time monitoring & alerts</h3>
               <p>
-                Monitor MCP interactions in real-time with special focus on PII and sensitive data
-                exposure. Get instant alerts when suspicious activity is detected.
+                Monitor routed interactions for configured signals and investigate alerts. Review
+                what message content the proxy retains and who can access it.
               </p>
             </div>
           </div>
@@ -160,7 +164,7 @@ export default function Mcp(): React.ReactElement {
   return (
     <Layout
       title="MCP Proxy"
-      description="Enterprise-grade MCP proxy for secure AI tool integration. Whitelist approved MCP servers, grant granular permissions, and monitor for PII and sensitive data exposure."
+      description="Configure access and monitoring policies for MCP traffic routed through an enterprise proxy."
     >
       <Head>
         <meta property="og:image" content="https://www.promptfoo.dev/img/meta/homepage.png" />

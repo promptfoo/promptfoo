@@ -21,12 +21,12 @@ function PricingTable() {
   const plans = [
     {
       name: 'Community',
-      price: 'Free Forever',
-      description: 'Our open-source tool, perfect for individual developers and small teams.',
+      price: 'Free',
+      description: 'Open-source evaluations and red-team tooling.',
       features: [
-        'All LLM evaluation features',
-        'All model providers and integrations',
-        'Red teaming (10k probes/month)',
+        'Core LLM evaluation features',
+        'Supported model providers and integrations',
+        'Unauthenticated CLI generation check: 100k recorded red team probes/month',
         'Custom integration with your own app',
         //'Data visualizations',
         //'Dataset generation',
@@ -50,8 +50,8 @@ function PricingTable() {
         'All Community features',
         'Custom red teaming limits',
         'Team sharing & collaboration',
-        'Continuous monitoring',
-        'Centralized security/compliance dashboard',
+        'Recorded run history and result comparison',
+        'Centralized findings dashboard',
         'Customizable attack profiles and target settings',
         'SSO and granular permission profiles',
         'Promptfoo API access',
@@ -70,7 +70,7 @@ function PricingTable() {
       features: [
         'All Enterprise features',
         'Deployment on your own infrastructure',
-        'Complete data isolation',
+        'Self-managed infrastructure; review external provider and service destinations',
         'Dedicated runner',
         'Assigned deployment engineer',
       ],
@@ -153,7 +153,7 @@ function FeatureComparisonTable() {
           enterpriseOnPrem: true,
         },
         {
-          name: 'Customized red teaming plugins',
+          name: 'Organization-managed plugin collections',
           community: false,
           enterprise: true,
           enterpriseOnPrem: true,
@@ -212,7 +212,7 @@ function FeatureComparisonTable() {
       items: [
         { name: 'CI/CD integration', community: true, enterprise: true, enterpriseOnPrem: true },
         {
-          name: 'Promptfoo API integration',
+          name: 'Promptfoo Cloud API access',
           community: false,
           enterprise: true,
           enterpriseOnPrem: true,
@@ -231,7 +231,7 @@ function FeatureComparisonTable() {
           enterpriseOnPrem: true,
         },
         {
-          name: 'Complete data isolation',
+          name: 'Self-managed infrastructure',
           community: false,
           enterprise: false,
           enterpriseOnPrem: true,
@@ -309,9 +309,9 @@ function FeatureComparisonTable() {
 function EnterpriseFeatures() {
   const features = [
     {
-      title: 'Reports & Continuous Monitoring',
+      title: 'Reports and run history',
       description:
-        'Understand your LLM security status across all projects with real-time alerts and automated evaluations.',
+        'Review recorded results for configured projects and compare evaluations over time.',
       image: '/img/continuous-monitoring-framed.png',
     },
     {
@@ -320,8 +320,9 @@ function EnterpriseFeatures() {
       image: '/img/vulnerability-list-framed.png',
     },
     {
-      title: 'Comprehensive Scanning & Compliance',
-      description: 'Verify compliance with industry frameworks and standards.',
+      title: 'Framework mappings',
+      description:
+        'Map selected findings to supported framework categories. A report does not verify legal compliance or certification.',
       image: '/img/compliance-frameworks.png',
     },
     {
@@ -360,21 +361,23 @@ function FAQSection() {
   const faqs = [
     {
       question: `What's included in the Community version?`,
-      answer: `The Community version includes all core features for local testing, evaluation, and vulnerability scanning.`,
+      answer:
+        'The open-source CLI supports configured evaluations and red-team testing. Local orchestration does not make hosted targets, generators, or graders local.',
     },
     {
       question: 'What is a probe?',
-      answer: 'A probe is a single request made to your target system during red team testing.',
+      answer:
+        'A probe represents a target request recorded during a red team eval. The local quota uses reported request counts and falls back to one per result row when that count is missing; signed-in accounts are exempt from that local CLI check.',
     },
     {
       question: 'Why are there usage limits on red teaming?',
       answer:
-        'Certain red teaming plugins require inference for dynamic test generation and grading. The open-source Community version includes up to 10k probes per month at no charge. Enterprise customers can purchase additional probes for larger scale testing.',
+        'The unauthenticated CLI generation check uses a local limit of 100,000 recorded probes per month; signed-in accounts are exempt from that check. Hosted-service limits, provider charges, and commercial plan terms are separate.',
     },
     {
       question: 'Who needs the Enterprise version?',
       answer:
-        'Larger teams and organizations that want to continuously monitor risk in development and production.',
+        'Teams that need shared configurations, access controls, collaboration, or managed deployment options.',
     },
     {
       question: 'How does Enterprise pricing work?',
