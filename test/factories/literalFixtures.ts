@@ -189,11 +189,6 @@ export const createTypeConfig = <TType extends string>(type: TType) => ({
   type,
 });
 
-export const createEmbeddingResult = (embedding: number, embedding2: number) => ({
-  embedding: [embedding, embedding2, 0],
-  tokenUsage: { total: 5, prompt: 2, completion: 3 },
-});
-
 export const createStatusResponse = (status = 500, statusText = 'Internal Server Error') => ({
   status,
   statusText,
