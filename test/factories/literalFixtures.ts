@@ -160,18 +160,6 @@ export const createQueryContext = (query: string, context: string) => ({
   options: {},
 });
 
-export const createCompletedResponse = (
-  text: string,
-  input_tokens: number,
-  total_tokens: number,
-) => ({
-  id: 'resp_abc123',
-  status: 'completed',
-  model: 'gpt-4o',
-  output: [createResponseMessage(text)],
-  usage: { input_tokens, output_tokens: 10, total_tokens },
-});
-
 export const createSingleAssertionTest = <TType extends string>(type: TType, value: string) => ({
   assert: [createStringAssertion(type, value)],
 });
@@ -260,11 +248,4 @@ export const createMcpServerConfig = (command = 'npm', arg = 'start') => ({
 
 export const createEnabledSetting = () => ({
   enabled: true,
-});
-
-export const createUnsetOpenAiGenerationEnv = () => ({
-  OPENAI_MAX_TOKENS: undefined,
-  OPENAI_MAX_COMPLETION_TOKENS: undefined,
-  OPENAI_TEMPERATURE: undefined,
-  OPENAI_TOP_P: undefined,
 });
