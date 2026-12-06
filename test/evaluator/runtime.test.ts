@@ -651,6 +651,7 @@ it.each([false, true])('preserves step order on resume (lookup fails: %s)', asyn
     readCompletedIndexPairs.mockRejectedValue(new Error('lookup failed'));
   }
   cliState.resume = true;
+  cliState.retryMode = false;
 
   const suite = { ...singleStep(), tests: [{}, {}, {}] };
   await evaluate(suite, evaluation, { maxConcurrency: 1 }, runtime);
