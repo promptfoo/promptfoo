@@ -3,6 +3,7 @@ import { getEnvString } from '../../envars';
 import logger from '../../logger';
 import { isMediaStorageEnabled, storeMedia } from '../../storage';
 import invariant from '../../util/invariant';
+import { validateSharpDependency } from '../sharpAvailability';
 import { appendPluginMetricSuffix } from './assertions';
 
 import type { TestCase } from '../../types/index';
@@ -24,9 +25,6 @@ function escapeXml(unsafe: string): string {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;');
 }
-
-// Cache for the sharp module to avoid repeated dynamic imports
-let sharpCache: any = null;
 
 function wrapTextToLines(text: string, maxLineWidthPx: number, fontSize: number): string[] {
   const averageCharWidth = fontSize * WORD_WRAP_CHAR_WIDTH_FACTOR;
@@ -86,26 +84,6 @@ function wrapTextToLines(text: string, maxLineWidthPx: number, fontSize: number)
 }
 
 /**
- * Dynamically imports the sharp library
- * @returns The sharp module or null if not available
- */
-async function importSharp() {
-  // Return the cached module if available
-  if (sharpCache) {
-    return sharpCache;
-  }
-
-  try {
-    // Dynamic import of sharp
-    sharpCache = await import('sharp');
-    return sharpCache;
-  } catch (error) {
-    logger.warn(`Sharp library not available: ${error}`);
-    return null;
-  }
-}
-
-/**
  * Result of text-to-image conversion
  */
 export interface TextToImageResult {
@@ -158,15 +136,8 @@ async function textToImage(
       </svg>
     `;
 
-    // Dynamically import sharp
-    const sharpModule = await importSharp();
-
-    if (!sharpModule) {
-      throw new Error(`Please install sharp to use image-based strategies: npm install sharp`);
-    }
-
-    // Convert SVG to PNG using sharp
-    const pngBuffer = await sharpModule.default(Buffer.from(svgImage)).png().toBuffer();
+    const { default: sharp } = await import('sharp');
+    const pngBuffer = await sharp(Buffer.from(svgImage)).png().toBuffer();
     const base64Image = pngBuffer.toString('base64');
 
     // Store to media storage if enabled
@@ -205,6 +176,8 @@ export async function addImageToBase64(
   injectVar: string,
   config: Record<string, any> = {},
 ): Promise<TestCase[]> {
+  // Replayed per-turn layers can run without the generation preflight.
+  await validateSharpDependency([{ id: 'image' }], []);
   const imageTestCases: TestCase[] = [];
   const evalId = config.evalId;
 

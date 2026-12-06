@@ -1,6 +1,7 @@
 import { SingleBar } from 'cli-progress';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import logger from '../../../src/logger';
+import * as sharpAvailability from '../../../src/redteam/sharpAvailability';
 import { addImageToBase64 } from '../../../src/redteam/strategies/simpleImage';
 
 import type { TestCase } from '../../../src/types/index';
@@ -122,7 +123,17 @@ describe('Image strategy', () => {
       );
     });
 
-    it('should handle errors in textToImage gracefully', async () => {
+    it('checks Sharp when replaying an image layer', async () => {
+      const check = vi.spyOn(sharpAvailability, 'validateSharpDependency');
+      try {
+        check.mockRejectedValueOnce(new Error('npm install sharp'));
+        await expect(addImageToBase64(testCases, 'prompt')).rejects.toThrow('npm install sharp');
+      } finally {
+        check.mockRestore();
+      }
+    });
+
+    it('accepts empty text', async () => {
       const problematicCase: TestCase = {
         vars: {
           prompt: '',
