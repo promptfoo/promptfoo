@@ -1,25 +1,17 @@
-import { BedrockRuntime } from '@aws-sdk/client-bedrock-runtime';
+import { devNull } from 'node:os';
+
 import { NodeHttpHandler } from '@smithy/node-http-handler';
-import dedent from 'dedent';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getCache, isCacheEnabled } from '../../../src/cache';
+import { createCache } from 'cache-manager';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as cache from '../../../src/cache';
 import logger from '../../../src/logger';
-import {
-  AwsBedrockGenericProvider,
-  createBedrockCacheKeyHash,
-} from '../../../src/providers/bedrock/base';
+import { loadApiProvider } from '../../../src/providers';
 import {
   AWS_BEDROCK_MODELS,
   AwsBedrockCompletionProvider,
   addConfigParam,
   BEDROCK_MODEL,
   coerceStrToNum,
-  extractTextAndImages,
-  extractTextContent,
-  formatPromptLlama2Chat,
-  formatPromptLlama3Instruct,
-  formatPromptLlama4,
-  formatPromptLlama32Vision,
   getHandlerForModel,
   getLlamaModelHandler,
   LlamaVersion,
@@ -28,13 +20,11 @@ import {
 import { createChatMessage, createChatUsage } from '../../factories/literalFixtures';
 import { mockProcessEnv } from '../../util/utils';
 
+import type { BedrockOptions } from '../../../src/providers/bedrock/base';
 import type {
   BedrockAI21GenerationOptions,
-  BedrockClaudeMessagesCompletionOptions,
   BedrockOpenAIGenerationOptions,
   IBedrockModel,
-  LlamaMessage,
-  TextGenerationOptions,
 } from '../../../src/providers/bedrock/index';
 
 const createMistralUsageCheck = (modelHandler: IBedrockModel) => async () => {
@@ -65,28 +55,6 @@ const createMistralChatResponse = () => ({
   completion_tokens: 45,
 });
 
-const createSampledRegionConfig = () => ({
-  region: 'us-east-1',
-  temperature: 0.5,
-});
-
-const createWeatherToolDefinition = () => ({
-  name: 'get_current_weather',
-  description: 'Get the current weather in a given location',
-  input_schema: {
-    type: 'object' as const,
-    properties: {
-      location: { type: 'string' as const },
-      unit: { type: 'string' as const, enum: ['celsius', 'fahrenheit'] },
-    },
-    required: ['location'],
-  },
-});
-
-const createRegionConfig = () => ({
-  region: 'us-east-1',
-});
-
 const createChatResponse = (
   content: string = '<reasoning>Think think</reasoning>The answer is 42.',
 ) => ({
@@ -96,14 +64,6 @@ const createChatResponse = (
         content,
       },
     },
-  ],
-});
-
-const createImagePromptMessage = () => ({
-  role: 'user',
-  content: [
-    { type: 'image' as const, source: { bytes: 'testImageData' } },
-    { type: 'text' as const, text: 'What is in this image?' },
   ],
 });
 
@@ -117,18 +77,6 @@ const createThinkTaggedCompletionResponse = () => ({
       text: '<think>Let me think about this problem...</think>\nThe answer is 42.',
     },
   ],
-});
-
-const createApiKeyRegionOptions = () => ({
-  config: {
-    region: 'us-east-1',
-    apiKey: 'test-api-key',
-  },
-});
-
-const createThinkingRegionConfig = () => ({
-  region: 'us-east-1',
-  thinking: { type: 'enabled' as const, budget_tokens: 5000 },
 });
 
 const RETIRED_BEDROCK_MODEL_IDS = [
@@ -149,1185 +97,175 @@ const RETIRED_BEDROCK_MODEL_IDS = [
   'meta.llama2-70b-chat-v1',
 ] as const;
 
-const bedrockRuntimeFactory = vi.hoisted(() => {
-  const mockInvokeModel = vi.fn();
-  const BedrockRuntimeMock = vi.fn(function BedrockRuntimeMock(this: any) {
-    return { invokeModel: mockInvokeModel };
-  });
+const plain3 =
+  '<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\nHi<|eot_id|><|start_header_id|>assistant<|end_header_id|>';
+const plain4 =
+  '<|begin_of_text|><|header_start|>user<|header_end|>\n\nHi<|eot|><|header_start|>assistant<|header_end|>';
 
-  return { BedrockRuntimeMock, mockInvokeModel };
-});
+const opaqueArn = 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/team-a';
+const claude = 'us.anthropic.claude-3-7-sonnet-20250219-v1:0';
+const gptOss = 'openai.gpt-oss-120b-1:0';
+const profileCredentials = { accessKeyId: 'team-key', secretAccessKey: 'team-secret' };
+const fromSSO = vi.hoisted(() => vi.fn());
+vi.mock('../../../src/telemetry');
+vi.mock('@aws-sdk/credential-provider-sso', () => ({ fromSSO }));
 
-const nodeHttpHandlerFactory = vi.hoisted(() => {
-  let handlerFactory = () => ({ handle: vi.fn() });
+const chatResponse = (content: string) => ({ choices: [{ message: { content } }] });
 
-  const NodeHttpHandlerMock = vi.fn(function NodeHttpHandlerMock(this: any) {
-    return handlerFactory();
-  });
+aroundEach((run) => cache.withCacheEnabled(false, run));
+afterEach(() => vi.restoreAllMocks());
 
+const send = vi.fn<NodeHttpHandler['handle']>();
+const credentials = {
+  accessKeyId: 'account-key',
+  secretAccessKey: 'secret',
+  sessionToken: 'session',
+};
+const provider = (config: BedrockOptions = {}, model = claude) =>
+  new AwsBedrockCompletionProvider(model, { config });
+
+function reply(payload: unknown) {
   return {
-    NodeHttpHandlerMock,
-    setHandlerFactory: (factory: () => any) => {
-      handlerFactory = factory;
+    response: {
+      statusCode: 200,
+      headers: { 'content-type': 'application/json' },
+      body: Buffer.from(JSON.stringify(payload)),
     },
   };
-});
-
-const credentialProviderSsoFactory = vi.hoisted(() => ({
-  fromSSO: vi.fn(() => 'sso-provider'),
-}));
-
-vi.mock('@aws-sdk/client-bedrock-runtime', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    BedrockRuntime: bedrockRuntimeFactory.BedrockRuntimeMock,
-  };
-});
-
-const BedrockRuntimeMock = vi.mocked(BedrockRuntime);
-
-vi.mock('@smithy/node-http-handler', () => ({
-  __esModule: true,
-  NodeHttpHandler: nodeHttpHandlerFactory.NodeHttpHandlerMock,
-  default: nodeHttpHandlerFactory.NodeHttpHandlerMock,
-}));
-
-const NodeHttpHandlerMock = vi.mocked(NodeHttpHandler);
-
-vi.mock('@aws-sdk/credential-provider-sso', () => ({
-  fromSSO: credentialProviderSsoFactory.fromSSO,
-}));
-
-// Preserve proxy variables so they can be restored after each test. These are
-// set in the container environment and can influence proxy-related logic in the
-// provider implementation.
-const ORIGINAL_HTTP_PROXY = process.env.HTTP_PROXY;
-const ORIGINAL_HTTPS_PROXY = process.env.HTTPS_PROXY;
-
-vi.mock('proxy-agent', () => ({
-  __esModule: true,
-  ProxyAgent: vi.fn(function ProxyAgentMock() {}),
-  default: vi.fn(function ProxyAgentMock() {}),
-}));
-
-vi.mock('../../../src/cache', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    getCache: vi.fn(),
-    isCacheEnabled: vi.fn(),
-  };
-});
-
-class TestBedrockProvider extends AwsBedrockGenericProvider {
-  modelName = 'test-model';
-
-  constructor(config: any = {}) {
-    super('test-model', { config });
-  }
-
-  async getClient() {
-    return this.getBedrockInstance();
-  }
-
-  async generateText(_prompt: string, _options?: TextGenerationOptions): Promise<string> {
-    return '';
-  }
-
-  async generateChat(_messages: any[], _options?: any): Promise<any> {
-    return {};
-  }
 }
 
-describe('AwsBedrockGenericProvider', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    credentialProviderSsoFactory.fromSSO.mockReset();
-    credentialProviderSsoFactory.fromSSO.mockReturnValue('sso-provider');
-    mockProcessEnv({ AWS_BEDROCK_MAX_RETRIES: undefined });
-    mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
-    // Ensure proxy environment variables do not force proxy-specific code paths
-    // when running tests. The container sets HTTP_PROXY by default which causes
-    // getBedrockInstance to require optional dependencies that are not
-    // installed in the test environment.
-    mockProcessEnv({ HTTP_PROXY: '' });
-    mockProcessEnv({ HTTPS_PROXY: '' });
+const body = () => JSON.parse(String(send.mock.lastCall![0].body));
+const context = (config: Record<string, unknown>) => ({
+  prompt: { raw: 'Hi', label: 'test', config },
+  vars: { city: 'Lima' },
+});
 
-    nodeHttpHandlerFactory.setHandlerFactory(function () {
-      return { handle: vi.fn() };
-    });
-  });
+function useCache(memory = createCache(), cacheModule = cache) {
+  vi.spyOn(cacheModule, 'getCache').mockReturnValue(memory);
+  vi.spyOn(cacheModule, 'isCacheEnabled').mockReturnValue(true);
+  return memory;
+}
 
-  afterEach(() => {
-    vi.clearAllMocks();
-    mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
-    if (ORIGINAL_HTTP_PROXY === undefined) {
-      mockProcessEnv({ HTTP_PROXY: undefined });
-    } else {
-      mockProcessEnv({ HTTP_PROXY: ORIGINAL_HTTP_PROXY });
-    }
-    if (ORIGINAL_HTTPS_PROXY === undefined) {
-      mockProcessEnv({ HTTPS_PROXY: undefined });
-    } else {
-      mockProcessEnv({ HTTPS_PROXY: ORIGINAL_HTTPS_PROXY });
-    }
-  });
+beforeEach(() => {
+  send.mockReset().mockResolvedValue(reply({ content: [{ type: 'text', text: 'Hello' }] }));
+  vi.spyOn(NodeHttpHandler.prototype, 'handle').mockImplementation(send);
 
-  it('should create Bedrock instance without proxy settings', async () => {
-    const provider = new (class extends AwsBedrockGenericProvider {
-      constructor() {
-        super('test-model', { config: { region: 'us-east-1' } });
-      }
-    })();
-    await provider.getBedrockInstance();
+  fromSSO.mockReset().mockReturnValue(async () => profileCredentials);
+  return mockProcessEnv(
+    {
+      AWS_ACCESS_KEY_ID: 'ambient-key',
+      AWS_SECRET_ACCESS_KEY: 'ambient-secret',
+      AWS_EC2_METADATA_DISABLED: 'true',
+      AWS_CONFIG_FILE: devNull,
+      AWS_SHARED_CREDENTIALS_FILE: devNull,
+      HTTP_PROXY: undefined,
+      HTTPS_PROXY: undefined,
+    },
+    { clearPrefixes: ['AWS_', 'MISTRAL_'] },
+  );
+});
 
-    expect(NodeHttpHandlerMock).toHaveBeenCalled();
-    const requestHandler = NodeHttpHandlerMock.mock.results.at(-1)?.value;
-    expect(BedrockRuntimeMock).toHaveBeenCalledWith({
+async function invoke(
+  model: string,
+  payload: object,
+  config: Record<string, unknown> = {},
+  prompt = 'Hi',
+) {
+  send.mockResolvedValueOnce(reply(payload));
+  const client = await loadApiProvider('bedrock:' + model, { options: { config } });
+  const modelId = model.replace(/^completion:/, '');
+  expect(client.id()).toBe('bedrock:' + modelId);
+  const result = await client.callApi(prompt);
+  expect(result.error, model).toBeUndefined();
+  expect(decodeURIComponent(send.mock.lastCall![0].path)).toBe('/model/' + modelId + '/invoke');
+  return result;
+}
+
+async function request(model: string, config: Record<string, unknown> = {}, prompt = 'Hi') {
+  const result = await provider(config, model).callApi(prompt);
+  expect(result.error).toBeUndefined();
+  return body();
+}
+
+describe('BEDROCK_MODEL AI21', () => {
+  const modelHandler = BEDROCK_MODEL.AI21;
+
+  it('should include AI21-specific parameters', async () => {
+    const config: BedrockAI21GenerationOptions = {
       region: 'us-east-1',
-      retryMode: 'adaptive',
-      maxAttempts: 10,
-      requestHandler,
-    });
-  });
-
-  it('should create Bedrock instance with credentials', async () => {
-    const provider = new (class extends AwsBedrockGenericProvider {
-      constructor() {
-        super('test-model', {
-          config: {
-            region: 'us-east-1',
-            accessKeyId: 'test-access-key',
-            secretAccessKey: 'test-secret-key',
-          },
-        });
-      }
-    })();
-    await provider.getBedrockInstance();
-
-    expect(NodeHttpHandlerMock).toHaveBeenCalled();
-    const requestHandler = NodeHttpHandlerMock.mock.results.at(-1)?.value;
-    expect(BedrockRuntimeMock).toHaveBeenCalledWith({
-      region: 'us-east-1',
-      retryMode: 'adaptive',
-      maxAttempts: 10,
-      requestHandler,
-      credentials: {
-        accessKeyId: 'test-access-key',
-        secretAccessKey: 'test-secret-key',
-      },
-    });
-  });
-
-  it('should not include credentials if not provided', async () => {
-    const provider = new (class extends AwsBedrockGenericProvider {
-      constructor() {
-        super('test-model', { config: { region: 'us-east-1' } });
-      }
-    })();
-    await provider.getBedrockInstance();
-
-    expect(NodeHttpHandlerMock).toHaveBeenCalled();
-    const requestHandler = NodeHttpHandlerMock.mock.results.at(-1)?.value;
-    expect(BedrockRuntimeMock).toHaveBeenCalledWith({
-      region: 'us-east-1',
-      retryMode: 'adaptive',
-      maxAttempts: 10,
-      requestHandler,
-    });
-    expect(BedrockRuntimeMock).not.toHaveBeenCalledWith(
-      expect.objectContaining({ credentials: expect.anything() }),
-    );
-  });
-
-  it('should respect AWS_BEDROCK_MAX_RETRIES environment variable', async () => {
-    mockProcessEnv({ AWS_BEDROCK_MAX_RETRIES: '10' });
-    const provider = new (class extends AwsBedrockGenericProvider {
-      constructor() {
-        super('test-model', { config: { region: 'us-east-1' } });
-      }
-    })();
-    await provider.getBedrockInstance();
-
-    expect(NodeHttpHandlerMock).toHaveBeenCalled();
-    const requestHandler = NodeHttpHandlerMock.mock.results.at(-1)?.value;
-    expect(BedrockRuntimeMock).toHaveBeenCalledWith({
-      region: 'us-east-1',
-      retryMode: 'adaptive',
-      maxAttempts: 10,
-      requestHandler,
-    });
-  });
-
-  it('should create Bedrock instance with custom request handler for API key authentication', async () => {
-    const mockHandler = {
-      handle: vi.fn(),
-    };
-    nodeHttpHandlerFactory.setHandlerFactory(function () {
-      return mockHandler;
-    });
-
-    const provider = new (class extends AwsBedrockGenericProvider {
-      constructor() {
-        super('test-model', createApiKeyRegionOptions());
-      }
-    })();
-
-    await provider.getBedrockInstance();
-
-    expect(NodeHttpHandlerMock).toHaveBeenCalled();
-    const requestHandler = NodeHttpHandlerMock.mock.results.at(-1)?.value;
-    expect(BedrockRuntimeMock).toHaveBeenCalledWith({
-      region: 'us-east-1',
-      retryMode: 'adaptive',
-      maxAttempts: 10,
-      requestHandler,
-    });
-  });
-
-  it('should create custom request handler when AWS_BEARER_TOKEN_BEDROCK env var is set', async () => {
-    mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: 'test-env-api-key' });
-    const mockHandler = {
-      handle: vi.fn(),
-    };
-    nodeHttpHandlerFactory.setHandlerFactory(function () {
-      return mockHandler;
-    });
-
-    const provider = new (class extends AwsBedrockGenericProvider {
-      constructor() {
-        super('test-model', { config: { region: 'us-east-1' } });
-      }
-    })();
-
-    await provider.getBedrockInstance();
-
-    expect(NodeHttpHandlerMock).toHaveBeenCalled();
-    const requestHandler = NodeHttpHandlerMock.mock.results.at(-1)?.value;
-    expect(BedrockRuntimeMock).toHaveBeenCalledWith({
-      region: 'us-east-1',
-      retryMode: 'adaptive',
-      maxAttempts: 10,
-      requestHandler,
-    });
-
-    mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
-  });
-
-  it('should add Authorization header with Bearer token to requests when using API key', async () => {
-    const mockOriginalHandle = vi.fn().mockResolvedValue('response');
-    const mockHandler = {
-      handle: mockOriginalHandle,
-    };
-    nodeHttpHandlerFactory.setHandlerFactory(function () {
-      return mockHandler;
-    });
-
-    const provider = new (class extends AwsBedrockGenericProvider {
-      constructor() {
-        super('test-model', createApiKeyRegionOptions());
-      }
-    })();
-
-    await provider.getBedrockInstance();
-
-    // Verify the handler was modified to add Bearer token
-    expect(mockHandler.handle).toBeDefined();
-
-    // Test that the modified handler adds the Authorization header
-    const mockRequest = {
-      headers: {},
+      max_tokens: 100,
+      temperature: 0.7,
+      top_p: 0.9,
+      stop: ['END'],
+      frequency_penalty: 0.5,
+      presence_penalty: 0.3,
     };
 
-    await mockHandler.handle(mockRequest, {});
+    const prompt = 'Write a short story about a robot.';
+    const params = await modelHandler.params(config, prompt);
 
-    expect(mockRequest.headers).toEqual({
-      Authorization: 'Bearer test-api-key',
-    });
-    expect(mockOriginalHandle).toHaveBeenCalledWith(mockRequest, {});
-  });
-
-  describe('Custom endpoint support', () => {
-    it('should use custom endpoint when endpoint is specified', async () => {
-      const provider = new (class extends AwsBedrockGenericProvider {
-        constructor() {
-          super('test-model', {
-            config: {
-              region: 'us-east-1',
-              endpoint: 'https://custom-bedrock-endpoint.example.com',
-            },
-          });
-        }
-      })();
-
-      await provider.getBedrockInstance();
-
-      expect(BedrockRuntimeMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          region: 'us-east-1',
-          retryMode: 'adaptive',
-          maxAttempts: 10,
-          endpoint: 'https://custom-bedrock-endpoint.example.com',
-        }),
-      );
-    });
-
-    it('should not set endpoint when endpoint is not specified', async () => {
-      const provider = new (class extends AwsBedrockGenericProvider {
-        constructor() {
-          super('test-model', {
-            config: {
-              region: 'us-east-1',
-            },
-          });
-        }
-      })();
-
-      await provider.getBedrockInstance();
-
-      const callArgs = BedrockRuntimeMock.mock.calls[0][0];
-      expect(callArgs).not.toHaveProperty('endpoint');
+    expect(params).toEqual({
+      messages: [{ role: 'user', content: prompt }],
+      max_tokens: 100,
+      temperature: 0.7,
+      top_p: 0.9,
+      stop: ['END'],
+      frequency_penalty: 0.5,
+      presence_penalty: 0.3,
     });
   });
 
-  describe('Inference Profile ARN support', () => {
-    it('should handle inference profile ARN with claude model type', async () => {
-      const arnModelName =
-        'arn:aws:bedrock:us-east-1:123456789012:inference-profile/claude-inference';
-      const config: any = { inferenceModelType: 'claude' };
+  it('should use default values when config is not provided', async () => {
+    const config = {};
+    const prompt = 'Tell me a joke.';
 
-      // This test checks that getHandlerForModel correctly identifies the handler
-      // We need to import and test the actual function
-      const provider = new AwsBedrockCompletionProvider(arnModelName, { config });
+    const params = await modelHandler.params(config, prompt);
 
-      // The handler should be CLAUDE_MESSAGES based on the inferenceModelType
-      expect(provider.modelName).toBe(arnModelName);
-      expect((provider.config as any).inferenceModelType).toBe('claude');
-    });
-
-    it('should handle inference profile ARN with nova model type', async () => {
-      const arnModelName =
-        'arn:aws:bedrock:us-east-1:123456789012:inference-profile/nova-inference';
-      const config: any = { inferenceModelType: 'nova' };
-
-      const provider = new AwsBedrockCompletionProvider(arnModelName, { config });
-
-      expect(provider.modelName).toBe(arnModelName);
-      expect((provider.config as any).inferenceModelType).toBe('nova');
-    });
-
-    it('should handle inference profile ARN with nova2 model type', async () => {
-      const arnModelName =
-        'arn:aws:bedrock:us-east-1:123456789012:inference-profile/nova2-inference';
-      const config: any = { inferenceModelType: 'nova2' };
-
-      const provider = new AwsBedrockCompletionProvider(arnModelName, { config });
-
-      expect(provider.modelName).toBe(arnModelName);
-      expect((provider.config as any).inferenceModelType).toBe('nova2');
-    });
-
-    it('should handle inference profile ARN with llama model type', async () => {
-      const arnModelName =
-        'arn:aws:bedrock:us-east-1:123456789012:inference-profile/llama-inference';
-      const config: any = { inferenceModelType: 'llama' };
-
-      const provider = new AwsBedrockCompletionProvider(arnModelName, { config });
-
-      expect(provider.modelName).toBe(arnModelName);
-      expect((provider.config as any).inferenceModelType).toBe('llama');
-    });
-
-    it('should handle inference profile ARN with deepseek model type', async () => {
-      const arnModelName =
-        'arn:aws:bedrock:us-east-1:123456789012:inference-profile/deepseek-inference';
-      const config: any = { inferenceModelType: 'deepseek' };
-
-      const provider = new AwsBedrockCompletionProvider(arnModelName, { config });
-
-      expect(provider.modelName).toBe(arnModelName);
-      expect((provider.config as any).inferenceModelType).toBe('deepseek');
-    });
-
-    it('should handle inference profile ARN with openai model type', async () => {
-      const arnModelName =
-        'arn:aws:bedrock:us-east-1:123456789012:inference-profile/openai-inference';
-      const config: any = { inferenceModelType: 'openai' };
-
-      const provider = new AwsBedrockCompletionProvider(arnModelName, { config });
-
-      expect(provider.modelName).toBe(arnModelName);
-      expect((provider.config as any).inferenceModelType).toBe('openai');
-    });
-
-    it('should throw error for inference profile ARN without inferenceModelType', async () => {
-      const arnModelName =
-        'arn:aws:bedrock:us-east-1:123456789012:inference-profile/some-inference';
-
-      const provider = new AwsBedrockCompletionProvider(arnModelName, { config: {} });
-
-      // This should throw when callApi is invoked and it tries to get the handler
-      expect(provider.modelName).toBe(arnModelName);
-      // The error will be thrown when actually trying to use the model
+    expect(params).toEqual({
+      messages: [{ role: 'user', content: prompt }],
+      temperature: 0,
+      top_p: 1.0,
     });
   });
 
-  describe('BEDROCK_MODEL CLAUDE_MESSAGES', () => {
-    const modelHandler = BEDROCK_MODEL.CLAUDE_MESSAGES;
-
-    it('should include tools and tool_choice in params when provided', async () => {
-      const config: BedrockClaudeMessagesCompletionOptions = {
-        region: 'us-east-1',
-        tools: [createWeatherToolDefinition()],
-        tool_choice: {
-          type: 'auto',
-        },
-      };
-
-      const params = await modelHandler.params(config, 'Test prompt');
-
-      expect(params).toHaveProperty('tools');
-      expect(params.tools).toHaveLength(1);
-      expect(params.tools[0]).toHaveProperty('name', 'get_current_weather');
-      expect(params).toHaveProperty('tool_choice');
-      expect(params.tool_choice).toEqual({ type: 'auto' });
-    });
-
-    it('should not include tools and tool_choice in params when not provided', async () => {
-      const config: BedrockClaudeMessagesCompletionOptions = createRegionConfig();
-
-      const params = await modelHandler.params(config, 'Test prompt');
-
-      expect(params).not.toHaveProperty('tools');
-      expect(params).not.toHaveProperty('tool_choice');
-    });
-
-    it('should include specific tool_choice when provided', async () => {
-      const config: BedrockClaudeMessagesCompletionOptions = {
-        region: 'us-east-1',
-        tools: [createWeatherToolDefinition()],
-        tool_choice: {
-          type: 'tool',
-          name: 'get_current_weather',
-        },
-      };
-
-      const params = await modelHandler.params(config, 'Test prompt');
-
-      expect(params).toHaveProperty('tool_choice');
-      expect(params.tool_choice).toEqual({ type: 'tool', name: 'get_current_weather' });
-    });
-
-    it('should handle JSON message array with image content', async () => {
-      const config: BedrockClaudeMessagesCompletionOptions = createRegionConfig();
-
-      const prompt = JSON.stringify([
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: "What's in this image?" },
-            {
-              type: 'image',
-              source: {
-                type: 'base64',
-                media_type: 'image/jpeg',
-                data: 'base64EncodedImageData',
-              },
-            },
-          ],
-        },
-      ]);
-
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(config, prompt);
-
-      expect(params.messages).toEqual([
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: "What's in this image?" },
-            {
-              type: 'image',
-              source: {
-                type: 'base64',
-                media_type: 'image/jpeg',
-                data: 'base64EncodedImageData',
-              },
-            },
-          ],
-        },
-      ]);
-    });
-
-    it('should handle JSON message array with system message and image content', async () => {
-      const config: BedrockClaudeMessagesCompletionOptions = createRegionConfig();
-
-      const prompt = JSON.stringify([
-        { role: 'system', content: 'You are a helpful assistant.' },
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: 'Describe this image:' },
-            {
-              type: 'image',
-              source: {
-                type: 'base64',
-                media_type: 'image/png',
-                data: 'base64EncodedImageData',
-              },
-            },
-          ],
-        },
-      ]);
-
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(config, prompt);
-
-      expect(params.messages).toEqual([
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: 'Describe this image:' },
-            {
-              type: 'image',
-              source: {
-                type: 'base64',
-                media_type: 'image/png',
-                data: 'base64EncodedImageData',
-              },
-            },
-          ],
-        },
-      ]);
-      expect(params.system).toBe('You are a helpful assistant.');
-    });
-
-    it('omits temperature for Claude Opus 4.7 on Bedrock invokeModel path', async () => {
-      const config: BedrockClaudeMessagesCompletionOptions = createSampledRegionConfig();
-      // Regional inference profile ID — matches `us.`, `eu.`, `jp.`, `global.` via .includes()
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        config,
-        'hi',
-        undefined,
-        'us.anthropic.claude-opus-4-7',
-      );
-      expect(params.temperature).toBeUndefined();
-    });
-
-    it('omits temperature for Claude Opus 4.8 on Bedrock invokeModel path', async () => {
-      const config: BedrockClaudeMessagesCompletionOptions = createSampledRegionConfig();
-      // Regional inference profile ID — matches `us.`, `eu.`, `jp.`, `global.` via .includes()
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        config,
-        'hi',
-        undefined,
-        'us.anthropic.claude-opus-4-8',
-      );
-      expect(params.temperature).toBeUndefined();
-    });
-
-    it('omits temperature for Claude Opus 5 on the reported Bedrock path', async () => {
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        { region: 'us-east-1', temperature: 0.5 },
-        'hi',
-        undefined,
-        'us.anthropic.claude-opus-5',
-      );
-
-      expect(params.temperature).toBeUndefined();
-    });
-
-    it('omits temperature for unlisted Claude 5+ models on Bedrock invokeModel', async () => {
-      for (const modelName of [
-        'us.anthropic.claude-haiku-5',
-        'global.anthropic.claude-research-preview-6',
-      ]) {
-        const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-          { region: 'us-east-1', temperature: 0.5 },
-          'hi',
-          undefined,
-          modelName,
-        );
-
-        expect(params.temperature).toBeUndefined();
-      }
-    });
-
-    it.each([
-      'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/claude-prod-5',
-      'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/claude-prod-25',
-      'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/claude-team-blue-12',
-      'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/claude-prod-20260811',
-      'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/claude-haiku-5-5',
-      'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/claude-opus-5-5',
-      'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/claude-sonnet-5-5',
-    ])(
-      'preserves sampling and manual thinking for Claude inference profile %s',
-      async (modelName) => {
-        // The profile hides the model, so its name must neither drop sampling
-        // nor convert manual thinking to adaptive.
-        const sampled = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-          { region: 'us-east-1', temperature: 0.5 },
-          'hi',
-          undefined,
-          modelName,
-        );
-        expect(sampled.temperature).toBe(0.5);
-
-        const thinking = { type: 'enabled', budget_tokens: 8192 } as const;
-        const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-          { region: 'us-east-1', temperature: 0.5, thinking },
-          'hi',
-          undefined,
-          modelName,
-        );
-        expect(params.thinking).toEqual(thinking);
-        expect(params.max_tokens).toBe(9216);
-        // Every Claude model rejects a non-default temperature with extended thinking.
-        expect(params.temperature).toBeUndefined();
-
-        const disabled = { type: 'disabled' } as const;
-        const toolChoice = { type: 'any' } as const;
-        const explicit = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-          { thinking: disabled, tool_choice: toolChoice, effort: 'max', temperature: 0.5 },
-          'hi',
-          undefined,
-          modelName,
-        );
-        expect(explicit).toMatchObject({
-          thinking: disabled,
-          tool_choice: toolChoice,
-          output_config: { effort: 'max' },
-          temperature: 0.5,
-          max_tokens: 1024,
-        });
-      },
-    );
-
-    // Extended thinking only accepts the default temperature, so the handler's own 0
-    // default must not be sent either (verified live: a ValidationException before).
-    it('does not send the default temperature with extended thinking', async () => {
-      const thinking = { type: 'enabled', budget_tokens: 1024 } as const;
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        { region: 'us-east-1', max_tokens: 2048, thinking },
-        'hi',
-        undefined,
-        'us.anthropic.claude-haiku-4-5-20251001-v1:0',
-      );
-      expect(params.thinking).toEqual(thinking);
-      expect(params).not.toHaveProperty('temperature');
-
-      const plain = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        { region: 'us-east-1' },
-        'hi',
-        undefined,
-        'us.anthropic.claude-haiku-4-5-20251001-v1:0',
-      );
-      expect(plain.temperature).toBe(0);
-    });
-
-    it('gives Claude Opus 5 thinking headroom in the default max_tokens', async () => {
-      // Opus 5 spends part of max_tokens on its default adaptive thinking even with no
-      // `thinking` field, so the bare 1024 default would truncate ordinary answers.
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        { region: 'us-east-1' },
-        'hi',
-        undefined,
-        'global.anthropic.claude-opus-5',
-      );
-      expect(params.max_tokens).toBe(2048);
-    });
-
-    it('keeps the 1024 default for Opus 5 when thinking is explicitly disabled', async () => {
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        { region: 'us-east-1', thinking: { type: 'disabled' } },
-        'hi',
-        undefined,
-        'global.anthropic.claude-opus-5',
-      );
-      expect(params.max_tokens).toBe(1024);
-    });
-
-    it.each([
-      [{ type: 'disabled' }, { type: 'between_tools' }],
-      [{ type: 'between_tools' }, { type: 'between_tools' }],
-    ] as const)(
-      'sends thinking %j as %j for Claude Sonnet 5.5, with no thinking headroom',
-      async (thinking, expected) => {
-        const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-          { region: 'us-east-1', thinking },
-          'hi',
-          undefined,
-          'global.anthropic.claude-sonnet-5-5',
-        );
-        expect(params.thinking).toEqual(expected);
-        expect(params.max_tokens).toBe(1024);
-        expect(params).not.toHaveProperty('temperature');
-      },
-    );
-
-    it('keeps thinking headroom for Claude Sonnet 5.5 when thinking is left to the API', async () => {
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        { region: 'us-east-1' },
-        'hi',
-        undefined,
-        'anthropic.claude-sonnet-5-5',
-      );
-      expect(params).not.toHaveProperty('thinking');
-      expect(params.max_tokens).toBe(2048);
-    });
-
-    it.each([
-      { type: 'any' as const },
-      { type: 'tool' as const, name: 'get_weather' },
-      { type: 'auto' as const },
-    ])('omits only forced tool_choice for Claude Sonnet 5.5: %j', async (tool_choice) => {
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        {
-          region: 'us-east-1',
-          tools: [{ name: 'get_weather', description: 'Weather', input_schema: {} }],
-          tool_choice,
-        },
-        'hi',
-        undefined,
-        'global.anthropic.claude-sonnet-5-5',
-      );
-      if (tool_choice.type === 'auto') {
-        expect(params.tool_choice).toEqual(tool_choice);
-      } else {
-        expect(params).not.toHaveProperty('tool_choice');
-      }
-    });
-
-    it.each([
-      'global.anthropic.claude-opus-5-5',
-      'global.anthropic.claude-fable-5-1',
-      'global.anthropic.claude-fable-5-2',
-    ])('keeps thinking headroom for always-on %s even when thinking is disabled', async (model) => {
-      // The rejected `disabled` block is dropped, so the model still thinks against max_tokens.
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        { region: 'us-east-1', thinking: { type: 'disabled' } },
-        'hi',
-        undefined,
-        model,
-      );
-      expect(params).not.toHaveProperty('thinking');
-      expect(params.max_tokens).toBe(2048);
-    });
-
-    it('keeps the 1024 default for models that do not think by default', async () => {
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        { region: 'us-east-1' },
-        'hi',
-        undefined,
-        'global.anthropic.claude-opus-4-8',
-      );
-      expect(params.max_tokens).toBe(1024);
-    });
-
-    it('lets an explicit max_tokens win over the thinking headroom default', async () => {
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        { region: 'us-east-1', max_tokens: 77 },
-        'hi',
-        undefined,
-        'global.anthropic.claude-opus-5',
-      );
-      expect(params.max_tokens).toBe(77);
-    });
-
-    it('raises max_tokens when it exactly matches the manual thinking budget', async () => {
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        {
-          region: 'us-east-1',
-          max_tokens: 8000,
-          thinking: { type: 'enabled', budget_tokens: 8000 },
-        },
-        'hi',
-        undefined,
-        'us.anthropic.claude-opus-4-6-v1',
-      );
-
-      expect(params.max_tokens).toBe(9024);
-    });
-
-    it('converts manual thinking to adaptive for Claude Opus 4.8 on Bedrock invokeModel', async () => {
-      const config: BedrockClaudeMessagesCompletionOptions = createThinkingRegionConfig();
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        config,
-        'hi',
-        undefined,
-        'us.anthropic.claude-opus-4-8',
-      );
-      expect(params.thinking).toEqual({ type: 'adaptive' });
-    });
-
-    it('normalizes unsupported controls for Claude Fable 5 on Bedrock invokeModel', async () => {
-      const enabledParams = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        {
-          region: 'us-east-1',
-          temperature: 0.5,
-          thinking: { type: 'enabled', budget_tokens: 5000, display: 'summarized' },
-        },
-        'hi',
-        undefined,
-        'anthropic.claude-fable-5',
-      );
-      expect(enabledParams.temperature).toBeUndefined();
-      expect(enabledParams.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
-
-      const disabledParams = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        { region: 'us-east-1', thinking: { type: 'disabled' } },
-        'hi',
-        undefined,
-        'anthropic.claude-fable-5',
-      );
-      expect(disabledParams.thinking).toBeUndefined();
-    });
-
-    it('preserves disabled thinking and the non-thinking cap for Claude Sonnet 5', async () => {
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        { region: 'us-east-1', thinking: { type: 'disabled' } },
-        'hi',
-        undefined,
-        'us.anthropic.claude-sonnet-5',
-      );
-
-      expect(params.thinking).toEqual({ type: 'disabled' });
-      expect(params.max_tokens).toBe(1024);
-    });
-
-    it.each([{ type: 'any' as const }, { type: 'tool' as const, name: 'get_weather' }])(
-      'omits forced tool choice for Claude Fable 5: %j',
-      async (tool_choice) => {
-        const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-          {
-            region: 'us-east-1',
-            tools: [
-              {
-                name: 'get_weather',
-                description: 'Get the weather',
-                input_schema: { type: 'object', properties: {} },
-              },
-            ],
-            tool_choice,
-          },
-          'hi',
-          undefined,
-          'anthropic.claude-fable-5',
-        );
-
-        expect(params.tools).toHaveLength(1);
-        expect(params.tool_choice).toBeUndefined();
-      },
-    );
-
-    it('keeps manual thinking enabled for non-deprecated Claude Opus 4.6 on Bedrock invokeModel', async () => {
-      const config: BedrockClaudeMessagesCompletionOptions = createThinkingRegionConfig();
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        config,
-        'hi',
-        undefined,
-        'us.anthropic.claude-opus-4-6-v1',
-      );
-      expect(params.thinking).toEqual({ type: 'enabled', budget_tokens: 5000 });
-    });
-
-    it('keeps disabled thinking unchanged for Claude Opus 4.8 on Bedrock invokeModel', async () => {
-      const config: BedrockClaudeMessagesCompletionOptions = {
-        region: 'us-east-1',
-        thinking: { type: 'disabled' },
-      };
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        config,
-        'hi',
-        undefined,
-        'us.anthropic.claude-opus-4-8',
-      );
-      expect(params.thinking).toEqual({ type: 'disabled' });
-    });
-
-    it('keeps adaptive thinking unchanged for Claude Opus 4.8 on Bedrock invokeModel', async () => {
-      const config: BedrockClaudeMessagesCompletionOptions = {
-        region: 'us-east-1',
-        thinking: { type: 'adaptive' },
-      };
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        config,
-        'hi',
-        undefined,
-        'us.anthropic.claude-opus-4-8',
-      );
-      expect(params.thinking).toEqual({ type: 'adaptive' });
-    });
-
-    it('silently omits temperature on Claude Opus 4.8 invokeModel path (no per-request warning)', async () => {
-      // The shared CLAUDE_MESSAGES.params handler has no per-instance state to
-      // dedup a warning across requests, so it normalizes silently; the Anthropic
-      // Messages provider surfaces the one-time heads-up instead. This guards
-      // against re-introducing the per-request log spam that was flagged in review.
-      const warnSpy = vi.spyOn(logger, 'warn');
-      const config: BedrockClaudeMessagesCompletionOptions = createSampledRegionConfig();
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        config,
-        'hi',
-        undefined,
-        'us.anthropic.claude-opus-4-8',
-      );
-      expect(params.temperature).toBeUndefined();
-      const deprecationWarnings = warnSpy.mock.calls.filter((call) =>
-        String(call[0] ?? '').includes('deprecated on Claude Opus'),
-      );
-      expect(deprecationWarnings).toHaveLength(0);
-    });
-
-    it('still forwards temperature for Claude Opus 4.6 on Bedrock invokeModel (regression)', async () => {
-      const config: BedrockClaudeMessagesCompletionOptions = {
-        region: 'us-east-1',
-        temperature: 0,
-      };
-      const params = await BEDROCK_MODEL.CLAUDE_MESSAGES.params(
-        config,
-        'hi',
-        undefined,
-        'us.anthropic.claude-opus-4-6-v1',
-      );
-      expect(params.temperature).toBe(0);
-    });
-
-    it('should convert lone system message to user message', async () => {
-      const config: BedrockClaudeMessagesCompletionOptions = createRegionConfig();
-
-      // Test with string content
-      const promptWithStringContent = JSON.stringify([
-        { role: 'system', content: 'You are a helpful assistant.' },
-      ]);
-      const paramsWithString = await modelHandler.params(config, promptWithStringContent);
-      expect(paramsWithString.messages).toEqual([
-        {
-          role: 'user',
-          content: [{ type: 'text', text: 'You are a helpful assistant.' }],
-        },
-      ]);
-      expect(paramsWithString.system).toBeUndefined();
-
-      // Test with array content
-      const promptWithArrayContent = JSON.stringify([
-        {
-          role: 'system',
-          content: [
-            { type: 'text', text: 'You are a helpful assistant.' },
-            { type: 'text', text: 'Additional context.' },
-          ],
-        },
-      ]);
-      const paramsWithArray = await modelHandler.params(config, promptWithArrayContent);
-      expect(paramsWithArray.messages).toEqual([
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: 'You are a helpful assistant.' },
-            { type: 'text', text: 'Additional context.' },
-          ],
-        },
-      ]);
-      expect(paramsWithArray.system).toBeUndefined();
-    });
-  });
-
-  describe('BEDROCK_MODEL AI21', () => {
-    const modelHandler = BEDROCK_MODEL.AI21;
-
-    it('should include AI21-specific parameters', async () => {
-      const config: BedrockAI21GenerationOptions = {
-        region: 'us-east-1',
-        max_tokens: 100,
-        temperature: 0.7,
-        top_p: 0.9,
-        stop: ['END'],
-        frequency_penalty: 0.5,
-        presence_penalty: 0.3,
-      };
-
-      const prompt = 'Write a short story about a robot.';
-      const params = await modelHandler.params(config, prompt);
-
-      expect(params).toEqual({
-        messages: [{ role: 'user', content: prompt }],
-        max_tokens: 100,
-        temperature: 0.7,
-        top_p: 0.9,
-        stop: ['END'],
-        frequency_penalty: 0.5,
-        presence_penalty: 0.3,
-      });
-    });
-
-    it('should use default values when config is not provided', async () => {
-      const config = {};
-      const prompt = 'Tell me a joke.';
-
-      const params = await modelHandler.params(config, prompt);
-
-      expect(params).toEqual({
-        messages: [{ role: 'user', content: prompt }],
-        temperature: 0,
-        top_p: 1.0,
-      });
-    });
-
-    it('should handle output correctly', async () => {
-      const mockResponse = {
-        choices: [{ message: { content: 'This is a test response.' } }],
-      };
-      expect(modelHandler.output({}, mockResponse)).toBe('This is a test response.');
-    });
-
-    it('should throw an error for API errors', async () => {
-      const mockErrorResponse = { error: 'API Error' };
-      expect(() => modelHandler.output({}, mockErrorResponse)).toThrow('AI21 API error: API Error');
-    });
-  });
-
-  describe('BEDROCK_MODEL TITAN_TEXT', () => {
-    const modelHandler = BEDROCK_MODEL.TITAN_TEXT;
-
-    it('should extract outputText from the first result', () => {
-      const mockResponse = { results: [{ outputText: 'This is a test response.' }] };
-      expect(modelHandler.output({}, mockResponse)).toBe('This is a test response.');
-    });
-
-    it('should return undefined when results are missing instead of throwing', () => {
-      expect(modelHandler.output({}, {})).toBeUndefined();
-      expect(modelHandler.output({}, { results: [] })).toBeUndefined();
-    });
-  });
-
-  describe('BEDROCK_MODEL COHERE_COMMAND', () => {
-    const modelHandler = BEDROCK_MODEL.COHERE_COMMAND;
-
-    it('should extract text from the first generation', () => {
-      const mockResponse = { generations: [{ text: 'This is a test response.' }] };
-      expect(modelHandler.output({}, mockResponse)).toBe('This is a test response.');
-    });
-
-    it('should return undefined when generations are missing instead of throwing', () => {
-      expect(modelHandler.output({}, {})).toBeUndefined();
-      expect(modelHandler.output({}, { generations: [] })).toBeUndefined();
-    });
-  });
-
-  describe('getCredentials', () => {
-    it('should return credentials if accessKeyId and secretAccessKey are provided', async () => {
-      const provider = new (class extends AwsBedrockGenericProvider {
-        constructor() {
-          super('test-model', {
-            config: {
-              accessKeyId: 'test-access-key',
-              secretAccessKey: 'test-secret-key',
-            },
-          });
-        }
-      })();
-
-      const credentials = await provider.getCredentials();
-      expect(credentials).toEqual({
-        accessKeyId: 'test-access-key',
-        secretAccessKey: 'test-secret-key',
-      });
-    });
-
-    it('should return undefined if accessKeyId or secretAccessKey is missing', async () => {
-      const provider = new (class extends AwsBedrockGenericProvider {
-        constructor() {
-          super('test-model', {
-            config: {
-              accessKeyId: 'test-access-key',
-            },
-          });
-        }
-      })();
-
-      const credentials = await provider.getCredentials();
-      expect(credentials).toBeUndefined();
-    });
-
-    it('should return credentials when accessKeyId and secretAccessKey are provided', async () => {
-      const provider = new TestBedrockProvider({
-        accessKeyId: 'test-key',
-        secretAccessKey: 'test-secret',
-        sessionToken: 'test-token',
-      });
-
-      const credentials = await provider.getCredentials();
-      expect(credentials).toEqual({
-        accessKeyId: 'test-key',
-        secretAccessKey: 'test-secret',
-        sessionToken: 'test-token',
-      });
-    });
-
-    it('should return SSO credential provider when profile is specified', async () => {
-      const provider = new TestBedrockProvider({
-        profile: 'test-profile',
-      });
-
-      const credentials = await provider.getCredentials();
-      expect(credentialProviderSsoFactory.fromSSO).toHaveBeenCalledWith({
-        profile: 'test-profile',
-      });
-      expect(credentials).toBe('sso-provider');
-    });
-
-    it('should return undefined when no credentials are provided', async () => {
-      const provider = new TestBedrockProvider({});
-      const credentials = await provider.getCredentials();
-      expect(credentials).toBeUndefined();
-    });
-
-    const verifyBedrockApiKeyAuth = async () => {
-      const provider = new TestBedrockProvider({
-        // No accessKeyId/secretAccessKey provided
-        apiKey: 'test-api-key',
-      });
-      const credentials = await provider.getCredentials();
-      expect(credentials).toBeUndefined(); // API key auth returns undefined for credentials
+  it('should handle output correctly', async () => {
+    const mockResponse = {
+      choices: [{ message: { content: 'This is a test response.' } }],
     };
+    expect(modelHandler.output({}, mockResponse)).toBe('This is a test response.');
+  });
 
-    it(
-      'should return undefined for API key authentication when apiKey is provided in config',
-      verifyBedrockApiKeyAuth,
-    );
+  it('should throw an error for API errors', async () => {
+    const mockErrorResponse = { error: 'API Error' };
+    expect(() => modelHandler.output({}, mockErrorResponse)).toThrow('AI21 API error: API Error');
+  });
+});
 
-    it('should return undefined for API key authentication when AWS_BEARER_TOKEN_BEDROCK env var is set', async () => {
-      mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: 'test-env-api-key' });
-      const provider = new TestBedrockProvider({});
-      const credentials = await provider.getCredentials();
-      expect(credentials).toBeUndefined();
-      mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
-    });
+describe('BEDROCK_MODEL TITAN_TEXT', () => {
+  const modelHandler = BEDROCK_MODEL.TITAN_TEXT;
 
-    it('should prioritize config apiKey over environment variable', async () => {
-      mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: 'test-env-api-key' });
-      const provider = new TestBedrockProvider({
-        apiKey: 'test-config-api-key',
-      });
-      const credentials = await provider.getCredentials();
-      expect(credentials).toBeUndefined(); // API key auth returns undefined for credentials
-      mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
-    });
+  it('should extract outputText from the first result', () => {
+    const mockResponse = { results: [{ outputText: 'This is a test response.' }] };
+    expect(modelHandler.output({}, mockResponse)).toBe('This is a test response.');
+  });
 
-    it('should prioritize explicit credentials over API key', async () => {
-      const provider = new TestBedrockProvider({
-        apiKey: 'test-api-key',
-        accessKeyId: 'test-access-key',
-        secretAccessKey: 'test-secret-key',
-      });
-      const credentials = await provider.getCredentials();
-      expect(credentials).toEqual({
-        accessKeyId: 'test-access-key',
-        secretAccessKey: 'test-secret-key',
-        sessionToken: undefined,
-      }); // Explicit credentials take priority
-    });
+  it('should return undefined when results are missing instead of throwing', () => {
+    expect(modelHandler.output({}, {})).toBeUndefined();
+    expect(modelHandler.output({}, { results: [] })).toBeUndefined();
+  });
+});
 
-    it('should use API key when no explicit credentials are provided', verifyBedrockApiKeyAuth);
+describe('BEDROCK_MODEL COHERE_COMMAND', () => {
+  const modelHandler = BEDROCK_MODEL.COHERE_COMMAND;
+
+  it('should extract text from the first generation', () => {
+    const mockResponse = { generations: [{ text: 'This is a test response.' }] };
+    expect(modelHandler.output({}, mockResponse)).toBe('This is a test response.');
+  });
+
+  it('should return undefined when generations are missing instead of throwing', () => {
+    expect(modelHandler.output({}, {})).toBeUndefined();
+    expect(modelHandler.output({}, { generations: [] })).toBeUndefined();
   });
 });
 
@@ -1450,691 +388,6 @@ describe('parseValue', () => {
 
   it('should return undefined for an undefined value if defaultValue is not a number', async () => {
     expect(parseValue(undefined as never, 'defaultValue')).toBeUndefined();
-  });
-});
-
-describe('llama', () => {
-  describe('getLlamaModelHandler', () => {
-    const createLlamaPromptCheck =
-      (handler: ReturnType<typeof getLlamaModelHandler>) => async () => {
-        const config = { temperature: 0.5, top_p: 0.9, max_gen_len: 512 };
-        const prompt = 'Describe the purpose of a "hello world" program in one sentence.';
-        await expect(handler.params(config, prompt)).resolves.toEqual({
-          prompt: dedent`<|begin_of_text|><|start_header_id|>user<|end_header_id|>
-
-          Describe the purpose of a "hello world" program in one sentence.<|eot_id|><|start_header_id|>assistant<|end_header_id|>`,
-          temperature: 0.5,
-          top_p: 0.9,
-          max_gen_len: 512,
-        });
-      };
-
-    describe('LLAMA2', () => {
-      const handler = getLlamaModelHandler(LlamaVersion.V2);
-
-      it('should generate correct prompt for a single user message', async () => {
-        const config = { temperature: 0.5, top_p: 0.9, max_gen_len: 512 };
-        const prompt = 'Describe the purpose of a "hello world" program in one sentence.';
-        await expect(handler.params(config, prompt)).resolves.toEqual({
-          prompt: `<s>[INST] Describe the purpose of a \"hello world\" program in one sentence. [/INST]`,
-          temperature: 0.5,
-          top_p: 0.9,
-          max_gen_len: 512,
-        });
-      });
-
-      it('should handle a system message followed by a user message', async () => {
-        const config = {};
-        const prompt = JSON.stringify([
-          { role: 'system', content: 'You are a helpful assistant.' },
-          { role: 'user', content: 'What is the capital of France?' },
-        ]);
-        await expect(handler.params(config, prompt)).resolves.toEqual({
-          prompt: dedent`<s>[INST] <<SYS>>
-        You are a helpful assistant.
-        <</SYS>>
-
-        What is the capital of France? [/INST]`,
-          temperature: 0,
-          top_p: 1,
-          max_gen_len: 1024,
-        });
-      });
-
-      it('should handle multiple turns of conversation', async () => {
-        const config = {};
-        const prompt = JSON.stringify([
-          { role: 'user', content: 'Hello' },
-          { role: 'assistant', content: 'Hi there! How can I assist you today?' },
-          { role: 'user', content: "What's the weather like?" },
-        ]);
-        await expect(handler.params(config, prompt)).resolves.toEqual({
-          prompt:
-            "<s>[INST] Hello [/INST] Hi there! How can I assist you today? </s><s>[INST] What's the weather like? [/INST]",
-          temperature: 0,
-          top_p: 1,
-          max_gen_len: 1024,
-        });
-      });
-    });
-
-    describe('LLAMA3', () => {
-      const handler = getLlamaModelHandler(LlamaVersion.V3);
-
-      it('should generate correct prompt for a single user message', async () => {
-        const config = { temperature: 0.5, top_p: 0.9, max_gen_len: 512 };
-        const prompt = 'Describe the purpose of a "hello world" program in one sentence.';
-        await expect(handler.params(config, prompt)).resolves.toEqual({
-          prompt: dedent`<|begin_of_text|><|start_header_id|>user<|end_header_id|>
-
-        Describe the purpose of a "hello world" program in one sentence.<|eot_id|><|start_header_id|>assistant<|end_header_id|>`,
-          temperature: 0.5,
-          top_p: 0.9,
-          max_gen_len: 512,
-        });
-      });
-
-      it('should handle a system message followed by a user message', async () => {
-        const config = {};
-        const prompt = JSON.stringify([
-          { role: 'system', content: 'You are a helpful assistant.' },
-          { role: 'user', content: 'What is the capital of France?' },
-        ]);
-        await expect(handler.params(config, prompt)).resolves.toEqual({
-          prompt: dedent`<|begin_of_text|><|start_header_id|>system<|end_header_id|>
-
-        You are a helpful assistant.<|eot_id|><|start_header_id|>user<|end_header_id|>
-
-        What is the capital of France?<|eot_id|><|start_header_id|>assistant<|end_header_id|>`,
-          temperature: 0,
-          top_p: 1,
-          max_gen_len: 1024,
-        });
-      });
-
-      it('should handle multiple turns of conversation', async () => {
-        const config = {};
-        const prompt = JSON.stringify([
-          { role: 'user', content: 'Hello' },
-          { role: 'assistant', content: 'Hi there! How can I assist you today?' },
-          { role: 'user', content: "What's the weather like?" },
-        ]);
-        await expect(handler.params(config, prompt)).resolves.toEqual({
-          prompt: dedent`<|begin_of_text|><|start_header_id|>user<|end_header_id|>
-
-        Hello<|eot_id|><|start_header_id|>assistant<|end_header_id|>
-
-        Hi there! How can I assist you today?<|eot_id|><|start_header_id|>user<|end_header_id|>
-
-        What's the weather like?<|eot_id|><|start_header_id|>assistant<|end_header_id|>`,
-          temperature: 0,
-          top_p: 1,
-          max_gen_len: 1024,
-        });
-      });
-    });
-
-    describe('LLAMA3_1', () => {
-      const handler = getLlamaModelHandler(LlamaVersion.V3_1);
-
-      it(
-        'should generate correct prompt for a single user message',
-        createLlamaPromptCheck(handler),
-      );
-    });
-
-    describe('LLAMA3_2', () => {
-      const handler = getLlamaModelHandler(LlamaVersion.V3_2);
-
-      it(
-        'should generate correct prompt for a single user message',
-        createLlamaPromptCheck(handler),
-      );
-
-      it('should use max_gen_len parameter', async () => {
-        const config = { max_gen_len: 1000 };
-        const prompt = 'Test prompt';
-        const params = await handler.params(config, prompt);
-        expect(params).toHaveProperty('max_gen_len', 1000);
-      });
-    });
-
-    describe('LLAMA3_3', () => {
-      const handler = getLlamaModelHandler(LlamaVersion.V3_3);
-
-      it(
-        'should generate correct prompt for a single user message',
-        createLlamaPromptCheck(handler),
-      );
-
-      it('should use max_gen_len parameter', async () => {
-        const config = { max_gen_len: 1000 };
-        const prompt = 'Test prompt';
-        const params = await handler.params(config, prompt);
-        expect(params).toHaveProperty('max_gen_len', 1000);
-      });
-    });
-
-    describe('LLAMA4', () => {
-      const handler = getLlamaModelHandler(LlamaVersion.V4);
-
-      it('should generate correct prompt for a single user message', async () => {
-        const config = { temperature: 0.5, top_p: 0.9, max_gen_len: 512 };
-        const prompt = 'Describe the purpose of a "hello world" program in one sentence.';
-        await expect(handler.params(config, prompt)).resolves.toEqual({
-          prompt: dedent`<|begin_of_text|><|header_start|>user<|header_end|>
-
-Describe the purpose of a "hello world" program in one sentence.<|eot|><|header_start|>assistant<|header_end|>`,
-          temperature: 0.5,
-          top_p: 0.9,
-          max_gen_len: 512,
-        });
-      });
-
-      it('should handle a system message followed by a user message', async () => {
-        const config = {};
-        const prompt = JSON.stringify([
-          { role: 'system', content: 'You are a helpful assistant.' },
-          { role: 'user', content: 'What is the capital of France?' },
-        ]);
-        await expect(handler.params(config, prompt)).resolves.toEqual({
-          prompt: dedent`<|begin_of_text|><|header_start|>system<|header_end|>
-
-You are a helpful assistant.<|eot|><|header_start|>user<|header_end|>
-
-What is the capital of France?<|eot|><|header_start|>assistant<|header_end|>`,
-          temperature: 0,
-          top_p: 1,
-          max_gen_len: 1024,
-        });
-      });
-
-      it('should handle multiple turns of conversation', async () => {
-        const config = {};
-        const prompt = JSON.stringify([
-          { role: 'user', content: 'Hello' },
-          { role: 'assistant', content: 'Hi there! How can I assist you today?' },
-          { role: 'user', content: "What's the weather like?" },
-        ]);
-        await expect(handler.params(config, prompt)).resolves.toEqual({
-          prompt: dedent`<|begin_of_text|><|header_start|>user<|header_end|>
-
-Hello<|eot|><|header_start|>assistant<|header_end|>
-
-Hi there! How can I assist you today?<|eot|><|header_start|>user<|header_end|>
-
-What's the weather like?<|eot|><|header_start|>assistant<|header_end|>`,
-          temperature: 0,
-          top_p: 1,
-          max_gen_len: 1024,
-        });
-      });
-    });
-
-    it('should throw an error for unsupported LLAMA version', async () => {
-      expect(() => getLlamaModelHandler(1 as LlamaVersion)).toThrow('Unsupported LLAMA version: 1');
-    });
-
-    it('should handle output correctly', async () => {
-      const handler = getLlamaModelHandler(LlamaVersion.V2);
-      expect(handler.output({}, { generation: 'Test response' })).toBe('Test response');
-      expect(handler.output({}, {})).toBeUndefined();
-    });
-  });
-
-  describe('formatPromptLlama2Chat', () => {
-    it('should format a single user message correctly', async () => {
-      const messages: LlamaMessage[] = [
-        {
-          role: 'user',
-          content: 'Describe the purpose of a "hello world" program in one sentence.',
-        },
-      ];
-      const expectedPrompt =
-        '<s>[INST] Describe the purpose of a "hello world" program in one sentence. [/INST]';
-      expect(formatPromptLlama2Chat(messages)).toBe(expectedPrompt);
-    });
-
-    it('should handle a system message followed by a user message', async () => {
-      const messages: LlamaMessage[] = [
-        { role: 'system', content: 'You are a helpful assistant.' },
-        { role: 'user', content: 'What is the capital of France?' },
-      ];
-      const expectedPrompt = dedent`
-      <s>[INST] <<SYS>>
-      You are a helpful assistant.
-      <</SYS>>
-
-      What is the capital of France? [/INST]
-    `;
-      expect(formatPromptLlama2Chat(messages)).toBe(expectedPrompt);
-    });
-
-    it('should handle a system message, user message, and assistant response', async () => {
-      const messages: LlamaMessage[] = [
-        { role: 'system', content: 'You are a helpful assistant.' },
-        { role: 'user', content: 'What is the capital of France?' },
-        { role: 'assistant', content: 'The capital of France is Paris.' },
-      ];
-      const expectedPrompt = dedent`
-      <s>[INST] <<SYS>>
-      You are a helpful assistant.
-      <</SYS>>
-
-      What is the capital of France? [/INST] The capital of France is Paris. </s>
-    `;
-      expect(formatPromptLlama2Chat(messages)).toBe(expectedPrompt);
-    });
-
-    it('should handle multiple turns of conversation', async () => {
-      // see https://huggingface.co/blog/llama2#how-to-prompt-llama-2
-      const messages: LlamaMessage[] = [
-        { role: 'system', content: 'You are a helpful assistant.' },
-        { role: 'user', content: 'Hello' },
-        { role: 'assistant', content: 'Hi there! How can I assist you today?' },
-        { role: 'user', content: "What's the weather like?" },
-      ];
-      const expectedPrompt = dedent`
-      <s>[INST] <<SYS>>
-      You are a helpful assistant.
-      <</SYS>>
-
-      Hello [/INST] Hi there! How can I assist you today? </s><s>[INST] What's the weather like? [/INST]
-    `;
-      expect(formatPromptLlama2Chat(messages)).toBe(expectedPrompt);
-    });
-
-    it('should handle only a system message correctly', async () => {
-      const messages: LlamaMessage[] = [
-        { role: 'system', content: 'You are a helpful assistant.' },
-      ];
-      const expectedPrompt = `${dedent`
-      <s>[INST] <<SYS>>
-      You are a helpful assistant.
-      <</SYS>>
-
-      `}\n\n`;
-      expect(formatPromptLlama2Chat(messages)).toBe(expectedPrompt);
-    });
-  });
-
-  describe('formatPromptLlama3Instruct', () => {
-    it('should format a single user message correctly', async () => {
-      const messages: LlamaMessage[] = [{ role: 'user', content: 'Hello, how are you?' }];
-      const expected = dedent`
-        <|begin_of_text|><|start_header_id|>user<|end_header_id|>
-
-        Hello, how are you?<|eot_id|><|start_header_id|>assistant<|end_header_id|>`;
-      expect(formatPromptLlama3Instruct(messages)).toBe(expected);
-    });
-
-    it('should format multiple messages correctly', async () => {
-      const messages: LlamaMessage[] = [
-        { role: 'user', content: 'Hello' },
-        { role: 'assistant', content: 'Hi there! How can I help you?' },
-        { role: 'user', content: "What's the weather like?" },
-      ];
-      const expected = dedent`
-        <|begin_of_text|><|start_header_id|>user<|end_header_id|>
-
-        Hello<|eot_id|><|start_header_id|>assistant<|end_header_id|>
-
-        Hi there! How can I help you?<|eot_id|><|start_header_id|>user<|end_header_id|>
-
-        What's the weather like?<|eot_id|><|start_header_id|>assistant<|end_header_id|>`;
-      expect(formatPromptLlama3Instruct(messages)).toBe(expected);
-    });
-
-    it('should handle system messages correctly', async () => {
-      const messages: LlamaMessage[] = [
-        { role: 'system', content: 'You are a helpful assistant.' },
-        { role: 'user', content: 'Hello' },
-      ];
-      const expected = dedent`
-        <|begin_of_text|><|start_header_id|>system<|end_header_id|>
-
-        You are a helpful assistant.<|eot_id|><|start_header_id|>user<|end_header_id|>
-
-        Hello<|eot_id|><|start_header_id|>assistant<|end_header_id|>`;
-      expect(formatPromptLlama3Instruct(messages)).toBe(expected);
-    });
-  });
-
-  describe('formatPromptLlama4', () => {
-    it('should format a single user message correctly', async () => {
-      const messages: LlamaMessage[] = [{ role: 'user', content: 'Hello, how are you?' }];
-      const expected = dedent`<|begin_of_text|><|header_start|>user<|header_end|>
-
-Hello, how are you?<|eot|><|header_start|>assistant<|header_end|>`;
-      expect(formatPromptLlama4(messages)).toBe(expected);
-    });
-
-    it('should format multiple messages correctly', async () => {
-      const messages: LlamaMessage[] = [
-        { role: 'user', content: 'Hello' },
-        { role: 'assistant', content: 'Hi there! How can I help you?' },
-        { role: 'user', content: "What's the weather like?" },
-      ];
-      const expected = dedent`<|begin_of_text|><|header_start|>user<|header_end|>
-
-Hello<|eot|><|header_start|>assistant<|header_end|>
-
-Hi there! How can I help you?<|eot|><|header_start|>user<|header_end|>
-
-What's the weather like?<|eot|><|header_start|>assistant<|header_end|>`;
-      expect(formatPromptLlama4(messages)).toBe(expected);
-    });
-
-    it('should handle system messages correctly', async () => {
-      const messages: LlamaMessage[] = [
-        { role: 'system', content: 'You are a helpful assistant.' },
-        { role: 'user', content: 'Hello' },
-      ];
-      const expected = dedent`<|begin_of_text|><|header_start|>system<|header_end|>
-
-You are a helpful assistant.<|eot|><|header_start|>user<|header_end|>
-
-Hello<|eot|><|header_start|>assistant<|header_end|>`;
-      expect(formatPromptLlama4(messages)).toBe(expected);
-    });
-  });
-
-  describe('extractTextContent', () => {
-    it('should return trimmed string when content is a string', () => {
-      expect(extractTextContent('  Hello world  ')).toBe('Hello world');
-    });
-
-    it('should extract text from array with text type blocks', () => {
-      const content = [
-        { type: 'text', text: 'Hello' },
-        { type: 'text', text: 'world' },
-      ];
-      expect(extractTextContent(content)).toBe('Hello world');
-    });
-
-    it('should extract text from array without type field', () => {
-      const content = [{ text: 'Hello' }, { text: 'world' }];
-      expect(extractTextContent(content)).toBe('Hello world');
-    });
-
-    it('should handle string items in array', () => {
-      const content = ['Hello', 'world'] as any;
-      expect(extractTextContent(content)).toBe('Hello world');
-    });
-
-    it('should throw error when content contains images', () => {
-      const content = [
-        { type: 'text', text: 'Describe this image' },
-        { type: 'image', image: { format: 'jpeg', source: { bytes: 'base64data' } } },
-      ];
-      expect(() => extractTextContent(content, 'meta.llama3-2-11b')).toThrow(
-        /Multimodal content \(images\) detected/,
-      );
-      expect(() => extractTextContent(content, 'meta.llama3-2-11b')).toThrow(
-        /bedrock:converse:meta\.llama3-2-11b/,
-      );
-    });
-
-    it('should throw error when content contains image_url', () => {
-      const content = [
-        { type: 'text', text: 'Describe this' },
-        { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,abc' } },
-      ];
-      expect(() => extractTextContent(content)).toThrow(/Multimodal content \(images\) detected/);
-    });
-
-    it('should throw error when content has image property without type', () => {
-      const content = [{ text: 'Hello' }, { image: { format: 'png', source: { data: 'base64' } } }];
-      expect(() => extractTextContent(content)).toThrow(/Multimodal content \(images\) detected/);
-    });
-
-    it('should include model name in error message when provided', () => {
-      const content = [{ type: 'image', image: {} }];
-      expect(() => extractTextContent(content, 'us.meta.llama3-2-90b-instruct-v1:0')).toThrow(
-        /us\.meta\.llama3-2-90b-instruct-v1:0/,
-      );
-    });
-  });
-
-  describe('extractTextAndImages', () => {
-    it('should return text and empty images array for string content', () => {
-      const result = extractTextAndImages('Hello world');
-      expect(result).toEqual({ text: 'Hello world', images: [] });
-    });
-
-    it('should extract text from array with text blocks', () => {
-      const content = [
-        { type: 'text', text: 'Hello' },
-        { type: 'text', text: ' world' },
-      ];
-      const result = extractTextAndImages(content);
-      expect(result).toEqual({ text: 'Hello world', images: [] });
-    });
-
-    it('should extract image data and insert <|image|> token from source.bytes format', () => {
-      const content = [
-        { type: 'text', text: 'Describe this: ' },
-        { type: 'image', source: { bytes: 'base64ImageData' } },
-      ];
-      const result = extractTextAndImages(content);
-      expect(result.text).toBe('Describe this: <|image|>');
-      expect(result.images).toEqual(['base64ImageData']);
-    });
-
-    it('should extract image data from source.data (Anthropic format)', () => {
-      const content = [
-        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'base64Data' } },
-        { type: 'text', text: ' What is this?' },
-      ];
-      const result = extractTextAndImages(content);
-      expect(result.text).toBe('<|image|> What is this?');
-      expect(result.images).toEqual(['base64Data']);
-    });
-
-    it('should extract image data from image_url format (OpenAI compatible)', () => {
-      const content = [
-        { type: 'text', text: 'Look at this: ' },
-        { type: 'image_url', image_url: { url: 'data:image/png;base64,pngBase64Data' } },
-      ];
-      const result = extractTextAndImages(content);
-      expect(result.text).toBe('Look at this: <|image|>');
-      expect(result.images).toEqual(['pngBase64Data']);
-    });
-
-    it('should extract image from data URL in source.bytes', () => {
-      const content = [{ type: 'image', source: { bytes: 'data:image/jpeg;base64,jpegDataHere' } }];
-      const result = extractTextAndImages(content);
-      expect(result.text).toBe('<|image|>');
-      expect(result.images).toEqual(['jpegDataHere']);
-    });
-
-    it('should handle multiple images in correct order', () => {
-      const content = [
-        { type: 'text', text: 'Image 1: ' },
-        { type: 'image', source: { bytes: 'image1data' } },
-        { type: 'text', text: ' Image 2: ' },
-        { type: 'image', source: { bytes: 'image2data' } },
-      ];
-      const result = extractTextAndImages(content);
-      expect(result.text).toBe('Image 1: <|image|> Image 2: <|image|>');
-      expect(result.images).toEqual(['image1data', 'image2data']);
-    });
-
-    it('should handle block.image with source.data', () => {
-      const content = [{ type: 'image', image: { source: { data: 'nestedImageData' } } }];
-      const result = extractTextAndImages(content);
-      expect(result.text).toBe('<|image|>');
-      expect(result.images).toEqual(['nestedImageData']);
-    });
-
-    it('should handle Buffer source.bytes', () => {
-      const content = [{ type: 'image', source: { bytes: Buffer.from('hello') } }];
-      const result = extractTextAndImages(content);
-      expect(result.text).toBe('<|image|>');
-      expect(result.images).toEqual([Buffer.from('hello').toString('base64')]);
-    });
-
-    it('should extract base64 from data URL in source.data', () => {
-      const content = [
-        { type: 'image', source: { data: 'data:image/jpeg;base64,actualBase64Data' } },
-      ];
-      const result = extractTextAndImages(content);
-      expect(result.text).toBe('<|image|>');
-      expect(result.images).toEqual(['actualBase64Data']);
-    });
-  });
-
-  describe('formatPromptLlama32Vision', () => {
-    it('should format text-only message correctly', () => {
-      const messages: LlamaMessage[] = [{ role: 'user', content: 'Hello' }];
-      const result = formatPromptLlama32Vision(messages);
-      expect(result.prompt).toContain('<|begin_of_text|>');
-      expect(result.prompt).toContain('Hello');
-      expect(result.prompt).toContain('<|start_header_id|>assistant<|end_header_id|>');
-      expect(result.images).toEqual([]);
-    });
-
-    it('should format message with image and return images array', () => {
-      const messages: LlamaMessage[] = [
-        {
-          role: 'user',
-          content: [
-            { type: 'image', source: { bytes: 'imageBase64' } },
-            { type: 'text', text: 'What is this?' },
-          ],
-        },
-      ];
-      const result = formatPromptLlama32Vision(messages);
-      expect(result.prompt).toContain('<|image|>');
-      expect(result.prompt).toContain('What is this?');
-      expect(result.images).toEqual(['imageBase64']);
-    });
-
-    it('should collect images from multiple messages', () => {
-      const messages: LlamaMessage[] = [
-        {
-          role: 'user',
-          content: [
-            { type: 'image', source: { data: 'img1' } },
-            { type: 'text', text: 'First image' },
-          ],
-        },
-        { role: 'assistant', content: 'I see a cat' },
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: 'And this: ' },
-            { type: 'image', source: { data: 'img2' } },
-          ],
-        },
-      ];
-      const result = formatPromptLlama32Vision(messages);
-      expect(result.images).toEqual(['img1', 'img2']);
-      expect(result.prompt).toContain('First image');
-      expect(result.prompt).toContain('I see a cat');
-      expect(result.prompt).toContain('And this:');
-    });
-  });
-
-  describe('getLlamaModelHandler LLAMA3_2 with images', () => {
-    it('should include images array in params when multimodal content provided (11B)', async () => {
-      const handler = getLlamaModelHandler(LlamaVersion.V3_2);
-      const prompt = JSON.stringify([createImagePromptMessage()]);
-      const params = await handler.params(
-        {},
-        prompt,
-        undefined,
-        'us.meta.llama3-2-11b-instruct-v1:0',
-      );
-      expect(params.images).toEqual(['testImageData']);
-      expect(params.prompt).toContain('<|image|>');
-      expect(params.prompt).toContain('What is in this image?');
-    });
-
-    it('should not include images array when no images in content', async () => {
-      const handler = getLlamaModelHandler(LlamaVersion.V3_2);
-      const prompt = JSON.stringify([{ role: 'user', content: 'Just text' }]);
-      const params = await handler.params(
-        {},
-        prompt,
-        undefined,
-        'us.meta.llama3-2-11b-instruct-v1:0',
-      );
-      expect(params.images).toBeUndefined();
-      expect(params.prompt).toContain('Just text');
-    });
-
-    it('should handle image_url format in LLAMA3_2 (90B)', async () => {
-      const handler = getLlamaModelHandler(LlamaVersion.V3_2);
-      const prompt = JSON.stringify([
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: 'Describe: ' },
-            { type: 'image_url', image_url: { url: 'data:image/png;base64,pngData' } },
-          ],
-        },
-      ]);
-      const params = await handler.params(
-        {},
-        prompt,
-        undefined,
-        'us.meta.llama3-2-90b-instruct-v1:0',
-      );
-      expect(params.images).toEqual(['pngData']);
-      expect(params.prompt).toContain('<|image|>');
-    });
-
-    it('should use text-only formatting for 1B and 3B models', async () => {
-      const handler = getLlamaModelHandler(LlamaVersion.V3_2);
-      const prompt = JSON.stringify([{ role: 'user', content: 'Just text' }]);
-      const params = await handler.params(
-        {},
-        prompt,
-        undefined,
-        'us.meta.llama3-2-3b-instruct-v1:0',
-      );
-      expect(params.images).toBeUndefined();
-      expect(params.prompt).toContain('Just text');
-      // Should use Llama 3 formatting, not vision formatting
-      expect(params.prompt).not.toContain('<|image|>');
-    });
-
-    it('should throw error when images are provided to 1B/3B text-only models', async () => {
-      const handler = getLlamaModelHandler(LlamaVersion.V3_2);
-      const prompt = JSON.stringify([createImagePromptMessage()]);
-      await expect(
-        handler.params({}, prompt, undefined, 'us.meta.llama3-2-3b-instruct-v1:0'),
-      ).rejects.toThrow(/Multimodal content \(images\) detected/);
-    });
-  });
-
-  describe('formatPromptLlama3Instruct with multimodal content', () => {
-    it('should throw helpful error when message contains images', () => {
-      const messages: LlamaMessage[] = [
-        {
-          role: 'user',
-          content: [
-            { type: 'image', image: { format: 'jpeg', source: { bytes: 'data' } } },
-            { type: 'text', text: 'Describe this image' },
-          ],
-        },
-      ];
-      expect(() => formatPromptLlama3Instruct(messages, 'meta.llama3-2-11b')).toThrow(
-        /Multimodal content \(images\) detected/,
-      );
-    });
-
-    it('should work with text-only array content', () => {
-      const messages: LlamaMessage[] = [
-        {
-          role: 'user',
-          content: [{ type: 'text', text: 'Hello world' }],
-        },
-      ];
-      const result = formatPromptLlama3Instruct(messages);
-      expect(result).toContain('Hello world');
-    });
   });
 });
 
@@ -4016,216 +2269,288 @@ describe('AWS_BEDROCK_MODELS mapping', () => {
   });
 });
 
-describe('AwsBedrockCompletionProvider', () => {
-  const mockInvokeModel = vi.fn();
-  let originalModelHandler: IBedrockModel;
-  let mockCache: any;
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-
-    BedrockRuntimeMock.mockImplementation(function () {
-      return {
-        invokeModel: mockInvokeModel.mockResolvedValue({
-          body: {
-            transformToString: () => JSON.stringify({ completion: 'test response' }),
-          },
-        }),
-      };
-    });
-
-    mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn().mockResolvedValue(null),
-    };
-
-    vi.mocked(getCache).mockResolvedValue(mockCache as any);
-    vi.mocked(isCacheEnabled).mockReturnValue(false);
-
-    originalModelHandler = AWS_BEDROCK_MODELS['us.anthropic.claude-3-7-sonnet-20250219-v1:0'];
-
-    AWS_BEDROCK_MODELS['us.anthropic.claude-3-7-sonnet-20250219-v1:0'] = {
-      params: vi.fn().mockImplementation(function (config) {
-        return {
-          prompt: 'formatted prompt',
-          ...config,
-        };
-      }),
-      output: vi.fn().mockReturnValue('processed output'),
-      tokenUsage: vi.fn().mockReturnValue({
-        prompt: 10,
-        completion: 20,
-        total: 30,
-        numRequests: 1,
-      }),
-    };
-  });
-
-  afterEach(() => {
-    AWS_BEDROCK_MODELS['us.anthropic.claude-3-7-sonnet-20250219-v1:0'] = originalModelHandler;
-  });
-
-  it.each(
-    ['arn:aws:bedrock:us-east-1', 'arn:aws-us-gov:bedrock:us-gov-west-1'].flatMap((arnPrefix) =>
-      ['haiku-prod', 'claude-haiku-5-5', 'claude-opus-5-5'].flatMap((profileName) =>
-        [undefined, 0, 0.5].map((temperature) => ({ arnPrefix, profileName, temperature })),
-      ),
-    ),
-  )(
-    'uses only an explicit temperature for an opaque Claude profile ($arnPrefix, $profileName, $temperature)',
-    async ({ arnPrefix, profileName, temperature }) => {
-      const modelName = `${arnPrefix}:123456789012:application-inference-profile/${profileName}`;
-      const responseJson = JSON.stringify({
-        content: [{ type: 'text', text: 'READY' }],
-        usage: { input_tokens: 10, output_tokens: 1 },
-      });
-      const body = Object.assign(new TextEncoder().encode(responseJson), {
-        transformToString: () => responseJson,
-      });
-      mockInvokeModel.mockResolvedValueOnce({ body });
-      const config = { inferenceModelType: 'claude', region: 'us-east-1', temperature };
-      const provider = new AwsBedrockCompletionProvider(modelName, { config });
-
-      const response = await provider.callApi('Return READY');
-
-      expect(response.output).toBe('READY');
-      const request = mockInvokeModel.mock.calls.at(-1)?.[0];
-      expect(request.modelId).toBe(modelName);
-      const requestBody = JSON.parse(request.body);
-      expect(requestBody.max_tokens).toBe(1024);
-      if (temperature === undefined) {
-        expect(requestBody).not.toHaveProperty('temperature');
-      } else {
-        expect(requestBody.temperature).toBe(temperature);
-      }
-    },
-  );
-
-  it.each([
-    ['us.xai.grok-4.7', 2.2, 6.6, 0.55],
-    ['global.xai.grok-4.7', 2, 6, 0.5],
-    ['us.xai.grok-4.6', 2.2, 6.6, 0.55],
-    ['global.xai.grok-4.6', 2, 6, 0.5],
-  ])('prices %s InvokeModel cached input once', async (modelId, input, output, cacheRead) => {
-    const responseJson = JSON.stringify({
-      choices: [{ message: { content: 'ok' } }],
-      usage: {
-        prompt_tokens: 1000,
-        completion_tokens: 500,
-        total_tokens: 1500,
-        prompt_tokens_details: { cached_tokens: 200 },
+describe('Bedrock InvokeModel', () => {
+  it('uses the ambient chain and adaptive retries at the regional endpoint for incomplete credentials', async () => {
+    const client = provider({ region: 'us-west-2', accessKeyId: 'incomplete' });
+    expect((await client.callApi('Hi')).output).toBe('Hello');
+    expect(send.mock.calls[0][0]).toMatchObject({
+      hostname: 'bedrock-runtime.us-west-2.amazonaws.com',
+      path: '/model/us.anthropic.claude-3-7-sonnet-20250219-v1%3A0/invoke',
+      headers: {
+        authorization: expect.stringContaining('Credential=ambient-key/'),
+        'amz-sdk-request': expect.stringContaining('max=10'),
       },
     });
-    const body = Object.assign(new TextEncoder().encode(responseJson), {
-      transformToString: () => responseJson,
+    const retryStrategy = await (await client.getBedrockInstance()).config.retryStrategy();
+    expect(retryStrategy).toMatchObject({ mode: 'adaptive' });
+  });
+
+  it('applies the attempt limit and signs with the configured session at a custom endpoint', async () => {
+    mockProcessEnv({ AWS_BEDROCK_MAX_RETRIES: '4', HTTPS_PROXY: 'http://proxy.example' });
+    const client = provider({ ...credentials, endpoint: 'https://gateway.example' });
+    expect((await client.callApi('Hi')).output).toBe('Hello');
+    expect(send.mock.calls[0][0]).toMatchObject({
+      hostname: 'gateway.example',
+      headers: {
+        authorization: expect.stringContaining('Credential=account-key/'),
+        'x-amz-security-token': 'session',
+        'amz-sdk-request': expect.stringContaining('max=4'),
+      },
     });
-    mockInvokeModel.mockResolvedValueOnce({ body });
-    const provider = new AwsBedrockCompletionProvider(modelId, { config: { region: 'us-east-1' } });
-    const response = await provider.callApi('hello');
-    expect(response.output).toBe('ok');
-    expect(response.tokenUsage?.prompt).toBe(1000);
-    expect(response.cost).toBeCloseTo((800 * input + 200 * cacheRead + 500 * output) / 1e6, 12);
+  });
+
+  it('signs with credentials resolved from the configured SSO profile', async () => {
+    await provider({ profile: 'team' }).callApi('Hi');
+    expect(fromSSO).toHaveBeenCalledWith({ profile: 'team' });
+    expect(send.mock.calls[0][0].headers.authorization).toContain('Credential=team-key/');
+  });
+
+  it('prefers explicit credentials when resolving a credential identity', async () => {
+    expect(
+      await provider({ ...credentials, apiKey: 'bearer', profile: 'team' }).getCredentials(),
+    ).toEqual(credentials);
   });
 
   it.each([
-    ['priority', 'flex', 0.5],
-    ['flex', 'priority', 1.75],
-    ['priority', undefined, 1.75],
-  ] as const)(
-    'sends Grok 4.7 InvokeModel tier %s and bills the returned tier %s',
-    async (requested, served, multiplier) => {
-      const config = { region: 'us-gov-west-1', service_tier: requested };
-      const provider = new AwsBedrockCompletionProvider('us.xai.grok-4.7', { config });
-      const responseJson = JSON.stringify({
-        choices: [{ message: { content: 'ok' } }],
-        service_tier: served,
-        usage: {
-          prompt_tokens: 1000,
-          completion_tokens: 500,
-          prompt_tokens_details: { cached_tokens: 200 },
-        },
-      });
-      mockInvokeModel.mockResolvedValueOnce({
-        body: Object.assign(new TextEncoder().encode(responseJson), {
-          transformToString: () => responseJson,
-        }),
-      });
-      const response = await provider.callApi('hello');
-      const request = mockInvokeModel.mock.calls[0][0];
-      expect(request.modelId).toBe('us.xai.grok-4.7');
-      expect(JSON.parse(request.body)).toMatchObject({
-        service_tier: requested,
-        messages: [{ role: 'user', content: 'hello' }],
-      });
-      expect(response.output).toBe('ok');
-      expect(response.cost).toBeCloseTo(
-        ((800 * 2.64 + 200 * 0.66 + 500 * 7.92) / 1e6) * multiplier,
-        12,
-      );
+    ['configured-token', 'ambient-token', 'configured-token'],
+    ['configured-token', undefined, 'configured-token'],
+  ])(
+    'sends bearer authentication with config=%s and environment=%s',
+    async (apiKey, ambient, expected) => {
+      mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: ambient });
+      const client = provider({ apiKey, profile: 'team' });
+      expect(await client.getCredentials()).toBeUndefined();
+      await client.callApi('Hi');
+      const { headers } = send.mock.calls[0][0];
+      expect(headers.Authorization ?? headers.authorization).toBe(`Bearer ${expected}`);
     },
   );
 
-  it('rejects an unsupported Grok 4.7 InvokeModel tier before sending the request', async () => {
-    const config = { region: 'us-gov-east-1', service_tier: 'reserved' };
-    const provider = new AwsBedrockCompletionProvider('us.xai.grok-4.7', { config });
-    await expect(provider.callApi('hello')).rejects.toThrow(
-      'Grok 4.7 InvokeModel supports default, priority, and flex',
-    );
-    expect(mockInvokeModel).not.toHaveBeenCalled();
+  it('sends the environment bearer when SigV4 credentials are unavailable', async () => {
+    mockProcessEnv({
+      AWS_ACCESS_KEY_ID: undefined,
+      AWS_SECRET_ACCESS_KEY: undefined,
+      AWS_BEARER_TOKEN_BEDROCK: 'ambient-token',
+    });
+    expect((await provider({ profile: 'team' }).callApi('Hi')).output).toBe('Hello');
+    expect(fromSSO).not.toHaveBeenCalled();
+    const { headers } = send.mock.calls[0][0];
+    expect(headers.Authorization ?? headers.authorization).toBe('Bearer ambient-token');
   });
 
-  it('rejects Reserved on Kimi K3 before invoking Bedrock', async () => {
-    const config = { region: 'ap-south-1', service_tier: 'reserved' };
-    const provider = new AwsBedrockCompletionProvider('in.moonshotai.kimi-k3', { config });
-    await expect(provider.callApi('hello')).rejects.toThrow(
-      new Error('Kimi K3 supports default, priority, and flex service_tier values.'),
-    );
-    expect(mockInvokeModel).not.toHaveBeenCalled();
+  it('reports a truncated JSON response as a provider error', async () => {
+    const payload = reply({});
+    payload.response.body = Buffer.from('{"content":');
+    send.mockResolvedValueOnce(payload);
+    const result = await provider().callApi('Hi');
+    expect(result.error).toContain('API response error');
   });
 
+  it('requires a family for an opaque profile and applies the prompt family to that ARN', async () => {
+    mockProcessEnv({ AWS_BEDROCK_STOP: '["END"]' });
+    const client = provider({}, opaqueArn);
+    await expect(client.callApi('Hi')).rejects.toThrow(
+      'Inference profile requires inferenceModelType',
+    );
+    expect(send).not.toHaveBeenCalled();
+    send.mockResolvedValueOnce(reply(chatResponse('Profile answer')));
+    const result = await client.callApi(
+      'Hi',
+      context({ inferenceModelType: 'openai', max_completion_tokens: 13 }),
+    );
+    expect(result.output).toBe('Profile answer');
+    expect(decodeURIComponent(send.mock.calls[0][0].path)).toBe(`/model/${opaqueArn}/invoke`);
+    expect(body()).toMatchObject({
+      max_completion_tokens: 13,
+      stop: ['END'],
+      messages: [{ role: 'user', content: 'Hi' }],
+    });
+  });
+
+  it('sends nested sources and data URLs to Llama 3.2 90B', async () => {
+    const content = [
+      { type: 'image', source: { bytes: 'data:image/jpeg;base64,YQ==' } },
+      { type: 'image', image: { source: { data: 'Yg==' } } },
+      { type: 'image', source: { data: 'data:image/jpeg;base64,Yw==' } },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,ZA==' } },
+    ];
+    send.mockResolvedValueOnce(reply({ generation: 'Four images' }));
+    const client = provider({}, 'us.meta.llama3-2-90b-instruct-v1:0');
+    expect((await client.callApi(JSON.stringify([{ role: 'user', content }]))).output).toBe(
+      'Four images',
+    );
+    expect(body().images).toEqual(['YQ==', 'Yg==', 'Yw==', 'ZA==']);
+    expect(body().prompt).toContain('<|image|><|image|><|image|><|image|>');
+  });
+
+  it('merges prompt overrides and renders tool variables for a single invocation', async () => {
+    const config = { region: 'us-east-1', temperature: 0.7, max_tokens: 25 };
+    const client = provider(config);
+    await client.callApi(
+      'Request',
+      context({
+        temperature: 0,
+        tools: [
+          {
+            name: 'weather',
+            description: 'Weather for {{city}}',
+            input_schema: { type: 'object' },
+          },
+        ],
+      }),
+    );
+    expect(body()).toMatchObject({
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Request' }] }],
+      tools: [{ name: 'weather', description: 'Weather for Lima' }],
+      max_tokens: 25,
+      temperature: 0,
+    });
+    send.mockClear();
+    await client.callApi('Next', context({ max_tokens: 41 }));
+    expect(body()).toMatchObject({ max_tokens: 41, temperature: 0.7 });
+    expect(body().tools).toBeUndefined();
+    expect(body().tool_choice).toBeUndefined();
+  });
+
+  it('renders live and cached reasoning with the current prompt override', async () => {
+    useCache();
+    send.mockResolvedValueOnce(reply(chatResponse('<reasoning>Plan</reasoning>Answer')));
+    const client = provider({ showThinking: false }, gptOss);
+    const visible = context({ showThinking: true });
+    expect((await client.callApi('Hi', visible)).output).toBe('Thinking: Plan\n\nAnswer');
+    expect(await client.callApi('Hi')).toMatchObject({ cached: true, output: 'Answer' });
+    expect(await client.callApi('Hi', visible)).toMatchObject({
+      cached: true,
+      output: 'Thinking: Plan\n\nAnswer',
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads a stored raw model response before sending an API request', async () => {
+    const memory = useCache();
+    vi.spyOn(memory, 'get').mockResolvedValueOnce('{"content":[{"type":"text","text":"saved"}]}');
+    expect(await provider().callApi('Hi')).toMatchObject({ cached: true, output: 'saved' });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('isolates cached replies by model, region, endpoint, prompt and credentials', async () => {
+    const write = vi.spyOn(useCache(), 'set');
+    const prompt = 'private-prompt';
+    const signed = {
+      apiKey: 'private-token',
+      accessKeyId: 'private-id',
+      secretAccessKey: 'private-secret',
+    };
+    async function miss(config: BedrockOptions, model = claude, text = prompt) {
+      const output = 'reply ' + send.mock.calls.length;
+      send.mockResolvedValueOnce(reply({ content: [{ type: 'text', text: output }] }));
+      expect((await provider(config, model).callApi(text)).output).toBe(output);
+      expect(write.mock.lastCall![0]).not.toContain('private-');
+      expect(await provider(config, model).callApi(text)).toMatchObject({ output, cached: true });
+    }
+
+    await miss({});
+    expect(await provider({ accessKeyId: 'alone' }).callApi(prompt)).toMatchObject({
+      output: 'reply 0',
+      cached: true,
+    });
+    await miss({}, 'anthropic.claude-3-7-sonnet-20250219-v1:0');
+    await miss({}, claude, 'another');
+    await miss({ region: 'us-west-2' });
+    await miss({ endpoint: 'https://private-endpoint.example' });
+    for (const value of ['private-first', 'private-next']) {
+      await miss({ profile: value });
+      await miss({ apiKey: value });
+      await miss({ ...signed, sessionToken: value });
+      const input_schema = {
+        type: 'object',
+        properties: { apiKey: { type: 'string', description: value } },
+      };
+      const tools = [{ name: 'lookup', description: 'Lookup', input_schema }];
+      const toolConfig = { ...signed, tools };
+      await miss(toolConfig);
+      expect(body().tools).toEqual(tools);
+    }
+    await miss(signed);
+    await miss({ ...signed, accessKeyId: 'private-other' });
+    await miss({ ...signed, secretAccessKey: 'private-rotated' });
+    for (const value of ['private-ambient', 'private-renewed']) {
+      mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: value });
+      await miss({});
+    }
+  });
+
+  it('replays a signed reply after reloading the provider', async () => {
+    const memory = useCache();
+    expect((await provider(credentials).callApi('Hi')).output).toBe('Hello');
+    vi.resetModules();
+    const { AwsBedrockCompletionProvider } = await import('../../../src/providers/bedrock/index');
+    useCache(memory, await import('../../../src/cache'));
+    const reloaded = new AwsBedrockCompletionProvider(claude, { config: credentials });
+    expect(await reloaded.callApi('Hi')).toMatchObject({ output: 'Hello', cached: true });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  const claudeResponse = (usage: unknown) => ({ content: [{ type: 'text', text: 'ok' }], usage });
+
+  const grok = 'us.xai.grok-4.7';
+  const kimi = 'us.moonshotai.kimi-k3';
+  it.each([
+    ['priority', 'flex', 0.003102],
+    ['flex', 'priority', 0.010857],
+    ['priority', undefined, 0.010857],
+  ] as const)(
+    'sends Grok tier %s and prices tier %s in GovCloud',
+    async (requested, served, expected) => {
+      const result = await invoke(
+        grok,
+        { ...cachedChat, service_tier: served },
+        {
+          region: 'us-gov-west-1',
+          service_tier: requested,
+        },
+      );
+      expect(body()).toMatchObject({
+        service_tier: requested,
+        messages: [{ role: 'user', content: 'Hi' }],
+      });
+      expect(result.output).toBe('ok');
+      expect(result.cost).toBeCloseTo(expected, 12);
+    },
+  );
+  it.each([
+    [grok, 'us-gov-east-1', 'Grok 4.7 InvokeModel'],
+    [kimi, 'ap-south-1', 'Kimi K3'],
+  ])('rejects a reserved tier on %s before dispatch', async (model, region, reason) => {
+    const settings = { region, service_tier: 'reserved' };
+    const client = provider(settings, model);
+    await expect(client.callApi('Hi')).rejects.toThrow(
+      reason + ' supports default, priority, and flex',
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
   it.each(['default', 'priority', 'flex'])(
-    'sends the %s tier in the Kimi K3 InvokeModel body',
+    'transmits Kimi tier %s without estimating an unknown price',
     async (service_tier) => {
-      const config = { region: 'us-east-1', service_tier };
-      const provider = new AwsBedrockCompletionProvider('us.moonshotai.kimi-k3', { config });
-      const json = JSON.stringify({
-        choices: [{ message: { content: 'ok' } }],
-        usage: { prompt_tokens: 2, completion_tokens: 1 },
-      });
-      mockInvokeModel.mockResolvedValueOnce({
-        body: Object.assign(new TextEncoder().encode(json), { transformToString: () => json }),
-      });
-      const result = await provider.callApi('hello');
-      const request = mockInvokeModel.mock.calls[0][0];
-      expect(request.modelId).toBe('us.moonshotai.kimi-k3');
-      expect(JSON.parse(request.body).service_tier).toBe(service_tier);
+      const result = await invoke(kimi, chatResponse('ok'), { service_tier });
+      expect(body().service_tier).toEqual(service_tier);
       expect(result.output).toBe('ok');
       expect(result.cost).toBeUndefined();
     },
   );
-
-  it.each(['us.xai.grok-4.7', 'global.zai.glm-5.3', 'us.moonshotai.kimi-k3'])(
-    'preserves reported cache and reasoning usage for %s',
-    async (modelId) => {
-      const json = JSON.stringify({
-        choices: [{ message: { content: 'READY' } }],
-        usage: {
-          prompt_tokens: 1000,
-          completion_tokens: 250,
-          total_tokens: 1250,
-          prompt_tokens_details: { cached_tokens: 800, cache_write_tokens: 100 },
-          completion_tokens_details: { reasoning_tokens: 150 },
-        },
-      });
-      mockInvokeModel.mockResolvedValueOnce({
-        body: Object.assign(new TextEncoder().encode(json), { transformToString: () => json }),
-      });
-      const provider = new AwsBedrockCompletionProvider(modelId, {
-        config: { region: 'us-east-1' },
-      });
-      const response = await provider.callApi('hello');
-      expect(response.output).toBe('READY');
-      expect(response.tokenUsage).toEqual({
+  it.each([grok, 'global.zai.glm-5.3', kimi])(
+    'retains cache and reasoning usage with an unpriced write on %s',
+    async (model) => {
+      const usage = {
+        prompt_tokens: 1000,
+        completion_tokens: 250,
+        total_tokens: 1250,
+        prompt_tokens_details: { cached_tokens: 800, cache_write_tokens: 100 },
+        completion_tokens_details: { reasoning_tokens: 150 },
+      };
+      const result = await invoke(model, openaiResponse(usage));
+      expect(result.output).toBe('ok');
+      expect(result.tokenUsage).toEqual({
         prompt: 1000,
         completion: 250,
         total: 1250,
@@ -4236,709 +2561,445 @@ describe('AwsBedrockCompletionProvider', () => {
           cacheCreationInputTokens: 100,
         },
       });
-      expect(response.cost).toBeUndefined();
+      expect(result.cost).toBeUndefined();
     },
   );
 
-  it('leaves Grok 4.7 Invoke cost unknown when AWS reports unpriced cache writes', async () => {
-    const json = JSON.stringify({
-      choices: [{ message: { content: 'ok' } }],
-      usage: {
-        prompt_tokens: 1000,
-        completion_tokens: 50,
-        prompt_tokens_details: { cached_tokens: 200, cache_write_tokens: 100 },
-      },
-    });
-    mockInvokeModel.mockResolvedValueOnce({
-      body: Object.assign(new TextEncoder().encode(json), { transformToString: () => json }),
-    });
-    const provider = new AwsBedrockCompletionProvider('us.xai.grok-4.7', {
-      config: { region: 'us-east-1' },
-    });
-    const response = await provider.callApi('hello');
-    expect(response.output).toBe('ok');
-    expect(response.cost).toBeUndefined();
+  const openaiResponse = (usage: unknown) => ({ ...chatResponse('ok'), usage });
+  const cachedChat = openaiResponse({
+    prompt_tokens: 1000,
+    completion_tokens: 500,
+    total_tokens: 1500,
+    prompt_tokens_details: { cached_tokens: 200 },
   });
-
-  it('calculates regional pricing for Claude Fable 5 Runtime responses', async () => {
-    const responseJson = JSON.stringify({
-      content: [{ type: 'text', text: 'ok' }],
-      usage: { input_tokens: 100, output_tokens: 50 },
-    });
-    const body = Object.assign(new TextEncoder().encode(responseJson), {
-      transformToString: () => responseJson,
-    });
-    mockInvokeModel.mockResolvedValueOnce({
-      body,
-    });
-    const provider = new AwsBedrockCompletionProvider('anthropic.claude-fable-5', {
-      config: { region: 'us-east-1' },
-    });
-
-    const result = await provider.callApi('hello');
-
-    expect(result.output).toBe('ok');
-    expect(result.cost).toBeCloseTo(0.00385, 6);
+  const mixedTtl = claudeResponse({
+    input_tokens: 100,
+    output_tokens: 50,
+    cache_read_input_tokens: 500,
+    cache_creation_input_tokens: 100,
+    cache_creation: { ephemeral_5m_input_tokens: 60, ephemeral_1h_input_tokens: 40 },
   });
-
-  it('bills one-hour cache writes from Claude Runtime responses at 2x input', async () => {
-    const responseJson = JSON.stringify({
-      content: [{ type: 'text', text: 'ok' }],
-      usage: {
-        input_tokens: 100,
-        output_tokens: 50,
-        cache_read_input_tokens: 500,
-        cache_creation_input_tokens: 100,
-        cache_creation: {
-          ephemeral_5m_input_tokens: 60,
-          ephemeral_1h_input_tokens: 40,
-        },
-      },
-    });
-    const body = Object.assign(new TextEncoder().encode(responseJson), {
-      transformToString: () => responseJson,
-    });
-    mockInvokeModel.mockResolvedValueOnce({ body });
-    const provider = new AwsBedrockCompletionProvider('global.anthropic.claude-fable-5', {
-      config: { region: 'us-east-1' },
+  const cachedClaude = (input_tokens: number) =>
+    claudeResponse({
+      input_tokens,
+      output_tokens: 500,
+      cache_read_input_tokens: 200,
+      cache_creation_input_tokens: 100,
     });
 
-    const result = await provider.callApi('hello');
+  const ordinary = claudeResponse({ input_tokens: 100, output_tokens: 200 });
+  const profileArn = 'arn:aws:bedrock:us-east-1:123456789012:inference-profile/';
 
-    expect(result.output).toBe('ok');
-    expect(result.cost).toBeCloseTo(0.00555, 8);
-  });
   it.each([
-    ['global.anthropic.claude-fable-5-2', 1000, 0.02904],
-    ['global.anthropic.claude-mythos-5-2', 0, 0.02104],
-    ['global.anthropic.claude-fable-5-1', 1000, 0.0363],
-    ['global.anthropic.claude-opus-5-5', 1000, 0.01454],
-    ['global.anthropic.claude-sonnet-5-5', 1000, 0.00727],
-    ['global.anthropic.claude-mythos-5-1', 0, 0.0263],
-    ['global.anthropic.claude-fable-5', 0, 0.02645],
-  ] as const)(
-    'prices Claude Runtime cache tokens once for %s',
-    async (modelName, inputTokens, expectedCost) => {
-      const responseJson = JSON.stringify({
-        content: [{ type: 'text', text: 'ok' }],
-        usage: {
-          input_tokens: inputTokens,
-          output_tokens: 500,
-          cache_read_input_tokens: 200,
-          cache_creation_input_tokens: 100,
-        },
-      });
-      mockInvokeModel.mockResolvedValueOnce({
-        body: Object.assign(new TextEncoder().encode(responseJson), {
-          transformToString: () => responseJson,
-        }),
-      });
-      const provider = new AwsBedrockCompletionProvider(modelName, {
-        config: { region: 'us-west-2' },
-      });
-
-      const result = await provider.callApi('hello');
-
-      expect(result.tokenUsage?.prompt).toBe(inputTokens + 300);
-      expect(result.cost).toBeCloseTo(expectedCost, 8);
-    },
-  );
-
-  it('calculates pricing for OpenAI-compatible Runtime responses', async () => {
-    const responseJson = JSON.stringify({
-      choices: [{ message: { content: 'ok' } }],
-      usage: { prompt_tokens: 10000, completion_tokens: 5000, total_tokens: 15000 },
-    });
-    const body = Object.assign(new TextEncoder().encode(responseJson), {
-      transformToString: () => responseJson,
-    });
-    mockInvokeModel.mockResolvedValueOnce({
-      body,
-    });
-    const provider = new AwsBedrockCompletionProvider('zai.glm-5', {
-      config: { region: 'us-east-1' },
-    });
-
-    const result = await provider.callApi('hello');
-
+    ['us.xai.grok-4.6', expect.closeTo(0.00517, 12)],
+    ['xai.grok-4.6', undefined],
+    ['us.xai.grok-4.6-future', undefined],
+    ['global.xai.grok-4.5', undefined],
+  ])('prices only a published Grok profile wrapped in an ARN (%s)', async (model, cost) => {
+    const result = await invoke(profileArn + model, cachedChat, { inferenceModelType: 'openai' });
     expect(result.output).toBe('ok');
-    expect(result.cost).toBeCloseTo((10000 / 1e6) * 1.0 + (5000 / 1e6) * 3.2, 6);
+    expect(result.tokenUsage).toMatchObject({ prompt: 1000, completion: 500 });
+    expect(result.cost).toEqual(cost);
   });
 
-  it('uses current GPT-OSS Runtime pricing in the shared cost fallback', async () => {
-    const responseJson = JSON.stringify({
-      choices: [{ message: { content: 'ok' } }],
-      usage: {
-        prompt_tokens: 1_000_000,
-        completion_tokens: 1_000_000,
-        total_tokens: 2_000_000,
-      },
-    });
-    const body = Object.assign(new TextEncoder().encode(responseJson), {
-      transformToString: () => responseJson,
-    });
-    mockInvokeModel.mockResolvedValueOnce({ body });
-    const provider = new AwsBedrockCompletionProvider('openai.gpt-oss-120b-1:0', {
-      config: { region: 'us-east-1' },
-    });
-
-    const result = await provider.callApi('hello');
-
+  it.each([
+    ['us.xai.grok-4.7', cachedChat, 1000, 0.00517],
+    ['global.xai.grok-4.7', cachedChat, 1000, 0.0047],
+    ['global.anthropic.claude-fable-5-2', cachedClaude(1000), 1300, 0.02904],
+    ['global.anthropic.claude-mythos-5-2', cachedClaude(0), 300, 0.02104],
+    ['us.xai.grok-4.6', cachedChat, 1000, 0.00517],
+    ['global.xai.grok-4.6', cachedChat, 1000, 0.0047],
+    [
+      'anthropic.claude-fable-5',
+      claudeResponse({ input_tokens: 100, output_tokens: 50 }),
+      100,
+      0.00385,
+    ],
+    ['global.anthropic.claude-fable-5', mixedTtl, 700, 0.00555],
+    ['global.anthropic.claude-sonnet-5', mixedTtl, 700, 0.00111],
+    ['global.anthropic.claude-opus-5', ordinary, 100, 0.0055],
+    ['us.anthropic.claude-opus-5', ordinary, 100, 0.00605],
+    ['global.anthropic.claude-sonnet-5', ordinary, 100, 0.0022],
+    ['us.anthropic.claude-sonnet-5', ordinary, 100, 0.00242],
+    ['jp.anthropic.claude-opus-5-5', cachedClaude(1000), 1300, 0.015994],
+    ['anthropic.claude-sonnet-5-5', cachedClaude(1000), 1300, 0.007997],
+    ['us.anthropic.claude-fable-5-1', cachedClaude(1000), 1300, 0.03993],
+    ['us.anthropic.claude-mythos-5-1', cachedClaude(1000), 1300, 0.03993],
+    ['global.anthropic.claude-fable-5-1', cachedClaude(1000), 1300, 0.0363],
+    ['global.anthropic.claude-opus-5-5', cachedClaude(1000), 1300, 0.01454],
+    ['global.anthropic.claude-sonnet-5-5', cachedClaude(1000), 1300, 0.00727],
+    ['global.anthropic.claude-mythos-5-1', cachedClaude(1000), 1300, 0.0363],
+    ['global.anthropic.claude-mythos-5-1', cachedClaude(0), 300, 0.0263],
+    ['global.anthropic.claude-fable-5', cachedClaude(0), 300, 0.02645],
+    ['zai.glm-5', openaiResponse({ prompt_tokens: 100, completion_tokens: 200 }), 100, 0.00074],
+    [
+      'zai.glm-5',
+      openaiResponse({ prompt_tokens: 10000, completion_tokens: 5000, total_tokens: 15000 }),
+      10000,
+      0.026,
+    ],
+    [
+      gptOss,
+      openaiResponse({ prompt_tokens: 1000000, completion_tokens: 1000000, total_tokens: 2000000 }),
+      1000000,
+      0.75,
+    ],
+  ] as const)('prices $0 with $2 reported prompt tokens', async (model, payload, prompt, cost) => {
+    const result = await invoke(model, payload);
     expect(result.output).toBe('ok');
-    expect(result.cost).toBeCloseTo(0.75, 6);
+    expect(result.tokenUsage?.prompt).toBe(prompt);
+    expect(result.cost).toBeCloseTo(cost, 12);
   });
 
-  it('does not apply the stale Converse Command R+ rate to Runtime responses', async () => {
-    const responseJson = JSON.stringify({
-      text: 'ok',
-      meta: {
-        billed_units: { input_tokens: 1_000_000, output_tokens: 1_000_000 },
-      },
-    });
-    const body = Object.assign(new TextEncoder().encode(responseJson), {
-      transformToString: () => responseJson,
-    });
-    mockInvokeModel.mockResolvedValueOnce({ body });
-    const provider = new AwsBedrockCompletionProvider('cohere.command-r-plus-v1:0', {
-      config: { region: 'us-east-1' },
-    });
-
-    const result = await provider.callApi('hello');
-
-    expect(result.output).toBe('ok');
-    expect(result.cost).toBeUndefined();
-  });
-
-  it('does not apply the unverified Converse Claude Sonnet rate to Runtime responses', async () => {
-    const responseJson = JSON.stringify({
-      content: [{ type: 'text', text: 'ok' }],
-      usage: { input_tokens: 200_001, output_tokens: 1_000 },
-    });
-    const body = Object.assign(new TextEncoder().encode(responseJson), {
-      transformToString: () => responseJson,
-    });
-    mockInvokeModel.mockResolvedValueOnce({ body });
-    const provider = new AwsBedrockCompletionProvider('anthropic.claude-sonnet-4-6', {
-      config: { region: 'us-east-1' },
-    });
-
-    const result = await provider.callApi('hello');
-
-    expect(result.output).toBe('ok');
-    expect(result.cost).toBeUndefined();
-  });
-
-  it('does not apply the unverified Converse Claude Opus rate to Runtime responses', async () => {
-    const responseJson = JSON.stringify({
-      content: [{ type: 'text', text: 'ok' }],
-      usage: {
+  it.each([
+    ['mistral.mistral-large-3-675b-instruct', cachedChat],
+    ['qwen.qwen3-coder-480b-a35b-v1:0', cachedChat],
+    [
+      'cohere.command-r-plus-v1:0',
+      { text: 'ok', meta: { billed_units: { input_tokens: 1000000, output_tokens: 1000000 } } },
+    ],
+    ['anthropic.claude-sonnet-4-6', claudeResponse({ input_tokens: 200001, output_tokens: 1000 })],
+    [
+      'anthropic.claude-opus-4-8',
+      claudeResponse({
         input_tokens: 10000,
         output_tokens: 5000,
         cache_read_input_tokens: 1000,
         cache_creation_input_tokens: 2000,
-      },
-    });
-    const body = Object.assign(new TextEncoder().encode(responseJson), {
-      transformToString: () => responseJson,
-    });
-    mockInvokeModel.mockResolvedValueOnce({
-      body,
-    });
-    const provider = new AwsBedrockCompletionProvider('anthropic.claude-opus-4-8', {
-      config: { region: 'us-east-1' },
-    });
-
-    const result = await provider.callApi('hello');
-
+      }),
+    ],
+  ] as const)('leaves unverified InvokeModel pricing unset for %s', async (model, payload) => {
+    const result = await invoke(model, payload);
     expect(result.output).toBe('ok');
+    expect(result.tokenUsage?.prompt).toBeGreaterThan(0);
+    expect(result.tokenUsage?.completion).toBeGreaterThan(0);
     expect(result.cost).toBeUndefined();
   });
+});
 
-  it('should pass base config to model.params when context is not provided', async () => {
-    const provider = new (class extends AwsBedrockCompletionProvider {
-      constructor() {
-        super('us.anthropic.claude-3-7-sonnet-20250219-v1:0', {
-          config: createSampledRegionConfig() as BedrockClaudeMessagesCompletionOptions,
-        });
-      }
-    })();
+describe('Claude InvokeModel parameters', () => {
+  const opus46 = 'us.anthropic.claude-opus-4-6-v1';
+  const opus48 = 'us.anthropic.claude-opus-4-8';
+  const opus5 = 'global.anthropic.claude-opus-5';
+  const sonnet55 = 'global.anthropic.claude-sonnet-5-5';
+  const fable = 'anthropic.claude-fable-5';
+  const haiku = 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
+  const manual = { type: 'enabled', budget_tokens: 8000 } as const;
+  const disabled = { type: 'disabled' } as const;
+  const adaptive = { type: 'adaptive' } as const;
+  const betweenTools = { type: 'between_tools' } as const;
 
-    await provider.callApi('test prompt');
-
-    expect(
-      AWS_BEDROCK_MODELS['us.anthropic.claude-3-7-sonnet-20250219-v1:0'].params,
-    ).toHaveBeenCalledWith(
-      expect.objectContaining({
-        region: 'us-east-1',
-        temperature: 0.5,
-      }),
-      'test prompt',
-      expect.any(Array),
-      'us.anthropic.claude-3-7-sonnet-20250219-v1:0',
-      undefined, // vars not provided when context is undefined
-    );
-  });
-
-  it('should merge context.prompt.config with base config', async () => {
-    const provider = new (class extends AwsBedrockCompletionProvider {
-      constructor() {
-        super('us.anthropic.claude-3-7-sonnet-20250219-v1:0', {
-          config: createSampledRegionConfig() as BedrockClaudeMessagesCompletionOptions,
-        });
-      }
-    })();
-
-    const context = {
-      prompt: {
-        raw: 'test prompt',
-        label: 'test',
-        config: {
-          temperature: 0.7,
-          max_tokens: 100,
-        },
-      },
-      vars: {},
+  it('extracts system text and preserves native image and text blocks', async () => {
+    const message = {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Describe' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'YQ==' } },
+      ],
     };
-
-    await provider.callApi('test prompt', context);
-
-    expect(
-      AWS_BEDROCK_MODELS['us.anthropic.claude-3-7-sonnet-20250219-v1:0'].params,
-    ).toHaveBeenCalledWith(
-      expect.objectContaining({
-        region: 'us-east-1', // From base config
-        temperature: 0.7, // Overridden by context
-        max_tokens: 100, // Added by context
-      }),
-      'test prompt',
-      expect.any(Array),
-      'us.anthropic.claude-3-7-sonnet-20250219-v1:0',
-      {}, // vars from context
-    );
-  });
-
-  it('should prioritize context.prompt.config values over base config', async () => {
-    const provider = new (class extends AwsBedrockCompletionProvider {
-      constructor() {
-        super('us.anthropic.claude-3-7-sonnet-20250219-v1:0', {
-          config: {
-            region: 'us-east-1',
-            temperature: 0.5,
-            max_tokens: 50,
-            top_p: 0.8,
-          } as BedrockClaudeMessagesCompletionOptions,
-        });
-      }
-    })();
-
-    const context = {
-      prompt: {
-        raw: 'test prompt',
-        label: 'test',
-        config: {
-          temperature: 0.9,
-          max_tokens: 200,
-        },
-      },
-      vars: {},
-    };
-
-    await provider.callApi('test prompt', context);
-
-    expect(
-      AWS_BEDROCK_MODELS['us.anthropic.claude-3-7-sonnet-20250219-v1:0'].params,
-    ).toHaveBeenCalledWith(
-      expect.objectContaining({
-        region: 'us-east-1', // From base config
-        temperature: 0.9, // Overridden by context
-        max_tokens: 200, // Overridden by context
-        top_p: 0.8, // From base config (unchanged)
-      }),
-      'test prompt',
-      expect.any(Array),
-      'us.anthropic.claude-3-7-sonnet-20250219-v1:0',
-      {}, // vars from context
-    );
-  });
-
-  it('should pass merged prompt-level config to model.output (e.g. showThinking)', async () => {
-    // Exercise the cached path, which reaches model.output with the effective config.
-    mockCache.get = vi.fn().mockResolvedValue(JSON.stringify({ completion: 'cached' }));
-    vi.mocked(isCacheEnabled).mockImplementation(() => true);
-
-    const provider = new (class extends AwsBedrockCompletionProvider {
-      constructor() {
-        super('us.anthropic.claude-3-7-sonnet-20250219-v1:0', {
-          config: { region: 'us-east-1', showThinking: false } as any,
-        });
-      }
-    })();
-
-    const context = {
-      prompt: {
-        raw: 'test prompt',
-        label: 'test',
-        // Prompt-level override should reach output(), not just params().
-        config: { showThinking: true } as any,
-      },
-      vars: {},
-    };
-
-    await provider.callApi('test prompt', context as any);
-
-    expect(
-      AWS_BEDROCK_MODELS['us.anthropic.claude-3-7-sonnet-20250219-v1:0'].output,
-    ).toHaveBeenCalledWith(expect.objectContaining({ showThinking: true }), expect.anything());
-  });
-
-  it('should pass merged prompt-level config to model.output on the live (non-cached) path', async () => {
-    // Default beforeEach has caching disabled, so this exercises the live InvokeModel path.
-    // The live path both logs via body.transformToString() and decodes via TextDecoder, so the
-    // mock body must be a real byte view that also carries transformToString().
-    const liveBytes = new TextEncoder().encode(JSON.stringify({ completion: 'live' }));
-    (liveBytes as any).transformToString = () => JSON.stringify({ completion: 'live' });
-    mockInvokeModel.mockResolvedValueOnce({ body: liveBytes });
-
-    const provider = new (class extends AwsBedrockCompletionProvider {
-      constructor() {
-        super('us.anthropic.claude-3-7-sonnet-20250219-v1:0', {
-          config: { region: 'us-east-1', showThinking: false } as any,
-        });
-      }
-    })();
-
-    const context = {
-      prompt: {
-        raw: 'test prompt',
-        label: 'test',
-        config: { showThinking: true } as any,
-      },
-      vars: {},
-    };
-
-    await provider.callApi('test prompt', context as any);
-
-    expect(
-      AWS_BEDROCK_MODELS['us.anthropic.claude-3-7-sonnet-20250219-v1:0'].output,
-    ).toHaveBeenCalledWith(expect.objectContaining({ showThinking: true }), expect.anything());
-  });
-
-  it('should set cached flag when returning cached response', async () => {
-    const mockCachedResponseData = { completion: 'cached response' };
-
-    mockCache.get = vi.fn().mockResolvedValue(JSON.stringify(mockCachedResponseData));
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-
-    const provider = new (class extends AwsBedrockCompletionProvider {
-      constructor() {
-        super('us.anthropic.claude-3-7-sonnet-20250219-v1:0', {
-          config: createRegionConfig() as BedrockClaudeMessagesCompletionOptions,
-        });
-      }
-    })();
-
-    const result = await provider.callApi('test prompt');
-
-    expect(result.cached).toBe(true);
-    expect(result.output).toBe('processed output');
-    expect(mockCache.get).toHaveBeenCalled();
-    // Verify invokeModel was not called because cache was used
-    expect(mockInvokeModel).not.toHaveBeenCalled();
-  });
-
-  it('should hash prompt and secret values in the cache key', async () => {
-    const modelName = 'us.anthropic.claude-3-7-sonnet-20250219-v1:0';
-    const prompt = 'PFQA_BEDROCK_PROMPT_SENTINEL';
-    const apiKey = 'PFQA_BEDROCK_SECRET_SENTINEL';
-    const otherApiKey = 'PFQA_BEDROCK_OTHER_SECRET_SENTINEL';
-    const cachedResponseData = { completion: 'cached response' };
-
-    mockCache.get = vi.fn().mockResolvedValue(JSON.stringify(cachedResponseData));
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(AWS_BEDROCK_MODELS[modelName].params).mockImplementation(
-      async (config, promptText) => ({
-        prompt: promptText,
-        ...config,
-      }),
-    );
-
-    const provider = new AwsBedrockCompletionProvider(modelName, {
-      config: {
-        region: 'us-east-1',
-        apiKey,
-      } as BedrockClaudeMessagesCompletionOptions,
+    const prompt = JSON.stringify([{ role: 'system', content: 'Be concise' }, message]);
+    expect(await request(claude, {}, prompt)).toMatchObject({
+      system: 'Be concise',
+      messages: [message],
     });
-
-    const result = await provider.callApi(prompt);
-
-    expect(result.cached).toBe(true);
-    expect(result.output).toBe('processed output');
-    expect(mockInvokeModel).not.toHaveBeenCalled();
-    expect(mockCache.get).toHaveBeenCalledTimes(1);
-
-    const cacheKey = mockCache.get.mock.calls[0][0] as string;
-    const cacheKeyPrefix = `bedrock:${modelName}:us-east-1:`;
-    expect(cacheKey.startsWith(cacheKeyPrefix)).toBe(true);
-    expect(cacheKey.slice(cacheKeyPrefix.length)).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
-    expect(cacheKey).not.toContain(prompt);
-    expect(cacheKey).not.toContain(apiKey);
-    expect(cacheKey).not.toContain(otherApiKey);
-
-    const otherProvider = new AwsBedrockCompletionProvider(modelName, {
-      config: {
-        region: 'us-east-1',
-        apiKey: otherApiKey,
-      } as BedrockClaudeMessagesCompletionOptions,
-    });
-
-    await otherProvider.callApi(prompt);
-
-    const otherCacheKey = mockCache.get.mock.calls[1][0] as string;
-    expect(otherCacheKey.startsWith(cacheKeyPrefix)).toBe(true);
-    expect(otherCacheKey.slice(cacheKeyPrefix.length)).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
-    expect(otherCacheKey).not.toBe(cacheKey);
-    expect(otherCacheKey).not.toContain(prompt);
-    expect(otherCacheKey).not.toContain(apiKey);
-    expect(otherCacheKey).not.toContain(otherApiKey);
   });
 
-  it('should separate cache keys across Bedrock auth configuration', () => {
-    const params = { prompt: 'PFQA_BEDROCK_PROMPT_SENTINEL' };
-    const region = 'us-east-1';
-    const baseConfig = {
-      region,
-    } as BedrockClaudeMessagesCompletionOptions;
+  const lines = [
+    { type: 'text', text: 'One' },
+    { type: 'text', text: 'Two' },
+  ];
+  it.each([
+    ['One', [{ type: 'text', text: 'One' }]],
+    [lines, lines],
+  ] as const)('sends a lone system message %j as a user turn', async (content, expected) => {
+    const result = await request(claude, {}, JSON.stringify([{ role: 'system', content }]));
+    expect(result.messages).toEqual([{ role: 'user', content: expected }]);
+    expect(result.system).toBeUndefined();
+  });
 
-    const cacheKeys = [
-      createBedrockCacheKeyHash({
-        config: {
-          ...baseConfig,
-          apiKey: 'PFQA_BEDROCK_API_KEY_A',
-        } as BedrockClaudeMessagesCompletionOptions,
-        params,
-        region,
-      }),
-      createBedrockCacheKeyHash({
-        config: {
-          ...baseConfig,
-          accessKeyId: 'PFQA_BEDROCK_ACCESS_KEY_A',
-          secretAccessKey: 'PFQA_BEDROCK_SECRET_ACCESS_KEY_A',
-        } as BedrockClaudeMessagesCompletionOptions,
-        params,
-        region,
-      }),
-      createBedrockCacheKeyHash({
-        config: {
-          ...baseConfig,
-          accessKeyId: 'PFQA_BEDROCK_ACCESS_KEY_A',
-          secretAccessKey: 'PFQA_BEDROCK_SECRET_ACCESS_KEY_A',
-          sessionToken: 'PFQA_BEDROCK_SESSION_TOKEN_A',
-        } as BedrockClaudeMessagesCompletionOptions,
-        params,
-        region,
-      }),
-      createBedrockCacheKeyHash({
-        config: {
-          ...baseConfig,
-          profile: 'promptfoo-profile-b',
-        } as BedrockClaudeMessagesCompletionOptions,
-        params,
-        region,
-      }),
-      createBedrockCacheKeyHash({
-        config: {
-          ...baseConfig,
-          endpoint: 'https://bedrock-runtime.us-west-2.amazonaws.com',
-        } as BedrockClaudeMessagesCompletionOptions,
-        params,
-        region,
-      }),
+  const tools = [
+    {
+      name: 'weather',
+      description: 'Get weather',
+      input_schema: {
+        type: 'object' as const,
+        properties: { city: { type: 'string' as const } },
+        required: ['city'],
+      },
+    },
+  ];
+  const auto = { type: 'auto' } as const;
+  const required = { type: 'any' } as const;
+  const weather = { type: 'tool', name: 'weather' } as const;
+  it.each([
+    [claude, weather, weather],
+    [claude, auto, auto],
+    [sonnet55, auto, auto],
+    [sonnet55, required, undefined],
+    [sonnet55, weather, undefined],
+    [fable, required, undefined],
+    [fable, weather, undefined],
+  ] as const)(
+    'retains tools when processing %s choice %j',
+    async (model, tool_choice, expected) => {
+      const result = await request(model, { tools, tool_choice });
+      expect(result.tools).toEqual(tools);
+      expect(result.tool_choice).toEqual(expected);
+    },
+  );
+
+  it.each([
+    'us.anthropic.claude-opus-4-7',
+    opus48,
+    'us.anthropic.claude-opus-5',
+    'us.anthropic.claude-haiku-5',
+    'global.anthropic.claude-research-preview-6',
+  ])('silently drops unsupported temperature on %s', async (model) => {
+    const warn = vi.spyOn(logger, 'warn');
+    expect((await request(model, { temperature: 0.5 })).temperature).toBeUndefined();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'claude-prod-5',
+    'claude-prod-25',
+    'claude-team-blue-12',
+    'claude-prod-20260811',
+    'claude-haiku-5-5',
+    'claude-opus-5-5',
+    'claude-sonnet-5-5',
+  ])('keeps native sampling and manual thinking for opaque profile %s', async (name) => {
+    const model = 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/' + name;
+    const config = { inferenceModelType: 'claude', temperature: 0.5 };
+    const thinking = { type: 'enabled', budget_tokens: 8192 };
+    const manual = await request(model, { ...config, thinking });
+    expect(manual).toMatchObject({ thinking, max_tokens: 9216 });
+    expect(manual).not.toHaveProperty('temperature');
+    const disabled = { type: 'disabled' };
+    const choice = { type: 'any' };
+    const explicit = await request(model, {
+      ...config,
+      thinking: disabled,
+      tool_choice: choice,
+      effort: 'max',
+    });
+    expect(explicit).toMatchObject({
+      thinking: disabled,
+      tool_choice: choice,
+      output_config: { effort: 'max' },
+      temperature: 0.5,
+      max_tokens: 1024,
+    });
+  });
+
+  it.each(
+    ['arn:aws:bedrock:us-east-1', 'arn:aws-us-gov:bedrock:us-gov-west-1'].flatMap((prefix) =>
+      ['haiku-prod', 'claude-haiku-5-5', 'claude-opus-5-5'].map(
+        (name) => prefix + ':123456789012:application-inference-profile/' + name,
+      ),
+    ),
+  )('honors only explicit temperature for %s', async (model) => {
+    for (const temperature of [undefined, 0, 0.5]) {
+      const payload = { content: [{ type: 'text', text: 'READY' }] };
+      const result = await invoke(model, payload, { inferenceModelType: 'claude', temperature });
+      expect(result.output).toBe('READY');
+      expect(body().max_tokens).toBe(1024);
+      expect(body().temperature).toBe(temperature);
+    }
+  });
+
+  it('omits default temperature during extended thinking', async () => {
+    expect((await request(haiku)).temperature).toBe(0);
+    const result = await request(haiku, { max_tokens: 8192, thinking: manual });
+    expect(result.thinking).toEqual(manual);
+    expect(result.temperature).toBeUndefined();
+  });
+
+  it('keeps explicit zero and raises the cap when it equals the manual budget on Opus 4.6', async () => {
+    expect((await request(opus46, { temperature: 0 })).temperature).toBe(0);
+    expect(await request(opus46, { max_tokens: 8000, thinking: manual })).toMatchObject({
+      max_tokens: 9024,
+      thinking: manual,
+    });
+  });
+
+  it('honors an explicit cap on an Opus model with default thinking', async () => {
+    expect((await request(opus5, { max_tokens: 77 })).max_tokens).toBe(77);
+  });
+
+  it.each([
+    [opus48, undefined, undefined, 1024],
+    [opus5, undefined, undefined, 2048],
+    [opus5, disabled, disabled, 1024],
+    ['us.anthropic.claude-sonnet-5', disabled, disabled, 1024],
+    [sonnet55, undefined, undefined, 2048],
+    [sonnet55, disabled, betweenTools, 1024],
+    [sonnet55, betweenTools, betweenTools, 1024],
+    ['global.anthropic.claude-opus-5-5', disabled, undefined, 2048],
+    ['global.anthropic.claude-fable-5-2', disabled, undefined, 2048],
+    ['global.anthropic.claude-fable-5-1', disabled, undefined, 2048],
+  ] as const)('sets the cap for %s with thinking %j', async (model, thinking, normalized, cap) => {
+    const result = await request(model, { thinking });
+    expect(result.thinking).toEqual(normalized);
+    expect(result.max_tokens).toBe(cap);
+    expect(result.temperature).toBeUndefined();
+  });
+
+  it.each([
+    [opus48, manual, adaptive],
+    [opus48, adaptive, adaptive],
+    [opus48, disabled, disabled],
+    [fable, { ...manual, display: 'summarized' }, { ...adaptive, display: 'summarized' }],
+    [fable, disabled, undefined],
+  ] as const)('normalizes thinking for %s from %j', async (model, thinking, expected) => {
+    const result = await request(model, { temperature: 0.5, thinking });
+    expect(result.thinking).toEqual(expected);
+    expect(result.temperature).toBeUndefined();
+  });
+});
+
+it.each([
+  [
+    opaqueArn,
+    { inferenceModelType: 'titan' },
+    'results',
+    { outputText: 'First' },
+    { outputText: 'Second' },
+  ],
+  ['cohere.command-custom', {}, 'generations', { text: 'First' }, { text: 'Second' }],
+] as const)('reads the first %s result when present', async (model, config, field, first, next) => {
+  for (const [items, expected] of [
+    [[first, next], 'First'],
+    [[], undefined],
+    [undefined, undefined],
+  ] as const) {
+    expect((await invoke(model, { [field]: items }, config)).output).toBe(expected);
+  }
+});
+
+describe('native Llama prompts', () => {
+  const defaults = { temperature: 0, top_p: 1, max_gen_len: 1024 };
+  const sampling = { temperature: 0.5, top_p: 0.9, max_gen_len: 71 };
+  const conversation = JSON.stringify([
+    { role: 'system', content: ' Rules ' },
+    { role: 'user', content: [{ type: 'text', text: 'Tell' }, { text: 'a' }, 'joke'] },
+    { role: 'assistant', content: 'Knock knock' },
+    { role: 'user', content: 'Who?' },
+  ]);
+  const llama3 = `<|begin_of_text|><|start_header_id|>system<|end_header_id|>
+
+Rules<|eot_id|><|start_header_id|>user<|end_header_id|>
+
+Tell a joke<|eot_id|><|start_header_id|>assistant<|end_header_id|>
+
+Knock knock<|eot_id|><|start_header_id|>user<|end_header_id|>
+
+Who?<|eot_id|><|start_header_id|>assistant<|end_header_id|>`;
+  const llama4 = `<|begin_of_text|><|header_start|>system<|header_end|>
+
+Rules<|eot|><|header_start|>user<|header_end|>
+
+Tell a joke<|eot|><|header_start|>assistant<|header_end|>
+
+Knock knock<|eot|><|header_start|>user<|header_end|>
+
+Who?<|eot|><|header_start|>assistant<|header_end|>`;
+  const llama2System = '<s>[INST] <<SYS>>\nRules\n<</SYS>>\n\n';
+
+  it.each([
+    [
+      'llama2',
+      llama2System + 'Tell a joke [/INST] Knock knock </s><s>[INST] Who? [/INST]',
+      '<s>[INST] Hi [/INST]',
+    ],
+    ['llama3', llama3, plain3],
+    ['llama4', llama4, plain4],
+  ] as const)(
+    'formats roles and plain prompts with %s delimiters',
+    async (inferenceModelType, prompt, plain) => {
+      expect(await request(opaqueArn, { inferenceModelType }, conversation)).toEqual({
+        ...defaults,
+        prompt,
+      });
+      expect(await request(opaqueArn, { ...sampling, inferenceModelType })).toEqual({
+        ...sampling,
+        prompt: plain,
+      });
+    },
+  );
+
+  it.each(['llama3.1', 'llama3.2', 'llama3.3'] as const)(
+    'uses Llama 3 headers for %s',
+    async (inferenceModelType) => {
+      expect(await request(opaqueArn, { ...sampling, inferenceModelType })).toEqual({
+        ...sampling,
+        prompt: plain3,
+      });
+    },
+  );
+
+  it('keeps a lone Llama 2 system instruction open and closes an assistant turn', async () => {
+    const config = { inferenceModelType: 'llama2' };
+    const system = { role: 'system', content: 'Rules' };
+    expect((await request(opaqueArn, config, JSON.stringify([system]))).prompt).toBe(llama2System);
+    const exchange = [
+      system,
+      { role: 'user', content: 'Hi' },
+      { role: 'assistant', content: 'Hello' },
     ];
-
-    expect(new Set(cacheKeys).size).toBe(cacheKeys.length);
-    for (const cacheKey of cacheKeys) {
-      expect(cacheKey).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
-      expect(cacheKey).not.toContain('PFQA_BEDROCK');
-      expect(cacheKey).not.toContain('promptfoo-profile');
-      expect(cacheKey).not.toContain('bedrock-runtime');
-    }
+    expect((await request(opaqueArn, config, JSON.stringify(exchange))).prompt).toBe(
+      llama2System + 'Hi [/INST] Hello </s>',
+    );
   });
 
-  it('should prefer explicit credentials over bearer auth in cache metadata', () => {
-    const restoreEnv = mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
-    try {
-      const params = { prompt: 'PFQA_BEDROCK_PROMPT_SENTINEL' };
-      const region = 'us-east-1';
-      const sharedBearerConfig = {
-        region,
-        apiKey: 'PFQA_BEDROCK_SHARED_BEARER',
-      } as BedrockClaudeMessagesCompletionOptions;
+  const vision = 'us.meta.llama3-2-11b-instruct-v1:0';
+  const small = 'us.meta.llama3-2-3b-instruct-v1:0';
+  const photo = { type: 'image', source: { bytes: 'YQ==' } };
+  const imageUrl = { type: 'image_url', image_url: { url: 'data:image/png;base64,Yw==' } };
+  const user = (...content: unknown[]) => ({ role: 'user', content });
+  const params = (model: string, ...messages: unknown[]) =>
+    request(model, {}, JSON.stringify(messages));
 
-      const explicitCredentialsA = createBedrockCacheKeyHash({
-        config: {
-          ...sharedBearerConfig,
-          accessKeyId: 'PFQA_BEDROCK_ACCESS_KEY_A',
-          secretAccessKey: 'PFQA_BEDROCK_SECRET_ACCESS_KEY_A',
-        } as BedrockClaudeMessagesCompletionOptions,
-        params,
-        region,
-      });
-      const explicitCredentialsB = createBedrockCacheKeyHash({
-        config: {
-          ...sharedBearerConfig,
-          accessKeyId: 'PFQA_BEDROCK_ACCESS_KEY_B',
-          secretAccessKey: 'PFQA_BEDROCK_SECRET_ACCESS_KEY_B',
-        } as BedrockClaudeMessagesCompletionOptions,
-        params,
-        region,
-      });
+  it('keeps image positions and base64 order within and across 11B turns', async () => {
+    const first = user(
+      photo,
+      { type: 'text', text: ' or ' },
+      { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'Yg==' } },
+    );
+    const next = user({ type: 'text', text: 'How' }, { type: 'text', text: ' about ' }, imageUrl);
+    expect(await params(vision, first, { role: 'assistant', content: 'First' }, next)).toEqual({
+      ...defaults,
+      prompt: `<|begin_of_text|><|start_header_id|>user<|end_header_id|>
 
-      expect(explicitCredentialsA).not.toBe(explicitCredentialsB);
-      for (const cacheKey of [explicitCredentialsA, explicitCredentialsB]) {
-        expect(cacheKey).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
-        expect(cacheKey).not.toContain('PFQA_BEDROCK');
-      }
-    } finally {
-      restoreEnv();
-    }
-  });
+<|image|> or <|image|><|eot_id|><|start_header_id|>assistant<|end_header_id|>
 
-  it('should keep Bedrock auth cache metadata stable across module reloads', async () => {
-    const restoreEnv = mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
-    try {
-      const params = { prompt: 'PFQA_BEDROCK_PROMPT_SENTINEL' };
-      const region = 'us-east-1';
-      const config = {
-        region,
-        accessKeyId: 'PFQA_BEDROCK_RELOAD_ACCESS_KEY',
-        secretAccessKey: 'PFQA_BEDROCK_RELOAD_SECRET_KEY',
-      } as BedrockClaudeMessagesCompletionOptions;
+First<|eot_id|><|start_header_id|>user<|end_header_id|>
 
-      async function getCacheKeyFromFreshModule() {
-        vi.resetModules();
-        const { createBedrockCacheKeyHash: createFreshBedrockCacheKeyHash } = await import(
-          '../../../src/providers/bedrock/base'
-        );
-        return createFreshBedrockCacheKeyHash({ config, params, region });
-      }
-
-      const firstCacheKey = await getCacheKeyFromFreshModule();
-      const secondCacheKey = await getCacheKeyFromFreshModule();
-
-      expect(firstCacheKey).toBe(secondCacheKey);
-      expect(firstCacheKey).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
-      expect(firstCacheKey).not.toContain('PFQA_BEDROCK');
-    } finally {
-      restoreEnv();
-    }
-  });
-
-  it('should ignore undefined auth config values in cache auth metadata', () => {
-    const restoreEnv = mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
-
-    try {
-      const params = { prompt: 'PFQA_BEDROCK_PROMPT_SENTINEL' };
-      const region = 'us-east-1';
-      const baseConfig = {
-        region,
-      } as BedrockClaudeMessagesCompletionOptions;
-
-      const defaultCacheKey = createBedrockCacheKeyHash({ config: baseConfig, params, region });
-      const undefinedBearerCacheKey = createBedrockCacheKeyHash({
-        config: {
-          ...baseConfig,
-          apiKey: undefined,
-        } as BedrockClaudeMessagesCompletionOptions,
-        params,
-        region,
-      });
-      const incompleteExplicitCacheKey = createBedrockCacheKeyHash({
-        config: {
-          ...baseConfig,
-          accessKeyId: 'PFQA_BEDROCK_ACCESS_KEY_ONLY',
-          secretAccessKey: undefined,
-        } as BedrockClaudeMessagesCompletionOptions,
-        params,
-        region,
-      });
-
-      expect(undefinedBearerCacheKey).toBe(defaultCacheKey);
-      expect(incompleteExplicitCacheKey).toBe(defaultCacheKey);
-    } finally {
-      restoreEnv();
-    }
-  });
-
-  it('should separate cache keys by effective bearer token env value', () => {
-    let restoreEnv = mockProcessEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined });
-
-    try {
-      const params = { prompt: 'PFQA_BEDROCK_PROMPT_SENTINEL' };
-      const region = 'us-east-1';
-      const config = {
-        region,
-      } as BedrockClaudeMessagesCompletionOptions;
-
-      restoreEnv();
-      restoreEnv = mockProcessEnv({
-        AWS_BEARER_TOKEN_BEDROCK: 'PFQA_BEDROCK_ENV_BEARER_A',
-      });
-      const bearerACacheKey = createBedrockCacheKeyHash({ config, params, region });
-      restoreEnv();
-      restoreEnv = mockProcessEnv({
-        AWS_BEARER_TOKEN_BEDROCK: 'PFQA_BEDROCK_ENV_BEARER_B',
-      });
-      const bearerBCacheKey = createBedrockCacheKeyHash({ config, params, region });
-
-      expect(bearerACacheKey).not.toBe(bearerBCacheKey);
-      for (const cacheKey of [bearerACacheKey, bearerBCacheKey]) {
-        expect(cacheKey).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
-        expect(cacheKey).not.toContain('PFQA_BEDROCK_ENV_BEARER_A');
-        expect(cacheKey).not.toContain('PFQA_BEDROCK_ENV_BEARER_B');
-      }
-    } finally {
-      restoreEnv();
-    }
-  });
-
-  it('should preserve non-auth request fields named like credentials in request hashes', () => {
-    const region = 'us-east-1';
-    const config = {
-      region,
-      apiKey: 'PFQA_BEDROCK_AUTH_SECRET',
-    } as BedrockClaudeMessagesCompletionOptions;
-
-    const requestA = createBedrockCacheKeyHash({
-      config,
-      params: {
-        prompt: 'Shared prompt',
-        additionalModelRequestFields: {
-          toolSchema: {
-            apiKey: 'request-visible-api-key-a',
-          },
-        },
-      },
-      region,
+How about <|image|><|eot_id|><|start_header_id|>assistant<|end_header_id|>`,
+      images: ['YQ==', 'Yg==', 'Yw=='],
     });
-    const requestB = createBedrockCacheKeyHash({
-      config,
-      params: {
-        prompt: 'Shared prompt',
-        additionalModelRequestFields: {
-          toolSchema: {
-            apiKey: 'request-visible-api-key-b',
-          },
-        },
-      },
-      region,
-    });
-
-    expect(requestA).not.toBe(requestB);
-    expect(requestA).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
-    expect(requestB).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
-    expect(requestA).not.toContain('request-visible-api-key-a');
-    expect(requestB).not.toContain('request-visible-api-key-b');
   });
+
+  it('omits the images array on text-only vision prompts', async () => {
+    expect(await params(vision, { role: 'user', content: 'Hi' })).toEqual({
+      ...defaults,
+      prompt: plain3,
+    });
+  });
+
+  it.each([
+    [small, photo],
+    ['us.meta.llama3-2-1b-instruct-v1:0', photo],
+    [small, { image: { source: { data: 'YQ==' } } }],
+    [small, imageUrl],
+  ] as const)(
+    'rejects %s input with %j and suggests its Converse selector',
+    async (model, block) => {
+      const result = params(model, user({ type: 'text', text: 'Describe' }, block));
+      await expect(result).rejects.toThrow('Multimodal content (images) detected');
+      await expect(result).rejects.toThrow(`bedrock:converse:${model}`);
+    },
+  );
 });
 
 describe('BEDROCK_MODEL.QWEN', () => {
