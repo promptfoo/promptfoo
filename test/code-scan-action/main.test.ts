@@ -700,7 +700,7 @@ describe('GitHub API failures and comment placement', () => {
         env: {
           ...process.env,
           PATH: originalPath,
-          GIT_CONFIG_GLOBAL: os.devNull,
+          GIT_CONFIG_GLOBAL: path.join(workspace, 'unused.gitconfig'),
           GIT_CONFIG_NOSYSTEM: '1',
         },
         input,
