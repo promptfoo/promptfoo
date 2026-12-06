@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { devNull } from 'node:os';
 
 import { NodeHttpHandler } from '@smithy/node-http-handler';
@@ -13,19 +14,27 @@ beforeEach(() =>
   ),
 );
 
-async function request(prompt: string) {
-  const model = 'us.anthropic.claude-sonnet-4-6';
-  const provider = new AwsBedrockCompletionProvider(model, {
+const model = 'us.anthropic.claude-sonnet-4-6';
+
+function createProvider() {
+  return new AwsBedrockCompletionProvider(model, {
     config: { region: 'us-east-1', accessKeyId: 'local-id', secretAccessKey: 'local-key' },
   });
-  using send = vi.spyOn(NodeHttpHandler.prototype, 'handle');
-  send.mockResolvedValue({
+}
+
+function reply(payload: object) {
+  return vi.spyOn(NodeHttpHandler.prototype, 'handle').mockResolvedValue({
     response: {
       statusCode: 200,
       headers: { 'content-type': 'application/json' },
-      body: Buffer.from(JSON.stringify({ content: [{ type: 'text', text: 'OK' }] })),
+      body: Buffer.from(JSON.stringify(payload)),
     },
   });
+}
+
+async function request(prompt: string) {
+  const provider = createProvider();
+  using send = reply({ content: [{ type: 'text', text: 'OK' }] });
   const response = await withCacheEnabled(false, () => provider.callApi(prompt));
   expect(response.output).toBe('OK');
   expect(send).toHaveBeenCalledOnce();
@@ -75,4 +84,28 @@ it('preserves a JSON array of numbers as literal user text', async () => {
   const sent = await request(text);
   expect(sent.messages).toEqual([{ role: 'user', content: [{ type: 'text', text }] }]);
   expect(sent.system).toBeUndefined();
+});
+
+it('reports Claude classifier refusals from fresh and cached InvokeModel responses', async () => {
+  using send = reply({
+    content: [{ type: 'text', text: 'Partial response' }],
+    stop_reason: 'refusal',
+    stop_details: null,
+    usage: { input_tokens: 10, output_tokens: 5 },
+    'amazon-bedrock-guardrailAction': 'NONE',
+  });
+  const provider = createProvider();
+  const prompt = randomUUID();
+  const expected = {
+    output: 'Partial response',
+    isRefusal: true,
+    finishReason: 'content_filter',
+    guardrails: { flagged: true, reason: 'Content refused by Anthropic safety filters' },
+  };
+
+  await withCacheEnabled(true, async () => {
+    await expect(provider.callApi(prompt)).resolves.toMatchObject(expected);
+    await expect(provider.callApi(prompt)).resolves.toMatchObject({ ...expected, cached: true });
+  });
+  expect(send).toHaveBeenCalledOnce();
 });
