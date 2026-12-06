@@ -10,13 +10,16 @@ import invariant from '../../util/invariant';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { hasUnpricedAzureResponsesToolUsage } from '../openai/billing';
 import { getOpenAiRateLimitResponse } from '../openai/chat';
-import { clearShorthandOutputLimits, resolveShorthandOutputLimit } from '../openai/config';
 import {
   applyGpt6RequestRules,
   getGpt6ResponsesReasoning,
   getGpt6Variant,
   isGpt6Model,
 } from '../openai/gpt6';
+import {
+  OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS,
+  resolveShorthandOutputLimit,
+} from '../openai/outputLimit';
 import { getResponsesTextFormat } from '../openai/prepare';
 import { flattenResponseTool } from '../openai/util';
 import { ResponsesProcessor } from '../responses/index';
@@ -180,9 +183,11 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     const maxOutputTokens = this.isDefaultTextProvider
       ? resolveShorthandOutputLimit(this.config, context?.prompt?.config, defaultLimit)
       : (config.max_output_tokens ?? defaultLimit);
-    const passthrough = { ...config.passthrough };
+    const passthrough: Record<string, unknown> = { ...config.passthrough };
     if (this.isDefaultTextProvider) {
-      clearShorthandOutputLimits(passthrough);
+      for (const key of OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS) {
+        delete passthrough[key];
+      }
     }
 
     const temperature =
