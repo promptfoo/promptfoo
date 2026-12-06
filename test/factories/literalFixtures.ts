@@ -20,10 +20,6 @@ export const createAccuracyFilter = () => ({
   value: 'accuracy',
 });
 
-export const createApiKeyOptions = (apiKey = 'test-key') => ({
-  config: { apiKey },
-});
-
 export const createMcpServerOptions = (command = 'npm', args = 'start') => ({
   enabled: true,
   server: createMcpServerConfig(command, args),
