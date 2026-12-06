@@ -9,7 +9,7 @@ import {
   TracerProvider,
 } from '@opentelemetry/sdk-trace';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCache } from '../../../src/cache';
+import { clearCache, disableCache, enableCache, isCacheEnabled } from '../../../src/cache';
 import { AnthropicLlmRubricProvider } from '../../../src/providers/anthropic/defaults';
 import { AnthropicMessagesProvider } from '../../../src/providers/anthropic/messages';
 import { CloudflareGatewayAnthropicProvider } from '../../../src/providers/cloudflare-gateway';
@@ -23,7 +23,8 @@ import type { CallApiContextParams } from '../../../src/types/index';
 const servers: Server[] = [];
 
 type ServerOptions = {
-  status?: 200 | 401;
+  status?: 200 | 400 | 401;
+  errorPayload?: unknown;
   failStreamAt?: number;
   /** One stop reason per response, so a `pause_turn` first response makes the turn resume. */
   stopReasons?: string[];
@@ -69,6 +70,7 @@ function streamPayload(stopReason: string) {
 
 async function createMessagesServer({
   status = 200,
+  errorPayload,
   failStreamAt,
   stopReasons = ['end_turn'],
 }: ServerOptions) {
@@ -103,10 +105,12 @@ async function createMessagesServer({
     if (status !== 200) {
       response.writeHead(status, { 'content-type': 'application/json', 'request-id': requestId });
       response.end(
-        JSON.stringify({
-          type: 'error',
-          error: { type: 'authentication_error', message: 'bad key' },
-        }),
+        JSON.stringify(
+          errorPayload ?? {
+            type: 'error',
+            error: { type: 'authentication_error', message: 'bad key' },
+          },
+        ),
       );
       return;
     }
@@ -142,6 +146,60 @@ async function createMessagesServer({
 
 function traceparentOf(spanContext: SpanContext) {
   return `00-${spanContext.traceId}-${spanContext.spanId}-01`;
+}
+
+function messageEvents(text: string) {
+  return [
+    {
+      type: 'message_start',
+      message: {
+        id: 'msg_stream',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-sonnet-4-6',
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage: { input_tokens: 3, output_tokens: 0 },
+      },
+    },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+    { type: 'content_block_stop', index: 0 },
+    {
+      type: 'message_delta',
+      delta: { stop_reason: 'end_turn', stop_sequence: null },
+      usage: { output_tokens: 5 },
+    },
+    { type: 'message_stop' },
+  ];
+}
+
+function fragmentedResponse(sse: string) {
+  const bytes = new TextEncoder().encode(sse);
+  // Encode once, then split inside UTF-8 and between CR/LF as well as repeatedly
+  // within the large data line. Encoding separate string pieces would hide decoder bugs.
+  const markerOffset = Buffer.byteLength(sse.slice(0, sse.indexOf('🦊')));
+  const boundaries = new Set([0, markerOffset + 1, bytes.length]);
+  const crlf = sse.indexOf('\r\n');
+  if (crlf >= 0) {
+    boundaries.add(Buffer.byteLength(sse.slice(0, crlf)) + 1);
+  }
+  for (let offset = 1024; offset < bytes.length; offset += 1024) {
+    boundaries.add(offset);
+  }
+  const offsets = [...boundaries].sort((a, b) => a - b);
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let index = 1; index < offsets.length; index++) {
+          controller.enqueue(bytes.slice(offsets[index - 1], offsets[index]));
+        }
+        controller.close();
+      },
+    }),
+    { headers: { 'content-type': 'text/event-stream' } },
+  );
 }
 
 afterEach(async () => {
@@ -183,6 +241,7 @@ describe('Anthropic Messages SDK transport', () => {
     traceparent: `00-${EVAL_TRACE_ID}-${TEST_CASE_SPAN_ID}-01`,
   };
   let restoreEnv: () => void;
+  let cacheWasEnabled: boolean;
 
   beforeAll(() => {
     registerTracerProvider(tracerProvider);
@@ -190,16 +249,25 @@ describe('Anthropic Messages SDK transport', () => {
 
   beforeEach(() => {
     exporter.reset();
+    cacheWasEnabled = isCacheEnabled();
+    disableCache();
     // An inherited SDK opt-out must not hide duplicate instrumentation.
     restoreEnv = mockProcessEnv({
       ANTHROPIC_OPEN_TELEMETRY: 'true',
       ANTHROPIC_OPEN_TELEMETRY_PROPAGATION: undefined,
       ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE: undefined,
       ANTHROPIC_OPEN_TELEMETRY_TRACES_MAX_CONTENT_BYTES: undefined,
+      ANTHROPIC_CUSTOM_HEADERS: undefined,
     });
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
+    if (cacheWasEnabled) {
+      enableCache();
+    } else {
+      disableCache();
+    }
     restoreEnv();
   });
 
@@ -769,6 +837,7 @@ describe('Anthropic Messages SDK transport', () => {
   );
 
   it('keeps trace context out of the response cache key', async () => {
+    enableCache();
     const { baseUrl, requests } = await createMessagesServer({});
     const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
       label: 'sdk-transport-cache-key',
@@ -787,5 +856,133 @@ describe('Anthropic Messages SDK transport', () => {
     } finally {
       await clearCache();
     }
+  });
+
+  it.each([
+    ['LF', '\n'],
+    ['CRLF', '\r\n'],
+    ['CR', '\r'],
+  ])('decodes fragmented large SSE messages with %s framing', async (_name, lineEnding) => {
+    const output = `${'a'.repeat(64 * 1024)}🦊${'b'.repeat(64 * 1024)}`;
+    const sse = messageEvents(output)
+      .map(
+        (event) =>
+          `event: ${event.type}${lineEnding}data: ${JSON.stringify(event)}${lineEnding}${lineEnding}`,
+      )
+      .join('');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(fragmentedResponse(sse));
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: {
+        apiKey: 'local-qa-key',
+        apiBaseUrl: 'http://127.0.0.1:12345',
+        stream: true,
+        max_tokens: 16,
+      },
+    });
+
+    const result = await provider.callApi('ping');
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, options] = fetchSpy.mock.calls[0];
+    expect(String(url)).toBe('http://127.0.0.1:12345/v1/messages');
+    expect(options?.method).toBe('POST');
+    expect(JSON.parse(options?.body as string)).toMatchObject({
+      model: 'claude-sonnet-4-6',
+      stream: true,
+      max_tokens: 16,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }],
+    });
+    expect(result.output).toBe(output);
+    expect(result.error).toBeUndefined();
+    expect(result.cached).not.toBe(true);
+    expect(result.tokenUsage).toMatchObject({ prompt: 3, completion: 5, total: 8 });
+    await tracerProvider.forceFlush();
+    expect(exporter.getFinishedSpans()).toMatchObject([
+      {
+        instrumentationScope: { name: 'promptfoo.providers' },
+        attributes: { 'gen_ai.usage.input_tokens': 3, 'gen_ai.usage.output_tokens': 5 },
+        status: { code: SpanStatusCode.OK },
+      },
+    ]);
+  });
+
+  it.each(['malformed JSON', 'API error'])(
+    'rejects partial streamed output after %s',
+    async (kind) => {
+      const partial = messageEvents('partial 🦊 output')
+        .slice(0, 3)
+        .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+        .join('');
+      const failure =
+        kind === 'malformed JSON'
+          ? 'event: content_block_delta\ndata: {invalid JSON\n\n'
+          : `event: error\ndata: ${JSON.stringify({
+              type: 'error',
+              error: { type: 'api_error', message: 'local SSE fixture rejected' },
+            })}\n\n`;
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(fragmentedResponse(partial + failure));
+      const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+        config: { apiKey: 'local-qa-key', apiBaseUrl: 'http://127.0.0.1:12345', stream: true },
+      });
+
+      const result = await provider.callApi('ping');
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(result.error).toBeTruthy();
+      if (kind === 'API error') {
+        expect(result.error).toContain('local SSE fixture rejected');
+      }
+      expect(result.error).not.toContain('local-qa-key');
+      expect(result.output).toBeUndefined();
+      expect(result.cached).not.toBe(true);
+      await tracerProvider.forceFlush();
+      expect(exporter.getFinishedSpans()).toMatchObject([
+        {
+          instrumentationScope: { name: 'promptfoo.providers' },
+          attributes: { 'error.type': 'provider_error' },
+          status: { code: SpanStatusCode.ERROR },
+        },
+      ]);
+    },
+  );
+
+  it('normalizes a typed image-dimension error from the installed SDK', async () => {
+    const { baseUrl, requests } = await createMessagesServer({
+      status: 400,
+      errorPayload: {
+        type: 'error',
+        error: {
+          type: 'invalid_request_error',
+          message: 'local image fixture rejected',
+          details: {
+            error_code: 'image_dimensions_too_large',
+            max_side_length_pixels: 8000,
+            paths: ['messages.0.content.0'],
+          },
+        },
+      },
+    });
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: { apiKey: 'local-qa-key', apiBaseUrl: baseUrl },
+    });
+
+    const result = await provider.callApi('ping');
+
+    expect(requests).toHaveLength(1);
+    expect(result.error).toBe(
+      'API call error: local image fixture rejected, status 400, type invalid_request_error',
+    );
+    expect(result.output).toBeUndefined();
+    expect(result.cached).not.toBe(true);
+    await tracerProvider.forceFlush();
+    expect(exporter.getFinishedSpans()).toMatchObject([
+      {
+        instrumentationScope: { name: 'promptfoo.providers' },
+        attributes: { 'error.type': 'provider_error' },
+        status: { code: SpanStatusCode.ERROR },
+      },
+    ]);
   });
 });

@@ -498,6 +498,13 @@ function extractCodexRateLimitCode(message: string): string | undefined {
     return 'credit_balance_exhausted';
   }
 
+  if (
+    /\b(?:api_key|project|organization)_spend_limit_exceeded\b/i.test(message) ||
+    /\byour API (?:key|project|organization) has reached its spend limit\b/i.test(message)
+  ) {
+    return 'billing_hard_limit_reached';
+  }
+
   const explicitCode = CODEX_RATE_LIMIT_CODES.find((code) => lowerMessage.includes(code));
   if (explicitCode) {
     return explicitCode;
@@ -598,7 +605,7 @@ function buildCodexRateLimitResponse(
   };
 }
 
-export const CODEX_SDK_VERSION_RANGE = '>=0.156.1 <0.170.0';
+export const CODEX_SDK_VERSION_RANGE = '>=0.156.1 <0.173.0';
 
 export function resolveCodexSdkPackage(): string | null {
   const basePaths = [
@@ -626,7 +633,7 @@ async function loadCodexSDK(): Promise<{ entryPoint: string; module: any }> {
       To use the OpenAI Codex SDK provider, install it with:
         npm install promptfoo "@openai/codex-sdk@${CODEX_SDK_VERSION_RANGE}"
 
-      Requires Node.js >=22.22.0.
+      Requires Node.js ^22.22.2 || ^24.15.0 || >=26.
 
       For more information, see: https://www.promptfoo.dev/docs/providers/openai-codex-sdk/`,
     );
@@ -653,7 +660,7 @@ async function loadCodexSDK(): Promise<{ entryPoint: string; module: any }> {
       dedent`Failed to load @openai/codex-sdk.
 
       The package was found but could not be loaded. This may be due to:
-      - Incompatible Node.js version (requires Node.js >=22.22.0)
+      - Incompatible Node.js version (requires Node.js ^22.22.2 || ^24.15.0 || >=26)
       - Corrupted installation
 
       Try reinstalling:

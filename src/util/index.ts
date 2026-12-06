@@ -28,6 +28,7 @@ export {
   writeMultipleOutputs,
   writeOutput,
 } from './output';
+export { getJsonlOutputPaths } from './outputFormats';
 // Provider utilities
 export { providerToIdentifier } from './provider';
 // Template rendering
