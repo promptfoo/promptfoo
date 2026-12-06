@@ -136,11 +136,17 @@ describe('SlackProvider', () => {
         method: 'POST',
         headers: { Authorization: 'Bearer xoxb-test-token' },
       };
-      const response = new Response(JSON.stringify({ ok: true }));
+      const acknowledgement = { ok: true, ts: '123.456', message: { text: 'Test prompt' } };
+      const response = Response.json(acknowledgement, {
+        headers: { 'x-oauth-scopes': 'chat:write' },
+      });
 
       slackMocks.fetchWithProxy.mockResolvedValueOnce(response);
 
-      await expect(clientOptions?.fetch?.(requestUrl, requestOptions)).resolves.toBe(response);
+      const forwardedResponse = await clientOptions?.fetch?.(requestUrl, requestOptions);
+      expect(forwardedResponse?.status).toBe(200);
+      expect(forwardedResponse?.headers.get('x-oauth-scopes')).toBe('chat:write');
+      await expect(forwardedResponse?.json()).resolves.toEqual(acknowledgement);
       expect(fetchWithProxy).toHaveBeenCalledWith(
         requestUrl.toString(),
         expect.objectContaining({ method: 'POST', headers: expect.any(Headers) }),
@@ -368,7 +374,10 @@ describe('SlackProvider', () => {
             new WebAPIPlatformError({ ok: false, error }),
           );
 
-          expect(await provider.callApi('Test prompt')).toEqual({ error: message });
+          expect(await provider.callApi('Test prompt')).toEqual({
+            error: message,
+            metadata: { rateLimitRetryable: false },
+          });
           expect(mockWebClient.conversations.history).toHaveBeenCalledWith(
             expect.objectContaining({ channel: 'D789' }),
           );
