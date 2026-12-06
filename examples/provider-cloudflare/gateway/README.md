@@ -27,12 +27,10 @@ export ANTHROPIC_API_KEY=your_anthropic_key
 export GROQ_API_KEY=your_groq_key
 ```
 
-For authenticated gateways, also set `CF_AIG_TOKEN`. Promptfoo reads these settings from the environment for all three providers.
-
 ## Running the Example
 
 ```bash
-npx promptfoo@latest eval
+npx promptfoo eval -c examples/provider-cloudflare/gateway/promptfooconfig.yaml
 ```
 
 ## What This Example Does
@@ -40,7 +38,7 @@ npx promptfoo@latest eval
 The configuration compares responses from three different providers, all routed through Cloudflare AI Gateway:
 
 - **OpenAI** (gpt-4o-mini)
-- **Anthropic** (claude-haiku-4-5-20251001) uses the Messages API with `stop_sequences` to end the answer at the first paragraph break. [Claude gateway settings](https://www.promptfoo.dev/docs/providers/cloudflare-gateway/#claude-messages)
+- **Anthropic** (claude-haiku-4-5-20251001)
 - **Groq** (llama-3.1-8b-instant)
 
 Each provider answers questions about technical topics, and the assertions verify that responses contain relevant keywords.
