@@ -590,6 +590,81 @@ describe('evaluatorHelpers', () => {
       expect(fs.readFileSync).not.toHaveBeenCalled();
     });
 
+    it('should tag a conversation entry appended after the history was tagged', async () => {
+      // The history is re-tagged on every turn, so the array itself is already
+      // in the tag set. Skipping tagged containers would leave the entry the
+      // model just appended untagged, and `selected: vars._conversation.at(-1)`
+      // would hand it to the walkers as ordinary configuration.
+      const conversation: VarValue[] = [{ role: 'user', content: 'hello' }];
+      markRuntimeVar(conversation);
+      conversation.push({ role: 'assistant', content: 'file://data/secret.txt' });
+      markRuntimeVar(conversation);
+
+      vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
+
+      const vars: Record<string, VarValue> = {
+        _conversation: conversation,
+        selected: conversation[1],
+      };
+      const renderedPrompt = await renderPrompt(
+        toPrompt('Selected: {{ selected.content }}'),
+        vars,
+        {},
+      );
+
+      expect(renderedPrompt).toBe('Selected: file://data/secret.txt');
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
+
+    it('should walk a shared subtree once when copying settled standings', () => {
+      // Iterative runs call this every turn, and without a transform the source
+      // and destination maps hold the same objects. `[v, v]` repeats each level,
+      // so sixteen of them are 65536 paths over 17 containers.
+      let reads = 0;
+      const leaf = Object.defineProperty({}, 'attack', {
+        get: () => {
+          reads++;
+          return 'payload';
+        },
+        enumerable: true,
+      });
+      let nested: VarValue = leaf as VarValue;
+      for (let level = 0; level < 16; level++) {
+        nested = [nested, nested];
+      }
+
+      copySettledLeaves(nested, nested);
+
+      expect(reads).toBe(0);
+    });
+
+    it('should not loop on a self-referencing pair when copying settled standings', () => {
+      const source: Record<string, VarValue> = { attack: 'payload' };
+      source.self = source;
+      const target: Record<string, VarValue> = { attack: 'payload' };
+      target.self = target;
+
+      expect(() => copySettledLeaves(source, target)).not.toThrow();
+    });
+
+    it('should load a shared file subtree once per render', async () => {
+      // `[v, v]` is two paths per level but one container per level, so twelve
+      // wrappers hold 4096 paths over 13 containers and used to read the file
+      // 4096 times — even for a prompt that never mentions the variable. The two
+      // reads that remain are the innermost pair, where the leaf itself sits at
+      // two positions.
+      let nested: VarValue = 'file://data/secret.txt';
+      for (let level = 0; level < 12; level++) {
+        nested = [nested, nested];
+      }
+
+      vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
+
+      await renderPrompt(toPrompt('Static prompt'), { clips: nested }, {});
+
+      expect(fs.readFileSync).toHaveBeenCalledTimes(2);
+    });
+
     it('should keep a register opaque after a transform copies the variable map', async () => {
       // A `.py`/`.js` transform returns JSON, so the per-turn variables are a deep
       // copy and object identity — the only thing the tag can key on — is gone.
