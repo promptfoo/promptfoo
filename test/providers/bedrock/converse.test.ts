@@ -846,6 +846,59 @@ describe('AwsBedrockConverseProvider', () => {
       );
     });
 
+    it('should omit blank MCP tool descriptions from Converse toolSpec', async () => {
+      mcpMocks.mockGetAllTools.mockReturnValueOnce([
+        {
+          name: 'ping',
+          description: '',
+          inputSchema: { type: 'object', properties: {} },
+        },
+        {
+          name: 'health_check',
+          description: '   ',
+          inputSchema: { type: 'object', properties: {} },
+        },
+        {
+          name: 'list_resources',
+          description: 'List available resources',
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ]);
+      const provider = new AwsBedrockConverseProvider(
+        'anthropic.claude-3-5-sonnet-20241022-v2:0',
+        createMcpOptions(),
+      );
+
+      mockSend.mockResolvedValueOnce(createMockConverseResponse('Test'));
+
+      await provider.callApi('Check status');
+
+      const { ConverseCommand } = (await import(
+        '@aws-sdk/client-bedrock-runtime'
+      )) as unknown as MockBedrockModule;
+      const sentInput = vi.mocked(ConverseCommand).mock.calls.at(-1)?.[0] as {
+        toolConfig?: { tools?: Array<{ toolSpec?: Record<string, unknown> }> };
+      };
+      const toolSpecs = sentInput.toolConfig?.tools?.map((tool) => tool.toolSpec) ?? [];
+
+      expect(toolSpecs).toHaveLength(3);
+      expect(toolSpecs[0]).toEqual({
+        name: 'ping',
+        inputSchema: { json: { type: 'object', properties: {} } },
+      });
+      expect(toolSpecs[0]).not.toHaveProperty('description');
+      expect(toolSpecs[1]).toEqual({
+        name: 'health_check',
+        inputSchema: { json: { type: 'object', properties: {} } },
+      });
+      expect(toolSpecs[1]).not.toHaveProperty('description');
+      expect(toolSpecs[2]).toEqual({
+        name: 'list_resources',
+        description: 'List available resources',
+        inputSchema: { json: { type: 'object', properties: {} } },
+      });
+    });
+
     it('should execute MCP tools before functionToolCallbacks', async () => {
       const functionCallback = vi.fn().mockResolvedValue('Function callback result');
       const provider = new AwsBedrockConverseProvider('anthropic.claude-3-5-sonnet-20241022-v2:0', {
