@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withCacheEnabled } from '../../../src/cache';
 import cliState from '../../../src/cliState';
+import { GeminiProviderOptionsInputSchema } from '../../../src/contracts';
 import { runEval } from '../../../src/evaluator';
 import { renderPrompt } from '../../../src/evaluatorHelpers';
 import { loadApiProvider, loadApiProviders } from '../../../src/providers';
@@ -117,6 +118,30 @@ describe('Google media and tool-policy input boundaries', () => {
   }
 
   describe.each<Route>(['Studio', 'Vertex Express'])('%s', (route) => {
+    it('loads template-selected tool files from the portable configuration', async () => {
+      const file = path.join(temporaryDirectory, 'tools.json');
+      const tools = [{ functionDeclarations: declarations }];
+      await writeFile(file, JSON.stringify(tools));
+      const vertex = route === 'Vertex Express';
+      const options = GeminiProviderOptionsInputSchema.parse({
+        id: `${vertex ? 'vertex' : 'google'}:${model}`,
+        config: {
+          apiKey: 'test-input-key',
+          ...(vertex ? { expressMode: true, region: 'global' } : {}),
+          tools: vertex ? ['{{ toolFile }}'] : '{{ toolFile }}',
+        },
+      });
+      const provider = await loadApiProvider(options.id, { options });
+      const response = await withCacheEnabled(false, () =>
+        provider.callApi('Weather', {
+          prompt: { raw: 'Weather', label: 'Weather' },
+          vars: { toolFile: `file://${file}` },
+        }),
+      );
+      expect(response.error).toBeUndefined();
+      expect(requestBody(route).tools).toEqual(tools);
+    });
+
     it.each(
       ['object', 'array'].flatMap((form) =>
         ['willContinue', 'partialArgs'].map((field) => ({ form, field })),

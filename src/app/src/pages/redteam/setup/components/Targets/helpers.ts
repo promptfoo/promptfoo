@@ -1,3 +1,9 @@
+import { VERTEX_RESPONSES_ID, VERTEX_RESPONSES_PREFIX } from '../constants';
+
+export function isVertexResponsesId(id?: string): boolean {
+  return id === VERTEX_RESPONSES_ID || !!id?.startsWith(VERTEX_RESPONSES_PREFIX);
+}
+
 type LocalOpenAiProviderType = 'llamafile' | 'vllm' | 'text-generation-webui';
 
 export function isOpenAiChatProviderId(providerId?: string): boolean {

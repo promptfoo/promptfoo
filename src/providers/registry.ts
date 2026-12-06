@@ -1722,7 +1722,12 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => isJavascriptFile(providerPath),
+    // An explicit socket URL can end in a module extension, even in its query.
+    // Let the WebSocket factory handle it without changing bare module paths.
+    test: (providerPath: string) =>
+      !providerPath.startsWith('ws://') &&
+      !providerPath.startsWith('wss://') &&
+      isJavascriptFile(providerPath),
     create: async (
       providerPath: string,
       providerOptions: ProviderOptions,
