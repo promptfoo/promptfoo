@@ -924,11 +924,16 @@ export async function runJsonGradingPrompt({
     providerCallContext,
     providerPromptConfig,
   );
-  if (resp.error || !resp.output) {
+  if (resp.error || resp.isRefusal || !resp.output) {
+    const reason =
+      resp.error ||
+      (resp.isRefusal
+        ? resp.guardrails?.reason || 'Provider refused to grade the output'
+        : 'No output');
     if (throwOnError) {
-      throw new Error(resp.error || 'No output');
+      throw new Error(reason);
     }
-    return graderFailureFromResponse(resp.error || 'No output', resp);
+    return graderFailureFromResponse(reason, resp);
   }
   const { parsed, failure } = parseJsonGradingResponse(label, resp);
   if (!parsed) {
