@@ -64,27 +64,16 @@ vi.mock('../../src/cache', async (importOriginal) => {
   };
 });
 
-const ORIGINAL_HTTP_PROXY = process.env.HTTP_PROXY;
-const ORIGINAL_HTTPS_PROXY = process.env.HTTPS_PROXY;
-
 describe('AwsBedrockAgentsProvider', () => {
+  let restoreEnv: () => void;
+
   beforeEach(() => {
     vi.clearAllMocks();
-    mockProcessEnv({ HTTP_PROXY: '' });
-    mockProcessEnv({ HTTPS_PROXY: '' });
+    restoreEnv = mockProcessEnv({ HTTP_PROXY: '', HTTPS_PROXY: '' }, { clearPrefixes: ['AWS_'] });
   });
 
   afterEach(() => {
-    if (ORIGINAL_HTTP_PROXY === undefined) {
-      mockProcessEnv({ HTTP_PROXY: undefined });
-    } else {
-      mockProcessEnv({ HTTP_PROXY: ORIGINAL_HTTP_PROXY });
-    }
-    if (ORIGINAL_HTTPS_PROXY === undefined) {
-      mockProcessEnv({ HTTPS_PROXY: undefined });
-    } else {
-      mockProcessEnv({ HTTPS_PROXY: ORIGINAL_HTTPS_PROXY });
-    }
+    restoreEnv();
   });
 
   describe('constructor', () => {
@@ -147,6 +136,7 @@ describe('AwsBedrockAgentsProvider', () => {
       expect(NodeHttpHandlerMock).not.toHaveBeenCalled();
       expect(MockBedrockAgentRuntimeClient).toHaveBeenCalledWith({
         region: 'us-east-1',
+        profile: 'default',
         retryMode: 'adaptive',
         maxAttempts: 10,
       });
@@ -167,6 +157,7 @@ describe('AwsBedrockAgentsProvider', () => {
       const requestHandler = NodeHttpHandlerMock.mock.results.at(-1)?.value;
       expect(MockBedrockAgentRuntimeClient).toHaveBeenCalledWith({
         region: 'us-east-1',
+        profile: 'default',
         retryMode: 'adaptive',
         maxAttempts: 10,
         requestHandler,
