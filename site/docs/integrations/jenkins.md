@@ -5,7 +5,7 @@ description: Integrate Promptfoo's LLM testing into Jenkins pipelines with autom
 
 # Setting up Promptfoo with Jenkins
 
-This guide demonstrates how to integrate Promptfoo's LLM evaluation into your Jenkins pipeline. This setup enables automatic testing of your prompts and models whenever changes are made to your repository.
+Add Promptfoo's LLM evaluation to your Jenkins pipeline to test prompts and models automatically when the repository changes.
 
 ## Prerequisites
 

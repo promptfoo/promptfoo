@@ -152,7 +152,7 @@ It will show results like so:
 
 ![mixtral and gpt comparison](/img/docs/mixtral-vs-gpt.png)
 
-You can also output the results to a file in various formats, such as JSON, YAML, or CSV:
+You can also output the results to a file in formats such as JSON, YAML, or CSV:
 
 ```
 npx promptfoo@latest eval -o results.csv

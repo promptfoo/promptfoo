@@ -6,7 +6,7 @@ description: Import LLM test cases from Microsoft SharePoint. Configure certific
 
 # SharePoint Integration
 
-promptfoo allows you to import eval test cases directly from Microsoft SharePoint CSV files using certificate-based authentication with Azure AD.
+Import eval test cases directly from Microsoft SharePoint CSV files with promptfoo using certificate-based authentication with Azure AD.
 
 ## Prerequisites
 

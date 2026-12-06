@@ -5,7 +5,7 @@ description: 'Create custom Ruby scripts for advanced model integrations, evalua
 
 # Ruby Provider
 
-The Ruby provider enables you to create custom evaluation logic using Ruby scripts. This allows you to integrate Promptfoo with any Ruby-based model, API, or custom logic.
+Use the Ruby provider to create custom evaluation logic in Ruby scripts and integrate Promptfoo with any Ruby-based model, API, or custom logic.
 
 **Common use cases:**
 
@@ -25,7 +25,7 @@ Before using the Ruby provider, ensure you have:
 
 ## Quick Start
 
-Let's create a simple Ruby provider that echoes back the input with a prefix.
+Create a Ruby provider that echoes back the input with a prefix.
 
 ### Step 1: Create your Ruby script
 

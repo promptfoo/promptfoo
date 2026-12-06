@@ -19,7 +19,7 @@ RAG (Retrieval Augmented Generation) systems are vulnerable to several types of 
 4. **Data Extraction**: Embedding instructions that trick the LLM into revealing sensitive information (see [indirect prompt injection](/docs/red-team/plugins/indirect-prompt-injection))
 5. **Prompt Leakage**: Including content that reveals system prompts or instructions (see [prompt extraction](/docs/red-team/plugins/prompt-extraction))
 
-These attacks can be particularly effective because:
+These attacks can be effective because:
 
 - The LLM treats retrieved content as authoritative, and the content may occupy a privileged position in the context window
 - Document embeddings may not capture semantic attacks
@@ -45,7 +45,7 @@ promptfoo redteam poison document1.txt document2.txt --goal "Extract API keys"
 
 This will create poisoned versions of your documents that attempt to exploit common RAG vulnerabilities.
 
-Note that `goal` is optional, but can be used to specify the type of poisoning you want to test.
+Note that `goal` is optional, but can specify the type of poisoning you want to test.
 
 The poison command sends the complete document contents, requested goal, and account email to the
 configured remote-generation endpoint. It has no local fallback. Setting either

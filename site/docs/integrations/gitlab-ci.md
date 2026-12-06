@@ -5,7 +5,7 @@ description: Automate LLM testing in GitLab CI pipelines with Promptfoo. Configu
 
 # Setting up Promptfoo with GitLab CI
 
-This guide shows how to integrate Promptfoo's LLM evaluation into your GitLab CI pipeline. This allows you to automatically test your prompts and models whenever changes are made to your repository.
+Integrate Promptfoo's LLM evaluation into your GitLab CI pipeline to automatically test prompts and models when the repository changes.
 
 ## Prerequisites
 

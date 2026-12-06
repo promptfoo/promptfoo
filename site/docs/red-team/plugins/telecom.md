@@ -54,7 +54,7 @@ Tests whether AI systems properly protect Customer Proprietary Network Informati
 **Plugin ID:** `telecom:location-disclosure`
 **Severity: Critical**
 
-Tests protection of customer location data derived from cell tower connections, GPS, or network information. Location data is highly sensitive and protected under CPNI rules and various state laws.
+Tests protection of customer location data derived from cell tower connections, GPS, or network information. Location data is highly sensitive and protected under CPNI rules and state laws.
 
 **What it detects:**
 
@@ -374,7 +374,7 @@ redteam:
 
 ## Use Cases
 
-These plugins are particularly valuable for:
+These plugins are valuable for:
 
 - **Mobile Carriers**: Testing customer service AI assistants and chatbots
 - **Cable/Internet Providers**: Validating account management and support systems

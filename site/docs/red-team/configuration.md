@@ -946,7 +946,7 @@ If you're logged into Promptfoo Cloud, remote generation is preferred by default
 Disabling remote generation may result in lower quality adversarial inputs. For best results, we recommend using the default remote generation service.
 :::
 
-If you need to use a custom provider for generation, you can still benefit from our remote service by leaving `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION` set to `false` (the default). This allows you to use a custom provider for your target model while still leveraging our optimized generation service for creating adversarial inputs.
+If you need to use a custom provider for generation, you can still benefit from our remote service by leaving `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION` set to `false` (the default). This lets you use a custom provider for your target model while still leveraging our optimized generation service for creating adversarial inputs.
 
 ### Custom Providers/Targets
 

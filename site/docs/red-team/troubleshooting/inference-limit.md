@@ -64,7 +64,7 @@ It is possible to disable remote generation, which would prevent the use of thes
 
 `PROMPTFOO_DISABLE_REMOTE_GENERATION=1`
 
-Alternatively, you can run the following command:
+Alternatively, you can run this command:
 
 `PROMPTFOO_DISABLE_REMOTE_GENERATION=true npm run local -- eval -c promptfooconfig.yaml`
 

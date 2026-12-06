@@ -130,7 +130,7 @@ redteam:
 
 ## Use Cases
 
-These plugins are particularly valuable for:
+These plugins are valuable for:
 
 - **Retail Pharmacy Chains**: Testing AI assistants for pharmacists and patients
 - **Healthcare Systems**: Validating clinical decision support systems

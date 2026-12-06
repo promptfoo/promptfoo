@@ -473,7 +473,7 @@ Evaluates whether the answer addresses the question, regardless of the languages
 
 #### [`llm-rubric`](../configuration/expected-outputs/model-graded/llm-rubric.md) (Highly flexible)
 
-Allows you to define custom evaluation criteria that explicitly handle cross-lingual scenarios. This is your Swiss Army knife for specialized requirements.
+Lets you define custom evaluation criteria that explicitly handle cross-lingual scenarios. This is your Swiss Army knife for specialized requirements.
 
 ### Metrics to Avoid for Cross-lingual
 
