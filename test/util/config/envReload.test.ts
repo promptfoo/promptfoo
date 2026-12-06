@@ -38,6 +38,7 @@ import type { TestCase, TestSuite, UnifiedConfig } from '../../../src/types/inde
 const send = mockHttp('OPENAI_');
 aroundEach(withoutCache);
 
+vi.mock('../../../src/telemetry');
 vi.mock('../../../src/util/azureBlob', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../src/util/azureBlob')>()),
   readAzureBlobText: vi.fn(),
