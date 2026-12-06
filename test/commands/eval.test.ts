@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import chokidar from 'chokidar';
@@ -135,6 +135,51 @@ describe('eval command', () => {
     await expect(parse(flag, value)).rejects.toMatchObject({
       code: 'commander.invalidArgument',
       message: expect.stringContaining(flag + ' must be specified in key=value format'),
+    });
+  });
+
+  it('passes whitespace, newlines and extra separators from --var to the prompt', async () => {
+    const config = file('vars.yaml', { ...base, prompts: ['[{{a}}][{{b}}][{{c}}]'] });
+    await parse('-c', config, '--var', 'a=', '--var', 'b= ', '--var', 'c=a=b=c\nend ');
+    expect(await (await latest()).getResults()).toMatchObject([
+      { response: { output: '[][ ][a=b=c\nend ]' } },
+    ]);
+  });
+
+  it('loads and runs only the providers whose ID or label matches the filter', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ answer: 'remote' }),
+    );
+    const providers: UnifiedConfig['providers'] = [
+      async () => ({ output: 'function' }),
+      Object.assign(async () => ({ output: 'named' }), { label: 'Local' }),
+      { echo: { label: 'model:2' } },
+      { id: 'echo', label: 'Model:3' },
+      {
+        id: 'https',
+        label: 'direct-haiku-4.5',
+        config: {
+          url: 'https://example.invalid',
+          body: { q: '{{prompt}}' },
+          transformResponse: 'json.answer',
+        },
+      },
+      { id: 'invalid:do-not-load' },
+    ];
+    const filterProviders = '^(custom-function-0|Local|model:[23]|direct-haiku-4[.]5)$';
+    const result = await run({ filterProviders }, { providers });
+    expect(
+      Object.fromEntries(
+        result.results.map(({ provider, response }) => [
+          provider.label || provider.id,
+          response?.output,
+        ]),
+      ),
+    ).toEqual({
+      'custom-function-0': 'function',
+      Local: 'named',
+      'model:2': 'hello',
+      'direct-haiku-4.5': 'remote',
     });
   });
 
@@ -359,6 +404,7 @@ describe('cloud config sources', () => {
 describe('config sources', () => {
   const uuid = '12345678-1234-4234-8234-123456789abc';
   const probeKey = 'PROMPTFOO_REVIEW_ENV_PROBE';
+  const template = '{{env.PROMPTFOO_REVIEW_ENV_PROBE}}';
   function envFile(value: string) {
     return { envPath: [file(value + '.env', probeKey + '=' + value)] };
   }
@@ -378,6 +424,53 @@ describe('config sources', () => {
     expectHost();
   });
 
+  it.each(['command', 'saved config'])(
+    'isolates two overlapping %s environment files',
+    async (source) => {
+      vi.stubEnv(probeKey, 'host');
+      vi.stubEnv('PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS', 'false');
+      const both = createDeferred<void>();
+      let calls = 0;
+      async function scoped() {
+        if (++calls === 2) {
+          both.resolve();
+        }
+        await both.promise;
+        expect(process.env[probeKey]).toBe('host');
+        return getEnvString(probeKey);
+      }
+      vi.spyOn(cloud, 'getEvalConfigFromCloud').mockImplementation(async () => ({
+        ...base,
+        tests: [{ vars: {} }],
+        prompts: [(await scoped()) + ' ' + template],
+      }));
+      const options = { eventSource: 'mcp', cache: false } as const;
+      const host = { write: false, share: false };
+      function evaluate(value: string) {
+        const env = envFile(value);
+        if (source === 'command') {
+          return run({ ...host, config: [uuid], ...env }, {}, options);
+        }
+        return run(
+          host,
+          {
+            prompts: [template],
+            providers: [async (prompt: string) => ({ output: prompt + ' ' + (await scoped()) })],
+            tests: [{ vars: {} }],
+            commandLineOptions: env,
+          },
+          options,
+        );
+      }
+      const results = await Promise.all(['first', 'second'].map(evaluate));
+      expect(results.map((record) => record.results)).toMatchObject([
+        [{ success: true, response: { output: 'first first' } }],
+        [{ success: true, response: { output: 'second second' } }],
+      ]);
+      expectHost();
+    },
+  );
+
   it('expands a directory in its original position and skips a config-less directory', async () => {
     const start = file('start.yaml', { ...base, metadata: { first: 1, middle: 1 } });
     const middle = path.dirname(
@@ -394,6 +487,63 @@ describe('config sources', () => {
       expect.stringContaining(`No configuration file found in directory: ${empty}`),
     );
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('runs inline, file and glob scenarios across bracketed config and asset directories', async () => {
+    const paths = ['first', 'second'].map((name) => {
+      const root = name + '[ab]';
+      const scenario = (kind: string) => ({
+        config: [{ vars: { group: name + '-' + kind } }],
+        tests: ['cases.yaml'],
+      });
+      file(root + '/cases.yaml', [{ vars: { row: name } }]);
+      file(root + '/default.yaml', { vars: { prefix: name, group: 'top' } });
+      file(root + '/exact.yaml', scenario('file'));
+      file(root + '/other-1.yaml', scenario('other'));
+      file(root + '/part-1.yaml', scenario('one'));
+      file(root + '/part-2.yaml', scenario('two'));
+      file(name + 'a/part-1.yaml', scenario('wrong'));
+      file(name + 'a/other-1.yaml', scenario('wrong'));
+      const config = {
+        providers: ['echo'],
+        prompts: ['{{prefix}} {{group}} {{row}}'],
+        tests: ['cases.yaml'],
+        defaultTest: 'file://default.yaml',
+        scenarios: [
+          scenario('inline'),
+          'file://exact.yaml',
+          'file://other-*.yaml',
+          'file://part-*.yaml',
+        ],
+      };
+      if (name === 'first') {
+        return file('first.yaml', { ...config, basePath: path.join(directory, root) });
+      }
+      file(root + '/config.yaml', config);
+      return path.join(directory, 'second*/config.yaml');
+    });
+    file('scalar/nested.yaml', [{ vars: { row: 'scalar' } }]);
+    file('scalar/exact.yaml', { description: 'final', config: [{}], tests: 'file://nested.yaml' });
+    const scalar = file('scalar/config.yaml', { prompts: [], scenarios: 'file://exact.yaml' });
+
+    await parse('-c', ...paths, scalar);
+    const record = await latest();
+    const outputs = (await record.getResults()).map((r) => r.response?.output);
+    expect(outputs.splice(0, 2)).toEqual(['second top first', 'second top second']);
+    for (const name of ['first', 'second']) {
+      expect(outputs.splice(0, 3)).toEqual([
+        `second ${name}-inline ${name}`,
+        `second ${name}-file ${name}`,
+        `second ${name}-other ${name}`,
+      ]);
+      // The two matches within the final glob have no defined order.
+      expect(outputs.splice(0, 2).sort()).toEqual([
+        `second ${name}-one ${name}`,
+        `second ${name}-two ${name}`,
+      ]);
+    }
+    expect(outputs).toEqual(['second top scalar']);
+    expect(record.config.scenarios?.at(-1)).toMatchObject({ description: 'final' });
   });
 
   it('accepts a directory string from programmatic callers', async () => {
@@ -490,6 +640,137 @@ describe('watch mode', () => {
     expect(rows.sort()).toEqual(['generated', 'group-a', 'group-b', 'scalar']);
     expect(paths()).toEqual(expect.arrayContaining([...cases, scalar, generator]));
     expect(paths()).not.toContain(generator + ':makeTests');
+  });
+
+  it.each(['yaml', 'json', 'jsonl'])(
+    'watches each dependency at its loader base inside %s rows',
+    async (ext) => {
+      const { paths } = observeWatch();
+      const cases = 'rows/cases.' + ext;
+      const rows = [
+        { vars: ['values.yaml', 'override.yaml'], provider: 'file://provider.yaml' },
+        { vars: { doc: 'file://model.py:call_api' }, provider: 'file://model.py:call_api' },
+        { provider: { id: 'file://other.py:call_api' } },
+      ];
+      const source = file(
+        cases,
+        ext === 'jsonl' ? rows.map((row) => JSON.stringify(row)).join('\n') : rows,
+      );
+      const provider = file('provider.yaml', { id: 'echo', label: 'selected' });
+      file('rows/provider.yaml', { id: 'echo', label: 'shadow' });
+      function dependencies(prefix: string) {
+        return [
+          file(prefix + 'model.py', ''),
+          file(prefix + 'other.py', ''),
+          file(prefix + 'values.yaml', { topic: prefix + 'values', version: 'old' }),
+          file(prefix + 'override.yaml', { version: prefix + 'override' }),
+        ];
+      }
+      const root = dependencies('');
+      const nested = dependencies('rows/');
+      for (const tests of [[cases], 'rows/cases*.' + ext, 'file://' + cases]) {
+        const atRoot = tests === 'file://' + cases && ext !== 'yaml';
+        const config = file('suite.json', { ...base, prompts: ['{{topic}} {{version}}'], tests });
+        // All rows contribute watch paths, even when only the first one runs.
+        const result = await run({ watch: true, filterRange: '0:1', config: [config] });
+        expect(result.results).toMatchObject([
+          {
+            testCase: { provider: { label: 'selected' } },
+            response: { output: atRoot ? 'values override' : 'rows/values rows/override' },
+          },
+        ]);
+        const scriptsAndVars = atRoot ? root : nested;
+        expect(new Set(paths())).toEqual(
+          new Set([config, source, provider, path.join(directory, 'model.py'), ...scriptsAndVars]),
+        );
+      }
+    },
+  );
+
+  it('watches templated YAML and generator inputs from the merged env and retries their rows after deletion', async () => {
+    const { paths } = observeWatch();
+    vi.stubEnv('DIR', undefined);
+    const yaml = 'file://{{env.DIR}}/cases.yaml';
+    const script = 'file://{{env.DIR}}/rows.cjs';
+    const targets: string[] = [];
+    const expected: string[] = [];
+    const sources = { yaml, list: [yaml], script, scripts: [script], descriptor: { path: script } };
+    const config = Object.entries(sources).map(([dir, tests]) => {
+      const labels = [dir + '-alpha', dir + '-beta'];
+      expected.push(...labels);
+      const rows = labels.map((label) => ({ vars: { label } }));
+      if (dir === 'yaml' || dir === 'list') {
+        targets.push(file(dir + '/data/cases.yaml', rows));
+      } else {
+        targets.push(
+          file(dir + '/data/rows.cjs', 'module.exports = () => ' + JSON.stringify(rows)),
+        );
+      }
+      return file(dir + '/config.yaml', { providers: ['echo'], prompts: ['{{label}}'], tests });
+    });
+    config.push(file('env.yaml', { prompts: [], env: { DIR: 'data' } }));
+    const offline = vi
+      .spyOn(EchoProvider.prototype, 'callApi')
+      .mockImplementation(async (prompt) => ({ error: prompt }));
+    const original = await run({ config, watch: true, write: true, cache: false });
+    onTestFinished(() => original.delete());
+    expect((await original.getResults()).map((row) => row.error)).toEqual(expected);
+    expect(paths()).toEqual(expect.arrayContaining(targets));
+    for (const target of targets) {
+      unlinkSync(target);
+    }
+    offline.mockRestore();
+    const retry = await run({ retryErrors: true });
+    expect(retry.id).toBe(original.id);
+    expect((await retry.getResults()).map((row) => row.response?.output)).toEqual(expected);
+  });
+
+  it.each(['relative', 'absolute'])(
+    'watches discovered and explicit sources with %s basePath',
+    async (mode) => {
+      const { paths } = observeWatch();
+      const cases = file('suite/assets[ab]/cases.yaml', [{ vars: { source: 'assets' } }]);
+      file('suite/assets[ab]/default.yaml', { vars: { prefix: 'default' } });
+      const shadow = file('suite/cases.yaml', [{ vars: { source: 'suite' } }]);
+      const basePath = path.dirname(cases);
+      const config = file('suite/config.yaml', {
+        providers: ['echo'],
+        prompts: ['{{prefix}} {{source}}'],
+        basePath: mode === 'relative' ? 'assets[ab]' : basePath,
+        tests: 'cases.yaml',
+        defaultTest: 'file://default.yaml',
+      });
+      for (const flags of [{ watch: true }, { watch: true, config: [config] }]) {
+        const result = await doEval(flags, {}, flags.config ? undefined : config, {});
+        expect(paths()).toContain(cases);
+        expect(paths()).not.toContain(shadow);
+        expect(result.config).toMatchObject({ basePath, tests: [{ vars: { source: 'assets' } }] });
+        expect(result.results).toMatchObject([{ response: { output: 'default assets' } }]);
+        const replay = await run({}, JSON.parse(JSON.stringify(result.config)));
+        expect(replay.config.basePath).toBe(basePath);
+        expect(replay.results).toMatchObject([{ response: { output: 'default assets' } }]);
+      }
+    },
+  );
+
+  it('grades supplied outputs without loading or watching test sources replaced by --assertions', async () => {
+    const { paths } = observeWatch();
+    const ignored = file('ignored.cjs', "throw new Error('Ignored source was executed');");
+    const config = file('config.yaml', { ...base, tests: ['file://ignored.cjs'] });
+    const assertions = file('assertions.yaml', '- type: contains\n  value: selected');
+    const outputs = file('outputs.json', ['selected output', 'different']);
+    const result = await run({
+      config: [config],
+      watch: true,
+      assertions,
+      modelOutputs: path.relative(process.cwd(), outputs),
+    });
+    expect(result.results).toMatchObject([
+      { response: { output: 'selected output' }, success: true },
+      { response: { output: 'different' }, success: false },
+    ]);
+    expect(paths()).toContain(config);
+    expect(paths()).not.toContain(ignored);
   });
 
   it('watches dependencies from a JS config and announces readiness and errors', async () => {
