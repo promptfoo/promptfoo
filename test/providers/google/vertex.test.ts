@@ -28,7 +28,7 @@ import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 import { mockGoogleMedia, serviceAccount } from './mediaFixtures';
 
 import type { GoogleProviderOptions } from '../../../src/providers/google/base';
-import type { GoogleProviderConfig } from '../../../src/providers/google/types';
+import type { ClaudeRequest, GoogleProviderConfig } from '../../../src/providers/google/types';
 
 const { http: send, grant } = mockGoogleMedia();
 aroundEach((run) => cache.withCacheEnabled(true, run));
@@ -1564,7 +1564,8 @@ describe('Vertex Claude', () => {
 
   function mockVertexRequest(data: unknown) {
     reply(data);
-    return vi.spyOn(JWT.prototype, 'request');
+    const client: { request(options: { data: ClaudeRequest }): Promise<unknown> } = JWT.prototype;
+    return vi.spyOn(client, 'request');
   }
 
   function expectSamplingOmitted(body: Record<string, unknown>) {
