@@ -123,12 +123,13 @@ describe('inventory comparison', () => {
     expect(() =>
       validateInventory({ ...inventory('app'), buildConfiguration: undefined }, 'app'),
     ).toThrow('Missing app analytics build configuration');
-    expect(() =>
-      validateInventory(
-        { ...inventory('app'), assets: [{ path: 'a.js', size: -1, sha256: 'invalid' }] },
-        'app',
-      ),
-    ).toThrow();
+    const asset = { path: 'a.js', size: 10, sha256: 'a'.repeat(64) };
+    for (const invalid of [
+      { ...asset, size: -1 },
+      { ...asset, sha256: 'bad-hash' },
+    ]) {
+      expect(() => validateInventory({ ...inventory('app'), assets: [invalid] }, 'app')).toThrow();
+    }
   });
 
   it.each(['/absolute.js', 'C:/absolute.js', 'assets\\main.js', '../outside.js', 'a/../main.js'])(
@@ -166,7 +167,7 @@ describe('inventory comparison', () => {
         { url: 'https://example.com/script.js', source: 'loader.ts' },
       ],
     };
-    expect(validateInventory(report, 'site')).toBe(report);
+    expect(validateInventory(report, 'site').externalResources).toEqual(report.externalResources);
     expect(validateInventory(inventory('app'), 'app').externalResources).toBeUndefined();
   });
 
