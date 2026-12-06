@@ -1,193 +1,153 @@
-import { InvokeModelWithBidirectionalStreamCommand } from '@aws-sdk/client-bedrock-runtime';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  BedrockRuntimeClient,
+  type InvokeModelWithBidirectionalStreamCommand,
+  type InvokeModelWithBidirectionalStreamInput,
+} from '@aws-sdk/client-bedrock-runtime';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { NovaSonicProvider } from '../../../src/providers/bedrock/nova-sonic';
 import { createDeferred } from '../../util/utils';
-import type { InvokeModelWithBidirectionalStreamInput } from '@aws-sdk/client-bedrock-runtime';
 
 type Input = AsyncIterable<InvokeModelWithBidirectionalStreamInput>;
-type Event = Record<string, any>;
-
-type SessionAccess = {
-  createSession(id: string): { promptName: string; input: Input };
-  sendEvent(id: string, event: { event: Event }): Promise<void>;
-  sessions: Map<string, unknown>;
+type Event = {
+  textInput?: { content: string };
+  audioInput?: { content: string };
+  contentEnd?: { contentName: string };
+  promptStart?: { promptName: string };
 };
 
-function decode(value: InvokeModelWithBidirectionalStreamInput): Event {
-  return JSON.parse(new TextDecoder().decode(value.chunk?.bytes)).event;
-}
+const decode = (value: InvokeModelWithBidirectionalStreamInput): Event =>
+  JSON.parse(new TextDecoder().decode(value.chunk?.bytes)).event;
+const chunk = (value: string) => ({ chunk: { bytes: new TextEncoder().encode(value) } });
+const encode = (event: object) => chunk(JSON.stringify({ event }));
 
-function encode(event: Event) {
-  return { chunk: { bytes: new TextEncoder().encode(JSON.stringify({ event })) } };
-}
-
-async function collect(input: Input): Promise<Event[]> {
+async function collect(input: Input, audioEnded?: () => void) {
   const events: Event[] = [];
-  for await (const event of input) {
-    events.push(decode(event));
+  for await (const value of input) {
+    const event = decode(value);
+    if (event.contentEnd && events.at(-1)?.audioInput) {
+      audioEnded?.();
+    }
+    events.push(event);
   }
   return events;
 }
 
-vi.mock('../../../src/logger', () => ({
-  default: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
+const send = vi.fn<(input: Input) => Promise<{ body?: AsyncIterable<ReturnType<typeof chunk>> }>>();
+let provider: NovaSonicProvider;
 
-describe('Nova Sonic request stream', () => {
-  let provider: NovaSonicProvider;
-  let session: SessionAccess;
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  vi.setTimerTickMode('nextTimerAsync');
+  provider = new NovaSonicProvider();
+  send.mockReset();
+  vi.spyOn(BedrockRuntimeClient.prototype, 'send').mockImplementation((command) => {
+    return send((command as InvokeModelWithBidirectionalStreamCommand).input.body!);
+  });
+});
 
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    provider = new NovaSonicProvider();
-    session = provider as unknown as SessionAccess;
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+function expectCleanSession() {
+  expect(provider['sessions'].size).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
+}
+
+it('buffers each concurrent request through both terminators for a slow reader', async () => {
+  send.mockResolvedValue({});
+  const history = Array.from({ length: 50 }, (_, i) => `${i}: 雪`);
+  const messages = [...history, 'AQI='].map((text) => ({ role: 'user', content: [{ text }] }));
+
+  await Promise.all([provider.callApi(JSON.stringify(messages)), provider.callApi('AwQ=')]);
+  expect(send).toHaveBeenCalledTimes(2);
+  // The SDK may finish reading the input after callApi has closed both sessions.
+  const requests = await Promise.all(send.mock.calls.map(([input]) => collect(input)));
+  const [short, long] = requests.sort((a, b) => a.length - b.length);
+  const texts = (events: Event[]) =>
+    events.flatMap((e) => (e.textInput ? [e.textInput.content] : []));
+  const audio = (events: Event[]) =>
+    events.flatMap((e) => (e.audioInput ? [e.audioInput.content] : []));
+  expect(texts(short)).toEqual(['']);
+  expect(audio(short)).toEqual(['AwQ=']);
+  expect(texts(long)).toEqual(['', ...history]);
+  expect(audio(long)).toEqual(['AQI=']);
+  for (const events of requests) {
+    const { promptName } = events[1].promptStart!;
+    expect(events.slice(-2)).toEqual([{ promptEnd: { promptName } }, { sessionEnd: {} }]);
+  }
+  expectCleanSession();
+});
+
+it('wakes waiting readers in order and closes a cancelled request', async () => {
+  let reader!: AsyncIterator<InvokeModelWithBidirectionalStreamInput>;
+  const events: Event[] = [];
+  send.mockImplementation(async (input) => {
+    reader = input[Symbol.asyncIterator]();
+    const values = await Promise.all([reader.next(), reader.next()]);
+    events.push(...values.map(({ value }) => decode(value)));
+    await reader.return!();
+    return {};
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
+  expect((await provider.callApi('AQI=')).error).toBeUndefined();
+  expect(events.map((e) => Object.keys(e))).toEqual([['sessionStart'], ['promptStart']]);
+  expect((await reader.next()).done).toBe(true);
+  expectCleanSession();
+});
 
-  it('drains buffered events and both protocol terminators before EOF', async () => {
-    const { promptName, input } = session.createSession('buffered');
-    for (let index = 0; index < 50; index++) {
-      await session.sendEvent('buffered', { event: { textInput: { content: `${index}: 雪` } } });
+it.each([
+  ['success', undefined],
+  ['response error', 'timeout'],
+  ['request error', 'api'],
+  ['malformed response', 'parsing'],
+] as const)('finishes the actual provider request after %s', async (outcome, errorType) => {
+  async function* respond() {
+    if (outcome === 'response error') {
+      throw new Error('connection timed out');
     }
-    const ending = provider.endSession('buffered');
-    await vi.runAllTimersAsync();
-    await ending;
+    if (outcome === 'malformed response') {
+      yield chunk('{invalid JSON');
+      return;
+    }
+    yield encode({ textOutput: { role: 'ASSISTANT', content: 'Hello from Sonic' } });
+    yield encode({ contentEnd: { stopReason: 'END_TURN' } });
+  }
 
-    const events = await collect(input);
-    expect(events).toEqual([
-      ...Array.from({ length: 50 }, (_, index) => ({ textInput: { content: `${index}: 雪` } })),
-      { promptEnd: { promptName } },
-      { sessionEnd: {} },
-    ]);
-    await session.sendEvent('buffered', { event: { textInput: { content: 'too late' } } });
-    await expect(input[Symbol.asyncIterator]().next()).resolves.toMatchObject({ done: true });
-    await provider.endSession('buffered');
-    expect(vi.getTimerCount()).toBe(0);
+  let request!: Promise<Event[]>;
+  send.mockImplementation(async (input) => {
+    const audioEnded = createDeferred<void>();
+    request = collect(input, () => audioEnded.resolve());
+    await audioEnded.promise;
+    if (outcome === 'request error') {
+      throw new Error('access denied by Bedrock');
+    }
+    return { body: respond() };
   });
 
-  it('wakes an empty reader and serializes concurrent reads without losing events', async () => {
-    const input = session.createSession('pending').input[Symbol.asyncIterator]();
-    const first = input.next();
-    const second = input.next();
-    await session.sendEvent('pending', { event: { first: {} } });
-    await session.sendEvent('pending', { event: { second: {} } });
-    expect(decode((await first).value)).toEqual({ first: {} });
-    expect(decode((await second).value)).toEqual({ second: {} });
-
-    const remaining = collect({ [Symbol.asyncIterator]: () => input });
-    const ending = provider.endSession('pending');
-    await vi.runAllTimersAsync();
-    await ending;
-    expect((await remaining).map((event) => Object.keys(event)[0])).toEqual([
-      'promptEnd',
-      'sessionEnd',
-    ]);
-  });
-
-  it('isolates concurrent sessions', async () => {
-    const one = collect(session.createSession('one').input);
-    const two = collect(session.createSession('two').input);
-    await session.sendEvent('one', { event: { textInput: { content: 'one' } } });
-    await session.sendEvent('two', { event: { textInput: { content: 'two' } } });
-    const endings = Promise.all([provider.endSession('one'), provider.endSession('two')]);
-    await vi.runAllTimersAsync();
-    await endings;
-    expect((await one)[0]).toEqual({ textInput: { content: 'one' } });
-    expect((await two)[0]).toEqual({ textInput: { content: 'two' } });
-    expect(await one).toHaveLength(3);
-    expect(await two).toHaveLength(3);
-  });
-
-  it('allows the transport to stop consuming without accepting later events', async () => {
-    const input = session.createSession('cancelled').input[Symbol.asyncIterator]();
-    await session.sendEvent('cancelled', { event: { first: {} } });
-    expect(decode((await input.next()).value)).toEqual({ first: {} });
-    await input.return?.();
-    await session.sendEvent('cancelled', { event: { tooLate: {} } });
-    await provider.endSession('cancelled');
-    await expect(input.next()).resolves.toMatchObject({ done: true });
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it.each(['success', 'response error', 'request error', 'malformed response'])(
-    'finishes the actual provider request after %s',
-    async (outcome) => {
-      const audioEnded = createDeferred<void>();
-      let requestEvents: Promise<Event[]> | undefined;
-      const send = vi.fn(async (command: InvokeModelWithBidirectionalStreamCommand) => {
-        const events: Event[] = [];
-        requestEvents = (async () => {
-          let audioContentName: string | undefined;
-          for await (const value of command.input.body!) {
-            const event = decode(value);
-            events.push(event);
-            if (event.contentStart?.type === 'AUDIO') {
-              audioContentName = event.contentStart.contentName;
-            }
-            if (audioContentName && event.contentEnd?.contentName === audioContentName) {
-              audioEnded.resolve();
-            }
-          }
-          return events;
-        })();
-        await audioEnded.promise;
-        if (outcome === 'request error') {
-          throw new Error('access denied by Bedrock');
-        }
-        return {
-          body: (async function* () {
-            if (outcome === 'response error') {
-              throw new Error('connection timed out');
-            }
-            if (outcome === 'malformed response') {
-              yield { chunk: { bytes: new TextEncoder().encode('{invalid JSON') } };
-              return;
-            }
-            yield encode({ textOutput: { role: 'ASSISTANT', content: 'Hello from Sonic' } });
-            yield encode({ contentEnd: { stopReason: 'END_TURN' } });
-          })(),
-        };
-      });
-      Object.assign(provider, { bedrockClient: { send } });
-
-      const resultPromise = provider.callApi('YXVkaW8=');
-      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
-      await vi.runAllTimersAsync();
-      const result = await resultPromise;
-      const events = await requestEvents;
-      expect(send).toHaveBeenCalledOnce();
-      expect(events?.map((event) => Object.keys(event)[0])).toEqual([
-        'sessionStart',
-        'promptStart',
-        'contentStart',
-        'textInput',
-        'contentEnd',
-        'contentStart',
-        'audioInput',
-        'contentEnd',
-        'promptEnd',
-        'sessionEnd',
-      ]);
-      expect(events?.[6].audioInput.content).toBe('YXVkaW8=');
-      if (outcome === 'success') {
-        expect(result).toMatchObject({ output: 'Hello from Sonic\n', cached: false });
-        expect(result.error).toBeUndefined();
-      } else {
-        expect(result.error).toBeTruthy();
-        expect(result.metadata?.errorType).toBe(
-          outcome === 'request error'
-            ? 'api'
-            : outcome === 'response error'
-              ? 'timeout'
-              : 'parsing',
-        );
-      }
-      expect(session.sessions.size).toBe(0);
-      expect(vi.getTimerCount()).toBe(0);
-    },
-  );
+  const result = await provider.callApi('YXVkaW8=');
+  const events = await request;
+  expect(send).toHaveBeenCalledOnce();
+  expect(events.map((e) => Object.keys(e)[0])).toEqual([
+    'sessionStart',
+    'promptStart',
+    'contentStart',
+    'textInput',
+    'contentEnd',
+    'contentStart',
+    'audioInput',
+    'contentEnd',
+    'promptEnd',
+    'sessionEnd',
+  ]);
+  expect(events[6].audioInput?.content).toBe('YXVkaW8=');
+  if (errorType) {
+    expect(result.error).toBeTruthy();
+    expect(result.metadata?.errorType).toBe(errorType);
+  } else {
+    expect(result.error).toBeUndefined();
+    expect(result).toMatchObject({ output: 'Hello from Sonic\n', cached: false });
+  }
+  expectCleanSession();
 });
