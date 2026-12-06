@@ -1,86 +1,63 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setImmediate } from 'node:timers/promises';
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MCPClient } from '../../../src/providers/mcp/client';
 import { McpClientSession } from '../../../src/providers/mcp/session';
 import { providerRegistry } from '../../../src/providers/providerRegistry';
+import { createDeferred } from '../../util/utils';
 
-const mocks = vi.hoisted(() => ({
-  instances: [] as Array<{
-    initialize: ReturnType<typeof vi.fn>;
-    cleanup: ReturnType<typeof vi.fn>;
-  }>,
-}));
-vi.mock('../../../src/providers/mcp/client', () => ({
-  MCPClient: class {
-    initialize = vi.fn().mockResolvedValue(undefined);
-    cleanup = vi.fn().mockResolvedValue(undefined);
-    constructor() {
-      mocks.instances.push(this);
-    }
-  },
-}));
-vi.mock('../../../src/logger');
-beforeEach(() => {
-  vi.resetAllMocks();
-  mocks.instances.length = 0;
-});
 afterEach(async () => {
   await providerRegistry.shutdownAll();
   vi.restoreAllMocks();
 });
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
 describe('McpClientSession', () => {
-  it('recreates a connection after each evaluation', async () => {
+  it('shares a connection until both evaluations finish, then reconnects', async () => {
+    const cleanup = vi.spyOn(MCPClient.prototype, 'cleanup');
     const session = new McpClientSession({ enabled: true });
-    for (let i = 0; i < 3; i++) {
-      await providerRegistry.withEvaluation(() => session.initialize());
-      expect(mocks.instances[i].cleanup).toHaveBeenCalledOnce();
-      expect(session.client).toBeNull();
+    const entered = createDeferred<MCPClient>();
+    const finish = createDeferred<void>();
+    const first = providerRegistry.withEvaluation(async () => {
+      entered.resolve(await session.initialize());
+      await finish.promise;
+    });
+    const shared = await entered.promise;
+    const use = () => providerRegistry.withEvaluation(() => session.initialize());
+    try {
+      expect(await use()).toBe(shared);
+      expect(cleanup).not.toHaveBeenCalled();
+    } finally {
+      finish.resolve();
+      await first;
     }
-    expect(mocks.instances).toHaveLength(3);
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(session.client).toBeNull();
+    expect(await use()).not.toBe(shared);
+    expect(cleanup).toHaveBeenCalledTimes(2);
+    expect(session.client).toBeNull();
   });
 
-  it('keeps a shared connection alive until both evaluations finish', async () => {
+  it('waits for cleanup before reconnecting and rejects waiters for the closed client', async () => {
+    const startup = createDeferred<void>();
+    const initialize = vi
+      .spyOn(MCPClient.prototype, 'initialize')
+      .mockReturnValueOnce(startup.promise);
     const session = new McpClientSession({ enabled: true });
-    const first = deferred<void>();
-    const second = deferred<void>();
-    const entered = deferred<void>();
-    const a = providerRegistry.withEvaluation(async () => {
-      await session.initialize();
-      await first.promise;
-    });
-    const b = providerRegistry.withEvaluation(async () => {
-      await session.initialize();
-      entered.resolve();
-      await second.promise;
-    });
-    await entered.promise;
-    first.resolve();
-    await a;
-    expect(mocks.instances[0].cleanup).not.toHaveBeenCalled();
-    second.resolve();
-    await b;
-    expect(mocks.instances[0].cleanup).toHaveBeenCalledOnce();
-  });
+    const interrupted = expect(session.initialize()).rejects.toThrow(/cleanup/);
+    await setImmediate();
 
-  it('waits for previous cleanup before publishing a replacement', async () => {
-    const session = new McpClientSession({ enabled: true });
-    await session.initialize();
-    const closing = deferred<void>();
-    mocks.instances[0].cleanup.mockReturnValue(closing.promise);
+    const closing = createDeferred<void>();
+    vi.spyOn(session.client!, 'cleanup').mockReturnValueOnce(closing.promise);
     const cleanup = session.cleanup();
-    const use = session.initialize();
-    await Promise.resolve();
-    expect(mocks.instances).toHaveLength(1);
+    const next = session.initialize();
+    await setImmediate();
+    const startsBeforeClose = initialize.mock.calls.length;
     closing.resolve();
     await cleanup;
-    await use;
-    expect(mocks.instances).toHaveLength(2);
+    const replacement = await next;
+    startup.resolve();
+    await interrupted;
+    expect(startsBeforeClose).toBe(1);
+    expect(session.client).toBe(replacement);
   });
 });
