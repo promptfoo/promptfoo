@@ -127,14 +127,10 @@ describeOrSkip('Codex live SDK integration', () => {
     timeout,
   );
 
-  it(
-    'returns an error for an invalid key',
-    async () => {
-      const result = await provider({ apiKey: 'invalid-key' }).callApi('Test');
-      expect(result.error).toEqual(expect.any(String));
-    },
-    timeout,
-  );
+  it('returns an error for an invalid key', async () => {
+    const result = await provider({ apiKey: 'invalid-key' }).callApi('Test');
+    expect(result.error).toEqual(expect.any(String));
+  });
 
   it('requires a repository by default', async () => {
     const result = await provider({ working_dir: directory() }).callApi('Test');
