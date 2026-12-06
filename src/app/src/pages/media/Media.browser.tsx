@@ -277,8 +277,9 @@ it('keeps bulk actions on screen while selecting and downloading', async () => {
   await page.getByRole('menuitem', { name: /Select Items/ }).click();
   await button('Select All').click();
   expect(document.documentElement.scrollWidth).toBe(window.innerWidth);
-  await button('Download (8)').click();
-  await expect.element(button('Cancel download')).toBeVisible();
+  // Measure the progress controls before the download loop advances to the next file.
+  fireEvent.click(button('Download (8)').element());
+  expect(button('Cancel download').element()).toBeVisible();
   expect(document.documentElement.scrollWidth).toBe(window.innerWidth);
 });
 
