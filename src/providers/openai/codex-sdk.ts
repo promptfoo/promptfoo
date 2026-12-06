@@ -32,6 +32,7 @@ import { resolveAgenticWorkingDir } from '../agentic-utils';
 import { AgenticRunQueue, createAbortError } from '../agenticRunQueue';
 import { assertIsolatedWorkingDir, clearRepositoryEnv } from '../agentWorkspace';
 import { resolveProviderApiKey } from '../credentials';
+import { isCodexSearchEnabled } from '../nativeSearch';
 import { providerRegistry } from '../providerRegistry';
 import { calculateOpenAIUsageCostFromTokenUsage } from './billing';
 import {
@@ -672,6 +673,10 @@ async function loadCodexSDK(): Promise<{ entryPoint: string; module: any }> {
 }
 
 export class OpenAICodexSDKProvider implements ApiProvider {
+  hasWebSearchCapability(): boolean {
+    return isCodexSearchEnabled(this.config);
+  }
+
   private cleanupGeneration = 0;
 
   static OPENAI_MODELS = [

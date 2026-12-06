@@ -47,6 +47,7 @@ import {
   getGoogleClient,
   getGoogleResponseServiceTier,
   getVertexServiceTierHeaders,
+  hasGoogleSearchTool,
   isNonCandidateStreamChunk,
   loadCredentials,
   mergeGoogleCompletionOptions,
@@ -263,6 +264,17 @@ function getVertexClientOptions(provider: { config: GoogleProviderConfig }) {
  * authentication management, and resource cleanup.
  */
 export class VertexChatProvider extends GoogleGenericProvider {
+  getImageInputFormat(): 'google' | 'anthropic' | 'openai' {
+    if (this.modelName.includes('claude')) {
+      return 'anthropic';
+    }
+    return this.modelName.includes('gemini') ? 'google' : 'openai';
+  }
+
+  hasWebSearchCapability(): boolean {
+    return this.modelName.includes('gemini') && hasGoogleSearchTool(this.config);
+  }
+
   constructor(modelName: string, options: GoogleProviderOptions = {}) {
     // Force vertex mode for Vertex AI provider
     super(modelName, {
@@ -1569,5 +1581,9 @@ export function getGoogleVertexProviders(env?: EnvOverrides) {
     gradingProvider,
     suggestionsProvider: gradingProvider,
     synthesizeProvider: gradingProvider,
+    webSearchProvider: new VertexChatProvider(DEFAULT_VERTEX_MODEL, {
+      env,
+      config: { region: DEFAULT_VERTEX_REGION, keyFilename, tools: [{ googleSearch: {} }] },
+    }),
   };
 }

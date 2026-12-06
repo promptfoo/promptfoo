@@ -52,6 +52,19 @@ assert:
       Anything funny enough to be on SNL should pass, otherwise fail.
 ```
 
+## Image output
+
+When the target returns images in `response.images`, Promptfoo attaches them to the rubric in the grader's native format. Supply inline base64 data or a data URI and select a vision-capable grader. The grader's display label can be any name. [Custom grader formats](/docs/providers/custom-api#using-a-custom-provider-as-a-grader)
+
+```yaml
+assert:
+  - type: llm-rubric
+    value: The generated chart shows both a labeled horizontal axis and a legend.
+    provider: google:gemini-3.8-flash
+```
+
+If you set an assertion `transform`, the grader evaluates the transformed output. To include a separate reference image in the grading prompt, use `rubricPrompt`. [Reference image example](./index.md#image-based-rubric-prompts)
+
 ## Audio output
 
 To evaluate tone, pacing, or pronunciation, choose an audio-capable OpenAI Chat Completions grader. Promptfoo attaches the target provider's `response.audio` to the grading request:

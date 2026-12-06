@@ -432,6 +432,25 @@ function normalizeInteractionGenerationConfig(
   return { config };
 }
 
+function getInteractionGenerationLayers(
+  config: CompletionOptions | undefined,
+  resetToolChoice = false,
+): unknown[] {
+  return [
+    {
+      ...(config?.maxOutputTokens !== undefined && { max_output_tokens: config.maxOutputTokens }),
+      ...(config?.temperature !== undefined && { temperature: config.temperature }),
+      ...(config?.topP !== undefined && { top_p: config.topP }),
+      ...(config?.stopSequences !== undefined && { stop_sequences: config.stopSequences }),
+      ...(config?.seed !== undefined && { seed: config.seed }),
+      ...(resetToolChoice && { tool_choice: 'auto' }),
+      ...config?.generationConfig,
+    },
+    config?.passthrough?.generationConfig,
+    config?.passthrough?.generation_config,
+  ];
+}
+
 function normalizeInteractionGenerationLayers(
   layers: unknown[],
   allowSamplingControls = false,
@@ -858,6 +877,27 @@ function mergeGoogleInteractionsRequestConfig(
 }
 
 export class GoogleInteractionsProvider implements ApiProvider {
+  getImageInputFormat(): 'google' {
+    return 'google';
+  }
+
+  hasWebSearchCapability(): boolean {
+    const tools = this.config.passthrough?.tools;
+    if (
+      resolveGoogleToolConfig(this.config).toolsDisabled ||
+      !Array.isArray(tools) ||
+      !tools.some((tool) => tool?.type === 'google_search')
+    ) {
+      return false;
+    }
+    const { config } = normalizeInteractionGenerationLayers(
+      getInteractionGenerationLayers(this.config),
+    );
+    const choice = config.tool_choice;
+    const mode = choice && typeof choice === 'object' && 'mode' in choice ? choice.mode : choice;
+    return typeof mode !== 'string' || mode.toLowerCase() !== 'none';
+  }
+
   modelName: string;
   config: GoogleProviderConfig;
   env?: EnvOverrides;
@@ -1087,53 +1127,16 @@ export class GoogleInteractionsProvider implements ApiProvider {
         ...config.headers,
       };
     }
-    const providerGenerationConfigValue = {
-      ...(this.config.maxOutputTokens === undefined
-        ? {}
-        : { max_output_tokens: this.config.maxOutputTokens }),
-      ...(allowSamplingControls && this.config.temperature !== undefined
-        ? { temperature: this.config.temperature }
-        : {}),
-      ...(allowSamplingControls && this.config.topP !== undefined
-        ? { top_p: this.config.topP }
-        : {}),
-      ...(this.config.stopSequences === undefined
-        ? {}
-        : { stop_sequences: this.config.stopSequences }),
-      ...(this.config.seed === undefined ? {} : { seed: this.config.seed }),
-      ...(this.config.generationConfig || {}),
-    };
-    const promptToolMode = resolveGoogleToolConfig(promptConfig || {}).toolConfig
-      ?.functionCallingConfig?.mode;
-    const promptGenerationConfigValue = {
-      ...(promptConfig?.maxOutputTokens === undefined
-        ? {}
-        : { max_output_tokens: promptConfig.maxOutputTokens }),
-      ...(allowSamplingControls && promptConfig?.temperature !== undefined
-        ? { temperature: promptConfig.temperature }
-        : {}),
-      ...(allowSamplingControls && promptConfig?.topP !== undefined
-        ? { top_p: promptConfig.topP }
-        : {}),
-      ...(promptConfig?.stopSequences === undefined
-        ? {}
-        : { stop_sequences: promptConfig.stopSequences }),
-      ...(promptConfig?.seed === undefined ? {} : { seed: promptConfig.seed }),
-      // An explicit prompt AUTO policy replaces inherited native tool choices.
-      // Native options on this prompt retain their normal layer precedence.
-      ...(!isVideoModel && !isTranscriptionModel && promptToolMode === 'AUTO'
-        ? { tool_choice: 'auto' }
-        : {}),
-      ...(promptConfig?.generationConfig || {}),
-    };
+    // An explicit prompt AUTO policy replaces inherited native tool choices.
+    const resetToolChoice =
+      !isVideoModel &&
+      !isTranscriptionModel &&
+      resolveGoogleToolConfig(promptConfig || {}).toolConfig?.functionCallingConfig?.mode ===
+        'AUTO';
     const normalizedGenerationConfig = normalizeInteractionGenerationLayers(
       [
-        providerGenerationConfigValue,
-        providerPassthrough.generationConfig,
-        providerPassthrough.generation_config,
-        promptGenerationConfigValue,
-        promptPassthrough.generationConfig,
-        promptPassthrough.generation_config,
+        ...getInteractionGenerationLayers(this.config),
+        ...getInteractionGenerationLayers(promptConfig, resetToolChoice),
       ],
       allowSamplingControls,
     );

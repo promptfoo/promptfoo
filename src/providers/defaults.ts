@@ -13,7 +13,9 @@ import { MistralEmbeddingProvider } from './mistral';
 import { getMistralProviders } from './mistral/defaults';
 import { getCodexDefaultProviders, hasCodexDefaultCredentials } from './openai/codexDefaults';
 import { getOpenAiProviders } from './openai/defaults';
+import { PerplexityProvider } from './perplexity';
 import { VoyageEmbeddingProvider } from './voyage';
+import { hasWebSearchCapability } from './webSearchUtils';
 import { getXAIProviders } from './xai/defaults';
 
 import type { EnvOverrides } from '../types/env';
@@ -49,6 +51,7 @@ function getDefaultCredentials(env?: EnvOverrides) {
     vertexExpress: hasKey('VERTEX_API_KEY'),
     mistral: hasKey('MISTRAL_API_KEY'),
     xAI: hasKey('XAI_API_KEY'),
+    perplexity: hasKey('PERPLEXITY_API_KEY'),
     voyage: hasKey('VOYAGE_API_KEY'),
   };
 }
@@ -94,15 +97,12 @@ type TextProviders = Omit<DefaultProviders, 'moderationProvider' | 'embeddingPro
   embeddingProvider?: ApiProvider;
 };
 
-async function getTextProviders(
+async function getAlternativeTextProviders(
   env: EnvOverrides | undefined,
   credentials: ReturnType<typeof getDefaultCredentials>,
-  openAi: TextProviders,
-): Promise<TextProviders> {
-  if (credentials.openAi) {
-    return openAi;
-  }
-  if (credentials.azureText) {
+  { needsWebSearch = false } = {},
+): Promise<TextProviders | undefined> {
+  if (!needsWebSearch && credentials.azureText) {
     const deploymentName = credentials.azureText;
 
     const azureProvider = new AzureChatCompletionProvider(deploymentName, { env });
@@ -125,16 +125,40 @@ async function getTextProviders(
     // Vertex embeddings require OAuth even when text uses an Express key.
     return credentials.vertexExpress ? { ...vertex, embeddingProvider: undefined } : vertex;
   }
-  if (credentials.mistral) {
+  if (!needsWebSearch && credentials.mistral) {
     return getMistralProviders(env);
   }
   if (credentials.xAI) {
     return getXAIProviders(env);
   }
-  if (hasCodexDefaultCredentials(env)) {
-    return getCodexDefaultProviders(env);
+  return undefined;
+}
+
+function getCodexFallback(env?: EnvOverrides) {
+  return hasCodexDefaultCredentials(env) ? getCodexDefaultProviders(env) : undefined;
+}
+
+export async function getDefaultWebSearchProvider(
+  env?: EnvOverrides,
+): Promise<ApiProvider | undefined> {
+  const credentials = getDefaultCredentials(env);
+  if (credentials.openAi) {
+    return getOpenAiProviders(env).webSearchProvider;
   }
-  return { ...openAi, embeddingProvider: undefined };
+  const override = hasWebSearchCapability(defaultCompletionProvider)
+    ? defaultCompletionProvider
+    : undefined;
+  // A searchable completion override supplies search for an Azure or Mistral bundle.
+  const providers = await getAlternativeTextProviders(env, credentials, {
+    needsWebSearch: !override,
+  });
+  if (providers) {
+    return providers.webSearchProvider ?? override;
+  }
+  if (credentials.perplexity) {
+    return new PerplexityProvider('sonar-pro', { env });
+  }
+  return getCodexFallback(env)?.webSearchProvider ?? override;
 }
 
 export async function getDefaultProviders(
@@ -143,10 +167,11 @@ export async function getDefaultProviders(
 ): Promise<DefaultProviders> {
   const credentials = getDefaultCredentials(env);
   const openAi = getOpenAiProviders(env);
-  const providers = await getTextProviders(env, credentials, {
-    ...openAi,
-    synthesizeProvider: openAi.gradingJsonProvider,
-  });
+  const openAiDefaults = { ...openAi, synthesizeProvider: openAi.gradingJsonProvider };
+  const providers: TextProviders = credentials.openAi
+    ? openAiDefaults
+    : ((await getAlternativeTextProviders(env, credentials)) ??
+      getCodexFallback(env) ?? { ...openAiDefaults, embeddingProvider: undefined });
   logger.debug(`Using ${providers.gradingProvider.id()} for default grading`);
 
   const embeddingProvider =

@@ -25,6 +25,7 @@ import {
   getGoogleGuardrails,
   getGoogleResponseServiceTier,
   getLastPromptSafetyRatings,
+  hasGoogleSearchTool,
   isNonCandidateStreamChunk,
   mergeGoogleCompletionOptions,
   mergeGoogleRequestTools,
@@ -63,6 +64,14 @@ function usesGenerateContentApi(modelName: string): boolean {
  * authentication management, and resource cleanup.
  */
 export class AIStudioChatProvider extends GoogleGenericProvider {
+  getImageInputFormat(): 'google' {
+    return 'google';
+  }
+
+  hasWebSearchCapability(): boolean {
+    return usesGenerateContentApi(this.modelName) && hasGoogleSearchTool(this.config);
+  }
+
   constructor(modelName: string, options: GoogleProviderOptions = {}) {
     if (!CHAT_MODELS.includes(modelName)) {
       logger.debug(`Using unknown Google chat model: ${modelName}`);
@@ -550,6 +559,10 @@ export class AIStudioEmbeddingProvider
   extends AIStudioChatProvider
   implements ApiEmbeddingProvider
 {
+  hasWebSearchCapability(): boolean {
+    return false;
+  }
+
   readonly supportsEmbeddingCancellation = true;
 
   id(): string {
@@ -678,5 +691,9 @@ export function getGoogleAiStudioProviders(env?: EnvOverrides) {
     llmRubricProvider: new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, { env }),
     suggestionsProvider: gradingProvider,
     synthesizeProvider: gradingProvider,
+    webSearchProvider: new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, {
+      env,
+      config: { tools: [{ googleSearch: {} }] },
+    }),
   };
 }
