@@ -647,6 +647,61 @@ describe('evaluatorHelpers', () => {
       expect(() => copySettledLeaves(source, target)).not.toThrow();
     });
 
+    it('should not expand the standings of shared aliases', () => {
+      // A memo hit means nothing descends into that subtree again this pass, so
+      // listing its settled leaves under every alias path is dead weight — and
+      // `[v, v]` doubles them per level. Twenty-one wrappers are 2M paths over
+      // 22 containers, which took seconds and now takes milliseconds.
+      let nested: VarValue = { text: '{{ payload }}' };
+      for (let level = 0; level < 21; level++) {
+        nested = [nested, nested];
+      }
+      const vars: Record<string, VarValue> = { payload: 'file://data/secret.txt', data: nested };
+
+      const started = Date.now();
+      const resolved = resolveVariables(vars, ['payload'], new Set());
+      const elapsed = Date.now() - started;
+
+      let node: VarValue = resolved.data;
+      for (let level = 0; level < 21; level++) {
+        node = (node as VarValue[])[0];
+      }
+      expect((node as Record<string, VarValue>).text).toBe('file://data/secret.txt');
+      expect(elapsed).toBeLessThan(250);
+    });
+
+    it('should resolve every placeholder in one nested leaf', async () => {
+      // The pass limit bounds reference chains, not how many placeholders one
+      // string holds; an object-valued variable is not rendered by Nunjucks
+      // afterwards, so an unreplaced reference reaches the model literally.
+      const vars: Record<string, VarValue> = {
+        name: 'Ada',
+        data: { report: Array(6).fill('{{ name }}').join(' ') },
+      };
+
+      const rendered = await renderPrompt(toPrompt('{{ data.report }}'), vars, {});
+
+      expect(rendered).toBe('Ada Ada Ada Ada Ada Ada');
+    });
+
+    it('should run a shared variable source once per position', async () => {
+      // A `.js`/`.py` source is called with its own variable path, so a
+      // container shared by two variables cannot reuse the first output.
+      vi.mocked(runPython).mockImplementation(async (_file, _fn, args) => ({
+        output: (args as string[])[0],
+      }));
+      const shared: VarValue = { generated: 'file://derive.py' };
+      const vars: Record<string, VarValue> = { a: shared, b: shared };
+
+      const rendered = await renderPrompt(
+        toPrompt('A: {{ a.generated }} B: {{ b.generated }}'),
+        vars,
+        {},
+      );
+
+      expect(rendered).toBe('A: a.generated B: b.generated');
+    });
+
     it('should load a shared file subtree once per render', async () => {
       // `[v, v]` is two paths per level but one container per level, so twelve
       // wrappers hold 4096 paths over 13 containers and used to read the file

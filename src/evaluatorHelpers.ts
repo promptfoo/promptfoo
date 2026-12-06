@@ -146,7 +146,10 @@ export function resolveVariables(
   varsResolvedFromSkipped?: Set<string>,
 ): Record<string, VarValue> {
   let resolved: boolean;
-  const regex = /\{\{\s*(\w+)\s*\}\}/; // Matches {{variableName}}, {{ variableName }}, etc.
+  // Matches {{variableName}}, {{ variableName }}, etc. Global because one leaf
+  // can hold several references: the pass limit below bounds reference chains,
+  // not the number of placeholders a single string contains.
+  const placeholder = /\{\{\s*(\w+)\s*\}\}/g;
 
   // Nested leaves that received the value of a skipped variable stop resolving,
   // so an injected payload is not rendered again. Tracking them by leaf instead
@@ -166,29 +169,38 @@ export function resolveVariables(
     Boolean(skipResolveVars?.includes(varName) || varsResolvedFromSkipped?.has(varName));
 
   const resolveString = (value: string): StringResolution => {
-    const match = regex.exec(value);
-    if (!match) {
+    if (!value.includes('{{')) {
       return { value, replaced: false, skippedReference: false };
     }
-    const [placeholder, varName] = match;
-    if (variables[varName] === undefined) {
-      // Do nothing - final nunjucks render will fail if necessary.
-      // logger.warn(`Variable "${varName}" not found for substitution.`);
-      return { value, replaced: false, skippedReference: false };
-    }
-    if (isRuntimeVarTagged(variables[varName]) || settledLeavesFor(variables[varName]).size > 0) {
-      // This is a register or a container that already carries a skipped
-      // payload. Coercing either one to a string would copy model output, or the
-      // payload, out of its opacity, so the reference is left for Nunjucks and
-      // the leaf counts as settled.
-      return { value, replaced: false, skippedReference: true };
-    }
-    // A replacer function keeps `$&`, `$'` and `` $` `` in the value literal.
-    return {
-      value: value.replace(placeholder, () => variables[varName] as string),
-      replaced: true,
-      skippedReference: isSkippedReference(varName),
-    };
+    let replaced = false;
+    let skippedReference = false;
+    // Every eligible reference in the leaf resolves in one pass. Replacing a
+    // single occurrence per pass capped an object-valued variable at five
+    // substituted placeholders, because the loop's pass limit exists for
+    // reference chains: `six: '{{name}} {{name}} …'` kept the sixth literal,
+    // and unlike a top-level string an object leaf is not rendered by Nunjucks
+    // afterwards.
+    const next = value.replace(placeholder, (match: string, varName: string) => {
+      if (variables[varName] === undefined) {
+        // Do nothing - final nunjucks render will fail if necessary.
+        // logger.warn(`Variable "${varName}" not found for substitution.`);
+        return match;
+      }
+      if (isRuntimeVarTagged(variables[varName]) || settledLeavesFor(variables[varName]).size > 0) {
+        // This is a register or a container that already carries a skipped
+        // payload. Coercing either one to a string would copy model output, or
+        // the payload, out of its opacity, so the reference is left for Nunjucks
+        // and the leaf counts as settled.
+        skippedReference = true;
+        return match;
+      }
+      replaced = true;
+      skippedReference = skippedReference || isSkippedReference(varName);
+      // `String.replace` with a replacer function keeps `$&`, `$'` and `` $` ``
+      // in the substituted value literal.
+      return variables[varName] as string;
+    });
+    return { value: replaced ? next : value, replaced, skippedReference };
   };
 
   /**
@@ -239,13 +251,12 @@ export function resolveVariables(
     }
     const cached = resolvedSubtrees.get(container);
     if (cached) {
-      // A subtree shared by several positions resolves the same way in each: its
-      // settled leaves are relative to itself, so only the path prefix differs.
-      const prefix = `${leafPathKey(path)},`;
-      for (const relative of cached.settled) {
-        frozenLeaves.add(`${prefix}${relative}`);
-      }
-      return cached;
+      // A subtree shared by several positions resolves the same way in each, and
+      // a hit means nothing descends into it again this pass — so its leaves need
+      // no entries of their own. Re-listing them under every alias path is what
+      // made the standings exponential in the nesting depth: `[v, v]` repeated
+      // twenty-one times holds 22 containers but two million paths.
+      return { ...cached, settled: [] };
     }
     active.add(container);
 
@@ -936,14 +947,18 @@ type NestedWalk = {
   /** Leaves a skipped payload already owns, relative to the walked root. */
   settled: ReadonlySet<string>;
   /**
-   * Subtrees already resolved in this render.
+   * Subtrees already resolved in this render, or `undefined` when the variable
+   * cannot use one.
    *
    * Variables can share one container at many positions — `[v, v]` built in code
    * holds 13 objects but 4096 paths — and `active` only bounds a cycle, since a
    * value referenced twice is walked twice. Without the memo each of those paths
    * reloads the same file.
+   *
+   * A `.js`/`.py` source is excluded: it runs with its own variable path and the
+   * live `otherVars`, so a shared container has to execute once per position.
    */
-  resolved: Map<object, VarValue>;
+  resolved: Map<object, VarValue> | undefined;
 };
 
 /**
@@ -998,7 +1013,7 @@ async function resolveNestedReferences(
       // A self-referencing array must not be walked again.
       return value;
     }
-    const cachedArray = walk.resolved.get(array);
+    const cachedArray = walk.resolved?.get(array);
     if (cachedArray !== undefined) {
       return cachedArray;
     }
@@ -1025,7 +1040,7 @@ async function resolveNestedReferences(
     // container seen: a value referenced twice is resolved both times.
     active.delete(array);
     const outcome = carrySettledLeaves(value, changed ? resolved : undefined);
-    walk.resolved.set(array, outcome);
+    walk.resolved?.set(array, outcome);
     return outcome;
   }
   if (isPlainContainer(value)) {
@@ -1033,7 +1048,7 @@ async function resolveNestedReferences(
     if (active.has(container) || isRuntimeVarTagged(value)) {
       return value;
     }
-    const cachedContainer = walk.resolved.get(container);
+    const cachedContainer = walk.resolved?.get(container);
     if (cachedContainer !== undefined) {
       return cachedContainer;
     }
@@ -1067,7 +1082,7 @@ async function resolveNestedReferences(
     }
     active.delete(container);
     const outcome = carrySettledLeaves(value, changed ? Object.fromEntries(entries) : undefined);
-    walk.resolved.set(container, outcome);
+    walk.resolved?.set(container, outcome);
     return outcome;
   }
   if (typeof value === 'string' && value.startsWith('file://')) {
@@ -1151,7 +1166,9 @@ export async function renderPrompt(
             loadedMimeTypes,
             scriptVars,
             settled,
-            resolved: resolvedSubtrees,
+            // A script's output depends on where it sits, so a variable that
+            // carries one is walked per position instead of memoized.
+            resolved: nested.scripts ? undefined : resolvedSubtrees,
           },
           [],
           undefined,
