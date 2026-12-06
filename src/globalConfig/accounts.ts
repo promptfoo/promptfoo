@@ -15,9 +15,12 @@ import {
 } from '../types/email';
 import { fetchWithTimeout } from '../util/fetch/index';
 import { cloudConfig } from './cloud';
-import { readGlobalConfig, writeGlobalConfig, writeGlobalConfigPartial } from './globalConfig';
-
-import type { GlobalConfig } from '../configTypes';
+import {
+  readGlobalConfig,
+  updateAccountEmail,
+  updateGlobalConfig,
+  writeGlobalConfig,
+} from './globalConfig';
 
 const CI_PLACEHOLDER_EMAIL = 'ci-placeholder@promptfoo.dev';
 
@@ -78,19 +81,15 @@ export function getUserEmail(): string | null {
 }
 
 export function setUserEmail(email: string) {
-  const globalConfig = readGlobalConfig();
-  const account = globalConfig?.account ?? {};
-  account.email = email;
-  const config: Partial<GlobalConfig> = { account };
-  writeGlobalConfigPartial(config);
+  updateGlobalConfig((config) => {
+    updateAccountEmail(config, email);
+  });
 }
 
 export function clearUserEmail() {
-  const globalConfig = readGlobalConfig();
-  const account = globalConfig?.account ?? {};
-  delete account.email;
-  const config: Partial<GlobalConfig> = { account };
-  writeGlobalConfigPartial(config);
+  updateGlobalConfig((config) => {
+    updateAccountEmail(config);
+  });
 }
 
 export function getUserEmailNeedsValidation(): boolean {
@@ -98,25 +97,19 @@ export function getUserEmailNeedsValidation(): boolean {
   return globalConfig?.account?.emailNeedsValidation || false;
 }
 
-export function setUserEmailNeedsValidation(needsValidation: boolean) {
-  const globalConfig = readGlobalConfig();
-  const account = globalConfig?.account ?? {};
-  account.emailNeedsValidation = needsValidation;
-  const config: Partial<GlobalConfig> = { account };
-  writeGlobalConfigPartial(config);
-}
-
 export function getUserEmailValidated(): boolean {
   const globalConfig = readGlobalConfig();
   return globalConfig?.account?.emailValidated || false;
 }
 
-export function setUserEmailValidated(validated: boolean) {
-  const globalConfig = readGlobalConfig();
-  const account = globalConfig?.account ?? {};
-  account.emailValidated = validated;
-  const config: Partial<GlobalConfig> = { account };
-  writeGlobalConfigPartial(config);
+function saveEmailVerification(email: string, validated: boolean): void {
+  updateGlobalConfig((config) => {
+    if (config.account?.email !== email) {
+      return false;
+    }
+    config.account.emailValidated = validated;
+    config.account.emailNeedsValidation = !validated;
+  });
 }
 
 export function getAuthor(override?: string | null): string | null {
@@ -216,8 +209,7 @@ export async function checkEmailStatus(options?: {
       ]);
       if (invalidStatuses.has(data.status)) {
         if (data.status === EmailValidationStatus.EMAIL_VERIFICATION_REQUIRED) {
-          setUserEmailValidated(false);
-          setUserEmailNeedsValidation(true);
+          saveEmailVerification(userEmail, false);
         }
         // Tracking filtered emails via this telemetry endpoint for now to gauge sensitivity of validation
         // We should take it out once we're happy with the sensitivity
@@ -230,7 +222,7 @@ export async function checkEmailStatus(options?: {
           });
         }
       } else {
-        setUserEmailValidated(true);
+        saveEmailVerification(userEmail, true);
         // Track the validated email via telemetry
         await telemetry.saveConsent(userEmail, {
           source: 'promptForEmailValidated',
@@ -300,8 +292,6 @@ export async function promptForEmailUnverified(): Promise<{ emailNeedsValidation
       throw err;
     }
     setUserEmail(email);
-    setUserEmailNeedsValidation(true);
-    setUserEmailValidated(false);
     emailNeedsValidation = true;
     await telemetry.record('feature_used', {
       feature: 'userCompletedPromptForEmailUnverified',
@@ -324,12 +314,23 @@ export async function checkEmailStatusAndMaybeExit(options?: {
   if (isCI()) {
     return EMAIL_OK_STATUS;
   }
+  if (result.hasEmail && result.email !== getUserEmail()) {
+    failEmailValidation(
+      'email_verification_required',
+      'Email changed during verification. Retry the operation.',
+    );
+  }
   if (
     result.status === EmailValidationStatus.RISKY_EMAIL ||
     result.status === EmailValidationStatus.DISPOSABLE_EMAIL
   ) {
     logger.error('Please use a valid work email.');
-    setUserEmail('');
+    updateGlobalConfig((config) => {
+      if (config.account?.email !== result.email) {
+        return false;
+      }
+      updateAccountEmail(config);
+    });
     return BAD_EMAIL_RESULT;
   }
 
@@ -339,8 +340,9 @@ export async function checkEmailStatusAndMaybeExit(options?: {
     logger.error(message);
     failEmailValidation('exceeded_limit', message);
   } else if (result.status === EmailValidationStatus.EMAIL_VERIFICATION_REQUIRED) {
-    setUserEmailNeedsValidation(true);
-    setUserEmailValidated(false);
+    if (result.email) {
+      saveEmailVerification(result.email, false);
+    }
     const message =
       result.message ||
       'Your email address is not verified. Check your inbox for a verification link, then rerun the command.';
