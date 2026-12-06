@@ -8,6 +8,8 @@ import * as resultFormatter from '../../../../src/commands/mcp/lib/resultFormatt
 import { AnthropicMessagesProvider } from '../../../../src/providers/anthropic/messages';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
+import type { AtomicTestCase } from '../../../../src/types/index';
+
 vi.mock('../../../../src/telemetry', () => ({
   default: { record: vi.fn() },
 }));
@@ -220,6 +222,49 @@ describe('runEvaluation tool', () => {
       });
       expect(result.pagination.limit).toBe(100);
       expect(result.results.length).toBe(100);
+    });
+
+    it('reports the evaluated assertion type and metric for flattened assertion sets', async () => {
+      const { runAssertions } = await import('../../../../src/assertions');
+      const testCase: AtomicTestCase = {
+        assert: [
+          {
+            type: 'assert-set',
+            metric: 'quality',
+            assert: [
+              { type: 'equals', value: 'expected', metric: 'exact_match' },
+              { type: 'regex', value: '^answer$' },
+            ],
+          },
+          { type: 'contains', value: 'answer', metric: 'coverage' },
+          {
+            type: 'assert-set',
+            metric: 'format',
+            assert: [{ type: 'starts-with', value: 'answer' }],
+          },
+        ],
+      };
+      const response = { output: 'answer' };
+      const gradingResult = await runAssertions({ providerResponse: response, test: testCase });
+      const mockSummary = {
+        version: 3,
+        results: [
+          { ...createSuccessfulEvaluation(undefined, 0), testCase, response, gradingResult },
+        ],
+      };
+      const { results } = formatEvaluationResults(
+        mockSummary as unknown as Parameters<typeof formatEvaluationResults>[0],
+        { assertionLimit: 10 },
+      );
+
+      expect(results[0].assertions?.componentResults).toMatchObject([
+        { index: 0, type: 'assert-set', metric: 'quality', pass: false },
+        { index: 1, type: 'equals', metric: 'exact_match', pass: false },
+        { index: 2, type: 'regex', metric: undefined, pass: true },
+        { index: 3, type: 'contains', metric: 'coverage', pass: true },
+        { index: 4, type: 'assert-set', metric: 'format', pass: true },
+        { index: 5, type: 'starts-with', metric: undefined, pass: true },
+      ]);
     });
 
     it('should truncate long text fields', async () => {
