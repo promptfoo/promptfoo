@@ -63,7 +63,7 @@ providers:
       apiKey: your_api_key_here
 ```
 
-For AI Studio text and embeddings, Promptfoo detects `GOOGLE_API_KEY`, `GEMINI_API_KEY`, and the legacy `PALM_API_KEY` in that order within each environment scope. Use an environment variable to keep your key out of version control.
+**Note:** Avoid hardcoding API keys in configuration files that might be committed to version control. The API key is automatically detected from the `GOOGLE_API_KEY` environment variable, so you typically don't need to specify it in the config.
 
 If you need to explicitly reference an environment variable in your config, use Nunjucks template syntax:
 
@@ -976,7 +976,7 @@ providers:
 
 ### Overriding Providers
 
-When AI Studio supplies the default text grader, similarity assertions use `google:embedding:gemini-embedding-001` with the same API key. Set the text grader and embedding model under `defaultTest.options.provider` to override them.
+Set the text grader and similarity embedding provider under `defaultTest.options.provider`. Choose a text model that supports chat-formatted prompts.
 
 ```yaml
 defaultTest:

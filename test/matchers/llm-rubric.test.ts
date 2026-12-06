@@ -867,38 +867,41 @@ describe('matchesLlmRubric', () => {
   });
 
   it.each([
-    ['azure:responses:my-deployment', 'input_image'],
-    ['bedrock:responses:openai.gpt-5.5', 'input_image'],
-    ['openai:responses:gpt-5.5', 'input_image'],
-    ['google:gemini-3.8-flash', 'inlineData'],
-    ['palm:gemini-3.8-flash', 'inlineData'],
-    ['google:interactions:gemini-4-argon', 'inlineData'],
-    ['vertex:chat:claude-sonnet-4-5', 'image'],
-    ['bedrock:messages:anthropic.claude-haiku-4-5', 'image'],
-    ['anthropic:claude-sonnet-5', 'image'],
-    ['openai:chat:gpt-4o', 'image_url'],
-  ])('uses the adapter image format for %s with a display alias', async (id, format) => {
-    const { loadApiProvider } = await import('../../src/providers/index');
-    const provider = await loadApiProvider(id, { options: { id: 'grader' } });
-    const call = vi.spyOn(provider, 'callApi').mockResolvedValue({
-      output: JSON.stringify(createPassingGrade()),
-    });
-    await matchesLlmRubric(
-      'Does the image match?',
-      'Generated image',
-      { rubricPrompt: 'Grade this output: {{ output }}', provider },
-      {},
-      undefined,
-      createImageRubricContext('data:image/png;base64,abc123', 'image/png'),
-    );
-    const [message] = JSON.parse(call.mock.calls[0][0]);
-    const image = (message.content ?? message.parts).at(-1);
-    if (format === 'inlineData') {
-      expect(image.inlineData).toEqual({ mimeType: 'image/png', data: 'abc123' });
-    } else {
-      expect(image.type).toBe(format);
-    }
-  });
+    ['azure:my-deployment', 'AzureResponsesProvider'],
+    ['bedrock:openai.gpt-5.5', 'BedrockOpenAiResponsesProvider'],
+    ['openai:gpt-5.5', 'OpenAiResponsesProvider'],
+  ])(
+    'should use Responses image parts for %s when provider class is %s',
+    async (id, providerClassName) => {
+      const provider = createMockProvider({
+        id,
+        response: {
+          output: JSON.stringify({ pass: true, score: 1, reason: 'image ok' }),
+        },
+      });
+      Object.defineProperty(provider, 'constructor', {
+        value: { name: providerClassName },
+      });
+
+      await matchesLlmRubric(
+        'Does the image match?',
+        'Generated image',
+        {
+          rubricPrompt: 'Grade this output: {{ output }}',
+          provider,
+        },
+        {},
+        undefined,
+        createImageRubricContext('data:image/png;base64,abc123', 'image/png'),
+      );
+
+      const prompt = provider.callApi.mock.calls[0][0] as string;
+      expect(JSON.parse(prompt)[0].content).toContainEqual({
+        type: 'input_image',
+        image_url: 'data:image/png;base64,abc123',
+      });
+    },
+  );
 
   it('should not use Responses image parts for Bedrock completion providers', async () => {
     const provider = createMockProvider({

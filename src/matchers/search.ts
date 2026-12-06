@@ -1,9 +1,11 @@
 import logger from '../logger';
 import { DEFAULT_WEB_SEARCH_PROMPT } from '../prompts/grading';
-import { getDefaultWebSearchProvider } from '../providers/defaults';
-import { hasWebSearchCapability } from '../providers/webSearchUtils';
+import { DEFAULT_ANTHROPIC_MODEL } from '../providers/anthropic/defaults';
+import { getDefaultProviders } from '../providers/defaults';
+import { hasWebSearchCapability, loadWebSearchProvider } from '../providers/webSearchUtils';
+import { extractFirstJsonObject } from '../util/json';
 import { callProviderWithContext, getGradingProvider } from './providers';
-import { loadRubricPrompt, parseJsonGradingResponse, renderLlmRubricPrompt } from './rubric';
+import { loadRubricPrompt, renderLlmRubricPrompt } from './rubric';
 import { graderFail, tryParse } from './shared';
 
 import type {
@@ -30,21 +32,45 @@ export async function matchesSearchRubric(
     );
   }
 
-  const configured = grading.provider
+  // Search rubric assertion is like llm-rubric but with web search capabilities
+  const defaultProviders = await getDefaultProviders();
+  const defaultSearchProviders = [
+    defaultProviders.webSearchProvider,
+    defaultProviders.llmRubricProvider,
+    defaultProviders.gradingProvider,
+  ];
+  const configuredProvider = grading.provider
     ? await getGradingProvider('text', grading.provider, null)
     : null;
-  const searchProvider = hasWebSearchCapability(configured)
-    ? configured
-    : await getDefaultWebSearchProvider();
 
-  if (!searchProvider) {
-    throw new Error(
-      'search-rubric requires a search-enabled grader. Configure defaultTest.options.provider with a search tool or set credentials for a supported service. See https://www.promptfoo.dev/docs/configuration/expected-outputs/model-graded/search-rubric/#grading-providers',
+  let searchProvider =
+    configuredProvider || defaultSearchProviders.find((provider) => Boolean(provider));
+
+  // Prefer a known web-search default over a configured/default text grader that lacks search.
+  if (!hasWebSearchCapability(searchProvider)) {
+    const webSearchDefault = defaultSearchProviders.find((provider) =>
+      hasWebSearchCapability(provider),
     );
+    if (webSearchDefault) {
+      searchProvider = webSearchDefault;
+    }
   }
-  if (configured && searchProvider !== configured) {
-    logger.warn(
-      '[search-rubric] Using the fallback search grader because the configured grader has no recognized web search capability. Check metadata.searchProvider for the selected grader.',
+
+  // Check if current provider has web search, if not try to load one
+  if (!hasWebSearchCapability(searchProvider)) {
+    // Try to load a provider with web search capabilities
+    // For search-rubric assertion, prefer Anthropic first (pass true)
+    const webSearchProvider = await loadWebSearchProvider(true);
+    if (webSearchProvider) {
+      searchProvider = webSearchProvider;
+    }
+  }
+
+  // Ensure we have a provider with web search capabilities
+  if (!searchProvider || !hasWebSearchCapability(searchProvider)) {
+    throw new Error(
+      'search-rubric assertion requires a grading provider with web search capabilities. ' +
+        `Use --grader with a web search provider (e.g., anthropic:messages:${DEFAULT_ANTHROPIC_MODEL}, openai:responses:gpt-6-luna with web_search configured, perplexity:sonar) or configure one in defaultTest.options.provider`,
     );
   }
 
@@ -65,31 +91,59 @@ export async function matchesSearchRubric(
     providerCallContext,
   );
 
-  const providerId = searchProvider.id();
-  const fail = (reason: string) => {
-    const failure = graderFail(`Search rubric evaluation failed: ${reason}`, resp.tokenUsage);
-    return { ...failure, assertion, metadata: { ...failure.metadata, searchProvider: providerId } };
-  };
   if (resp.error || !resp.output) {
-    return fail(resp.error || 'No output');
-  }
-
-  const { parsed } = parseJsonGradingResponse('Search rubric', resp);
-  if (typeof parsed?.pass !== 'boolean') {
-    logger.warn('[search-rubric] Could not parse a grading verdict from provider response');
+    // A provider that errored gave no verdict to invert on; `graderFail` tags it
+    // so not-search-rubric never flips a transport failure into a pass.
     return {
-      ...fail('Expected a JSON object with a boolean "pass" field'),
-      tokensUsed: resp.tokenUsage,
+      ...graderFail(
+        `Search rubric evaluation failed: ${resp.error || 'No output'}`,
+        resp.tokenUsage,
+      ),
+      assertion,
     };
   }
 
-  const score = typeof parsed.score === 'number' ? parsed.score : Number(parsed.pass);
-  return {
-    pass: parsed.pass && (assertion?.threshold === undefined || score >= assertion.threshold),
-    score,
-    reason: parsed.reason || 'No reason provided',
-    tokensUsed: resp.tokenUsage,
-    assertion,
-    metadata: { searchResults: parsed.searchResults || [], searchProvider: providerId },
-  };
+  try {
+    const result = extractFirstJsonObject(String(resp.output)) as {
+      pass?: boolean;
+      score?: number;
+      reason?: string;
+      searchResults?: unknown;
+    };
+
+    if (typeof result.pass !== 'boolean') {
+      throw new Error('Missing boolean search verdict');
+    }
+
+    // Apply threshold if specified
+    let pass = result.pass;
+    const score = typeof result.score === 'number' ? result.score : pass ? 1 : 0;
+
+    if (assertion?.threshold !== undefined) {
+      pass = pass && score >= assertion.threshold;
+    }
+
+    return {
+      pass,
+      score,
+      reason: result.reason || 'No reason provided',
+      tokensUsed: resp.tokenUsage,
+      assertion,
+      metadata: {
+        searchResults: result.searchResults || [],
+        searchProvider: searchProvider.id(),
+      },
+    };
+  } catch {
+    logger.warn('[search-rubric] Could not parse a grading verdict from provider response');
+
+    return {
+      pass: false,
+      score: 0,
+      reason: 'Search rubric evaluation failed: Expected a JSON object with a boolean "pass" field',
+      tokensUsed: resp.tokenUsage,
+      assertion,
+      metadata: { graderError: true },
+    };
+  }
 }

@@ -117,7 +117,7 @@ export interface OpenAiMCPTool {
 
 // Responses API specific tool types
 export interface OpenAiWebSearchTool extends Omit<OpenAI.Responses.WebSearchTool, 'type'> {
-  type: OpenAI.Responses.WebSearchTool['type'] | OpenAI.Responses.WebSearchPreviewTool['type'];
+  type: 'web_search' | 'web_search_preview';
   external_web_access?: boolean;
   return_token_budget?: 'default' | 'unlimited';
 }

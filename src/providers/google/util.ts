@@ -9,7 +9,6 @@ import { extractBase64FromDataUrl, isDataUrl, parseDataUrl } from '../../util/da
 import {
   getLoadedFileMimeType,
   maybeLoadFromExternalFile,
-  maybeLoadResponseFormatFromExternalFile,
   maybeLoadToolsFromExternalFile,
 } from '../../util/file';
 import { isJavascriptFile } from '../../util/fileExtensions';
@@ -17,8 +16,6 @@ import { parseFileUrl } from '../../util/functions/loadFunction';
 import { renderVarsInObject } from '../../util/index';
 import { getAjv } from '../../util/json';
 import { getNunjucksEngine } from '../../util/templates';
-import { resolveClaudeOutputConfig } from '../anthropic/outputConfig';
-import { processAnthropicTools } from '../anthropic/util';
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
 import { encodePcmToWav } from '../pcm';
@@ -516,23 +513,7 @@ export function stripExecutableToolFileReferences(
   return stripExecutableToolFileReferencesFromValue(renderVarsInObject(tools, vars));
 }
 
-/** Resolve each file reference in the scope that supplied it. */
-export async function loadVertexClaudeOptions(
-  provider: CompletionOptions,
-  prompt: Partial<CompletionOptions> | undefined,
-  vars: Record<string, VarValue> | undefined,
-  withBasePath: <T>(fromPrompt: boolean, load: () => T) => T,
-) {
-  const outputConfig = resolveClaudeOutputConfig(provider, prompt, (format, fromPrompt) =>
-    withBasePath(fromPrompt, () => maybeLoadResponseFormatFromExternalFile(format, vars)),
-  );
-  const toolsFromPrompt = prompt?.tools !== undefined;
-  const tools = await withBasePath(toolsFromPrompt, () =>
-    maybeLoadToolsFromExternalFile(toolsFromPrompt ? prompt.tools : provider.tools, vars),
-  );
-  return { outputConfig, ...processAnthropicTools(tools ?? []) };
-}
-
+/** Load and normalize configured tools using the shared file and variable handling. */
 export async function loadGoogleTools(
   tools: unknown,
   vars?: Record<string, VarValue>,
@@ -1603,34 +1584,6 @@ export function normalizeGeminiAudio(output: Part[] | string | undefined) {
   };
 }
 
-function normalizeBuiltInToolAliases(tool: Tool): Tool {
-  const { code_execution, google_search, google_search_retrieval, ...normalizedTool } = tool;
-  if (normalizedTool.codeExecution === undefined && code_execution !== undefined) {
-    normalizedTool.codeExecution = code_execution;
-  }
-  if (normalizedTool.googleSearch === undefined && google_search !== undefined) {
-    normalizedTool.googleSearch = google_search;
-  }
-  if (normalizedTool.googleSearchRetrieval === undefined && google_search_retrieval !== undefined) {
-    normalizedTool.googleSearchRetrieval = google_search_retrieval;
-  }
-  return normalizedTool;
-}
-
-export function hasGoogleSearchTool(config?: CompletionOptions): boolean {
-  const tools = config?.tools;
-  const declarations = Array.isArray(tools) ? tools : tools ? [tools] : [];
-  return (
-    mergeGoogleRequestTools(declarations, config?.passthrough?.tools)?.some((tool) => {
-      if (!tool || typeof tool !== 'object') {
-        return false;
-      }
-      const { googleSearch, googleSearchRetrieval } = normalizeBuiltInToolAliases(tool);
-      return Boolean(googleSearch || googleSearchRetrieval);
-    }) ?? false
-  );
-}
-
 /**
  * Normalizes and sanitizes tools configuration for Gemini API compatibility.
  * - Canonicalizes snake_case aliases to camelCase for backwards compatibility
@@ -1646,7 +1599,25 @@ export function normalizeTools(tools: Tool[]): Tool[] {
   const seenNames = new Set<string>();
 
   return tools.flatMap((tool) => {
-    const normalizedTool = normalizeBuiltInToolAliases(tool);
+    const { code_execution, google_search, google_search_retrieval, ...canonicalTool } =
+      tool as Tool & {
+        code_execution?: Tool['codeExecution'];
+        google_search?: Tool['googleSearch'];
+        google_search_retrieval?: Tool['googleSearchRetrieval'];
+      };
+    const normalizedTool: Tool = { ...canonicalTool };
+    if (normalizedTool.codeExecution === undefined && code_execution !== undefined) {
+      normalizedTool.codeExecution = code_execution;
+    }
+    if (normalizedTool.googleSearch === undefined && google_search !== undefined) {
+      normalizedTool.googleSearch = google_search;
+    }
+    if (
+      normalizedTool.googleSearchRetrieval === undefined &&
+      google_search_retrieval !== undefined
+    ) {
+      normalizedTool.googleSearchRetrieval = google_search_retrieval;
+    }
 
     // Normalize declarations before sanitizing their schemas. Merge both aliases
     // without mutating the caller's tools or retaining duplicate wire fields.

@@ -48,16 +48,23 @@ tests:
 
 ### Overriding the Providers
 
-The default text grader generates the questions, and the default embedding model compares them with the query. With `ANTHROPIC_API_KEY` and `VOYAGE_API_KEY` as your only provider credentials, Promptfoo uses Claude for the questions and Voyage for the comparisons. [Embedding selection](../similar.md)
+Answer relevance uses two types of providers:
 
-Set `text` or `embedding` under `defaultTest.options.provider` to pin either model for the suite.
+- A text provider for generating questions
+- An embedding provider for calculating similarity
+
+You can override either or both:
 
 ```yaml
 defaultTest:
   options:
     provider:
-      text: anthropic:claude-sonnet-5
-      embedding: voyage:voyage-3.5
+      text:
+        id: gpt-5
+        config:
+          temperature: 0
+      embedding:
+        id: openai:text-embedding-ada-002
 ```
 
 You can also override providers at the assertion level:

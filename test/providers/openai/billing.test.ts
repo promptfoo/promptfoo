@@ -2387,14 +2387,14 @@ describe('OpenAI billing helpers', () => {
     ).toBeCloseTo(0.025, 10);
   });
 
-  it.each(['web_search', 'web_search_2025_08_26'])('uses non-preview pricing for %s', (type) => {
+  it('uses non-preview web search pricing when configured', () => {
     expect(
       calculateObservableOpenAIToolCost(
         {
           output: [{ type: 'web_search_call', action: { type: 'search' } }],
         },
         'gpt-4o',
-        { tools: [{ type }] },
+        { tools: [{ type: 'web_search' }] },
       ),
     ).toBeCloseTo(0.01, 10);
   });

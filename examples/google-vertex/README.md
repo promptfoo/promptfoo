@@ -26,7 +26,7 @@ Run `npx promptfoo@latest eval -c <filename>` to select a configuration.
 | `promptfooconfig.search.yaml`          | Responses grounded in Google Search                    |
 | `promptfooconfig.image.yaml`           | Image understanding                                    |
 | `promptfooconfig.response-schema.yaml` | Structured JSON output                                 |
-| `promptfooconfig.claude.yaml`          | Claude code review with prompt-level reasoning effort  |
+| `promptfooconfig.claude.yaml`          | Code review with Claude                                |
 | `promptfooconfig.llama.yaml`           | Llama on Model Garden                                  |
 
 Model IDs, access requirements, and supported locations vary by model. [Vertex provider guide](https://www.promptfoo.dev/docs/providers/vertex/) · [Google Cloud model lifecycle](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions)

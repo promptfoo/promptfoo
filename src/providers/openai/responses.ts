@@ -19,7 +19,6 @@ import { renderVarsInObject } from '../../util/index';
 import { isSecretField, sanitizeUrl } from '../../util/sanitizer';
 import { sleep } from '../../util/time';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
-import { getOpenAiSearchToolType, hasResponsesSearchTool } from '../nativeSearch';
 import {
   calculateOpenRouterResponseCost,
   getOpenRouterBillingMetadata,
@@ -742,14 +741,6 @@ async function coalesceBackgroundResponse(
 }
 
 export class OpenAiResponsesProvider extends OpenAiGenericProvider {
-  getImageInputFormat(): 'responses' {
-    return 'responses';
-  }
-
-  hasWebSearchCapability(): boolean {
-    return hasResponsesSearchTool(this.config, this.getGenAISystem());
-  }
-
   private functionCallbackHandler = new FunctionCallbackHandler();
   private processor: ResponsesProcessor;
   private readonly backgroundCacheScope = `provider:${++nextBackgroundProviderScope}`;
@@ -1381,15 +1372,15 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     // the gpt-5-pro timeout regex) for subclasses that strip a vendor prefix.
     const isDeepResearchModel = effectiveModelName.includes('deep-research');
     if (isDeepResearchModel) {
-      const hasDataSource =
-        getOpenAiSearchToolType(config.tools) ||
-        config.tools?.some(
-          (tool: any) =>
-            (tool.type === 'file_search' &&
-              Array.isArray(tool.vector_store_ids) &&
-              tool.vector_store_ids.length > 0) ||
-            tool.type === 'mcp',
-        );
+      const hasDataSource = config.tools?.some(
+        (tool: any) =>
+          tool.type === 'web_search' ||
+          tool.type === 'web_search_preview' ||
+          (tool.type === 'file_search' &&
+            Array.isArray(tool.vector_store_ids) &&
+            tool.vector_store_ids.length > 0) ||
+          tool.type === 'mcp',
+      );
       if (!hasDataSource) {
         return {
           error: `Deep research model ${effectiveModelName} requires at least one data source. Configure web_search, web_search_preview, file_search with vector_store_ids, or an MCP tool.`,

@@ -42,6 +42,14 @@ const MULTIMODAL_GRADING_INSTRUCTION =
   'The evaluated output includes the attached image(s). Treat the attached image(s) as primary evidence in <Output>. Inspect the visual content directly, and do not infer visual traits, demographics, safety issues, or rubric failures from the user prompt or from any base64/data URI text.';
 const BLOB_HASH_REGEX = /^[a-f0-9]{64}$/i;
 const BLOB_URI_REGEX = /promptfoo:\/\/blob\/([a-f0-9]{64})/i;
+const RESPONSES_PROVIDER_CLASS_NAMES = new Set([
+  'AzureResponsesProvider',
+  'BedrockOpenAiResponsesProvider',
+  'GroqResponsesProvider',
+  'OpenAiResponsesProvider',
+  'OpenClawResponsesProvider',
+  'XAIResponsesProvider',
+]);
 
 export class LlmRubricProviderError extends Error {
   constructor(message: string) {
@@ -165,7 +173,7 @@ type MultimodalPromptPart =
       inlineData: { mimeType: string; data: string };
     };
 
-type MultimodalPromptFormat = ReturnType<NonNullable<ApiProvider['getImageInputFormat']>>;
+type MultimodalPromptFormat = 'anthropic' | 'google' | 'openai' | 'responses';
 
 type ChatMessageLike = {
   role?: unknown;
@@ -413,11 +421,8 @@ function appendMediaToContent(
 
 function getMultimodalPromptFormat(provider: ApiProvider): MultimodalPromptFormat {
   try {
-    if (provider.getImageInputFormat) {
-      return provider.getImageInputFormat();
-    }
     const providerId = provider.id();
-    if (/(^|:)responses(?::|$)/i.test(providerId)) {
+    if (isResponsesCompatibleProvider(provider, providerId)) {
       return 'responses';
     }
     if (isAnthropicCompatibleProviderId(providerId)) {
@@ -433,21 +438,24 @@ function getMultimodalPromptFormat(provider: ApiProvider): MultimodalPromptForma
   return 'openai';
 }
 
+function isResponsesCompatibleProvider(provider: ApiProvider, providerId: string): boolean {
+  const className = provider.constructor?.name;
+  return (
+    /(^|:)responses(?::|$)/i.test(providerId) ||
+    (className !== undefined && RESPONSES_PROVIDER_CLASS_NAMES.has(className))
+  );
+}
+
 function isAnthropicCompatibleProviderId(providerId: string): boolean {
   return (
     /(^|:)anthropic(?::|$)/i.test(providerId) ||
-    /^bedrock:(?:(?:converse|kb|messages|completion):)?(?:[^:]*\.)?anthropic\.claude/i.test(
-      providerId,
-    ) ||
-    /^vertex:(?:chat:)?claude/i.test(providerId)
+    /^bedrock:(?:converse:|kb:)?(?:[^:]*\.)?anthropic\.claude/i.test(providerId) ||
+    /^vertex:claude/i.test(providerId)
   );
 }
 
 function isGoogleCompatibleProviderId(providerId: string): boolean {
-  return (
-    /^(?:google|palm)(?::|$)/i.test(providerId) ||
-    /^vertex:(?:(?:chat|interactions):)?gemini/i.test(providerId)
-  );
+  return /^google(?::|$)/i.test(providerId) || /^vertex:(?:chat:)?gemini/i.test(providerId);
 }
 
 function buildTextPart(text: string, format: MultimodalPromptFormat): MultimodalPromptPart {
@@ -756,13 +764,10 @@ async function buildGradingProviderPrompt(
   };
 }
 
-export function parseJsonGradingResponse(
+function parseJsonGradingResponse(
   label: string,
   resp: ProviderResponse,
-): {
-  parsed?: Partial<GradingResult> & Record<string, unknown>;
-  failure?: Omit<GradingResult, 'assertion'>;
-} {
+): { parsed?: Partial<GradingResult>; failure?: Omit<GradingResult, 'assertion'> } {
   const failWithTokens = (reason: string) => graderFailureFromResponse(reason, resp);
 
   let jsonObjects: unknown[] = [];

@@ -26,11 +26,6 @@ describe('Google Vertex default providers', () => {
       VERTEX_REGION: 'us-central1',
       VERTEX_API_HOST: 'vertex-proxy.example.test',
     });
-    expect(providers.webSearchProvider.id()).toBe('vertex:gemini-3.8-flash');
-    expect(providers.webSearchProvider.hasWebSearchCapability()).toBe(true);
-    expect(providers.webSearchProvider.getRegion()).toBe('global');
-    expect(providers.webSearchProvider.getApiHost()).toBe('vertex-proxy.example.test');
-    expect(providers.gradingProvider.hasWebSearchCapability()).toBe(false);
     expect(providers.gradingProvider.getRegion()).toBe('global');
     expect(providers.gradingProvider.getApiHost()).toBe('vertex-proxy.example.test');
   });

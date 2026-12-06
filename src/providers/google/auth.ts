@@ -9,7 +9,6 @@
  * 2. VERTEX_API_KEY (Vertex mode only)
  * 3. GOOGLE_API_KEY (primary - Python SDK alignment)
  * 4. GEMINI_API_KEY (secondary)
- * 5. PALM_API_KEY (legacy)
  */
 
 import { getEnvOverrides, getEnvString, getProviderEnvString } from '../../envars';
@@ -124,10 +123,14 @@ export interface ApiKeyResult {
   /** The resolved API key, or undefined if not found */
   apiKey: string | undefined;
   /** The source of the API key for debugging */
-  source: 'config' | 'VERTEX_API_KEY' | (typeof AI_STUDIO_API_KEYS)[number] | 'none';
+  source:
+    | 'config'
+    | 'VERTEX_API_KEY'
+    | 'GOOGLE_API_KEY'
+    | 'GEMINI_API_KEY'
+    | 'PALM_API_KEY'
+    | 'none';
 }
-
-export const AI_STUDIO_API_KEYS = ['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'PALM_API_KEY'] as const;
 
 /**
  * Centralized authentication manager for Google AI providers.
@@ -147,7 +150,8 @@ export class GoogleAuthManager {
     );
   }
 
-  private static adcProbe?: { keyFilename?: string; result: Promise<boolean> };
+  private static cachedHasDefaultCredentials: boolean | undefined;
+  private static pendingHasDefaultCredentials: Promise<boolean> | undefined;
 
   /**
    * Get API key with proper priority order.
@@ -177,7 +181,7 @@ export class GoogleAuthManager {
 
     const keys = isVertexMode
       ? (['VERTEX_API_KEY', 'GOOGLE_API_KEY'] as const)
-      : AI_STUDIO_API_KEYS;
+      : (['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'PALM_API_KEY'] as const);
     // Select the scope before the alias; an empty value masks that name in lower scopes.
     const masked = new Set<string>();
     for (const layer of [
@@ -566,28 +570,45 @@ export class GoogleAuthManager {
    *
    * @returns True if ADC is available
    */
-  static async hasDefaultCredentials(env?: EnvOverrides): Promise<boolean> {
-    const keyFilename = this.getAdcFilename(env);
-    if (keyFilename !== undefined && !keyFilename.trim()) {
-      return false;
+  static async hasDefaultCredentials(): Promise<boolean> {
+    if (this.cachedHasDefaultCredentials !== undefined) {
+      return this.cachedHasDefaultCredentials;
     }
-    if (!this.adcProbe || this.adcProbe.keyFilename !== keyFilename) {
-      const result = suppressExpectedGcpMetadataLookupWarning(() =>
-        this.getOAuthClient({ keyFilename }),
-      ).then(
-        () => true,
-        () => false,
-      );
-      this.adcProbe = { keyFilename, result };
+
+    if (!this.pendingHasDefaultCredentials) {
+      const probe = (async () => {
+        try {
+          await suppressExpectedGcpMetadataLookupWarning(() => this.getOAuthClient());
+          return true;
+        } catch {
+          return false;
+        }
+      })();
+      this.pendingHasDefaultCredentials = probe;
+
+      void probe
+        .then((result) => {
+          if (this.pendingHasDefaultCredentials === probe) {
+            this.cachedHasDefaultCredentials = result;
+          }
+          return result;
+        })
+        .finally(() => {
+          if (this.pendingHasDefaultCredentials === probe) {
+            this.pendingHasDefaultCredentials = undefined;
+          }
+        });
     }
-    return this.adcProbe.result;
+
+    return this.pendingHasDefaultCredentials;
   }
 
   /**
    * Clear internal auth detection caches (useful for testing).
    */
   static clearCache(): void {
-    this.adcProbe = undefined;
+    this.cachedHasDefaultCredentials = undefined;
+    this.pendingHasDefaultCredentials = undefined;
   }
 }
 

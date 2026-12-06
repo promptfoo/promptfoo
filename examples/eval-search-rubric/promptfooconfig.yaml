@@ -5,28 +5,33 @@ prompts:
   - '{{question}}'
 
 providers:
-  - id: anthropic:messages:claude-sonnet-5
+  # Anthropic Claude Opus 5 with web search tool
+  - id: anthropic:messages:claude-opus-5
     config:
       tools:
         - type: web_search_20260209
           name: web_search
           max_uses: 5
 
-  - id: openai:responses:gpt-6-sol
+  # OpenAI GPT-5.4 with web search tool
+  - id: openai:responses:gpt-5.4
     config:
       tools:
-        - type: web_search
+        - type: web_search_preview
 
-  - id: google:gemini-3.8-flash
+  # Google Gemini 3.1 Pro Preview with googleSearch
+  - id: google:gemini-3.1-pro-preview
     config:
       tools:
         - googleSearch: {}
 
+  # xAI Grok 4.3 with Responses API web search
   - id: xai:responses:grok-4.3
     config:
       tools:
         - type: web_search
 
+  # Perplexity Sonar Pro with built-in search
   - perplexity:sonar-pro
 
 tests:
@@ -35,13 +40,13 @@ tests:
       question: 'Who is the current CEO of Microsoft?'
     assert:
       - type: search-rubric
-        value: 'Names the current CEO according to the Microsoft leadership page'
+        value: 'Correctly identifies Satya Nadella as the current CEO of Microsoft'
 
   - vars:
       question: 'Who is the current CEO of OpenAI?'
     assert:
       - type: search-rubric
-        value: 'Names the current CEO according to the latest OpenAI leadership information'
+        value: 'Correctly identifies the current CEO of OpenAI (Sam Altman as of late 2024)'
 
   # Real-time financial data
   - vars:
@@ -50,7 +55,7 @@ tests:
       - type: search-rubric
         value: |
           Provides a recent NVIDIA stock price that:
-          - Is within 5% of the latest quoted price
+          - Is a realistic price (should be in the hundreds of dollars range as of 2025)
           - Includes the currency (USD or $)
         threshold: 0.8
 
@@ -58,7 +63,7 @@ tests:
       question: 'What is the current market cap of Apple (AAPL)?'
     assert:
       - type: search-rubric
-        value: 'States a market cap in USD within 5% of the latest published figure for AAPL'
+        value: 'States Apple market cap in the trillions of dollars (should be around $3-4 trillion as of 2025)'
         threshold: 0.8
 
   # Current events and sports
@@ -79,7 +84,10 @@ tests:
       question: 'What is the latest version of Node.js LTS?'
     assert:
       - type: search-rubric
-        value: 'Names the latest Node.js LTS release according to the Node.js release schedule'
+        value: |
+          States a currently supported Node.js LTS version:
+          - Names a version that is in Active or Maintenance LTS
+          - Does not recommend an end-of-life version
         threshold: 0.7
 
   # Weather (real-time)
