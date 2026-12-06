@@ -1,6 +1,6 @@
-import * as fs from 'fs';
-import os from 'os';
-import path from 'path';
+import { spawn } from 'node:child_process';
+import * as fs from 'node:fs';
+import path from 'node:path';
 
 import dedent from 'dedent';
 import { afterEach, beforeEach, describe, expect, it, Mocked, vi } from 'vitest';
@@ -10,8 +10,73 @@ import { importModule } from '../../../src/esm';
 import logger from '../../../src/logger';
 import { fetchJson, GoogleLiveProvider, tryGetThenPost } from '../../../src/providers/google/live';
 import { getGoogleAccessToken } from '../../../src/providers/google/util';
-import * as fetchModule from '../../../src/util/fetch/index';
-import { mockProcessEnv } from '../../util/utils';
+import { validatePythonPath } from '../../../src/python/pythonUtils';
+import { fetchWithProxy } from '../../../src/util/fetch/index';
+import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
+import { flushAsyncEvents, mixedUsage, mockLiveSocket } from './liveSocket';
+
+const roboticsModel = 'gemini-robotics-er-2-streaming-preview';
+const textConfig = { generationConfig: { response_modalities: ['text'] } };
+
+const sampleUsage = usageCounts(100, 20);
+
+const completedTranscription = {
+  serverContent: { outputTranscription: { text: 'Done' }, turnComplete: true },
+  interactionStatus: 'IDLE',
+};
+
+const pricedTranscription = { ...completedTranscription, usageMetadata: mixedUsage };
+
+const mockFetchWithProxy = vi.mocked(fetchWithProxy);
+
+vi.mock('ws');
+vi.mock('../../../src/esm', { spy: true });
+vi.mock('../../../src/python/pythonUtils', async (importOriginal) => ({
+  ...(await importOriginal()),
+  validatePythonPath: vi.fn(),
+}));
+vi.mock('child_process', async (importOriginal) => ({
+  ...(await importOriginal()),
+  spawn: vi.fn(),
+}));
+vi.mock('../../../src/util/fetch/index', async (importOriginal) => {
+  return {
+    ...(await importOriginal()),
+    fetchWithProxy: vi.fn(),
+  };
+});
+vi.mock('../../../src/providers/google/util', async (importOriginal) => {
+  return {
+    ...(await importOriginal()),
+    // Mock getGoogleAccessToken to return undefined (no OAuth2 credentials)
+    // This prevents the test from actually trying to authenticate with Google
+    getGoogleAccessToken: vi.fn().mockResolvedValue(undefined),
+  };
+});
+
+const mockImportModule = vi.mocked(importModule);
+
+const live = (model: string, config: Record<string, unknown> = {}) =>
+  new GoogleLiveProvider(model, {
+    config: { apiKey: 'test-api-key', timeoutMs: 500, ...config },
+  });
+const legacyProvider = (config: Record<string, unknown> = {}) =>
+  live('gemini-2.0-flash-exp', { ...textConfig, ...config });
+const worker = { file: 'mock-counter-api.py', url: 'http://127.0.0.1:8765/' };
+const turnComplete = { serverContent: { turnComplete: true } };
+const modelParts = (...parts: object[]) => ({ serverContent: { modelTurn: { parts } } });
+const text = (value: string) => modelParts({ text: value });
+const toolCall = (...functionCalls: object[]) => ({ toolCall: { functionCalls } });
+
+function usageCounts(
+  promptTokenCount: number,
+  responseTokenCount: number,
+  totalTokenCount = promptTokenCount + responseTokenCount,
+) {
+  return { promptTokenCount, responseTokenCount, totalTokenCount };
+}
+
+const useClock = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 
 const createTextLiveOptions = () => ({
   config: {
@@ -81,13 +146,6 @@ const createCounterApiOptions = (url: string) => ({
   url,
 });
 
-const createCompletedTranscription = () => ({
-  serverContent: { outputTranscription: { text: 'Done' }, turnComplete: true },
-  interactionStatus: 'IDLE',
-});
-
-const mockFetchWithProxy = vi.mocked(fetchModule.fetchWithProxy);
-
 const originalSetTimeout = global.setTimeout;
 // Mock Python startup delays during each test, then restore the global timer.
 const mockSetTimeout = vi.fn((callback: any, delay?: number, ...args: any[]) => {
@@ -98,57 +156,6 @@ const mockSetTimeout = vi.fn((callback: any, delay?: number, ...args: any[]) => 
   // For other delays, use the original setTimeout
   return originalSetTimeout(callback, delay, ...args);
 });
-
-vi.mock('ws');
-vi.mock('../../../src/esm', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    importModule: vi.fn(),
-  };
-});
-vi.mock('../../../src/python/pythonUtils', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    validatePythonPath: vi.fn().mockImplementation(async function (pythonPath) {
-      return pythonPath;
-    }),
-  };
-});
-vi.mock('child_process', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    spawn: vi.fn(() => ({
-      stdout: { on: vi.fn() },
-      stderr: { on: vi.fn() },
-      on: vi.fn((event, callback) => {
-        if (event === 'close') {
-          // Use immediate callback instead of setTimeout
-          setImmediate(callback);
-        }
-      }),
-      kill: vi.fn(),
-      killed: false,
-    })),
-  };
-});
-vi.mock('../../../src/util/fetch/index', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    fetchWithProxy: vi.fn(),
-  };
-});
-vi.mock('../../../src/providers/google/util', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    // Mock getGoogleAccessToken to return undefined (no OAuth2 credentials)
-    // This prevents the test from actually trying to authenticate with Google
-    getGoogleAccessToken: vi.fn().mockResolvedValue(undefined),
-  };
-});
-
-const mockImportModule = vi.mocked(importModule);
 
 // Faster message simulation helpers - use setImmediate instead of setTimeout
 const simulateMessage = (mockWs: Mocked<WebSocket>, simulated_data: any) => {
@@ -179,7 +186,7 @@ const simulateCompletionMessage = (mockWs: Mocked<WebSocket>) => {
   simulateMessage(mockWs, { serverContent: { turnComplete: true } });
 };
 
-const flushAsyncEvents = async () => {
+const flushLegacyEvents = async () => {
   await new Promise<void>((resolve) => setImmediate(resolve));
   await Promise.resolve();
 };
@@ -205,6 +212,712 @@ const createAudioTranscriptionOptions = () => ({
 });
 
 describe('GoogleLiveProvider', () => {
+  let ws: ReturnType<typeof mockLiveSocket>;
+  let provider: GoogleLiveProvider;
+  const kill = vi.fn();
+
+  beforeEach(() => {
+    mockFetchWithProxy.mockReset();
+    mockImportModule.mockReset();
+    vi.mocked(getGoogleAccessToken).mockReset().mockResolvedValue(undefined);
+    vi.mocked(validatePythonPath).mockReset().mockResolvedValue('python3');
+    vi.mocked(spawn)
+      .mockReset()
+      .mockReturnValue({ on: vi.fn(), kill } as unknown as ReturnType<typeof spawn>);
+    ws = mockLiveSocket();
+    provider = legacyProvider();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+  });
+
+  async function startWorker(api = legacyProvider({ functionToolStatefulApi: worker })) {
+    useClock();
+    const starting = ws.start(api, 'Run the tool');
+    await vi.advanceTimersByTimeAsync(1000); // worker startup
+    return starting;
+  }
+
+  describe('final state retrieval', () => {
+    const complete = {
+      serverContent: { modelTurn: { parts: [{ text: 'Done.' }] }, turnComplete: true },
+      usageMetadata: usageCounts(2, 3),
+    };
+    const completed = {
+      output: { text: 'Done.', toolCall: { functionCalls: [] }, statefulApiState: undefined },
+      tokenUsage: { prompt: 2, completion: 3, total: 5 },
+    };
+
+    beforeEach(() => {
+      const socket = ws;
+      socket.close.mockImplementation(() => {
+        queueMicrotask(() => {
+          socket.readyState = WebSocket.CLOSED;
+          socket.onclose?.({ wasClean: true, code: 1000 } as WebSocket.CloseEvent);
+        });
+      });
+    });
+
+    it('allows a full state deadline after streaming and the expected socket close', async () => {
+      const state = createDeferred<{ counter: number }>();
+      mockFetchWithProxy.mockResolvedValue({ ok: true, json: () => state.promise } as Response);
+      const { response } = await startWorker(
+        new GoogleLiveProvider(roboticsModel, {
+          config: { apiKey: 'test-key', timeoutMs: 500, functionToolStatefulApi: worker },
+        }),
+      );
+
+      await vi.advanceTimersByTimeAsync(300);
+      await ws.emit(text('Mov'));
+      await vi.advanceTimersByTimeAsync(300);
+      await ws.emit(text('ing. '));
+      await vi.advanceTimersByTimeAsync(300);
+      expect(mockFetchWithProxy).not.toHaveBeenCalled();
+      void ws.emit(complete);
+      await flushAsyncEvents();
+      expect(ws.readyState).toBe(WebSocket.CLOSED);
+      await vi.advanceTimersByTimeAsync(499);
+      expect(ws.close).toHaveBeenCalledTimes(1);
+      expect(kill).not.toHaveBeenCalled();
+      expect(mockFetchWithProxy.mock.calls[0][1]?.signal?.aborted).toBe(false);
+
+      state.resolve({ counter: 7 });
+      expect(await response).toMatchObject({
+        output: { text: 'Moving. Done.', statefulApiState: { counter: 7 } },
+        tokenUsage: completed.tokenUsage,
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
+      expect(kill.mock.calls).toEqual([['SIGTERM']]);
+    });
+
+    it.each([
+      ['headers', 'timeout'],
+      ['body', 'timeout'],
+      ['headers', 'socket error'],
+      ['body', 'socket error'],
+    ])('aborts pending %s on %s even if fetch ignores cancellation', async (stage, reason) => {
+      const pending = createDeferred<Response>();
+      const json = vi.fn(() => pending.promise.then((r) => r.json()));
+      if (stage === 'headers') {
+        mockFetchWithProxy.mockReturnValue(pending.promise);
+      } else {
+        mockFetchWithProxy.mockResolvedValue({ ok: true, json } as unknown as Response);
+      }
+      const { response } = await startWorker();
+      void ws.emit(complete);
+      await flushAsyncEvents();
+      expect(ws.readyState).toBe(WebSocket.CLOSED);
+      await vi.advanceTimersByTimeAsync(499);
+      const signal = mockFetchWithProxy.mock.calls[0][1]?.signal;
+      expect(json).toHaveBeenCalledTimes(stage === 'body' ? 1 : 0);
+      expect(signal?.aborted).toBe(false);
+      expect(kill).not.toHaveBeenCalled();
+
+      if (reason === 'timeout') {
+        await vi.advanceTimersByTimeAsync(1);
+      } else {
+        ws.onerror?.({ message: 'Lost socket' } as WebSocket.ErrorEvent);
+      }
+
+      expect(signal?.aborted).toBe(true);
+      expect(kill.mock.calls).toEqual([['SIGTERM']]);
+      const result = await response;
+      if (reason === 'timeout') {
+        expect(result.error).toBeUndefined();
+        expect(result).toMatchObject(completed);
+        expect(ws.close).toHaveBeenCalledTimes(1);
+      } else {
+        expect(result.error).toContain('Lost socket');
+      }
+      const original = structuredClone(result);
+      const sent = ws.sent();
+      const closeCount = ws.close.mock.calls.length;
+      ws.onclose?.({ code: 1006 } as WebSocket.CloseEvent);
+      if (stage === 'headers') {
+        pending.reject(new Error('Late failure'));
+      } else {
+        pending.resolve(Response.json({ counter: 99 }));
+      }
+      await vi.advanceTimersByTimeAsync(500);
+      expect(result).toEqual(original);
+      expect(ws.close).toHaveBeenCalledTimes(closeCount);
+      expect(ws.sent()).toEqual(sent);
+      expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
+      expect(kill).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['network', () => Promise.reject(new Error('Unreachable'))],
+      ['HTTP', async () => Response.json({ counter: 99 }, { status: 500 })],
+      ['JSON', async () => new Response('truncated')],
+    ] as const)('keeps completed output after a state %s failure', async (_failure, fetch) => {
+      mockFetchWithProxy.mockImplementation(fetch);
+      const { response } = await startWorker();
+      await ws.emit(complete);
+      const result = await response;
+      expect(result.error).toBeUndefined();
+      expect(result).toMatchObject(completed);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
+      expect(kill.mock.calls).toEqual([['SIGTERM']]);
+    });
+  });
+
+  it.each(['provider', 'prompt'])(
+    'reads a %s-owned instruction relative to its basePath',
+    async (owner) => {
+      const root = createTempDir();
+      const providerPath = path.join(root, 'provider');
+      const promptPath = path.join(root, 'prompt');
+      const systemInstruction = 'file://instruction.txt';
+      try {
+        fs.mkdirSync(providerPath);
+        fs.mkdirSync(promptPath);
+        fs.writeFileSync(path.join(providerPath, 'instruction.txt'), 'provider');
+        fs.writeFileSync(path.join(promptPath, 'instruction.txt'), 'prompt');
+        ws.respond(turnComplete);
+        await legacyProvider({ basePath: providerPath, systemInstruction }).callApi('Hello', {
+          prompt: {
+            raw: 'Hello',
+            label: 'Hello',
+            config: {
+              basePath: promptPath,
+              ...(owner === 'prompt' ? { systemInstruction } : {}),
+            },
+          },
+          vars: {},
+        });
+        expect(ws.sent()[0].setup.systemInstruction).toEqual({ parts: [{ text: owner }] });
+      } finally {
+        removeTempDir(root);
+      }
+    },
+  );
+
+  describe('authentication', () => {
+    const ambientKeys = { GOOGLE_API_KEY: 'ambient-google', GEMINI_API_KEY: 'ambient-gemini' };
+    const noKeys = { GOOGLE_API_KEY: undefined, GEMINI_API_KEY: undefined };
+    const scopedKeys = { GOOGLE_API_KEY: 'scoped-google', GEMINI_API_KEY: 'scoped-gemini' };
+    const credentials = '{"type":"service_account"}';
+    let restoreEnv: () => void;
+    afterEach(() => restoreEnv());
+    it.each([
+      [{ config: { apiKey: 'explicit', credentials }, env: scopedKeys }, 'explicit', ambientKeys],
+      [{ env: scopedKeys }, 'scoped-google', ambientKeys],
+      [{ env: { GEMINI_API_KEY: 'scoped-gemini' } }, 'scoped-gemini', ambientKeys],
+      [{ env: { GEMINI_API_KEY: 'scoped-gemini' } }, 'scoped-gemini', noKeys],
+      [{}, 'ambient-google', ambientKeys],
+    ] as const)(
+      'uses %j to connect with %s given ambient keys %j',
+      async (options, expected, ambient) => {
+        restoreEnv = mockProcessEnv(ambient);
+        vi.mocked(getGoogleAccessToken).mockResolvedValue('oauth');
+        ws.respond(turnComplete);
+        const provider = new GoogleLiveProvider(roboticsModel, options);
+        await provider.callApi('Hello');
+        expect(WebSocket).toHaveBeenCalledWith(
+          'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=' +
+            expected,
+        );
+        expect(getGoogleAccessToken).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      [ambientKeys, credentials],
+      [noKeys, undefined],
+    ] as const)(
+      'uses OAuth with ambient keys %j and credentials %s',
+      async (ambient, credentials) => {
+        restoreEnv = mockProcessEnv(ambient);
+        vi.mocked(getGoogleAccessToken).mockResolvedValue('oauth');
+        ws.respond(completedTranscription);
+        await new GoogleLiveProvider('gemini-3.8-live', { config: { credentials } }).callApi(
+          'Hello',
+        );
+        expect(getGoogleAccessToken).toHaveBeenCalledWith(credentials);
+        expect(WebSocket).toHaveBeenCalledWith(expect.stringContaining('?access_token=oauth'));
+      },
+    );
+
+    it.each([
+      [ambientKeys, credentials],
+      [noKeys, undefined],
+    ] as const)(
+      'fails closed when OAuth fails with ambient keys %j and credentials %s',
+      async (ambient, credentials) => {
+        restoreEnv = mockProcessEnv(ambient);
+        const provider = new GoogleLiveProvider('gemini-3.8-live', { config: { credentials } });
+        await expect(provider.callApi('Hello')).rejects.toThrow(
+          'For the Live API, set apiKey in the provider config, GOOGLE_API_KEY, or GEMINI_API_KEY.',
+        );
+        expect(WebSocket).not.toHaveBeenCalled();
+      },
+    );
+
+    it('honors a prompt API key over the configured key', async () => {
+      restoreEnv = mockProcessEnv(ambientKeys);
+      ws.respond(completedTranscription);
+      await live('gemini-3.8-live').callApi('Hello', {
+        prompt: { raw: 'Hello', label: 'Hello', config: { apiKey: 'prompt-key' } },
+        vars: {},
+      });
+      expect(WebSocket).toHaveBeenCalledWith(expect.stringContaining('?key=prompt-key'));
+    });
+  });
+
+  describe('Gemini 3.8 Live', () => {
+    const extendedModel = 'gemini-3.8-live-extended-thinking';
+
+    it.each(['gemini-3.8-live', extendedModel])(
+      'defaults %s to audio with transcription and prices mixed tokens',
+      async (modelName) => {
+        ws.respond(pricedTranscription);
+        const result = await live(modelName).callApi('Hello');
+        expect(result.output.text).toBe('Done');
+        expect(result.cost).toBeCloseTo(0.0042, 12);
+        expect(WebSocket).toHaveBeenCalledWith(
+          expect.stringContaining('generativelanguage.v1alpha.'),
+        );
+        expect(ws.sent()[0]).toMatchObject({
+          setup: {
+            model: `models/${modelName}`,
+            generationConfig: { responseModalities: ['AUDIO'] },
+            outputAudioTranscription: {},
+          },
+        });
+        expect(ws.sent()[1]).toEqual({
+          realtimeInput: { text: 'Hello' },
+        });
+        const generationConfig = ws.sent()[0].setup.generationConfig;
+        if (modelName === extendedModel) {
+          expect(generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'LOW' });
+        } else {
+          expect(generationConfig).not.toHaveProperty('thinkingConfig');
+        }
+      },
+    );
+
+    const lookup = {
+      name: 'lookup',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        $schema: 'https://json-schema.org/draft/2020-12/schema',
+        properties: { code: { type: 'string', default: 'ignored' } },
+        required: ['code'],
+      },
+    };
+    const sanitized = {
+      name: 'lookup',
+      parameters: {
+        type: 'OBJECT',
+        properties: { code: { type: 'STRING' } },
+        required: ['code'],
+      },
+    };
+
+    it.each(['gemini-3.8-live', extendedModel])(
+      'normalizes a snake-case declaration without changing the %s caller schema',
+      async (model) => {
+        const tool = { function_declarations: [structuredClone(lookup)] };
+        const original = structuredClone(tool);
+        mockImportModule.mockResolvedValueOnce({ getTools: () => tool });
+        ws.respond(completedTranscription);
+        const external = model === extendedModel;
+        await live(model, { tools: external ? 'file://tools.js:getTools' : [tool] }).callApi(
+          'Look up the code',
+        );
+        expect(ws.sent()[0].setup.tools).toEqual([
+          {
+            functionDeclarations: [
+              external ? { ...sanitized, behavior: 'NON_BLOCKING' } : sanitized,
+            ],
+          },
+        ]);
+        expect(tool).toEqual(original);
+      },
+    );
+
+    const canonical = { functionDeclarations: [{ ...lookup, behavior: 'NON_BLOCKING' }] };
+    const alias = { function_declarations: [{ name: 'lookup', behavior: 'BLOCKING' }] };
+    it.each([
+      ['gemini-3.8-live', [canonical, alias]],
+      [extendedModel, [alias, canonical]],
+    ] as const)('sends the canonical lookup once on %s', async (model, declarations) => {
+      const tools = structuredClone(declarations);
+      ws.respond(completedTranscription);
+      await live(model, { tools }).callApi('Look up the code');
+      expect(ws.sent()[0].setup.tools).toEqual([
+        { functionDeclarations: [{ ...sanitized, behavior: 'NON_BLOCKING' }] },
+      ]);
+      expect(tools).toEqual(declarations);
+    });
+
+    it.each(['gemini-3.8-live', extendedModel])(
+      'maps TEXT to audio transcription for %s on v1beta',
+      async (modelName) => {
+        provider = live(modelName, {
+          apiVersion: 'v1beta',
+          generationConfig: { responseModalities: ['TEXT'] },
+        });
+        ws.respond(completedTranscription);
+        expect((await provider.callApi('Hello')).output).toMatchObject({ text: 'Done' });
+        expect(WebSocket).toHaveBeenCalledWith(
+          expect.stringContaining('generativelanguage.v1beta.'),
+        );
+        expect(ws.sent()[0].setup.generationConfig.responseModalities).toEqual(['AUDIO']);
+      },
+    );
+
+    it('waits for IDLE after filler, reasoning, and tools', async () => {
+      const tools = [{ functionDeclarations: [{ name: 'lookup' }] }];
+      const provider = live(extendedModel, {
+        tools,
+        functionToolCallbacks: { lookup: () => ({ code: 'ORCHID' }) },
+        generationConfig: { thinkingConfig: { thinkingLevel: 'HIGH' } },
+      });
+      const { response } = await ws.start(provider, 'Look up the code');
+      expect(ws.sent()[0].setup.generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'HIGH' });
+      expect(tools[0].functionDeclarations[0]).not.toHaveProperty('behavior');
+      await ws.emit({
+        serverContent: {
+          outputTranscription: { text: 'Checking. ' },
+          turnComplete: true,
+          interactionStatus: 'IN_PROGRESS',
+        },
+        usageMetadata: usageCounts(10, 2),
+      });
+      await ws.emit({ interactionStatus: 'IN_PROGRESS' });
+      expect(ws.close).not.toHaveBeenCalled();
+      const call = { id: '1', name: 'lookup', args: {} };
+      await ws.emit({ ...toolCall(call), interactionStatus: 'IN_PROGRESS' });
+      await ws.emit({
+        serverContent: {
+          modelTurn: {
+            parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: 'AQACAA==' } }],
+          },
+          outputTranscription: { text: 'ORCHID' },
+          turnComplete: true,
+        },
+      });
+      expect(ws.close).not.toHaveBeenCalled();
+      await ws.emit({
+        serverContent: { interaction_status: 'IDLE' },
+        usageMetadata: {
+          promptTokenCount: 12,
+          responseTokenCount: 4,
+          thoughtsTokenCount: 3,
+          totalTokenCount: 19,
+        },
+      });
+      const result = await response;
+      expect(result).toMatchObject({
+        output: { text: 'Checking. ORCHID', toolCall: { functionCalls: [call] } },
+        audio: { transcript: 'Checking. ORCHID' },
+        tokenUsage: {
+          prompt: 22,
+          completion: 6,
+          total: 31,
+          numRequests: 2,
+          completionDetails: { reasoning: 3 },
+        },
+      });
+      expect(result.cost).toBeCloseTo(0.000057, 12);
+    });
+
+    it('does not send the next user input until Extended Thinking becomes idle', async () => {
+      provider = live(extendedModel);
+      const { response } = await ws.start(
+        provider,
+        JSON.stringify([
+          { role: 'user', content: 'First question' },
+          { role: 'user', content: 'Second question' },
+        ]),
+      );
+      await ws.emit({
+        serverContent: {
+          outputTranscription: { text: 'Working. ' },
+          turnComplete: true,
+          interactionStatus: 'IN_PROGRESS',
+        },
+      });
+      expect(ws.send).toHaveBeenCalledTimes(2);
+      await ws.emit({
+        serverContent: { outputTranscription: { text: 'First. ' }, turnComplete: true },
+        interaction_status: 'IDLE',
+      });
+      expect(ws.send).toHaveBeenCalledTimes(3);
+      expect(ws.sent()[2]).toEqual({
+        realtimeInput: { text: 'Second question' },
+      });
+      expect(ws.close).not.toHaveBeenCalled();
+      await ws.emit({
+        serverContent: { outputTranscription: { text: 'Second.' }, interactionStatus: 'IDLE' },
+      });
+
+      const result = await response;
+      expect(result.output).toMatchObject({ text: 'Working. First. Second.' });
+    });
+
+    it('does not truncate standard Live speech when empty or unknown frames arrive', async () => {
+      provider = live('gemini-3.8-live');
+      const { response } = await ws.start(provider, 'What is the capital of France?');
+      await ws.emit({ serverContent: { outputTranscription: { text: 'The capital of ' } } });
+      await ws.emit({});
+      await ws.emit({ futureMessage: {} });
+      expect(ws.close).not.toHaveBeenCalled();
+      await ws.emit({
+        serverContent: { outputTranscription: { text: 'France is Paris.' }, turnComplete: true },
+      });
+
+      expect((await response).output).toMatchObject({
+        text: 'The capital of France is Paris.',
+      });
+    });
+
+    it.each(['gemini-3.8-live', extendedModel])(
+      'marks finite audio boundaries for %s',
+      async (modelName) => {
+        provider = live(modelName);
+        ws.respond({
+          serverContent: {
+            outputTranscription: { text: 'Paris' },
+            turnComplete: true,
+            interactionStatus: 'IDLE',
+          },
+        });
+        const result = await provider.callApi(
+          JSON.stringify([
+            {
+              role: 'user',
+              parts: [
+                { inlineData: { mimeType: 'audio/pcm;rate=16000', data: 'AQACAA==' } },
+                { text: 'Name the city' },
+              ],
+            },
+          ]),
+        );
+        expect(result.output).toMatchObject({ text: 'Paris' });
+        const sent = ws.sent();
+        expect(sent[0].setup.realtimeInputConfig).toEqual({
+          automaticActivityDetection: { disabled: true },
+        });
+        expect(sent.slice(1)).toEqual([
+          { realtimeInput: { activityStart: {} } },
+          { realtimeInput: { audio: { mimeType: 'audio/pcm;rate=16000', data: 'AQACAA==' } } },
+          { realtimeInput: { text: 'Name the city' } },
+          { realtimeInput: { activityEnd: {} } },
+        ]);
+      },
+    );
+
+    it('waits for the standard Live answer after tool generationComplete and turnComplete', async () => {
+      provider = live('gemini-3.8-live', {
+        functionToolCallbacks: { lookup: () => ({ code: 'ORCHID' }) },
+      });
+      const { response } = await ws.start(provider, 'Look up the code');
+      await ws.emit({ toolCall: { functionCalls: [{ id: '1', name: 'lookup', args: {} }] } });
+      await ws.emit({ serverContent: { generationComplete: true } });
+      await ws.emit({ serverContent: { turnComplete: true } });
+      expect(ws.close).not.toHaveBeenCalled();
+      await ws.emit({ serverContent: { outputTranscription: { text: 'ORCHID' } } });
+      await ws.emit({ serverContent: { generationComplete: true } });
+      await ws.emit({ serverContent: { turnComplete: true } });
+
+      expect((await response).output).toMatchObject({ text: 'ORCHID' });
+    });
+
+    it('waits for a fresh IDLE after delayed tool output before advancing to the next input', async () => {
+      const result = createDeferred<{ code: string }>();
+      const callback = vi.fn(() => result.promise);
+      provider = live(extendedModel, { functionToolCallbacks: { lookup: callback } });
+      const { response } = await ws.start(
+        provider,
+        JSON.stringify([
+          { role: 'user', content: 'Look up the code' },
+          { role: 'user', content: 'Next' },
+        ]),
+      );
+      const calls = ws.emit(toolCall({ id: '1', name: 'lookup', args: {} }));
+      // These frames arrive before the callback starts and while it is still pending.
+      const early = ws.emit({ interactionStatus: 'IDLE' });
+      await flushAsyncEvents();
+      expect(callback).toHaveBeenCalledOnce();
+      const stale = ws.emit({
+        serverContent: { outputTranscription: { text: 'Checking. ' }, interaction_status: 'IDLE' },
+      });
+      await flushAsyncEvents();
+      expect(ws.close).not.toHaveBeenCalled();
+      expect(ws.sent()).toHaveLength(2);
+
+      result.resolve({ code: 'ORCHID' });
+      await Promise.all([calls, early, stale]);
+      await ws.emit({
+        serverContent: {
+          modelTurn: {
+            parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: 'AQACAA==' } }],
+          },
+          outputTranscription: { text: 'ORCHID' },
+          turnComplete: true,
+        },
+      });
+      expect(ws.sent().slice(2)).toEqual([
+        {
+          toolResponse: {
+            functionResponses: [{ id: '1', name: 'lookup', response: { code: 'ORCHID' } }],
+          },
+        },
+      ]);
+      expect(ws.close).not.toHaveBeenCalled();
+
+      await ws.emit({ interactionStatus: 'IDLE', usageMetadata: sampleUsage });
+      expect(ws.sent()[3]).toEqual({ realtimeInput: { text: 'Next' } });
+      await ws.emit({
+        serverContent: { outputTranscription: { text: ' Done' } },
+        interactionStatus: 'IDLE',
+        usageMetadata: usageCounts(12, 5),
+      });
+      const final = await response;
+      expect(final.output.text).toBe('Checking. ORCHID Done');
+      expect(final.tokenUsage).toEqual({ prompt: 112, completion: 25, total: 137, numRequests: 2 });
+      expect(Buffer.from(final.audio!.data!, 'base64').subarray(44)).toEqual(
+        Buffer.from([1, 0, 2, 0]),
+      );
+    });
+
+    it('waits for a fresh IDLE after the last response in a tool-call batch', async () => {
+      const first = createDeferred<{ code: string }>();
+      const second = createDeferred<{ code: string }>();
+      const callback = vi
+        .fn()
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise);
+      provider = live(extendedModel, { functionToolCallbacks: { lookup: callback } });
+      const { response } = await ws.start(provider, 'Look up both codes');
+      const calls = ws.emit(
+        toolCall(
+          { id: '1', name: 'lookup', args: { reservation: 'first' } },
+          { id: '2', name: 'lookup', args: { reservation: 'second' } },
+        ),
+      );
+      await flushAsyncEvents();
+      first.resolve({ code: 'ORCHID' });
+      await flushAsyncEvents();
+      expect(ws.sent()).toHaveLength(3);
+      const stale = ws.emit({ interactionStatus: 'IDLE' });
+      second.resolve({ code: 'LILY' });
+      await Promise.all([calls, stale]);
+      expect(ws.close).not.toHaveBeenCalled();
+      expect(callback).toHaveBeenCalledTimes(2);
+      expect(ws.sent().slice(2)).toEqual([
+        {
+          toolResponse: {
+            functionResponses: [{ id: '1', name: 'lookup', response: { code: 'ORCHID' } }],
+          },
+        },
+        {
+          toolResponse: {
+            functionResponses: [{ id: '2', name: 'lookup', response: { code: 'LILY' } }],
+          },
+        },
+      ]);
+      await ws.emit({
+        serverContent: { outputTranscription: { text: 'ORCHID and LILY' } },
+        interactionStatus: 'IDLE',
+      });
+      expect((await response).output.text).toBe('ORCHID and LILY');
+    });
+
+    it('completes a standard Live tool follow-up containing only binary audio', async () => {
+      const pcm = Buffer.from([1, 0, 2, 0]);
+      provider = live('gemini-3.8-live', {
+        functionToolCallbacks: { lookup: () => ({ code: 'ORCHID' }) },
+      });
+      ws.respond(
+        { toolCall: { functionCalls: [{ id: '1', name: 'lookup', args: {} }] } },
+        pcm,
+        { serverContent: { generationComplete: true } },
+        { serverContent: { turnComplete: true } },
+      );
+      const result = await provider.callApi('Look up the code');
+      expect(result.error).toBeUndefined();
+      expect(Buffer.from(result.audio!.data!, 'base64').subarray(44)).toEqual(pcm);
+    });
+
+    it.each([
+      [
+        'gemini-3.8-live',
+        { thinkingConfig: { thinkingLevel: 'LOW' as const } },
+        'gemini-3.8-live does not support thinkingConfig. Use gemini-3.8-live-extended-thinking instead.',
+      ],
+      [
+        extendedModel,
+        { thinkingConfig: { thinkingLevel: 'MINIMAL' as const } },
+        'gemini-3.8-live-extended-thinking supports thinkingLevel LOW, MEDIUM, or HIGH.',
+      ],
+      [
+        extendedModel,
+        { thinkingConfig: { thinkingBudget: 100 } },
+        'gemini-3.8-live-extended-thinking does not support thinkingBudget. Use thinkingLevel LOW, MEDIUM, or HIGH.',
+      ],
+      [
+        'gemini-3.8-live',
+        { proactivity: { proactiveAudio: false } },
+        'Gemini 3.8 Live has permanently enabled proactive audio; proactivity.proactiveAudio cannot be false.',
+      ],
+      [
+        extendedModel,
+        { enableAffectiveDialog: true },
+        'Gemini 3.8 Live does not support enableAffectiveDialog.',
+      ],
+    ])(
+      'rejects unsupported configuration for %s: %j',
+      async (modelName, generationConfig, error) => {
+        provider = new GoogleLiveProvider(modelName, {
+          config: { apiKey: 'test-api-key', generationConfig },
+        });
+        expect((await provider.callApi('Hello')).error).toBe(error);
+        expect(WebSocket).not.toHaveBeenCalled();
+      },
+    );
+
+    it('rejects blocking tools for Extended Thinking', async () => {
+      provider = live(extendedModel, {
+        tools: [{ functionDeclarations: [{ name: 'lookup', behavior: 'BLOCKING' }] }],
+      });
+      expect((await provider.callApi('Hello')).error).toContain('requires NON_BLOCKING');
+      expect(WebSocket).not.toHaveBeenCalled();
+    });
+
+    it('reports an error if the connection closes after a filler without IDLE', async () => {
+      provider = live(extendedModel);
+      const { response } = await ws.start(provider, 'Hello');
+      await ws.emit({
+        serverContent: {
+          outputTranscription: { text: 'Working' },
+          turnComplete: true,
+          interactionStatus: 'IN_PROGRESS',
+        },
+      });
+      ws.onclose?.({
+        code: 1006,
+        reason: 'Disconnected',
+        wasClean: false,
+      } as WebSocket.CloseEvent);
+
+      const result = await response;
+      expect(result.error).toContain('closed unexpectedly');
+      expect(result.output).toBeUndefined();
+    });
+  });
+});
+
+describe('GoogleLiveProvider media and tools', () => {
   const createRespondingSocket = (text?: string, complete = true) =>
     function () {
       setImmediate(() => {
@@ -290,1225 +1003,6 @@ describe('GoogleLiveProvider', () => {
     vi.useRealTimers();
     global.setTimeout = originalSetTimeout;
     vi.clearAllMocks();
-  });
-
-  it('should initialize with correct config', () => {
-    expect(provider.modelName).toBe('gemini-2.0-flash-exp');
-    expect(provider.config.generationConfig?.response_modalities?.[0]).toBe('text');
-  });
-
-  it('should return the correct id', () => {
-    expect(provider.id()).toBe('google:live:gemini-2.0-flash-exp');
-  });
-
-  it('keeps final state retrieval alive after the expected Live socket close', async () => {
-    let releaseState!: (state: { counter: number }) => void;
-    const stateResponse = new Promise<{ counter: number }>((resolve) => {
-      releaseState = resolve;
-    });
-    let signalStateRequest!: () => void;
-    const stateRequested = new Promise<void>((resolve) => {
-      signalStateRequest = resolve;
-    });
-    mockFetchWithProxy.mockImplementation(async () => {
-      signalStateRequest();
-      return { ok: true, json: () => stateResponse } as any;
-    });
-    const mockProcess = {
-      stdout: { on: vi.fn() },
-      stderr: { on: vi.fn() },
-      on: vi.fn(),
-      kill: vi.fn(),
-      killed: false,
-    };
-    vi.mocked((await import('child_process')).spawn).mockReturnValueOnce(mockProcess as any);
-    Object.defineProperty(mockWs, 'readyState', { value: WebSocket.OPEN });
-    mockWs.close.mockImplementation(() => {
-      setImmediate(() => {
-        mockWs.onclose?.({ wasClean: true, code: 1000, reason: '' } as WebSocket.CloseEvent);
-      });
-    });
-    vi.mocked(WebSocket).mockImplementation(function () {
-      setImmediate(() => {
-        mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-        simulateSetupMessage(mockWs);
-        simulateTextMessage(mockWs, 'Completed movement.');
-        simulateCompletionMessage(mockWs);
-      });
-      return mockWs;
-    });
-    const statefulProvider = new GoogleLiveProvider('gemini-robotics-er-2-streaming-preview', {
-      config: {
-        apiKey: 'test-key',
-        timeoutMs: 500,
-        functionToolStatefulApi: {
-          file: 'examples/google-live/counter_api.py',
-          url: 'http://127.0.0.1:8765/',
-        },
-      },
-    });
-    let settled = false;
-    const responsePromise = statefulProvider.callApi('Move the block.').then((response) => {
-      settled = true;
-      return response;
-    });
-
-    await stateRequested;
-    await flushAsyncEvents();
-    try {
-      expect(mockWs.close).toHaveBeenCalledTimes(1);
-      expect(settled).toBe(false);
-      expect(mockProcess.kill).not.toHaveBeenCalled();
-    } finally {
-      releaseState({ counter: 7 });
-    }
-    const response = await responsePromise;
-
-    expect(response.error).toBeUndefined();
-    expect(response.output).toMatchObject({
-      text: 'Completed movement.',
-      statefulApiState: { counter: 7 },
-    });
-    expect(mockFetchWithProxy).toHaveBeenCalledWith('http://127.0.0.1:8765/get_state', {
-      signal: expect.any(AbortSignal),
-    });
-    expect(mockProcess.kill).toHaveBeenCalledTimes(1);
-  });
-
-  describe('final state retrieval deadline', () => {
-    beforeEach(() => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    });
-
-    async function createStatefulTurn(stage: 'headers' | 'body') {
-      let resolveHeaders!: (response: Response) => void;
-      let rejectHeaders!: (error: Error) => void;
-      const headers = new Promise<Response>((resolve, reject) => {
-        resolveHeaders = resolve;
-        rejectHeaders = reject;
-      });
-      let resolveState!: (state: { counter: number }) => void;
-      let rejectState!: (error: Error) => void;
-      const state = new Promise<{ counter: number }>((resolve, reject) => {
-        resolveState = resolve;
-        rejectState = reject;
-      });
-      const json = vi.fn(() => state);
-      const httpResponse = { ok: true, json } as unknown as Response;
-      if (stage === 'body') {
-        resolveHeaders(httpResponse);
-      }
-      let requestStarted!: () => void;
-      const stateRequested = new Promise<void>((resolve) => {
-        requestStarted = resolve;
-      });
-      let signal: AbortSignal | null | undefined;
-      mockFetchWithProxy.mockImplementation((_url, options) => {
-        signal = options?.signal;
-        requestStarted();
-        // Deliberately ignore abort here: settlement must not depend on a cooperative fetch.
-        return headers;
-      });
-
-      const child = {
-        stdout: { on: vi.fn() },
-        stderr: { on: vi.fn() },
-        on: vi.fn(),
-        kill: vi.fn((_signal: string): boolean => {
-          child.killed = true;
-          return true;
-        }),
-        killed: false,
-      };
-      vi.mocked((await import('child_process')).spawn).mockReturnValueOnce(child as any);
-      let readyState: number = WebSocket.OPEN;
-      Object.defineProperty(mockWs, 'readyState', { get: () => readyState });
-      let socketClosed!: () => void;
-      const expectedClose = new Promise<void>((resolve) => {
-        socketClosed = resolve;
-      });
-      mockWs.close.mockImplementation(() => {
-        readyState = WebSocket.CLOSING;
-        setImmediate(() => {
-          readyState = WebSocket.CLOSED;
-          mockWs.onclose?.({ wasClean: true, code: 1000, reason: '' } as WebSocket.CloseEvent);
-          socketClosed();
-        });
-      });
-
-      const statefulProvider = new GoogleLiveProvider('gemini-robotics-er-2-streaming-preview', {
-        config: {
-          apiKey: 'test-key',
-          timeoutMs: 500,
-          functionToolStatefulApi: {
-            file: 'examples/google-live/counter_api.py',
-            url: 'http://127.0.0.1:8765/',
-          },
-        },
-      });
-      let settled = false;
-      const responsePromise = statefulProvider.callApi('Move the block.').then((response) => {
-        settled = true;
-        return response;
-      });
-      const emit = (message: unknown) =>
-        Promise.resolve(
-          mockWs.onmessage?.({ data: JSON.stringify(message) } as WebSocket.MessageEvent),
-        );
-      let completion: Promise<unknown> | undefined;
-      const releaseState = (counter = 7) => {
-        resolveHeaders(httpResponse);
-        resolveState({ counter });
-      };
-
-      return {
-        child,
-        json,
-        responsePromise,
-        get signal() {
-          return signal;
-        },
-        get settled() {
-          return settled;
-        },
-        async start() {
-          // Fake timers replace the suite's startup shortcut; install and advance the real delay.
-          await flushAsyncEvents();
-          await vi.advanceTimersByTimeAsync(1000);
-          await flushAsyncEvents();
-          await Promise.resolve(mockWs.onopen?.({ type: 'open' } as WebSocket.Event));
-          await emit({ setupComplete: {} });
-        },
-        async text(text: string) {
-          await emit({ serverContent: { modelTurn: { parts: [{ text }] } } });
-        },
-        async finish() {
-          await emit({
-            serverContent: { modelTurn: { parts: [{ text: 'Completed movement.' }] } },
-          });
-          await emit({
-            usageMetadata: { promptTokenCount: 2, responseTokenCount: 3, totalTokenCount: 5 },
-          });
-          // The final message handler itself waits for state; keep it available for cleanup.
-          completion = emit({ serverContent: { turnComplete: true } });
-          void completion.catch(() => {});
-          await flushAsyncEvents();
-          expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
-          expect(mockWs.close).toHaveBeenCalledTimes(1);
-          await stateRequested;
-          await expectedClose;
-          await flushAsyncEvents();
-        },
-        releaseState,
-        rejectPending() {
-          if (stage === 'headers') {
-            rejectHeaders(new Error('Late state headers failure'));
-            resolveState({ counter: 7 });
-          } else {
-            rejectState(new Error('Late state JSON failure'));
-          }
-        },
-        failHttp() {
-          resolveHeaders({ ok: false, status: 500 } as Response);
-          resolveState({ counter: 7 });
-        },
-        async drain() {
-          // Also releases the unchanged implementation after an expected-red assertion fails.
-          releaseState();
-          await completion;
-          await responsePromise;
-          await flushAsyncEvents();
-        },
-      };
-    }
-
-    it.each([
-      { stage: 'headers', late: 'success' },
-      { stage: 'headers', late: 'rejection' },
-      { stage: 'body', late: 'success' },
-      { stage: 'body', late: 'rejection' },
-    ] as const)(
-      'bounds pending $stage and ignores late $late after the state deadline',
-      async ({ stage, late }) => {
-        const turn = await createStatefulTurn(stage);
-        try {
-          await turn.start();
-          await turn.finish();
-          expect(turn.json).toHaveBeenCalledTimes(stage === 'body' ? 1 : 0);
-          expect(mockWs.close).toHaveBeenCalledTimes(1);
-
-          await vi.advanceTimersByTimeAsync(499);
-          expect(turn.settled).toBe(false);
-          expect(turn.child.kill).not.toHaveBeenCalled();
-          await vi.advanceTimersByTimeAsync(1);
-
-          expect(turn.settled).toBe(true);
-          expect(turn.signal?.aborted).toBe(true);
-          expect(turn.child.kill).toHaveBeenCalledTimes(1);
-          expect(turn.child.kill).toHaveBeenCalledWith('SIGTERM');
-          const response = await turn.responsePromise;
-          expect(response.error).toBeUndefined();
-          expect(response.output).toMatchObject({
-            text: 'Completed movement.',
-            toolCall: { functionCalls: [] },
-            statefulApiState: undefined,
-          });
-          expect(response.tokenUsage).toMatchObject({ prompt: 2, completion: 3, total: 5 });
-          const beforeLateState = JSON.stringify(response);
-          const sends = mockWs.send.mock.calls.length;
-
-          if (late === 'success') {
-            turn.releaseState(99);
-          } else {
-            turn.rejectPending();
-          }
-          await turn.drain();
-          await vi.advanceTimersByTimeAsync(1000);
-          expect(JSON.stringify(response)).toBe(beforeLateState);
-          expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
-          expect(mockWs.send).toHaveBeenCalledTimes(sends);
-          expect(mockWs.close).toHaveBeenCalledTimes(1);
-          expect(turn.child.kill).toHaveBeenCalledTimes(1);
-          expect(turn.child.kill).toHaveBeenCalledWith('SIGTERM');
-        } finally {
-          await turn.drain();
-        }
-      },
-    );
-
-    it('preserves delayed state success after close before the state deadline', async () => {
-      const turn = await createStatefulTurn('body');
-      try {
-        await turn.start();
-        await turn.finish();
-        await vi.advanceTimersByTimeAsync(250);
-        expect(turn.settled).toBe(false);
-        expect(turn.signal?.aborted).toBe(false);
-        expect(turn.child.kill).not.toHaveBeenCalled();
-
-        turn.releaseState();
-        const response = await turn.responsePromise;
-        expect(response.error).toBeUndefined();
-        expect(response.output).toMatchObject({
-          text: 'Completed movement.',
-          toolCall: { functionCalls: [] },
-          statefulApiState: { counter: 7 },
-        });
-        expect(response.tokenUsage).toMatchObject({ prompt: 2, completion: 3, total: 5 });
-        await vi.advanceTimersByTimeAsync(1000);
-        expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
-        expect(turn.child.kill).toHaveBeenCalledTimes(1);
-        expect(turn.child.kill).toHaveBeenCalledWith('SIGTERM');
-      } finally {
-        await turn.drain();
-      }
-    });
-
-    it.each(['network', 'HTTP', 'JSON'] as const)(
-      'keeps completed output after an ordinary state %s failure',
-      async (failure) => {
-        const turn = await createStatefulTurn(failure === 'JSON' ? 'body' : 'headers');
-        try {
-          await turn.start();
-          await turn.finish();
-          if (failure === 'HTTP') {
-            turn.failHttp();
-          } else {
-            turn.rejectPending();
-          }
-          const response = await turn.responsePromise;
-          expect(response.error).toBeUndefined();
-          expect(response.output).toMatchObject({
-            text: 'Completed movement.',
-            statefulApiState: undefined,
-          });
-          expect(response.tokenUsage).toMatchObject({ prompt: 2, completion: 3, total: 5 });
-          await vi.advanceTimersByTimeAsync(1000);
-          expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
-          expect(turn.child.kill).toHaveBeenCalledTimes(1);
-          expect(turn.child.kill).toHaveBeenCalledWith('SIGTERM');
-        } finally {
-          await turn.drain();
-        }
-      },
-    );
-
-    it.each([
-      { stage: 'headers', late: 'success' },
-      { stage: 'headers', late: 'rejection' },
-      { stage: 'body', late: 'success' },
-      { stage: 'body', late: 'rejection' },
-    ] as const)(
-      'cleans up a WebSocket error during pending $stage before late $late',
-      async ({ stage, late }) => {
-        const turn = await createStatefulTurn(stage);
-        try {
-          await turn.start();
-          await turn.finish();
-          mockWs.onerror?.({
-            type: 'error',
-            error: new Error('State-read socket failure'),
-            message: 'State-read socket failure',
-          } as WebSocket.ErrorEvent);
-          await flushAsyncEvents();
-
-          expect(turn.settled).toBe(true);
-          expect(turn.signal?.aborted).toBe(true);
-          expect(turn.child.kill).toHaveBeenCalledTimes(1);
-          expect(turn.child.kill).toHaveBeenCalledWith('SIGTERM');
-          const response = await turn.responsePromise;
-          expect(response.error).toContain('WebSocket error');
-          const beforeLateState = JSON.stringify(response);
-          const sends = mockWs.send.mock.calls.length;
-          mockWs.onclose?.({
-            wasClean: false,
-            code: 1006,
-            reason: 'Late close',
-          } as WebSocket.CloseEvent);
-          if (late === 'success') {
-            turn.releaseState(99);
-          } else {
-            turn.rejectPending();
-          }
-          await turn.drain();
-          await vi.advanceTimersByTimeAsync(1000);
-          expect(JSON.stringify(response)).toBe(beforeLateState);
-          expect(mockFetchWithProxy).toHaveBeenCalledTimes(1);
-          expect(mockWs.send).toHaveBeenCalledTimes(sends);
-          expect(turn.child.kill).toHaveBeenCalledTimes(1);
-          expect(turn.child.kill).toHaveBeenCalledWith('SIGTERM');
-        } finally {
-          await turn.drain();
-        }
-      },
-    );
-
-    it('starts the full state deadline only after healthy streaming finishes', async () => {
-      const turn = await createStatefulTurn('body');
-      try {
-        await turn.start();
-        for (let index = 1; index <= 3; index++) {
-          await vi.advanceTimersByTimeAsync(200);
-          await turn.text(`chunk${index} `);
-        }
-        expect(turn.settled).toBe(false);
-        expect(mockFetchWithProxy).not.toHaveBeenCalled();
-        expect(turn.child.kill).not.toHaveBeenCalled();
-        await turn.finish();
-        await vi.advanceTimersByTimeAsync(499);
-        expect(turn.settled).toBe(false);
-        expect(turn.signal?.aborted).toBe(false);
-        expect(turn.child.kill).not.toHaveBeenCalled();
-
-        turn.releaseState();
-        const response = await turn.responsePromise;
-        expect(response.error).toBeUndefined();
-        expect(response.output).toMatchObject({
-          text: 'chunk1 chunk2 chunk3 Completed movement.',
-          statefulApiState: { counter: 7 },
-        });
-        expect(turn.child.kill).toHaveBeenCalledTimes(1);
-        expect(turn.child.kill).toHaveBeenCalledWith('SIGTERM');
-      } finally {
-        await turn.drain();
-      }
-    });
-  });
-
-  it.each([
-    {
-      owner: 'provider',
-      promptConfig: (promptBasePath: string) => ({ basePath: promptBasePath }),
-      expectedInstruction: 'Provider instruction.',
-    },
-    {
-      owner: 'prompt',
-      promptConfig: (promptBasePath: string) => ({
-        basePath: promptBasePath,
-        systemInstruction: 'file://instruction.txt',
-      }),
-      expectedInstruction: 'Prompt instruction.',
-    },
-  ])(
-    'resolves $owner-owned systemInstruction against its Google Live basePath',
-    async ({ promptConfig, expectedInstruction }) => {
-      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-live-instruction-'));
-      const providerBasePath = path.join(root, 'provider');
-      const promptBasePath = path.join(root, 'prompt');
-      const globalBasePath = path.join(root, 'global');
-      fs.mkdirSync(providerBasePath);
-      fs.mkdirSync(promptBasePath);
-      fs.mkdirSync(globalBasePath);
-      fs.writeFileSync(path.join(providerBasePath, 'instruction.txt'), 'Provider instruction.');
-      fs.writeFileSync(path.join(promptBasePath, 'instruction.txt'), 'Prompt instruction.');
-      fs.writeFileSync(path.join(globalBasePath, 'instruction.txt'), 'Global instruction.');
-      const originalBasePath = cliState.basePath;
-      cliState.basePath = globalBasePath;
-      provider = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-        config: {
-          apiKey: 'test-api-key',
-          basePath: providerBasePath,
-          generationConfig: { response_modalities: ['text'] },
-          systemInstruction: 'file://instruction.txt',
-          timeoutMs: 500,
-        },
-      });
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(() => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          simulateSetupMessage(mockWs);
-          simulateTextMessage(mockWs, 'test');
-          simulateCompletionMessage(mockWs);
-        });
-        return mockWs;
-      });
-
-      try {
-        await provider.callApi('test prompt', {
-          prompt: {
-            raw: 'test prompt',
-            label: 'test',
-            config: promptConfig(promptBasePath),
-          },
-          vars: {},
-        });
-
-        const setup = JSON.parse(mockWs.send.mock.calls[0][0] as string).setup;
-        expect(setup.systemInstruction).toEqual({
-          parts: [{ text: expectedInstruction }],
-        });
-      } finally {
-        cliState.basePath = originalBasePath;
-        fs.rmSync(root, { recursive: true, force: true });
-      }
-    },
-  );
-  describe('Gemini 3.8 Live', () => {
-    const extendedModel = 'gemini-3.8-live-extended-thinking';
-    const emit = async (message: object) => {
-      await mockWs.onmessage?.({ data: JSON.stringify(message) } as WebSocket.MessageEvent);
-    };
-    const connect = (run: () => Promise<void>) => {
-      vi.mocked(WebSocket).mockImplementation(function () {
-        setImmediate(async () => {
-          mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-          await emit({ setupComplete: {} });
-          await run();
-        });
-        return mockWs;
-      });
-    };
-
-    it.each([true, false])(
-      'prefers a Gemini API key over incidental Cloud ADC (explicit=%s)',
-      async (explicit) => {
-        const restoreEnv = mockProcessEnv({ GOOGLE_API_KEY: 'env-gemini-key' });
-        try {
-          vi.mocked(getGoogleAccessToken).mockResolvedValue('cloud-only-token');
-          provider = new GoogleLiveProvider('gemini-3.8-live', {
-            config: explicit ? { apiKey: 'explicit-gemini-key' } : {},
-          });
-          connect(() =>
-            emit({ serverContent: { outputTranscription: { text: 'Hello' }, turnComplete: true } }),
-          );
-          expect((await provider.callApi('Hello')).error).toBeUndefined();
-          expect(getGoogleAccessToken).not.toHaveBeenCalled();
-          expect(WebSocket).toHaveBeenCalledWith(
-            expect.stringContaining(`?key=${explicit ? 'explicit-gemini-key' : 'env-gemini-key'}`),
-          );
-        } finally {
-          restoreEnv();
-        }
-      },
-    );
-
-    it('uses explicit OAuth credentials instead of an environment API key', async () => {
-      const restoreEnv = mockProcessEnv({ GOOGLE_API_KEY: 'env-gemini-key' });
-      const credentials = '{"type":"service_account"}';
-      try {
-        vi.mocked(getGoogleAccessToken).mockResolvedValue('gemini-oauth-token');
-        provider = new GoogleLiveProvider('gemini-3.8-live', { config: { credentials } });
-        connect(() =>
-          emit({ serverContent: { outputTranscription: { text: 'Hello' }, turnComplete: true } }),
-        );
-        expect((await provider.callApi('Hello')).error).toBeUndefined();
-        expect(getGoogleAccessToken).toHaveBeenCalledWith(credentials);
-        expect(WebSocket).toHaveBeenCalledWith(
-          expect.stringContaining('?access_token=gemini-oauth-token'),
-        );
-      } finally {
-        restoreEnv();
-      }
-    });
-
-    it('does not fall back to another identity when explicit OAuth credentials fail', async () => {
-      const restoreEnv = mockProcessEnv({ GOOGLE_API_KEY: 'env-gemini-key' });
-      try {
-        provider = new GoogleLiveProvider('gemini-3.8-live', {
-          config: { credentials: '{"type":"service_account"}' },
-        });
-        await expect(provider.callApi('Hello')).rejects.toThrow(
-          'Google authentication is not configured',
-        );
-        expect(WebSocket).not.toHaveBeenCalled();
-      } finally {
-        restoreEnv();
-      }
-    });
-
-    it('uses ADC when no API key or explicit credentials are configured', async () => {
-      const restoreEnv = mockProcessEnv({ GOOGLE_API_KEY: undefined, GEMINI_API_KEY: undefined });
-      try {
-        vi.mocked(getGoogleAccessToken).mockResolvedValue('gemini-oauth-token');
-        provider = new GoogleLiveProvider('gemini-3.8-live', {});
-        connect(() =>
-          emit({ serverContent: { outputTranscription: { text: 'Hello' }, turnComplete: true } }),
-        );
-        expect((await provider.callApi('Hello')).error).toBeUndefined();
-        expect(getGoogleAccessToken).toHaveBeenCalledWith(undefined);
-        expect(WebSocket).toHaveBeenCalledWith(
-          expect.stringContaining('?access_token=gemini-oauth-token'),
-        );
-      } finally {
-        restoreEnv();
-      }
-    });
-
-    it('honors an effective prompt API-key override', async () => {
-      provider = new GoogleLiveProvider('gemini-3.8-live', { config: { apiKey: 'base-key' } });
-      connect(() =>
-        emit({ serverContent: { outputTranscription: { text: 'Hello' }, turnComplete: true } }),
-      );
-      await provider.callApi('Hello', {
-        prompt: { raw: 'Hello', label: 'Hello', config: { apiKey: 'prompt-key' } },
-        vars: {},
-      });
-      expect(WebSocket).toHaveBeenCalledWith(expect.stringContaining('?key=prompt-key'));
-    });
-
-    it.each(['gemini-3.8-live', extendedModel])(
-      'defaults %s to audio with transcription',
-      async (modelName) => {
-        provider = new GoogleLiveProvider(modelName, { config: { apiKey: 'test-api-key' } });
-        connect(async () => {
-          await emit({
-            serverContent: {
-              outputTranscription: { text: 'Hello' },
-              turnComplete: true,
-              interactionStatus: 'IDLE',
-            },
-          });
-        });
-
-        const result = await provider.callApi('Hello');
-        expect(result.error).toBeUndefined();
-        expect(result.output).toMatchObject({ text: 'Hello' });
-        expect(WebSocket).toHaveBeenCalledWith(
-          expect.stringContaining('generativelanguage.v1alpha.'),
-        );
-        expect(JSON.parse(mockWs.send.mock.calls[0][0] as string)).toMatchObject({
-          setup: {
-            model: `models/${modelName}`,
-            generationConfig: { responseModalities: ['AUDIO'] },
-            outputAudioTranscription: {},
-          },
-        });
-        expect(JSON.parse(mockWs.send.mock.calls[1][0] as string)).toEqual({
-          realtimeInput: { text: 'Hello' },
-        });
-        const generationConfig = JSON.parse(mockWs.send.mock.calls[0][0] as string).setup
-          .generationConfig;
-        if (modelName === extendedModel) {
-          expect(generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'LOW' });
-        } else {
-          expect(generationConfig).not.toHaveProperty('thinkingConfig');
-        }
-      },
-    );
-
-    it.each([
-      ['gemini-3.8-live', false],
-      [extendedModel, false],
-      ['gemini-3.8-live', true],
-      [extendedModel, true],
-    ] as const)(
-      'sanitizes snake-case tool parameters in the %s setup frame (single external tool: %s)',
-      async (modelName, singleExternalTool) => {
-        const tools = [
-          {
-            function_declarations: [
-              {
-                name: 'lookup',
-                parameters: {
-                  type: 'object' as const,
-                  additionalProperties: false,
-                  $schema: 'https://json-schema.org/draft/2020-12/schema',
-                  properties: { code: { type: 'string' as const, default: 'ignored' } },
-                  required: ['code'],
-                },
-              },
-            ],
-          },
-        ];
-        const original = structuredClone(tools);
-        if (singleExternalTool) {
-          mockImportModule.mockResolvedValueOnce({ getTools: () => tools[0] });
-        }
-        provider = new GoogleLiveProvider(modelName, {
-          config: {
-            apiKey: 'test-api-key',
-            tools: singleExternalTool ? 'file://tools.js:getTools' : tools,
-          },
-        });
-        connect(() => emit(createCompletedTranscription()));
-        expect((await provider.callApi('Look up the code')).error).toBeUndefined();
-        const tool = JSON.parse(mockWs.send.mock.calls[0][0] as string).setup.tools[0];
-        expect(tool).not.toHaveProperty('function_declarations');
-        expect(tool.functionDeclarations[0].parameters).toEqual({
-          type: 'OBJECT',
-          properties: { code: { type: 'STRING' } },
-          required: ['code'],
-        });
-        if (modelName === extendedModel) {
-          expect(tool.functionDeclarations[0].behavior).toBe('NON_BLOCKING');
-        }
-        expect(tools).toEqual(original);
-      },
-    );
-
-    it.each([
-      ['gemini-3.8-live', true],
-      ['gemini-3.8-live', false],
-      [extendedModel, true],
-      [extendedModel, false],
-    ] as const)(
-      'deduplicates declarations across %s setup tools (canonical first: %s)',
-      async (modelName, canonicalFirst) => {
-        const canonical = {
-          name: 'lookup',
-          behavior: 'NON_BLOCKING' as const,
-          parameters: {
-            type: 'object' as const,
-            properties: { code: { type: 'string' as const } },
-            required: ['code'],
-            additionalProperties: false,
-          },
-        };
-        const camelTool = { functionDeclarations: [canonical] };
-        const snakeTool = {
-          function_declarations: [{ name: 'lookup', behavior: 'BLOCKING' as const }],
-        };
-        const tools = canonicalFirst ? [camelTool, snakeTool] : [snakeTool, camelTool];
-        const original = structuredClone(tools);
-        provider = new GoogleLiveProvider(modelName, {
-          config: { apiKey: 'test-api-key', tools },
-        });
-        connect(() => emit(createCompletedTranscription()));
-
-        expect((await provider.callApi('Look up the code')).error).toBeUndefined();
-        expect(JSON.parse(mockWs.send.mock.calls[0][0] as string).setup.tools).toEqual([
-          {
-            functionDeclarations: [
-              {
-                ...canonical,
-                parameters: {
-                  type: 'OBJECT',
-                  properties: { code: { type: 'STRING' } },
-                  required: ['code'],
-                },
-              },
-            ],
-          },
-        ]);
-        expect(tools).toEqual(original);
-      },
-    );
-
-    it.each(['gemini-3.8-live', extendedModel])(
-      'maps TEXT to audio transcription for %s on v1beta',
-      async (modelName) => {
-        provider = new GoogleLiveProvider(modelName, {
-          config: {
-            apiKey: 'test-api-key',
-            apiVersion: 'v1beta',
-            generationConfig: { responseModalities: ['TEXT'] },
-          },
-        });
-        connect(async () => {
-          await emit({
-            serverContent: { turnComplete: true, outputTranscription: { text: 'Done' } },
-            interactionStatus: 'IDLE',
-          });
-        });
-        expect((await provider.callApi('Hello')).output).toMatchObject({ text: 'Done' });
-        expect(WebSocket).toHaveBeenCalledWith(
-          expect.stringContaining('generativelanguage.v1beta.'),
-        );
-        expect(
-          JSON.parse(mockWs.send.mock.calls[0][0] as string).setup.generationConfig
-            .responseModalities,
-        ).toEqual(['AUDIO']);
-      },
-    );
-
-    it.each(['top-level', 'server-content'])(
-      'waits for %s IDLE after filler, reasoning, and tools',
-      async (location) => {
-        const callback = vi.fn().mockResolvedValue({ code: 'ORCHID' });
-        const tools = [
-          {
-            functionDeclarations: [
-              { name: 'lookup', parameters: { type: 'object' as const, properties: {} } },
-            ],
-          },
-        ];
-        provider = new GoogleLiveProvider(extendedModel, {
-          config: {
-            apiKey: 'test-api-key',
-            tools,
-            functionToolCallbacks: { lookup: callback },
-            generationConfig: { thinkingConfig: { thinkingLevel: 'HIGH' } },
-          },
-        });
-        connect(async () => {
-          await emit({
-            serverContent: {
-              outputTranscription: { text: 'Checking. ' },
-              turnComplete: true,
-              interactionStatus: 'IN_PROGRESS',
-            },
-            usageMetadata: { promptTokenCount: 10, responseTokenCount: 2, totalTokenCount: 12 },
-          });
-          expect(mockWs.close).not.toHaveBeenCalled();
-          await emit({ interactionStatus: 'IN_PROGRESS' });
-          expect(mockWs.close).not.toHaveBeenCalled();
-          await emit({
-            toolCall: { functionCalls: [{ id: 'lookup-1', name: 'lookup', args: {} }] },
-            interactionStatus: 'IN_PROGRESS',
-          });
-          expect(callback).toHaveBeenCalledWith('{}');
-          expect(JSON.parse(mockWs.send.mock.calls[2][0] as string)).toEqual({
-            toolResponse: {
-              functionResponses: [{ id: 'lookup-1', name: 'lookup', response: { code: 'ORCHID' } }],
-            },
-          });
-          await emit({
-            serverContent: {
-              modelTurn: {
-                parts: [
-                  {
-                    inlineData: {
-                      mimeType: 'audio/pcm;rate=24000',
-                      data: Buffer.from([1, 0, 2, 0]).toString('base64'),
-                    },
-                  },
-                ],
-              },
-              outputTranscription: { text: 'ORCHID' },
-              turnComplete: true,
-            },
-          });
-          expect(mockWs.close).not.toHaveBeenCalled();
-          const status =
-            location === 'top-level'
-              ? { interactionStatus: 'IDLE' }
-              : { serverContent: { interactionStatus: 'IDLE' } };
-          await emit({
-            ...status,
-            usageMetadata: {
-              promptTokenCount: 12,
-              responseTokenCount: 4,
-              thoughtsTokenCount: 3,
-              totalTokenCount: 19,
-            },
-          });
-        });
-        const result = await provider.callApi('Look up the code');
-        expect(result.error).toBeUndefined();
-        expect(result.output).toMatchObject({
-          text: 'Checking. ORCHID',
-          toolCall: { functionCalls: [{ name: 'lookup' }] },
-        });
-        expect(result.audio?.transcript).toBe('Checking. ORCHID');
-        expect(Buffer.from(result.audio!.data!, 'base64').subarray(44)).toEqual(
-          Buffer.from([1, 0, 2, 0]),
-        );
-        expect(result.tokenUsage).toMatchObject({
-          prompt: 22,
-          completion: 6,
-          total: 31,
-          numRequests: 2,
-          completionDetails: { reasoning: 3 },
-        });
-        expect(result.cost).toBeCloseTo((22 * 0.75 + 9 * 4.5) / 1e6);
-        const setup = JSON.parse(mockWs.send.mock.calls[0][0] as string).setup;
-        expect(setup.tools[0].functionDeclarations[0].behavior).toBe('NON_BLOCKING');
-        expect(setup.generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'HIGH' });
-        expect(tools[0].functionDeclarations[0]).not.toHaveProperty('behavior');
-      },
-    );
-
-    it('does not send the next user input until Extended Thinking becomes idle', async () => {
-      provider = new GoogleLiveProvider(extendedModel, { config: { apiKey: 'test-api-key' } });
-      connect(async () => {
-        await emit({
-          serverContent: {
-            outputTranscription: { text: 'Working. ' },
-            turnComplete: true,
-            interactionStatus: 'IN_PROGRESS',
-          },
-        });
-        expect(mockWs.send).toHaveBeenCalledTimes(2);
-        await emit({
-          serverContent: { outputTranscription: { text: 'First. ' }, turnComplete: true },
-          interaction_status: 'IDLE',
-        });
-        expect(mockWs.send).toHaveBeenCalledTimes(3);
-        expect(JSON.parse(mockWs.send.mock.calls[2][0] as string)).toEqual({
-          realtimeInput: { text: 'Second question' },
-        });
-        expect(mockWs.close).not.toHaveBeenCalled();
-        await emit({
-          serverContent: { outputTranscription: { text: 'Second.' }, interactionStatus: 'IDLE' },
-        });
-      });
-      const result = await provider.callApi(
-        JSON.stringify([
-          { role: 'user', content: 'First question' },
-          { role: 'user', content: 'Second question' },
-        ]),
-      );
-      expect(result.output).toMatchObject({ text: 'Working. First. Second.' });
-    });
-
-    it('does not truncate standard Live speech when empty or unknown frames arrive', async () => {
-      provider = new GoogleLiveProvider('gemini-3.8-live', { config: { apiKey: 'test-api-key' } });
-      connect(async () => {
-        await emit({ serverContent: { outputTranscription: { text: 'The capital of ' } } });
-        await emit({});
-        await emit({ futureMessage: {} });
-        expect(mockWs.close).not.toHaveBeenCalled();
-        await emit({
-          serverContent: { outputTranscription: { text: 'France is Paris.' }, turnComplete: true },
-        });
-      });
-      expect((await provider.callApi('What is the capital of France?')).output).toMatchObject({
-        text: 'The capital of France is Paris.',
-      });
-    });
-
-    it.each(['gemini-3.8-live', extendedModel])(
-      'marks finite audio boundaries for %s',
-      async (modelName) => {
-        provider = new GoogleLiveProvider(modelName, { config: { apiKey: 'test-api-key' } });
-        connect(async () => {
-          await emit({
-            serverContent: {
-              outputTranscription: { text: 'Paris' },
-              turnComplete: true,
-              interactionStatus: 'IDLE',
-            },
-          });
-        });
-        const result = await provider.callApi(
-          JSON.stringify([
-            {
-              role: 'user',
-              parts: [
-                { inlineData: { mimeType: 'audio/pcm;rate=16000', data: 'AQACAA==' } },
-                { text: 'Name the city' },
-              ],
-            },
-          ]),
-        );
-        expect(result.output).toMatchObject({ text: 'Paris' });
-        const sent = mockWs.send.mock.calls.map(([message]) => JSON.parse(message as string));
-        expect(sent[0].setup.realtimeInputConfig).toEqual({
-          automaticActivityDetection: { disabled: true },
-        });
-        expect(sent.slice(1)).toEqual([
-          { realtimeInput: { activityStart: {} } },
-          { realtimeInput: { audio: { mimeType: 'audio/pcm;rate=16000', data: 'AQACAA==' } } },
-          { realtimeInput: { text: 'Name the city' } },
-          { realtimeInput: { activityEnd: {} } },
-        ]);
-      },
-    );
-
-    it('waits for the standard Live answer after tool generationComplete and turnComplete', async () => {
-      provider = new GoogleLiveProvider('gemini-3.8-live', {
-        config: {
-          apiKey: 'test-api-key',
-          functionToolCallbacks: { lookup: () => ({ code: 'ORCHID' }) },
-        },
-      });
-      connect(async () => {
-        await emit({ toolCall: { functionCalls: [{ id: '1', name: 'lookup', args: {} }] } });
-        await emit({ serverContent: { generationComplete: true } });
-        await emit({ serverContent: { turnComplete: true } });
-        expect(mockWs.close).not.toHaveBeenCalled();
-        await emit({ serverContent: { outputTranscription: { text: 'ORCHID' } } });
-        await emit({ serverContent: { generationComplete: true } });
-        await emit({ serverContent: { turnComplete: true } });
-      });
-      expect((await provider.callApi('Look up the code')).output).toMatchObject({ text: 'ORCHID' });
-    });
-
-    it.each([false, true])(
-      'waits for a fresh IDLE and answer after a delayed tool response (multi-turn: %s)',
-      async (multiTurn) => {
-        let resolveTool!: (value: { code: string }) => void;
-        const callback = vi.fn(
-          () =>
-            new Promise<{ code: string }>((resolve) => {
-              resolveTool = resolve;
-            }),
-        );
-        let finishFrames!: () => void;
-        const framesFinished = new Promise<void>((resolve) => {
-          finishFrames = resolve;
-        });
-        let closedWhileWaiting = false;
-        let sentWhileWaiting = 0;
-        let closedAfterStaleIdle = false;
-        let sentAfterStaleIdle = 0;
-        let closedBeforeFreshIdle = false;
-        let sentBeforeFreshIdle = 0;
-        const pcm = Buffer.from([1, 0, 2, 0]);
-        provider = new GoogleLiveProvider(extendedModel, {
-          config: { apiKey: 'test-api-key', functionToolCallbacks: { lookup: callback } },
-        });
-        connect(async () => {
-          const toolFrame = emit({
-            toolCall: { functionCalls: [{ id: '1', name: 'lookup', args: {} }] },
-          });
-          // Queue one IDLE before the callback starts, then another with filler
-          // content while it is running. Neither can acknowledge the tool result.
-          const earlyIdleFrame = emit({ interactionStatus: 'IDLE' });
-          await flushAsyncEvents();
-          const idleFrame = emit({
-            serverContent: {
-              outputTranscription: { text: 'Checking. ' },
-              interaction_status: 'IDLE',
-            },
-          });
-          await flushAsyncEvents();
-          closedWhileWaiting = mockWs.close.mock.calls.length > 0;
-          sentWhileWaiting = mockWs.send.mock.calls.length;
-          resolveTool({ code: 'ORCHID' });
-          await Promise.all([toolFrame, earlyIdleFrame, idleFrame]);
-          closedAfterStaleIdle = mockWs.close.mock.calls.length > 0;
-          sentAfterStaleIdle = mockWs.send.mock.calls.length;
-          await emit({
-            serverContent: {
-              modelTurn: {
-                parts: [
-                  {
-                    inlineData: {
-                      mimeType: 'audio/pcm;rate=24000',
-                      data: pcm.toString('base64'),
-                    },
-                  },
-                ],
-              },
-              outputTranscription: { text: 'ORCHID' },
-              turnComplete: true,
-            },
-          });
-          closedBeforeFreshIdle = mockWs.close.mock.calls.length > 0;
-          sentBeforeFreshIdle = mockWs.send.mock.calls.length;
-          await emit({ interactionStatus: 'IDLE' });
-          if (multiTurn) {
-            await emit({
-              serverContent: { outputTranscription: { text: ' Done' } },
-              interactionStatus: 'IDLE',
-            });
-          }
-          finishFrames();
-        });
-        const result = await provider.callApi(
-          multiTurn
-            ? JSON.stringify([
-                { role: 'user', content: 'Look up the code' },
-                { role: 'user', content: 'Next' },
-              ])
-            : 'Look up the code',
-        );
-        await framesFinished;
-        expect(result.error).toBeUndefined();
-        expect(result.output).toMatchObject({
-          text: multiTurn ? 'Checking. ORCHID Done' : 'Checking. ORCHID',
-        });
-        expect(Buffer.from(result.audio!.data!, 'base64').subarray(44)).toEqual(pcm);
-        expect(closedWhileWaiting).toBe(false);
-        expect(sentWhileWaiting).toBe(2);
-        expect(closedAfterStaleIdle).toBe(false);
-        expect(sentAfterStaleIdle).toBe(3);
-        expect(closedBeforeFreshIdle).toBe(false);
-        expect(sentBeforeFreshIdle).toBe(3);
-        expect(JSON.parse(mockWs.send.mock.calls[2][0] as string)).toEqual({
-          toolResponse: {
-            functionResponses: [{ id: '1', name: 'lookup', response: { code: 'ORCHID' } }],
-          },
-        });
-        if (multiTurn) {
-          expect(JSON.parse(mockWs.send.mock.calls[3][0] as string)).toEqual({
-            realtimeInput: { text: 'Next' },
-          });
-        }
-      },
-    );
-
-    it('waits for a fresh IDLE after the last response in a tool-call batch', async () => {
-      let resolveFirst!: (value: { code: string }) => void;
-      let resolveSecond!: (value: { code: string }) => void;
-      const firstResult = new Promise<{ code: string }>((resolve) => {
-        resolveFirst = resolve;
-      });
-      const secondResult = new Promise<{ code: string }>((resolve) => {
-        resolveSecond = resolve;
-      });
-      const callback = vi
-        .fn()
-        .mockImplementationOnce(() => firstResult)
-        .mockImplementationOnce(() => secondResult);
-      let sentBeforeSecondResult = 0;
-      let closedAfterStaleIdle = false;
-      provider = new GoogleLiveProvider(extendedModel, {
-        config: { apiKey: 'test-api-key', functionToolCallbacks: { lookup: callback } },
-      });
-      connect(async () => {
-        const toolFrame = emit({
-          toolCall: {
-            functionCalls: [
-              { id: '1', name: 'lookup', args: { reservation: 'first' } },
-              { id: '2', name: 'lookup', args: { reservation: 'second' } },
-            ],
-          },
-        });
-        await flushAsyncEvents();
-        resolveFirst({ code: 'ORCHID' });
-        await flushAsyncEvents();
-        const staleIdle = emit({ interactionStatus: 'IDLE' });
-        sentBeforeSecondResult = mockWs.send.mock.calls.length;
-        resolveSecond({ code: 'LILY' });
-        await Promise.all([toolFrame, staleIdle]);
-        closedAfterStaleIdle = mockWs.close.mock.calls.length > 0;
-        await emit({
-          serverContent: { outputTranscription: { text: 'ORCHID and LILY' } },
-          interactionStatus: 'IDLE',
-        });
-      });
-      const result = await provider.callApi('Look up both codes');
-      expect(result.error).toBeUndefined();
-      expect(result.output).toMatchObject({ text: 'ORCHID and LILY' });
-      expect(callback).toHaveBeenCalledTimes(2);
-      expect(sentBeforeSecondResult).toBe(3);
-      expect(closedAfterStaleIdle).toBe(false);
-      expect(
-        mockWs.send.mock.calls.slice(2).map(([message]) => JSON.parse(message as string)),
-      ).toEqual([
-        {
-          toolResponse: {
-            functionResponses: [{ id: '1', name: 'lookup', response: { code: 'ORCHID' } }],
-          },
-        },
-        {
-          toolResponse: {
-            functionResponses: [{ id: '2', name: 'lookup', response: { code: 'LILY' } }],
-          },
-        },
-      ]);
-    });
-
-    it('completes a standard Live tool follow-up containing only binary audio', async () => {
-      const pcm = Buffer.from([1, 0, 2, 0]);
-      provider = new GoogleLiveProvider('gemini-3.8-live', {
-        config: {
-          apiKey: 'test-api-key',
-          timeoutMs: 500,
-          functionToolCallbacks: { lookup: () => ({ code: 'ORCHID' }) },
-        },
-      });
-      connect(async () => {
-        await emit({ toolCall: { functionCalls: [{ id: '1', name: 'lookup', args: {} }] } });
-        await mockWs.onmessage?.({ data: pcm } as WebSocket.MessageEvent);
-        await emit({ serverContent: { generationComplete: true } });
-        await emit({ serverContent: { turnComplete: true } });
-      });
-      const result = await provider.callApi('Look up the code');
-      expect(result.error).toBeUndefined();
-      expect(Buffer.from(result.audio!.data!, 'base64').subarray(44)).toEqual(pcm);
-    });
-
-    it.each([
-      [
-        'gemini-3.8-live',
-        { thinkingConfig: { thinkingLevel: 'LOW' as const } },
-        'gemini-3.8-live does not support thinkingConfig. Use gemini-3.8-live-extended-thinking instead.',
-      ],
-      [
-        extendedModel,
-        { thinkingConfig: { thinkingLevel: 'MINIMAL' as const } },
-        'gemini-3.8-live-extended-thinking supports thinkingLevel LOW, MEDIUM, or HIGH.',
-      ],
-      [
-        extendedModel,
-        { thinkingConfig: { thinkingBudget: 100 } },
-        'gemini-3.8-live-extended-thinking does not support thinkingBudget. Use thinkingLevel LOW, MEDIUM, or HIGH.',
-      ],
-      [
-        'gemini-3.8-live',
-        { proactivity: { proactiveAudio: false } },
-        'Gemini 3.8 Live has permanently enabled proactive audio; proactivity.proactiveAudio cannot be false.',
-      ],
-      [
-        extendedModel,
-        { enableAffectiveDialog: true },
-        'Gemini 3.8 Live does not support enableAffectiveDialog.',
-      ],
-    ])(
-      'rejects unsupported configuration for %s: %j',
-      async (modelName, generationConfig, error) => {
-        provider = new GoogleLiveProvider(modelName, {
-          config: { apiKey: 'test-api-key', generationConfig },
-        });
-        expect((await provider.callApi('Hello')).error).toBe(error);
-        expect(WebSocket).not.toHaveBeenCalled();
-      },
-    );
-
-    it('rejects blocking tools for Extended Thinking', async () => {
-      provider = new GoogleLiveProvider(extendedModel, {
-        config: {
-          apiKey: 'test-api-key',
-          tools: [{ functionDeclarations: [{ name: 'lookup', behavior: 'BLOCKING' }] }],
-        },
-      });
-      expect((await provider.callApi('Hello')).error).toContain('requires NON_BLOCKING');
-      expect(WebSocket).not.toHaveBeenCalled();
-    });
-
-    it('reports an error if the connection closes after a filler without IDLE', async () => {
-      provider = new GoogleLiveProvider(extendedModel, { config: { apiKey: 'test-api-key' } });
-      connect(async () => {
-        await emit({
-          serverContent: {
-            outputTranscription: { text: 'Working' },
-            turnComplete: true,
-            interactionStatus: 'IN_PROGRESS',
-          },
-        });
-        mockWs.onclose?.({
-          code: 1006,
-          reason: 'Disconnected',
-          wasClean: false,
-        } as WebSocket.CloseEvent);
-      });
-      const result = await provider.callApi('Hello');
-      expect(result.error).toContain('closed unexpectedly');
-      expect(result.output).toBeUndefined();
-    });
   });
 
   it('should send client_content for older Live models', async () => {
@@ -2068,10 +1562,10 @@ describe('GoogleLiveProvider', () => {
         },
       ]),
     );
-    await flushAsyncEvents();
-    await flushAsyncEvents();
+    await flushLegacyEvents();
+    await flushLegacyEvents();
     await vi.advanceTimersByTimeAsync(35);
-    await flushAsyncEvents();
+    await flushLegacyEvents();
     await vi.advanceTimersByTimeAsync(60);
     const response = await responsePromise;
 
@@ -2120,10 +1614,10 @@ describe('GoogleLiveProvider', () => {
         },
       ]),
     );
-    await flushAsyncEvents();
-    await flushAsyncEvents();
+    await flushLegacyEvents();
+    await flushLegacyEvents();
     await vi.advanceTimersByTimeAsync(440);
-    await flushAsyncEvents();
+    await flushLegacyEvents();
     await vi.advanceTimersByTimeAsync(250);
     const response = await responsePromise;
 
@@ -2185,10 +1679,10 @@ describe('GoogleLiveProvider', () => {
         response = result;
         return result;
       });
-    await flushAsyncEvents();
-    await flushAsyncEvents();
+    await flushLegacyEvents();
+    await flushLegacyEvents();
     await vi.advanceTimersByTimeAsync(100);
-    await flushAsyncEvents();
+    await flushLegacyEvents();
 
     expect(response?.error).toBe(
       'WebSocket request timed out after 90ms waiting for Live Translate output',
@@ -2244,8 +1738,8 @@ describe('GoogleLiveProvider', () => {
         },
       ]),
     );
-    await flushAsyncEvents();
-    await flushAsyncEvents();
+    await flushLegacyEvents();
+    await flushLegacyEvents();
     await vi.advanceTimersByTimeAsync(150);
     const response = await responsePromise;
 
@@ -2288,8 +1782,8 @@ describe('GoogleLiveProvider', () => {
         },
       ]),
     );
-    await flushAsyncEvents();
-    await flushAsyncEvents();
+    await flushLegacyEvents();
+    await flushLegacyEvents();
     await vi.advanceTimersByTimeAsync(80);
     const response = await responsePromise;
 
@@ -2347,8 +1841,8 @@ describe('GoogleLiveProvider', () => {
         },
       ]),
     );
-    await flushAsyncEvents();
-    await flushAsyncEvents();
+    await flushLegacyEvents();
+    await flushLegacyEvents();
     await vi.advanceTimersByTimeAsync(60);
     const response = await responsePromise;
     for (const timer of lowAmplitudeTimers) {
@@ -2425,7 +1919,7 @@ describe('GoogleLiveProvider', () => {
       requestSettled = true;
     });
     await secondInputSent;
-    await flushAsyncEvents();
+    await flushLegacyEvents();
 
     expect(requestSettled).toBe(false);
     releaseSecondFrame();
@@ -4044,8 +3538,8 @@ describe('GoogleLiveProvider', () => {
         { role: 'user', content: 'third prompt' },
       ]),
     );
-    await flushAsyncEvents();
-    await flushAsyncEvents();
+    await flushLegacyEvents();
+    await flushLegacyEvents();
     const emit = async (data: any) => {
       await mockWs.onmessage?.({ data: JSON.stringify(data) } as WebSocket.MessageEvent);
     };
@@ -4525,8 +4019,8 @@ describe('GoogleLiveProvider', () => {
     });
 
     const response = await provider.callApi('test prompt');
-    await flushAsyncEvents();
-    await flushAsyncEvents();
+    await flushLegacyEvents();
+    await flushLegacyEvents();
 
     expect(response.error).toContain('WebSocket connection closed unexpectedly');
     expect(lateCallback).not.toHaveBeenCalled();
@@ -4574,79 +4068,12 @@ describe('GoogleLiveProvider', () => {
       vi.mocked(WebSocket).mockImplementation(createRespondingSocket());
 
       const response = await provider.callApi('test prompt');
-      await flushAsyncEvents();
+      await flushLegacyEvents();
 
       expect(response.error).toContain('WebSocket connection closed unexpectedly');
       expect(mockFetchWithProxy).not.toHaveBeenCalled();
     } finally {
       vi.stubGlobal('Response', originalResponse);
-    }
-  });
-
-  it.each([
-    { keyName: 'GOOGLE_API_KEY', ambientKeys: false },
-    { keyName: 'GEMINI_API_KEY', ambientKeys: false },
-    { keyName: 'GOOGLE_API_KEY', ambientKeys: true },
-    { keyName: 'GEMINI_API_KEY', ambientKeys: true },
-  ])(
-    'uses provider-scoped $keyName with ambient keys=$ambientKeys for Live',
-    async ({ keyName, ambientKeys }) => {
-      const restoreEnv = mockProcessEnv({
-        GOOGLE_API_KEY: ambientKeys ? 'ambient-google-key' : undefined,
-        GEMINI_API_KEY: ambientKeys ? 'ambient-gemini-key' : undefined,
-      });
-      try {
-        vi.mocked(WebSocket).mockImplementation(function () {
-          setImmediate(() => {
-            mockWs.onopen?.({ type: 'open', target: mockWs } as WebSocket.Event);
-            simulateSetupMessage(mockWs);
-            simulateTextMessage(mockWs, 'Move forward.');
-            simulateCompletionMessage(mockWs);
-          });
-          return mockWs;
-        });
-        const scopedProvider = new GoogleLiveProvider('gemini-robotics-er-2-streaming-preview', {
-          config: { timeoutMs: 500 },
-          env: { [keyName]: 'provider-key' },
-        });
-
-        const result = await scopedProvider.callApi('Plan the next movement.');
-
-        expect(result.error).toBeUndefined();
-        expect(result.output).toMatchObject({ text: 'Move forward.' });
-        expect(vi.mocked(WebSocket).mock.calls[0][0]).toBe(
-          'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=provider-key',
-        );
-      } finally {
-        restoreEnv();
-      }
-    },
-  );
-
-  it('prefers an explicit Live API key over provider-scoped keys', () => {
-    const scopedProvider = new GoogleLiveProvider('gemini-robotics-er-2-streaming-preview', {
-      config: { apiKey: 'explicit-key' },
-      env: { GOOGLE_API_KEY: 'provider-google-key', GEMINI_API_KEY: 'provider-gemini-key' },
-    });
-
-    expect(scopedProvider.getApiKey()).toBe('explicit-key');
-  });
-
-  it('should throw an error if API key is not set', async () => {
-    const providerWithoutKey = new GoogleLiveProvider('gemini-2.0-flash-exp', {
-      config: {
-        generationConfig: createTextResponseModalities(),
-      },
-    });
-
-    const restoreEnv = mockProcessEnv({ GOOGLE_API_KEY: undefined, GEMINI_API_KEY: undefined });
-    try {
-      await expect(providerWithoutKey.callApi('test prompt')).rejects.toThrow(
-        'For the Live API, set apiKey in the provider config, GOOGLE_API_KEY, or GEMINI_API_KEY.',
-      );
-      expect(WebSocket).not.toHaveBeenCalled();
-    } finally {
-      restoreEnv();
     }
   });
 
