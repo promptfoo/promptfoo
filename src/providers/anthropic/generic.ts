@@ -406,11 +406,11 @@ export class AnthropicGenericProvider implements ApiProvider {
    * runs inside the SDK's span when it records one, otherwise inside promptfoo's.
    */
   protected traceRequestOptions(
-    span?: Span,
-    traced = false,
+    span: Span,
+    traced: boolean,
   ): Pick<Anthropic.RequestOptions, 'middleware'> {
     const inject = this.propagateTrace && (this.anthropic.openTelemetry?.traces.enabled || traced);
-    if (!inject && !span?.isRecording()) {
+    if (!inject && !span.isRecording()) {
       return {};
     }
     return {
@@ -425,7 +425,7 @@ export class AnthropicGenericProvider implements ApiProvider {
           const response = await next(request);
           const requestId = response.headers.get('request-id');
           if (requestId) {
-            span?.setAttribute('anthropic.request.id', requestId);
+            span.setAttribute('anthropic.request.id', requestId);
           }
           return response;
         },

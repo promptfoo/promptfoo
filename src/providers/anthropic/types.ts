@@ -110,10 +110,7 @@ export interface AnthropicMessageOptions extends AnthropicBaseOptions {
 }
 
 export interface AnthropicCompletionOptions
-  extends Pick<
-    AnthropicBaseOptions,
-    'apiKey' | 'apiKeyEnvar' | 'apiBaseUrl' | 'headers' | 'openTelemetry'
-  > {
+  extends Pick<AnthropicBaseOptions, 'apiKey' | 'apiKeyEnvar' | 'apiBaseUrl' | 'headers'> {
   max_tokens_to_sample?: number;
   temperature?: number;
   top_p?: number;
