@@ -1,70 +1,85 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { runPython } from '../../src/python/pythonUtils';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
+import { afterEach, expect, it, vi } from 'vitest';
+import cliState from '../../src/cliState';
+import logger from '../../src/logger';
 import { runPythonCode } from '../../src/python/wrapper';
-import {
-  createSecureTempDirectory,
-  removeSecureTempDirectory,
-  writeSecureTempFile,
-} from '../../src/util/secureTempFiles';
 import { mockProcessEnv } from '../util/utils';
 
-vi.mock('../../src/util/secureTempFiles', () => ({
-  createSecureTempDirectory: vi.fn(),
-  removeSecureTempDirectory: vi.fn(),
-  writeSecureTempFile: vi.fn(),
-}));
-vi.mock('../../src/python/pythonUtils', () => ({ runPython: vi.fn() }));
-describe('wrapper', () => {
-  let restoreEnv: () => void;
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
-  beforeAll(() => {
-    restoreEnv = mockProcessEnv({ PROMPTFOO_PYTHON: undefined });
-  });
+it.each(['success', 'failure'])(
+  'runs the supplied function once and removes its private files after %s',
+  async (outcome) => {
+    const debug = vi.spyOn(logger, 'debug');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'inline-python-test-'));
+    const record = path.join(directory, 'calls.jsonl');
+    const code = `
+import json
+import os
+import sys
 
-  afterAll(() => {
-    restoreEnv();
-  });
+def render(product, record, outcome):
+    files = [__file__, *sys.argv[-2:]]
+    with open(record, "a", encoding="utf-8") as calls:
+        print(json.dumps(files), file=calls)
+    if os.name != "nt":
+        for file in files:
+            assert os.stat(file).st_mode & 0o777 == 0o600
+            assert os.stat(os.path.dirname(file)).st_mode & 0o777 == 0o700
+    if outcome == "failure":
+        raise ValueError("inline function failed")
+    return product.replace("input", "result")
+`;
+    try {
+      const result = runPythonCode(code, 'render', ['Product® secret-input', record, outcome]);
+      if (outcome === 'success') {
+        await expect(result).resolves.toBe('Product® secret-result');
+      } else {
+        await expect(result).rejects.toThrow('inline function failed');
+      }
+      expect(JSON.stringify(debug.mock.calls)).not.toMatch(/secret-input|secret-result/);
+      const calls = fs.readFileSync(record, 'utf8').trim().split(/\r?\n/);
+      expect(calls).toHaveLength(1);
+      const files = JSON.parse(calls[0]);
+      expect(files).toHaveLength(3);
+      for (const file of files) {
+        expect(fs.existsSync(path.dirname(file))).toBe(false);
+      }
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(createSecureTempDirectory).mockResolvedValue('/tmp/promptfoo-python-code-test');
-    vi.mocked(removeSecureTempDirectory).mockResolvedValue(undefined);
-    vi.mocked(writeSecureTempFile).mockImplementation(
-      async (directory: string, filename: string) => `${directory}/${filename}`,
+it('passes a scoped environment variable to the child and routes its stderr by severity', async () => {
+  const restore = mockProcessEnv({ PROMPTFOO_REVIEW_ENV_PROBE: 'host' });
+  const info = vi.spyOn(logger, 'info');
+  const warn = vi.spyOn(logger, 'warn');
+  const error = vi.spyOn(logger, 'error');
+  const code = `
+import os
+import sys
+
+def report():
+    print("INFO: loaded", file=sys.stderr)
+    print("WARNING: slow", file=sys.stderr, end="")
+    return os.environ["PROMPTFOO_REVIEW_ENV_PROBE"]
+`;
+  try {
+    const result = await cliState.withEnvFileOverrides({ PROMPTFOO_REVIEW_ENV_PROBE: 'file' }, () =>
+      runPythonCode(code, 'report', []),
     );
-  });
-  describe('runPythonCode', () => {
-    it('should clean up the temporary files after execution', async () => {
-      const mockRunPython = vi.fn().mockResolvedValue('cleanup test');
-      vi.mocked(runPython).mockImplementation(mockRunPython);
-      await runPythonCode('print("cleanup test")', 'main', []);
-      expect(createSecureTempDirectory).toHaveBeenCalledWith('promptfoo-python-code-');
-      expect(writeSecureTempFile).toHaveBeenCalledWith(
-        '/tmp/promptfoo-python-code-test',
-        'script.py',
-        'print("cleanup test")',
-      );
-      expect(mockRunPython).toHaveBeenCalledTimes(1);
-      expect(mockRunPython).toHaveBeenCalledWith(
-        '/tmp/promptfoo-python-code-test/script.py',
-        'main',
-        [],
-      );
-      expect(removeSecureTempDirectory).toHaveBeenCalledWith('/tmp/promptfoo-python-code-test');
-    });
-    it('should execute Python code from a string and read the output file', async () => {
-      const mockOutput = { type: 'final_result', data: 'execution result' };
-      const mockRunPython = vi.mocked(runPython);
-      mockRunPython.mockResolvedValue(mockOutput.data);
-      const code = 'print("Hello, world!")';
-      const result = await runPythonCode(code, 'main', []);
-      expect(result).toBe('execution result');
-      expect(mockRunPython).toHaveBeenCalledWith(expect.stringContaining('.py'), 'main', []);
-      expect(writeSecureTempFile).toHaveBeenCalledWith(
-        '/tmp/promptfoo-python-code-test',
-        'script.py',
-        code,
-      );
-    });
-  });
+    expect(result).toBe('file');
+    expect(process.env.PROMPTFOO_REVIEW_ENV_PROBE).toBe('host');
+    expect(info).toHaveBeenCalledWith('INFO: loaded');
+    expect(warn).toHaveBeenCalledWith('WARNING: slow');
+    expect(error).not.toHaveBeenCalled();
+  } finally {
+    restore();
+  }
 });
