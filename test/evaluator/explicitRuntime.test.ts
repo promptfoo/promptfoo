@@ -8,6 +8,7 @@ import { expect, it } from 'vitest';
 it('runs explicit runtimes in a fresh process without Node fallback or migrations', () => {
   const configDir = mkdtempSync(path.join(os.tmpdir(), 'promptfoo-explicit-runtime-'));
   try {
+    const startedAt = performance.now();
     const result = spawnSync(
       process.execPath,
       ['--import', 'tsx', 'test/fixtures/evaluator/explicitRuntime.ts'],
@@ -24,10 +25,43 @@ it('runs explicit runtimes in a fresh process without Node fallback or migration
         },
       },
     );
-    expect(result.error).toBeUndefined();
-    expect(result.status, result.stderr || result.stdout).toBe(0);
-    expect(result.stdout).toContain('"standalone":true');
-    expect(result.stdout).toContain('"databaseFiles":0');
+    const stdout = result.stdout ?? '';
+    const stderr = result.stderr ?? '';
+    const errorCode = result.error && 'code' in result.error ? result.error.code : undefined;
+    // Only fixed fixture markers and numeric counters enter failure messages.
+    // Other child output may contain inherited configuration or provider details.
+    const phases = stderr
+      .split(/\r?\n/)
+      .filter((line) =>
+        /^\[explicit-runtime\] (fixture-start|imports-start|imports-complete|evaluations-start|evaluations-complete|resolver-complete|assertions-complete|before-exit|exit) elapsedMs=\d+ timers=\d+ network=\d+ other=\d+$/.test(
+          line,
+        ),
+      )
+      .slice(-12);
+    const diagnostics = JSON.stringify({
+      elapsedMs: Math.round(performance.now() - startedAt),
+      error: result.error
+        ? {
+            name: result.error.name,
+            code:
+              typeof errorCode === 'string' && /^[A-Z0-9_]{1,40}$/.test(errorCode)
+                ? errorCode
+                : null,
+          }
+        : null,
+      status: result.status,
+      signal: result.signal,
+      stdout: {
+        bytes: Buffer.byteLength(stdout),
+        standalone: stdout.includes('"standalone":true'),
+        databaseFilesZero: stdout.includes('"databaseFiles":0'),
+      },
+      stderr: { bytes: Buffer.byteLength(stderr), phases },
+    });
+    expect(result.error, diagnostics).toBeUndefined();
+    expect(result.status, diagnostics).toBe(0);
+    expect(stdout.includes('"standalone":true'), diagnostics).toBe(true);
+    expect(stdout.includes('"databaseFiles":0'), diagnostics).toBe(true);
   } finally {
     rmSync(configDir, { recursive: true, force: true });
   }

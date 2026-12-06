@@ -1,0 +1,449 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import { createRequire, Module } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+
+const helperUrl = pathToFileURL(
+  path.resolve(__dirname, '../fixtures/package-artifact/migrationDiagnostics.mjs'),
+).href;
+const loadHelper = () => import(helperUrl);
+let diagnostics: Awaited<ReturnType<typeof loadHelper>>;
+const directories: string[] = [];
+const cacheEntries: string[] = [];
+const requireFixture = createRequire(import.meta.url);
+
+beforeAll(async () => {
+  diagnostics = await loadHelper();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const entry of cacheEntries.splice(0)) {
+    delete requireFixture.cache[entry];
+  }
+  for (const directory of directories.splice(0)) {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+function temporary() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'migration-diagnostic-test-'));
+  directories.push(root);
+  return fs.realpathSync(root);
+}
+
+function writePackage(root: string, name: string, version: string) {
+  const directory = path.join(root, 'node_modules', name);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(
+    path.join(directory, 'package.json'),
+    JSON.stringify({
+      name,
+      version,
+      main: 'index.cjs',
+      privateMetadata: 'manifest-secret-canary',
+    }),
+  );
+  const entry = path.join(directory, 'index.cjs');
+  fs.writeFileSync(entry, 'module.exports = {};');
+  return { directory, entry };
+}
+
+const request = {
+  pid: 42,
+  startedAt: '2026-12-04T15:52:36.000Z',
+  finishedAt: '2026-12-04T15:52:39.000Z',
+  executable: 'C:\\Node\\node.exe',
+};
+const event = {
+  time: '2026-12-04T15:52:38.000Z',
+  ProcessId: '0x2a',
+  AppPath: 'C:\\Node\\node.exe',
+  AppName: 'node.exe',
+  AppVersion: '22.22.2.0',
+  ModuleName: 'native.node',
+  ModuleVersion: '0.5.29.0',
+  ExceptionCode: 'c0000005',
+  FaultingOffset: '0000ab12',
+  ModulePath: 'C:\\private-user\\secret-directory\\native.node',
+  Message: 'event-secret-canary',
+  Environment: 'key-secret-canary',
+};
+
+describe('installed migration diagnostics', () => {
+  it('records only correlated Windows crash metadata and rejects unrelated or malformed events', () => {
+    const result = diagnostics.selectCrashEvents(
+      [
+        { ...event, ProcessId: '43' },
+        { ...event, time: '2026-12-04T15:52:35.999Z' },
+        { ...event, time: '2026-12-04T15:52:40.001Z' },
+        { ...event, time: 'invalid' },
+        { ...event, AppPath: 'C:\\Other\\node.exe' },
+        event,
+      ],
+      request,
+    );
+    expect(result).toEqual([
+      {
+        time: event.time,
+        processId: 42,
+        application: 'node.exe',
+        applicationVersion: '22.22.2.0',
+        module: 'native.node',
+        moduleVersion: '0.5.29.0',
+        exceptionCode: 'c0000005',
+        faultOffset: '0000ab12',
+      },
+    ]);
+    expect(JSON.stringify(result)).not.toMatch(
+      /secret|private-user|ModulePath|Environment|Message/,
+    );
+    expect(diagnostics.selectCrashEvents([event], { ...request, pid: undefined })).toEqual([]);
+    expect(diagnostics.selectCrashEvents([event], { ...request, finishedAt: 'invalid' })).toEqual(
+      [],
+    );
+    const unsafeModule = diagnostics.selectCrashEvents(
+      [{ ...event, ModuleName: 'secret\nforged log' }],
+      request,
+    );
+    expect(unsafeModule[0].module).toBeUndefined();
+    const nativeEvent = diagnostics.selectCrashEvents(
+      [{ ...event, ModulePath: 'C:\\consumer\\node_modules\\@libsql\\win32-x64-msvc\\index.node' }],
+      { ...request, consumerRoot: 'C:\\consumer' },
+    );
+    expect(nativeEvent[0].modulePath).toBe('node_modules/@libsql/win32-x64-msvc/index.node');
+    const outsideEvent = diagnostics.selectCrashEvents([event], {
+      ...request,
+      consumerRoot: 'C:\\consumer',
+    });
+    expect(outsideEvent[0]).not.toHaveProperty('modulePath');
+    for (const ModulePath of [
+      'node_modules\\binding.node',
+      'C:node_modules\\binding.node',
+      'C:\\consumer\\..\\private\\binding.node',
+      'C:\\consumer\\node_modules\\forged\nline.node',
+    ]) {
+      const rejected = diagnostics.selectCrashEvents([{ ...event, ModulePath }], {
+        ...request,
+        consumerRoot: 'C:\\consumer',
+      });
+      expect(rejected[0]).not.toHaveProperty('modulePath');
+    }
+  });
+
+  it('bounds the direct Windows query and sends request data separately from its fixed command', () => {
+    const execute = vi.fn(() => JSON.stringify({ status: 'queried', events: [event] }));
+    const result = diagnostics.collectCrashEvents(request, {
+      platform: 'win32',
+      systemRoot: 'C:\\Windows',
+      execute,
+    });
+    expect(result.status).toBe('matched');
+    const [executable, args, options] = execute.mock.calls[0] as unknown as [
+      string,
+      string[],
+      { input: string; timeout: number; maxBuffer: number },
+    ];
+    expect(executable).toBe('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+    expect(args.slice(0, 4)).toEqual([
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-EncodedCommand',
+    ]);
+    const command = Buffer.from(args[4], 'base64').toString('utf16le');
+    expect(command).toContain(
+      'Get-WinEvent -LogName Application -FilterXPath $filter -MaxEvents 20',
+    );
+    expect(command).toContain("Provider[@Name='Application Error'] and EventID=1000");
+    expect(command).toContain("TimeCreated[@SystemTime >= '$start' and @SystemTime <= '$finish']");
+    expect(command).not.toContain(request.executable);
+    expect(JSON.parse(options.input)).toEqual(request);
+    expect(options.timeout).toBe(10_000);
+    expect(options.maxBuffer).toBe(64 * 1024);
+    expect(options).toHaveProperty('stdio', ['pipe', 'pipe', 'pipe']);
+    expect(options).not.toHaveProperty('shell');
+    expect(
+      diagnostics.collectCrashEvents(
+        { ...request, pid: -1 },
+        { platform: 'win32', systemRoot: 'C:\\Windows', execute },
+      ),
+    ).toEqual({ status: 'unavailable', reason: 'CHILD_IDENTITY' });
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['no-event', { status: 'queried', events: [] }, 'no-match'],
+    ['unrelated', { status: 'queried', events: [{ ...event, ProcessId: '99' }] }, 'no-match'],
+    ['query-denied', { status: 'unavailable', reason: 'secret-canary' }, 'unavailable'],
+  ])('keeps %s distinct from a matched native crash', (_name, response, expected) => {
+    const result = diagnostics.collectCrashEvents(request, {
+      platform: 'win32',
+      systemRoot: 'C:\\Windows',
+      execute: () => JSON.stringify(response),
+    });
+    expect(result.status).toBe(expected);
+    expect(JSON.stringify(result)).not.toContain('secret-canary');
+  });
+
+  it('preserves a bounded explicit query failure without exposing utility stderr', () => {
+    const result = diagnostics.collectCrashEvents(request, {
+      platform: 'win32',
+      systemRoot: 'C:\\Windows',
+      execute: () => {
+        throw Object.assign(new Error('secret utility stderr'), {
+          code: 'ETIMEDOUT',
+          stderr: 'secret environment',
+        });
+      },
+    });
+    expect(result).toEqual({ status: 'unavailable', reason: 'ETIMEDOUT' });
+  });
+
+  it('uses only the remaining fixture budget and refuses an exhausted or unbounded query', () => {
+    const execute = vi.fn(() => JSON.stringify({ status: 'queried', events: [] }));
+    const options = { platform: 'win32', systemRoot: 'C:\\Windows', execute };
+    expect(diagnostics.collectCrashEvents(request, { ...options, timeoutMs: 1234 })).toEqual({
+      status: 'no-match',
+      events: [],
+    });
+    expect(execute).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(Array),
+      expect.objectContaining({ timeout: 1234 }),
+    );
+    for (const timeoutMs of [0, -1, Number.NaN, Infinity, 10_001]) {
+      expect(diagnostics.collectCrashEvents(request, { ...options, timeoutMs })).toEqual({
+        status: 'unavailable',
+        reason: 'BUDGET_EXHAUSTED',
+      });
+    }
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it('does not forward a real failed reader stderr outside the allowlisted result', () => {
+    // Drain the supplied request before exiting so a broken stdin pipe cannot
+    // replace the intentional exit status on platforms with different pipe timing.
+    const failedReader = `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  process.stderr.write('reader-secret-canary', () => {
+    process.exitCode = 1;
+  });
+});
+`;
+    const run = (omitExplicitPipes: boolean) =>
+      spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `
+import { execFileSync } from 'node:child_process';
+const { collectCrashEvents } = await import(${JSON.stringify(helperUrl)});
+const result = collectCrashEvents(${JSON.stringify(request)}, {
+  platform: 'win32', systemRoot: 'C:\\\\Windows',
+  execute: (_file, _args, options) => execFileSync(process.execPath,
+    ['-e', ${JSON.stringify(failedReader)}],
+    ${omitExplicitPipes ? '{ ...options, stdio: undefined }' : 'options'}),
+});
+console.log(JSON.stringify(result));
+`,
+        ],
+        { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+    const result = run(false);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ status: 'unavailable', reason: 'UNAVAILABLE' });
+    expect(result.stderr).not.toContain('reader-secret-canary');
+    const priorBehavior = run(true);
+    expect(priorBehavior.status).toBe(0);
+    expect(priorBehavior.stderr).toContain('reader-secret-canary');
+  });
+
+  it('resolves nested installed versions and hashes only native entries inside the consumer', () => {
+    const root = temporary();
+    const promptfoo = writePackage(root, 'promptfoo', '0.127.0');
+    const client = writePackage(promptfoo.directory, '@libsql/client', '0.18.0');
+    fs.mkdirSync(path.join(client.directory, 'lib-cjs'));
+    fs.writeFileSync(path.join(client.directory, 'lib-cjs', 'package.json'), '{"type":"commonjs"}');
+    fs.writeFileSync(path.join(client.directory, 'lib-cjs', 'node.cjs'), 'module.exports = {};');
+    fs.writeFileSync(
+      path.join(client.directory, 'package.json'),
+      JSON.stringify({
+        name: '@libsql/client',
+        version: '0.18.0',
+        main: './lib-cjs/node.cjs',
+      }),
+    );
+    const drizzle = writePackage(promptfoo.directory, 'drizzle-orm', '0.45.4');
+    fs.writeFileSync(path.join(drizzle.directory, 'libsql.js'), 'module.exports = {};');
+    // Drizzle's actual export-heavy manifest exceeds 170 KiB.
+    fs.writeFileSync(
+      path.join(drizzle.directory, 'package.json'),
+      JSON.stringify({
+        name: 'drizzle-orm',
+        version: '0.45.4',
+        exportMetadata: 'x'.repeat(180_000),
+      }),
+    );
+    writePackage(root, 'libsql', '0.5.1');
+    const native = writePackage(client.directory, 'libsql', '0.5.29');
+    const nativeFile = path.join(native.directory, 'binding.node');
+    const bytes = Buffer.from('synthetic native bytes for hash verification');
+    fs.writeFileSync(nativeFile, bytes);
+    requireFixture.cache[nativeFile] = new Module(nativeFile);
+    cacheEntries.push(nativeFile);
+    const outside = path.join(temporary(), 'outside.node');
+    fs.writeFileSync(outside, 'outside-secret-canary');
+    requireFixture.cache[outside] = new Module(outside);
+    cacheEntries.push(outside);
+    const journal = diagnostics.createMigrationJournal(root);
+    diagnostics.recordMigrationProvenance(journal, root, promptfoo.entry);
+    const content = fs.readFileSync(journal, 'utf8');
+    const record = JSON.parse(content);
+    expect(record.packages).toContainEqual(
+      expect.objectContaining({
+        specifier: '@libsql/client',
+        name: '@libsql/client',
+        version: '0.18.0',
+      }),
+    );
+    expect(record.packages).toContainEqual(
+      expect.objectContaining({
+        specifier: 'drizzle-orm/libsql',
+        name: 'drizzle-orm',
+        version: '0.45.4',
+      }),
+    );
+    expect(record.packages).toContainEqual(
+      expect.objectContaining({ specifier: 'libsql', version: '0.5.29' }),
+    );
+    expect(record.loadedNatives).toContainEqual({
+      path: path.relative(root, nativeFile).split(path.sep).join('/'),
+      name: 'libsql',
+      version: '0.5.29',
+      bytes: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+    });
+    expect(record.loadedNatives).toContainEqual({ unavailable: 'OUTSIDE_CONSUMER' });
+    expect(content).not.toContain(root);
+    expect(content).not.toContain(outside);
+    expect(content).not.toContain('secret-canary');
+  });
+
+  it('bounds journals, replays failure evidence and removes only its owned diagnostic directory', () => {
+    const root = temporary();
+    const journal = diagnostics.createMigrationJournal(root);
+    const sibling = path.join(root, 'preserve.txt');
+    fs.writeFileSync(sibling, 'preserve');
+    const output: string[] = [];
+    vi.spyOn(fs, 'writeSync').mockImplementation((_fd, message) => {
+      output.push(String(message));
+      return String(message).length;
+    });
+    diagnostics.recordMigrationPhase(journal, 'seed-start');
+    diagnostics.recordMigrationFailure(
+      journal,
+      { status: 7, pid: 42, message: 'secret error payload', stderr: 'secret stderr' },
+      request.startedAt,
+    );
+    for (let index = 0; index < 1000; index++) {
+      diagnostics.recordMigrationPhase(journal, 'seed-closed');
+    }
+    expect(fs.statSync(journal).size).toBeLessThanOrEqual(64 * 1024);
+    diagnostics.replayMigrationJournal(journal);
+    expect(output.join('')).toContain('"kind":"child-failure"');
+    expect(output.join('')).toContain('"statusHex":"0x00000007"');
+    expect(output.join('')).toContain('journal limit reached');
+    expect(output.join('')).not.toContain('secret');
+    expect(fs.existsSync(path.dirname(journal))).toBe(false);
+    expect(fs.readFileSync(sibling, 'utf8')).toBe('preserve');
+  });
+
+  it('does not throw from diagnostic filesystem or closed-pipe failures', () => {
+    const journal = path.join(temporary(), 'absent', 'events.jsonl');
+    vi.spyOn(fs, 'writeSync').mockImplementation(() => {
+      throw new Error('closed diagnostic pipe');
+    });
+    expect(() =>
+      diagnostics.recordMigrationFailure(journal, { status: 7 }, request.startedAt),
+    ).not.toThrow();
+    expect(() => diagnostics.replayMigrationJournal(journal)).not.toThrow();
+  });
+
+  it('persists native exit identity before optional event lookup and queries only during outer replay', () => {
+    const journal = diagnostics.createMigrationJournal(temporary());
+    diagnostics.recordMigrationFailure(journal, { status: 0xc0000005, pid: 42 }, request.startedAt);
+    const persisted = JSON.parse(fs.readFileSync(journal, 'utf8'));
+    expect(persisted).toMatchObject({
+      kind: 'child-failure',
+      childPid: 42,
+      statusHex: '0xc0000005',
+    });
+    const output: string[] = [];
+    vi.spyOn(fs, 'writeSync').mockImplementation((_fd, message) => {
+      output.push(String(message));
+      return String(message).length;
+    });
+    const readCrashEvents = vi.fn(() => {
+      expect(output.join('')).toContain('"statusHex":"0xc0000005"');
+      throw Object.assign(new Error('private event-reader failure'), { code: 'ETIMEDOUT' });
+    });
+    expect(() => diagnostics.replayMigrationJournal(journal, { readCrashEvents })).not.toThrow();
+    expect(readCrashEvents).toHaveBeenCalledOnce();
+    expect(output.join('')).toContain('"reason":"ETIMEDOUT"');
+    expect(output.join('')).not.toContain('private event-reader failure');
+  });
+
+  it('preserves late native failures without spending the remaining harness cleanup budget', () => {
+    const output: string[] = [];
+    vi.spyOn(fs, 'writeSync').mockImplementation((_fd, message) => {
+      output.push(String(message));
+      return String(message).length;
+    });
+    const readCrashEvents = vi.fn(() => ({ status: 'no-match', events: [] }));
+    for (const remainingMs of [0, -100, Number.NaN, Infinity]) {
+      const journal = diagnostics.createMigrationJournal(temporary());
+      // execFileSync can report the Windows exception as a signed 32-bit value.
+      diagnostics.recordMigrationFailure(
+        journal,
+        { status: -1073741819, pid: 42 },
+        request.startedAt,
+      );
+      diagnostics.replayMigrationJournal(journal, { readCrashEvents, remainingMs });
+      expect(fs.existsSync(path.dirname(journal))).toBe(false);
+    }
+    expect(readCrashEvents).not.toHaveBeenCalled();
+    expect(output.join('')).toContain('"statusHex":"0xc0000005"');
+    expect(output.join('')).toContain('"reason":"BUDGET_EXHAUSTED"');
+    expect(output.join('')).not.toContain('"status":"no-match"');
+
+    const journal = diagnostics.createMigrationJournal(temporary());
+    diagnostics.recordMigrationFailure(journal, { status: 0xc0000005, pid: 42 }, request.startedAt);
+    diagnostics.replayMigrationJournal(journal, { readCrashEvents, remainingMs: 1234.5 });
+    expect(readCrashEvents).toHaveBeenCalledWith(expect.objectContaining({ pid: 42 }), {
+      timeoutMs: 1234,
+    });
+  });
+
+  it.runIf(process.platform === 'win32')(
+    'can query the hosted Windows Application log without requesting a dump',
+    () => {
+      const finishedAt = new Date().toISOString();
+      const result = diagnostics.collectCrashEvents({
+        pid: process.pid,
+        startedAt: new Date(Date.now() - 1000).toISOString(),
+        finishedAt,
+        executable: process.execPath,
+      });
+      expect(result, JSON.stringify(result)).toMatchObject({ status: 'no-match', events: [] });
+    },
+  );
+});
+
+import { spawnSync } from 'node:child_process';
