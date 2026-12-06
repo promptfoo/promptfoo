@@ -37,8 +37,8 @@ import {
   clampMaxTokensForThinkingBudget,
   claudeThinkingConsumesTokens,
   getClaudeModelWarningName,
+  getClaudeRefusalMetadata,
   getFileReferences,
-  getRefusalDetails,
   getTokenUsage,
   isAlwaysOnAdaptiveThinkingClaudeModel,
   isBetweenToolsLowestThinkingClaudeModel,
@@ -853,7 +853,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
    * the `cached` marker is set. Keeping one builder is what stops the two paths drifting —
    * they have diverged before, which is why the cached-refusal regression test exists.
    */
-  private buildMessageResponse(
+  protected buildMessageResponse(
     message: CachedAnthropicMessage,
     config: AnthropicMessageOptions,
     processedOutputFormat: { type?: string } | undefined,
@@ -861,7 +861,8 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
   ): ProviderResponse {
     const finishReason = normalizeFinishReason(message.stop_reason);
     let output = outputFromMessage(message, config.showThinking ?? true);
-    const isStructuredOutput = processedOutputFormat?.type === 'json_schema';
+    const refusal = getClaudeRefusalMetadata(message);
+    const isStructuredOutput = processedOutputFormat?.type === 'json_schema' && !refusal;
     const fileReferences = message.fileReferences ?? message.content.flatMap(getFileReferences);
 
     if (isStructuredOutput) {
@@ -884,9 +885,8 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       }
     }
 
-    const refusalDetails = getRefusalDetails(message);
-    if (refusalDetails && !cached) {
-      logger.warn(refusalDetails);
+    if (refusal && !cached) {
+      logger.warn(refusal.guardrails.reason);
     }
 
     return {
@@ -894,7 +894,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       ...(fileReferences.length > 0 && { metadata: { fileReferences } }),
       tokenUsage: getTokenUsage(message, cached),
       ...(finishReason && { finishReason }),
-      ...(refusalDetails && { guardrails: { flagged: true, reason: refusalDetails } }),
+      ...refusal,
       cost: this.calculateMessageCosts(config, message.billedCalls ?? [message]),
       ...(cached && { cached: true }),
     };

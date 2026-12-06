@@ -1,9 +1,15 @@
+import { z } from 'zod';
 import cliState from '../../cliState';
 import { getEnvString } from '../../envars';
 import { AnthropicMessagesProvider } from './messages';
 
 import type { EnvOverrides } from '../../types/env';
-import type { DefaultProviders, ProviderResponse } from '../../types/index';
+import type {
+  CallApiContextParams,
+  CallApiOptionsParams,
+  DefaultProviders,
+  ProviderResponse,
+} from '../../types/index';
 
 // Must support the rubric grader's forced tool_choice.
 export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5';
@@ -22,74 +28,88 @@ type AnthropicProviders = Pick<
 // response caches to be collected after the invocation, without credential fingerprints.
 const scopedProviders = new WeakMap<object, { env: EnvOverrides; providers: AnthropicProviders }>();
 
-// LLM Rubric Provider
+const gradeTool = 'grade_output';
+const gradeInput = z.object({
+  pass: z.boolean().describe('Whether the output passes the criteria'),
+  score: z.number().describe('The score assigned to the output'),
+  reason: z.string().describe('The reason for the given grade'),
+});
+const missingGrade = `Anthropic LLM rubric grader expected a ${gradeTool} tool call with pass, score, and reason`;
+
 export class AnthropicLlmRubricProvider extends AnthropicMessagesProvider {
   constructor(
     modelName: string,
     options: { env?: EnvOverrides; config?: Record<string, any> } = {},
   ) {
     const { env, config = {} } = options;
+    const { properties, required } = gradeInput.toJSONSchema();
     super(modelName, {
       env,
       config: {
-        tool_choice: { type: 'tool', name: 'grade_output' },
+        tool_choice: { type: 'tool', name: gradeTool },
         tools: [
           {
-            name: 'grade_output',
+            name: gradeTool,
             description: 'Grade the given output based on specific criteria',
-            input_schema: {
-              type: 'object',
-              properties: {
-                pass: {
-                  type: 'boolean',
-                  description: 'Whether the output passes the criteria',
-                },
-                score: {
-                  type: 'number',
-                  description: 'The score assigned to the output',
-                },
-                reason: {
-                  type: 'string',
-                  description: 'The reason for the given grade',
-                },
-              },
-              required: ['pass', 'score', 'reason'],
-            },
+            input_schema: { type: 'object', properties, required },
           },
         ],
         ...config,
-        // Keep the tool-use JSON parseable even if the caller enables thinking display.
         showThinking: false,
       },
     });
   }
 
-  async callApi(prompt: string): Promise<ProviderResponse> {
-    const result = await super.callApi(prompt);
-    if (typeof result.output !== 'string') {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    // Keep the grader's own tool and header configuration while linking its trace.
+    const graderContext = context && {
+      ...context,
+      prompt: { ...context.prompt, config: undefined },
+    };
+    const result = await super.callApi(prompt, graderContext, options);
+    if (result.error) {
+      return result;
+    }
+    if (result.isRefusal) {
       return {
-        error: `Anthropic LLM rubric grader - malformed non-string output\n\n${JSON.stringify(result.output)}`,
+        ...result,
+        error: result.guardrails?.reason ?? 'Anthropic refused to grade the output',
       };
     }
-    try {
-      const functionCall = JSON.parse(result.output) as {
-        type: 'tool_use';
-        id: string;
-        name: 'grade_output';
-        input: {
-          pass: boolean;
-          score: number;
-          reason: string;
+    let call = result.output;
+    if (typeof call === 'string') {
+      // Legacy cache entries contain serialized output instead of a Messages envelope.
+      try {
+        call = JSON.parse(call);
+      } catch (error) {
+        return {
+          ...result,
+          error: `Anthropic LLM rubric grader - invalid JSON: ${error}\n\n${call}`,
         };
-      };
-      return {
-        output: functionCall.input,
-      };
-    } catch (err) {
-      return {
-        error: `Anthropic LLM rubric grader - invalid JSON: ${err}\n\n${result.output}`,
-      };
+      }
     }
+    if (call?.type !== 'tool_use' || call.name !== gradeTool || !gradeInput.validate(call.input)) {
+      return { ...result, error: missingGrade };
+    }
+    return { ...result, output: call.input };
+  }
+
+  protected override buildMessageResponse(
+    ...args: Parameters<AnthropicMessagesProvider['buildMessageResponse']>
+  ): ProviderResponse {
+    const result = super.buildMessageResponse(...args);
+    if (result.isRefusal) {
+      return result;
+    }
+    const [message] = args;
+    const calls = message.content.filter((block) => block.type === 'tool_use');
+    return calls.length === 1
+      ? { ...result, output: calls[0] }
+      : { ...result, error: missingGrade };
   }
 }
 

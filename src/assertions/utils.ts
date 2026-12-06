@@ -4,26 +4,50 @@ import path from 'path';
 import Clone from 'rfdc';
 import cliState from '../cliState';
 import { importModule } from '../esm';
-import { type Assertion, type TestCase } from '../types/index';
+import { type Assertion, isApiProvider, type TestCase } from '../types/index';
 import { loadYaml } from '../util/yamlLoad';
 
 const clone = Clone();
 
+// Grading config accepts a provider directly or a map of roles (text, embedding, etc.).
+// Keep live clients shared and give each assertion its own copy of ordinary options.
+function cloneGradingProvider(provider: unknown) {
+  if (!provider || typeof provider !== 'object' || isApiProvider(provider)) {
+    return provider;
+  }
+  return Object.fromEntries(
+    Object.entries(provider).map(([key, value]) => [
+      key,
+      isApiProvider(value) ? value : clone(value),
+    ]),
+  );
+}
+
+function cloneAssertionTree<T extends { provider?: unknown; assert?: TestCase['assert'] }>(
+  config: T,
+): T {
+  const copy = { ...config };
+  const { provider, assert, ...fields } = copy;
+  Object.assign(copy, clone(fields));
+  if (provider) {
+    copy.provider = cloneGradingProvider(provider);
+  }
+  if (assert) {
+    copy.assert = assert.map(cloneAssertionTree);
+  }
+  return copy;
+}
+
 export function getFinalTest(test: TestCase, assertion: Assertion) {
-  // Deep copy
-  const ret = clone({
-    ...test,
-    ...(test.options &&
-      test.options.provider && {
-        options: {
-          ...test.options,
-          provider: undefined,
-        },
-      }),
-    ...(test.provider && {
-      provider: undefined,
-    }),
-  });
+  const { options, provider, ...fields } = test;
+  const ret = {
+    ...cloneAssertionTree(fields),
+    ...('provider' in test && { provider }),
+    options: {
+      ...clone({ ...options, provider: undefined }),
+      provider: assertion.provider || options?.provider,
+    },
+  };
 
   // rfdc omits symbol keys, including loaded-media metadata used by graders.
   // Clone their values too so assertions retain independent variable ownership.
@@ -40,13 +64,6 @@ export function getFinalTest(test: TestCase, assertion: Assertion) {
     }
   }
 
-  // Assertion provider overrides test provider
-  ret.options = ret.options || {};
-  // NOTE: Clone does not copy functions so we set the provider again
-  if (test.provider) {
-    ret.provider = test.provider;
-  }
-  ret.options.provider = assertion.provider || test?.options?.provider;
   ret.options.rubricPrompt = assertion.rubricPrompt || ret.options.rubricPrompt;
   return Object.freeze(ret);
 }

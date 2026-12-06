@@ -1361,12 +1361,22 @@ describe('matchesLlmRubric', () => {
     });
   });
 
-  it('preserves trusted cache provenance when a cached grading response has no output', async () => {
+  it.each([
+    { response: { output: null }, reason: 'No output' },
+    {
+      response: {
+        output: { pass: true, score: 1, reason: 'Partial verdict' },
+        isRefusal: true,
+        guardrails: { flagged: true, reason: 'Content refused' },
+      },
+      reason: 'Content refused',
+    },
+  ])('preserves cache provenance for grader errors ($reason)', async ({ response, reason }) => {
     const result = await matchesLlmRubric('Expected output', 'Sample output', {
       rubricPrompt: 'Grading prompt',
       provider: createMockProvider({
         response: {
-          output: null,
+          ...response,
           cached: true,
           tokenUsage: { total: 37, prompt: 23, completion: 14, numRequests: 1 },
         },
@@ -1375,7 +1385,7 @@ describe('matchesLlmRubric', () => {
 
     expect(result).toMatchObject({
       pass: false,
-      reason: 'No output',
+      reason,
       metadata: { graderError: true, cachedResponse: true },
       tokensUsed: { total: 37, prompt: 23, completion: 14, numRequests: 1 },
     });
