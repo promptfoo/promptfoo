@@ -6,7 +6,7 @@ import { NodeHttp2Handler } from '@smithy/node-http-handler';
 import { afterEach, beforeEach, describe, expect, it, Mock, vi } from 'vitest';
 import { disableCache, enableCache } from '../../../src/cache';
 import { categorizeError, NovaSonicProvider } from '../../../src/providers/bedrock/nova-sonic';
-import { mockProcessEnv } from '../../util/utils';
+import { createDeferred, mockProcessEnv } from '../../util/utils';
 
 import type { BedrockAmazonNovaSonicGenerationOptions } from '../../../src/providers/bedrock';
 
@@ -97,12 +97,16 @@ function captureSonicRequest(
   const events: any[] = [];
   let completion: Promise<{ error?: unknown }> | undefined;
   mockSend.mockImplementation(async ({ body }) => {
+    const receivedAudio = createDeferred<void>();
     // Consume independently of the response stream: tool errors close that stream
     // before callApi's finally block sends sessionEnd.
     completion = (async () => {
       for await (const value of body) {
         const event = JSON.parse(new TextDecoder().decode(value.chunk.bytes)).event;
         events.push(event);
+        if (event.audioInput) {
+          receivedAudio.resolve();
+        }
         if (event.sessionEnd) {
           return;
         }
@@ -112,6 +116,7 @@ function captureSonicRequest(
       () => ({}),
       (error: unknown) => ({ error }),
     );
+    await receivedAudio.promise;
     return createMockStreamResponse(responseObjects, beforeEvent);
   });
   return {
@@ -546,7 +551,7 @@ describe('NovaSonic Provider', () => {
       await capture.waitForCompletion();
 
       expect(BedrockRuntimeClient).toHaveBeenCalled();
-      expect(mockSend).toHaveBeenCalledWith(
+      expect(mockSend.mock.calls[0][0]).toEqual(
         expect.objectContaining({ modelId: 'amazon.nova-2-5-sonic' }),
       );
       expect(result).toMatchObject({ output: 'This is a test response\n' });
@@ -856,7 +861,7 @@ describe('NovaSonic Provider', () => {
             await capture.waitForCompletion();
 
             expect(mockSend).toHaveBeenCalledTimes(1);
-            expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ modelId: model }));
+            expect(mockSend.mock.calls[0][0]).toEqual(expect.objectContaining({ modelId: model }));
             const { events } = capture;
             expect(events.map((event) => Object.keys(event))).toEqual(
               [
@@ -968,6 +973,13 @@ describe('NovaSonic Provider', () => {
                   },
                 },
               },
+              {
+                toolSpec: {
+                  name: 'get_time',
+                  description: 'Get the time',
+                  inputSchema: { json: '{"type":"object"}' },
+                },
+              },
             ],
           },
           toolUseOutputConfiguration: { mediaType: 'application/json' },
@@ -978,7 +990,7 @@ describe('NovaSonic Provider', () => {
       const result = await request;
       await capture.waitForCompletion();
 
-      expect(mockSend).toHaveBeenCalledWith(
+      expect(mockSend.mock.calls[0][0]).toEqual(
         expect.objectContaining({ modelId: 'amazon.nova-2-sonic-v1:0' }),
       );
       const promptStart = capture.events[1].promptStart;
@@ -998,6 +1010,13 @@ describe('NovaSonic Provider', () => {
             {
               toolSpec: {
                 name: 'get_weather',
+                inputSchema: { json: '{"type":"object","properties":{},"required":[]}' },
+              },
+            },
+            {
+              toolSpec: {
+                name: 'get_time',
+                inputSchema: { json: '{"type":"object"}' },
               },
             },
           ],
@@ -1105,7 +1124,7 @@ describe('NovaSonic Provider', () => {
           await capture.waitForCompletion();
 
           expect(mockSend).toHaveBeenCalledTimes(1);
-          expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ modelId: model }));
+          expect(mockSend.mock.calls[0][0]).toEqual(expect.objectContaining({ modelId: model }));
           expect(result.error).toBe('Tool execution is not supported by the Nova Sonic provider.');
           expect(result.metadata).toMatchObject({
             functionCallOccurred: true,

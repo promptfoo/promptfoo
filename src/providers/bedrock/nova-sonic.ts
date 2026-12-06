@@ -1,16 +1,22 @@
 import { Buffer } from 'node:buffer';
 import { Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import logger from '../../logger';
 import { encodePcmToWav } from '../pcm';
 import { AwsBedrockGenericProvider } from './base';
-import type { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
+import { novaParseMessages } from './util';
+import type {
+  BedrockRuntimeClient,
+  InvokeModelWithBidirectionalStreamInput,
+} from '@aws-sdk/client-bedrock-runtime';
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@smithy/types';
 import type { BedrockAmazonNovaSonicGenerationOptions } from '.';
 
 import type {
   ApiProvider,
   CallApiContextParams,
+  CallApiOptionsParams,
   ProviderOptions,
   ProviderResponse,
   TokenUsage,
@@ -72,7 +78,9 @@ export function categorizeError(error: unknown): NovaSonicError {
 
 // Configuration types
 interface SessionState {
-  input: Readable;
+  events: Readable;
+  input: AsyncIterable<InvokeModelWithBidirectionalStreamInput>;
+  upload: AbortController;
   promptEnded?: boolean;
   responseHandlers: Map<string, (data: any) => void>;
   isActive: boolean;
@@ -113,6 +121,51 @@ const DEFAULT_CONFIG = {
 const NOVA_2_SONIC_REGIONS = ['us-east-1', 'us-west-2', 'eu-north-1', 'ap-northeast-1'] as const;
 const TOOL_EXECUTION_UNSUPPORTED_ERROR =
   'Tool execution is not supported by the Nova Sonic provider.';
+
+// Keep input events in protocol order. The SDK pulls paced audio while callApi
+// consumes the response. A queued promptEnd follows the audio contentEnd.
+async function* encodeInputEvents(events: Readable, signal: AbortSignal) {
+  const encoder = new TextEncoder();
+  const encode = (message: unknown) => ({
+    chunk: { bytes: encoder.encode(JSON.stringify(message)) },
+  });
+  for await (const message of events) {
+    const audio = message.event.audioInput;
+    if (!audio) {
+      yield encode(message);
+      continue;
+    }
+    for (const [content] of audio.content.matchAll(/.{1,1024}/g)) {
+      if (signal.aborted) {
+        break;
+      }
+      yield encode({ event: { audioInput: { ...audio, content } } });
+      try {
+        await delay(30, undefined, { signal });
+      } catch {
+        break;
+      }
+    }
+  }
+}
+
+function serializeToolConfiguration(config: BedrockAmazonNovaSonicGenerationOptions['toolConfig']) {
+  if (!config?.tools) {
+    return config;
+  }
+  const tools = config.tools.map((tool) => {
+    const schema = tool.toolSpec?.inputSchema?.json;
+    if (typeof schema !== 'object') {
+      return tool;
+    }
+    // Sonic's promptStart event carries the JSON schema as a string.
+    return {
+      ...tool,
+      toolSpec: { ...tool.toolSpec, inputSchema: { json: JSON.stringify(schema) } },
+    };
+  });
+  return { ...config, tools };
+}
 
 export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiProvider {
   private sessions = new Map<string, SessionState>();
@@ -195,17 +248,23 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
     }
   }
 
-  private createSession(sessionId: string = crypto.randomUUID()): SessionState {
+  private createSession(
+    sessionId: string = crypto.randomUUID(),
+    signal?: AbortSignal,
+  ): SessionState {
     if (this.sessions.has(sessionId)) {
       throw new Error(`Session ${sessionId} already exists`);
     }
 
+    const events = new Readable({ objectMode: true, read() {} });
+    const upload = new AbortController();
     const session: SessionState = {
-      input: new Readable({
-        objectMode: true,
-        // Events arrive from sendEvent rather than an underlying pull source.
-        read() {},
-      }),
+      events,
+      input: encodeInputEvents(
+        events,
+        signal ? AbortSignal.any([signal, upload.signal]) : upload.signal,
+      ),
+      upload,
       responseHandlers: new Map(),
       isActive: true,
       audioContentId: crypto.randomUUID(),
@@ -216,53 +275,44 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
     return session;
   }
 
-  private async sendEvent(sessionId: string, event: any) {
+  private sendEvent(sessionId: string, event: any) {
     if (Object.keys(event.event)[0] !== 'audioInput') {
       logger.debug('sendEvent: ' + Object.keys(event.event)[0]);
     }
     const session = this.sessions.get(sessionId);
-    if (!session?.isActive || session.input.destroyed) {
+    if (!session?.isActive || session.events.destroyed) {
       logger.error(`Session ${sessionId} is not active`);
       return;
     }
 
-    session.input.push({
-      chunk: { bytes: new TextEncoder().encode(JSON.stringify(event)) },
-    });
+    session.events.push(event);
+  }
+
+  private endPrompt(sessionId: string, session: SessionState) {
+    if (!session.promptEnded) {
+      this.sendEvent(sessionId, { event: { promptEnd: { promptName: session.promptName } } });
+      session.promptEnded = true;
+    }
   }
 
   async endSession(sessionId: string) {
     const session = this.sessions.get(sessionId);
     if (!session) {
       throw new Error(`Session ${sessionId} not found`);
-    } else if (!session.isActive || session.input.destroyed) {
+    }
+    session.upload.abort();
+    if (!session.isActive || session.events.destroyed) {
       session.isActive = false;
       logger.debug(`Session ${sessionId} is not active`);
       return;
     }
 
-    // Wait a moment for any final events
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-
-    if (!session.promptEnded) {
-      await this.sendEvent(sessionId, {
-        event: { promptEnd: { promptName: session.promptName } },
-      });
-      session.promptEnded = true;
-    }
-
-    // Wait for any final events after prompt end
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-
-    await this.sendEvent(sessionId, {
-      event: {
-        sessionEnd: {},
-      },
-    });
+    this.endPrompt(sessionId, session);
+    this.sendEvent(sessionId, { event: { sessionEnd: {} } });
 
     session.isActive = false;
     // EOF follows the queued terminators, even if the transport is still reading.
-    session.input.push(null);
+    session.events.push(null);
 
     logger.debug('Session closed');
   }
@@ -274,7 +324,7 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
     }
     const textPromptID = crypto.randomUUID();
     logger.debug('sendTextMessage: ' + prompt);
-    void this.sendEvent(sessionId, {
+    this.sendEvent(sessionId, {
       event: {
         contentStart: {
           promptName: session.promptName,
@@ -288,7 +338,7 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
     });
 
     // Text input content for system prompt
-    void this.sendEvent(sessionId, {
+    this.sendEvent(sessionId, {
       event: {
         textInput: {
           promptName: session.promptName,
@@ -299,7 +349,7 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
     });
 
     // Text content end
-    void this.sendEvent(sessionId, {
+    this.sendEvent(sessionId, {
       event: {
         contentEnd: {
           promptName: session.promptName,
@@ -339,18 +389,83 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
     }
   }
 
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  private async enqueuePrompt(
+    sessionId: string,
+    session: SessionState,
+    prompt: string,
+    systemOverride?: string,
+  ) {
+    const send = (event: object) => this.sendEvent(sessionId, { event });
+    const { promptName, audioContentId } = session;
+    send({
+      sessionStart: {
+        inferenceConfiguration: this.inferenceConfiguration,
+        turnDetectionConfiguration: this.config.turnDetectionConfiguration,
+      },
+    });
+    send({
+      promptStart: {
+        promptName,
+        textOutputConfiguration: this.config.textOutputConfiguration || DEFAULT_CONFIG.text,
+        audioOutputConfiguration:
+          this.config.audioOutputConfiguration || DEFAULT_CONFIG.audio.output,
+        toolUseOutputConfiguration: this.config.toolUseOutputConfiguration,
+        toolConfiguration: serializeToolConfiguration(this.config.toolConfig),
+      },
+    });
+
+    const conversation = prompt.trimStart().startsWith('[') ? novaParseMessages(prompt) : undefined;
+    const systemPrompt =
+      systemOverride ?? conversation?.system?.map((block) => block.text).join('\n') ?? '';
+    await this.sendSystemPrompt(sessionId, systemPrompt);
+
+    let promptText = prompt;
+    const messages = conversation?.extractedMessages ?? [];
+    for (const [index, { role, content }] of messages.entries()) {
+      const block = typeof content === 'string' ? { text: content } : content[0];
+      const text = block && 'text' in block ? block.text : '';
+      if (index === messages.length - 1) {
+        promptText = text;
+      } else {
+        await this.sendTextMessage(sessionId, role.toUpperCase() as 'USER' | 'ASSISTANT', text);
+      }
+    }
+
+    const ids = { promptName, contentName: audioContentId };
+    send({
+      contentStart: {
+        ...ids,
+        type: 'AUDIO',
+        interactive: true,
+        role: 'USER',
+        audioInputConfiguration: this.config.audioInputConfiguration || DEFAULT_CONFIG.audio.input,
+      },
+    });
+    send({ audioInput: { ...ids, content: promptText } });
+    send({ contentEnd: ids });
+  }
+
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
     this.validateModelConfig();
     this.validateRegionConfig();
 
+    const controller = new AbortController();
+    const signal = options?.abortSignal
+      ? AbortSignal.any([controller.signal, options.abortSignal])
+      : controller.signal;
     const sessionId = crypto.randomUUID();
-    const session = this.createSession(sessionId);
+    const session = this.createSession(sessionId, signal);
 
     let assistantTranscript = '';
     let userTranscript = '';
     const audioChunks: Buffer[] = [];
     const tokenUsage: TokenUsage = { numRequests: 1 };
     let hasCompletionStart = false;
+    let complete = false;
     const textBlocks = new Map<string, { role: string; stage?: string; text: string }>();
     const toolCalls: { toolUseId: string; toolName: string; content: string }[] = [];
 
@@ -396,7 +511,7 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
       }
     });
 
-    session.responseHandlers.set('contentEnd', async (data) => {
+    session.responseHandlers.set('contentEnd', (data) => {
       logger.debug('contentEnd');
       const block = textBlocks.get(data.contentId);
       if (block?.text && block.stage !== 'SPECULATIVE' && data.stopReason !== 'INTERRUPTED') {
@@ -411,19 +526,14 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
         if (hasCompletionStart) {
           // Closing the input prompt flushes FINAL transcripts and completionEnd.
           // Keep reading the response until those events have been processed.
-          if (!session.promptEnded) {
-            await this.sendEvent(sessionId, {
-              event: { promptEnd: { promptName: session.promptName } },
-            });
-            session.promptEnded = true;
-          }
+          this.endPrompt(sessionId, session);
         } else {
-          await this.endSession(sessionId);
+          complete = true;
         }
       }
     });
-    session.responseHandlers.set('completionEnd', async () => {
-      await this.endSession(sessionId);
+    session.responseHandlers.set('completionEnd', () => {
+      complete = true;
     });
 
     session.responseHandlers.set('audioOutput', (data) => {
@@ -448,139 +558,36 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
         '@aws-sdk/client-bedrock-runtime'
       );
 
-      // Process response stream
-      const request = bedrockClient.send(
+      await this.enqueuePrompt(sessionId, session, prompt, context?.test?.metadata?.systemPrompt);
+      signal.throwIfAborted();
+      const response = await bedrockClient.send(
         new InvokeModelWithBidirectionalStreamCommand({
           modelId: this.modelName,
           body: session.input,
         }),
+        { abortSignal: signal },
       );
 
-      logger.debug('Sending sessionStart');
-      // Initialize session
-      await this.sendEvent(sessionId, {
-        event: {
-          sessionStart: {
-            inferenceConfiguration: this.inferenceConfiguration,
-            ...(this.config?.turnDetectionConfiguration && {
-              turnDetectionConfiguration: this.config.turnDetectionConfiguration,
-            }),
-          },
-        },
-      });
-
-      logger.debug('Sending promptStart');
-      // Start prompt
-      await this.sendEvent(sessionId, {
-        event: {
-          promptStart: {
-            promptName: session.promptName,
-            textOutputConfiguration: this.config?.textOutputConfiguration || DEFAULT_CONFIG.text,
-            audioOutputConfiguration:
-              this.config?.audioOutputConfiguration || DEFAULT_CONFIG.audio.output,
-            ...(this.config?.toolUseOutputConfiguration && {
-              toolUseOutputConfiguration: this.config.toolUseOutputConfiguration,
-            }),
-            ...(this.config?.toolConfig && { toolConfiguration: this.config?.toolConfig }),
-          },
-        },
-      });
-
-      logger.debug('Sending system prompt');
-      await this.sendSystemPrompt(sessionId, context?.test?.metadata?.systemPrompt || '');
-
-      logger.debug('Processing conversation history');
-      let promptText = prompt;
-
-      try {
-        // Check if the prompt is a JSON string
-        const parsedPrompt = JSON.parse(prompt);
-
-        if (Array.isArray(parsedPrompt)) {
-          // Handle array of messages format
-          for (const [index, message] of parsedPrompt.entries()) {
-            if (message.role !== 'system' && index !== parsedPrompt.length - 1) {
-              await this.sendTextMessage(
-                sessionId,
-                message.role.toUpperCase(),
-                message.content[0].text,
-              );
-            }
-          }
-          promptText = parsedPrompt[parsedPrompt.length - 1].content[0].text;
+      const decoder = new TextDecoder();
+      for await (const event of response.body ?? []) {
+        if (!session.isActive) {
+          break;
         }
-      } catch (err) {
-        logger.error(`Error processing conversation history: ${err}`);
+        if (!event.chunk?.bytes) {
+          continue;
+        }
+        const data = JSON.parse(decoder.decode(event.chunk.bytes));
+        const eventType = Object.keys(data.event || {})[0];
+        logger.debug('processing eventType: ' + eventType);
+        session.responseHandlers.get(eventType)?.(data.event[eventType]);
+        if (complete || toolCalls.length > 0) {
+          break;
+        }
       }
 
-      logger.debug('Sending audioInput start');
-      // Send prompt content
-      await this.sendEvent(sessionId, {
-        event: {
-          contentStart: {
-            promptName: session.promptName,
-            contentName: session.audioContentId,
-            type: 'AUDIO',
-            interactive: true,
-            role: 'USER',
-            audioInputConfiguration:
-              this.config?.audioInputConfiguration || DEFAULT_CONFIG.audio.input,
-          },
-        },
-      });
-
-      logger.debug('Sending audioInput chunks');
-
-      // Send the actual prompt
-      const chunks = promptText?.match(/.{1,1024}/g)?.map((chunk) => Buffer.from(chunk)) || [];
-      logger.debug('audioInput in chunks: ' + chunks.length);
-      for (const chunk of chunks) {
-        await this.sendEvent(sessionId, {
-          event: {
-            audioInput: {
-              promptName: session.promptName,
-              contentName: session.audioContentId,
-              content: chunk.toString(),
-            },
-          },
-        });
-        await new Promise((resolve) => setTimeout(resolve, 30));
-      }
-
-      logger.debug('Sending audioInput end');
-      // End content and prompt
-      await this.sendEvent(sessionId, {
-        event: {
-          contentEnd: {
-            promptName: session.promptName,
-            contentName: session.audioContentId,
-          },
-        },
-      });
-
-      const response = await request;
-
-      if (response.body) {
-        for await (const event of response.body) {
-          if (!session.isActive) {
-            break;
-          }
-
-          if (event.chunk?.bytes) {
-            const data = JSON.parse(new TextDecoder().decode(event.chunk.bytes));
-            const eventType = Object.keys(data.event || {})[0];
-            logger.debug('processing eventType: ' + eventType);
-            const handler = session.responseHandlers.get(eventType);
-            if (handler) {
-              await handler(data.event[eventType]);
-            }
-            // Tool execution is unsupported. Surface the requested operation and
-            // close the session without supplying invented tool data.
-            if (toolCalls.length > 0) {
-              break;
-            }
-          }
-        }
+      signal.throwIfAborted();
+      if (!complete && !toolCalls.length) {
+        throw new Error('Nova Sonic response stream ended before completionEnd');
       }
 
       const audioConfig = this.config?.audioOutputConfiguration || DEFAULT_CONFIG.audio.output;
@@ -614,6 +621,7 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
         },
       };
     } catch (error) {
+      controller.abort();
       // Use error categorization for better error messages
       const categorized = categorizeError(error);
       logger.error(`Nova Sonic provider error [${categorized.type}]: ${categorized.message}`, {
