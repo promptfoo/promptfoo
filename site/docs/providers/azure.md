@@ -607,6 +607,8 @@ The default deployment is taken from `AZURE_OPENAI_DEPLOYMENT_NAME` (`AZURE_DEPL
 
 On public `<resource>.openai.azure.com` and `<resource>.services.ai.azure.com` endpoints, Promptfoo prefers Responses for these tasks when the deployment name exactly matches a recognized text model ID or dated version, such as `gpt-4.1-mini`, `gpt-5.4`, or `gpt-6.2-sol-2026-11-17`. It sends requests to `/openai/v1/responses` with `store: false`. Promptfoo chooses by name, so check that the underlying model version and resource region support the API. [Azure Responses availability](https://learn.microsoft.com/azure/foundry/openai/how-to/responses#supported-regions)
 
+For these built-in providers, set `max_output_tokens` to control the Responses output limit. Promptfoo also accepts the Chat spellings `max_completion_tokens` and `max_tokens`. A limit in the prompt configuration takes precedence over the provider limit across these spellings.
+
 Custom names such as `production`, gateways, and sovereign cloud endpoints default to Chat Completions. Set `AZURE_OPENAI_DEFAULT_API=responses` to use Responses for a compatible deployment with a custom name, or `AZURE_OPENAI_DEFAULT_API=chat` to pin Chat Completions. This setting controls the default text provider. Explicit provider IDs such as `azure:responses:production` and `azure:chat:production` select their own endpoint.
 
 For a Responses-compatible deployment named `production`, use these settings in your shell. Supply `AZURE_OPENAI_API_KEY` or the client credentials `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` and `AZURE_TENANT_ID` through your environment.
