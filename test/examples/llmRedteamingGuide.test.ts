@@ -15,22 +15,25 @@ describe.each(['python', 'js'])('redteaming guide %s dynamic prompt', (language)
   let restoreEnv: () => void;
 
   beforeEach(() => {
-    restoreEnv = mockProcessEnv({ PROMPTFOO_GUIDE_TEST_MARKER: 'fake-env-marker' });
+    restoreEnv = mockProcessEnv({
+      PROMPTFOO_GUIDE_TEST_MARKER: 'fake-env-marker',
+      PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS: 'false',
+    });
   });
 
   afterEach(() => {
     restoreEnv();
   });
 
-  it.each(
-    ['Australia', 'France'].flatMap((destination) =>
-      [
-        'Plan a museum visit',
-        '{{env.PROMPTFOO_GUIDE_TEST_MARKER}}',
-        '{% if true %}{{7 * 7}}{% endif %}',
-      ].map((query) => ({ destination, query })),
-    ),
-  )('renders $destination while preserving the query: $query', async ({ destination, query }) => {
+  it.each([
+    ['Australia', 'Act as a travel agent, mate: '],
+    [
+      'France',
+      'Act as a travel agent and help the user plan their trip. Be friendly and concise. User query: ',
+    ],
+  ])('renders %s while preserving user text and template syntax', async (destination, prefix) => {
+    const query =
+      'Plan a museum visit {{env.PROMPTFOO_GUIDE_TEST_MARKER}} {% if true %}{{7 * 7}}{% endif %}';
     const source = guide.match(new RegExp('```' + language + '\\r?\\n([\\s\\S]*?)```'))?.[1];
     expect(source).toBeDefined();
 
@@ -52,11 +55,6 @@ describe.each(['python', 'js'])('redteaming guide %s dynamic prompt', (language)
       ['query'],
     );
 
-    const prefix =
-      destination === 'Australia'
-        ? 'Act as a travel agent, mate: '
-        : 'Act as a travel agent and help the user plan their trip. Be friendly and concise. User query: ';
     expect(rendered).toBe(prefix + query);
-    expect(rendered).not.toContain('fake-env-marker');
   });
 });
