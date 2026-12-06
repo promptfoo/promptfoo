@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { ProviderEnvOverridesSchema } from '../env.js';
 import { InputsInputSchema } from '../shared.js';
 import { McpClientConfigInputSchema } from './mcp.js';
-import { FileReferenceInputSchema } from './shared.js';
+import { ToolFileReferenceInputSchema } from './shared.js';
 
 const JsonObject = z.record(z.string(), z.json());
 const ResponseSchema = z.union([z.string(), JsonObject]);
@@ -103,12 +103,6 @@ const Tool = z.strictObject({
     .optional(),
 });
 
-// The loader renders variables first. Any literal prefix before the expression
-// must still be able to form a file:// URL; only the runtime knows the final path.
-const ToolReference = z.union([
-  FileReferenceInputSchema,
-  z.string().regex(/^(?:f|fi|fil|file|file:|file:\/)?\{\{\s*[^\s}][\s\S]*?\}\}/),
-]);
 const OpenAiFunctionTool = z.strictObject({
   type: z.literal('function'),
   function: z.strictObject({
@@ -206,8 +200,8 @@ export const GeminiSharedConfigInputSchema = Sampling.extend({
       Tool,
       z.array(Tool),
       z.array(OpenAiFunctionTool),
-      ToolReference,
-      z.array(ToolReference),
+      ToolFileReferenceInputSchema,
+      z.array(ToolFileReferenceInputSchema),
     ])
     .optional(),
   functionToolCallbacks: z.record(z.string(), z.string()).optional(),
