@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { Writable } from 'node:stream';
 import { setImmediate } from 'node:timers/promises';
 
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { JsonlFileWriter } from '../../src/util/exportToFile/writeToFile';
 
 const createStream = vi.hoisted(() => vi.fn());
@@ -10,6 +10,10 @@ vi.mock('fs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('fs')>()),
   createWriteStream: createStream,
 }));
+
+beforeEach(() => {
+  createStream.mockReset();
+});
 
 async function writerWithHeldClose() {
   let release!: (error: Error | null) => void;
