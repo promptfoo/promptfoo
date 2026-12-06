@@ -136,7 +136,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'providers/google/gemini-mcp-integration.test.ts',
   'providers/google/live.test.ts',
   'providers/http-tls.test.ts',
-  'providers/huggingface.test.ts',
   'providers/index.test.ts',
   'providers/registry.test.ts',
   'providers/sagemaker.test.ts',
