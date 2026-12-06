@@ -189,7 +189,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'providers/http-tls.test.ts',
   'providers/huggingface.test.ts',
   'providers/index.test.ts',
-  'providers/openai-codex-sdk.test.ts',
   'providers/registry.test.ts',
   'providers/sagemaker.test.ts',
   'providers/simulatedUser.test.ts',
