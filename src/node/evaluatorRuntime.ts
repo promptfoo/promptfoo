@@ -3,6 +3,7 @@ import { JsonlFileWriter } from '../util/exportToFile/writeToFile';
 import { getJsonlOutputPaths } from '../util/outputFormats';
 import { renderEnvOnlyInObject } from '../util/render';
 import { preserveTracingCredentialReferences } from '../util/sanitizer';
+import { readTest } from '../util/testCaseReader';
 import { EvalEvaluationStore } from './evaluationStore';
 
 import type {
@@ -14,6 +15,10 @@ import type Eval from '../models/eval';
 import type EvalResult from '../models/evalResult';
 
 export const nodeEvaluatorRuntime: EvaluatorRuntime<Eval, EvalResult> = {
+  async resolveHistoricalReplayProvider(provider, basePath, env) {
+    return (await readTest({ provider }, basePath, false, env)).provider;
+  },
+
   resolveRuntimeTestSuite(testSuite) {
     if (!testSuite.tracing?.provider) {
       return testSuite;
