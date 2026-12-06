@@ -112,7 +112,11 @@ describe('Anthropic Default Providers', () => {
           usage: { input_tokens: 10, output_tokens: 20 },
         } as Anthropic.Messages.Message);
 
-        await expect(provider.callApi('Grade this output')).resolves.toEqual({ output: grade });
+        await expect(provider.callApi('Grade this output')).resolves.toMatchObject({
+          output: grade,
+          tokenUsage: { prompt: 10, completion: 20, total: 30 },
+          cost: expect.any(Number),
+        });
         expect(create).toHaveBeenCalledWith(
           expect.objectContaining({
             model: DEFAULT_ANTHROPIC_MODEL,
@@ -145,6 +149,43 @@ describe('Anthropic Default Providers', () => {
       const result = await provider.callApi('Test prompt');
 
       expect(result.error).toContain('Anthropic LLM rubric grader - invalid JSON');
+    });
+
+    it.each([
+      {
+        stop_reason: 'refusal',
+        stop_details: { type: 'refusal', category: 'cyber', explanation: null },
+        content: [],
+        error: 'Content refused by Anthropic safety filters — category: cyber',
+      },
+      {
+        // Live shape of a grade_output call cut off by max_tokens.
+        stop_reason: 'max_tokens',
+        content: [
+          { type: 'tool_use', id: 'grade-id', name: 'grade_output', input: { pass: true } },
+        ],
+        error: 'incomplete grade_output call',
+      },
+    ])(
+      'reports a $stop_reason grading call as an error with its usage',
+      async ({ error, ...message }) => {
+        vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
+          ...message,
+          usage: { input_tokens: 10, output_tokens: 20 },
+        } as unknown as Anthropic.Messages.Message);
+
+        await expect(provider.callApi('Grade this output')).resolves.toMatchObject({
+          error: expect.stringContaining(error),
+          tokenUsage: { total: 30 },
+        });
+      },
+    );
+
+    it('should return the grading call error unchanged', async () => {
+      const response = { error: 'API call error: 529 overloaded', tokenUsage: { numRequests: 1 } };
+      vi.spyOn(AnthropicMessagesProvider.prototype, 'callApi').mockResolvedValue(response);
+
+      await expect(provider.callApi('Test prompt')).resolves.toEqual(response);
     });
 
     it('should handle API errors', async () => {

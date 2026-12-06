@@ -4065,6 +4065,32 @@ describe('AwsBedrockCompletionProvider', () => {
     AWS_BEDROCK_MODELS['us.anthropic.claude-3-7-sonnet-20250219-v1:0'] = originalModelHandler;
   });
 
+  it('reports Claude classifier refusals from fresh and cached InvokeModel responses', async () => {
+    const provider = new AwsBedrockCompletionProvider('anthropic.claude-sonnet-4-6');
+    const responseJson = JSON.stringify({
+      content: [{ type: 'text', text: 'Partial response' }],
+      stop_reason: 'refusal',
+      stop_details: null,
+      usage: { input_tokens: 10, output_tokens: 5 },
+      'amazon-bedrock-guardrailAction': 'NONE',
+    });
+    const body = Object.assign(new TextEncoder().encode(responseJson), {
+      transformToString: () => responseJson,
+    });
+    mockInvokeModel.mockResolvedValueOnce({ body });
+    vi.mocked(isCacheEnabled).mockReturnValue(true);
+    const expected = {
+      output: 'Partial response',
+      isRefusal: true,
+      finishReason: 'content_filter',
+      guardrails: { flagged: true, reason: 'Content refused by Anthropic safety filters' },
+    };
+    await expect(provider.callApi('Hello')).resolves.toMatchObject(expected);
+    mockCache.get.mockResolvedValue(responseJson);
+    await expect(provider.callApi('Hello')).resolves.toMatchObject({ ...expected, cached: true });
+    expect(mockInvokeModel).toHaveBeenCalledOnce();
+  });
+
   it.each(
     ['arn:aws:bedrock:us-east-1', 'arn:aws-us-gov:bedrock:us-gov-west-1'].flatMap((arnPrefix) =>
       ['haiku-prod', 'claude-haiku-5-5', 'claude-opus-5-5'].flatMap((profileName) =>

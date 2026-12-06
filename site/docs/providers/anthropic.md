@@ -245,11 +245,12 @@ providers:
 
 ### Classifier Refusals
 
-An Anthropic safety-classifier refusal can arrive as a successful Messages response with `stop_reason: refusal`. When the response also includes `stop_details`, Promptfoo returns the provider content as `output` and normalizes:
+An Anthropic safety-classifier refusal can arrive as a successful Messages response with `stop_reason: refusal`. Promptfoo returns any partial text as `output` and sets:
 
 ```json
 {
   "finishReason": "content_filter",
+  "isRefusal": true,
   "guardrails": {
     "flagged": true,
     "reason": "Content refused by Anthropic safety filters — category: ..."
@@ -257,9 +258,9 @@ An Anthropic safety-classifier refusal can arrive as a successful Messages respo
 }
 ```
 
-Promptfoo currently requires `stop_details` to create the top-level `guardrails` signal. A model-written refusal or `stop_reason: refusal` without details is therefore not the same assertion result. Treat the optional `stop_details.category` and `stop_details.explanation` as diagnostic evidence. API validation errors remain provider errors and skip assertions.
+The category and explanation come from the optional `stop_details` and are omitted when the response has none. Claude on Vertex AI and Bedrock `InvokeModel` reports the same fields. API validation errors remain provider errors and skip assertions.
 
-In a stream, the terminal refusal reason can arrive after partial text in the final message delta. Promptfoo merges those details before returning the provider response, and cached structured refusals preserve the signal. Use [`not-guardrails`](/docs/configuration/expected-outputs/guardrails#inverse-assertion-not-guardrails) to require the structured classifier signal. Use [`is-refusal`](/docs/configuration/expected-outputs/deterministic#is-refusal) for model-written refusal text.
+In a stream, the terminal refusal reason can arrive after partial text in the final message delta. Promptfoo merges those details before returning the provider response, and cached refusals preserve the signal. Use [`not-guardrails`](/docs/configuration/expected-outputs/guardrails#inverse-assertion-not-guardrails) to require the classifier signal. [`is-refusal`](/docs/configuration/expected-outputs/deterministic#is-refusal) accepts either a classifier refusal or model-written refusal text.
 
 Cost estimates follow [Anthropic's refusal billing rules](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback#how-refusals-are-billed): refusals before any output cost zero unless the category is `bio`, `frontier_llm`, or `reasoning_extraction`. Those categories and refusals after output begins use normal token pricing.
 
@@ -1148,6 +1149,8 @@ See [Anthropic's guide](https://platform.claude.com/docs/en/build-with-claude/st
 [Model-graded assertions](/docs/configuration/expected-outputs/model-graded/) such as `factuality` or `llm-rubric` will automatically use Anthropic as the grading provider if `ANTHROPIC_API_KEY` is set and `OPENAI_API_KEY` is not set.
 
 If both API keys are present, OpenAI will be used by default. You can explicitly override the grading provider in your configuration.
+
+The default Anthropic `llm-rubric` grader reports a grading error when Claude refuses to grade or its `grade_output` call is cut off before it includes `pass`, `score`, and `reason`.
 
 Claude Pro/Max subscribers without a separate Anthropic Console key can wire up `llm-rubric` through a local Claude Code session by pointing the grader at `anthropic:messages:<model>` with `apiKeyRequired: false`:
 
