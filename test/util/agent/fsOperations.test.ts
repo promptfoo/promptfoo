@@ -27,9 +27,9 @@ vi.mock('node:fs/promises', async () => {
   };
 });
 
-import { readFile } from '../../../src/util/agent/fsOperations';
+import { readFile, writeFile } from '../../../src/util/agent/fsOperations';
 
-describe('agent fsOperations readFile', () => {
+describe('agent fsOperations', () => {
   let rootDir: string;
 
   beforeEach(async () => {
@@ -68,5 +68,27 @@ describe('agent fsOperations readFile', () => {
       oversizedContent.slice(0, maxFileSize) +
         `\n\n[truncated — file is ${oversizedContent.length} bytes]`,
     );
+  });
+
+  it('rejects writes through dangling symlinks that escape the root', async () => {
+    const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-fs-outside-'));
+    const outsideTarget = path.join(outsideDir, 'escaped.js');
+    await fs.symlink(outsideTarget, path.join(rootDir, 'escape.js'), 'file');
+
+    try {
+      await expect(writeFile('escape.js', 'escaped', rootDir)).rejects.toThrow(
+        'Path traversal rejected',
+      );
+      await expect(fs.stat(outsideTarget)).rejects.toThrow();
+    } finally {
+      await fs.rm(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it('writes new files inside the root', async () => {
+    const resolved = await writeFile('nested/new.js', 'export default 1;', rootDir);
+
+    expect(resolved).toBe(path.join(rootDir, 'nested', 'new.js'));
+    await expect(fs.readFile(resolved, 'utf8')).resolves.toBe('export default 1;');
   });
 });
