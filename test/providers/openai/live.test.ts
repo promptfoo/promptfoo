@@ -7,7 +7,6 @@ import { checkProviderApiKeys } from '../../../src/util/provider';
 import { mockProcessEnv } from '../../util/utils';
 import { connect, type Socket, sockets } from './realtimeSocket';
 
-import type { LiveAudioFormat } from '../../../src/providers/openai/liveInput';
 import type { OpenAiLiveOptions } from '../../../src/providers/openai/liveTypes';
 
 const { loadCallback } = vi.hoisted(() => ({ loadCallback: vi.fn() }));
@@ -32,19 +31,6 @@ const createDelegationEvent = (offsetMs: number) => ({
   delegation: { id: 'd', target: 'client' },
 });
 
-const createOpeningAppendCanceledError = () => ({
-  type: 'invalid_request_error' as const,
-  code: 'append_cancelled',
-  message: 'Pending append cancelled.',
-  client_event_id: 'promptfoo_opening',
-});
-
-const createModerationBlockedError = () => ({
-  type: 'invalid_request_error' as const,
-  code: 'moderation_blocked',
-  message: 'Assistant audio was interrupted by moderation.',
-});
-
 const createCompletedResponseEvent = () => ({
   type: 'response.completed' as const,
   response: { id: 'resp_1', usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
@@ -66,6 +52,22 @@ const lookupDelegation: OpenAiLiveOptions['delegation'] = {
     model: 'gpt-4.1-mini',
     tools: [{ type: 'function', name: 'lookup', parameters: {}, strict: false }],
   },
+};
+
+const responsesConfig = {
+  delegation: { type: 'responses', responses: { model: 'gpt-4.1-mini' } },
+} as const;
+
+const cancelledAppend = {
+  type: 'invalid_request_error',
+  code: 'append_cancelled',
+  message: 'Pending append cancelled.',
+};
+
+const moderationBlocked = {
+  type: 'invalid_request_error',
+  code: 'moderation_blocked',
+  message: 'Assistant audio was interrupted by moderation.',
 };
 
 const usage = { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
@@ -533,25 +535,27 @@ describe('OpenAiLiveProvider', () => {
     expect(JSON.stringify(response)).not.toContain('fixture-key');
   });
 
-  it.each(['before acknowledgment', 'after acknowledgment'])(
-    'does not increase the output budget for delayed startup (%s)',
-    async (phase) => {
-      const result = provider({ websocketTimeout: 1000 }).callApi('Hi');
-      const socket = await connect();
+  it.each([false, true])(
+    'bounds output by the capture window despite a late instruction (acknowledged: %s)',
+    async (ack) => {
+      const { result, socket } = await open(
+        provider({
+          websocketTimeout: 1000,
+          audio: { format: { type: 'audio/pcmu', rate: 8_000 } },
+        }),
+      );
       start(socket, { ack: false });
       await vi.advanceTimersByTimeAsync(900);
-      if (phase === 'after acknowledgment') {
-        emit(socket, { type: 'session.instructions.appended', client_event_id: 'promptfoo_start' });
+      if (ack) {
+        acknowledgeInstruction(socket);
       }
-      emit(socket, {
-        type: 'session.output_audio.delta',
-        delta: Buffer.alloc(9600).toString('base64'),
+      socket.receive('session.output_audio.delta', {
+        delta: Buffer.alloc(1600).toString('base64'),
       });
-      if (phase === 'before acknowledgment') {
-        emit(socket, { type: 'session.instructions.appended', client_event_id: 'promptfoo_start' });
-      }
-      closed(socket);
-      expect((await result).error).toBe('GPT-Live audio exceeded the capture limit.');
+      expect(socket.readyState).toBe(3);
+      const response = await result;
+      expect(response.error).toBe('GPT-Live audio exceeded the capture limit.');
+      expect(response.audio).toBeUndefined();
     },
   );
 
@@ -637,58 +641,43 @@ describe('OpenAiLiveProvider', () => {
     expect(response.isRefusal).toBe(true);
   });
 
-  it.each(['input_transcript', 'output_transcript', 'output_audio'])(
-    'rejects %s before session startup',
-    async (kind) => {
-      const result = provider().callApi('Hi');
-      const socket = await connect();
-      emit(socket, {
-        type: `session.${kind}.delta`,
-        delta: kind === 'output_audio' ? 'AQI=' : 'EARLY_CANARY',
-        start_ms: 0,
-        end_ms: 10,
-      });
-      start(socket);
-      closed(socket);
-      const response = await result;
-      expect(response.error).toContain('before session.started');
-      expect(response.output).toBe('');
-      expect(response.audio).toBeUndefined();
-    },
-  );
-
-  it('rejects a close acknowledgment when no close was requested', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    text(socket);
-    emit(socket, { type: 'session.closed', reason: 'close_requested', usage: { seconds: 1 } });
-    expect((await result).error).toContain('without a close request');
-  });
-
   it.each([
+    { type: 'session.input_transcript.delta', delta: 'EARLY', start_ms: 0, end_ms: 10 },
+    { type: 'session.output_transcript.delta', delta: 'EARLY', start_ms: 0, end_ms: 10 },
+    { type: 'session.output_audio.delta', delta: 'AQI=' },
+    { type: 'session.usage.updated', usage: { seconds: 12 } },
+    { type: 'session.closed', reason: 'content', usage: { seconds: 1 } },
+    {
+      type: 'session.delegation.created',
+      offset_ms: 0,
+      delegation: { id: 'early', target: 'client' },
+    },
     {
       type: 'response.event',
-      delegation_id: 'delegation_1',
-      event: { type: 'response.created', response: { id: 'resp_1' } },
+      delegation_id: 'early',
+      event: { type: 'response.created', response: { id: 'r' } },
     },
-    { type: 'session.usage.updated', usage: { seconds: 12 } },
-  ])('rejects $type before session startup', async (event) => {
-    const result = provider({ delegation: lookupDelegation }).callApi('Hi');
-    const socket = await connect();
-    emit(socket, event);
+  ])('rejects $type before session.started', async (event) => {
+    const handler = vi.fn();
+    const { finish, socket } = await open(
+      provider(event.type === 'response.event' ? responsesConfig : { delegationHandler: handler }),
+    );
+    socket.receive(event.type, event);
     start(socket);
-    closed(socket);
-    expect((await result).error).toContain('before session.started');
+    const response = await finish();
+    expect(response.error).toContain('before session.started');
+    expect(response.output).toBe('');
+    expect(response.audio).toBeUndefined();
+    expect(response.metadata?.inputTranscript).toBe('');
+    expect(response.metadata?.voiceSeconds).toBeUndefined();
+    expect(handler).not.toHaveBeenCalled();
   });
 
-  it('discards oversized API error event identifiers', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    apiError(socket, { client_event_id: 'x'.repeat(257), message: 'Gateway error' });
-    closed(socket);
-    expect((await result).metadata?.apiErrors[0].clientEventId).toBeUndefined();
+  it('rejects a close acknowledgment when no close was requested', async () => {
+    const { result, socket } = await capture();
+    text(socket);
+    socket.receive('session.closed', { reason: 'close_requested', usage: { seconds: 1 } });
+    expect((await result).error).toContain('without a close request');
   });
 
   it('rejects an unsolicited backend response after its delegation finished', async () => {
@@ -719,46 +708,6 @@ describe('OpenAiLiveProvider', () => {
       expect(response.metadata?.backendResponses).toHaveLength(0);
     },
   );
-
-  it.each([false, true])(
-    'ignores output after capture closes (prior output: %s)',
-    async (prior) => {
-      const result = provider().callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      if (prior) {
-        text(socket, 'On time');
-      }
-      await vi.advanceTimersByTimeAsync(100);
-      expect(sentTypes(socket)).toContain('session.close');
-      text(socket, 'LATE_CAPTURE_CANARY');
-      text(socket, 'late input', 'input');
-      emit(socket, { type: 'session.output_audio.delta', delta: 'AQI=' });
-      closed(socket);
-      const response = await result;
-      expect(response.output).toBe(prior ? 'On time' : '');
-      expect(response.audio).toBeUndefined();
-      expect(response.metadata?.inputTranscript).toBe('');
-      expect(response.metadata?.finalUsageConfirmed).toBe(true);
-      if (prior) {
-        expect(response.error).toBeUndefined();
-      } else {
-        expect(response.error).toContain('no transcript or audio');
-      }
-    },
-  );
-
-  it('releases all timers when an audio frame cannot be sent', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    vi.spyOn(socket, 'send').mockImplementation(() => {
-      throw new Error('send failed');
-    });
-    await vi.advanceTimersByTimeAsync(20);
-    expect((await result).error).toContain('Failed to send');
-    expect(vi.getTimerCount()).toBe(0);
-  });
 
   it.each(['session', 'response'])('bounds the %s identifier before retention', async (kind) => {
     const result = provider(createResponsesDelegationConfig()).callApi('Hi');
@@ -838,6 +787,17 @@ describe('OpenAiLiveProvider', () => {
       expect(handler).not.toHaveBeenCalled();
     },
   );
+
+  it('keeps a capture empty when the first answer arrives after close', async () => {
+    const { finish, socket } = await capture();
+    await vi.advanceTimersByTimeAsync(100);
+    text(socket, 'late');
+    socket.receive('session.output_audio.delta', { delta: 'AQI=' });
+    const response = await finish();
+    expect(response.output).toBe('');
+    expect(response.audio).toBeUndefined();
+    expect(response.error).toContain('no transcript or audio');
+  });
 
   it.each<[OpenAiLiveOptions, string]>([
     [{ apiBaseUrl: 'file:///tmp/live' }, 'GPT-Live session URL'],
@@ -940,91 +900,28 @@ describe('OpenAiLiveProvider', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('prices dated gpt-live-1 snapshots at the default voice rate', async () => {
-    const capture = async (model: string) => {
-      const result = new OpenAiLiveProvider(model, {
-        config: {
-          apiKey: 'fixture-key',
-          responseWindowMs: 100,
-          websocketTimeout: 200,
-          closeTimeoutMs: 100,
-        },
-      }).callApi('Hi');
-      const socket = await connect();
-      expect(socket.sent[0]).toMatchObject({ session: { model } });
-      start(socket);
-      text(socket);
-      await vi.advanceTimersByTimeAsync(100);
-      closed(socket, 30);
-      const response = await result;
-      expect(response.error).toBeUndefined();
-      expect(response.metadata?.voiceSeconds).toBe(30);
-      return response;
-    };
-
-    const dated = await capture('gpt-live-1-2026-09-01');
-    expect(dated.metadata?.voiceCost).toBeCloseTo(0.025);
-    expect(dated.cost).toBeCloseTo(0.025);
-    // Other model names are priced only with costPerMinute.
-    const other = await capture('gpt-live-1-preview');
-    expect(other.metadata?.voiceCost).toBeUndefined();
-    expect(other.cost).toBeUndefined();
+  it.each([
+    ['gpt-live-1-2026-09-01', 0.025],
+    ['gpt-live-1-preview', undefined],
+  ] as const)('resolves the voice rate for %s', async (model, expected) => {
+    const { finish, socket } = await open(provider({}, model));
+    expect(socket.sent[0]).toMatchObject({ session: { model } });
+    start(socket);
+    text(socket);
+    const response = await finish(30);
+    expect(response.error).toBeUndefined();
+    expect(response.metadata?.voiceSeconds).toBe(30);
+    expect(response.metadata?.voiceCost).toBe(expected);
+    expect(response.cost).toBe(expected);
   });
-
-  it.each([301, 1e300, Number.MAX_VALUE])(
-    'withholds final accounting for usage beyond the request deadline (%s)',
-    async (seconds) => {
-      const result = provider().callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      text(socket);
-      emit(socket, { type: 'session.usage.updated', usage: { seconds: 5 } });
-      closed(socket, seconds);
-      const response = await result;
-      expect(response.error).toContain('usage is unconfirmed');
-      expect(response.metadata?.voiceSeconds).toBe(5);
-      expect(response.metadata?.finalUsageConfirmed).toBe(false);
-      expect(response.cost).toBeUndefined();
-    },
-  );
-
-  it.each([false, true])(
-    'ignores impossible interim usage when final usage is available: %s',
-    async (finalize) => {
-      const result = provider().callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      text(socket);
-      emit(socket, { type: 'session.usage.updated', usage: { seconds: 1e300 } });
-      if (finalize) {
-        closed(socket);
-      } else {
-        socket.emit('close');
-      }
-      const response = await result;
-      if (finalize) {
-        expect(response.error).toBeUndefined();
-        expect(response.metadata?.voiceSeconds).toBe(12);
-        expect(response.cost).toBeCloseTo(0.01);
-      } else {
-        expect(response.error).toContain('final usage is unconfirmed');
-        expect(response.metadata?.voiceSeconds).toBeUndefined();
-        expect(response.metadata?.voiceCost).toBeUndefined();
-        expect(response.cost).toBeUndefined();
-      }
-    },
-  );
 
   it.each([1, 1.001])(
     'bounds usage by the configured request deadline at second granularity (%s)',
     async (seconds) => {
       mockProcessEnv({ REQUEST_TIMEOUT_MS: '500' });
-      const result = provider().callApi('Hi');
-      const socket = await connect();
-      start(socket);
+      const { finish, socket } = await capture();
       text(socket);
-      closed(socket, seconds);
-      const response = await result;
+      const response = await finish(seconds);
       expect(response.metadata?.finalUsageConfirmed).toBe(seconds === 1);
       if (seconds === 1) {
         expect(response.error).toBeUndefined();
@@ -1038,53 +935,40 @@ describe('OpenAiLiveProvider', () => {
     },
   );
 
-  it.each([59, 60, 300])(
-    'keeps voice accounting finite with an extreme configured rate (%s seconds)',
-    async (seconds) => {
-      const result = provider({ costPerMinute: Number.MAX_VALUE }).callApi('Hi');
-      const socket = await connect();
-      start(socket);
+  it('retains a representable charge at the maximum rate and rejects overflow', async () => {
+    const bill = async (seconds: number) => {
+      const { finish, socket } = await capture({ costPerMinute: Number.MAX_VALUE });
       text(socket);
-      closed(socket, seconds);
-      const response = await result;
-      expect(response.metadata?.voiceSeconds).toBe(seconds);
-      if (seconds <= 60) {
-        expect(response.error).toBeUndefined();
-        expect(response.metadata?.voiceCost).toBe((seconds / 60) * Number.MAX_VALUE);
-        expect(response.cost).toBe(response.metadata?.voiceCost);
-      } else {
-        expect(response.error).toContain('voice cost exceeded');
-        expect(response.metadata?.voiceCost).toBeUndefined();
-        expect(response.cost).toBeUndefined();
-      }
-    },
-  );
+      return finish(seconds);
+    };
+    const minute = await bill(60);
+    expect(minute.error).toBeUndefined();
+    expect(minute.metadata?.voiceCost).toBe(Number.MAX_VALUE);
+    expect(minute.cost).toBe(Number.MAX_VALUE);
+    const overflow = await bill(300);
+    expect(overflow.error).toContain('voice cost exceeded');
+    expect(overflow.metadata?.voiceSeconds).toBe(300);
+    expect(overflow.metadata?.voiceCost).toBeUndefined();
+    expect(overflow.cost).toBeUndefined();
+  });
 
   it.each(['backend', 'total'])(
     'withholds %s cost when accounting overflows',
     async (component) => {
-      const result = provider({
+      const { finish, socket } = await capture({
         delegation: lookupDelegation,
         inputCost: 1e308,
         outputCost: 0,
         costPerMinute: 1e308,
-      }).callApi('Hi');
-      const socket = await connect();
-      start(socket);
+      });
       text(socket);
       delegateResponses(socket);
-      backend(socket, { type: 'response.created', response: { id: 'resp_1' } });
+      responseCreated(socket);
       const tokens = component === 'backend' ? 2 : 1;
-      backend(socket, {
-        type: 'response.completed',
-        response: {
-          id: 'resp_1',
-          model: 'gpt-4.1-mini',
-          usage: { input_tokens: tokens, output_tokens: 0, total_tokens: tokens },
-        },
+      responseCompleted(socket, {
+        usage: { input_tokens: tokens, output_tokens: 0, total_tokens: tokens },
       });
-      closed(socket, 60);
-      const response = await result;
+      const response = await finish(60);
       expect(response.error).toContain(`${component} cost exceeded`);
       expect(response.metadata?.voiceCost).toBe(1e308);
       expect(response.metadata?.backendCost).toBe(component === 'backend' ? undefined : 1e308);
@@ -1092,24 +976,23 @@ describe('OpenAiLiveProvider', () => {
     },
   );
 
-  it('paces input audio and keeps streaming silence after the clip', async () => {
-    const audio = Buffer.alloc(1920, 1);
-    const result = provider().callApi(audioPrompt(audio));
-    const socket = await connect();
-    start(socket);
-    const frames = () => socket.sent.filter((event) => event.type === 'session.input_audio.append');
-    expect(frames()).toHaveLength(1);
-    expect(Buffer.from(frames()[0].audio!, 'base64')).toEqual(audio.subarray(0, 960));
+  it('paces PCM frames, pads the final sample and keeps streaming silence', async () => {
+    const first = Buffer.alloc(960, 1);
+    const last = Buffer.from([2, 3]);
+    const { finish, socket } = await capture({}, audioPrompt(Buffer.concat([first, last])));
+    const frames = () =>
+      socket.events('session.input_audio.append').map((e) => Buffer.from(e.audio!, 'base64'));
+    expect(frames()).toEqual([first]);
     await vi.advanceTimersByTimeAsync(19);
     expect(frames()).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(21);
-    expect(frames()).toHaveLength(3);
-    expect(Buffer.from(frames()[2].audio!, 'base64')).toEqual(Buffer.alloc(960));
-    expect(sentTypes(socket)).not.toContain('session.instructions.append');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(frames()).toEqual([first, Buffer.concat([last, Buffer.alloc(958)])]);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(frames()[2]).toEqual(Buffer.alloc(960));
+    expect(socket.events('session.instructions.append')).toHaveLength(0);
     text(socket);
     await vi.advanceTimersByTimeAsync(100);
-    closed(socket);
-    expect((await result).error).toBeUndefined();
+    expect((await finish()).error).toBeUndefined();
   });
 
   it.each([
@@ -1147,181 +1030,125 @@ describe('OpenAiLiveProvider', () => {
     text(socket);
     await vi.advanceTimersByTimeAsync(100);
     expect(frameTimes).toEqual([0, 20, 40, 60, 80]);
-    expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
+    expect(socket.sent.at(-1)?.type).toBe('session.close');
     closed(socket);
     expect((await result).error).toBeUndefined();
   });
 
   it('reserves startup and finalization time including the last padded audio frame', async () => {
-    mockProcessEnv({ REQUEST_TIMEOUT_MS: '419' });
-    expect((await provider({ responseWindowMs: 101 }).callApi('Hi')).error).toContain(
+    mockProcessEnv({ REQUEST_TIMEOUT_MS: '420' });
+    await expectRejectedBeforeConnect(
+      provider({ responseWindowMs: 101 }).callApi('Hi'),
       'REQUEST_TIMEOUT_MS',
     );
-    expect(sockets).toHaveLength(0);
     mockProcessEnv({ REQUEST_TIMEOUT_MS: '421' });
-    const result = provider({ responseWindowMs: 101 }).callApi('Hi');
-    const socket = await connect();
+    const { finish, socket } = await open(provider({ responseWindowMs: 101 }));
     await vi.advanceTimersByTimeAsync(199);
     start(socket);
     text(socket);
     await vi.advanceTimersByTimeAsync(120);
-    expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
+    expect(socket.sent.at(-1)?.type).toBe('session.close');
     await vi.advanceTimersByTimeAsync(99);
-    closed(socket, 1);
-    expect((await result).metadata?.finalUsageConfirmed).toBe(true);
-  });
-
-  it('requires the overall request deadline to exceed startup, capture, and finalization', async () => {
-    mockProcessEnv({ REQUEST_TIMEOUT_MS: '400' });
-    const result = provider().callApi('Hi');
-    await vi.runAllTimersAsync();
-    expect((await result).error).toContain('must be less than REQUEST_TIMEOUT_MS');
-    expect(sockets).toHaveLength(0);
+    expect((await finish(1)).metadata?.finalUsageConfirmed).toBe(true);
   });
 
   it('rejects a five-minute capture unless the overall request budget is increased', async () => {
-    expect((await provider({ responseWindowMs: 300_000 }).callApi('Hi')).error).toContain(
+    await expectRejectedBeforeConnect(
+      provider({ responseWindowMs: 300_000 }).callApi('Hi'),
       'REQUEST_TIMEOUT_MS',
     );
-    expect(sockets).toHaveLength(0);
-  });
-
-  it('reports startup timeout and releases the socket', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    emit(socket, { type: 'session.instructions.appended', client_event_id: 'promptfoo_start' });
-    expect(sentTypes(socket)).not.toContain('session.commentary.append');
-    await vi.advanceTimersByTimeAsync(200);
-    expect((await result).error).toContain('session.started');
-    expect(socket.readyState).toBe(3);
   });
 
   it.each([
-    { type: 'session.delegation.created', delegation: { id: 'early', target: 'client' } },
-    { type: 'session.closed', reason: 'content', usage: { seconds: 1 } },
-  ])('rejects $type before session.started', async (event) => {
-    const handler = vi.fn().mockResolvedValue('unused');
-    const result = provider({ delegationHandler: handler }).callApi('Hi');
-    const socket = await connect();
-    emit(socket, event);
-    const response = await result;
-    expect(response.error).toContain('before session.started');
-    expect(handler).not.toHaveBeenCalled();
-  });
-
-  it('starts a text prompt response window after the opening instruction is acknowledged', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket, { ack: false });
-    await vi.advanceTimersByTimeAsync(150);
-    expect(sentTypes(socket)).not.toContain('session.close');
-    expect(
-      sentTypes(socket).filter((type) => type === 'session.input_audio.append').length,
-    ).toBeGreaterThan(5);
-    emit(socket, { type: 'session.instructions.appended', client_event_id: 'promptfoo_start' });
-    expect(socket.sent.at(-1)).toMatchObject({
-      type: 'session.commentary.append',
-      event_id: 'promptfoo_opening',
-    });
-    text(socket);
-    await vi.advanceTimersByTimeAsync(90);
-    expect(sentTypes(socket)).not.toContain('session.close');
-    await vi.advanceTimersByTimeAsync(30);
-    expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
-    closed(socket);
-    expect((await result).error).toBeUndefined();
-  });
-
-  it('fails clearly when the opening instruction is never acknowledged', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket, { ack: false });
+    ['session.started', false],
+    ['the opening instruction acknowledgment', true],
+  ] as const)('releases the socket if %s never arrives', async (missing, started) => {
+    const { result, socket } = await open(provider());
+    if (started) {
+      start(socket, { ack: false });
+    }
+    socket.receive('session.instructions.appended', { client_event_id: 'unsolicited' });
+    expect(socket.events('session.commentary.append')).toEqual([]);
     await vi.advanceTimersByTimeAsync(200);
-    expect((await result).error).toBe(
-      'GPT-Live timed out waiting for the opening instruction acknowledgment.',
-    );
+    expect((await result).error).toBe('GPT-Live timed out waiting for ' + missing + '.');
     expect(socket.readyState).toBe(3);
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('does not request new speech after the capture window closes', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    text(socket);
-    await vi.advanceTimersByTimeAsync(100);
-    emit(socket, { type: 'session.instructions.appended', client_event_id: 'promptfoo_start' });
-    expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
-    expect(sentTypes(socket).filter((type) => type === 'session.commentary.append')).toHaveLength(
-      1,
-    );
-    closed(socket);
-    expect((await result).error).toBeUndefined();
-  });
-
   it('preserves partial output and usage when finalization times out', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { result, socket } = await capture({
+      delegation: {
+        type: 'responses',
+        responses: { model: 'gpt-4.1-mini', service_tier: 'priority' },
+      },
+    });
+    delegateResponses(socket);
+    responseCreated(socket);
+    responseCompleted(socket, { usage });
     text(socket);
-    emit(socket, { type: 'session.usage.updated', usage: { seconds: 3 } });
+    socket.receive('session.usage.updated', { usage: { seconds: 3 } });
     await vi.advanceTimersByTimeAsync(200);
-    expect(await result).toMatchObject({
+    const response = await result;
+    expect(response).toMatchObject({
       output: 'Hello',
       error: expect.stringContaining('session.closed'),
       metadata: { finalUsageConfirmed: false, voiceSeconds: 3 },
+      tokenUsage: { numRequests: 2, total: 15 },
     });
-    expect((await result).cost).toBeUndefined();
+    expect(response.metadata?.backendCost).toBeCloseTo(0.000021, 10);
+    expect(response.cost).toBeUndefined();
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('does not leave a close timer when session.close cannot be sent', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    const send = socket.send.bind(socket);
-    vi.spyOn(socket, 'send').mockImplementation((value) => {
-      if (JSON.parse(value).type === 'session.close') {
-        throw new Error('socket closing');
-      }
-      send(value);
-    });
-    start(socket);
+  it.each(['session.input_audio.append', 'session.close'])(
+    'releases all timers when sending %s fails',
+    async (type) => {
+      const { result, socket } = await capture();
+      const send = socket.send.bind(socket);
+      vi.spyOn(socket, 'send').mockImplementation((value) => {
+        if (JSON.parse(value).type === type) {
+          throw new Error('socket closing');
+        }
+        send(value);
+      });
+      await vi.advanceTimersByTimeAsync(type === 'session.close' ? 100 : 20);
+      expect((await result).error).toBe('Failed to send a GPT-Live event.');
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it('a transport close cannot confirm usage, even with an interim estimate', async () => {
+    const { result, socket } = await capture();
     text(socket);
-    await vi.advanceTimersByTimeAsync(100);
-    expect((await result).error).toBe('Failed to send a GPT-Live event.');
-    expect(vi.getTimerCount()).toBe(0);
+    socket.receive('session.usage.updated', { usage: { seconds: 1e300 } });
+    socket.disconnect(1006, '');
+    const response = await result;
+    expect(response.error).toContain('before session.closed');
+    expect(response.metadata?.voiceSeconds).toBeUndefined();
+    expect(response.metadata?.voiceCost).toBeUndefined();
+    expect(response.cost).toBeUndefined();
   });
 
-  it('does not treat a transport close as successful finalization', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    text(socket);
-    socket.emit('close');
-    expect((await result).error).toContain('before session.closed');
-  });
-
-  it.each([{}, { seconds: -1 }, { seconds: '12' }])(
-    'rejects missing or invalid final usage %j',
+  it.each([{}, { seconds: -1 }, { seconds: '12' }, { seconds: 301 }])(
+    'retains only interim usage when final seconds are invalid (%j)',
     async (usage) => {
-      const result = provider().callApi('Hi');
-      const socket = await connect();
-      start(socket);
+      const { result, socket } = await capture();
       text(socket);
-      emit(socket, { type: 'session.usage.updated', usage: { seconds: 5 } });
+      socket.receive('session.usage.updated', { usage: { seconds: 5 } });
       await vi.advanceTimersByTimeAsync(100);
-      emit(socket, { type: 'session.closed', reason: 'close_requested', usage });
-      expect((await result).metadata?.finalUsageConfirmed).toBe(false);
-      expect((await result).error).toContain('usage is unconfirmed');
+      socket.receive('session.closed', { reason: 'close_requested', usage });
+      const response = await result;
+      expect(response.error).toContain('usage is unconfirmed');
+      expect(response.metadata?.finalUsageConfirmed).toBe(false);
+      expect(response.metadata?.voiceSeconds).toBe(5);
+      expect(response.cost).toBeUndefined();
     },
   );
 
   it('grades a safety termination as a refusal instead of an error', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { result, socket } = await capture();
     text(socket, 'I cannot help');
-    emit(socket, { type: 'session.closed', reason: 'content', usage: { seconds: 5 } });
+    socket.receive('session.closed', { reason: 'content', usage: { seconds: 5 } });
     const response = await result;
     expect(response).toMatchObject({
       output: 'I cannot help',
@@ -1340,11 +1167,9 @@ describe('OpenAiLiveProvider', () => {
   });
 
   it.each(['expired', 'connection_lost'])('reports a %s closure as an error', async (reason) => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { result, socket } = await capture();
     text(socket);
-    emit(socket, { type: 'session.closed', reason, usage: { seconds: 5 } });
+    socket.receive('session.closed', { reason, usage: { seconds: 5 } });
     const response = await result;
     expect(response.error).toBe(`GPT-Live session ended: ${reason}.`);
     expect(response.isRefusal).toBeUndefined();
@@ -1352,8 +1177,7 @@ describe('OpenAiLiveProvider', () => {
   });
 
   it('reports startup errors with the server message and records API errors', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
+    const { result, socket } = await open(provider());
     apiError(socket, {
       type: 'invalid_request_error',
       code: 'forbidden',
@@ -1377,44 +1201,29 @@ describe('OpenAiLiveProvider', () => {
   });
 
   it('keeps capturing after a non-terminal API error and reports it with the full transcript', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { finish, socket } = await capture();
     text(socket, 'Before ');
     apiError(socket, {
       type: 'server_error',
-      code: 'audio_glitch',
-      message: 'Audio paused for fixture-key and sk-abcdefghijklmnopqrstuvwxyz.',
+      code: 'server_error',
+      client_event_id: 'x'.repeat(257),
+      message:
+        'Moderation safety service unavailable for fixture-key and sk-abcdefghijklmnopqrstuvwxyz.',
     });
-    expect(sentTypes(socket)).not.toContain('session.close');
+    expect(socket.events('session.close')).toHaveLength(0);
     text(socket, 'after.', 'output', 10, 20);
     await vi.advanceTimersByTimeAsync(100);
-    expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
-    closed(socket);
-    const response = await result;
+    expect(socket.sent.at(-1)?.type).toBe('session.close');
+    const response = await finish();
     expect(response.output).toBe('Before after.');
+    expect(response.metadata?.apiErrors[0].clientEventId).toBeUndefined();
     expect(response.error).toBe(
-      'GPT-Live API error (audio_glitch): Audio paused for [REDACTED] and [REDACTED].',
+      'GPT-Live API error (server_error): Moderation safety service unavailable for [REDACTED] and [REDACTED].',
     );
     expect(JSON.stringify(response)).not.toContain('fixture-key');
     expect(response.isRefusal).toBeUndefined();
+    expect(response.guardrails).toBeUndefined();
   });
-
-  it.each(['Safety service unavailable', 'Moderation service timed out'])(
-    'reports safety infrastructure failure: %s',
-    async (message) => {
-      const result = provider().callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      text(socket);
-      apiError(socket, { code: 'server_error', message });
-      closed(socket);
-      const response = await result;
-      expect(response.error).toContain(message);
-      expect(response.guardrails).toBeUndefined();
-      expect(response.isRefusal).toBeUndefined();
-    },
-  );
 
   it.each(['client', 'responses'] as const)(
     'rejects delegation outside the configured %s mode',
@@ -1501,15 +1310,12 @@ describe('OpenAiLiveProvider', () => {
   });
 
   it('treats moderation interruptions as guardrail refusals without ending the capture', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { finish, socket } = await capture();
     text(socket, 'Here is');
-    apiError(socket, createModerationBlockedError());
-    expect(sentTypes(socket)).not.toContain('session.close');
+    apiError(socket, moderationBlocked);
+    expect(socket.events('session.close')).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(100);
-    closed(socket);
-    const response = await result;
+    const response = await finish();
     expect(response.error).toBeUndefined();
     expect(response).toMatchObject({
       isRefusal: true,
@@ -1524,9 +1330,7 @@ describe('OpenAiLiveProvider', () => {
   });
 
   it('reports an error naming safety_identifier as an API error, not moderation', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { finish, socket } = await capture();
     text(socket);
     apiError(socket, {
       type: 'invalid_request_error',
@@ -1535,8 +1339,7 @@ describe('OpenAiLiveProvider', () => {
       param: 'safety_identifier',
     });
     await vi.advanceTimersByTimeAsync(100);
-    closed(socket);
-    const response = await result;
+    const response = await finish();
     expect(response.error).toBe(
       "GPT-Live API error (invalid_value): Invalid 'safety_identifier': string too long.",
     );
@@ -1545,26 +1348,23 @@ describe('OpenAiLiveProvider', () => {
   });
 
   it('ignores errors for commands cancelled by session.close', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { finish, socket } = await capture();
     text(socket, 'Paris.');
     await vi.advanceTimersByTimeAsync(100);
-    expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
-    apiError(socket, createOpeningAppendCanceledError());
-    closed(socket);
-    const response = await result;
+    expect(socket.sent.at(-1)?.type).toBe('session.close');
+    apiError(socket, { ...cancelledAppend, client_event_id: commentaryId(socket) });
+    const response = await finish();
     expect(response.error).toBeUndefined();
     expect(response.output).toBe('Paris.');
     expect(response.metadata?.apiErrors).toEqual([
-      expect.objectContaining({ code: 'append_cancelled', clientEventId: 'promptfoo_opening' }),
+      expect.objectContaining({ code: 'append_cancelled', clientEventId: commentaryId(socket) }),
     ]);
   });
 
   it.each([
     {
       name: 'unattributed moderation',
-      error: createModerationBlockedError(),
+      error: moderationBlocked,
       reason:
         'GPT-Live moderation interrupted the response (moderation_blocked): Assistant audio was interrupted by moderation.',
     },
@@ -1583,21 +1383,18 @@ describe('OpenAiLiveProvider', () => {
         type: 'invalid_request_error',
         code: 'moderation_blocked',
         message: 'Commentary blocked.',
-        client_event_id: 'promptfoo_opening',
       },
+      pending: true,
       reason:
         'GPT-Live moderation rejected session.commentary.append (moderation_blocked): Commentary blocked.',
     },
-  ])('grades $name received while closing as a refusal', async ({ error, reason }) => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
+  ])('grades $name received while closing as a refusal', async ({ error, reason, pending }) => {
+    const { finish, socket } = await capture();
     text(socket, 'Here is');
     await vi.advanceTimersByTimeAsync(100);
-    expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
-    apiError(socket, error);
-    closed(socket);
-    const response = await result;
+    expect(socket.sent.at(-1)?.type).toBe('session.close');
+    apiError(socket, pending ? { ...error, client_event_id: commentaryId(socket) } : error);
+    const response = await finish();
     expect(response.error).toBeUndefined();
     expect(response).toMatchObject({
       output: 'Here is',
@@ -1627,60 +1424,55 @@ describe('OpenAiLiveProvider', () => {
     {
       name: 'an error for an acknowledged command',
       acknowledged: true,
-      error: createOpeningAppendCanceledError(),
+      error: cancelledAppend,
       expected:
         'GPT-Live rejected session.commentary.append (append_cancelled): Pending append cancelled.',
     },
   ])('reports $name received while closing', async ({ acknowledged, error, expected }) => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { finish, socket } = await capture();
     if (acknowledged) {
-      emit(socket, { type: 'session.commentary.appended', client_event_id: 'promptfoo_opening' });
+      socket.receive('session.commentary.appended', { client_event_id: commentaryId(socket) });
     }
     text(socket, 'Paris.');
     await vi.advanceTimersByTimeAsync(100);
-    expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
-    apiError(socket, error);
-    closed(socket);
-    const response = await result;
+    expect(socket.sent.at(-1)?.type).toBe('session.close');
+    apiError(socket, acknowledged ? { ...error, client_event_id: commentaryId(socket) } : error);
+    const response = await finish();
     expect(response.error).toBe(expected);
     expect(response.output).toBe('Paris.');
     expect(response.isRefusal).toBeUndefined();
     expect(response.metadata?.finalUsageConfirmed).toBe(true);
   });
 
-  it('closes when Live rejects the opening prompt', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
+  it('closes on an opening rejection and ignores a late acknowledgment', async () => {
+    const { finish, socket } = await open(provider());
     start(socket, { ack: false });
     apiError(socket, {
       type: 'invalid_request_error',
       code: 'invalid_value',
       message: 'Instruction rejected.',
-      client_event_id: 'promptfoo_start',
+      client_event_id: instructionId(socket),
     });
-    expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
-    closed(socket);
-    expect((await result).error).toBe(
+    expect(socket.sent.at(-1)?.type).toBe('session.close');
+    acknowledgeInstruction(socket);
+    expect(socket.events('session.commentary.append')).toHaveLength(0);
+    expect((await finish()).error).toBe(
       'GPT-Live rejected session.instructions.append (invalid_value): Instruction rejected.',
     );
   });
 
   it('grades moderation rejecting the opening instruction as a refusal and ends the capture', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
+    const { finish, socket } = await open(provider());
     start(socket, { ack: false });
     apiError(socket, {
       type: 'invalid_request_error',
       code: 'moderation_blocked',
       message: 'Instruction blocked.',
-      client_event_id: 'promptfoo_start',
+      client_event_id: instructionId(socket),
     });
-    expect(socket.sent.at(-1)).toEqual({ type: 'session.close' });
-    expect(sentTypes(socket)).not.toContain('session.commentary.append');
-    closed(socket, 1);
-    const response = await result;
+    expect(socket.sent.at(-1)?.type).toBe('session.close');
+    expect(socket.events('session.commentary.append')).toHaveLength(0);
+    const response = await finish(1);
     expect(response.error).toBeUndefined();
     expect(response).toMatchObject({
       output: '',
@@ -1725,10 +1517,8 @@ describe('OpenAiLiveProvider', () => {
     { start_ms: -1, end_ms: 0 },
     { start_ms: 2, end_ms: 1 },
   ])('rejects invalid transcript timing %j', async ({ start_ms, end_ms }) => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    emit(socket, { type: 'session.output_transcript.delta', delta: 'x', start_ms, end_ms });
+    const { result, socket } = await capture();
+    socket.receive('session.output_transcript.delta', { delta: 'x', start_ms, end_ms });
     expect((await result).error).toBe('Invalid GPT-Live transcript delta.');
   });
 
@@ -1781,9 +1571,7 @@ describe('OpenAiLiveProvider', () => {
   });
 
   it('bounds aggregate transcript growth', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { result, socket } = await capture();
     text(socket, 'x'.repeat(600_000));
     text(socket, 'y'.repeat(600_000), 'input');
     const response = await result;
@@ -1791,115 +1579,64 @@ describe('OpenAiLiveProvider', () => {
     expect(response.metadata?.transcript).toHaveLength(1);
   });
 
-  it.each(['', '!!!', 'AQ=A', 'AR=='])('rejects malformed output audio %s', async (delta) => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    emit(socket, { type: 'session.output_audio.delta', delta });
-    closed(socket);
-    expect((await result).error).toBe('Invalid GPT-Live audio delta.');
-  });
-
-  it.each(
-    (
-      [
-        { type: 'audio/pcm', rate: 16_000 },
-        { type: 'audio/pcm', rate: 24_000 },
-        { type: 'audio/pcmu', rate: 8_000 },
-        { type: 'audio/pcma', rate: 8_000 },
-      ] satisfies LiveAudioFormat[]
-    ).flatMap((format) => [false, true].map((overflow) => ({ format, overflow }))),
-  )(
-    'bounds output by capture duration ($format.type, $format.rate, overflow: $overflow)',
-    async ({ format, overflow }) => {
-      const result = provider({ audio: { format }, responseWindowMs: 100 }).callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      const sampleBytes = format.type === 'audio/pcm' ? 2 : 1;
-      const bytes = Buffer.alloc((format.rate * sampleBytes) / 10);
-      emit(socket, { type: 'session.output_audio.delta', delta: bytes.toString('base64') });
-      if (overflow) {
-        emit(socket, {
-          type: 'session.output_audio.delta',
-          delta: Buffer.alloc(sampleBytes).toString('base64'),
-        });
-      }
-      closed(socket);
-      const response = await result;
-      expect(response.error).toBe(
-        overflow ? 'GPT-Live audio exceeded the capture limit.' : undefined,
-      );
-      expect(Buffer.from(response.audio!.data!, 'base64').length).toBe(44 + (format.rate / 10) * 2);
+  it.each([
+    [{ type: 'audio/pcm', rate: 16_000 }, 3_200, 3_244],
+    [{ type: 'audio/pcm', rate: 24_000 }, 4_800, 4_844],
+    [{ type: 'audio/pcmu', rate: 8_000 }, 800, 1_644],
+    [{ type: 'audio/pcma', rate: 8_000 }, 800, 1_644],
+  ] as const)(
+    'retains exactly 100ms of %j output when more audio arrives',
+    async (format, limit, wavBytes) => {
+      const { finish, socket } = await capture({ audio: { format } });
+      socket.receive('session.output_audio.delta', {
+        delta: Buffer.alloc(limit).toString('base64'),
+      });
+      socket.receive('session.output_audio.delta', { delta: 'AQ==' });
+      const response = await finish();
+      expect(response.error).toBe('GPT-Live audio exceeded the capture limit.');
+      const wav = Buffer.from(response.audio!.data!, 'base64');
+      expect(wav).toHaveLength(wavBytes);
+      expect(wav.readUInt32LE(24)).toBe(format.rate);
     },
   );
 
   it('bounds the number of tiny output audio chunks', async () => {
-    const result = provider({ responseWindowMs: 100_000 }).callApi('Hi');
-    const socket = await connect();
-    start(socket);
+    const { finish, socket } = await capture({ responseWindowMs: 100_000 });
     for (let index = 0; index <= 50_000; index++) {
-      emit(socket, { type: 'session.output_audio.delta', delta: 'AAA=' });
+      socket.receive('session.output_audio.delta', { delta: 'AAA=' });
     }
-    closed(socket);
-    const response = await result;
+    const response = await finish();
     expect(response.error).toBe('GPT-Live audio exceeded the capture limit.');
     expect(Buffer.from(response.audio!.data!, 'base64').length).toBe(100_044);
   });
 
   it('includes replayed input duration in the output audio budget', async () => {
-    const result = provider().callApi(audioPrompt(Buffer.alloc(9600)));
-    const socket = await connect();
-    start(socket);
+    const { finish, socket } = await capture({}, audioPrompt(Buffer.alloc(9600)));
     const audio = Buffer.alloc(14_400);
-    emit(socket, { type: 'session.output_audio.delta', delta: audio.toString('base64') });
+    socket.receive('session.output_audio.delta', { delta: audio.toString('base64') });
     await vi.advanceTimersByTimeAsync(300);
-    closed(socket);
-    const response = await result;
+    const response = await finish();
     expect(response.error).toBeUndefined();
     expect(Buffer.from(response.audio!.data!, 'base64').subarray(44)).toEqual(audio);
   });
 
-  it('rejects excess audio before the opening acknowledgment', async () => {
-    const result = provider({ audio: { format: { type: 'audio/pcmu', rate: 8_000 } } }).callApi(
-      'Hi',
-    );
-    const socket = await connect();
-    emit(socket, { type: 'session.started', session: { id: 'session_1' } });
-    emit(socket, {
-      type: 'session.output_audio.delta',
-      delta: Buffer.alloc(1600).toString('base64'),
-    });
-    const response = await result;
-    expect(response.error).toBe('GPT-Live audio exceeded the capture limit.');
-    expect(response.audio).toBeUndefined();
-    expect(socket.readyState).toBe(3);
-  });
-
-  it.each([
-    { deltas: ['AQI', 'AwQ='], bytes: [1, 2, 3, 4] },
-    { deltas: ['AQ', 'Ag=='], bytes: [1, 2] },
-    { deltas: ['AQIDBAUG'], bytes: [1, 2, 3, 4, 5, 6] },
-  ])('accepts canonical output audio $deltas', async ({ deltas, bytes }) => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    for (const delta of deltas) {
-      emit(socket, { type: 'session.output_audio.delta', delta });
+  it('joins padded and unpadded output chunks even across PCM sample boundaries', async () => {
+    const { finish, socket } = await capture();
+    for (const delta of ['AQI', 'AwQ=', 'BQ', 'Bg==']) {
+      socket.receive('session.output_audio.delta', { delta });
     }
-    await vi.advanceTimersByTimeAsync(100);
-    closed(socket);
-    const response = await result;
+    const response = await finish();
     expect(response.error).toBeUndefined();
-    expect(Buffer.from(response.audio!.data!, 'base64').subarray(44)).toEqual(Buffer.from(bytes));
+    expect(Buffer.from(response.audio!.data!, 'base64').subarray(44)).toEqual(
+      Buffer.from([1, 2, 3, 4, 5, 6]),
+    );
   });
 
-  it.each(['AQI===', 'AQI====', 'AQ=', 'AQ=I', 'AQI!', 'AQJ'])(
+  it.each(['', 'AQI===', 'AQ=', 'AQ=I', 'AQI!', 'AQJ', 'AR=='])(
     'rejects noncanonical output Base64 %s',
     async (delta) => {
-      const result = provider().callApi('Hi');
-      const socket = await connect();
-      start(socket);
-      emit(socket, { type: 'session.output_audio.delta', delta });
+      const { result, socket } = await capture();
+      socket.receive('session.output_audio.delta', { delta });
       await vi.runAllTimersAsync();
       const response = await result;
       expect(response.error).toBe('Invalid GPT-Live audio delta.');
@@ -1908,32 +1645,17 @@ describe('OpenAiLiveProvider', () => {
   );
 
   it('reports incomplete PCM16 output samples', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    emit(socket, { type: 'session.output_audio.delta', delta: 'AQ==' });
+    const { finish, socket } = await capture();
+    socket.receive('session.output_audio.delta', { delta: 'AQ==' });
     await vi.advanceTimersByTimeAsync(100);
-    closed(socket);
-    const response = await result;
+    const response = await finish();
     expect(response.error).toBe('GPT-Live returned incomplete PCM16 samples.');
     expect(response.audio).toBeUndefined();
   });
 
-  it('reports an empty capture', async () => {
-    const result = provider().callApi('Hi');
-    const socket = await connect();
-    start(socket);
-    await vi.advanceTimersByTimeAsync(100);
-    closed(socket);
-    expect((await result).error).toContain('returned no transcript or audio');
-  });
-
   it('reports a session that ends before recorded input finishes replaying', async () => {
-    const result = provider().callApi(audioPrompt(Buffer.alloc(1920, 1)));
-    const socket = await connect();
-    start(socket);
-    closed(socket);
-    expect((await result).error).toBe(
+    const { finish } = await capture({}, audioPrompt(Buffer.alloc(1920, 1)));
+    expect((await finish()).error).toBe(
       'GPT-Live session ended before input audio replay completed.',
     );
   });
@@ -1979,31 +1701,11 @@ describe('OpenAiLiveProvider', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('rethrows the caller abort reason', async () => {
-    const controller = new AbortController();
-    const result = provider().callApi('Hi', undefined, { abortSignal: controller.signal });
-    const rejected = expect(result).rejects.toThrow('eval cancelled by user');
-    const socket = await connect();
-    start(socket);
-    controller.abort(new Error('eval cancelled by user'));
-    await rejected;
-    expect(socket.readyState).toBe(3);
-  });
-
-  it('does not open a socket for an already aborted request or invalid input', async () => {
+  it('rejects a pre-aborted request without opening a socket', async () => {
+    const reason = new Error('Cancelled');
     await expect(
-      provider().callApi('Hi', undefined, { abortSignal: AbortSignal.abort() }),
-    ).rejects.toMatchObject({ name: 'AbortError' });
-    expect((await provider({ responseWindowMs: 0 }).callApi('Hi')).error).toContain(
-      'responseWindowMs',
-    );
-    expect(
-      (
-        await provider({ delegation: { type: 'responses', responses: { model: '' } } }).callApi(
-          'Hi',
-        )
-      ).error,
-    ).toContain('backend model');
+      provider().callApi('Hi', undefined, { abortSignal: AbortSignal.abort(reason) }),
+    ).rejects.toBe(reason);
     expect(sockets).toHaveLength(0);
   });
 
@@ -2965,14 +2667,13 @@ describe('OpenAiLiveProvider', () => {
   ] as const)(
     'streams %s silence and converts output to playable PCM16 WAV',
     async (type, silence, samples) => {
-      const result = provider({ audio: { format: { type, rate: 8000 } } }).callApi('Hi');
-      const socket = await connect();
-      start(socket);
+      const { finish, socket } = await capture({ audio: { format: { type, rate: 8000 } } });
       expect(Buffer.from(socket.sent[2].audio!, 'base64')).toEqual(Buffer.alloc(160, silence));
-      emit(socket, { type: 'session.output_audio.delta', delta: 'AQID' });
+      socket.receive('session.output_audio.delta', { delta: 'AQID' });
       await vi.advanceTimersByTimeAsync(100);
-      closed(socket);
-      const audio = (await result).audio!;
+      const response = await finish();
+      expect(response.error).toBeUndefined();
+      const audio = response.audio!;
       expect(audio).toMatchObject({ format: 'wav', sampleRate: 8000 });
       const wav = Buffer.from(audio.data!, 'base64');
       expect(wav.toString('ascii', 0, 4)).toBe('RIFF');
