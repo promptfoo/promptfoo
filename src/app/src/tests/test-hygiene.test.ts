@@ -121,7 +121,7 @@ const fireEventInteractionPatterns = [
     message: 'import userEvent instead of fireEvent for user interactions',
   },
 ];
-const legacyDirectCallApiMockFiles = new Set(['pages/redteam/setup/components/Review.test.tsx']);
+const legacyDirectCallApiMockFiles = new Set<string>();
 
 function findTestFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((entry) => {
