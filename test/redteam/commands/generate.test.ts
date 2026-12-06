@@ -130,7 +130,7 @@ beforeEach(() => {
   vi.spyOn(logger, 'warn').mockImplementation(() => {});
   vi.spyOn(logger, 'error').mockImplementation(() => {});
   // Cloud configs and the default CLI output use paths relative to the working directory.
-  directory = createTempDir('redteam-generate-');
+  directory = fs.realpathSync(createTempDir('redteam-generate-'));
   process.chdir(directory);
   writeConfig();
   provider = createMockProvider({ id: 'echo', cleanup: true });
