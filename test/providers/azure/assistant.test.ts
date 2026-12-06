@@ -3,6 +3,7 @@ import { getCache } from '../../../src/cache';
 import logger from '../../../src/logger';
 import { AzureAssistantProvider } from '../../../src/providers/azure/assistant';
 import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
+import { createDeferred } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 import { withCompletedCache, withoutCache } from '../openai/shared';
 
@@ -161,10 +162,18 @@ describe('Azure assistant errors', () => {
   });
 
   it('honors a zero timeout and retry budget on a delayed thread request', async () => {
-    http.mockImplementation(
-      () => new Promise((resolve) => setTimeout(() => resolve(error(400, 'late')), 10)),
-    );
-    expect((await ask({ timeoutMs: 0 })).error).toContain('timed out after 0 ms');
+    vi.useFakeTimers();
+    const started = createDeferred<void>();
+    const late = createDeferred<Response>();
+    http.mockImplementationOnce(() => {
+      started.resolve();
+      return late.promise;
+    });
+    const response = ask({ timeoutMs: 0 });
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(0);
+    late.resolve(error(400, 'late'));
+    expect((await response).error).toContain('timed out after 0 ms');
     expect(http).toHaveBeenCalledOnce();
   });
 
