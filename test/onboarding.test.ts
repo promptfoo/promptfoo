@@ -88,12 +88,6 @@ vi.mock('../src/redteam/commands/init', () => ({
   redteamInit: vi.fn(),
 }));
 
-vi.mock('../src/envars', () => ({
-  getEnvString: vi.fn(),
-  getEnvBool: vi.fn(() => false),
-  getEnvInt: vi.fn((_key: string, defaultValue: number) => defaultValue),
-}));
-
 beforeEach(() => {
   vi.clearAllMocks();
   mockSelect.mockReset();
@@ -114,6 +108,9 @@ describe('reportProviderAPIKeyWarnings', () => {
     restoreEnv = mockProcessEnv({
       ANTHROPIC_API_KEY: '',
       OPENAI_API_KEY: '',
+      GOOGLE_API_KEY: '',
+      GEMINI_API_KEY: '',
+      PALM_API_KEY: '',
     });
   });
 
@@ -127,6 +124,21 @@ describe('reportProviderAPIKeyWarnings', () => {
         expect.stringContaining('OPENAI_API_KEY environment variable is not set'),
       ]),
     );
+  });
+  it('asks for one AI Studio key across multiple Gemini models', () => {
+    expect(
+      reportProviderAPIKeyWarnings(['google:gemini-3.8-flash', 'google:gemini-4-argon']),
+    ).toEqual([expect.stringContaining('export GEMINI_API_KEY=')]);
+  });
+  it.each(['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'PALM_API_KEY'])(
+    'recognizes the AI Studio key in %s',
+    (key) => {
+      mockProcessEnv({ [key]: 'fixture' });
+      expect(reportProviderAPIKeyWarnings(['google:gemini-3.8-flash'])).toEqual([]);
+    },
+  );
+  it('allows Vertex projects to authenticate with Application Default Credentials', () => {
+    expect(reportProviderAPIKeyWarnings(['vertex:gemini-3.8-flash'])).toEqual([]);
   });
   it('should produce a warning for anthropic if env key is not set', () => {
     expect(reportProviderAPIKeyWarnings([anthropicID])).toEqual(
@@ -161,14 +173,14 @@ describe('reportProviderAPIKeyWarnings', () => {
   });
 });
 
-const GOOGLE_ONBOARDING_MODELS = [
-  { id: 'vertex:gemini-4-argon', config: { region: 'global' } },
-  { id: 'vertex:gemini-4-hydrogen', config: { region: 'global' } },
-  { id: 'vertex:gemini-3.8-flash', config: { region: 'global' } },
-  { id: 'vertex:gemini-3.7-flash', config: { region: 'global' } },
-  { id: 'vertex:gemini-3.6-flash', config: { region: 'global' } },
-  { id: 'vertex:gemini-3.5-flash-lite', config: { region: 'global' } },
-  { id: 'vertex:gemini-3.1-pro-preview', config: { region: 'global' } },
+const GEMINI_MODELS = [
+  'gemini-4-argon',
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-pro-preview',
 ];
 
 describe('createDummyFiles', () => {
@@ -335,12 +347,6 @@ describe('createDummyFiles', () => {
     expect(mockSelect).toHaveBeenCalledTimes(3);
     expect(mockCheckbox).toHaveBeenCalledTimes(0);
     expect(mockConfirm).toHaveBeenCalledTimes(0);
-
-    const providerPrompt = mockSelect.mock.calls[2]?.[0];
-    expect(
-      providerPrompt.choices.find((choice: { name: string }) => choice.name.startsWith('[Google]'))
-        .value,
-    ).toEqual(GOOGLE_ONBOARDING_MODELS);
   });
 
   it('should offer current Cohere direct API models', async () => {
@@ -360,35 +366,51 @@ describe('createDummyFiles', () => {
     });
   });
 
-  it('writes the advertised Gemini models and reports their Vertex prefixes', async () => {
-    mockSelect.mockResolvedValueOnce('compare').mockImplementationOnce(({ choices }) => {
-      return choices.find((choice: { name: string }) => choice.name.startsWith('[Google]')).value;
-    });
+  it.each([
+    {
+      choiceName: '[Google Vertex AI]',
+      prefix: 'vertex',
+      providers: GEMINI_MODELS.map((model) => ({
+        id: `vertex:${model}`,
+        config: { region: 'global' },
+      })),
+      grader: { id: 'vertex:gemini-3.8-flash', config: { region: 'global' } },
+      instructions: [
+        'gcloud auth application-default login',
+        'GOOGLE_CLOUD_PROJECT',
+        'expressMode: false',
+        'defaultTest.options.provider',
+      ],
+    },
+    {
+      choiceName: '[Google AI Studio]',
+      prefix: 'google',
+      providers: GEMINI_MODELS.map((model) => `google:${model}`),
+      grader: 'google:gemini-3.8-flash',
+      instructions: ['export GEMINI_API_KEY=', 'GOOGLE_API_KEY'],
+    },
+  ])(
+    'writes $choiceName models and credential instructions',
+    async ({ choiceName, prefix, providers, grader, instructions }) => {
+      mockSelect.mockResolvedValueOnce('compare').mockImplementationOnce(({ choices }) => {
+        return choices.find((choice: { name: string }) => choice.name.startsWith(choiceName)).value;
+      });
 
-    const result = await createDummyFiles(tempDir, true);
-    expect(result.providerPrefixes).toEqual(GOOGLE_ONBOARDING_MODELS.map(() => 'vertex'));
+      const result = await createDummyFiles(tempDir, true);
+      expect(result.providerPrefixes).toEqual(providers.map(() => prefix));
 
-    expect(mockSelect).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        choices: expect.arrayContaining([
-          expect.objectContaining({
-            name: '[Google] Gemini 4 Argon, 4 Hydrogen, 3.8 Flash, 3.7 Flash, 3.6 Flash, 3.5 Flash-Lite, ...',
-            value: GOOGLE_ONBOARDING_MODELS,
-          }),
-        ]),
-      }),
-    );
-
-    const configCall = mockFs.writeFileSync.mock.calls.find((call: any[]) =>
-      call[0].toString().endsWith('promptfooconfig.yaml'),
-    );
-    const config = yaml.load(configCall?.[1] as string) as {
-      providers: typeof GOOGLE_ONBOARDING_MODELS;
-    };
-
-    expect(config.providers).toEqual(GOOGLE_ONBOARDING_MODELS);
-  });
+      const writtenFile = (name: string) =>
+        mockFs.writeFileSync.mock.calls.find(([file]) => file.endsWith(name))?.[1];
+      const config = TestSuiteConfigSchema.parse(yaml.load(writtenFile('promptfooconfig.yaml')));
+      expect(config.providers).toEqual(providers);
+      expect(config.defaultTest).toMatchObject({ options: { provider: grader } });
+      const readme = writtenFile('README.md');
+      for (const instruction of instructions) {
+        expect(readme).toContain(instruction);
+      }
+      expect(readme).not.toContain('OPENAI_API_KEY');
+    },
+  );
 
   it('offers supported Anthropic models instead of retired Opus 4.1', async () => {
     mockSelect.mockResolvedValueOnce('compare').mockImplementationOnce(({ choices }) => {
