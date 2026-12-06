@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -63,7 +63,7 @@ async function callAndObserveStatus(messages: StreamFrame[]) {
 }
 
 function createWorkspace() {
-  const directory = createTempDir();
+  const directory = realpathSync.native(createTempDir());
   onTestFinished(() => removeTempDir(directory));
   return directory;
 }
@@ -72,12 +72,12 @@ function makeProvider(config: ClaudeCodeOptions = {}) {
   return new ClaudeCodeSDKProvider({ config, ...createAnthropicEnvOptions() });
 }
 
-async function installEnvironmentCli(...keys: string[]) {
+async function installEnvironmentCli(names: string[]) {
   const cli = path.join(createWorkspace(), 'cli.mjs');
   await fs.writeFile(
     cli,
     `
-    const env = Object.fromEntries(${JSON.stringify(keys)}.map(key => [key, process.env[key]]));
+    const env = Object.fromEntries(${JSON.stringify(names)}.map(name => [name, process.env[name]]));
     console.error('environment read');
     console.log(JSON.stringify({ type: 'result', subtype: 'success', structured_output: env }));
   `,
@@ -789,7 +789,7 @@ describe('ClaudeCodeSDKProvider', () => {
       vi.stubEnv('ANTHROPIC_API_KEY', undefined);
       const stderr = vi.fn();
       const provider = new ClaudeCodeSDKProvider({
-        config: { ...(await installEnvironmentCli('ANTHROPIC_API_KEY')), stderr },
+        config: { ...(await installEnvironmentCli(['ANTHROPIC_API_KEY'])), stderr },
       });
       expect(checkProviderApiKeys([provider]).size).toBe(0);
       await expect(provider.callApi('Missing credentials')).rejects.toThrow(
@@ -1260,7 +1260,9 @@ describe('ClaudeCodeSDKProvider', () => {
         async (key) => {
           vi.stubEnv('ANTHROPIC_API_KEY', undefined);
           vi.stubEnv(key, undefined);
-          const provider = new ClaudeCodeSDKProvider({ config: await installEnvironmentCli(key) });
+          const provider = new ClaudeCodeSDKProvider({
+            config: await installEnvironmentCli([key]),
+          });
           vi.stubEnv(key, 'true');
           expect(checkProviderApiKeys([provider]).size).toBe(0);
           expect((await provider.callApi('prompt')).output).toEqual({ [key]: 'true' });
@@ -1347,7 +1349,7 @@ describe('ClaudeCodeSDKProvider', () => {
         const provider = await loadApiProvider('anthropic:claude-agent-sdk', {
           options: {
             env: env as EnvOverrides,
-            config: { ...(await installEnvironmentCli('CLAUDE_CODE_USE_VERTEX')), stderr },
+            config: { ...(await installEnvironmentCli(['CLAUDE_CODE_USE_VERTEX'])), stderr },
           },
         });
         expect(checkProviderApiKeys([provider]).size).toBe(0);
@@ -1358,7 +1360,7 @@ describe('ClaudeCodeSDKProvider', () => {
       it('keeps a provider-level ANTHROPIC_BASE_URL pin ahead of suite-level env', async () => {
         const { loadApiProvider } = await import('../../src/providers/index');
         const env = { ANTHROPIC_BASE_URL: 'https://api.meta.ai', ANTHROPIC_CUSTOM_HEADERS: '' };
-        const cli = await installEnvironmentCli(...Object.keys(env), 'ANTHROPIC_API_KEY');
+        const cli = await installEnvironmentCli([...Object.keys(env), 'ANTHROPIC_API_KEY']);
         const provider = await loadApiProvider('anthropic:claude-agent-sdk', {
           options: { config: { ...cli, apiKey: 'meta-model-api-key' }, env: env as EnvOverrides },
           env: { ANTHROPIC_BASE_URL: 'https://anthropic-gateway.example' } as EnvOverrides,
@@ -1388,7 +1390,7 @@ describe('ClaudeCodeSDKProvider', () => {
           OTEL_SERVICE_NAME: 'explicit',
           CLAUDE_FILE_ONLY: 'file',
         };
-        const cli = await installEnvironmentCli(...Object.keys(expected));
+        const cli = await installEnvironmentCli(Object.keys(expected));
         const provider = new ClaudeCodeSDKProvider({
           env: { ANTHROPIC_API_KEY: 'provider' },
           config: { ...cli, env: { ANTHROPIC_API_KEY: 'config', OTEL_SERVICE_NAME: 'explicit' } },
@@ -1409,7 +1411,7 @@ describe('ClaudeCodeSDKProvider', () => {
 
       it('overrides configured and provider env limits with explicit subagent options', async () => {
         const env = limits('2', '80');
-        const cli = await installEnvironmentCli(...Object.keys(env));
+        const cli = await installEnvironmentCli(Object.keys(env));
         const provider = new ClaudeCodeSDKProvider({
           env: { ANTHROPIC_API_KEY: 'key', ...env },
           config: { ...cli, env: limits('3', '60') },
