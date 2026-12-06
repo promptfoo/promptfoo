@@ -1,295 +1,126 @@
-import { TooltipProvider } from '@app/components/ui/tooltip';
-import {
-  mockMatchMedia as installMatchMedia,
-  mockBrowserProperty,
-  restoreBrowserMocks,
-} from '@app/tests/browserMocks';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { mockBrowserProperty, mockMatchMedia } from '@app/tests/browserMocks';
+import { renderWithProviders } from '@app/utils/testutils';
+import { act, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import ThemeSelector from './ThemeSelector';
 
-const SYSTEM_DARK_MODE_QUERY = '(prefers-color-scheme: dark)';
+const darkQuery = '(prefers-color-scheme: dark)';
+const renderSelector = () => renderWithProviders(<ThemeSelector />);
+const button = () => screen.getByRole('button', { name: /theme preference/i });
+const stored = () => localStorage.getItem('darkMode');
 
-let matchMedia: ReturnType<typeof installMatchMedia>;
+function expectTheme(theme: 'dark' | 'light') {
+  const root = document.documentElement;
+  expect(root.style.colorScheme).toBe(theme);
+  expect(root.getAttribute('data-theme')).toBe(theme === 'dark' ? 'dark' : null);
+}
 
-const renderThemeSelector = () => {
-  return render(
-    <TooltipProvider delayDuration={0}>
-      <ThemeSelector />
-    </TooltipProvider>,
+function systemTheme(dark: boolean) {
+  const matchMedia = mockMatchMedia();
+  const preference = matchMedia(darkQuery);
+  Object.assign(preference, { matches: dark });
+  mockBrowserProperty(window, 'matchMedia', (query: string) =>
+    query === darkQuery ? preference : matchMedia(query),
   );
-};
+  return preference;
+}
 
-const installSystemTheme = (isDark = false) => {
-  matchMedia = installMatchMedia({
-    matches: (query) => query === SYSTEM_DARK_MODE_QUERY && isDark,
-  });
-};
-
-const emitSystemThemeChange = (matches: boolean) => {
-  let darkModeQueryCallIndex = -1;
-  for (let index = matchMedia.mock.calls.length - 1; index >= 0; index -= 1) {
-    const [query] = matchMedia.mock.calls[index];
-    if (query === SYSTEM_DARK_MODE_QUERY) {
-      darkModeQueryCallIndex = index;
-      break;
-    }
-  }
-
-  if (darkModeQueryCallIndex === -1) {
-    throw new Error(
-      `Cannot emit system theme change: no matchMedia call for ${SYSTEM_DARK_MODE_QUERY}`,
-    );
-  }
-
-  const mediaQueryList = matchMedia.mock.results[darkModeQueryCallIndex]?.value as MediaQueryList;
-
+function changeTheme(preference: MediaQueryList, matches: boolean) {
   act(() => {
-    mediaQueryList.dispatchEvent({ matches } as MediaQueryListEvent);
+    Object.assign(preference, { matches });
+    preference.dispatchEvent(Object.assign(new Event('change'), { matches }));
   });
-};
+}
 
-const getThemeButton = () => screen.getByRole('button', { name: /theme preference/i });
+beforeEach(() => {
+  document.documentElement.style.colorScheme = '';
+});
 
-describe('ThemeSelector', () => {
-  beforeEach(() => {
-    localStorage.clear();
-    document.documentElement.removeAttribute('data-theme');
-    document.documentElement.style.colorScheme = '';
-    installSystemTheme();
+it('cycles from a saved light preference through system, dark and back to light', async () => {
+  const user = userEvent.setup();
+  systemTheme(true);
+  localStorage.setItem('darkMode', 'false');
+  renderSelector();
+  expectTheme('light');
+  expect(button()).toHaveAccessibleName(/Light theme. Switch to System theme/);
+
+  await user.click(button());
+  expect(button()).toHaveAccessibleName(/System theme \(dark\). Switch to Dark theme/);
+  expectTheme('dark');
+  expect(stored()).toBeNull();
+
+  await user.click(button());
+  expect(button()).toHaveAccessibleName(/Dark theme. Switch to Light theme/);
+  expect(stored()).toBe('true');
+
+  await user.click(button());
+  expectTheme('light');
+  expect(stored()).toBe('false');
+});
+
+it('follows OS changes until the user chooses an explicit preference', async () => {
+  const user = userEvent.setup();
+  const preference = systemTheme(true);
+  renderSelector();
+  expectTheme('dark');
+  expect(stored()).toBeNull();
+  changeTheme(preference, false);
+  expectTheme('light');
+  await user.click(button());
+  expectTheme('dark');
+  changeTheme(preference, true);
+  changeTheme(preference, false);
+  expectTheme('dark');
+});
+
+it('follows OS changes with legacy media listeners and unsubscribes on unmount', () => {
+  const preference = systemTheme(false);
+  Object.assign(preference, { addEventListener: undefined, removeEventListener: undefined });
+  const { unmount } = renderSelector();
+  expectTheme('light');
+  changeTheme(preference, true);
+  expectTheme('dark');
+  unmount();
+  const listener = vi.mocked(preference.addListener).mock.calls[0][0];
+  expect(preference.removeListener).toHaveBeenCalledWith(listener);
+});
+
+it('uses the OS preference when storage reads are blocked', () => {
+  systemTheme(true);
+  mockBrowserProperty(window, 'localStorage', {
+    getItem() {
+      throw new Error('Storage blocked');
+    },
   });
+  renderSelector();
+  expectTheme('dark');
+});
 
-  afterEach(() => {
-    restoreBrowserMocks();
+it.each([
+  ['missing', undefined],
+  [
+    'blocked',
+    () => {
+      throw new Error('Access denied');
+    },
+  ],
+] as const)('defaults to light with %s matchMedia', (_case, matchMedia) => {
+  mockBrowserProperty(window, 'matchMedia', matchMedia);
+  renderSelector();
+  expectTheme('light');
+  expect(button()).toHaveAccessibleName(/System theme \(light\)/);
+});
+
+it('returns to the system preference when storage is cleared in another tab', () => {
+  systemTheme(false);
+  localStorage.setItem('darkMode', 'true');
+  renderSelector();
+  expectTheme('dark');
+  localStorage.clear();
+  act(() => {
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
   });
-
-  it('renders a compact three-way theme button', () => {
-    renderThemeSelector();
-
-    expect(
-      screen.getByRole('button', {
-        name: 'Theme preference: System theme (light). Switch to Dark theme.',
-      }),
-    ).toHaveClass('size-11', 'sm:size-9');
-    expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument();
-    expect(screen.queryByRole('radio')).not.toBeInTheDocument();
-  });
-
-  it('cycles through system, dark, light, and back to system', async () => {
-    const user = userEvent.setup();
-    renderThemeSelector();
-
-    await user.click(
-      screen.getByRole('button', {
-        name: 'Theme preference: System theme (light). Switch to Dark theme.',
-      }),
-    );
-    expect(
-      screen.getByRole('button', {
-        name: 'Theme preference: Dark theme. Switch to Light theme.',
-      }),
-    ).toBeInTheDocument();
-
-    await user.click(getThemeButton());
-    expect(
-      screen.getByRole('button', {
-        name: 'Theme preference: Light theme. Switch to System theme.',
-      }),
-    ).toBeInTheDocument();
-
-    await user.click(getThemeButton());
-    expect(
-      screen.getByRole('button', {
-        name: 'Theme preference: System theme (light). Switch to Dark theme.',
-      }),
-    ).toBeInTheDocument();
-  });
-
-  it('uses the system preference when no explicit preference is stored', async () => {
-    restoreBrowserMocks();
-    installSystemTheme(true);
-
-    renderThemeSelector();
-
-    await waitFor(() => {
-      expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
-    });
-    expect(localStorage.getItem('darkMode')).toBeNull();
-  });
-
-  it('uses the system preference when localStorage reads are blocked', async () => {
-    restoreBrowserMocks();
-    installSystemTheme(true);
-    mockBrowserProperty(window, 'localStorage', {
-      getItem: vi.fn(() => {
-        throw new Error('localStorage blocked');
-      }),
-      removeItem: vi.fn(),
-      setItem: vi.fn(),
-    } as unknown as Storage);
-
-    renderThemeSelector();
-
-    await waitFor(() => {
-      expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
-    });
-  });
-
-  it('falls back to light when matchMedia is unavailable', () => {
-    restoreBrowserMocks();
-    mockBrowserProperty(window, 'matchMedia', undefined);
-
-    renderThemeSelector();
-
-    expect(
-      screen.getByRole('button', {
-        name: 'Theme preference: System theme (light). Switch to Dark theme.',
-      }),
-    ).toBeInTheDocument();
-  });
-
-  it('falls back to light when matchMedia throws', () => {
-    restoreBrowserMocks();
-    mockBrowserProperty(
-      window,
-      'matchMedia',
-      vi.fn(() => {
-        throw new Error('matchMedia blocked');
-      }),
-    );
-
-    renderThemeSelector();
-
-    expect(
-      screen.getByRole('button', {
-        name: 'Theme preference: System theme (light). Switch to Dark theme.',
-      }),
-    ).toBeInTheDocument();
-  });
-
-  it('uses legacy media query listeners when change event listeners are unavailable', async () => {
-    restoreBrowserMocks();
-
-    const listeners = new Set<(event: MediaQueryListEvent) => void>();
-    const addListener = vi.fn((listener: (event: MediaQueryListEvent) => void) => {
-      listeners.add(listener);
-    });
-    const removeListener = vi.fn((listener: (event: MediaQueryListEvent) => void) => {
-      listeners.delete(listener);
-    });
-
-    mockBrowserProperty(
-      window,
-      'matchMedia',
-      vi.fn(
-        () =>
-          ({
-            addEventListener: undefined,
-            addListener,
-            dispatchEvent: vi.fn(),
-            matches: false,
-            media: SYSTEM_DARK_MODE_QUERY,
-            onchange: null,
-            removeEventListener: undefined,
-            removeListener,
-          }) as unknown as MediaQueryList,
-      ),
-    );
-
-    const { unmount } = renderThemeSelector();
-
-    expect(addListener).toHaveBeenCalledTimes(1);
-
-    act(() => {
-      listeners.forEach((listener) => listener({ matches: true } as MediaQueryListEvent));
-    });
-
-    await waitFor(() => {
-      expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
-    });
-
-    unmount();
-
-    expect(removeListener).toHaveBeenCalledTimes(1);
-  });
-
-  it('persists explicit dark and light preferences', async () => {
-    const user = userEvent.setup();
-    renderThemeSelector();
-
-    await user.click(getThemeButton());
-
-    await waitFor(() => {
-      expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
-    });
-    expect(document.documentElement.style.colorScheme).toBe('dark');
-    expect(localStorage.getItem('darkMode')).toBe('true');
-
-    await user.click(getThemeButton());
-
-    await waitFor(() => {
-      expect(document.documentElement.getAttribute('data-theme')).toBeNull();
-    });
-    expect(document.documentElement.style.colorScheme).toBe('light');
-    expect(localStorage.getItem('darkMode')).toBe('false');
-  });
-
-  it('removes an explicit preference when system is selected', async () => {
-    const user = userEvent.setup();
-    localStorage.setItem('darkMode', 'false');
-    renderThemeSelector();
-
-    await waitFor(() => {
-      expect(document.documentElement.getAttribute('data-theme')).toBeNull();
-    });
-
-    await user.click(getThemeButton());
-
-    await waitFor(() => {
-      expect(document.documentElement.getAttribute('data-theme')).toBeNull();
-    });
-    expect(localStorage.getItem('darkMode')).toBeNull();
-  });
-
-  it('syncs back to system when localStorage is cleared in another tab', async () => {
-    localStorage.setItem('darkMode', 'true');
-    renderThemeSelector();
-
-    await waitFor(() => {
-      expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
-    });
-
-    localStorage.clear();
-    act(() => {
-      window.dispatchEvent(Object.assign(new Event('storage'), { key: null }));
-    });
-
-    await waitFor(() => {
-      expect(document.documentElement.getAttribute('data-theme')).toBeNull();
-    });
-    expect(
-      screen.getByRole('button', {
-        name: 'Theme preference: System theme (light). Switch to Dark theme.',
-      }),
-    ).toBeInTheDocument();
-  });
-
-  it('follows system changes only when system preference is selected', async () => {
-    const user = userEvent.setup();
-    renderThemeSelector();
-
-    emitSystemThemeChange(true);
-
-    await waitFor(() => {
-      expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
-    });
-
-    await user.click(getThemeButton());
-    emitSystemThemeChange(false);
-
-    await waitFor(() => {
-      expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
-    });
-  });
+  expectTheme('light');
+  expect(button()).toHaveAccessibleName(/System theme \(light\)/);
 });

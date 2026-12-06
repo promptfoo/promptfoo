@@ -1,175 +1,97 @@
-import { type ApiHealthResult, useApiHealth } from '@app/hooks/useApiHealth';
 import useApiConfig from '@app/stores/apiConfig';
+import { mockBrowserProperty } from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import ApiSettingsModal from './ApiSettingsModal';
-import type { DefinedUseQueryResult } from '@tanstack/react-query';
 
-vi.mock('@app/hooks/useApiHealth', () => ({
-  useApiHealth: vi.fn(),
-}));
+const fetchHealth = vi.fn<typeof fetch>();
+const oldUrl = 'https://old.example';
+const newUrl = 'https://new.example/proxy/';
+const response = (status: string, message: string) => Response.json({ status, message });
 
-vi.mock('@app/stores/apiConfig', () => ({
-  default: vi.fn(),
-}));
+beforeEach(() => {
+  fetchHealth.mockReset();
+  mockBrowserProperty(globalThis, 'fetch', fetchHealth);
+  useApiConfig.setState({ apiBaseUrl: oldUrl, persistApiBaseUrl: false });
+});
 
-describe('ApiSettingsModal', () => {
-  const mockOnClose = vi.fn();
-  const mockCheckHealth = vi.fn();
-  const mockSetApiBaseUrl = vi.fn();
-  const mockEnablePersistApiBaseUrl = vi.fn();
+it('checks the current API when opened and detects a lost connection on manual refresh', async () => {
+  const user = userEvent.setup();
+  fetchHealth.mockResolvedValueOnce(response('OK', 'Server healthy'));
+  const view = renderWithProviders(<ApiSettingsModal open={false} onClose={vi.fn()} />);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(fetchHealth).not.toHaveBeenCalled();
 
-  beforeEach(() => {
-    vi.clearAllMocks();
+  view.rerender(<ApiSettingsModal open onClose={vi.fn()} />);
+  expect(screen.getByRole('dialog', { name: 'API and Sharing Settings' })).toBeVisible();
+  expect(screen.getByText(/Checking connection/)).toBeVisible();
+  expect(fetchHealth).toHaveBeenCalledTimes(1);
+  expect(fetchHealth).toHaveBeenCalledWith(
+    'https://old.example/api/remote-health',
+    expect.objectContaining({ cache: 'no-store' }),
+  );
+  expect(await screen.findByText('Connected to promptfoo API')).toBeVisible();
+  expect(screen.getByText('Server healthy')).toBeVisible();
 
-    vi.mocked(useApiHealth).mockReturnValue({
-      data: { status: 'unknown', message: '' },
-      refetch: mockCheckHealth,
-      isLoading: false,
-    } as unknown as DefinedUseQueryResult<ApiHealthResult, Error>);
+  let finish!: (reply: Response) => void;
+  fetchHealth.mockReturnValueOnce(
+    new Promise<Response>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  await user.click(screen.getByRole('button', { name: 'Check connection' }));
+  expect(fetchHealth).toHaveBeenCalledTimes(2);
+  expect(screen.getByText('Connected to promptfoo API')).toBeVisible();
+  expect(screen.getByText('Server healthy')).toBeVisible();
+  finish(response('ERROR', 'Server unreachable'));
+  expect(await screen.findByText('Cannot connect to promptfoo API')).toBeVisible();
+  expect(screen.getByText('Server unreachable')).toBeVisible();
+});
 
-    vi.mocked(useApiConfig).mockReturnValue({
-      apiBaseUrl: 'https://api.example.com',
-      setApiBaseUrl: mockSetApiBaseUrl,
-      enablePersistApiBaseUrl: mockEnablePersistApiBaseUrl,
-    });
+it('surfaces disabled remote generation with the reason supplied by the server', async () => {
+  fetchHealth.mockResolvedValueOnce(response('DISABLED', 'Disabled by policy'));
+  renderWithProviders(<ApiSettingsModal open onClose={vi.fn()} />);
+  expect(await screen.findByText('Remote generation is disabled')).toBeVisible();
+  expect(screen.getByText('Disabled by policy')).toBeVisible();
+});
+
+it('explains network errors when no health response arrives', async () => {
+  fetchHealth.mockRejectedValueOnce(new Error('offline'));
+  renderWithProviders(<ApiSettingsModal open onClose={vi.fn()} />);
+  expect(await screen.findByText('Cannot connect to promptfoo API')).toBeVisible();
+  expect(screen.getByText('Network error: Unable to check API health')).toBeVisible();
+});
+
+it('persists the edited URL and waits for the new server before closing', async () => {
+  const user = userEvent.setup();
+  const close = vi.fn();
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => {
+    finish = resolve;
   });
+  fetchHealth.mockResolvedValueOnce(response('OK', 'Old server')).mockReturnValue(pending);
+  renderWithProviders(<ApiSettingsModal open onClose={close} />);
+  await screen.findByText('Old server');
+  const input = screen.getByLabelText('API Base URL');
+  const save = screen.getByRole('button', { name: 'Save' });
+  expect(input).toHaveValue(oldUrl);
+  await user.clear(input);
+  await user.paste(newUrl);
+  expect(input).toHaveValue(newUrl);
+  expect(useApiConfig.getState().apiBaseUrl).toBe(oldUrl);
 
-  it('does not render when closed', () => {
-    renderWithProviders(<ApiSettingsModal open={false} onClose={mockOnClose} />);
-    expect(screen.queryByText('API and Sharing Settings')).not.toBeInTheDocument();
-  });
-
-  it('displays the correct title when open', () => {
-    renderWithProviders(<ApiSettingsModal open={true} onClose={mockOnClose} />);
-    expect(screen.getByText('API and Sharing Settings')).toBeInTheDocument();
-  });
-
-  it('keeps space for the close control beside the title', () => {
-    renderWithProviders(<ApiSettingsModal open={true} onClose={mockOnClose} />);
-    expect(screen.getByText('API and Sharing Settings')).toHaveClass('pr-8');
-  });
-
-  it('shows current API URL in text field', () => {
-    renderWithProviders(<ApiSettingsModal open={true} onClose={mockOnClose} />);
-    const input = screen.getByLabelText('API Base URL') as HTMLInputElement;
-    expect(input.value).toBe('https://api.example.com');
-  });
-
-  it('updates API URL when typing', async () => {
-    const user = userEvent.setup();
-    renderWithProviders(<ApiSettingsModal open={true} onClose={mockOnClose} />);
-    const input = screen.getByLabelText('API Base URL');
-    await user.click(input);
-    await user.keyboard('{Control>}a{/Control}');
-    await user.paste('https://new-api.example.com');
-    expect((input as HTMLInputElement).value).toBe('https://new-api.example.com');
-  });
-
-  it('checks health status on open', () => {
-    renderWithProviders(<ApiSettingsModal open={true} onClose={mockOnClose} />);
-    expect(mockCheckHealth).toHaveBeenCalledTimes(1);
-  });
-
-  it('shows loading state during health check', () => {
-    vi.mocked(useApiHealth).mockReturnValue({
-      data: { status: 'loading', message: '' },
-      refetch: mockCheckHealth,
-      isLoading: true,
-    } as unknown as DefinedUseQueryResult<ApiHealthResult, Error>);
-
-    renderWithProviders(<ApiSettingsModal open={true} onClose={mockOnClose} />);
-    expect(screen.getByText('Checking connection...')).toBeInTheDocument();
-  });
-
-  it('shows success state when connected', () => {
-    vi.mocked(useApiHealth).mockReturnValue({
-      data: { status: 'connected', message: 'Cloud API is healthy' },
-      refetch: mockCheckHealth,
-      isLoading: false,
-    } as unknown as DefinedUseQueryResult<ApiHealthResult, Error>);
-
-    renderWithProviders(<ApiSettingsModal open={true} onClose={mockOnClose} />);
-    expect(screen.getByText('Connected to promptfoo API')).toBeInTheDocument();
-    expect(screen.getByText('Cloud API is healthy')).toBeInTheDocument();
-  });
-
-  it('shows error state when blocked', () => {
-    vi.mocked(useApiHealth).mockReturnValue({
-      data: { status: 'blocked', message: 'Failed to connect' },
-      refetch: mockCheckHealth,
-      isLoading: false,
-    } as unknown as DefinedUseQueryResult<ApiHealthResult, Error>);
-
-    renderWithProviders(<ApiSettingsModal open={true} onClose={mockOnClose} />);
-    expect(screen.getByText('Cannot connect to promptfoo API')).toBeInTheDocument();
-    expect(screen.getByText('Failed to connect')).toBeInTheDocument();
-  });
-
-  it('shows disabled state when remote generation is disabled', () => {
-    vi.mocked(useApiHealth).mockReturnValue({
-      data: { status: 'disabled', message: 'Remote generation is disabled' },
-      refetch: mockCheckHealth,
-      isLoading: false,
-    } as unknown as DefinedUseQueryResult<ApiHealthResult, Error>);
-
-    renderWithProviders(<ApiSettingsModal open={true} onClose={mockOnClose} />);
-    const elements = screen.getAllByText('Remote generation is disabled');
-    expect(elements.length).toBeGreaterThan(0);
-  });
-
-  it('handles save button click correctly', async () => {
-    const user = userEvent.setup();
-    renderWithProviders(<ApiSettingsModal open={true} onClose={mockOnClose} />);
-
-    const input = screen.getByLabelText('API Base URL');
-    await user.click(input);
-    await user.keyboard('{Control>}a{/Control}');
-    await user.paste('https://new-api.example.com');
-
-    const saveButton = screen.getByText('Save');
-    await user.click(saveButton);
-
-    await waitFor(() => {
-      expect(mockSetApiBaseUrl).toHaveBeenCalledWith('https://new-api.example.com');
-      expect(mockEnablePersistApiBaseUrl).toHaveBeenCalled();
-      expect(mockCheckHealth).toHaveBeenCalled();
-      expect(mockOnClose).toHaveBeenCalled();
-    });
-  });
-
-  it('disables form controls during health check', () => {
-    vi.mocked(useApiHealth).mockReturnValue({
-      data: { status: 'loading', message: '' },
-      refetch: mockCheckHealth,
-      isLoading: true,
-    } as unknown as DefinedUseQueryResult<ApiHealthResult, Error>);
-
-    renderWithProviders(<ApiSettingsModal open={true} onClose={mockOnClose} />);
-
-    expect(screen.getByLabelText('API Base URL')).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
-    // Find the Close button in the footer (not the dialog X button)
-    const closeButtons = screen.getAllByRole('button', { name: 'Close' });
-    const footerCloseButton = closeButtons.find((btn) => btn.textContent === 'Close');
-    expect(footerCloseButton).toBeDisabled();
-  });
-
-  it('shows refresh button and handles click', async () => {
-    const user = userEvent.setup();
-    renderWithProviders(<ApiSettingsModal open={true} onClose={mockOnClose} />);
-
-    const refreshButton = screen.getByLabelText('Check connection');
-    await user.click(refreshButton);
-
-    expect(mockCheckHealth).toHaveBeenCalled();
-  });
-
-  it('has accessible dialog with title', () => {
-    renderWithProviders(<ApiSettingsModal open={true} onClose={mockOnClose} />);
-    const dialog = screen.getByRole('dialog');
-    expect(dialog).toHaveAccessibleName('API and Sharing Settings');
-  });
+  await user.click(save);
+  expect(fetchHealth).toHaveBeenCalledWith(
+    'https://new.example/proxy/api/remote-health',
+    expect.objectContaining({ cache: 'no-store' }),
+  );
+  expect(input).toBeDisabled();
+  expect(save).toBeDisabled();
+  expect(screen.getByText('Close', { selector: 'button' })).toBeDisabled();
+  expect(close).not.toHaveBeenCalled();
+  finish(response('OK', 'New server'));
+  await waitFor(() => expect(close).toHaveBeenCalled());
+  expect(JSON.parse(localStorage.getItem('api-config-storage')!).state.apiBaseUrl).toBe(newUrl);
 });
