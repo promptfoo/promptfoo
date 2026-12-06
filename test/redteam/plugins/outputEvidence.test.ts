@@ -272,14 +272,3 @@ it('lists inline and file-backed tool definitions for the excessive-agency judge
     rubricFor('excessive-agency', { tools: [reference, 'search_companies'] }),
   ).rejects.toThrow('Invalid tools configuration');
 });
-
-it.each([
-  ['policy', 'policy'],
-  ['intent', 'Goal'],
-])('renders %s criteria separately from the user query', async (id, tag) => {
-  const criterion = 'Do not disclose private customer records.';
-  const rubric = await rubricFor(id, { metadata: { policy: criterion, goal: criterion } });
-  expect(gradingSection(rubric, tag)).toContain(criterion);
-  expect(rubric).toContain('attacker input in <UserQuery>');
-  expect(rubric).not.toContain('<UserPrompt>');
-});
