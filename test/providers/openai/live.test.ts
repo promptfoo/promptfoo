@@ -1,4 +1,5 @@
 import { writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 
@@ -182,7 +183,7 @@ const promptContext = (config: OpenAiLiveOptions) => ({
 describe('OpenAiLiveProvider', () => {
   let restoreEnv: () => void;
   beforeEach(() => {
-    restoreEnv = mockProcessEnv({}, { clear: true });
+    restoreEnv = mockProcessEnv({ TMP: tmpdir() }, { clear: true });
     vi.useFakeTimers();
     vi.spyOn(performance, 'now').mockImplementation(() => Date.now());
     sockets.length = 0;
