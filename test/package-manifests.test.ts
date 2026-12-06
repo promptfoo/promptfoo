@@ -230,7 +230,7 @@ const KNOWN_BAD_RELEASES = new Map([
   ['ibm-cloud-sdk-core', '5.6.3'], // Escaped quotes expose JSON secret suffixes in debug logs (#11472)
   ['js-yaml', '<3.15.2 || >=4.0.0 <4.3.2 || >=5.0.0 <5.2.3'], // #10356, GHSA-2883-xcg3-v3hh
   ['keyv', '6.0.0'], // Shai-Hulud compromise (#10301)
-  ['minimatch', '>=11.0.0 <=11.0.7'], // GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75
+  ['minimatch', '>=11.0.0 <=11.0.9'], // GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-3924-r96c-gp9w
   ['parse5', '>=8.0.0 <8.1.1'], // Parser and serializer security fixes released in 8.1.1.
   ['postcss-selector-parser', '<6.1.5 || >=7.0.0 <7.1.6'], // GHSA-rj75-hqrm-r3gf
   ['react-router', '>=7.0.0 <7.18.5 || >=8.0.0 <8.5.1'], // GHSA-2rq8-3rm6-2w8f, GHSA-qhgm-jj2j-75wj
