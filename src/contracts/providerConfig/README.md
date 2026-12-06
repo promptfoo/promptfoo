@@ -38,6 +38,9 @@ Tool files can be specified directly (e.g. `file://tools.json`) or selected by a
 template (e.g. `{{ toolFile }}`), individually or in a list. The provider renders
 these references at runtime before loading the files.
 
+OpenAI-format function tools may include `function.strict`; the provider drops it
+when converting them to Gemini function declarations.
+
 Embedded MCP uses the client-only contract; standalone provider transforms and
 `defaultArgs` are not accepted. Set `enabled: true` to enable the runtime client.
 
