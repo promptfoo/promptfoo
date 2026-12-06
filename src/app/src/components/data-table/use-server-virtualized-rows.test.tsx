@@ -1,373 +1,179 @@
-import { act, renderHook, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, renderHook } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
 import { useServerVirtualizedRows } from './use-server-virtualized-rows';
 
-type TestRow = {
-  id: string;
-};
+type Options = Parameters<typeof useServerVirtualizedRows<string>>[0];
+type CacheOptions = Partial<Omit<Options, 'fetchRows'>>;
 
-function createRows(start: number, count: number): TestRow[] {
-  return Array.from({ length: count }, (_, index) => ({ id: `row-${start + index}` }));
+type ResponsePage = Awaited<ReturnType<Options['fetchRows']>>;
+
+function mountCache(initialProps: CacheOptions = {}) {
+  const fetchRows = vi.fn<Options['fetchRows']>().mockResolvedValue({ rows: [] });
+  const { result, rerender } = renderHook(
+    (options) => useServerVirtualizedRows({ rowCount: 12, pageSize: 2, fetchRows, ...options }),
+    { initialProps },
+  );
+  const cache = () => result.current.serverVirtualization;
+
+  async function load(
+    startIndex: number,
+    endIndex = startIndex,
+    signal = new AbortController().signal,
+  ) {
+    await act(async () => {
+      await cache().loadRows({ startIndex, endIndex, signal });
+    });
+  }
+
+  function startLoad(
+    startIndex: number,
+    endIndex = startIndex,
+    signal = new AbortController().signal,
+  ) {
+    let resolve!: (page: ResponsePage) => void;
+    fetchRows.mockReturnValueOnce(
+      new Promise<ResponsePage>((finish) => {
+        resolve = finish;
+      }),
+    );
+    let pending: void | Promise<void>;
+    act(() => {
+      pending = cache().loadRows({ startIndex, endIndex, signal });
+    });
+    return async (page: ResponsePage) => {
+      await act(async () => {
+        resolve(page);
+        await pending;
+      });
+    };
+  }
+
+  return {
+    fetchRows,
+    load,
+    startLoad,
+    rerender,
+    row: (index: number) => cache().getRow(index),
+    count: () => result.current.loadedRowCount,
+    loading: (index: number) => cache().isRowLoading?.(index),
+  };
 }
 
-function createDeferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((promiseResolve, promiseReject) => {
-    resolve = promiseResolve;
-    reject = promiseReject;
+it('aligns the inclusive range to pages and places results at the response offset', async () => {
+  const { fetchRows, row, load, loading, startLoad } = mountCache();
+  const { signal } = new AbortController();
+  const finish = startLoad(3, 4, signal);
+  expect(fetchRows).toHaveBeenCalledWith({ startIndex: 2, endIndex: 5, signal });
+  expect(loading(2)).toBe(true);
+  expect(loading(5)).toBe(true);
+  expect(loading(6)).toBe(false);
+  await load(4, 5);
+  expect(fetchRows).toHaveBeenCalledTimes(1);
+
+  await finish({ rows: ['first', 'second'], offset: 3 });
+  expect(row(2)).toBeUndefined();
+  expect(row(3)).toBe('first');
+  expect(row(4)).toBe('second');
+  expect(loading(2)).toBe(false);
+  expect(loading(5)).toBe(false);
+});
+
+it('caps the last page at the final row and skips ranges entirely beyond the table', async () => {
+  const { fetchRows, load } = mountCache({ rowCount: 5 });
+  await load(6, 7);
+  const { signal } = new AbortController();
+  await load(4, 7, signal);
+  expect(fetchRows).toHaveBeenCalledExactlyOnceWith({ startIndex: 4, endIndex: 4, signal });
+});
+
+it('drops cached and pending rows after a sort reset while the replacement page stays loading', async () => {
+  const { startLoad, row, rerender, loading } = mountCache({
+    initialRows: ['seed'],
+    resetKey: 'date',
   });
-  return { promise, resolve, reject };
-}
+  const finishOld = startLoad(1);
+  rerender({ initialRows: ['seed'], resetKey: 'name' });
+  expect(row(0)).toBeUndefined();
+  const finishNew = startLoad(1);
+  await finishOld({ rows: ['stale'] });
+  expect(row(0)).toBeUndefined();
+  expect(loading(0)).toBe(true);
+  await finishNew({ rows: ['fresh'] });
+  expect(row(0)).toBe('fresh');
+  expect(loading(0)).toBe(false);
+});
 
-describe('useServerVirtualizedRows', () => {
-  it('indexes seeded rows and skips ranges already covered by the cache', async () => {
-    const fetchRows = vi.fn().mockResolvedValue({ rows: [], offset: 0 });
-    const { result } = renderHook(() =>
-      useServerVirtualizedRows<TestRow>({
-        initialRows: createRows(0, 2),
-        rowCount: 2,
-        pageSize: 2,
-        fetchRows,
-      }),
-    );
+it('discards a response after abort and allows the range to be retried', async () => {
+  const { fetchRows, row, load, startLoad } = mountCache();
+  const controller = new AbortController();
+  const finish = startLoad(0, 1, controller.signal);
+  controller.abort();
+  await finish({ rows: ['aborted', 'aborted'] });
+  fetchRows.mockResolvedValueOnce({ rows: ['retried'] });
+  expect(row(0)).toBeUndefined();
+  await load(0);
+  expect(row(0)).toBe('retried');
+});
 
-    expect(result.current.loadedRowCount).toBe(2);
-    expect(result.current.serverVirtualization.getRow(1)).toEqual({ id: 'row-1' });
+it('retains indexed and fetched rows when the parent copies the seed array', async () => {
+  const { fetchRows, row, count, load, rerender } = mountCache({ initialRows: ['a', 'b'] });
+  await load(0);
+  expect(fetchRows).not.toHaveBeenCalled();
+  fetchRows.mockResolvedValue({ rows: ['c', 'd'] });
+  await load(3);
+  rerender({ initialRows: ['a', 'b'] });
+  expect([row(0), row(1), row(2), row(3)]).toEqual(['a', 'b', 'c', 'd']);
+  expect(count()).toBe(4);
+  await load(0, 3);
+  expect(fetchRows).toHaveBeenCalledTimes(1);
+});
 
-    await act(async () => {
-      await result.current.serverVirtualization.loadRows({
-        startIndex: 0,
-        endIndex: 1,
-        signal: new AbortController().signal,
-      });
-    });
+it.each([
+  { change: 'seed order', initialRows: ['b', 'a'], rowCount: 12 },
+  { change: 'seed length', initialRows: ['a'], rowCount: 12 },
+  { change: 'total count', initialRows: ['a', 'b'], rowCount: 10 },
+])(
+  'refreshes the prefix and invalidates later pages on a change in $change',
+  async ({ initialRows, rowCount }) => {
+    const { fetchRows, row, count, load, rerender } = mountCache({ initialRows: ['a', 'b'] });
+    fetchRows
+      .mockResolvedValueOnce({ rows: ['c', 'd'] })
+      .mockResolvedValueOnce({ rows: ['replacement'] });
+    await load(2);
+    expect(row(2)).toBe('c');
+    rerender({ initialRows, rowCount });
+    expect(row(0)).toBe(initialRows[0]);
+    expect(row(1)).toBe(initialRows[1]);
+    expect(row(2)).toBeUndefined();
+    expect(count()).toBe(initialRows.length);
+    await load(2);
+    expect(row(2)).toBe('replacement');
+  },
+);
 
-    expect(fetchRows).not.toHaveBeenCalled();
-  });
+it('prunes distant pages while retaining the pages bordering the requested window', async () => {
+  const { fetchRows, row, count, load } = mountCache({ prunePages: 1 });
+  fetchRows.mockResolvedValueOnce({ rows: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'] });
+  await load(0, 9);
+  expect(count()).toBe(10);
+  fetchRows.mockResolvedValueOnce({ rows: ['k', 'l'] });
+  await load(10);
+  expect(row(7)).toBeUndefined();
+  expect(row(8)).toBe('i');
+  expect(count()).toBe(4);
+  fetchRows.mockResolvedValueOnce({ rows: ['g', 'h'] });
+  await load(6);
+  expect(row(9)).toBe('j');
+  expect(row(10)).toBeUndefined();
+  expect(count()).toBe(4);
+});
 
-  it('aligns requests to page boundaries and stores rows at the returned offset', async () => {
-    const pendingRows = createDeferred<{ rows: TestRow[]; offset: number }>();
-    const fetchRows = vi.fn().mockReturnValue(pendingRows.promise);
-    const { result } = renderHook(() =>
-      useServerVirtualizedRows<TestRow>({
-        rowCount: 100,
-        pageSize: 25,
-        fetchRows,
-      }),
-    );
-    const controller = new AbortController();
-    let loadPromise: Promise<void> = Promise.resolve();
-
-    act(() => {
-      loadPromise = Promise.resolve(
-        result.current.serverVirtualization.loadRows({
-          startIndex: 27,
-          endIndex: 30,
-          signal: controller.signal,
-        }),
-      );
-    });
-
-    await waitFor(() => expect(fetchRows).toHaveBeenCalledTimes(1));
-    expect(fetchRows).toHaveBeenCalledWith({
-      startIndex: 25,
-      endIndex: 49,
-      signal: controller.signal,
-    });
-    expect(result.current.serverVirtualization.isRowLoading?.(25)).toBe(true);
-
-    await act(async () => {
-      pendingRows.resolve({ rows: [{ id: 'loaded-25' }], offset: 25 });
-      await loadPromise;
-    });
-
-    await waitFor(() =>
-      expect(result.current.serverVirtualization.getRow(25)).toEqual({ id: 'loaded-25' }),
-    );
-    expect(result.current.serverVirtualization.isRowLoading?.(25)).toBe(false);
-  });
-
-  it('ignores aborted responses without clearing newer loads for the same indexes', async () => {
-    const staleRows = createDeferred<{ rows: TestRow[]; offset: number }>();
-    const freshRows = createDeferred<{ rows: TestRow[]; offset: number }>();
-    const fetchRows = vi
-      .fn()
-      .mockReturnValueOnce(staleRows.promise)
-      .mockReturnValueOnce(freshRows.promise);
-    const { result, rerender } = renderHook(
-      ({ resetKey }) =>
-        useServerVirtualizedRows<TestRow>({
-          rowCount: 50,
-          pageSize: 25,
-          fetchRows,
-          resetKey,
-        }),
-      { initialProps: { resetKey: 'createdAt-desc' } },
-    );
-    const staleController = new AbortController();
-    const freshController = new AbortController();
-    let staleLoad: Promise<void> = Promise.resolve();
-    let freshLoad: Promise<void> = Promise.resolve();
-
-    act(() => {
-      staleLoad = Promise.resolve(
-        result.current.serverVirtualization.loadRows({
-          startIndex: 0,
-          endIndex: 10,
-          signal: staleController.signal,
-        }),
-      );
-    });
-    await waitFor(() => expect(fetchRows).toHaveBeenCalledTimes(1));
-
-    staleController.abort();
-    rerender({ resetKey: 'name-asc' });
-
-    act(() => {
-      freshLoad = Promise.resolve(
-        result.current.serverVirtualization.loadRows({
-          startIndex: 0,
-          endIndex: 10,
-          signal: freshController.signal,
-        }),
-      );
-    });
-    await waitFor(() => expect(fetchRows).toHaveBeenCalledTimes(2));
-    expect(result.current.serverVirtualization.isRowLoading?.(0)).toBe(true);
-
-    await act(async () => {
-      staleRows.resolve({ rows: [{ id: 'stale' }], offset: 0 });
-      await staleLoad;
-    });
-
-    expect(result.current.serverVirtualization.getRow(0)).toBeUndefined();
-    expect(result.current.serverVirtualization.isRowLoading?.(0)).toBe(true);
-
-    await act(async () => {
-      freshRows.resolve({ rows: [{ id: 'fresh' }], offset: 0 });
-      await freshLoad;
-    });
-
-    await waitFor(() =>
-      expect(result.current.serverVirtualization.getRow(0)).toEqual({ id: 'fresh' }),
-    );
-    expect(result.current.serverVirtualization.isRowLoading?.(0)).toBe(false);
-  });
-
-  it('clears cached rows when the reset key changes', async () => {
-    const fetchRows = vi.fn().mockResolvedValue({ rows: [], offset: 0 });
-    const seededRows = [{ id: 'seeded' }];
-    const { result, rerender } = renderHook(
-      ({ resetKey }) =>
-        useServerVirtualizedRows<TestRow>({
-          initialRows: seededRows,
-          rowCount: 1,
-          pageSize: 25,
-          fetchRows,
-          resetKey,
-        }),
-      { initialProps: { resetKey: 'createdAt-desc' } },
-    );
-
-    expect(result.current.serverVirtualization.getRow(0)).toEqual({ id: 'seeded' });
-
-    rerender({ resetKey: 'name-asc' });
-
-    await waitFor(() => expect(result.current.loadedRowCount).toBe(0));
-    expect(result.current.serverVirtualization.getRow(0)).toBeUndefined();
-  });
-
-  it('does not clobber fetched rows when initialRows rerenders with the same rows', async () => {
-    const fetchRows = vi.fn().mockResolvedValue({ rows: [{ id: 'loaded-25' }], offset: 25 });
-    const initialRows = createRows(0, 2);
-    const { result, rerender } = renderHook(
-      ({ rows }) =>
-        useServerVirtualizedRows<TestRow>({
-          initialRows: rows,
-          rowCount: 100,
-          pageSize: 25,
-          fetchRows,
-        }),
-      { initialProps: { rows: initialRows } },
-    );
-
-    await act(async () => {
-      await result.current.serverVirtualization.loadRows({
-        startIndex: 25,
-        endIndex: 25,
-        signal: new AbortController().signal,
-      });
-    });
-
-    expect(result.current.serverVirtualization.getRow(25)).toEqual({ id: 'loaded-25' });
-
-    rerender({ rows: [...initialRows] });
-
-    expect(result.current.serverVirtualization.getRow(0)).toEqual({ id: 'row-0' });
-    expect(result.current.serverVirtualization.getRow(1)).toEqual({ id: 'row-1' });
-    expect(result.current.serverVirtualization.getRow(25)).toEqual({ id: 'loaded-25' });
-    expect(result.current.loadedRowCount).toBe(3);
-  });
-
-  it('rehydrates the seeded prefix and invalidates later cached rows when initialRows change', async () => {
-    const fetchRows = vi
-      .fn()
-      .mockResolvedValueOnce({ rows: [{ id: 'loaded-25' }], offset: 25 })
-      .mockResolvedValueOnce({ rows: [{ id: 'reloaded-25' }], offset: 25 });
-    const initialRows = createRows(0, 2);
-    const updatedRows = [initialRows[1]];
-    const { result, rerender } = renderHook(
-      ({ rows }) =>
-        useServerVirtualizedRows<TestRow>({
-          initialRows: rows,
-          rowCount: 100,
-          pageSize: 25,
-          fetchRows,
-        }),
-      { initialProps: { rows: initialRows } },
-    );
-
-    await act(async () => {
-      await result.current.serverVirtualization.loadRows({
-        startIndex: 25,
-        endIndex: 25,
-        signal: new AbortController().signal,
-      });
-    });
-
-    expect(result.current.serverVirtualization.getRow(25)).toEqual({ id: 'loaded-25' });
-
-    rerender({ rows: updatedRows });
-
-    expect(result.current.serverVirtualization.getRow(0)).toEqual(initialRows[1]);
-    expect(result.current.serverVirtualization.getRow(1)).toBeUndefined();
-    expect(result.current.serverVirtualization.getRow(25)).toBeUndefined();
-    expect(result.current.loadedRowCount).toBe(1);
-
-    await act(async () => {
-      await result.current.serverVirtualization.loadRows({
-        startIndex: 25,
-        endIndex: 25,
-        signal: new AbortController().signal,
-      });
-    });
-
-    expect(fetchRows).toHaveBeenCalledTimes(2);
-    expect(result.current.serverVirtualization.getRow(25)).toEqual({ id: 'reloaded-25' });
-  });
-
-  it('invalidates cached rows beyond the seeded prefix when rowCount changes', async () => {
-    const fetchRows = vi
-      .fn()
-      .mockResolvedValueOnce({ rows: [{ id: 'loaded-25' }], offset: 25 })
-      .mockResolvedValueOnce({ rows: [{ id: 'shifted-25' }], offset: 25 });
-    const initialRows = createRows(0, 2);
-    const { result, rerender } = renderHook(
-      ({ rows, count }) =>
-        useServerVirtualizedRows<TestRow>({
-          initialRows: rows,
-          rowCount: count,
-          pageSize: 25,
-          fetchRows,
-        }),
-      { initialProps: { rows: initialRows, count: 100 } },
-    );
-
-    await act(async () => {
-      await result.current.serverVirtualization.loadRows({
-        startIndex: 25,
-        endIndex: 25,
-        signal: new AbortController().signal,
-      });
-    });
-
-    expect(result.current.serverVirtualization.getRow(25)).toEqual({ id: 'loaded-25' });
-
-    rerender({ rows: [...initialRows], count: 99 });
-
-    expect(result.current.serverVirtualization.getRow(0)).toEqual(initialRows[0]);
-    expect(result.current.serverVirtualization.getRow(1)).toEqual(initialRows[1]);
-    expect(result.current.serverVirtualization.getRow(25)).toBeUndefined();
-    expect(result.current.loadedRowCount).toBe(2);
-
-    await act(async () => {
-      await result.current.serverVirtualization.loadRows({
-        startIndex: 25,
-        endIndex: 25,
-        signal: new AbortController().signal,
-      });
-    });
-
-    expect(fetchRows).toHaveBeenCalledTimes(2);
-    expect(result.current.serverVirtualization.getRow(25)).toEqual({ id: 'shifted-25' });
-  });
-
-  it('prunes rows outside the configured surrounding page window', async () => {
-    const fetchRows = vi.fn().mockResolvedValue({ rows: [{ id: 'loaded-75' }], offset: 75 });
-    const seededRows = createRows(0, 50);
-    const { result } = renderHook(() =>
-      useServerVirtualizedRows<TestRow>({
-        initialRows: seededRows,
-        rowCount: 100,
-        pageSize: 25,
-        prunePages: 0,
-        fetchRows,
-      }),
-    );
-
-    await act(async () => {
-      await result.current.serverVirtualization.loadRows({
-        startIndex: 75,
-        endIndex: 75,
-        signal: new AbortController().signal,
-      });
-    });
-
-    expect(result.current.serverVirtualization.getRow(0)).toBeUndefined();
-    expect(result.current.serverVirtualization.getRow(75)).toEqual({ id: 'loaded-75' });
-  });
-
-  it('does not request rows for empty tables, invalid page sizes, or already-aborted signals', async () => {
-    const fetchRows = vi.fn().mockResolvedValue({ rows: [], offset: 0 });
-    const controller = new AbortController();
-    controller.abort();
-    const { result, rerender } = renderHook(
-      ({ rowCount, pageSize }) =>
-        useServerVirtualizedRows<TestRow>({
-          rowCount,
-          pageSize,
-          fetchRows,
-        }),
-      { initialProps: { rowCount: 0, pageSize: 25 } },
-    );
-
-    await act(async () => {
-      await result.current.serverVirtualization.loadRows({
-        startIndex: 0,
-        endIndex: 10,
-        signal: new AbortController().signal,
-      });
-    });
-
-    rerender({ rowCount: 10, pageSize: 0 });
-    await act(async () => {
-      await result.current.serverVirtualization.loadRows({
-        startIndex: 0,
-        endIndex: 10,
-        signal: new AbortController().signal,
-      });
-    });
-
-    rerender({ rowCount: 10, pageSize: 25 });
-    await act(async () => {
-      await result.current.serverVirtualization.loadRows({
-        startIndex: 0,
-        endIndex: 10,
-        signal: controller.signal,
-      });
-    });
-
-    expect(fetchRows).not.toHaveBeenCalled();
-  });
+it('ignores empty tables, invalid page sizes and pre-aborted loads', async () => {
+  const { fetchRows, load, rerender } = mountCache({ rowCount: 0 });
+  await load(0);
+  rerender({ pageSize: 0 });
+  await load(0);
+  rerender({});
+  await load(0, 1, AbortSignal.abort());
+  expect(fetchRows).not.toHaveBeenCalled();
 });
