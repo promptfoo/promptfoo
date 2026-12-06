@@ -128,7 +128,7 @@ describe('reportProviderAPIKeyWarnings', () => {
   it('asks for one AI Studio key across multiple Gemini models', () => {
     expect(
       reportProviderAPIKeyWarnings(['google:gemini-3.8-flash', 'google:gemini-4-argon']),
-    ).toEqual([expect.stringContaining('GEMINI_API_KEY or GOOGLE_API_KEY')]);
+    ).toEqual([expect.stringContaining('export GEMINI_API_KEY=')]);
   });
   it.each(['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'PALM_API_KEY'])(
     'recognizes the AI Studio key in %s',
@@ -173,14 +173,14 @@ describe('reportProviderAPIKeyWarnings', () => {
   });
 });
 
-const VERTEX_ONBOARDING_MODELS = [
-  { id: 'vertex:gemini-4-argon', config: { region: 'global' } },
-  { id: 'vertex:gemini-4-hydrogen', config: { region: 'global' } },
-  { id: 'vertex:gemini-3.8-flash', config: { region: 'global' } },
-  { id: 'vertex:gemini-3.7-flash', config: { region: 'global' } },
-  { id: 'vertex:gemini-3.6-flash', config: { region: 'global' } },
-  { id: 'vertex:gemini-3.5-flash-lite', config: { region: 'global' } },
-  { id: 'vertex:gemini-3.1-pro-preview', config: { region: 'global' } },
+const GEMINI_MODELS = [
+  'gemini-4-argon',
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-pro-preview',
 ];
 
 describe('createDummyFiles', () => {
@@ -370,7 +370,10 @@ describe('createDummyFiles', () => {
     {
       choiceName: '[Google Vertex AI]',
       prefix: 'vertex',
-      providers: VERTEX_ONBOARDING_MODELS,
+      providers: GEMINI_MODELS.map((model) => ({
+        id: `vertex:${model}`,
+        config: { region: 'global' },
+      })),
       grader: { id: 'vertex:gemini-3.8-flash', config: { region: 'global' } },
       instructions: [
         'gcloud auth application-default login',
@@ -382,7 +385,7 @@ describe('createDummyFiles', () => {
     {
       choiceName: '[Google AI Studio]',
       prefix: 'google',
-      providers: VERTEX_ONBOARDING_MODELS.map(({ id }) => id.replace('vertex:', 'google:')),
+      providers: GEMINI_MODELS.map((model) => `google:${model}`),
       grader: 'google:gemini-3.8-flash',
       instructions: ['export GEMINI_API_KEY=', 'GOOGLE_API_KEY'],
     },

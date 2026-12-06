@@ -341,36 +341,31 @@ function recordOnboardingStep(step: string, properties: EventProperties = {}) {
   });
 }
 
-/**
- * Iterate through user choices and determine if the user has selected a provider that needs an API key
- * but has not set and API key in their environment.
- */
+function getProviderPrefix(provider: string | ProviderOptions): string {
+  const id = typeof provider === 'string' ? provider : provider.id;
+  return id?.split(':')[0] ?? 'unknown';
+}
+
 export function reportProviderAPIKeyWarnings(
   providerChoices: (string | ProviderOptions)[],
 ): string[] {
-  const ids = providerChoices.map((c) => (typeof c === 'object' ? (c.id ?? '') : c));
-
-  const map: Record<string, keyof EnvOverrides> = {
-    openai: 'OPENAI_API_KEY',
-    anthropic: 'ANTHROPIC_API_KEY',
-    cohere: 'COHERE_API_KEY',
+  const selected = new Set(providerChoices.map(getProviderPrefix));
+  // The first key is the one recommended in the starter instructions.
+  const keys: Record<string, (keyof EnvOverrides)[]> = {
+    openai: ['OPENAI_API_KEY'],
+    anthropic: ['ANTHROPIC_API_KEY'],
+    google: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'PALM_API_KEY'],
+    cohere: ['COHERE_API_KEY'],
   };
 
-  const warnings = Object.entries(map)
-    .filter(([prefix, key]) => ids.some((id) => id.startsWith(prefix)) && !getEnvString(key))
+  return Object.entries(keys)
+    .filter(([prefix, names]) => selected.has(prefix) && !names.some((name) => getEnvString(name)))
     .map(
-      ([_prefix, key]) => dedent`
+      ([, [key]]) => dedent`
     ${chalk.bold(`Warning: ${key} environment variable is not set.`)}
     Please set this environment variable like: export ${key}=<my-api-key>
   `,
     );
-  const googleKeys = ['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'PALM_API_KEY'] as const;
-  if (ids.some((id) => id.startsWith('google:')) && !googleKeys.some((key) => getEnvString(key))) {
-    warnings.push(
-      'Set GEMINI_API_KEY or GOOGLE_API_KEY to a Gemini API key from Google AI Studio.',
-    );
-  }
-  return warnings;
 }
 
 async function askForPermissionToOverwrite({
@@ -723,10 +718,7 @@ export async function createDummyFiles(
     providers = defaultProviders;
   }
 
-  const providerPrefixes = providers.map((provider) => {
-    const providerId = typeof provider === 'string' ? provider : provider.id;
-    return providerId?.split(':')[0] ?? 'unknown';
-  });
+  const providerPrefixes = providers.map(getProviderPrefix);
   const starter = GEMINI_STARTERS.find(({ prefix }) => prefix === providerPrefixes[0]);
   const config = getNunjucksEngine().renderString(CONFIG_TEMPLATE, {
     prompts,
