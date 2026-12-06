@@ -58,8 +58,8 @@ describe('Chat quota while waiting for a tool', () => {
     owner = new AbortController();
     tool = createDeferred<string>();
     liveResponse = createDeferred<Response>();
-    held.mockReturnValue(tool.promise);
-    later.mockReturnValue('later');
+    held.mockReset().mockReturnValue(tool.promise);
+    later.mockReset().mockReturnValue('later');
     provider = await loadApiProvider('openai:chat:gpt-4o-mini', {
       options: {
         config: {
