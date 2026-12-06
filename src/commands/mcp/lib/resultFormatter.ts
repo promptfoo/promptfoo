@@ -130,14 +130,21 @@ function formatSingleResult(
       totalAssertions: result.testCase.assert?.length || 0,
       passedAssertions: componentResults.filter((r) => r.pass).length,
       failedAssertions: componentResults.filter((r) => !r.pass).length,
-      componentResults: componentResults.slice(0, assertionLimit).map((cr, idx) => ({
-        index: idx,
-        type: result.testCase.assert?.[idx]?.type || 'unknown',
-        pass: cr.pass,
-        score: cr.score,
-        reason: truncateText(cr.reason || '', 100),
-        metric: result.testCase.assert?.[idx]?.metric,
-      })),
+      componentResults: componentResults.slice(0, assertionLimit).map((cr, idx) => {
+        // Grading flattens assertion sets, so component indexes can differ from config indexes.
+        const assertionSet = cr.metadata?.assertionSet;
+        const assertion =
+          cr.assertion ??
+          (assertionSet?.type === 'assert-set' ? assertionSet : result.testCase.assert?.[idx]);
+        return {
+          index: idx,
+          type: assertion?.type || 'unknown',
+          pass: cr.pass,
+          score: cr.score,
+          reason: truncateText(cr.reason || '', 100),
+          metric: typeof assertion?.metric === 'string' ? assertion.metric : undefined,
+        };
+      }),
     };
   }
 
