@@ -349,14 +349,16 @@ describe('runAssertion', () => {
         filename,
         "exports.grade = { expected: 'hello', default(output) { return output === this.expected; } };",
       );
-      const assertion = { type: 'javascript', value: 'file://' + filename + ':grade' } as const;
-      expect((await grade(assertion, 'hello')).pass).toBe(true);
-      expect((await grade(assertion, 'goodbye')).pass).toBe(false);
-      await expect(
-        grade({ ...assertion, value: 'file://' + filename + ':missing' }, 'hello'),
-      ).rejects.toThrow(
-        'Assertion malformed: ' + filename + ' must export a function named "missing"',
-      );
+      await cliState.withBasePath(directory, async () => {
+        const assertion = { type: 'javascript', value: 'file://check.cjs:grade' } as const;
+        expect((await grade(assertion, 'hello')).pass).toBe(true);
+        expect((await grade(assertion, 'goodbye')).pass).toBe(false);
+        await expect(
+          grade({ ...assertion, value: 'file://check.cjs:missing' }, 'hello'),
+        ).rejects.toThrow(
+          'Assertion malformed: ' + filename + ' must export a function named "missing"',
+        );
+      });
     });
 
     it('resolves relative text files alongside literal alternatives', async () => {

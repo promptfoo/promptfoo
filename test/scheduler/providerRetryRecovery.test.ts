@@ -202,6 +202,8 @@ describe('scheduler recovery outside provider transport retries', () => {
   });
 
   it('recovers a Bedrock Agent stream throttled after its first trace', async () => {
+    // Stream decoding can schedule its retry after invoke advances the clock.
+    vi.setTimerTickMode('nextTimerAsync');
     const send = vi
       .spyOn(NodeHttpHandler.prototype, 'handle')
       .mockRejectedValue(new Error('Unexpected request'))
