@@ -10,36 +10,6 @@ import type {
   OpenAiSharedOptions,
 } from './types';
 
-const shorthandTokenFields = ['max_output_tokens', 'max_completion_tokens', 'max_tokens'] as const;
-
-export function clearShorthandOutputLimits(fields: Record<string, unknown>) {
-  for (const field of shorthandTokenFields) {
-    delete fields[field];
-  }
-}
-
-/** Resolve aliases within each scope before applying the per-prompt override. */
-export function resolveShorthandOutputLimit(provider?: object, prompt?: object, fallback?: number) {
-  let passthroughReplaced = false;
-  for (const config of [prompt, provider]) {
-    if (!config) {
-      continue;
-    }
-    const fields = config as Record<string, unknown>;
-    const passthrough = passthroughReplaced
-      ? undefined
-      : (fields.passthrough as Record<string, unknown> | undefined);
-    passthroughReplaced = Object.hasOwn(fields, 'passthrough');
-    for (const key of shorthandTokenFields) {
-      const value = passthrough?.[key] === undefined ? fields[key] : passthrough[key];
-      if (value !== undefined) {
-        return value;
-      }
-    }
-  }
-  return fallback;
-}
-
 /** Values rendered by renderVarsInObject at request time, with that test's variables. */
 export type OpenAiRuntimeValue<T> =
   | (T extends readonly (infer V)[]
@@ -122,5 +92,3 @@ export type OpenAiRequestBody<T> = Omit<
     max_completion_tokens?: unknown;
     max_output_tokens?: unknown;
   };
-
-export { shorthandTokenFields as OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS };

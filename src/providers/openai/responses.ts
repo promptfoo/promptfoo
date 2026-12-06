@@ -57,7 +57,6 @@ import {
   usesAzureOpenAiBilling,
 } from './billing';
 import { OpenAiChatCompletionProvider } from './chat';
-import { clearShorthandOutputLimits, resolveShorthandOutputLimit } from './config';
 import {
   applyGpt6RequestRules,
   getGpt6ResponsesReasoning,
@@ -65,6 +64,7 @@ import {
   getShorthandReasoning,
   isGpt6Model,
 } from './gpt6';
+import { OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS, resolveShorthandOutputLimit } from './outputLimit';
 import {
   getChatRequestAttributes,
   getResponsesTextFormat,
@@ -1211,7 +1211,9 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       ? this.getShorthandOutputLimit(defaultLimit, context)
       : (config.max_output_tokens ?? defaultLimit);
     if (this.preserveChatDefaults && passthrough) {
-      clearShorthandOutputLimits(passthrough);
+      for (const key of OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS) {
+        delete passthrough[key];
+      }
       Object.assign(passthrough, getResponseToolFields(passthrough, true));
     }
     const hasAzureReasoningEffort =

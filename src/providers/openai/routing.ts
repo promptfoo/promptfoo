@@ -1,4 +1,4 @@
-import { resolveShorthandOutputLimit } from './config';
+import { resolveShorthandOutputLimit } from './outputLimit';
 
 /** GPT models whose shorthand already selects Responses on every host, including gateways. */
 export function shouldDefaultToOpenAiResponses(modelName: string): boolean {
