@@ -1170,8 +1170,7 @@ The SDK's spans are named `anthropic.messages.create`, one per request under pro
 retries recorded on it as `http.request.resend_count`. They count in
 [trace assertions](/docs/tracing/#4-assert-on-traced-workflows), and they carry token usage too, so a
 backend that adds up tokens across spans counts each request twice. Promptfoo sends the SDK span's
-context using your application's registered propagator. It excludes application baggage from these
-requests and preserves explicit headers, including `baggage`.
+context the same way as its own: W3C trace context only, and trace context that you set wins.
 
 To record prompts and responses on the SDK's spans, set the SDK's content mode. Promptfoo stores the
 content with the trace, up to `maxContentBytes` per span (default 750,000):

@@ -1169,7 +1169,14 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
           const cachedMessage = JSON.parse(cachedResponse) as CachedAnthropicMessage;
           if (cachedMessage.stop_reason !== 'pause_turn') {
             logger.debug('Returning cached Anthropic Messages response', { model: this.modelName });
-            return this.buildMessageResponse(cachedMessage, config, processedOutputFormat, true);
+            const response = this.buildMessageResponse(
+              cachedMessage,
+              config,
+              processedOutputFormat,
+              true,
+            );
+            setResponseSpanAttributes(span, cachedMessage);
+            return response;
           }
         } catch {
           // Could be an old cache item, which was just the text content from TextBlock.

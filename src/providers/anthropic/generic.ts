@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'crypto';
 
 import Anthropic from '@anthropic-ai/sdk';
-import { context as otelContext, propagation, type Span } from '@opentelemetry/api';
+import { context as otelContext, type Span } from '@opentelemetry/api';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import { type EnvVarKey, getEnvOverrides, getEnvString, getProviderEnvString } from '../../envars';
 import { getExplicitProviderEnv } from '../../envOverrides';
@@ -111,29 +111,19 @@ function parseAnthropicCustomHeaders(value: string | undefined): Record<string, 
   return headers;
 }
 
+// Only W3C trace context, never baggage or another registered propagator's headers.
 const traceContextPropagator = new W3CTraceContextPropagator();
 
-/** A config value as `true`, `false`, an options object, or unset; templated booleans are strings. */
-function normalizeOpenTelemetryOption(option: unknown): boolean | OpenTelemetryOptions | undefined {
-  if (typeof option === 'string') {
-    const value = option.trim().toLowerCase();
-    return value === 'true' ? true : value === 'false' ? false : undefined;
-  }
-  if (typeof option === 'boolean') {
-    return option;
-  }
-  return typeof option === 'object' && option !== null && !Array.isArray(option)
-    ? (option as OpenTelemetryOptions)
-    : undefined;
-}
-
-// SDK spans are opt-in. Handle propagation separately in request middleware,
-// after client defaults and prompt headers have been merged.
-function resolveOpenTelemetry(option: unknown, env?: EnvOverrides) {
+/**
+ * The SDK client's `openTelemetry` option, with the SDK's own propagation off, and whether
+ * `traceRequestOptions` sends trace context instead. SDK spans are opt-in. The SDK reads its
+ * variables only from process.env, so `true` reads them through promptfoo's env layers.
+ */
+function resolveOpenTelemetry(option: AnthropicBaseOptions['openTelemetry'], env?: EnvOverrides) {
   const read = (key: EnvVarKey) =>
     (getProviderEnvString(env, key) ?? getEnvString(key))?.trim().toLowerCase();
-  let value = normalizeOpenTelemetryOption(option);
-  if (value === true) {
+  let value: OpenTelemetryOptions | false | undefined;
+  if (option === true) {
     const maxContentBytes = read('ANTHROPIC_OPEN_TELEMETRY_TRACES_MAX_CONTENT_BYTES');
     value = {
       traces: {
@@ -147,6 +137,9 @@ function resolveOpenTelemetry(option: unknown, env?: EnvOverrides) {
           : {}),
       },
     };
+  } else if (option === false || (option && typeof option === 'object')) {
+    // The SDK reads a null `traces`, which YAML gives for a key with no children, as unset.
+    value = option as OpenTelemetryOptions | false;
   }
   return {
     client: value ? { ...value, propagation: false } : (false as const),
@@ -408,16 +401,15 @@ export class AnthropicGenericProvider implements ApiProvider {
   }
 
   /**
-   * SDK middleware runs in the SDK span when enabled, otherwise in promptfoo's.
-   * This keeps explicit headers intact without cloning the client and rereading
-   * process credentials. Request IDs arrive before stream consumption or errors.
+   * Sends trace context once the request's headers are final, so headers set in any config layer
+   * win, and records the request ID before a stream is read or an error is thrown. The middleware
+   * runs inside the SDK's span when it records one, otherwise inside promptfoo's.
    */
   protected traceRequestOptions(
     span?: Span,
     traced = false,
   ): Pick<Anthropic.RequestOptions, 'middleware'> {
-    const sdkSpans = this.anthropic.openTelemetry?.traces.enabled;
-    const inject = this.propagateTrace && (sdkSpans || traced);
+    const inject = this.propagateTrace && (this.anthropic.openTelemetry?.traces.enabled || traced);
     if (!inject && !span?.isRecording()) {
       return {};
     }
@@ -425,17 +417,12 @@ export class AnthropicGenericProvider implements ApiProvider {
       middleware: [
         async (request, next) => {
           const { headers } = request;
-          let active = otelContext.active();
           if (inject && !headers.has('traceparent') && !headers.has('tracestate')) {
-            if (sdkSpans) {
-              active = propagation.deleteBaggage(active);
-            }
-            const propagator = sdkSpans ? propagation : traceContextPropagator;
-            propagator.inject(active, headers, {
+            traceContextPropagator.inject(otelContext.active(), headers, {
               set: (carrier, key, value) => carrier.set(key, value),
             });
           }
-          const response = await otelContext.with(active, () => next(request));
+          const response = await next(request);
           const requestId = response.headers.get('request-id');
           if (requestId) {
             span?.setAttribute('anthropic.request.id', requestId);

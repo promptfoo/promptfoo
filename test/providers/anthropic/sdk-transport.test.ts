@@ -3,6 +3,11 @@ import type { AddressInfo } from 'node:net';
 
 import { context, propagation, type SpanContext, SpanStatusCode, trace } from '@opentelemetry/api';
 import {
+  CompositePropagator,
+  W3CBaggagePropagator,
+  W3CTraceContextPropagator,
+} from '@opentelemetry/core';
+import {
   InMemorySpanExporter,
   type ReadableSpan,
   SimpleSpanProcessor,
@@ -457,10 +462,8 @@ describe('Anthropic Messages SDK transport', () => {
     expect(requests[0].baggage).toBeUndefined();
   });
 
-  it.each([false, 'false'])('sends no trace context when openTelemetry is %j', async (option) => {
-    const { requests, spans } = await callProvider({
-      openTelemetry: option as AnthropicMessageOptions['openTelemetry'],
-    });
+  it('sends no trace context when openTelemetry is false', async () => {
+    const { requests, spans } = await callProvider({ openTelemetry: false });
 
     expect(spans.map((span) => span.name)).toEqual(['chat claude-sonnet-4-6']);
     expect(requests[0].traceparent).toBeUndefined();
@@ -528,6 +531,37 @@ describe('Anthropic Messages SDK transport', () => {
     expect(requests[0].baggage).toBeUndefined();
   });
 
+  it.each([undefined, true])(
+    "sends W3C trace context without the application's propagator (openTelemetry: %s)",
+    async (openTelemetry) => {
+      // A registered propagator that fails must not fail the request.
+      const w3c = new W3CTraceContextPropagator();
+      const restoreDefaultPropagator = () => {
+        propagation.disable();
+        propagation.setGlobalPropagator(
+          new CompositePropagator({ propagators: [w3c, new W3CBaggagePropagator()] }),
+        );
+      };
+      propagation.disable();
+      propagation.setGlobalPropagator({
+        inject: () => {
+          throw new Error('propagator failed');
+        },
+        extract: (ctx, carrier, getter) => w3c.extract(ctx, carrier, getter),
+        fields: () => w3c.fields(),
+      });
+      try {
+        const { chatSpan, requests, result, spans } = await callProvider({ openTelemetry });
+
+        expect(result.output).toBe('pong');
+        const span = openTelemetry ? sdkSpanOf(spans) : chatSpan;
+        expect(requests[0].traceparent).toBe(traceparentOf(span!.spanContext()));
+      } finally {
+        restoreDefaultPropagator();
+      }
+    },
+  );
+
   it('preserves application baggage for MCP callbacks between SDK requests', async () => {
     const { baseUrl, requests } = await createMessagesServer({
       stopReasons: ['tool_use', 'end_turn'],
@@ -572,28 +606,6 @@ describe('Anthropic Messages SDK transport', () => {
       }
     },
   );
-
-  it("leaves the application's HTTP instrumentation its baggage when the SDK does not propagate", async () => {
-    // Like an HTTP client instrumentation, send the active context's trace headers with requests.
-    const loopbackFetch = globalThis.fetch;
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
-      const headers = new Headers(init?.headers);
-      propagation.inject(context.active(), headers, {
-        set: (carrier, key, value) => carrier.set(key, value),
-      });
-      return loopbackFetch(input, { ...init, headers });
-    });
-    try {
-      const { requests, spans } = await insideApplicationSpan((callContext) =>
-        callProvider({ openTelemetry: { propagation: false } }, { callContext }),
-      );
-
-      expect(requests[0].traceparent).toBe(traceparentOf(sdkSpanOf(spans)!.spanContext()));
-      expect(requests[0].baggage).toBe('user.email=alice%40example.com');
-    } finally {
-      fetchSpy.mockRestore();
-    }
-  });
 
   it("sends a third-party host none of the custom headers it suppresses when the SDK's spans are on", async () => {
     const { baseUrl, requests } = await createMessagesServer({});
@@ -674,18 +686,6 @@ describe('Anthropic Messages SDK transport', () => {
       }
     },
   );
-
-  it("keeps trace context headers that the config sets when the SDK's spans are on", async () => {
-    const configured = '00-11111111111111111111111111111111-2222222222222222-01';
-
-    const { requests, spans } = await callProvider({
-      openTelemetry: true,
-      headers: { traceparent: configured },
-    });
-
-    expect(sdkSpanOf(spans)).toBeDefined();
-    expect(requests[0].traceparent).toBe(configured);
-  });
 
   it.each([false, true])(
     "keeps trace context headers that a prompt's config sets when the SDK's spans are on (stream: %s)",
@@ -770,7 +770,7 @@ describe('Anthropic Messages SDK transport', () => {
   it('treats a null openTelemetry.traces as unset, as the SDK does', async () => {
     // YAML reads `traces:` with its children commented out as null.
     const { requests, spans } = await callProvider({
-      openTelemetry: { traces: null } as unknown as AnthropicMessageOptions['openTelemetry'],
+      openTelemetry: { traces: null },
     });
 
     const sdkSpan = sdkSpanOf(spans);
@@ -836,7 +836,7 @@ describe('Anthropic Messages SDK transport', () => {
     },
   );
 
-  it('keeps trace context out of the response cache key', async () => {
+  it('keeps trace context out of the response cache key and records cached responses', async () => {
     enableCache();
     const { baseUrl, requests } = await createMessagesServer({});
     const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
@@ -845,6 +845,7 @@ describe('Anthropic Messages SDK transport', () => {
     });
     try {
       const first = await provider.callApi('ping', tracedCall);
+      exporter.reset();
       const second = await provider.callApi('ping', {
         ...tracedCall,
         traceparent: '00-1af7651916cd43dd8448eb211c80319c-c7ad6b7169203331-01',
@@ -853,6 +854,16 @@ describe('Anthropic Messages SDK transport', () => {
       expect(first.cached).toBeFalsy();
       expect(second).toMatchObject({ output: 'pong', cached: true });
       expect(requests).toHaveLength(1);
+      await tracerProvider.forceFlush();
+      expect(exporter.getFinishedSpans()).toMatchObject([
+        {
+          attributes: {
+            'gen_ai.response.id': 'msg_local',
+            'gen_ai.response.model': 'claude-sonnet-4-6',
+            'anthropic.message.stop_reason': 'end_turn',
+          },
+        },
+      ]);
     } finally {
       await clearCache();
     }

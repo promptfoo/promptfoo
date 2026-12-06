@@ -34,6 +34,8 @@ export const AnthropicSharedConfigInputSchema = z.strictObject({
               maxContentBytes: z.number().int().positive().optional(),
             }),
           ])
+          // YAML gives null for a `traces:` key whose children are commented out.
+          .nullable()
           .optional(),
       }),
     ])

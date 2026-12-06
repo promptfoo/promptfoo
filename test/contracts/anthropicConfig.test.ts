@@ -42,12 +42,14 @@ const commonInvalid: unknown[] = [
   { inputCost: '1' },
   { openTelemetry: { traces: { contentMode: 'all' } } },
   { openTelemetry: { tracerProvider: {} } },
+  { openTelemetry: 'false' },
   { unknown: true },
   { model: 'ignored-model' },
 ];
 const validMessages = [
   { openTelemetry: false },
   { openTelemetry: { traces: true } },
+  { openTelemetry: { traces: null } },
   { max_tool_calls: 1 },
   { max_tool_calls: 8 },
   { tools: [{ type: 'web_search_20260209' }, { type: 'web_fetch_20260209' }] },
