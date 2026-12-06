@@ -10,7 +10,10 @@ import { AzureGenericProvider } from '../../src/providers/azure/generic';
 import { AzureModerationProvider } from '../../src/providers/azure/moderation';
 import { resolveBedrockMantleRegion } from '../../src/providers/bedrock/mantle';
 import { CloudflareAiChatCompletionProvider } from '../../src/providers/cloudflare-ai';
-import { createCloudflareGatewayProvider } from '../../src/providers/cloudflare-gateway';
+import {
+  CloudflareGatewayOpenAiProvider,
+  createCloudflareGatewayProvider,
+} from '../../src/providers/cloudflare-gateway';
 import { CohereChatCompletionProvider, CohereEmbeddingProvider } from '../../src/providers/cohere';
 import { GoogleAuthManager } from '../../src/providers/google/auth';
 import { GeminiImageProvider } from '../../src/providers/google/gemini-image';
@@ -876,7 +879,7 @@ describe('provider environment scopes', () => {
     (cfAigTokenEnvar) => {
       const key = cfAigTokenEnvar ?? 'CF_AIG_TOKEN';
       cliState.withEnv({ [key]: 'ambient-token', CF_AIG_TOKEN: 'vendor-token' }, () => {
-        const target = createCloudflareGatewayProvider('cloudflare-gateway:openai:gpt-4o', {
+        const target = new CloudflareGatewayOpenAiProvider('openai', 'gpt-4o', {
           config: {
             accountId: 'fixture',
             gatewayId: 'fixture',
@@ -885,7 +888,7 @@ describe('provider environment scopes', () => {
           },
           env: { [key]: '' },
         });
-        expect(Reflect.get(target, 'config').headers?.['cf-aig-authorization']).toBeUndefined();
+        expect(target.getOpenAiRequestHeaders()['cf-aig-authorization']).toBeUndefined();
       });
     },
   );
@@ -940,19 +943,17 @@ describe('provider environment scopes', () => {
           config: { apiKeyEnvar: 'MISSING_KEY', accountIdEnvar: 'MISSING_ACCOUNT' },
         });
         expect(ai.getApiKey()).toBe('vendor-key');
-        const gateway = createCloudflareGatewayProvider('cloudflare-gateway:openai:gpt-4o', {
+        const gateway = new CloudflareGatewayOpenAiProvider('openai', 'gpt-4o', {
           config: {
             accountIdEnvar: 'MISSING_ACCOUNT',
             gatewayIdEnvar: 'MISSING_GATEWAY',
             cfAigTokenEnvar: 'MISSING_TOKEN',
           },
         });
-        expect(Reflect.get(gateway, 'config').headers['cf-aig-authorization']).toBe(
+        expect(gateway.getOpenAiRequestHeaders()['cf-aig-authorization']).toBe(
           'Bearer vendor-token',
         );
-        expect(Reflect.get(gateway, 'config').apiBaseUrl).toContain(
-          '/vendor-account/vendor-gateway/',
-        );
+        expect(gateway.getApiUrl()).toContain('/vendor-account/vendor-gateway/');
       },
     );
   });
