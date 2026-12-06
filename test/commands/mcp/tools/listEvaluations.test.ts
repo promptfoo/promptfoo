@@ -1,117 +1,76 @@
-import { randomUUID } from 'node:crypto';
-
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { registerListEvaluationsTool } from '../../../../src/commands/mcp/tools/listEvaluations';
 import { runDbMigrations } from '../../../../src/migrate';
-import * as evalModel from '../../../../src/models/eval';
-import Eval, { getEvalSummaries } from '../../../../src/models/eval';
+import Eval, * as evalModel from '../../../../src/models/eval';
+import { clearEvalTables } from '../../../util/evalDb';
+import { mcpSession } from '../session';
 
-describe('list_evaluations in a long-lived MCP session', () => {
-  let server: McpServer;
-  let client: Client;
-  const created: Eval[] = [];
-
+const tool = 'list_evaluations';
+describe('MCP evaluation listing', () => {
+  const session = mcpSession();
   beforeAll(async () => {
     await runDbMigrations();
   });
   beforeEach(async () => {
-    server = new McpServer({ name: 'list-evaluations-test', version: '1.0.0' });
-    registerListEvaluationsTool(server);
-    client = new Client({ name: 'list-evaluations-client', version: '1.0.0' });
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    await server.connect(serverTransport);
-    await client.connect(clientTransport);
+    await clearEvalTables();
+    return clearEvalTables;
   });
-  afterEach(async () => {
-    vi.restoreAllMocks();
-    await client.close();
-    await server.close();
-    for (const eval_ of created.splice(0)) {
-      await eval_.delete();
-    }
-  });
-
-  async function create(description: string, marker = randomUUID()) {
-    const eval_ = await Eval.create(
-      { description, providers: ['echo'], prompts: ['hello'], tests: [{ vars: { marker } }] },
-      [{ raw: 'hello', label: 'hello' }],
-    );
-    created.push(eval_);
-    const summary = (await getEvalSummaries()).find((entry) => entry.evalId === eval_.id);
-    expect(summary?.datasetId).toBeTruthy();
-    return { eval_, datasetId: summary!.datasetId!, marker };
-  }
-
-  async function list(args: { datasetId?: string; page?: number; pageSize?: number } = {}) {
-    const result = await client.callTool({ name: 'list_evaluations', arguments: args });
-    expect(result.isError).toBe(false);
-    const content = result.content as { type: string; text: string }[];
-    expect(content[0].type).toBe('text');
-    const response = JSON.parse(content[0].text);
-    expect(response).toMatchObject({
-      tool: 'list_evaluations',
-      success: true,
-      timestamp: expect.any(String),
+  afterEach(() => vi.restoreAllMocks());
+  const list = (args = {}) => session.call(tool, args);
+  const create = (description: string, timestamp = 0, marker = 'shared') =>
+    Eval.create({ description, tests: [{ vars: { marker } }] }, [], {
+      createdAt: new Date(timestamp),
     });
-    return response.data;
-  }
 
-  it('sees evaluations created after an empty listing', async () => {
-    expect((await list()).summary.totalCount).toBe(0);
-    const { eval_ } = await create('new evaluation');
-    const result = await list();
-    expect(result.evaluations.map((entry: { evalId: string }) => entry.evalId)).toEqual([eval_.id]);
-    expect(result.summary.totalCount).toBe(1);
-  });
-
-  it('sees saved descriptions without restarting the session', async () => {
-    const { eval_, datasetId } = await create('before');
+  it('reflects creation, edits and deletion in the same session', async () => {
+    expect(await list()).toMatchObject({ summary: { totalCount: 0 }, evaluations: [] });
+    const eval_ = await create('before');
+    const listed = await list();
+    expect(listed).toMatchObject({
+      summary: { totalCount: 1 },
+      evaluations: [{ evalId: eval_.id, datasetId: expect.any(String) }],
+    });
+    const { datasetId } = listed.evaluations[0];
     expect((await list({ datasetId })).evaluations[0].description).toBe('before');
     eval_.config.description = 'after';
     await eval_.save();
-    expect((await list({ datasetId })).evaluations[0].description).toBe('after');
-  });
-
-  it('does not return deleted evaluations', async () => {
-    const { eval_, datasetId } = await create('deleted');
-    expect((await list({ datasetId })).summary.totalCount).toBe(1);
+    expect(await list({ datasetId })).toMatchObject({
+      evaluations: [{ description: 'after' }],
+      summary: { cacheStats: { size: 0, calculatedSize: 0 } },
+    });
     await eval_.delete();
-    const result = await list({ datasetId });
-    expect(result.evaluations).toEqual([]);
-    expect(result.summary.totalCount).toBe(0);
-    expect(result.pagination.totalPages).toBe(0);
+    expect(await list({ datasetId })).toMatchObject({
+      summary: { totalCount: 0 },
+      evaluations: [],
+      pagination: { totalPages: 0 },
+    });
   });
 
-  it('refreshes dataset-filtered pagination after another evaluation is saved', async () => {
-    const { datasetId, marker } = await create('first');
-    expect((await list({ datasetId })).summary.totalCount).toBe(1);
-    await create('second', marker);
-    await create('other dataset');
-    const page1 = await list({ datasetId, pageSize: 1, page: 1 });
-    const page2 = await list({ datasetId, pageSize: 1, page: 2 });
-    expect(page1.summary.totalCount).toBe(2);
-    expect(page1.pagination).toMatchObject({
-      page: 1,
-      pageSize: 1,
-      totalItems: 2,
-      totalPages: 2,
-      hasNextPage: true,
-      hasPreviousPage: false,
+  it('refreshes dataset pages after new saves and returns the oldest entry on the partial page', async () => {
+    const first = await create('first');
+    const datasetId = (await Eval.findById(first.id))?.datasetId;
+    const page = (number: number) => list({ datasetId, pageSize: 2, page: number });
+    expect((await page(1)).summary.totalCount).toBe(1);
+
+    await create('second', 1);
+    await create('third', 2);
+    await create('other dataset', 3, 'excluded');
+    expect(await page(1)).toMatchObject({
+      summary: { totalCount: 3 },
+      evaluations: [{ description: 'third' }, { description: 'second' }],
+      pagination: {
+        page: 1,
+        pageSize: 2,
+        totalItems: 3,
+        totalPages: 2,
+        hasNextPage: true,
+        hasPreviousPage: false,
+      },
     });
-    expect(page2.pagination).toMatchObject({
-      page: 2,
-      totalItems: 2,
-      hasNextPage: false,
-      hasPreviousPage: true,
+    expect(await page(2)).toMatchObject({
+      evaluations: [{ description: 'first' }],
+      pagination: { page: 2, totalItems: 3, hasNextPage: false, hasPreviousPage: true },
     });
-    expect(
-      [...page1.evaluations, ...page2.evaluations]
-        .map((entry: { description: string }) => entry.description)
-        .sort(),
-    ).toEqual(['first', 'second']);
+    expect(await session.error(tool, { pageSize: 101 })).toContain('100');
   });
 
   it.each([
@@ -124,19 +83,10 @@ describe('list_evaluations in a long-lived MCP session', () => {
       message: 'Failed to list evaluations: query interrupted',
     },
   ])('reports $message and retries on the next request', async ({ error, message }) => {
-    const { eval_ } = await create('available after retry');
+    const eval_ = await create('available after retry');
     vi.spyOn(evalModel, 'getEvalSummaries').mockRejectedValueOnce(error);
-    const result = await client.callTool({ name: 'list_evaluations', arguments: {} });
-    const content = result.content as { type: string; text: string }[];
-    expect(JSON.parse(content[0].text)).toMatchObject({ success: false, error: message });
-    expect((await list()).evaluations.map((entry: { evalId: string }) => entry.evalId)).toEqual([
-      eval_.id,
-    ]);
-  });
 
-  it('retains the cacheStats response shape while keeping no transport cache', async () => {
-    const { datasetId } = await create('stats');
-    expect((await list({ datasetId })).summary.cacheStats).toEqual({ size: 0, calculatedSize: 0 });
-    expect((await list({ datasetId })).summary.cacheStats).toEqual({ size: 0, calculatedSize: 0 });
+    expect(await session.error(tool)).toContain(message);
+    expect((await list()).evaluations).toMatchObject([{ evalId: eval_.id }]);
   });
 });
