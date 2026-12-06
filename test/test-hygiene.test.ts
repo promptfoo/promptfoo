@@ -122,11 +122,7 @@ const legacyHoistedPersistentMockFiles = new Set<string>();
 const legacyDirectProcessEnvMutationFiles = new Set<string>();
 
 const legacySleepPromiseFiles = new Set<string>([
-  // Real wall-clock waits are intentional here:
-  //  - database.test.ts: gives the OS time to release Windows file locks
-  //    between cleanup attempts.
-  //  - smoke/resume.test.ts: paces SIGINTs to a spawned CLI subprocess.
-  'database.test.ts',
+  // Pace SIGINTs to a spawned CLI subprocess.
   'smoke/resume.test.ts',
 ]);
 
@@ -139,7 +135,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'external/assertions.test.ts',
   'external/conversationRelevancy.test.ts',
   'index.test.ts',
-  'migrate.test.ts',
   'providers/anthropic/completion.test.ts',
   'providers/anthropic/defaults.test.ts',
   'providers/bedrock/agents.test.ts',
