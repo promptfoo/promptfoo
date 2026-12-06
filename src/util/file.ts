@@ -88,6 +88,24 @@ export async function pathExists(filePath: string): Promise<boolean> {
   }
 }
 
+const textExtensions = new Set([
+  '.txt',
+  '.md',
+  '.json',
+  '.jsonl',
+  '.yaml',
+  '.yml',
+  '.csv',
+  '.tsv',
+  '.xml',
+  '.html',
+]);
+
+export function nestedTextPath(reference: string): string | undefined {
+  const { filePath } = parseFileUrl(reference);
+  return textExtensions.has(path.extname(filePath).toLowerCase()) ? filePath : undefined;
+}
+
 /**
  * Simple Nunjucks engine specifically for file paths
  * This function is separate from the main getNunjucksEngine to avoid circular dependencies

@@ -51,6 +51,7 @@ import {
   readTestConfig,
   readTestConfigs,
   readTests,
+  resolveVarPaths,
 } from '../testCaseReader';
 import {
   type PromptReferenceSource,
@@ -798,6 +799,12 @@ async function prepareCombinedConfig(
 
   let scenarios: UnifiedConfig['scenarios'];
   for (const { config, basePath } of configSources) {
+    const defaults = config.defaultTest;
+    if (basePath !== configSources[0].basePath && defaults && typeof defaults === 'object') {
+      await cliState.withConfig(config, () =>
+        cliState.withEnv(combinedEnv, () => resolveVarPaths(defaults, basePath)),
+      );
+    }
     if (config.scenarios === undefined) {
       continue;
     }
@@ -1033,18 +1040,6 @@ async function resolveLoadedConfig(
 
   cliState.basePath = basePath;
 
-  // Get the raw defaultTest value which could be a string (file://), object (TestCase), or undefined
-  const defaultTestRaw: any = fileConfig.defaultTest || defaultConfig.defaultTest;
-
-  // Load defaultTest from file:// reference if needed
-  let processedDefaultTest: Partial<TestCase> | undefined;
-  if (typeof defaultTestRaw === 'string' && defaultTestRaw.startsWith('file://')) {
-    const loaded = await maybeLoadFromExternalFile(defaultTestRaw);
-    processedDefaultTest = loaded as Partial<TestCase>;
-  } else if (defaultTestRaw) {
-    processedDefaultTest = defaultTestRaw as Partial<TestCase>;
-  }
-
   const authoredTracing = fileConfig.tracing || defaultConfig.tracing;
   const parsedTracing = TestSuiteConfigSchema.shape.tracing.safeParse(authoredTracing);
   const tracing =
@@ -1130,8 +1125,9 @@ async function resolveLoadedConfig(
   // real environment variables have. The saved config keeps the values as authored.
   const runtimeEnv = stringifyEnvValues(config.env);
 
-  config.defaultTest = processedDefaultTest
-    ? await readTestConfig(processedDefaultTest, basePath, true, runtimeEnv)
+  const defaultTestSource = fileConfig.defaultTest || defaultConfig.defaultTest;
+  config.defaultTest = defaultTestSource
+    ? await readTestConfig(defaultTestSource, basePath, true, runtimeEnv)
     : undefined;
   const parsedDefaultTest = config.defaultTest
     ? await readTest(clone(config.defaultTest), basePath, true, runtimeEnv)

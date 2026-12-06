@@ -16,6 +16,7 @@ export {
   maybeLoadFromExternalFileWithVars,
   maybeLoadResponseFormatFromExternalFile,
   maybeLoadToolsFromExternalFile,
+  nestedTextPath,
   parsePathOrGlob,
   readFilters,
   readOutput,

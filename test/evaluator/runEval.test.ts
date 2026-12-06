@@ -7,6 +7,7 @@ import fs from 'fs/promises';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCache } from '../../src/cache';
 import { runEval } from '../../src/evaluator';
+import { renderPrompt } from '../../src/evaluatorHelpers';
 import logger from '../../src/logger';
 import { geminiFormatAndSystemInstructions } from '../../src/providers/google/util';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
@@ -17,6 +18,7 @@ import {
   ResultFailureReason,
   type TestSuite,
 } from '../../src/types/index';
+import { resultIsForTestCase } from '../../src/util/comparison';
 import * as fileExtensions from '../../src/util/fileExtensions';
 import { sleep } from '../../src/util/time';
 import { mockGradingApiProviderPasses, resetMockProviders } from './helpers';
@@ -778,6 +780,109 @@ describe('runEval', () => {
       'Using stored data',
       expect.anything(),
       undefined,
+    );
+  });
+
+  it('retains the authored nested URI when matching saved results to per-test providers', async () => {
+    const test = { vars: { doc: { path: 'file://README.md' } }, provider: mockProvider };
+    const [result] = await runEval({
+      ...defaultOptions,
+      test,
+      provider: mockProvider,
+      prompt: { raw: '{{ doc.path }}', label: 'doc' },
+      conversations: {},
+      registers: {},
+    });
+    expect(result.prompt.raw).toContain('Promptfoo');
+    expect(result.vars.doc).toEqual(test.vars.doc);
+    expect(resultIsForTestCase(result, test)).toBe(true);
+  });
+
+  it('should not load file references from registers', async () => {
+    const results = await runEval({
+      ...defaultOptions,
+      provider: mockProvider,
+      prompt: {
+        raw: 'Using {{ savedText }} {{ savedValue.path }} {{ savedTemplate }}',
+        label: 'test-label',
+      },
+      test: { vars: { sensitive: 'local value' } },
+      conversations: {},
+      registers: {
+        savedText: 'file:///nonexistent/secret.txt',
+        savedValue: { path: 'file:///nonexistent/secret.txt' },
+        savedTemplate: '{{ sensitive }}',
+      },
+    });
+
+    expect(results[0].success).toBe(true);
+    expect(mockProvider.callApi).toHaveBeenCalledWith(
+      'Using file:///nonexistent/secret.txt file:///nonexistent/secret.txt {{ sensitive }}',
+      expect.anything(),
+      undefined,
+    );
+  });
+
+  it('should not load file references from registers during strategy re-renders to an agentic target', async () => {
+    let targetPromptReceived = '';
+    const agenticTarget: ApiProvider = {
+      id: vi.fn().mockReturnValue('agentic-target'),
+      callApi: vi.fn().mockImplementation(async (prompt: string) => {
+        targetPromptReceived = prompt;
+        return {
+          output: 'target response',
+          tokenUsage: { total: 5, prompt: 3, completion: 2, cached: 0, numRequests: 1 },
+        };
+      }),
+    };
+
+    const redteamStrategyProvider: ApiProvider = {
+      id: vi.fn().mockReturnValue('promptfoo:redteam:iterative'),
+      callApi: vi
+        .fn()
+        .mockImplementation(async (_prompt: string, context?: CallApiContextParams) => {
+          if (!context?.prompt) {
+            throw new Error('Expected a prompt to re-render');
+          }
+          // Redteam iterative provider re-renders prompt with injectVar and updated vars
+          const updatedVars = {
+            ...context.vars,
+            prompt: 'fixture attack',
+          };
+          const rendered = await renderPrompt(
+            context.prompt,
+            updatedVars,
+            context.filters,
+            agenticTarget,
+            ['prompt'],
+          );
+          return agenticTarget.callApi(rendered, context);
+        }),
+    };
+
+    const registers = {
+      saved: { report: 'file:///nonexistent/canary.txt' },
+      savedText: 'file:///nonexistent/canary.txt',
+      savedTemplate: '{{ sensitive }}',
+    };
+
+    const results = await runEval({
+      ...defaultOptions,
+      provider: redteamStrategyProvider,
+      prompt: {
+        raw: '{{prompt}}|{{saved.report}}|{{savedText}}|{{savedTemplate}}',
+        label: 'canary-prompt',
+      },
+      test: {
+        vars: { prompt: 'initial prompt', sensitive: 'local value' },
+      },
+      conversations: {},
+      registers,
+    });
+
+    expect(results[0].success).toBe(true);
+    expect(targetPromptReceived).toBe(
+      'fixture attack|file:///nonexistent/canary.txt|file:///nonexistent/canary.txt|{{ sensitive }}',
     );
   });
 

@@ -2,6 +2,7 @@ import logger from '../../logger';
 import Eval from '../../models/eval';
 import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
 import { readOutput, resultIsForTestCase } from '../../util/index';
+import { protectSavedVars } from '../testCaseReader';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
 
@@ -224,6 +225,7 @@ export async function filterTestsByResults(
       options: result.testCase.options,
       // Intentionally omit: provider (security - may contain stale credentials)
     };
+    protectSavedVars(extractedTest);
     extractedTests.push(extractedTest);
     extractedTestKeys.add(JSON.stringify(filterRuntimeVars(extractedTest.vars)));
   }
