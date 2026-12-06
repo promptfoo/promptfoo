@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import logger from '../logger';
 import { providerRegistry } from './providerRegistry';
 import { loadTransformers } from './transformersAvailability';
@@ -16,7 +18,7 @@ import type {
 interface TransformersBaseOptions {
   /**
    * Device to run the model on.
-   * @default 'auto'
+   * Defaults to the model or SDK setting.
    */
   device?:
     | 'auto'
@@ -34,7 +36,7 @@ interface TransformersBaseOptions {
 
   /**
    * Data type / quantization level for the model.
-   * @default 'auto' (q8 for WASM, fp32 for WebGPU)
+   * Defaults to the model or SDK setting.
    */
   dtype?: 'auto' | 'fp32' | 'fp16' | 'q8' | 'int8' | 'uint8' | 'q4' | 'bnb4' | 'q4f16';
 
@@ -158,21 +160,59 @@ interface PipelineEntry {
 
 // Providers share pipelines until the last owner releases them.
 const pipelineCache = new Map<string, PipelineEntry>();
+const optionIds = new WeakMap<object, number>();
+let nextOptionId = 0;
 
-function getPipelineCacheKey(
-  task: string,
-  model: string,
-  options: TransformersBaseOptions,
-): string {
-  const device = options.device || 'auto';
-  const dtype = options.dtype || 'auto';
-  return `${task}:${model}:${device}:${dtype}`;
+function canonicalizePipelineOption(value: unknown, ancestors = new WeakSet<object>()): unknown {
+  if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {
+    return value;
+  }
+
+  const prototype = Object.getPrototypeOf(value);
+  const plain = prototype === Object.prototype || prototype === null;
+  if ((!plain && !Array.isArray(value)) || ancestors.has(value)) {
+    // Distinguish opaque devices and large weight buffers without copying them.
+    if (!optionIds.has(value)) {
+      optionIds.set(value, nextOptionId++);
+    }
+    return ['reference', optionIds.get(value)];
+  }
+
+  ancestors.add(value);
+  const encode = (item: unknown) => canonicalizePipelineOption(item, ancestors);
+  const result = Array.isArray(value)
+    ? ['array', value.map(encode)]
+    : Object.fromEntries(
+        Object.keys(value)
+          .sort()
+          .map((key) => [key, encode(Reflect.get(value, key))]),
+      );
+  ancestors.delete(value);
+  return result;
+}
+
+function getPipelineOptions(options: TransformersBaseOptions) {
+  const pipelineOptions: Record<string, unknown> = { revision: 'main', session_options: {} };
+  for (const [source, target] of [
+    ['device', 'device'],
+    ['dtype', 'dtype'],
+    ['cacheDir', 'cache_dir'],
+    ['localFilesOnly', 'local_files_only'],
+    ['revision', 'revision'],
+    ['sessionOptions', 'session_options'],
+  ] as const) {
+    if (options[source]) {
+      pipelineOptions[target] = source === 'localFilesOnly' ? true : options[source];
+    }
+  }
+
+  return pipelineOptions;
 }
 
 async function initializePipeline(
   task: string,
   model: string,
-  options: TransformersBaseOptions,
+  options: Record<string, unknown>,
   cacheKey: string,
 ): Promise<Pipeline> {
   type PipelineFn = (
@@ -186,6 +226,7 @@ async function initializePipeline(
   const pipelineFn = transformers.pipeline;
 
   const pipelineOptions: Record<string, unknown> = {
+    ...options,
     progress_callback: (progress: {
       status: string;
       name?: string;
@@ -204,20 +245,6 @@ async function initializePipeline(
       }
     },
   };
-
-  // Apply options
-  for (const [source, target] of [
-    ['device', 'device'],
-    ['dtype', 'dtype'],
-    ['cacheDir', 'cache_dir'],
-    ['localFilesOnly', 'local_files_only'],
-    ['revision', 'revision'],
-    ['sessionOptions', 'session_options'],
-  ] as const) {
-    if (options[source]) {
-      pipelineOptions[target] = source === 'localFilesOnly' ? true : options[source];
-    }
-  }
 
   logger.debug(`[Transformers] Loading pipeline: ${task}:${model}`, {
     device: pipelineOptions.device,
@@ -243,13 +270,16 @@ async function getOrCreatePipeline(
   await providerRegistry.useResource(pipelineCleanup, signal);
   providerRegistry.throwIfResourceUseAborted(signal);
   providerRegistry.register(pipelineCleanup);
-  const cacheKey = getPipelineCacheKey(task, model, options);
+  const pipelineOptions = getPipelineOptions(options);
+  const cacheKey = createHash('sha256')
+    .update(JSON.stringify([task, model, canonicalizePipelineOption(pipelineOptions)]))
+    .digest('hex');
 
   let entry = pipelineCache.get(cacheKey);
   if (entry) {
     logger.debug(`[Transformers] Using shared pipeline: ${cacheKey}`);
   } else {
-    const initPromise = initializePipeline(task, model, options, cacheKey);
+    const initPromise = initializePipeline(task, model, pipelineOptions, cacheKey);
 
     const newEntry: PipelineEntry = {
       key: cacheKey,
