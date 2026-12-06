@@ -17,17 +17,32 @@ import {
   isRejectedPrefixedMythosId,
   requiresBedrockAnthropicMessagesModel,
 } from '@promptfoo/providers/bedrock/routing';
-import { getOpenAiTokenLimitField } from '@promptfoo/providers/constants';
 import {
   DEFAULT_BEDROCK_TARGET_ID,
   DEFAULT_GOOGLE_TARGET_ID,
   DEFAULT_OPENAI_TARGET_ID,
   DEFAULT_VERTEX_TARGET_ID,
   OPENAI_TARGET_PLACEHOLDER,
+  VERTEX_RESPONSES_PREFIX,
 } from '../constants';
 import { SetupSection } from '../SetupSection';
 import BedrockAuthentication from './BedrockAuthentication';
+import {
+  getFoundationOpenAiTokenLimitField,
+  getVertexTokenLimit,
+  getVertexTokenRoute,
+  hasNativeTokenLimitFallback,
+  isAzureChatProviderId,
+  isNativeModelIdPrefix,
+  isVertexResponsesId,
+  isVertexTextTarget,
+  normalizeTokenLimitForTransfer,
+  transferVertexTokenLimit,
+  usesNativeGoogleTokenLimit,
+  withVertexTokenLimit,
+} from './helpers';
 import ModelTokenLimitField from './ModelTokenLimitField';
+import { getProviderEditorKind, getProviderEditorType, isModelProviderId } from './providerCatalog';
 
 import type { ProviderOptions } from '../../types';
 
@@ -36,8 +51,10 @@ interface FoundationModelConfigurationProps {
   updateCustomTarget: (field: string, value: unknown) => void;
   providerType: string;
   beforeModel?: React.ReactNode;
+  tokenLimitField?: React.ReactNode | ((target: ProviderOptions) => React.ReactNode);
   /** Return true when the owning editor handles the ID change itself. */
   onModelIdChange?: (id: string) => boolean;
+  onModelIdBlur?: () => void;
 }
 
 const BEDROCK_API_OPTIONS: { value: BedrockApiMode; label: string }[] = [
@@ -64,10 +81,21 @@ function resolveTokenLimit(
   mode?: BedrockApiMode,
   modelId = '',
   config?: ProviderOptions['config'],
+  ownsNative = false,
 ) {
-  const openAiField = mode ? undefined : getOpenAiTokenLimitField(modelId, config);
+  const isVertexResponses = !mode && isVertexResponsesId(modelId);
+  const isNative =
+    !mode &&
+    (usesNativeGoogleTokenLimit(modelId) ||
+      (ownsNative && isVertexTextTarget(modelId) && !isVertexResponses));
+  const route = mode ? undefined : getVertexTokenRoute(modelId, config);
+  const providerField = isNative
+    ? route === 'claude'
+      ? 'max_tokens'
+      : 'maxOutputTokens'
+    : getFoundationOpenAiTokenLimitField(route);
   const key =
-    openAiField ??
+    providerField ??
     (mode === 'responses' || mode === 'runtime-responses'
       ? 'max_output_tokens'
       : mode === 'runtime-chat' || (mode === 'invoke' && modelId.includes('openai.gpt-oss'))
@@ -77,14 +105,24 @@ function resolveTokenLimit(
   const fields =
     mode === 'converse'
       ? ['maxTokens', 'max_tokens']
-      : openAiField || key === 'max_completion_tokens'
+      : providerField || key === 'max_completion_tokens'
         ? [key, 'max_tokens']
         : [key];
   // Match Converse's nullish fallback without changing explicit null on the other APIs.
   const source = fields.find((field) =>
     mode === 'converse' ? config?.[field] != null : config?.[field] !== undefined,
   );
-  return { key, fields, value: source === undefined ? undefined : config?.[source] };
+  return {
+    key,
+    fields,
+    native: ownsNative && isNative,
+    value:
+      isVertexResponses || isNative
+        ? getVertexTokenLimit({ id: modelId, config: config ?? {} })
+        : source === undefined
+          ? undefined
+          : config?.[source],
+  };
 }
 
 const BEDROCK_API_HELP: Record<BedrockApiMode, string> = {
@@ -183,6 +221,8 @@ const getBedrockApiError = (apiMode: BedrockApiMode, modelId: string): string | 
   return undefined;
 };
 
+const isModelLessOpenAiChat = (id?: string) => id === 'openai:chat' || id === 'openai:chat:';
+
 const isServerConfigured = (server: MCPServerConfig): boolean =>
   Boolean(server.command || server.path || server.url);
 
@@ -196,19 +236,57 @@ const FoundationModelConfiguration = ({
   updateCustomTarget,
   providerType,
   beforeModel,
+  tokenLimitField,
   onModelIdChange,
+  onModelIdBlur,
 }: FoundationModelConfigurationProps) => {
   const isBedrock = providerType === 'bedrock';
+  // VertexConfiguration owns native transitions when it supplies this callback.
+  const ownsNative = !isBedrock && !onModelIdChange;
   const bedrockRoute = isBedrock ? getBedrockTextRoute(selectedTarget.id || 'bedrock:') : undefined;
   const [bedrockApiMode, setBedrockApiMode] = useState(bedrockRoute?.apiMode);
+  const [modelDraft, setModelDraft] = useState({
+    modelId: isBedrock ? getBedrockModelFromId(selectedTarget.id) : selectedTarget.id || '',
+    providerId: selectedTarget.id || '',
+  });
+  const draftTokenLimit = resolveTokenLimit(
+    bedrockApiMode,
+    modelDraft.providerId,
+    selectedTarget.config,
+    ownsNative,
+  );
+  const nativeDraftSource = draftTokenLimit.native;
+  const draftEditorType = getProviderEditorType(modelDraft.providerId, selectedTarget.config);
+  // Other known Foundation editors already own their visible normal field.
+  // Retain that read context without reclassifying specialized provider routes.
+  const normalDraftSource =
+    !draftTokenLimit.native &&
+    draftTokenLimit.key === 'max_tokens' &&
+    draftTokenLimit.value !== undefined &&
+    isModelProviderId(modelDraft.providerId) &&
+    getProviderEditorKind(draftEditorType) === 'foundation' &&
+    !['openai', 'google', 'bedrock'].includes(draftEditorType ?? '');
+  const ordinaryOpenAiDraftSource =
+    ownsNative &&
+    modelDraft.providerId.startsWith('openai:') &&
+    getVertexTokenRoute(modelDraft.providerId, selectedTarget.config) === 'max_tokens';
+  const responsesDraftSource = ownsNative && isVertexResponsesId(modelDraft.providerId);
+  const retainedDraftSource =
+    ownsNative &&
+    (getVertexTokenRoute(modelDraft.providerId, selectedTarget.config) !== undefined ||
+      normalDraftSource);
+  // A temporary ID must not select a dormant field as the source cap.
+  const sourceId = retainedDraftSource ? modelDraft.providerId : selectedTarget.id;
   const {
     key: tokenLimitKey,
     fields: tokenLimitFields,
     value: tokenLimit,
+    native: sourceIsNative,
   } = resolveTokenLimit(
     bedrockApiMode,
-    getBedrockModelFromId(selectedTarget.id),
+    getBedrockModelFromId(sourceId),
     selectedTarget.config,
+    ownsNative,
   );
   const hasAlternateTokenLimit = tokenLimitFields.some(
     (field) => field !== tokenLimitKey && selectedTarget.config?.[field] !== undefined,
@@ -221,10 +299,6 @@ const FoundationModelConfiguration = ({
     bedrockApiMode === 'messages' ||
     bedrockApiMode === 'runtime-chat';
   const isBedrockNativeApi = bedrockApiMode === 'invoke' || bedrockApiMode === 'converse';
-  const [modelDraft, setModelDraft] = useState({
-    modelId: isBedrock ? getBedrockModelFromId(selectedTarget.id) : selectedTarget.id || '',
-    providerId: selectedTarget.id || '',
-  });
   const { modelId } = modelDraft;
   const bedrockApiError =
     isBedrock && bedrockApiMode
@@ -270,33 +344,145 @@ const FoundationModelConfiguration = ({
   const handleModelIdChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const newId = e.target.value;
     if (onModelIdChange?.(newId)) {
+      setModelDraft({ modelId: newId, providerId: newId });
+      lastEditedTarget.current = { id: newId, providerType };
       return;
     }
     const providerId =
       isBedrock && bedrockApiMode ? buildBedrockProviderId(bedrockApiMode, newId) : newId;
-    setModelDraft({ modelId: newId, providerId });
+    const route = getVertexTokenRoute(providerId, selectedTarget.config);
+    setModelDraft({
+      modelId: newId,
+      providerId:
+        retainedDraftSource &&
+        (tokenLimit === undefined ||
+          (route === undefined && !isAzureChatProviderId(providerId)) ||
+          route === 'other' ||
+          route === 'google-legacy' ||
+          isModelLessOpenAiChat(providerId) ||
+          (ordinaryOpenAiDraftSource && modelDraft.providerId.startsWith(providerId)))
+          ? modelDraft.providerId
+          : providerId,
+    });
     updateProviderId(providerId);
+  };
+
+  const handleModelIdBlur = () => {
+    if (
+      retainedDraftSource &&
+      modelDraft.providerId !== selectedTarget.id &&
+      !(
+        (nativeDraftSource || responsesDraftSource) &&
+        (isNativeModelIdPrefix(modelDraft.providerId, selectedTarget.id) ||
+          VERTEX_RESPONSES_PREFIX.startsWith(selectedTarget.id || ''))
+      ) &&
+      !(
+        ordinaryOpenAiDraftSource &&
+        modelDraft.providerId.startsWith(selectedTarget.id || '') &&
+        getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === undefined
+      )
+    ) {
+      updateProviderId(selectedTarget.id || '', bedrockApiMode, true);
+      setModelDraft({ ...modelDraft, providerId: selectedTarget.id || '' });
+    }
+    onModelIdBlur?.();
   };
 
   const updateTokenLimit = (key: string, value: unknown, fields = tokenLimitFields) => {
     const config = { ...selectedTarget.config };
-    for (const field of [...tokenLimitFields, ...fields]) {
+    for (const field of fields) {
       delete config[field];
     }
     updateCustomTarget('config', { ...config, [key]: value });
   };
 
-  const updateProviderId = (id: string, apiMode = bedrockApiMode) => {
+  const updateProviderId = (id: string, apiMode = bedrockApiMode, completeDraft = false) => {
     const destination = resolveTokenLimit(
       apiMode,
       getBedrockModelFromId(id),
       selectedTarget.config,
+      ownsNative,
     );
-    const hasCompetingLimit = [...tokenLimitFields, ...destination.fields].some(
+    const destinationRoute = getVertexTokenRoute(id, selectedTarget.config);
+    const destinationIsKnown = destinationRoute !== undefined || isAzureChatProviderId(id);
+    const sourceTarget = { ...selectedTarget, id: sourceId || '' };
+    // Typed external transitions already preserve an inactive native fallback.
+    // Keep their normal-field cleanup, while reading the cap from its retained owner.
+    const sourceFields =
+      nativeDraftSource &&
+      sourceId !== selectedTarget.id &&
+      (getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === undefined ||
+        isModelLessOpenAiChat(selectedTarget.id)) &&
+      destinationIsKnown &&
+      !destination.native &&
+      hasNativeTokenLimitFallback(sourceTarget)
+        ? resolveTokenLimit(apiMode, selectedTarget.id, selectedTarget.config, ownsNative).fields
+        : tokenLimitFields;
+    const migrationFields = [...sourceFields, ...destination.fields];
+    const hasCompetingLimit = migrationFields.some(
       (field) => field !== destination.key && selectedTarget.config?.[field] !== undefined,
     );
-    if (tokenLimitKey !== destination.key || hasCompetingLimit) {
-      updateTokenLimit(destination.key, tokenLimit, destination.fields);
+    const preserveConfiguredDestination =
+      destination.value !== undefined &&
+      (destinationRoute === 'google-legacy' ||
+        (retainedDraftSource && tokenLimit === undefined) ||
+        (!apiMode &&
+          !retainedDraftSource &&
+          selectedTarget.id?.startsWith('openai:') &&
+          getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === undefined &&
+          tokenLimit == null));
+    const fillsMissingNativeLimit =
+      destination.native &&
+      destination.value === undefined &&
+      tokenLimit != null &&
+      destinationRoute !== getVertexTokenRoute(sourceId, selectedTarget.config);
+    // An uncapped source must not erase existing native destination settings.
+    if (
+      (tokenLimitKey !== destination.key || hasCompetingLimit || fillsMissingNativeLimit) &&
+      !(
+        retainedDraftSource &&
+        !completeDraft &&
+        (!destinationIsKnown ||
+          destinationRoute === 'other' ||
+          destinationRoute === 'google-legacy' ||
+          isModelLessOpenAiChat(id) ||
+          (ordinaryOpenAiDraftSource && modelDraft.providerId.startsWith(id)))
+      ) &&
+      !preserveConfiguredDestination &&
+      !((destination.native || isVertexResponsesId(id)) && tokenLimit === undefined)
+    ) {
+      const transferLimit =
+        sourceIsNative && tokenLimitKey !== destination.key
+          ? normalizeTokenLimitForTransfer(tokenLimit)
+          : tokenLimit;
+      if (
+        !apiMode &&
+        !destinationIsKnown &&
+        (sourceId?.startsWith('openai:') ||
+          id.startsWith('openai:') ||
+          (sourceIsNative && hasNativeTokenLimitFallback(sourceTarget)))
+      ) {
+        // Partial IDs can still need a retained alias or inactive native fallback.
+        const config = transferVertexTokenLimit(selectedTarget, id, transferLimit);
+        // Carry explicit null through partial IDs instead of activating a legacy fallback.
+        updateCustomTarget(
+          'config',
+          tokenLimit === null ? { ...config, [destination.key]: null } : config,
+        );
+      } else if (destination.native) {
+        const config = { ...selectedTarget.config };
+        for (const field of migrationFields) {
+          if (field !== destination.key) {
+            delete config[field];
+          }
+        }
+        updateCustomTarget(
+          'config',
+          withVertexTokenLimit({ ...selectedTarget, id, config }, transferLimit),
+        );
+      } else {
+        updateTokenLimit(destination.key, transferLimit, migrationFields);
+      }
     }
     lastEditedTarget.current = { id, providerType };
     updateCustomTarget('id', id);
@@ -523,6 +709,7 @@ const FoundationModelConfiguration = ({
             id="model-id"
             value={modelId}
             onChange={handleModelIdChange}
+            onBlur={handleModelIdBlur}
             placeholder={
               isBedrock &&
               (bedrockApiMode === 'runtime-responses' || bedrockApiMode === 'runtime-chat')
@@ -779,18 +966,36 @@ const FoundationModelConfiguration = ({
               <p className="text-sm text-muted-foreground">Controls randomness (0.0 to 2.0)</p>
             </div>
 
-            <ModelTokenLimitField
-              label={tokenLimitKey === 'max_output_tokens' ? 'Max Output Tokens' : 'Max Tokens'}
-              min={isBedrock ? 0 : 1}
-              value={tokenLimit}
-              onChange={(value) => {
-                if (hasAlternateTokenLimit) {
-                  updateTokenLimit(tokenLimitKey, value);
-                } else {
-                  updateCustomTarget(tokenLimitKey, value);
-                }
-              }}
-            />
+            {(typeof tokenLimitField === 'function'
+              ? tokenLimitField(
+                  retainedDraftSource
+                    ? { ...selectedTarget, id: modelDraft.providerId }
+                    : selectedTarget,
+                )
+              : tokenLimitField) ?? (
+              <ModelTokenLimitField
+                label={tokenLimitKey === 'max_output_tokens' ? 'Max Output Tokens' : 'Max Tokens'}
+                min={isBedrock ? 0 : 1}
+                value={tokenLimit}
+                onChange={(value) => {
+                  if (providerType === 'vertex' && value === undefined) {
+                    updateCustomTarget('config', withVertexTokenLimit(selectedTarget, undefined));
+                  } else if (value === undefined && !isBedrock) {
+                    // A saved provider can reopen without its original Vertex editor context.
+                    updateTokenLimit(tokenLimitKey, undefined, [
+                      'max_tokens',
+                      'max_completion_tokens',
+                      'max_output_tokens',
+                      'maxOutputTokens',
+                    ]);
+                  } else if (hasAlternateTokenLimit) {
+                    updateTokenLimit(tokenLimitKey, value);
+                  } else {
+                    updateCustomTarget(tokenLimitKey, value);
+                  }
+                }}
+              />
+            )}
 
             <div className="space-y-2">
               <Label htmlFor="top-p">Top P</Label>
