@@ -6,7 +6,7 @@ description: Measure how many independent judgements your llm-rubric judges hold
 
 # Measure judge independence with YORIAI
 
-[Multi-judge voting](/docs/guides/llm-as-a-judge#multi-judge-voting) reduces variance only as far as the judges make different mistakes. Judges that fail the same outputs vote like one judge. [YORIAI](https://github.com/ogasurfproject-jpg/yoriai) reads the results file of an eval and reports the panel's effective voters: the number of independent judgements it holds, from 1 when the judges always agree to the number of judges when they are independent.
+[Multi-judge voting](/docs/guides/llm-as-a-judge#multi-judge-voting) reduces variance only as far as the judges make different mistakes. Judges that fail the same outputs vote like one judge. [YORIAI](https://github.com/ogasurfproject-jpg/yoriai) reads the results file of an eval and reports the panel's effective voters: the number of independent judgements it holds, from 1 when the judges always agree up to the number of judges, which it reaches only when every pair of judges agrees on exactly half of the outputs both graded. Judges that grade independently usually score below that, so YORIAI reads the number against baselines.
 
 YORIAI is open source (Apache-2.0) and runs offline with Python 3.9+ or Node.js 20+. It needs no account or API key, and it does not change any verdict.
 
