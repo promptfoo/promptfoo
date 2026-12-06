@@ -130,8 +130,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'providers/bedrock/agents.test.ts',
   'providers/bedrock/converse.test.ts',
   'providers/bedrock/knowledgeBase.test.ts',
-  'providers/bedrock/luma-ray.test.ts',
-  'providers/bedrock/nova-reel.test.ts',
   'providers/bedrock/nova-sonic.test.ts',
   'providers/google/gemini-mcp-integration.test.ts',
   'providers/google/live.test.ts',

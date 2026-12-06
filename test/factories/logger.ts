@@ -14,17 +14,6 @@ export function createLoggerModule(): LoggerModule {
   };
 }
 
-export function createErrorFirstLoggerModule(): LoggerModule {
-  return {
-    default: {
-      debug: vi.fn(),
-      error: vi.fn(),
-      info: vi.fn(),
-      warn: vi.fn(),
-    },
-  };
-}
-
 export function createWarningLoggerModule(): { default: Omit<LoggerModule['default'], 'info'> } {
   return {
     default: {
@@ -32,12 +21,5 @@ export function createWarningLoggerModule(): { default: Omit<LoggerModule['defau
       warn: vi.fn(),
       error: vi.fn(),
     },
-  };
-}
-
-export function createEsLoggerModule(errorFirst = false): LoggerModule & { __esModule: boolean } {
-  return {
-    __esModule: true,
-    ...(errorFirst ? createErrorFirstLoggerModule() : createLoggerModule()),
   };
 }
