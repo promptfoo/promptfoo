@@ -220,7 +220,13 @@ vi.mock('./store', () => {
 });
 
 vi.mock('./ShareModal', () => ({
-  default: vi.fn(({ open }) => (open ? <div data-testid="share-modal">Share Modal</div> : null)),
+  default: vi.fn(({ open, onClose }) =>
+    open ? (
+      <button type="button" data-testid="share-modal" onClick={onClose}>
+        Close
+      </button>
+    ) : null,
+  ),
 }));
 
 vi.mock('./ResultsTable', () => ({
@@ -447,18 +453,13 @@ describe('ResultsView Share Button', () => {
     });
   });
 
-  it('opens share modal when share button is clicked', async () => {
+  it('can reopen Share after closing the modal before sharing', async () => {
     renderResultsView(mockOnRecentEvalSelected);
-
-    const evalActionsButton = screen.getByText('Eval actions');
-    await userEvent.click(evalActionsButton);
-
-    const shareButton = screen.getByText('Share');
-    await userEvent.click(shareButton);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('share-modal')).toBeInTheDocument();
-    });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await userEvent.click(screen.getByText('Eval actions'));
+      await userEvent.click(screen.getByText('Share'));
+      await userEvent.click(await screen.findByTestId('share-modal'));
+    }
   });
 
   it('shows share button alongside other menu items', async () => {
