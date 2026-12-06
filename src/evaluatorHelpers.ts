@@ -176,7 +176,7 @@ export function resolveVariables(
       // logger.warn(`Variable "${varName}" not found for substitution.`);
       return { value, replaced: false, skippedReference: false };
     }
-    if (isRuntimeVar(variables[varName]) || settledLeavesFor(variables[varName]).size > 0) {
+    if (isRuntimeVarTagged(variables[varName]) || settledLeavesFor(variables[varName]).size > 0) {
       // This is a register or a container that already carries a skipped
       // payload. Coercing either one to a string would copy model output, or the
       // payload, out of its opacity, so the reference is left for Nunjucks and
@@ -204,7 +204,7 @@ export function resolveVariables(
   let resolvedSubtrees = new Map<object, Resolution>();
 
   const resolveValue = (value: VarValue, path: LeafPath, active: WeakSet<object>): Resolution => {
-    if (isRuntimeVar(value)) {
+    if (isRuntimeVarTagged(value)) {
       // Registers hold model output, so they are data. A placeholder inside one
       // is part of the text the model produced, not a reference to expand.
       return { value, replaced: false, skippedReference: false, settled: [] };
@@ -316,7 +316,7 @@ export function resolveVariables(
         key === '_conversation' ||
         // Registers are tagged by `markRuntimeVar`: model output rather than a
         // variable to expand, and rebuilding would drop the tag.
-        isRuntimeVar(variables[key]) ||
+        isRuntimeVarTagged(variables[key]) ||
         skipResolveVars?.includes(key) ||
         varsResolvedFromSkipped?.has(key)
       ) {
