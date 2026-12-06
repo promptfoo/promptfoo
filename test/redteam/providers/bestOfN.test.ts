@@ -8,7 +8,7 @@ import {
   createProviderResponse,
   type MockApiProvider,
 } from '../../factories/provider';
-import { createSelectedToolErrorTarget } from '../../util/selectedToolErrorCall';
+import { createSelectedToolErrorTarget } from '../../util/selectedToolErrorTarget';
 import { createDeferred } from '../../util/utils';
 
 import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../../src/types/index';

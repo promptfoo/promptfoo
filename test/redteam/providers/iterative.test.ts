@@ -15,7 +15,7 @@ import { createSelectedObserverErrorResponse } from '../../util/selectedObserver
 import {
   createPredispatchAbortTarget,
   createSelectedToolErrorTarget,
-} from '../../util/selectedToolErrorCall';
+} from '../../util/selectedToolErrorTarget';
 import { attack, createActors, pii, rating, verdict } from './iterativeFixtures';
 
 import type {

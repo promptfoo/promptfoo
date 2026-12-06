@@ -3,7 +3,7 @@ import { runAssertion } from '../../../src/assertions/index';
 import IndirectWebPwnProvider from '../../../src/redteam/providers/indirectWebPwn';
 import { createMockProvider } from '../../factories/provider';
 import { mockHttp } from '../../providers/mockHttp';
-import { createPredispatchAbortTarget } from '../../util/selectedToolErrorCall';
+import { createPredispatchAbortTarget } from '../../util/selectedToolErrorTarget';
 import { mockJudge } from '../mockJudge';
 import { mockTaskApi } from './taskApi';
 

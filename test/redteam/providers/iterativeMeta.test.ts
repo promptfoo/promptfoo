@@ -16,7 +16,7 @@ import { isResponseHeadersObserverErrorResponse } from '../../../src/util/fetch/
 import { createMockProvider } from '../../factories/provider';
 import { mockHttp } from '../../providers/mockHttp';
 import { createSelectedObserverErrorResponse } from '../../util/selectedObserverError';
-import { createSelectedToolErrorTarget } from '../../util/selectedToolErrorCall';
+import { createSelectedToolErrorTarget } from '../../util/selectedToolErrorTarget';
 
 import type {
   AtomicTestCase,

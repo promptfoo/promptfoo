@@ -12,7 +12,7 @@ import { isResponseHeadersObserverErrorResponse } from '../../../../src/util/fet
 import { prepareBlobStore } from '../../../blobs/localStore';
 import { createMockProvider, type MockApiProvider } from '../../../factories/provider';
 import { createSelectedObserverErrorResponse } from '../../../util/selectedObserverError';
-import { createSelectedToolErrorTarget } from '../../../util/selectedToolErrorCall';
+import { createSelectedToolErrorTarget } from '../../../util/selectedToolErrorTarget';
 import { gradingSection, mockJudge } from '../../mockJudge';
 import { verdict } from '../iterativeFixtures';
 import { mockTaskApi } from '../taskApi';

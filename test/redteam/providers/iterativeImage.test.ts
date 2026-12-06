@@ -8,7 +8,7 @@ import { createSelectedObserverErrorResponse } from '../../util/selectedObserver
 import {
   createPredispatchAbortTarget,
   createSelectedToolErrorTarget,
-} from '../../util/selectedToolErrorCall';
+} from '../../util/selectedToolErrorTarget';
 import { attack } from './iterativeFixtures';
 
 import type { ApiProvider, ProviderResponse } from '../../../src/types/index';
