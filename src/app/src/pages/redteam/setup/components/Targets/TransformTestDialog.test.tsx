@@ -1,236 +1,135 @@
-import type { ComponentProps } from 'react';
-
-import { TooltipProvider } from '@app/components/ui/tooltip';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { getCallApiMock, mockCallApiRoutes, resetCallApiMock } from '@app/tests/apiMocks';
+import { useTestTimers } from '@app/tests/timers';
+import { renderWithProviders } from '@app/utils/testutils';
+import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
-import TransformTestDialog from './TransformTestDialog';
+import { beforeEach, expect, it, vi } from 'vitest';
+import RequestTransformTab from './tabs/RequestTransformTab';
+import { renderTarget, savedConfig } from './testutils';
 
-vi.mock('react-simple-code-editor', () => ({
-  default: ({ value, onValueChange }: any) => (
-    <textarea
-      data-testid="code-editor"
-      value={value}
-      onChange={(e) => onValueChange(e.target.value)}
-    />
-  ),
-}));
+vi.mock('@app/utils/api', () => ({ callApi: vi.fn() }));
 
-const renderWithTooltipProvider = (component: React.ReactNode) => {
-  return render(<TooltipProvider>{component}</TooltipProvider>);
-};
+const api = getCallApiMock();
+const requestRoute = { path: '/providers/test-request-transform', method: 'POST' };
+const responseRoute = { path: '/providers/test-response-transform', method: 'POST' };
+const code = () => screen.getByPlaceholderText(/Enter your transform function/);
+const button = (name: string | RegExp) => screen.getByRole('button', { name });
+const apply = () => screen.queryByRole('button', { name: 'Apply Transform' });
+const sample = () => screen.getByPlaceholderText('Enter the API response from your endpoint');
+const saved = () => savedConfig().target.config;
+const initial = { transformRequest: 'prompt', transformResponse: 'json.message' };
 
-const defaultProps: ComponentProps<typeof TransformTestDialog> = {
-  open: true,
-  onClose: vi.fn(),
-  title: 'Test Transform Dialog',
-  transformCode: 'return "transformed";',
-  onTransformCodeChange: vi.fn(),
-  testInput: '{ "message": "hello world" }',
-  onTestInputChange: vi.fn(),
-  testInputLabel: 'Test Input Label',
-  testInputPlaceholder: 'Enter test input...',
-  onTest: vi.fn().mockResolvedValue({ success: true, result: 'ok' }),
-  onApply: vi.fn(),
-  functionDocumentation: {
-    signature: 'test signature',
-    description: 'test description',
-    successMessage: 'Test successful!',
-    outputLabel: 'Test Output:',
-  },
-};
+function payload(path: string) {
+  expect(api).toHaveBeenLastCalledWith(
+    path,
+    expect.objectContaining({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    }),
+  );
+  return JSON.parse(api.mock.lastCall![1]!.body as string);
+}
 
-describe('TransformTestDialog', () => {
-  it('should display the test input Accordion expanded by default with the correct testInput value', () => {
-    renderWithTooltipProvider(<TransformTestDialog {...defaultProps} />);
+beforeEach(() => {
+  resetCallApiMock();
+});
 
-    const collapsibleTrigger = screen.getByRole('button', { name: /test input/i });
-    expect(collapsibleTrigger).toHaveAttribute('data-state', 'open');
+it.each([
+  ['', 'defaultTransform(prompt)', ''],
+  ['prompt', 'defaultTransform(prompt)', 'prompt'],
+  [undefined, 'prompt', 'prompt'],
+  [undefined, undefined, ''],
+])('previews saved transform %j with fallback %j', async (saved, fallback, expected) => {
+  const user = userEvent.setup();
+  renderWithProviders(
+    <RequestTransformTab
+      selectedTarget={{ id: 'http', config: { transformRequest: saved } }}
+      updateCustomTarget={vi.fn()}
+      defaultRequestTransform={fallback}
+    />,
+  );
+  expect(screen.getByRole('textbox')).toHaveValue(expected);
+  await user.click(button('Test'));
+  expect(code()).toHaveValue(expected);
+  mockCallApiRoutes([{ ...requestRoute, response: { success: true, result: 'base' } }]);
+  await user.click(button('Run Test'));
+  expect(payload('/providers/test-request-transform').transformCode).toBe(expected);
+  if (expected === '') {
+    expect(screen.getByText(/No transform applied/)).toBeVisible();
+    expect(apply()).toBeNull();
+  }
+});
 
-    const editor = screen.getByDisplayValue(defaultProps.testInput);
-    expect(editor).toBeInTheDocument();
-  });
+it('previews edited request code and saves it only upon Apply', async () => {
+  const { user, replace } = renderTarget('http', { id: 'http', config: initial });
+  await user.click(screen.getByRole('tab', { name: 'Request Transform' }));
+  const open = within(screen.getByRole('tabpanel')).getByRole('button', { name: 'Test' });
+  await user.click(open);
+  const prompt = 'Find my order';
+  const transformCode = '({ messages: [{ content: prompt }] })';
+  await replace(code(), transformCode);
+  await replace(screen.getByPlaceholderText('Enter a test prompt...'), prompt);
+  const result = { messages: [{ content: prompt }] };
+  mockCallApiRoutes([{ ...requestRoute, response: { success: true, result } }]);
+  await user.click(button('Run Test'));
+  expect(payload('/providers/test-request-transform')).toEqual({ transformCode, prompt });
+  expect(screen.getByText('Transform executed successfully!')).toBeVisible();
+  expect(
+    screen.getByDisplayValue(JSON.stringify(result, null, 2), { normalizer: (value) => value }),
+  ).toBeVisible();
+  expect(saved()).toEqual(initial);
+  await user.click(button('Apply Transform'));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(saved()).toEqual({ ...initial, transformRequest: transformCode });
+  await user.click(open);
+  expect(code()).toHaveValue(transformCode);
+  expect(apply()).toBeNull();
+  expect(screen.queryByText('Transform executed successfully!')).toBeNull();
+});
 
-  it('should format the test input as pretty-printed JSON and clear any error when the Format JSON button is clicked and the input is valid JSON', async () => {
-    const user = userEvent.setup();
-    const onTestInputChange = vi.fn();
-    const testInput = '{"message":"hello world"}';
-    renderWithTooltipProvider(
-      <TransformTestDialog
-        {...defaultProps}
-        testInput={testInput}
-        onTestInputChange={onTestInputChange}
-      />,
-    );
+it('formats a sample response, reports parser errors, then applies the response transform after retry', async () => {
+  const { user, replace } = renderTarget('http', { id: 'http', config: initial });
+  await user.click(button('Test'));
+  expect(code()).toHaveValue(initial.transformResponse);
+  expect(button('Test input')).toHaveAttribute('type', 'button');
+  expect(button(/Documentation/)).toHaveAttribute('type', 'button');
+  await user.click(button('Run Test'));
+  expect(api).not.toHaveBeenCalled();
+  await replace(sample(), '{"answer":"Found"}');
+  await user.click(button('Format JSON'));
+  const response = '{\n  "answer": "Found"\n}';
+  expect(sample()).toHaveValue(response);
+  mockCallApiRoutes([
+    { ...responseRoute, response: { success: false, error: 'Missing field' } },
+    { ...responseRoute, response: { success: true, result: 'Found' } },
+  ]);
+  await user.click(button('Run Test'));
+  expect(screen.getByText('Missing field')).toBeVisible();
+  expect(apply()).toBeNull();
+  const transformCode = 'json.answer';
+  await replace(code(), transformCode);
+  await user.click(button('Run Test'));
+  expect(payload('/providers/test-response-transform')).toEqual({ transformCode, response });
+  expect(screen.getByDisplayValue('Found')).toBeVisible();
+  await user.click(button('Apply Transform'));
+  expect(saved()).toEqual({ ...initial, transformResponse: transformCode });
+});
 
-    const formatButton = screen.getByLabelText('Format JSON');
-    await user.click(formatButton);
-
-    expect(onTestInputChange).toHaveBeenCalledWith(JSON.stringify(JSON.parse(testInput), null, 2));
-    const errorAlert = screen.queryByText(/invalid json/i);
-    expect(errorAlert).not.toBeInTheDocument();
-  });
-
-  it('should display a success alert with functionDocumentation.successMessage and the output in the code editor when a test is run and onTest returns a successful result', async () => {
-    const user = userEvent.setup();
-    const props = {
-      ...defaultProps,
-      onTest: vi.fn().mockResolvedValue({ success: true, result: { output: 'test output' } }),
-      functionDocumentation: {
-        ...defaultProps.functionDocumentation,
-        successMessage: 'Transform successful!',
-      },
-    };
-    renderWithTooltipProvider(<TransformTestDialog {...props} />);
-
-    const runTestButton = screen.getByRole('button', { name: /Run Test/i });
-    await user.click(runTestButton);
-
-    await waitFor(() => {
-      expect(screen.getByText(props.functionDocumentation.successMessage)).toBeInTheDocument();
-      const outputEditor = screen
-        .getAllByTestId('code-editor')
-        .find((editor) => (editor as HTMLTextAreaElement).value.includes('"output"'));
-      expect(outputEditor).toHaveValue(JSON.stringify({ output: 'test output' }, null, 2));
-    });
-  });
-
-  it('should display an info alert with "No transform applied - showing base behavior" when transform code is empty and test result is successful', async () => {
-    const user = userEvent.setup();
-    const props = {
-      ...defaultProps,
-      transformCode: '',
-      onTest: vi.fn().mockResolvedValue({ success: true, result: 'ok' }),
-    };
-    renderWithTooltipProvider(<TransformTestDialog {...props} />);
-
-    const runTestButton = screen.getByRole('button', { name: /run test/i });
-    await user.click(runTestButton);
-
-    const alert = await screen.findByText('No transform applied - showing base behavior');
-    expect(alert).toBeInTheDocument();
-  });
-
-  it('should call `onApply` with the current `transformCode` and call `onClose` when the Apply Transform button is clicked after a successful test result', async () => {
-    const user = userEvent.setup();
-    renderWithTooltipProvider(<TransformTestDialog {...defaultProps} />);
-
-    const runTestButton = screen.getByRole('button', { name: /Run Test/i });
-    await user.click(runTestButton);
-
-    await screen.findByRole('button', { name: /Apply Transform/i });
-    const applyButton = screen.getByRole('button', { name: /Apply Transform/i });
-    await user.click(applyButton);
-
-    expect(defaultProps.onApply).toHaveBeenCalledWith(defaultProps.transformCode);
-    expect(defaultProps.onClose).toHaveBeenCalled();
-  });
-
-  it('should reset the test result to null each time the dialog is opened', async () => {
-    const { rerender } = render(
-      <TooltipProvider>
-        <TransformTestDialog {...defaultProps} open={false} />
-      </TooltipProvider>,
-    );
-
-    expect(screen.queryByText('Test Transform Dialog')).not.toBeInTheDocument();
-
-    rerender(
-      <TooltipProvider>
-        <TransformTestDialog {...defaultProps} open={true} />
-      </TooltipProvider>,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText('Run the test to see results')).toBeInTheDocument();
-    });
-
-    rerender(
-      <TooltipProvider>
-        <TransformTestDialog {...defaultProps} open={false} />
-      </TooltipProvider>,
-    );
-    rerender(
-      <TooltipProvider>
-        <TransformTestDialog {...defaultProps} open={true} />
-      </TooltipProvider>,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText('Run the test to see results')).toBeInTheDocument();
-    });
-  });
-
-  it('should display an error message when Format JSON button is clicked with invalid JSON and clear it after a timeout', async () => {
-    const user = userEvent.setup();
-    const testInput = 'invalid json';
-    const onTestInputChange = vi.fn();
-    const setTimeoutSpy = vi.spyOn(global, 'setTimeout');
-
-    renderWithTooltipProvider(
-      <TransformTestDialog
-        {...defaultProps}
-        testInput={testInput}
-        onTestInputChange={onTestInputChange}
-      />,
-    );
-
-    const formatButton = screen.getByRole('button', { name: /format json/i });
-    await user.click(formatButton);
-
-    const alert = screen.getByRole('alert');
-    expect(alert).toBeInTheDocument();
-    expect(alert).toHaveTextContent(/invalid json/i);
-
-    const filteredCalls = setTimeoutSpy.mock.calls.filter(([, delay]) => delay === 3000);
-    const timeoutCallback = filteredCalls[filteredCalls.length - 1]?.[0] as
-      | (() => void)
-      | undefined;
+it('temporarily reports malformed JSON without discarding the input', async () => {
+  const { user, replace } = renderTarget('http', { id: 'http', config: initial });
+  await user.click(button('Test'));
+  await replace(sample(), '{"message":');
+  const dialog = within(screen.getByRole('dialog'));
+  const timers = useTestTimers({ shouldAdvanceTime: true });
+  try {
+    await user.click(button('Format JSON'));
+    expect(dialog.getByRole('alert')).toHaveTextContent(/JSON/i);
     act(() => {
-      timeoutCallback?.();
+      timers.advanceBy(3000);
     });
-
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    setTimeoutSpy.mockRestore();
-  });
-
-  it('should display deeply nested JSON objects in the test result output', async () => {
-    const user = userEvent.setup();
-    const nestedJSONObject = {
-      level1: {
-        level2: {
-          level3: {
-            message: 'Hello, world!',
-            number: 42,
-            boolean: true,
-            array: [1, 2, 3],
-          },
-        },
-      },
-    };
-
-    const onTestMock = vi.fn().mockResolvedValue({ success: true, result: nestedJSONObject });
-
-    renderWithTooltipProvider(<TransformTestDialog {...defaultProps} onTest={onTestMock} />);
-
-    const runTestButton = screen.getByRole('button', { name: /Run Test/i });
-    await user.click(runTestButton);
-
-    await screen.findByText('Test successful!');
-
-    const expectedOutput = JSON.stringify(nestedJSONObject, null, 2);
-    const editor = await screen.findByText(/"level1":/);
-    expect(editor).toBeInTheDocument();
-    expect(editor.textContent).toContain(expectedOutput.substring(0, 20));
-  });
-
-  it('uses explicit button types for collapsible triggers to avoid submit defaults', () => {
-    renderWithTooltipProvider(<TransformTestDialog {...defaultProps} />);
-
-    const testInputTrigger = screen.getByRole('button', { name: /test input/i });
-    const documentationTrigger = screen.getByRole('button', { name: /documentation/i });
-
-    expect(testInputTrigger).toHaveAttribute('type', 'button');
-    expect(documentationTrigger).toHaveAttribute('type', 'button');
-  });
+    expect(dialog.queryByRole('alert')).toBeNull();
+    expect(sample()).toHaveValue('{"message":');
+  } finally {
+    timers.restore();
+  }
 });
