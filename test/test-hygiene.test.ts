@@ -81,26 +81,6 @@ const allowedSkippedTests: AllowedSkip[] = [
     reason: 'Real-SDK spawn contract needs the optional OpenCode SDK and a POSIX stub CLI on PATH',
   },
   {
-    file: 'commands/mcp/lib/security.test.ts',
-    kind: 'skipIf',
-    linePattern:
-      /^it\.skipIf\(process\.platform === 'win32'\)\('should reject paths to system directories'/,
-    reason: 'Unix system-directory assertions are platform-specific',
-  },
-  {
-    file: 'commands/mcp/lib/security.test.ts',
-    kind: 'skipIf',
-    linePattern:
-      /^it\.skipIf\(process\.platform !== 'win32'\)\('should reject Windows system directories'/,
-    reason: 'Windows system-directory assertions are platform-specific',
-  },
-  {
-    file: 'commands/mcp/lib/security.test.ts',
-    kind: 'skipIf',
-    linePattern: /^it\.skipIf\(process\.platform === 'win32'\)\($/,
-    reason: 'Unix absolute-path assertions are platform-specific',
-  },
-  {
     file: 'smoke/regression-0120.test.ts',
     kind: 'skipIf',
     linePattern: /^it\.skipIf\(!isGoAvailable\(\)\)\('loads and executes Go provider'/,
@@ -155,7 +135,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'assertions/runAssertion.test.ts',
   'assertions/runAssertions.test.ts',
   'assertions/similar.test.ts',
-  'commands/mcp/server.test.ts',
   'commands/mcp/tools/runEvaluation.test.ts',
   'evaluator.integration.realTransforms.test.ts',
   'external/assertions.test.ts',
