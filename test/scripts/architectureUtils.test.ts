@@ -74,7 +74,7 @@ const base = { publicFacade: index, layers: [core, facade] };
 let root: string;
 
 beforeEach(() => {
-  root = createTempDir('architecture-');
+  root = fs.realpathSync(createTempDir('architecture-'));
   onTestFinished(() => removeTempDir(root));
   write(index);
 });
