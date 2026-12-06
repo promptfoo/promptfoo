@@ -7,7 +7,7 @@ import {
   disableCache,
   enableCache,
   fetchWithCache,
-  getCache,
+  getCacheWriteContext,
   isCacheEnabled,
 } from '../../src/cache';
 import logger from '../../src/logger';
@@ -30,6 +30,18 @@ vi.mock('../../src/cache');
 vi.mock('../../src/logger', () => createErrorFirstLoggerModule());
 
 const mockedFetchWithCache = vi.mocked(fetchWithCache);
+
+function mockResponseCache(response?: string) {
+  const cache = {
+    generation: 0,
+    isCurrent: () => true,
+    get: vi.fn().mockResolvedValue(response),
+    set: vi.fn(),
+  };
+  vi.mocked(isCacheEnabled).mockReturnValue(true);
+  vi.mocked(getCacheWriteContext).mockReturnValue(cache);
+  return cache;
+}
 
 const createMockPredictionResponse = (output: string | string[] | null = 'test response') =>
   createMockFetchResponse({
@@ -257,13 +269,7 @@ describe('ReplicateProvider', () => {
       tokenUsage: { total: 100, numRequests: 1 },
     };
 
-    const mockCache = {
-      get: vi.fn().mockResolvedValue(JSON.stringify(mockCachedResponse)),
-      set: vi.fn(),
-    } as any;
-
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockResolvedValue(mockCache);
+    const mockCache = mockResponseCache(JSON.stringify(mockCachedResponse));
 
     const provider = new ReplicateProvider('test-model', {
       config: { apiKey: mockApiKey },
@@ -292,12 +298,7 @@ describe('ReplicateProvider', () => {
         createMockFetchResponse({ id: 'test-id', status: 'succeeded', output }, { cached: true }),
       );
 
-      const mockCache = {
-        get: vi.fn().mockResolvedValue(null),
-        set: vi.fn(),
-      } as any;
-      vi.mocked(isCacheEnabled).mockReturnValue(true);
-      vi.mocked(getCache).mockResolvedValue(mockCache);
+      const mockCache = mockResponseCache();
 
       const provider = new ReplicateProvider('test-model', {
         config: { apiKey: mockApiKey },
@@ -339,13 +340,7 @@ describe('ReplicateProvider', () => {
   it('should cache successful string responses', async () => {
     mockedFetchWithCache.mockResolvedValue(createMockPredictionResponse());
 
-    const mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn(),
-    } as any;
-
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockResolvedValue(mockCache);
+    const mockCache = mockResponseCache();
 
     const provider = new ReplicateProvider('test-model', {
       config: { apiKey: mockApiKey },
@@ -360,7 +355,7 @@ describe('ReplicateProvider', () => {
     expect(cacheKey).toMatch(/^replicate:test-model:[a-f0-9]{64}:[a-f0-9]{64}$/);
     expect(cacheKey).not.toContain(prompt);
     expect(cacheKey).not.toContain(mockApiKey);
-    expect(mockCache.get).toHaveBeenCalledWith(cacheKey);
+    expect(mockCache.get).toHaveBeenCalledWith(cacheKey, undefined);
     expect(mockCache.set).toHaveBeenCalledWith(cacheKey, expect.any(String));
     expect(JSON.parse(mockCache.set.mock.calls[0][1])).toEqual({
       output: 'test response',
@@ -384,12 +379,7 @@ describe('ReplicateProvider', () => {
           output: 'tenant b response',
         }),
       );
-    const mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn(),
-    } as any;
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockResolvedValue(mockCache);
+    const mockCache = mockResponseCache();
 
     const providerA = new ReplicateProvider('test-model', {
       config: { apiKey: 'replicate-tenant-a-secret' },
@@ -416,12 +406,7 @@ describe('ReplicateProvider', () => {
 
   it('should use a stable cache namespace for the same API key', async () => {
     mockedFetchWithCache.mockResolvedValue(createMockPredictionResponse('stable tenant response'));
-    const mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn(),
-    } as any;
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockResolvedValue(mockCache);
+    const mockCache = mockResponseCache();
 
     const providerA = new ReplicateProvider('test-model', {
       config: { apiKey: 'replicate-stable-tenant-secret' },
@@ -445,12 +430,7 @@ describe('ReplicateProvider', () => {
     mockedFetchWithCache.mockResolvedValue(
       createMockPredictionResponse('canonical config response'),
     );
-    const mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn(),
-    } as any;
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockResolvedValue(mockCache);
+    const mockCache = mockResponseCache();
 
     const providerA = new ReplicateProvider('test-model', {
       config: { apiKey: mockApiKey, temperature: 0.1, top_p: 0.9 },
@@ -467,12 +447,7 @@ describe('ReplicateProvider', () => {
 
   it('should separate cache keys for env-backed generation defaults', async () => {
     mockedFetchWithCache.mockResolvedValue(createMockPredictionResponse('env default response'));
-    const mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn(),
-    } as any;
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockResolvedValue(mockCache);
+    const mockCache = mockResponseCache();
 
     const provider = new ReplicateProvider('test-model', {
       config: { apiKey: mockApiKey },
@@ -779,13 +754,7 @@ describe('ReplicateImageProvider', () => {
       createMockPredictionResponse(['https://example.com/image.png']),
     );
 
-    const mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn(),
-    } as any;
-
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockReturnValue(mockCache);
+    const mockCache = mockResponseCache();
 
     const provider = new ReplicateImageProvider('test-model', {
       config: {
@@ -803,7 +772,7 @@ describe('ReplicateImageProvider', () => {
     expect(cacheKey).not.toContain(prompt);
     expect(cacheKey).not.toContain('PFQA_REPLICATE_IMAGE_CONFIG_SENTINEL');
     expect(cacheKey).not.toContain(mockApiKey);
-    expect(mockCache.get).toHaveBeenCalledWith(cacheKey);
+    expect(mockCache.get).toHaveBeenCalledWith(cacheKey, undefined);
   });
 
   it('should handle circular image context when hashing cache keys', async () => {
@@ -811,13 +780,7 @@ describe('ReplicateImageProvider', () => {
       createMockPredictionResponse(['https://example.com/image.png']),
     );
 
-    const mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn(),
-    } as any;
-
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockReturnValue(mockCache);
+    const mockCache = mockResponseCache();
 
     const provider = new ReplicateImageProvider('test-model', {
       config: { apiKey: mockApiKey },
@@ -847,13 +810,7 @@ describe('ReplicateImageProvider', () => {
       createMockPredictionResponse(['https://example.com/image.png']),
     );
 
-    const mockCache = {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn(),
-    } as any;
-
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockReturnValue(mockCache);
+    const mockCache = mockResponseCache();
 
     const provider = new ReplicateImageProvider('test-model', {
       config: { apiKey: mockApiKey },
