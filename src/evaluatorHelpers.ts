@@ -391,6 +391,33 @@ export async function renderPrompt(
         );
       }
       vars[varName] = javascriptOutput.output;
+    } else if (value && typeof value === 'object') {
+      const resolveNestedFileVars = async (node: unknown): Promise<unknown> => {
+        if (typeof node === 'string' && node.startsWith('file://')) {
+          const basePath = cliState.basePath || '';
+          const nestedFilePath = path.resolve(process.cwd(), basePath, node.slice('file://'.length));
+          const nestedExt = nestedFilePath.split('.').pop();
+          if (nestedExt === 'yaml' || nestedExt === 'yml') {
+            return JSON.stringify(loadYaml(await fs.readFile(nestedFilePath, 'utf8')) as string | object);
+          }
+          if (nestedExt === 'pdf' && !getEnvBool('PROMPTFOO_DISABLE_PDF_AS_TEXT')) {
+            return await extractTextFromPDF(nestedFilePath);
+          }
+          return (await fs.readFile(nestedFilePath, 'utf8')).trim();
+        }
+        if (Array.isArray(node)) {
+          return Promise.all(node.map((item) => resolveNestedFileVars(item)));
+        }
+        if (node && typeof node === 'object') {
+          const out: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+            out[k] = await resolveNestedFileVars(v);
+          }
+          return out;
+        }
+        return node;
+      };
+      vars[varName] = (await resolveNestedFileVars(value)) as typeof value;
     }
   }
 
