@@ -905,6 +905,19 @@ describe('suite environment loading', () => {
     ]);
   });
 
+  it('loads standalone assertions against model outputs from an absolute path', async () => {
+    const assertions = path.join(tempDir, 'assertions.yaml');
+    const modelOutputs = path.join(tempDir, 'outputs.json');
+    fs.writeFileSync(assertions, '- type: contains\n  value: blue');
+    fs.writeFileSync(modelOutputs, JSON.stringify(['blue sky']));
+
+    const { testSuite } = await resolveConfigs({ assertions, modelOutputs }, {});
+
+    expect(testSuite.tests).toMatchObject([
+      { vars: { output: 'blue sky' }, assert: [{ type: 'contains', value: 'blue' }] },
+    ]);
+  });
+
   it('isolates direct config reads from the previous ref-parser and template flags', async () => {
     cliState.config = {
       env: { PROMPTFOO_DISABLE_REF_PARSER: 'true', PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS: 'true' },
@@ -1061,19 +1074,6 @@ describe('suite environment loading', () => {
     } finally {
       cwd.mockRestore();
     }
-  });
-
-  it('loads standalone assertions against model outputs from an absolute path', async () => {
-    const assertions = path.join(tempDir, 'assertions.yaml');
-    const modelOutputs = path.join(tempDir, 'outputs.json');
-    fs.writeFileSync(assertions, '- type: contains\n  value: blue');
-    fs.writeFileSync(modelOutputs, JSON.stringify(['blue sky']));
-
-    const { testSuite } = await resolveConfigs({ assertions, modelOutputs }, {});
-
-    expect(testSuite.tests).toMatchObject([
-      { vars: { output: 'blue sky' }, assert: [{ type: 'contains', value: 'blue' }] },
-    ]);
   });
 
   it('accepts a description-only generator row', async () => {
