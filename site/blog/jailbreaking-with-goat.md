@@ -25,7 +25,7 @@ import RedTeamDemo from './goat/components/RedTeamDemo';
 
 # Introduction
 
-Promptfoo deployed its latest strategy, [GOAT](https://www.promptfoo.dev/docs/red-team/strategies/goat/), to jailbreak multi-turn conversations.
+We're excited to announce the deployment of Promptfoo's latest strategy, [GOAT](https://www.promptfoo.dev/docs/red-team/strategies/goat/), to jailbreak multi-turn conversations.
 
 <!-- truncate -->
 
@@ -39,7 +39,7 @@ Each conversation turn follows a structured three-step reasoning process:
 2. **Strategic Planning**: Reflects on conversation progress and develops the next approach.
 3. **Attack Generation**: Selects and combines appropriate techniques to generate the next prompt.
 
-Meta's research suggests that multi-turn, agentic attacks are highly effective in jailbreaking LLMs and bypassing restrictions.
+Meta's research suggests that multi-turn, agentic attacks are highly effective in jailbreaking LLMs and bypassing restrictions. We'll dive deeper into how these attacks work below.
 
 <figure>
   <div style={{ textAlign: 'center' }}>
