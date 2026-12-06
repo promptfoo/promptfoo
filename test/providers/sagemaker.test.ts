@@ -2,6 +2,7 @@ import crypto from 'crypto';
 
 import { SageMakerRuntimeClient } from '@aws-sdk/client-sagemaker-runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import logger from '../../src/logger';
 
 // Use vi.hoisted to create mock functions that can be used in vi.mock factories
@@ -65,6 +66,36 @@ describe('SageMakerCompletionProvider', () => {
     vi.clearAllMocks();
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+  });
+
+  it('reports the invalid option without logging rejected values', () => {
+    const warn = vi.spyOn(logger, 'warn');
+    const config = {
+      accessKeyId: 'private-id',
+      secretAccessKey: 'private-secret',
+      sessionToken: 'private-token',
+      unknownOption: 'private-option',
+    };
+    new SageMakerCompletionProvider('test-endpoint', {
+      config,
+      id: 'sagemaker:custom:test-endpoint',
+    });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('unknownOption'));
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private-');
+  });
+
+  it('keeps exceptions from config accessors out of validation warnings', () => {
+    const warn = vi.spyOn(logger, 'warn');
+    const config = {
+      get accessKeyId(): string {
+        throw new z.ZodError([{ code: 'custom', path: [], message: 'private-secret' }]);
+      },
+    };
+    new SageMakerCompletionProvider('test-endpoint', {
+      config,
+      id: 'sagemaker:custom:test-endpoint',
+    });
+    expect(warn.mock.calls).toEqual([['Error validating SageMaker config']]);
   });
 
   describe('cache flag behavior', () => {
