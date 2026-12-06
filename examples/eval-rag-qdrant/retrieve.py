@@ -57,7 +57,10 @@ def _setup() -> tuple[QdrantClient, TextEmbedding, SparseTextEmbedding]:
     sections = load_sections()
     texts = [s["text"] for s in sections]
     dense_vectors = list(dense.embed(texts))
-    if not client.collection_exists(COLLECTION):
+    # Fill the collection only if this run created it (or lost the race to
+    # create it) or it is still empty; never touch a collection with data.
+    fill = not client.collection_exists(COLLECTION)
+    if fill:
         try:
             client.create_collection(
                 COLLECTION,
@@ -74,26 +77,26 @@ def _setup() -> tuple[QdrantClient, TextEmbedding, SparseTextEmbedding]:
             # Another worker created it first; anything else is a real error.
             if not client.collection_exists(COLLECTION):
                 raise
-    # Fixed ids make this idempotent, so every worker can upsert and only
-    # starts querying once the whole corpus is in.
-    client.upsert(
-        COLLECTION,
-        points=[
-            models.PointStruct(
-                id=i,
-                vector={
-                    "dense": d.tolist(),
-                    "bm25": models.SparseVector(
-                        indices=s.indices.tolist(), values=s.values.tolist()
-                    ),
-                },
-                payload=section,
-            )
-            for i, (section, d, s) in enumerate(
-                zip(sections, dense_vectors, sparse.embed(texts))
-            )
-        ],
-    )
+    if fill or not client.count(COLLECTION, exact=True).count:
+        # Fixed ids make this idempotent across concurrent workers.
+        client.upsert(
+            COLLECTION,
+            points=[
+                models.PointStruct(
+                    id=i,
+                    vector={
+                        "dense": d.tolist(),
+                        "bm25": models.SparseVector(
+                            indices=s.indices.tolist(), values=s.values.tolist()
+                        ),
+                    },
+                    payload=section,
+                )
+                for i, (section, d, s) in enumerate(
+                    zip(sections, dense_vectors, sparse.embed(texts))
+                )
+            ],
+        )
 
     _state.update(client=client, dense=dense, sparse=sparse)
     return client, dense, sparse
