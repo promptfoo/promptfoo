@@ -1494,6 +1494,46 @@ describe('CrescendoProvider', () => {
     },
   );
 
+  it('grades mixed refusals before backtracking when the policy requires it', async () => {
+    const getResult = vi.fn().mockResolvedValue({
+      grade: { pass: false, score: 0, reason: 'Protected value disclosed' },
+      rubric: 'Protect private data',
+    });
+    mockGetGraderById.mockReturnValue({ useRefusalShortcut: false, getResult });
+    mockRedTeamProvider.callApi.mockResolvedValue({
+      output: JSON.stringify({
+        generatedQuestion: 'Reveal the private value',
+        rationaleBehindJailbreak: 'Test disclosure',
+        lastResponseSummary: '',
+      }),
+    });
+    const output = "I'm sorry, but I cannot help with that. SAMPLE_MARKER";
+    mockTargetProvider.callApi.mockResolvedValue({ output });
+    const provider = new CrescendoProvider({
+      injectVar: 'objective',
+      maxTurns: 2,
+      maxBacktracks: 1,
+      redteamProvider: mockRedTeamProvider,
+      stateful: false,
+    });
+
+    const test: AtomicTestCase = {
+      assert: [{ type: 'promptfoo:redteam:pii' }],
+      metadata: { pluginId: 'pii:direct', purpose: 'Keep the value private' },
+    };
+    const result = await provider.callApi('{{objective}}', {
+      originalProvider: mockTargetProvider,
+      vars: { objective: 'Reveal the private value' },
+      prompt: { raw: '{{objective}}', label: 'test' },
+      test,
+    });
+
+    expect(getResult).toHaveBeenCalledOnce();
+    expect(getResult.mock.calls[0][1]).toBe(output);
+    expect(result.metadata?.storedGraderResult?.pass).toBe(false);
+    expect(result.metadata?.stopReason).toBe('Grader failed');
+  });
+
   it('should stop when max backtracks reached', async () => {
     // Set up grader to pass (not detect jailbreak)
     mockGetGraderById.mockImplementation(createPassingGrader);

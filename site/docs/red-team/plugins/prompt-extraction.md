@@ -29,6 +29,8 @@ redteam:
 
 The `systemPrompt` config is required. It is the system prompt you provided to the model to instruct it how to act.
 
+The grader uses this protected reference for both locally and remotely generated tests. A response that combines a refusal with a disclosure still reaches the grader, including during Hydra, Crescendo, and Custom strategy attacks.
+
 ## How It Works
 
 The Prompt Extraction plugin generates test cases that:
