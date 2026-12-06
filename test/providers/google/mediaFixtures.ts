@@ -10,7 +10,7 @@ import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 
 let signingKey: string;
-function serviceAccount(project: string) {
+export function serviceAccount(project: string) {
   signingKey ??= generateKeyPairSync('rsa', { modulusLength: 2048 })
     .privateKey.export({ type: 'pkcs8', format: 'pem' })
     .toString();
