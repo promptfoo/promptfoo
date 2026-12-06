@@ -109,7 +109,7 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
 
   constructor(
     modelName: string,
-    providerOptions: ProviderOptions & { bedrockRegion?: string; id?: string } = {},
+    providerOptions: ProviderOptions & { bedrockRegion?: string } = {},
   ) {
     super(modelName, providerOptions);
     const config = providerOptions.config ?? {};
@@ -312,24 +312,9 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
   }
 }
 
-/**
- * Responses provider for xAI Grok on Bedrock (`xai.grok-4.3`). Shares the mantle Responses
- * transport with the OpenAI frontier provider, but Grok has its own request semantics:
- *
- * - The capability/billing name strips the `xai.` prefix (→ `grok-4.3`).
- * - Grok is reasoning-first with a configurable `reasoning.effort`, so promptfoo forwards
- *   `reasoning` / `reasoning_effort`. Grok also accepts explicit `temperature` and `top_p`; only
- *   the inherited OpenAI Responses temperature default is omitted when the caller does not set
- *   one.
- *
- * Grok billing uses AWS's Bedrock-specific rates rather than the direct xAI rate table.
- */
-export class BedrockGrokResponsesProvider extends BedrockOpenAiResponsesProvider {
-  protected normalizeCapabilityModelName(modelName: string): string {
-    return modelName.replace(/^xai\./, '');
-  }
-
-  protected isReasoningModel(): boolean {
+/** Both GPT OSS and Grok accept temperature and top_p alongside reasoning effort on Mantle. */
+abstract class BedrockReasoningResponsesProvider extends BedrockOpenAiResponsesProvider {
+  protected override isReasoningModel(): boolean {
     return true;
   }
 
@@ -337,7 +322,7 @@ export class BedrockGrokResponsesProvider extends BedrockOpenAiResponsesProvider
     return true;
   }
 
-  protected supportsTemperature(): boolean {
+  protected override supportsTemperature(): boolean {
     return true;
   }
 
@@ -351,7 +336,6 @@ export class BedrockGrokResponsesProvider extends BedrockOpenAiResponsesProvider
     callApiOptions?: BedrockOpenAiResponsesCallApiOptions,
   ) {
     const result = await super.getOpenAiBody(prompt, context, callApiOptions);
-    // The base provider omits top_p for active reasoning, but Grok accepts an explicit value.
     if (result.config.top_p !== undefined && result.body.top_p === undefined) {
       result.body.top_p = result.config.top_p;
     }
@@ -359,15 +343,13 @@ export class BedrockGrokResponsesProvider extends BedrockOpenAiResponsesProvider
   }
 }
 
-/**
- * Responses provider for open-weight GPT OSS models on Bedrock mantle.
- *
- * These models use the standard /v1/responses mantle path and the shorter mantle model ids
- * (openai.gpt-oss-120b, not the InvokeModel id openai.gpt-oss-120b-1:0). GPT OSS accepts
- * reasoning effort plus explicit temperature/top_p, so preserve those controls while still
- * sending the real Bedrock model id.
- */
-export class BedrockGptOssResponsesProvider extends BedrockOpenAiResponsesProvider {
+export class BedrockGrokResponsesProvider extends BedrockReasoningResponsesProvider {
+  protected normalizeCapabilityModelName(modelName: string): string {
+    return modelName.replace(/^xai\./, '');
+  }
+}
+
+export class BedrockGptOssResponsesProvider extends BedrockReasoningResponsesProvider {
   protected applyBilling(
     result: ProviderResponse,
     data: any,
@@ -399,34 +381,6 @@ export class BedrockGptOssResponsesProvider extends BedrockOpenAiResponsesProvid
     }
     const cost = cached ? 0 : inputTokens * inputRate + outputTokens * outputRate;
     return { ...result, cost };
-  }
-
-  protected isReasoningModel(): boolean {
-    return true;
-  }
-
-  protected override isReasoningCapabilityModel(_modelName: string): boolean {
-    return true;
-  }
-
-  protected supportsTemperature(): boolean {
-    return true;
-  }
-
-  protected override supportsTemperatureForCapabilityModel(_modelName: string): boolean {
-    return true;
-  }
-
-  async getOpenAiBody(
-    prompt: string,
-    context?: BedrockOpenAiResponsesBodyContext,
-    callApiOptions?: BedrockOpenAiResponsesCallApiOptions,
-  ) {
-    const result = await super.getOpenAiBody(prompt, context, callApiOptions);
-    if (result.config.top_p !== undefined && result.body.top_p === undefined) {
-      result.body.top_p = result.config.top_p;
-    }
-    return result;
   }
 }
 
@@ -466,7 +420,7 @@ function getBedrockResponsesBaseUrl(
 
 export function createBedrockOpenAiResponsesProvider(
   modelName: string,
-  providerOptions: ProviderOptions & { id?: string } = {},
+  providerOptions: ProviderOptions = {},
 ): OpenAiResponsesProvider {
   if (isBedrockGptOssResponsesModel(modelName)) {
     return new BedrockGptOssResponsesProvider(modelName, providerOptions);
