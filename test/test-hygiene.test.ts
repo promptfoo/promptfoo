@@ -68,12 +68,6 @@ const allowedSkippedTests: AllowedSkip[] = [
     reason: 'Symlink and filesystem FIFO protection exercises the POSIX credential writer',
   },
   {
-    file: 'prompts/processors/executable.test.ts',
-    kind: 'skip',
-    linePattern: /process\.platform === 'win32' \? describe\.skip : describe/,
-    reason: 'Unix executable-path coverage is intentionally disabled on Windows',
-  },
-  {
     file: 'python/worker.test.ts',
     kind: 'skip',
     linePattern: /process\.platform === 'win32' && process\.env\.CI \? describe\.skip : describe/,
@@ -190,7 +184,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'index.test.ts',
   'integration/envPath.test.ts',
   'migrate.test.ts',
-  'prompts/index.test.ts',
   'providers/anthropic/completion.test.ts',
   'providers/anthropic/defaults.test.ts',
   'providers/bedrock/agents.test.ts',
