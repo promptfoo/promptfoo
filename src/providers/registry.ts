@@ -122,6 +122,7 @@ import { WebSocketProvider } from './websocket';
 import { createXAIProvider } from './xai/chat';
 import { createXAIImageProvider } from './xai/image';
 import { createXAIResponsesProvider } from './xai/responses';
+import { createXAITextProvider } from './xai/text';
 import { createXAIVideoProvider } from './xai/video';
 import { createXAIVoiceProvider } from './xai/voice';
 
@@ -1685,11 +1686,11 @@ export const providerMap: ProviderFactory[] = [
         });
       }
 
-      // Handle regular xai:<model> format
-      return createXAIProvider(providerPath, {
-        config: providerOptions,
-        env: context.env,
-      });
+      const options = { ...providerOptions, env: context.env ?? providerOptions.env };
+      if (modelType === 'chat') {
+        return createXAIProvider(providerPath, options);
+      }
+      return createXAITextProvider(splits.slice(1).join(':'), options);
     },
   },
   {

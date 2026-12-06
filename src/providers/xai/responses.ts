@@ -11,17 +11,15 @@ import { resolveProviderEnv } from '../env';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { getOpenAiEffectiveServiceTier } from '../openai/util';
 import { ResponsesProcessor } from '../responses/index';
-import { normalizeResponsesInput } from '../responses/input';
+import { parseResponsesPrompt } from '../responses/input';
 import { readResponsesStream } from '../responses/stream';
 import { getRequestTimeoutMs } from '../shared';
 import {
   assertXAIServiceTier,
-  calculateXAICost,
-  GROK_4_MODELS,
-  getXAICostInUsd,
-  getXAIRequestModel,
+  calculateXAIUsageCost,
   getXAIRequestOption,
-  hasXAICostOverrides,
+  getXAIRequestSettings,
+  omitUnsupportedXAISampling,
   resolveGrok47ReasoningEffort,
   validateXAIReasoningEffort,
   type XAICostConfig,
@@ -200,6 +198,24 @@ function resolveGrok47Reasoning(reasoning: unknown, vars?: Record<string, unknow
   return { ...config, effort: resolveGrok47ReasoningEffort(config.effort, vars) };
 }
 
+export function resolveXAIReasoning(
+  model: string,
+  value: unknown,
+  vars?: CallApiContextParams['vars'],
+) {
+  if (value == null) {
+    return undefined;
+  }
+  const reasoning =
+    model === 'grok-4.7' ? resolveGrok47Reasoning(value, vars) : renderVarsInObject(value, vars);
+  validateXAIReasoningEffort(
+    model,
+    (reasoning as { effort?: unknown })?.effort,
+    'reasoning.effort',
+  );
+  return reasoning;
+}
+
 /**
  * xAI Responses API Provider
  *
@@ -234,32 +250,13 @@ export class XAIResponsesProvider implements ApiProvider {
       providerType: 'xai',
       functionCallbackHandler: this.functionCallbackHandler,
       costCalculator: (_modelName, usage, config, responseData) =>
-        this.calculateCost(usage, config, responseData),
+        calculateXAIUsageCost(
+          this.modelName,
+          config,
+          { usage, service_tier: responseData?.service_tier },
+          this.getApiUrl(),
+        ),
     });
-  }
-
-  private calculateCost(
-    usage: any,
-    config: XAIResponsesConfig = {},
-    responseData?: { service_tier?: string },
-  ): number | undefined {
-    const reportedCost = hasXAICostOverrides(config) ? undefined : getXAICostInUsd(usage);
-    return (
-      reportedCost ??
-      calculateXAICost(
-        getXAIRequestModel(this.modelName, config),
-        config,
-        usage?.input_tokens ?? usage?.prompt_tokens,
-        usage?.output_tokens ?? usage?.completion_tokens,
-        usage?.output_tokens_details?.reasoning_tokens ??
-          usage?.completion_tokens_details?.reasoning_tokens,
-        usage?.input_tokens_details?.cached_tokens ?? usage?.prompt_tokens_details?.cached_tokens,
-        {
-          apiUrl: this.getApiUrl(),
-          serviceTier: responseData?.service_tier === 'priority' ? 'priority' : undefined,
-        },
-      )
-    );
   }
 
   id(): string {
@@ -304,29 +301,13 @@ export class XAIResponsesProvider implements ApiProvider {
     context?: CallApiContextParams,
     _callApiOptions?: CallApiOptionsParams,
   ) {
-    const promptConfig = context?.prompt?.config;
-    const config = {
-      ...this.config,
-      ...promptConfig,
-    };
-    const effectiveServiceTier = getOpenAiEffectiveServiceTier(this.config, promptConfig);
-    const model = getXAIRequestModel(this.modelName, config);
+    const { config, model, scopes } = getXAIRequestSettings(this.modelName, this.config, context);
+    const effectiveServiceTier = getOpenAiEffectiveServiceTier(
+      this.config,
+      context?.prompt?.config,
+    );
+    const input = parseResponsesPrompt(prompt, false);
     const usesGrok47 = model === 'grok-4.7';
-
-    // Parse input - can be string or array of messages. Chat-format content parts are
-    // translated to their Responses equivalents so multimodal prompts authored for the chat
-    // API work here too (the Responses API rejects `type: "text"` / `"image_url"` outright).
-    let input;
-    try {
-      const parsedJson = JSON.parse(prompt);
-      if (Array.isArray(parsedJson)) {
-        input = normalizeResponsesInput(parsedJson);
-      } else {
-        input = prompt;
-      }
-    } catch {
-      input = prompt;
-    }
 
     // Handle max_output_tokens
     const maxOutputTokens = config.max_output_tokens ?? 4096;
@@ -375,30 +356,13 @@ export class XAIResponsesProvider implements ApiProvider {
 
     assertXAIServiceTier(body.service_tier);
 
-    if (usesGrok47) {
-      const reasoning = getXAIRequestOption(
-        'reasoning',
-        context?.test?.options,
-        context?.prompt?.config,
-        this.config,
-      );
-      if (reasoning == null) {
-        delete body.reasoning;
-      } else {
-        body.reasoning = resolveGrok47Reasoning(reasoning, context?.vars);
-      }
-    } else if (body.reasoning !== undefined) {
-      body.reasoning = renderVarsInObject(body.reasoning, context?.vars);
+    const reasoning = usesGrok47 ? getXAIRequestOption('reasoning', ...scopes) : body.reasoning;
+    if (reasoning == null) {
+      delete body.reasoning;
+    } else {
+      body.reasoning = resolveXAIReasoning(model, reasoning, context?.vars);
     }
-
-    // Filter unsupported parameters for Grok 4-family models
-    if (GROK_4_MODELS.includes(model)) {
-      delete body.presence_penalty;
-      delete body.frequency_penalty;
-      delete body.stop;
-    }
-
-    validateXAIReasoningEffort(model, body.reasoning?.effort, 'reasoning.effort');
+    omitUnsupportedXAISampling(model, body);
 
     return {
       body,
@@ -560,7 +524,7 @@ export class XAIResponsesProvider implements ApiProvider {
         output: errorMessage,
         tokenUsage: this.getTokenUsage(data, cached),
         cached,
-        cost: cached ? 0 : this.calculateCost(data.usage, config, data),
+        cost: cached ? 0 : calculateXAIUsageCost(this.modelName, config, data, this.getApiUrl()),
         isRefusal: true,
       };
     }
