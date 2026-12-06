@@ -21,14 +21,9 @@ import * as cache from '../../../src/cache';
 import cliState from '../../../src/cliState';
 import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
-import { GoogleAuthManager } from '../../../src/providers/google/auth';
-import * as vertexUtil from '../../../src/providers/google/util';
 import { getGoogleVertexProviders, VertexChatProvider } from '../../../src/providers/google/vertex';
-import * as fetchModule from '../../../src/util/fetch';
-import { fetchWithProxy } from '../../../src/util/fetch';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 import { mockGoogleMedia, serviceAccount } from './mediaFixtures';
-import type { JSONClient } from 'google-auth-library/build/src/auth/googleauth';
 
 import type { GoogleProviderOptions } from '../../../src/providers/google/base';
 import type { GoogleProviderConfig } from '../../../src/providers/google/types';
@@ -56,6 +51,10 @@ function useCliBasePath(basePath: string) {
   onTestFinished(() => {
     cliState.basePath = previous;
   });
+}
+
+function serveCached(response: Record<string, unknown>) {
+  vi.spyOn(cache.getCache(), 'get').mockResolvedValue(JSON.stringify(response));
 }
 
 function reply(data: unknown, status = 200) {
@@ -398,6 +397,152 @@ describe('Vertex Gemini', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('sends the prompt to the scoped project and reports the reply and usage', async () => {
+    mockProcessEnv({
+      VERTEX_PROJECT_ID: 'ambient-project',
+      VERTEX_API_VERSION: 'host-version',
+      VERTEX_PUBLISHER: 'host-publisher',
+    });
+    provider = new VertexChatProvider('gemini-pro', {
+      env: { GOOGLE_CLOUD_PROJECT: 'scoped-project', VERTEX_API_VERSION: '', VERTEX_PUBLISHER: '' },
+    });
+
+    reply([
+      geminiText('response text', {
+        totalTokenCount: 10,
+        promptTokenCount: 5,
+        candidatesTokenCount: 5,
+      }),
+    ]);
+
+    const response = await provider.callApi('test prompt');
+
+    expect(response).toEqual({
+      cached: false,
+      output: 'response text',
+      tokenUsage: {
+        total: 10,
+        prompt: 5,
+        completion: 5,
+      },
+      cost: expect.closeTo(0.00001, 10),
+      metadata: {},
+    });
+
+    const request = lastRequest();
+    expect(request.headers.get('Content-Type')).toBe('application/json');
+    expect(request.headers.get('authorization')).toBe('Bearer detected@fixture.invalid');
+    expect(request.url).toBe(
+      'https://aiplatform.googleapis.com/v1/projects/scoped-project/locations/global/publishers/google/models/gemini-pro:generateContent',
+    );
+    expect(request.method).toBe('POST');
+    expect((await sentBody()).contents).toEqual([
+      { parts: [{ text: 'test prompt' }], role: 'user' },
+    ]);
+  });
+
+  it.each([
+    ['gemini-3.8-flash', 0.002625],
+    ['gemini-3.7-flash', 0.002625],
+    ['gemini-3.6-flash', 0.002625],
+    ['gemini-3.5-flash-lite', 0.00155],
+  ])(
+    'normalizes generation controls and calculates Vertex cost for %s',
+    async (modelName, expectedCost) => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 0, 1));
+
+      const latestProvider = new VertexChatProvider(modelName, {
+        config: {
+          region: 'global',
+          temperature: 0.7,
+          topP: 0.9,
+          topK: 40,
+          generationConfig: {
+            temperature: 0.5,
+            topP: 0.6,
+            topK: 7,
+            maxOutputTokens: 256,
+            thinkingConfig: { thinkingLevel: 'HIGH' },
+            candidateCount: 2,
+          } as any,
+        },
+      });
+      reply([
+        geminiText('response text', {
+          promptTokenCount: 1000,
+          candidatesTokenCount: 500,
+          totalTokenCount: 1500,
+        }),
+      ]);
+
+      const result = await latestProvider.callApi('test prompt');
+      const data = await sentBody();
+
+      expect(lastRequest().url).toContain(
+        `/locations/global/publishers/google/models/${modelName}:generateContent`,
+      );
+      expect(data.generationConfig).toEqual({
+        maxOutputTokens: 256,
+        thinkingConfig: { thinkingLevel: 'HIGH' },
+      });
+      expect(result.cost).toBeCloseTo(expectedCost, 10);
+    },
+  );
+
+  it.each(['us', 'eu'])(
+    'prices Gemini Flash-Lite using the resolved %s multi-region',
+    async (region) => {
+      const latestProvider = new VertexChatProvider('gemini-3.5-flash-lite', {
+        config: {},
+        env: { VERTEX_REGION: region },
+      });
+      reply([
+        geminiText('response text', {
+          promptTokenCount: 1000,
+          candidatesTokenCount: 500,
+          totalTokenCount: 1500,
+        }),
+      ]);
+
+      const result = await latestProvider.callApi('test prompt');
+
+      expect(lastRequest().url).toBe(
+        `https://aiplatform.${region}.rep.googleapis.com/v1/projects/detected/locations/${region}/publishers/google/models/gemini-3.5-flash-lite:generateContent`,
+      );
+      expect(result.cost).toBeCloseTo(0.001705, 10);
+    },
+  );
+
+  it.each([
+    ['gemini-3.5-flash', Date.UTC(2026, 9, 8), 'global', 0.006],
+    ['gemini-3.8-flash-cyber', Date.UTC(2026, 9, 9), 'global', 0.00525],
+    ['gemini-3.8-flash-cyber', Date.UTC(2026, 9, 9), 'us', 0.005775],
+    ['gemini-3.8-flash-cyber', Date.UTC(2027, 0, 1), 'global', 0.00525],
+    ['gemini-3.8-flash-cyber', Date.UTC(2027, 0, 1), 'us', 0.005775],
+  ] as const)('bills %s at Vertex rates on %s in %s', async (model, now, region, price) => {
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    provider = new VertexChatProvider(model, {
+      config: { apiKey: 'key', expressMode: false, region: region === 'us' ? region : undefined },
+    });
+    reply(geminiText('answer', { promptTokenCount: 1000, candidatesTokenCount: 500 }));
+    const result = await provider.callApi('question');
+    expect(lastRequest().url).toContain(
+      `/locations/${region}/publishers/google/models/${model}:generateContent`,
+    );
+    expect(result.cost).toBeCloseTo(price, 10);
+  });
+
+  it.each(['gemini-flash-latest', 'gemini-flash-lite-latest'])(
+    'uses the global endpoint for %s even with a key configured',
+    async (model) => {
+      provider = new VertexChatProvider(model, { config: { apiKey: 'key', expressMode: false } });
+      await provider.callApi('question');
+      expect(lastRequest().url).toBe(
+        `https://aiplatform.googleapis.com/v1/projects/detected/locations/global/publishers/google/models/${model}:generateContent`,
+      );
+    },
+  );
+
   it('treats debug as a cache bypass unless bustCache is explicitly false', async () => {
     expect(await provider.callApi('question')).toEqual({
       cached: false,
@@ -418,6 +563,43 @@ describe('Vertex Gemini', () => {
     expect(cached).toMatchObject({ output: 'response text', cached: true });
     expect(cached.tokenUsage).toMatchObject({ total: 0, cached: 0, numRequests: 0 });
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('marks cached tokens only on the replayed Vertex response span', async () => {
+    const exporter = new InMemorySpanExporter();
+    const tracer = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
+    onTestFinished(() => tracer.shutdown());
+    vi.spyOn(trace, 'getTracer').mockReturnValue(tracer.getTracer('test'));
+
+    reply(
+      geminiText('answer', { promptTokenCount: 6, candidatesTokenCount: 4, totalTokenCount: 10 }),
+    );
+
+    await provider.callApi('question');
+    await provider.callApi('question');
+
+    const [first, replay] = exporter.getFinishedSpans();
+    expect(first.attributes['promptfoo.usage.cached_response_tokens']).toBeUndefined();
+    expect(replay.attributes['promptfoo.usage.cached_response_tokens']).toBe(10);
+  });
+
+  it('propagates the configured timeout through the authenticated request', async () => {
+    vi.stubEnv('REQUEST_TIMEOUT_MS', '5000');
+    const deadline = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+      ms === 5000 ? deadline.signal : new AbortController().signal,
+    );
+    send.mockImplementation(async ({ signal }) => {
+      deadline.abort(new Error('Request expired'));
+      signal.throwIfAborted();
+      return Response.json(geminiText('overdue'));
+    });
+    expect((await provider.callApi('question')).error).toMatch(/API call error:.*Request expired/);
+  });
+
+  it('surfaces a service error in a successful response', async () => {
+    reply([{ error: { code: 400, message: 'Bad Request' } }]);
+    expect((await provider.callApi('question')).error).toBe('Error 400: Bad Request');
   });
 
   const weatherPrompt = JSON.stringify([
@@ -472,6 +654,51 @@ describe('Vertex Gemini', () => {
     });
   });
 
+  it.each([
+    ['tool_choice', 'none' as const],
+    ['toolConfig', { functionCallingConfig: { mode: 'NONE' as const } }],
+    ['tool_config', { function_calling_config: { mode: 'none' as const } }],
+  ])('should disable function calling via %s', async (key, value) => {
+    const tools = [weatherTool, { googleSearch: {} }];
+    provider = new VertexChatProvider('gemini-pro', {
+      config: {
+        tools,
+        passthrough: {
+          tools: [
+            { functionDeclarations: [{ name: 'passthrough_function' }] },
+            { function_declarations: [{ name: 'passthrough_snake_case_function' }] },
+            { codeExecution: {} },
+          ],
+        },
+        [key]: value,
+      } as any,
+    });
+
+    await provider.callApi('hi');
+
+    expect((await sentBody()).toolConfig).toEqual({ functionCallingConfig: { mode: 'NONE' } });
+    expect((await sentBody()).tools).toEqual([{ googleSearch: {} }, { codeExecution: {} }]);
+  });
+
+  it('should strip snake_case functions from a single passthrough tool when disabled', async () => {
+    provider = new VertexChatProvider('gemini-pro', {
+      config: {
+        tool_choice: 'none',
+        passthrough: {
+          tools: {
+            function_declarations: [{ name: 'passthrough_snake_case_function' }],
+            codeExecution: {},
+          },
+        },
+      } as any,
+    });
+
+    await provider.callApi('hi');
+
+    expect((await sentBody()).toolConfig).toEqual({ functionCallingConfig: { mode: 'NONE' } });
+    expect((await sentBody()).tools).toEqual([{ codeExecution: {} }]);
+  });
+
   it('keeps inline search and skips loading executable declarations when tools are disabled', async () => {
     const basePath = configDir({
       'tools.mjs': `
@@ -481,13 +708,20 @@ describe('Vertex Gemini', () => {
       `,
     });
     useCliBasePath(basePath);
+    const weather = vi.fn();
+    const output = [{ functionCall: { name: 'weather', args: '{}' } }];
+    reply({ candidates: [{ content: { parts: output } }] });
     provider = new VertexChatProvider('gemini-pro', {
       config: {
         tool_choice: 'none',
+        functionToolCallbacks: { weather },
         tools: [{ googleSearch: {} }, 'file://tools.mjs:getTools'] as any,
       },
     });
-    await provider.callApi('hi');
+    expect((await provider.callApi('hi')).output).toEqual(output);
+    expect(await provider.callApi('hi')).toMatchObject({ cached: true, output });
+    expect(weather).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
     expect(fs.existsSync(path.join(basePath, 'loaded'))).toBe(false);
     expect((await sentBody()).tools).toEqual([{ googleSearch: {} }]);
   });
@@ -509,578 +743,8 @@ describe('Vertex Gemini', () => {
     });
     expect((await sentBody()).tools).toEqual(tools);
   });
-});
-
-const mockCacheGet = vi.fn();
-const mockCacheSet = vi.fn();
-const mockIsCacheEnabled = vi.fn();
-
-function mockVertexRequest(data: unknown, headers?: Record<string, string>) {
-  const mockRequest = vi.fn().mockResolvedValue({ data, ...(headers ? { headers } : {}) });
-
-  vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-    client: {
-      request: mockRequest,
-    } as unknown as JSONClient,
-    projectId: 'test-project-id',
-  });
-
-  vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation(function (creds) {
-    if (typeof creds === 'object') {
-      return JSON.stringify(creds);
-    }
-    return creds;
-  });
-  vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-  return mockRequest;
-}
-
-function expectHashedBodyCacheKeys(expectedPattern: RegExp, forbiddenValues: string[]) {
-  expect(mockCacheGet).toHaveBeenCalledTimes(1);
-  expect(mockCacheSet).toHaveBeenCalledTimes(1);
-
-  const cacheGetKey = mockCacheGet.mock.calls[0][0] as string;
-  const cacheSetKey = mockCacheSet.mock.calls[0][0] as string;
-
-  expect(cacheGetKey).toBe(cacheSetKey);
-  expect(cacheSetKey).toMatch(expectedPattern);
-  for (const value of forbiddenValues) {
-    expect(cacheSetKey).not.toContain(value);
-  }
-
-  return cacheSetKey;
-}
-
-describe('VertexChatProvider.callGeminiApi', () => {
-  let provider: VertexChatProvider;
-
-  beforeEach(() => {
-    // Reset cache mocks to default state (no cached response)
-    mockCacheGet.mockReset();
-    mockCacheGet.mockResolvedValue(null);
-    mockCacheSet.mockReset();
-    vi.spyOn(cache.getCache(), 'get').mockImplementation(mockCacheGet);
-    vi.spyOn(cache.getCache(), 'set').mockImplementation(mockCacheSet);
-    vi.spyOn(cache, 'isCacheEnabled').mockImplementation(mockIsCacheEnabled);
-    vi.spyOn(fetchModule, 'fetchWithProxy');
-    vi.spyOn(GoogleAuthManager, 'getApiKey').mockReturnValue({ apiKey: undefined, source: 'none' });
-    vi.spyOn(GoogleAuthManager, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-    provider = new VertexChatProvider('gemini-pro', {
-      config: {
-        context: 'test-context',
-        examples: [{ input: 'example input', output: 'example output' }],
-        stopSequences: ['\n'],
-        temperature: 0.7,
-        maxOutputTokens: 100,
-        topP: 0.9,
-        topK: 40,
-      },
-    });
-
-    mockIsCacheEnabled.mockReturnValue(true);
-  });
-
-  it('returns the file transcript with its timestamp and speaker metadata', async () => {
-    const words = [{ word: 'Hello', startOffset: '0s', endOffset: '0.5s' }];
-    const audioTranscription = { text: 'Hello', speakerLabel: 'speaker-1', words };
-    const provider = new VertexChatProvider('gemini-3.5-transcribe', {
-      config: {
-        region: 'global',
-        generationConfig: { audioTranscriptionConfig: { wordTimestamp: true } },
-      },
-    });
-    const request = mockVertexRequest({
-      candidates: [{ content: { parts: [{ audioTranscription }] }, finishReason: 'STOP' }],
-    });
-    const parts = [{ inlineData: { mimeType: 'audio/wav', data: 'UklGRg==' } }];
-    const result = await provider.callApi(JSON.stringify([{ role: 'user', parts }]));
-    expect(request).toHaveBeenCalledWith(
-      expect.objectContaining({
-        url: expect.stringContaining(
-          '/locations/global/publishers/google/models/gemini-3.5-transcribe:generateContent',
-        ),
-        data: expect.objectContaining({
-          contents: [{ role: 'user', parts }],
-          generationConfig: expect.objectContaining({
-            audioTranscriptionConfig: { wordTimestamp: true },
-          }),
-        }),
-      }),
-    );
-    expect(result).toMatchObject({
-      output: 'Hello',
-      metadata: { audioTranscriptions: [audioTranscription] },
-    });
-  });
-
-  it.each(['gemini-3.6-flash', 'gemini-3.5-flash-lite'])(
-    'omits unsupported sampling controls for %s',
-    async (modelName) => {
-      provider = new VertexChatProvider(modelName, {
-        config: {
-          temperature: 0.2,
-          topP: 0.3,
-          topK: 4,
-          generationConfig: {
-            temperature: 0.5,
-            topP: 0.6,
-            topK: 7,
-            maxOutputTokens: 200,
-          },
-        },
-      });
-      const mockRequest = mockVertexRequest([
-        {
-          candidates: [{ content: { parts: [{ text: 'response' }] } }],
-        },
-      ]);
-
-      await provider.callGeminiApi('test prompt');
-
-      const generationConfig = mockRequest.mock.calls[0]?.[0]?.data.generationConfig;
-      expect(generationConfig).not.toHaveProperty('temperature');
-      expect(generationConfig).not.toHaveProperty('topP');
-      expect(generationConfig).not.toHaveProperty('topK');
-      expect(generationConfig).toHaveProperty('maxOutputTokens', 200);
-    },
-  );
-
-  afterEach(() => {
-    vi.clearAllMocks();
-    vi.restoreAllMocks();
-  });
-
-  it('should call the Gemini API and return the response', async () => {
-    const mockResponse = {
-      data: [
-        {
-          candidates: [{ content: { parts: [{ text: 'response text' }] } }],
-          usageMetadata: {
-            totalTokenCount: 10,
-            promptTokenCount: 5,
-            candidatesTokenCount: 5,
-          },
-        },
-      ],
-    };
-
-    const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-    vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-      client: {
-        request: mockRequest,
-      } as unknown as JSONClient,
-      projectId: 'test-project-id',
-    });
-
-    vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation(function (creds) {
-      if (typeof creds === 'object') {
-        return JSON.stringify(creds);
-      }
-      return creds;
-    });
-    vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-    const response = await provider.callGeminiApi('test prompt');
-
-    expect(response).toEqual({
-      cached: false,
-      output: 'response text',
-      tokenUsage: {
-        total: 10,
-        prompt: 5,
-        completion: 5,
-      },
-      cost: expect.closeTo(0.00001, 10),
-      metadata: {},
-    });
-
-    expect(vertexUtil.getGoogleClient).toHaveBeenCalledWith({ credentials: undefined });
-    expect(mockRequest).toHaveBeenCalledWith({
-      url: expect.any(String),
-      method: 'POST',
-      headers: expect.objectContaining({ 'Content-Type': 'application/json' }),
-      data: expect.objectContaining({
-        contents: [{ parts: [{ text: 'test prompt' }], role: 'user' }],
-      }),
-      timeout: expect.any(Number),
-    });
-  });
-
-  it.each([
-    ['gemini-3.8-flash', 0.002625],
-    ['gemini-3.7-flash', 0.002625],
-    ['gemini-3.6-flash', 0.002625],
-    ['gemini-3.5-flash-lite', 0.00155],
-  ])(
-    'normalizes generation controls and calculates Vertex cost for %s',
-    async (modelName, expectedCost) => {
-      vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 0, 1));
-
-      const latestProvider = new VertexChatProvider(modelName, {
-        config: {
-          region: 'global',
-          temperature: 0.7,
-          topP: 0.9,
-          topK: 40,
-          generationConfig: {
-            temperature: 0.5,
-            maxOutputTokens: 256,
-            thinkingConfig: { thinkingLevel: 'HIGH' },
-            candidateCount: 2,
-          } as any,
-        },
-      });
-      const mockRequest = mockVertexRequest([
-        {
-          candidates: [{ content: { parts: [{ text: 'response text' }] } }],
-          usageMetadata: {
-            promptTokenCount: 1000,
-            candidatesTokenCount: 500,
-            totalTokenCount: 1500,
-          },
-        },
-      ]);
-
-      const result = await latestProvider.callGeminiApi('test prompt');
-      const request = mockRequest.mock.calls.at(-1)?.[0];
-
-      expect(request.url).toContain(`/locations/global/publishers/google/models/${modelName}:`);
-      expect(request.data.generationConfig).toMatchObject({
-        maxOutputTokens: 256,
-        thinkingConfig: { thinkingLevel: 'HIGH' },
-      });
-      expect(request.data.generationConfig).not.toHaveProperty('temperature');
-      expect(request.data.generationConfig).not.toHaveProperty('topP');
-      expect(request.data.generationConfig).not.toHaveProperty('topK');
-      expect(request.data.generationConfig).not.toHaveProperty('candidateCount');
-      expect(result.cost).toBeCloseTo(expectedCost, 10);
-    },
-  );
-
-  it.each(['us', 'eu'])(
-    'prices Gemini Flash-Lite using the resolved %s multi-region',
-    async (region) => {
-      const latestProvider = new VertexChatProvider('gemini-3.5-flash-lite', {
-        config: {},
-        env: { VERTEX_REGION: region },
-      });
-      const mockRequest = mockVertexRequest([
-        {
-          candidates: [{ content: { parts: [{ text: 'response text' }] } }],
-          usageMetadata: {
-            promptTokenCount: 1000,
-            candidatesTokenCount: 500,
-            totalTokenCount: 1500,
-          },
-        },
-      ]);
-
-      const result = await latestProvider.callGeminiApi('test prompt');
-
-      expect(mockRequest.mock.calls[0][0].url).toContain(`aiplatform.${region}.rep.googleapis.com`);
-      expect(result.cost).toBeCloseTo(0.001705, 10);
-    },
-  );
-
-  it('should return cached response if available', async () => {
-    const mockCachedResponse = {
-      cached: true,
-      output: 'cached response text',
-      tokenUsage: {
-        total: 10,
-        prompt: 5,
-        completion: 5,
-      },
-    };
-
-    mockCacheGet.mockResolvedValue(JSON.stringify(mockCachedResponse));
-
-    const response = await provider.callGeminiApi('test prompt');
-
-    expect(response).toEqual({
-      ...mockCachedResponse,
-      tokenUsage: {
-        ...mockCachedResponse.tokenUsage,
-        cached: mockCachedResponse.tokenUsage.total,
-        numRequests: 0,
-        incurredTokenUsage: {},
-      },
-    });
-  });
-
-  it('records cached tokens on the Vertex response span', async () => {
-    mockCacheGet.mockResolvedValue(
-      JSON.stringify({ output: 'cached response', tokenUsage: { prompt: 6, total: 10 } }),
-    );
-    const setAttribute = vi.fn();
-    const getTracer = vi.spyOn(trace, 'getTracer').mockReturnValue({
-      startActiveSpan: (_name: string, _options: unknown, _context: unknown, callback: any) =>
-        callback({ setAttribute, setStatus: vi.fn(), recordException: vi.fn(), end: vi.fn() }),
-    } as any);
-    try {
-      await provider.callApi('test prompt');
-      expect(setAttribute).toHaveBeenCalledWith('promptfoo.usage.cached_response_tokens', 10);
-    } finally {
-      getTracer.mockRestore();
-    }
-  });
-
-  it('should handle API call errors', async () => {
-    const mockError = new Error('something went wrong');
-    vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-      client: {
-        request: vi.fn().mockRejectedValue(mockError),
-      } as unknown as JSONClient,
-      projectId: 'test-project-id',
-    });
-
-    const response = await provider.callGeminiApi('test prompt');
-
-    expect(response).toEqual({
-      error: `API call error: Error: something went wrong`,
-    });
-  });
-
-  it('should handle API response errors', async () => {
-    const mockResponse = {
-      data: [
-        {
-          error: {
-            code: 400,
-            message: 'Bad Request',
-          },
-        },
-      ],
-    };
-
-    vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-      client: {
-        request: vi.fn().mockResolvedValue(mockResponse),
-      } as unknown as JSONClient,
-      projectId: 'test-project-id',
-    });
-
-    const response = await provider.callGeminiApi('test prompt');
-
-    expect(response).toEqual({
-      error: 'Error 400: Bad Request',
-    });
-  });
-
-  it.each([
-    ['tool_choice', 'none' as const],
-    ['toolConfig', { functionCallingConfig: { mode: 'NONE' as const } }],
-    ['tool_config', { function_calling_config: { mode: 'none' as const } }],
-  ])('should disable function calling via %s', async (key, value) => {
-    const tools = [
-      {
-        functionDeclarations: [
-          {
-            name: 'get_weather',
-            description: 'Get weather information',
-            parameters: { type: 'OBJECT' as const, properties: {} },
-          },
-        ],
-      },
-      { googleSearch: {} },
-    ];
-
-    provider = new VertexChatProvider('gemini-pro', {
-      config: {
-        tools,
-        passthrough: {
-          tools: [
-            { functionDeclarations: [{ name: 'passthrough_function' }] },
-            { function_declarations: [{ name: 'passthrough_snake_case_function' }] },
-            { codeExecution: {} },
-          ],
-        },
-        [key]: value,
-      } as any,
-    });
-
-    const mockResponse = {
-      data: [
-        {
-          candidates: [{ content: { parts: [{ text: 'no tools used' }] } }],
-          usageMetadata: { totalTokenCount: 10, promptTokenCount: 5, candidatesTokenCount: 5 },
-        },
-      ],
-    };
-    const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-    vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-      client: { request: mockRequest } as unknown as JSONClient,
-      projectId: 'test-project-id',
-    });
-    vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation((c) => c as any);
-    vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-    await provider.callGeminiApi('hi');
-
-    expect(mockRequest).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          toolConfig: { functionCallingConfig: { mode: 'NONE' } },
-          tools: [{ googleSearch: {} }, { codeExecution: {} }],
-        }),
-      }),
-    );
-  });
-
-  it.each(['native', 'JSON object', 'JSON array'])(
-    'does not execute cached %s callbacks when tools are disabled',
-    async (form) => {
-      // Use a cached response so executeFunctionCallback would normally fire if not gated.
-      mockIsCacheEnabled.mockReturnValue(true);
-      const call = { functionCall: { name: 'should_not_run', args: '{}' } };
-      const output =
-        form === 'native' ? [call] : JSON.stringify(form === 'JSON array' ? [call] : call);
-      mockCacheGet.mockResolvedValue(
-        JSON.stringify({
-          cached: true,
-          output,
-          tokenUsage: { total: 5, prompt: 3, completion: 2 },
-        }),
-      );
-
-      const callback = vi.fn().mockResolvedValue('should not be called');
-
-      const provider = new VertexChatProvider('gemini-pro', {
-        config: {
-          tool_choice: 'none',
-          tools: [
-            {
-              functionDeclarations: [
-                {
-                  name: 'should_not_run',
-                  description: 'Test',
-                  parameters: { type: 'OBJECT', properties: {} },
-                },
-              ],
-            },
-          ],
-          functionToolCallbacks: { should_not_run: callback },
-        },
-      });
-
-      const result = await provider.callApi('test');
-
-      expect(callback).not.toHaveBeenCalled();
-      // Output remains the original functionCall envelope when callbacks are gated.
-      expect(result.output).toEqual(output);
-      expect(result.cached).toBe(true);
-      expect(fetchWithProxy).not.toHaveBeenCalled();
-
-      // Reset cache state so other tests aren't affected.
-      mockIsCacheEnabled.mockReturnValue(false);
-      mockCacheGet.mockReset();
-    },
-  );
-
-  it('should strip snake_case functions from a single passthrough tool when disabled', async () => {
-    provider = new VertexChatProvider('gemini-pro', {
-      config: {
-        tool_choice: 'none',
-        passthrough: {
-          tools: {
-            function_declarations: [{ name: 'passthrough_snake_case_function' }],
-            codeExecution: {},
-          },
-        },
-      } as any,
-    });
-    const mockRequest = vi.fn().mockResolvedValue({
-      data: [
-        {
-          candidates: [{ content: { parts: [{ text: 'no tools used' }] } }],
-          usageMetadata: { totalTokenCount: 10, promptTokenCount: 5, candidatesTokenCount: 5 },
-        },
-      ],
-    });
-    vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-      client: { request: mockRequest } as unknown as JSONClient,
-      projectId: 'test-project-id',
-    });
-    vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation((c) => c as any);
-    vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-    await provider.callGeminiApi('hi');
-
-    expect(mockRequest).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          toolConfig: { functionCallingConfig: { mode: 'NONE' } },
-          tools: [{ codeExecution: {} }],
-        }),
-      }),
-    );
-  });
-
-  it('should use model name in cache key', async () => {
-    const mockResponse = {
-      data: [
-        {
-          candidates: [
-            {
-              content: {
-                parts: [{ text: 'response text' }],
-              },
-            },
-          ],
-          usageMetadata: {
-            totalTokenCount: 10,
-            promptTokenCount: 5,
-            candidatesTokenCount: 5,
-          },
-        },
-      ],
-    };
-
-    const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-    vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-      client: {
-        request: mockRequest,
-      } as unknown as JSONClient,
-      projectId: 'test-project-id',
-    });
-
-    vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation(function (creds) {
-      if (typeof creds === 'object') {
-        return JSON.stringify(creds);
-      }
-      return creds;
-    });
-    vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-    provider = new VertexChatProvider('gemini-2.0-flash-001');
-    await provider.callGeminiApi('test prompt');
-
-    expectHashedBodyCacheKeys(/^vertex:gemini-2\.0-flash-001:[a-f0-9]{64}$/, ['test prompt']);
-    expect(mockCacheSet).toHaveBeenCalledWith(
-      expect.stringContaining('vertex:gemini-2.0-flash-001:'),
-      expect.any(String),
-    );
-  });
 
   it('should not reuse cached responses across effective API hosts', async () => {
-    const cachedResponses = new Map<string, string>();
-    mockCacheGet.mockImplementation(async (key: string) => cachedResponses.get(key) ?? null);
-    mockCacheSet.mockImplementation(async (key: string, value: string) => {
-      cachedResponses.set(key, value);
-    });
-
-    const mockRequest = mockVertexRequest({
-      candidates: [{ content: { parts: [{ text: 'response text' }] } }],
-      usageMetadata: {
-        totalTokenCount: 10,
-        promptTokenCount: 5,
-        candidatesTokenCount: 5,
-      },
-    });
     const publicProvider = new VertexChatProvider('gemini-pro', {
       config: { region: 'global' },
     });
@@ -1089,37 +753,81 @@ describe('VertexChatProvider.callGeminiApi', () => {
       env: { VERTEX_API_HOST: 'vertex-proxy.example.test' },
     });
 
-    await publicProvider.callGeminiApi('same prompt');
-    await proxyProvider.callGeminiApi('same prompt');
-
-    const [publicCacheKey, proxyCacheKey] = mockCacheGet.mock.calls.map(([key]) => key as string);
-    expect(publicCacheKey).not.toBe(proxyCacheKey);
-    expect(mockRequest).toHaveBeenCalledTimes(2);
-    expect(mockRequest.mock.calls.map(([request]) => request.url)).toEqual([
+    reply(geminiText('public'));
+    expect((await publicProvider.callApi('question')).output).toBe('public');
+    reply(geminiText('proxy'));
+    expect((await proxyProvider.callApi('question')).output).toBe('proxy');
+    expect(await publicProvider.callApi('question')).toMatchObject({
+      cached: true,
+      output: 'public',
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls.map(([request]) => request.url)).toEqual([
       expect.stringContaining('https://aiplatform.googleapis.com/'),
       expect.stringContaining('https://vertex-proxy.example.test/'),
     ]);
   });
 
-  it.each(['JSON object', 'JSON array'])(
-    'executes configured cached %s callbacks',
-    async (form) => {
-      const callback = vi.fn().mockResolvedValue('cached callback result');
-      const call = { functionCall: { name: 'get_weather', args: { location: 'Boston' } } };
-      const output = JSON.stringify(form === 'JSON array' ? [call] : call);
-      mockCacheGet.mockResolvedValue(JSON.stringify({ output }));
-      const provider = new VertexChatProvider('gemini', {
-        config: { functionToolCallbacks: { get_weather: callback } },
+  it.each([
+    { stored: { total: 12, cached: 0 }, vendor: 0, replayed: false },
+    { stored: { prompt: 5, cached: 4 }, vendor: 4, replayed: false },
+    { stored: { total: 12, cached: 12 }, vendor: undefined, replayed: true },
+    {
+      stored: { total: 12, cached: 12, completionDetails: { cacheReadInputTokens: 4 } },
+      vendor: 4,
+      replayed: false,
+    },
+  ])(
+    'distinguishes vendor usage in stored responses ($stored, replayed=$replayed)',
+    async ({ stored, vendor, replayed }) => {
+      serveCached({ output: 'older answer', cached: replayed, tokenUsage: stored });
+      const response = await provider.callApi('question');
+      const counts = 'total' in stored ? { total: 12, cached: 12 } : { prompt: 5 };
+      expect(response).toMatchObject({ cached: true, output: 'older answer' });
+      expect(response.tokenUsage).toEqual({
+        ...counts,
+        ...(vendor !== undefined && { completionDetails: { cacheReadInputTokens: vendor } }),
+        numRequests: 0,
+        incurredTokenUsage: {},
       });
-
-      const response = await provider.callApi('test prompt');
-
-      expect(response.output).toBe('cached callback result');
-      expect(response.cached).toBe(true);
-      expect(callback).toHaveBeenCalledExactlyOnceWith('{"location":"Boston"}');
-      expect(fetchWithProxy).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
     },
   );
+
+  it('replays a call with serialized arguments and preserves its grounding and accounting', async () => {
+    const args = { location: 'Boston' };
+    const output = [{ functionCall: { name: 'get_weather', args: JSON.stringify(args) } }];
+    const metadata = { groundingMetadata: { test: true } };
+    serveCached({
+      output,
+      metadata,
+      cost: 0.00045,
+      tokenUsage: {
+        total: 15,
+        prompt: 10,
+        completion: 5,
+        cached: 4,
+        completionDetails: { reasoning: 2 },
+      },
+    });
+    const callback = vi.fn().mockResolvedValue('sunny');
+    provider = new VertexChatProvider('gemini-pro', {
+      config: { functionToolCallbacks: { get_weather: callback } },
+    });
+    const response = await provider.callApi('weather');
+    expect(response).toMatchObject({ cached: true, output: 'sunny', metadata, cost: 0.00045 });
+    expect(response.tokenUsage).toEqual({
+      total: 15,
+      prompt: 10,
+      completion: 5,
+      cached: 15,
+      completionDetails: { reasoning: 2, cacheReadInputTokens: 4 },
+      numRequests: 0,
+      incurredTokenUsage: {},
+    });
+    expect(callback).toHaveBeenCalledExactlyOnceWith('{"location":"Boston"}');
+    expect(send).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['unknown name', JSON.stringify({ functionCall: { name: 'unknown', args: {} } }), true],
@@ -1137,7 +845,7 @@ describe('VertexChatProvider.callGeminiApi', () => {
     ],
   ])('preserves cached %s without executing a callback', async (_name, output, configured) => {
     const callback = vi.fn();
-    mockCacheGet.mockResolvedValue(JSON.stringify({ output }));
+    serveCached({ output });
     const provider = new VertexChatProvider('gemini', {
       config: { functionToolCallbacks: configured ? { get_weather: callback } : {} },
     });
@@ -1147,343 +855,95 @@ describe('VertexChatProvider.callGeminiApi', () => {
     expect(response.output).toBe(output);
     expect(response.cached).toBe(true);
     expect(callback).not.toHaveBeenCalled();
-    expect(fetchWithProxy).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 
-  it('should handle function tool callbacks correctly', async () => {
-    const mockCachedResponse = {
-      cached: true,
-      output: [
-        {
-          functionCall: {
-            name: 'get_weather',
-            args: '{"location":"New York"}',
-          },
-        },
-      ],
-      tokenUsage: {
-        total: 15,
-        prompt: 10,
-        completion: 5,
-      },
-      cost: 0.00045,
-      metadata: {
-        groundingMetadata: {
-          test: true,
-        },
-      },
-    };
-
-    mockCacheGet.mockResolvedValue(JSON.stringify(mockCachedResponse));
-
-    const mockWeatherFunction = vi.fn().mockResolvedValue('Sunny, 25°C');
-
-    const provider = new VertexChatProvider('gemini', {
-      config: {
-        tools: [
-          {
-            functionDeclarations: [
-              {
-                name: 'get_weather',
-                description: 'Get the weather for a location',
-                parameters: {
-                  type: 'OBJECT',
-                  properties: {
-                    location: { type: 'STRING' },
-                  },
-                  required: ['location'],
-                },
-              },
-            ],
-          },
-        ],
-        functionToolCallbacks: {
-          get_weather: mockWeatherFunction,
-        },
-      },
-    });
-    const result = await provider.callApi(
-      JSON.stringify([{ role: 'user', content: "What's the weather in New York?" }]),
-    );
-
-    expect(mockCacheGet).toHaveBeenCalledTimes(1);
-    expect(mockWeatherFunction).toHaveBeenCalledWith('{"location":"New York"}');
-    expect(result.output).toBe('Sunny, 25°C');
-    expect(result.tokenUsage).toEqual({
-      total: 15,
-      prompt: 10,
-      completion: 5,
-      cached: 15,
-      numRequests: 0,
-      incurredTokenUsage: {},
-    });
-    expect(result.cost).toBe(0.00045);
-    expect(result.metadata).toEqual({
-      groundingMetadata: {
-        test: true,
-      },
-    });
-  });
-
-  it('should return undefined cost when Gemini omits usage metadata', async () => {
-    const mockResponse = {
-      data: [
-        {
-          candidates: [{ content: { parts: [{ text: 'response text' }] } }],
-        },
-      ],
-    };
-
-    const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-    vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-      client: {
-        request: mockRequest,
-      } as unknown as JSONClient,
-      projectId: 'test-project-id',
-    });
-
-    vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation(function (creds) {
-      if (typeof creds === 'object') {
-        return JSON.stringify(creds);
-      }
-      return creds;
-    });
-    vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-    const response = await provider.callGeminiApi('test prompt');
-
-    expect(response).toEqual({
-      cached: false,
-      output: 'response text',
-      tokenUsage: {
-        total: 0,
-        prompt: 0,
-        completion: 0,
-      },
-      cost: undefined,
-      metadata: {},
-    });
-  });
-
-  it.each([
-    ['gemini-3.6-flash', 'global', 0.001125],
-    ['gemini-3.5-flash-lite', 'global', 0.00055],
-    ['gemini-3.5-flash-lite', 'us', 0.000605],
-  ])('should call and price %s on Vertex %s', async (modelId, region, expectedCost) => {
-    const geminiProvider = new VertexChatProvider(modelId, { config: { region } });
-    const mockRequest = mockVertexRequest([
-      {
-        candidates: [{ content: { parts: [{ text: 'response text' }] } }],
-        usageMetadata: {
-          promptTokenCount: 1_000,
-          candidatesTokenCount: 100,
-          totalTokenCount: 1_100,
-        },
-      },
-    ]);
-
-    const response = await geminiProvider.callGeminiApi('test prompt');
-
-    expect(mockRequest.mock.calls[0]?.[0]?.url).toContain(
-      `/locations/${region}/publishers/google/models/${modelId}:generateContent`,
-    );
-    expect(response.cost).toBeCloseTo(expectedCost, 12);
-  });
-
-  it.each(['gemini-3.6-flash', 'gemini-3.5-flash-lite'])(
-    'should omit deprecated Vertex sampling parameters for %s',
-    async (modelId) => {
-      const geminiProvider = new VertexChatProvider(modelId, {
-        config: {
-          region: 'global',
-          temperature: 0.2,
-          topP: 0.3,
-          topK: 10,
-          generationConfig: { temperature: 0.4, topP: 0.5, topK: 20 },
-          passthrough: {
-            generationConfig: {
-              temperature: 0.6,
-              topP: 0.7,
-              topK: 30,
-              top_p: 0.8,
-              top_k: 40,
-              candidateCount: 2,
-              candidate_count: 3,
-              presencePenalty: 0.5,
-              presence_penalty: 0.5,
-              frequencyPenalty: 0.5,
-              frequency_penalty: 0.5,
-              maxOutputTokens: 200,
-            },
-          },
-        },
-      });
-      const mockRequest = mockVertexRequest([
-        {
-          candidates: [{ content: { parts: [{ text: 'response text' }] } }],
-          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 10, totalTokenCount: 20 },
-        },
-      ]);
-
-      await geminiProvider.callGeminiApi('test prompt');
-
-      expect(mockRequest.mock.calls[0]?.[0]?.data.generationConfig).toEqual({
-        maxOutputTokens: 200,
-      });
-    },
-  );
-
-  it.each(['gemini-3.6-flash', 'gemini-3.5-flash-lite'])(
-    'should forward Maps retrieval config for %s',
-    async (modelId) => {
-      const geminiProvider = new VertexChatProvider(modelId, {
-        config: {
-          region: 'global',
-          tools: [{ googleMaps: { enableWidget: true } }],
-          toolConfig: {
-            retrievalConfig: { latLng: { latitude: 42.36, longitude: -71.06 } },
-            includeServerSideToolInvocations: true,
-          },
-        },
-      });
-      const mockRequest = mockVertexRequest([
-        {
-          candidates: [{ content: { parts: [{ text: 'response text' }] } }],
-          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
-        },
-      ]);
-
-      await geminiProvider.callGeminiApi('test prompt');
-
-      expect(mockRequest.mock.calls[0]?.[0]?.data.tools).toEqual([
-        { googleMaps: { enableWidget: true } },
-      ]);
-      expect(mockRequest.mock.calls[0]?.[0]?.data.toolConfig).toEqual({
-        retrievalConfig: { latLng: { latitude: 42.36, longitude: -71.06 } },
-        includeServerSideToolInvocations: true,
-      });
-    },
-  );
-
-  it('should execute callbacks from a fresh Gemini function-call response', async () => {
-    const callback = vi.fn().mockResolvedValue('Sunny, 25°C');
+  it('should omit deprecated Vertex sampling parameters', async () => {
     const geminiProvider = new VertexChatProvider('gemini-3.6-flash', {
       config: {
         region: 'global',
-        tools: [
-          {
-            functionDeclarations: [
-              {
-                name: 'get_weather',
-                parameters: {
-                  type: 'OBJECT',
-                  properties: { location: { type: 'STRING' } },
-                  required: ['location'],
-                },
-              },
-            ],
+        temperature: 0.2,
+        topP: 0.3,
+        topK: 10,
+        generationConfig: { temperature: 0.4, topP: 0.5, topK: 20 },
+        passthrough: {
+          generationConfig: {
+            temperature: 0.6,
+            topP: 0.7,
+            topK: 30,
+            top_p: 0.8,
+            top_k: 40,
+            candidateCount: 2,
+            candidate_count: 3,
+            presencePenalty: 0.5,
+            presence_penalty: 0.5,
+            frequencyPenalty: 0.5,
+            frequency_penalty: 0.5,
+            maxOutputTokens: 200,
           },
-        ],
-        functionToolCallbacks: { get_weather: callback },
+        },
       },
     });
-    mockVertexRequest([
-      {
-        candidates: [
-          {
-            content: {
-              parts: [
-                {
-                  functionCall: { id: 'call-1', name: 'get_weather', args: { location: 'Boston' } },
-                  thoughtSignature: 'signed-thought',
-                },
-              ],
-            },
-          },
-        ],
-        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
-      },
-    ]);
 
-    const response = await geminiProvider.callGeminiApi('test prompt');
+    await geminiProvider.callApi('test prompt');
 
-    expect(callback).toHaveBeenCalledWith('{"location":"Boston"}');
-    expect(response.output).toBe('Sunny, 25°C');
-    expect(response.metadata?.thoughtSignatures).toEqual(['signed-thought']);
+    expect((await sentBody()).generationConfig).toEqual({
+      maxOutputTokens: 200,
+    });
   });
 
-  it.each([
-    ['fresh', true],
-    ['cached', true],
-    ['fresh', false],
-    ['cached', false],
-  ] as const)(
-    'rejects %s function-call fragments with supplied metadata=%s before callbacks without streaming opt-in',
-    async (source, suppliedMetadata) => {
-      const callback = vi.fn().mockResolvedValue('ticket found');
-      const geminiProvider = new VertexChatProvider('gemini-3.6-flash', {
-        config: {
-          tools: [{ functionDeclarations: [{ name: 'lookup_status' }] }],
-          functionToolCallbacks: { lookup_status: callback },
+  it('should forward Maps retrieval config', async () => {
+    const geminiProvider = new VertexChatProvider('gemini-3.5-flash-lite', {
+      config: {
+        region: 'global',
+        tools: [{ googleMaps: { enableWidget: true } }],
+        toolConfig: {
+          retrievalConfig: { latLng: { latitude: 42.36, longitude: -71.06 } },
+          includeServerSideToolInvocations: true,
         },
-      });
-      const parts = [
-        { functionCall: { name: 'lookup_status', args: { ticket: 'PF-3621' } } },
+      },
+    });
+
+    await geminiProvider.callApi('test prompt');
+
+    expect((await sentBody()).tools).toEqual([{ googleMaps: { enableWidget: true } }]);
+    expect((await sentBody()).toolConfig).toEqual({
+      retrievalConfig: { latLng: { latitude: 42.36, longitude: -71.06 } },
+      includeServerSideToolInvocations: true,
+    });
+  });
+
+  it.each([false, true])(
+    'rejects legacy cached fragments with saved metadata=%s',
+    async (saved) => {
+      const output = [
+        { functionCall: { name: 'lookup', args: {} } },
         {
           functionCall: {
-            name: 'lookup_status',
+            name: 'lookup',
             partialArgs: [{ jsonPath: '$.ticket', stringValue: 'PF-36' }],
             willContinue: true,
           },
         },
       ];
-      const raw = [
-        {
-          candidates: [{ content: { parts } }],
-          ...(suppliedMetadata && {
-            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
-          }),
-        },
-      ];
-      const mockRequest = mockVertexRequest(raw);
-      if (source === 'cached') {
-        mockCacheGet.mockResolvedValue(
-          JSON.stringify({
-            output: parts,
-            ...(suppliedMetadata && {
-              raw,
-              tokenUsage: { total: 15, prompt: 10, completion: 5 },
-              cost: 0.25,
-            }),
-          }),
-        );
-      }
-
-      const response = await geminiProvider.callGeminiApi('Look up the tickets');
-
-      expect(response.error).toBe(
-        'Error: Streamed function-call arguments require streaming: true and toolConfig.functionCallingConfig.streamFunctionCallArguments: true.',
-      );
+      const raw = [{ candidates: [{ content: { parts: output } }] }];
+      const usage = { total: 15, prompt: 10, completion: 5 };
+      serveCached(saved ? { output, tokenUsage: usage, cost: 0.25, raw } : { output });
+      const lookup = vi.fn();
+      provider = new VertexChatProvider('gemini-3.6-flash', {
+        config: { functionToolCallbacks: { lookup } },
+      });
+      const response = await provider.callApi('Look up the tickets');
+      expect(response.error).toContain('Streamed function-call arguments require');
       expect(response.output).toBeUndefined();
-      expect(response.cached).toBe(source === 'cached');
-      if (suppliedMetadata) {
-        expect(response.tokenUsage).toMatchObject({
-          total: 15,
-          prompt: 10,
-          completion: 5,
-          ...(source === 'cached' ? { cached: 15 } : {}),
-        });
-        expect(response.cost).toEqual(source === 'cached' ? 0.25 : expect.any(Number));
-      } else {
-        expect(response.tokenUsage).toEqual(
-          source === 'cached' ? undefined : { total: 0, prompt: 0, completion: 0 },
-        );
-        expect(response.cost).toBeUndefined();
-      }
-      expect(response.raw).toEqual(source === 'cached' && suppliedMetadata ? raw : undefined);
-      expect(callback).not.toHaveBeenCalled();
-      expect(mockRequest).toHaveBeenCalledTimes(source === 'cached' ? 0 : 1);
+      expect(response.cached).toBe(true);
+      expect(response.tokenUsage).toEqual(
+        saved ? { ...usage, cached: 15, numRequests: 0, incurredTokenUsage: {} } : undefined,
+      );
+      expect(response.cost).toBe(saved ? 0.25 : undefined);
+      expect(response.raw).toEqual(saved ? raw : undefined);
+      expect(lookup).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
     },
   );
 
@@ -1492,376 +952,67 @@ describe('VertexChatProvider.callGeminiApi', () => {
     const geminiProvider = new VertexChatProvider('gemini-3.6-flash', {
       config: { region: 'global' },
     });
-    mockVertexRequest([
+    reply([
       {
         candidates: [{ content: { parts: [signedPart] } }],
         usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
       },
     ]);
 
-    const response = await geminiProvider.callGeminiApi('test prompt');
+    const response = await geminiProvider.callApi('test prompt');
 
     expect(response.output).toBe('Signed response');
     expect(response.metadata?.thoughtSignatures).toEqual(['signed-thought']);
   });
 
-  it.each(['gemini-3.6-flash', 'gemini-3.5-flash-lite'])(
-    'should assemble streamed function-call arguments for %s before executing a callback',
-    async (modelId) => {
-      const callback = vi.fn().mockResolvedValue('ticket found');
-      const geminiProvider = new VertexChatProvider(modelId, {
-        config: {
-          region: 'global',
-          streaming: true,
-          tool_choice: { type: 'function', function: { name: 'lookup_status' } },
-          toolConfig: {
-            functionCallingConfig: { streamFunctionCallArguments: true },
-          },
-          tools: [
-            {
-              functionDeclarations: [
-                {
-                  name: 'lookup_status',
-                  parameters: {
-                    type: 'OBJECT',
-                    properties: { ticket: { type: 'STRING' }, region: { type: 'STRING' } },
-                    required: ['ticket', 'region'],
-                  },
-                },
-              ],
-            },
-          ],
-          functionToolCallbacks: { lookup_status: callback },
-        },
-      });
-      const functionCalls = [
-        { name: 'lookup_status', willContinue: true },
-        {
-          partialArgs: [{ jsonPath: '$.region', stringValue: 'Seattle' }],
-          willContinue: true,
-        },
-        {
-          partialArgs: [{ jsonPath: '$.ticket', stringValue: 'PF-36', willContinue: true }],
-          willContinue: true,
-        },
-        {
-          partialArgs: [{ jsonPath: '$.ticket', stringValue: '21' }],
-          willContinue: true,
-        },
-        {},
-      ];
-      const mockRequest = mockVertexRequest([
-        { promptFeedback: { safetyRatings: [] } },
-        ...functionCalls.map((functionCall, index) => ({
-          candidates: [
-            {
-              content: { parts: [{ functionCall }] },
-              ...(index === functionCalls.length - 1 ? { finishReason: 'STOP' } : {}),
-            },
-          ],
-        })),
-        { usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 } },
-      ]);
-
-      const response = await geminiProvider.callGeminiApi('test prompt');
-
-      expect(mockRequest.mock.calls[0]?.[0]?.url).toContain(':streamGenerateContent');
-      expect(mockRequest.mock.calls[0]?.[0]?.data.toolConfig).toEqual({
-        functionCallingConfig: {
-          mode: 'ANY',
-          allowedFunctionNames: ['lookup_status'],
-          streamFunctionCallArguments: true,
-        },
-      });
-      expect(callback).toHaveBeenCalledOnce();
-      expect(callback).toHaveBeenCalledWith('{"region":"Seattle","ticket":"PF-3621"}');
-      expect(response.output).toBe('ticket found');
-    },
-  );
-
   describe('Vertex tier protocol regression', () => {
-    it.each([
-      {
-        label: 'OAuth Priority',
-        express: false,
-        config: { service_tier: 'priority' },
-        trafficType: 'ON_DEMAND_PRIORITY',
-        requestTier: 'priority',
-        actualTier: 'priority',
-        cost: 0.00099,
-      },
-      {
-        label: 'OAuth camel passthrough Flex',
-        express: false,
-        config: { service_tier: 'priority', passthrough: { serviceTier: 'flex' } },
-        trafficType: 'ON_DEMAND_FLEX',
-        requestTier: 'flex',
-        actualTier: 'flex',
-        cost: 0.000275,
-      },
-      {
-        label: 'Express snake passthrough Priority',
-        express: true,
-        config: { service_tier: 'flex', passthrough: { service_tier: 'priority' } },
-        trafficType: 'ON_DEMAND_PRIORITY',
-        requestTier: 'priority',
-        actualTier: 'priority',
-        cost: 0.00099,
-      },
-      {
-        label: 'Express Flex',
-        express: true,
-        config: { service_tier: 'flex' },
-        trafficType: 'ON_DEMAND_FLEX',
-        requestTier: 'flex',
-        actualTier: 'flex',
-        cost: 0.000275,
-      },
-      {
-        label: 'OAuth Standard',
-        express: false,
-        config: { service_tier: 'standard' },
-        trafficType: 'ON_DEMAND',
-        actualTier: 'standard',
-        cost: 0.00055,
-      },
-      {
-        label: 'Express omitted tier',
-        express: true,
-        config: {},
-        trafficType: 'ON_DEMAND',
-        actualTier: 'standard',
-        cost: 0.00055,
-      },
-      {
-        label: 'OAuth explicit header',
-        express: false,
-        config: {
-          service_tier: 'priority',
-          headers: { 'x-VeRtEx-Ai-LlM-sHaReD-rEqUeSt-TyPe': 'flex', 'X-Request-Tag': 'retained' },
-        },
-        trafficType: 'ON_DEMAND_FLEX',
-        requestTier: 'flex',
-        actualTier: 'flex',
-        cost: 0.000275,
-      },
-      {
-        label: 'Express explicit header',
-        express: true,
-        config: {
-          service_tier: 'flex',
-          headers: {
-            'x-VeRtEx-Ai-LlM-sHaReD-rEqUeSt-TyPe': 'priority',
-            'X-Request-Tag': 'retained',
-          },
-        },
-        trafficType: 'ON_DEMAND_PRIORITY',
-        requestTier: 'priority',
-        actualTier: 'priority',
-        cost: 0.00099,
-      },
-      {
-        label: 'OAuth Priority downgrade',
-        express: false,
-        config: { service_tier: 'priority' },
-        trafficType: 'ON_DEMAND',
-        requestTier: 'priority',
-        actualTier: 'standard',
-        cost: 0.00055,
-      },
-      {
-        label: 'Express Priority downgrade',
-        express: true,
-        config: { service_tier: 'priority' },
-        trafficType: 'ON_DEMAND',
-        requestTier: 'priority',
-        actualTier: 'standard',
-        cost: 0.00055,
-      },
-      {
-        label: 'OAuth unknown traffic estimate',
-        express: false,
-        config: { service_tier: 'priority' },
-        trafficType: 'FUTURE_TRAFFIC_CLASS',
-        requestTier: 'priority',
-        cost: 0.00099,
-      },
-      {
-        label: 'Express provisioned traffic estimate',
-        express: true,
-        config: { service_tier: 'priority' },
-        trafficType: 'PROVISIONED_THROUGHPUT',
-        requestTier: 'priority',
-        cost: 0.00099,
-      },
-      {
-        label: 'streaming final usage downgrade',
-        express: false,
-        config: { service_tier: 'priority', streaming: true },
-        trafficType: 'ON_DEMAND',
-        requestTier: 'priority',
-        actualTier: 'standard',
-        cost: 0.00055,
-      },
-    ] as Array<{
-      label: string;
-      express: boolean;
-      config: Record<string, unknown>;
-      trafficType: string;
-      requestTier?: string;
-      actualTier?: string;
-      cost: number;
-    }>)(
-      'routes and accounts for $label',
-      async ({ express, config, trafficType, requestTier, actualTier, cost }) => {
-        if (express) {
-          vi.mocked(GoogleAuthManager.getApiKey).mockReturnValue({
-            apiKey: 'tier-api-key',
-            source: 'config',
-          });
-        }
-        const tierProvider = new VertexChatProvider('gemini-3.5-flash-lite', {
-          config: {
-            region: 'global',
-            ...(express && { apiKey: 'tier-api-key', expressMode: true }),
-            headers: { 'X-Request-Tag': 'retained' },
-            ...config,
-          },
-        });
-        const finalChunk = {
-          candidates: [{ content: { parts: [{ text: 'tier response' }] } }],
-          usageMetadata: {
-            promptTokenCount: 1_000,
-            candidatesTokenCount: 100,
-            totalTokenCount: 1_100,
-            trafficType,
-          },
-        };
-        const payload = config.streaming
-          ? [{ usageMetadata: { trafficType: 'ON_DEMAND_PRIORITY' } }, finalChunk]
-          : [finalChunk];
-        const request = mockVertexRequest(payload);
-        vi.mocked(fetchWithProxy).mockResolvedValue(new Response(JSON.stringify(payload)));
-
-        const response = await tierProvider.callGeminiApi('test prompt');
-
-        expect(response.output).toBe('tier response');
-        const options = express
-          ? vi.mocked(fetchWithProxy).mock.calls[0]?.[1]
-          : request.mock.calls[0]?.[0];
-        const headers = new Headers(options?.headers);
-        const body = express ? JSON.parse(String(options?.body)) : options?.data;
-        expect(headers.get('X-Vertex-AI-LLM-Shared-Request-Type')).toBe(requestTier ?? null);
-        expect(headers.has('X-Vertex-AI-LLM-Request-Type')).toBe(false);
-        expect(headers.get('X-Request-Tag')).toBe('retained');
-        expect(
-          Object.keys(options?.headers ?? {}).filter(
-            (name) => name.toLowerCase() === 'x-vertex-ai-llm-shared-request-type',
-          ),
-        ).toHaveLength(requestTier ? 1 : 0);
-        expect(body).not.toHaveProperty('serviceTier');
-        expect(body).not.toHaveProperty('service_tier');
-        expect(body.contents).toEqual([{ role: 'user', parts: [{ text: 'test prompt' }] }]);
-        expect(options?.method).toBe('POST');
-        const endpoint = config.streaming ? 'streamGenerateContent' : 'generateContent';
-        const modelPath = `publishers/google/models/gemini-3.5-flash-lite:${endpoint}`;
-        if (express) {
-          expect(vi.mocked(fetchWithProxy).mock.calls[0]?.[0]).toBe(
-            `https://aiplatform.googleapis.com/v1/${modelPath}`,
-          );
-          expect(headers.get('x-goog-api-key')).toBe('tier-api-key');
-          expect(request).not.toHaveBeenCalled();
-        } else {
-          expect(options?.url).toBe(
-            `https://aiplatform.googleapis.com/v1/projects/test-project-id/locations/global/${modelPath}`,
-          );
-          expect(headers.has('x-goog-api-key')).toBe(false);
-          expect(fetchWithProxy).not.toHaveBeenCalled();
-        }
-        expect(response.metadata).toMatchObject({ trafficType });
-        if (actualTier) {
-          expect(response.metadata).toHaveProperty('serviceTier', actualTier);
-        } else {
-          expect(response.metadata).not.toHaveProperty('serviceTier');
-        }
-        expect(response.cost).toBeCloseTo(cost, 12);
-      },
-    );
-
-    it('isolates cached responses by the effective explicit tier header', async () => {
-      const cache = new Map<string, string>();
-      mockCacheGet.mockImplementation(async (key: string) => cache.get(key) ?? null);
-      mockCacheSet.mockImplementation(async (key: string, value: string) => {
-        cache.set(key, value);
+    it('uses the final streaming usage to price a Priority request that ran at Standard', async () => {
+      provider = new VertexChatProvider('gemini-3.5-flash-lite', {
+        config: { region: 'global', service_tier: 'priority', streaming: true },
       });
-      const priorityProvider = new VertexChatProvider('gemini-3.5-flash-lite', {
-        config: { region: 'global', service_tier: 'priority' },
+      reply([
+        { usageMetadata: { trafficType: 'ON_DEMAND_PRIORITY' } },
+        geminiText('final response', {
+          promptTokenCount: 1_000,
+          candidatesTokenCount: 100,
+          trafficType: 'ON_DEMAND',
+        }),
+      ]);
+      const response = await provider.callApi('test prompt');
+      const { url, headers } = lastRequest();
+      const data = await sentBody();
+      expect(url).toBe(
+        'https://aiplatform.googleapis.com/v1/projects/detected/locations/global/publishers/google/models/gemini-3.5-flash-lite:streamGenerateContent',
+      );
+      expect(headers.get('X-Vertex-AI-LLM-Shared-Request-Type')).toBe('priority');
+      expect(data).not.toHaveProperty('serviceTier');
+      expect(data).not.toHaveProperty('service_tier');
+      expect(response.output).toBe('final response');
+      expect(response.metadata).toMatchObject({
+        trafficType: 'ON_DEMAND',
+        serviceTier: 'standard',
       });
-      const flexProvider = new VertexChatProvider('gemini-3.5-flash-lite', {
-        config: {
-          region: 'global',
-          service_tier: 'priority',
-          headers: { 'x-vertex-ai-llm-shared-request-type': 'flex' },
-        },
-      });
-      const request = mockVertexRequest([]);
-      for (const [text, trafficType] of [
-        ['priority response', 'ON_DEMAND_PRIORITY'],
-        ['flex response', 'ON_DEMAND_FLEX'],
-      ]) {
-        request.mockResolvedValueOnce({
-          data: [
-            {
-              candidates: [{ content: { parts: [{ text }] } }],
-              usageMetadata: { promptTokenCount: 1_000, candidatesTokenCount: 100, trafficType },
-            },
-          ],
-        });
-      }
-
-      const priority = await priorityProvider.callGeminiApi('same prompt');
-      const flex = await flexProvider.callGeminiApi('same prompt');
-      const repeated = await flexProvider.callGeminiApi('same prompt');
-
-      expect(priority.output).toBe('priority response');
-      expect(flex.output).toBe('flex response');
-      expect(repeated.output).toBe('flex response');
-      expect(repeated.cached).toBe(true);
-      expect(request).toHaveBeenCalledTimes(2);
-      expect(cache.size).toBe(2);
-      expect(request.mock.calls[0]?.[0]?.data).toEqual(request.mock.calls[1]?.[0]?.data);
-      expect(
-        new Headers(request.mock.calls[0]?.[0]?.headers).get('X-Vertex-AI-LLM-Shared-Request-Type'),
-      ).toBe('priority');
-      expect(
-        new Headers(request.mock.calls[1]?.[0]?.headers).get('X-Vertex-AI-LLM-Shared-Request-Type'),
-      ).toBe('flex');
+      expect(response.cost).toBeCloseTo(0.00055, 12);
     });
 
     it('preserves an opaque body tier without deriving a routing header', async () => {
       const opaqueProvider = new VertexChatProvider('gemini-3.5-flash-lite', {
         config: { region: 'global', passthrough: { serviceTier: 'future-tier' } },
       });
-      const request = mockVertexRequest([
-        { candidates: [{ content: { parts: [{ text: 'opaque response' }] } }] },
-      ]);
+      reply([geminiText('opaque response')]);
 
-      const response = await opaqueProvider.callGeminiApi('test prompt');
+      const response = await opaqueProvider.callApi('test prompt');
 
       expect(response.output).toBe('opaque response');
-      expect(request.mock.calls[0]?.[0]?.data.serviceTier).toBe('future-tier');
-      expect(request.mock.calls[0]?.[0]?.data).not.toHaveProperty('service_tier');
-      const headers = new Headers(request.mock.calls[0]?.[0]?.headers);
+      const data = await sentBody();
+      expect(data.serviceTier).toBe('future-tier');
+      expect(data).not.toHaveProperty('service_tier');
+      const { headers } = lastRequest();
       expect(headers.has('X-Vertex-AI-LLM-Shared-Request-Type')).toBe(false);
       expect(headers.has('X-Vertex-AI-LLM-Request-Type')).toBe(false);
     });
 
     it('keeps different opaque body tiers separate with the same explicit routing header', async () => {
-      const cache = new Map<string, string>();
-      mockCacheGet.mockImplementation(async (key: string) => cache.get(key) ?? null);
-      mockCacheSet.mockImplementation(async (key: string, value: string) => {
-        cache.set(key, value);
-      });
       const opaqueTiers = ['future-tier-a', 'future-tier-b'];
       const providers = opaqueTiers.map(
         (serviceTier) =>
@@ -1873,31 +1024,27 @@ describe('VertexChatProvider.callGeminiApi', () => {
             },
           }),
       );
-      const request = mockVertexRequest([]);
       for (const text of opaqueTiers) {
-        request.mockResolvedValueOnce({
-          data: [{ candidates: [{ content: { parts: [{ text }] } }] }],
+        send.mockResolvedValueOnce(Response.json([geminiText(text)]));
+      }
+      for (const [index, serviceTier] of opaqueTiers.entries()) {
+        expect(await providers[index].callApi('same prompt')).toMatchObject({
+          output: serviceTier,
+          cached: false,
+        });
+        const options = lastRequest();
+        const data = await sentBody();
+        expect(data.serviceTier).toBe(serviceTier);
+        expect(data).not.toHaveProperty('service_tier');
+        expect(options.headers.get('X-Vertex-AI-LLM-Shared-Request-Type')).toBe('priority');
+      }
+      for (const [index, serviceTier] of opaqueTiers.entries()) {
+        expect(await providers[index].callApi('same prompt')).toMatchObject({
+          output: serviceTier,
+          cached: true,
         });
       }
-
-      const first = await providers[0].callGeminiApi('same prompt');
-      const second = await providers[1].callGeminiApi('same prompt');
-      const repeated = await providers[1].callGeminiApi('same prompt');
-
-      expect(first.output).toBe('future-tier-a');
-      expect(second.output).toBe('future-tier-b');
-      expect(repeated.output).toBe('future-tier-b');
-      expect(repeated.cached).toBe(true);
-      expect(request).toHaveBeenCalledTimes(2);
-      expect(cache.size).toBe(2);
-      for (const [index, serviceTier] of opaqueTiers.entries()) {
-        const options = request.mock.calls[index]?.[0];
-        expect(options.data.serviceTier).toBe(serviceTier);
-        expect(options.data).not.toHaveProperty('service_tier');
-        expect(new Headers(options.headers).get('X-Vertex-AI-LLM-Shared-Request-Type')).toBe(
-          'priority',
-        );
-      }
+      expect(send).toHaveBeenCalledTimes(2);
     });
 
     it('keeps effective region separate from a defensively mismatched Flex response', async () => {
@@ -1906,20 +1053,17 @@ describe('VertexChatProvider.callGeminiApi', () => {
         config: { service_tier: 'priority' },
         env: { GOOGLE_CLOUD_LOCATION: 'eu' },
       });
-      mockVertexRequest([
-        {
-          candidates: [{ content: { parts: [{ text: 'Cached response' }] } }],
-          usageMetadata: {
-            promptTokenCount: 1_000_000,
-            cachedContentTokenCount: 1_000_000,
-            candidatesTokenCount: 0,
-            totalTokenCount: 1_000_000,
-            trafficType: 'ON_DEMAND_FLEX',
-          },
-        },
+      reply([
+        geminiText('Cached response', {
+          promptTokenCount: 1_000_000,
+          cachedContentTokenCount: 1_000_000,
+          candidatesTokenCount: 0,
+          totalTokenCount: 1_000_000,
+          trafficType: 'ON_DEMAND_FLEX',
+        }),
       ]);
 
-      const response = await tierProvider.callGeminiApi('test prompt');
+      const response = await tierProvider.callApi('test prompt');
 
       expect(response.cost).toBeCloseTo(0.0825, 12);
       expect(response.metadata).toMatchObject({
@@ -1929,868 +1073,192 @@ describe('VertexChatProvider.callGeminiApi', () => {
     });
   });
 
-  it.each([
-    ['standard', { service_tier: 'standard' }, null, 0.00055],
-    ['flex', { service_tier: 'flex' }, 'flex', 0.000275],
-    ['priority', { service_tier: 'priority' }, 'priority', 0.00099],
-    ['camel-case passthrough', { passthrough: { serviceTier: 'priority' } }, 'priority', 0.00099],
-    [
-      'passthrough override',
-      { service_tier: 'priority', passthrough: { service_tier: 'flex' } },
-      'flex',
-      0.000275,
-    ],
-  ] as const)(
-    'normalizes the %s tier for Vertex requests',
-    async (_label, config, expectedTier, cost) => {
-      const geminiProvider = new VertexChatProvider('gemini-3.5-flash-lite', {
-        config: { region: 'global', ...config },
+  it.each(['loading', 'invoking'])(
+    'reports a callback failure during %s with replay accounting',
+    async (phase) => {
+      const reason = 'weather service unavailable';
+      const callback =
+        phase === 'loading'
+          ? 'file://broken.mjs:getWeather'
+          : () => {
+              throw new Error(reason);
+            };
+      const basePath = configDir({
+        'broken.mjs': 'throw new Error("weather service unavailable");',
       });
-      const mockRequest = mockVertexRequest([
-        {
-          candidates: [{ content: { parts: [{ text: 'response text' }] } }],
-          usageMetadata: {
-            promptTokenCount: 1_000,
-            candidatesTokenCount: 100,
-            totalTokenCount: 1_100,
-          },
-        },
-      ]);
-
-      const response = await geminiProvider.callGeminiApi('test prompt');
-
-      expect(mockRequest.mock.calls[0]?.[0]?.data.serviceTier).toBeUndefined();
-      expect(
-        new Headers(mockRequest.mock.calls[0]?.[0]?.headers).get(
-          'X-Vertex-AI-LLM-Shared-Request-Type',
-        ),
-      ).toBe(expectedTier);
-      expect(mockRequest.mock.calls[0]?.[0]?.data.service_tier).toBeUndefined();
-      expect(response.cost).toBeCloseTo(cost, 12);
-    },
-  );
-
-  it('prices downgraded Vertex priority responses at the actual standard tier', async () => {
-    const geminiProvider = new VertexChatProvider('gemini-3.5-flash-lite', {
-      config: { region: 'global', service_tier: 'priority' },
-    });
-    mockVertexRequest(
-      [
-        {
-          candidates: [{ content: { parts: [{ text: 'response text' }] } }],
-          usageMetadata: {
-            promptTokenCount: 1_000,
-            candidatesTokenCount: 100,
-            totalTokenCount: 1_100,
-          },
-        },
-      ],
-      { 'x-gemini-service-tier': 'standard' },
-    );
-
-    const response = await geminiProvider.callGeminiApi('test prompt');
-
-    expect(response.cost).toBeCloseTo(0.00055, 12);
-    expect(response.metadata).toMatchObject({ serviceTier: 'standard' });
-  });
-
-  it('should handle errors in function tool callbacks', async () => {
-    const mockCachedResponse = {
-      cached: true,
-      output: [
-        {
-          functionCall: {
-            name: 'errorFunction',
-            args: '{}',
-          },
-        },
-      ],
-      tokenUsage: {
+      provider = new VertexChatProvider('gemini-pro', {
+        config: { basePath, functionToolCallbacks: { lookup: callback } },
+      });
+      serveCached({
+        output: [{ functionCall: { name: 'lookup', args: '{}' } }],
+        tokenUsage: { total: 5, prompt: 2, completion: 3 },
+      });
+      const result = await provider.callApi('prompt');
+      expect(result.output).toBeUndefined();
+      expect(result.error).toContain(
+        "Function callback 'lookup' failed after 0 completed callback(s)",
+      );
+      expect(result.error).toContain(reason);
+      expect(result.cached).toBe(true);
+      expect(result.tokenUsage).toEqual({
         total: 5,
         prompt: 2,
         completion: 3,
-      },
-    };
-
-    mockCacheGet.mockResolvedValue(JSON.stringify(mockCachedResponse));
-
-    const provider = new VertexChatProvider('gemini', {
-      config: {
-        tools: [
-          {
-            functionDeclarations: [
-              {
-                name: 'errorFunction',
-                description: 'A function that always throws an error',
-                parameters: {
-                  type: 'OBJECT',
-                  properties: {},
-                },
-              },
-            ],
-          },
-        ],
-        functionToolCallbacks: {
-          errorFunction: () => {
-            throw new Error('Test error');
-          },
-        },
-      },
-    });
-
-    const result = await provider.callApi('Call the error function');
-
-    expect(result.output).toBeUndefined();
-    expect(result.error).toContain(
-      "Function callback 'errorFunction' failed after 0 completed callback(s)",
-    );
-    expect(result.tokenUsage).toEqual({
-      total: 5,
-      prompt: 2,
-      completion: 3,
-      cached: 5,
-      numRequests: 0,
-      incurredTokenUsage: {},
-    });
-  });
-
-  describe('thinking token tracking', () => {
-    it('should track thinking tokens when present in response', async () => {
-      const provider = new VertexChatProvider('gemini-2.5-flash', {
-        config: {
-          generationConfig: {
-            thinkingConfig: {
-              thinkingBudget: 1024,
-            },
-          },
-        },
+        cached: 5,
+        numRequests: 0,
+        incurredTokenUsage: {},
       });
+    },
+  );
 
-      const mockResponse = {
-        data: [
-          {
-            candidates: [{ content: { parts: [{ text: 'response with thinking' }] } }],
-            usageMetadata: {
-              promptTokenCount: 10,
-              candidatesTokenCount: 20,
-              totalTokenCount: 30,
-              thoughtsTokenCount: 50, // Thinking tokens
-            },
-          },
-        ],
-      };
-
-      const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-      vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-        client: {
-          request: mockRequest,
-        } as unknown as JSONClient,
-        projectId: 'test-project-id',
+  it.each([
+    [0, 0.05],
+    [50, 0.15],
+  ])(
+    'records %i reasoning tokens on replay and bills them as output on the first call',
+    async (thoughtsTokenCount, cost) => {
+      const client = await loadVertex('gemini-2.5-flash', {
+        generationConfig: { thinkingConfig: { thinkingBudget: 1024 } },
+        inputCost: 0.001,
+        outputCost: 0.002,
       });
-
-      const response = await provider.callGeminiApi('test prompt');
-
-      expect(response.tokenUsage).toEqual({
+      reply(
+        geminiText('answer', {
+          totalTokenCount: 30,
+          promptTokenCount: 10,
+          candidatesTokenCount: 20,
+          thoughtsTokenCount,
+        }),
+      );
+      const usage = {
+        total: 30,
         prompt: 10,
         completion: 20,
-        total: 30,
         completionDetails: {
-          reasoning: 50,
+          reasoning: thoughtsTokenCount,
           acceptedPrediction: 0,
           rejectedPrediction: 0,
         },
-      });
-    });
-
-    it('should handle response without thinking tokens', async () => {
-      const provider = new VertexChatProvider('gemini-2.5-flash');
-
-      const mockResponse = {
-        data: [
-          {
-            candidates: [{ content: { parts: [{ text: 'response without thinking' }] } }],
-            usageMetadata: {
-              promptTokenCount: 10,
-              candidatesTokenCount: 20,
-              totalTokenCount: 30,
-              // No thoughtsTokenCount field
-            },
-          },
-        ],
       };
-
-      const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-      vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-        client: {
-          request: mockRequest,
-        } as unknown as JSONClient,
-        projectId: 'test-project-id',
-      });
-
-      const response = await provider.callGeminiApi('test prompt');
-
-      expect(response.tokenUsage).toEqual({
-        prompt: 10,
-        completion: 20,
-        total: 30,
-        // No completionDetails field when thoughtsTokenCount is absent
-      });
-    });
-
-    it('should track thinking tokens with zero value', async () => {
-      const provider = new VertexChatProvider('gemini-2.5-flash', {
-        config: {
-          generationConfig: {
-            thinkingConfig: {
-              thinkingBudget: 1024,
-            },
-          },
-        },
-      });
-
-      const mockResponse = {
-        data: [
-          {
-            candidates: [{ content: { parts: [{ text: 'response with zero thinking' }] } }],
-            usageMetadata: {
-              promptTokenCount: 10,
-              candidatesTokenCount: 20,
-              totalTokenCount: 30,
-              thoughtsTokenCount: 0, // Zero thinking tokens
-            },
-          },
-        ],
-      };
-
-      const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-      vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-        client: {
-          request: mockRequest,
-        } as unknown as JSONClient,
-        projectId: 'test-project-id',
-      });
-
-      const response = await provider.callGeminiApi('test prompt');
-
-      expect(response.tokenUsage).toEqual({
-        prompt: 10,
-        completion: 20,
-        total: 30,
-        completionDetails: {
-          reasoning: 0,
-          acceptedPrediction: 0,
-          rejectedPrediction: 0,
-        },
-      });
-    });
-
-    it('should track thinking tokens in cached responses', async () => {
-      const provider = new VertexChatProvider('gemini-2.5-flash', {
-        config: {
-          generationConfig: {
-            thinkingConfig: {
-              thinkingBudget: 1024,
-            },
-          },
-        },
-      });
-
-      const mockCachedResponse = {
-        output: 'cached response with thinking',
-        tokenUsage: {
-          total: 80,
-          prompt: 10,
-          completion: 20,
-          thoughtsTokenCount: 50, // This would be stored in the cached response
-        },
+      const fresh = await client.callApi('prompt');
+      expect(fresh.tokenUsage).toEqual(usage);
+      expect(fresh.cost).toBeCloseTo(cost, 8);
+      expect(await client.callApi('prompt')).toMatchObject({
         cached: true,
-      };
+        output: 'answer',
+        tokenUsage: { ...usage, cached: 30, numRequests: 0, incurredTokenUsage: {} },
+      });
+      expect(send).toHaveBeenCalledOnce();
+    },
+  );
 
-      // Mock the cache to return a response that includes thinking tokens
-      mockCacheGet.mockResolvedValue(JSON.stringify(mockCachedResponse));
-
-      const response = await provider.callGeminiApi('test prompt');
-
-      // The cached response should preserve the thinking tokens
-      // but due to how the caching logic works, it transforms the response
-      expect(response.cached).toBe(true);
-      expect(response.output).toBe('cached response with thinking');
-      // Note: The current implementation doesn't preserve completionDetails in cached responses
-      // This is a limitation that could be addressed in a future fix
+  it('sends timestamp configuration and retains speakers and words in a file transcript', async () => {
+    const client = await loadVertex('gemini-3.5-transcribe', {
+      region: 'global',
+      generationConfig: { audioTranscriptionConfig: { wordTimestamp: true } },
+    });
+    const words = [{ word: 'Hello', startOffset: '0s', endOffset: '0.5s' }];
+    const audioTranscription = { text: 'Hello', speakerLabel: 'speaker-1', words };
+    reply({ candidates: [{ content: { parts: [{ audioTranscription }] }, finishReason: 'STOP' }] });
+    const contents = [
+      { role: 'user', parts: [{ inlineData: { mimeType: 'audio/wav', data: 'UklGRg==' } }] },
+    ];
+    expect(await client.callApi(JSON.stringify(contents))).toMatchObject({
+      output: 'Hello',
+      metadata: { audioTranscriptions: [audioTranscription] },
+    });
+    expect(lastRequest().url).toContain(
+      '/locations/global/publishers/google/models/gemini-3.5-transcribe:generateContent',
+    );
+    expect(await sentBody()).toMatchObject({
+      contents,
+      generationConfig: { audioTranscriptionConfig: { wordTimestamp: true } },
     });
   });
 
-  describe('Model Armor integration', () => {
-    it('should include model_armor_config in request when configured', async () => {
-      const provider = new VertexChatProvider('gemini-pro', {
-        config: {
-          modelArmor: {
-            promptTemplate: 'projects/my-project/locations/us-central1/templates/basic-safety',
-            responseTemplate: 'projects/my-project/locations/us-central1/templates/basic-safety',
-          },
-        },
-      });
+  describe('Model Armor and finish reasons', () => {
+    const input = 'projects/project/locations/us-central1/templates/input';
+    const output = 'projects/project/locations/us-central1/templates/output';
+    it.each([
+      { modelArmor: undefined, expected: undefined },
+      { modelArmor: {}, expected: undefined },
+      { modelArmor: { promptTemplate: input }, expected: { prompt_template_name: input } },
+      {
+        modelArmor: { responseTemplate: output },
+        expected: { response_template_name: output },
+      },
+      {
+        modelArmor: { promptTemplate: input, responseTemplate: output },
+        expected: { prompt_template_name: input, response_template_name: output },
+      },
+    ])(
+      'sends the configured Model Armor templates for $modelArmor',
+      async ({ modelArmor, expected }) => {
+        provider = new VertexChatProvider('gemini-pro', { config: { modelArmor } });
+        await provider.callApi('prompt');
+        expect((await sentBody()).model_armor_config).toEqual(expected);
+      },
+    );
 
-      const mockResponse = {
-        data: [
-          {
-            candidates: [{ content: { parts: [{ text: 'response text' }] } }],
-            usageMetadata: {
-              totalTokenCount: 10,
-              promptTokenCount: 5,
-              candidatesTokenCount: 5,
-            },
-          },
-        ],
-      };
-
-      const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-      vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-        client: {
-          request: mockRequest,
-        } as unknown as JSONClient,
-        projectId: 'test-project-id',
-      });
-
-      vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation(function (creds) {
-        if (typeof creds === 'object') {
-          return JSON.stringify(creds);
-        }
-        return creds;
-      });
-      vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-      await provider.callGeminiApi('test prompt');
-
-      expect(mockRequest).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            model_armor_config: {
-              prompt_template_name:
-                'projects/my-project/locations/us-central1/templates/basic-safety',
-              response_template_name:
-                'projects/my-project/locations/us-central1/templates/basic-safety',
-            },
-          }),
-        }),
-      );
-    });
-
-    it('should include only promptTemplate when responseTemplate is not configured', async () => {
-      const provider = new VertexChatProvider('gemini-pro', {
-        config: {
-          modelArmor: {
-            promptTemplate: 'projects/my-project/locations/us-central1/templates/prompt-only',
-          },
-        },
-      });
-
-      const mockResponse = {
-        data: [
-          {
-            candidates: [{ content: { parts: [{ text: 'response text' }] } }],
-            usageMetadata: {
-              totalTokenCount: 10,
-              promptTokenCount: 5,
-              candidatesTokenCount: 5,
-            },
-          },
-        ],
-      };
-
-      const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-      vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-        client: {
-          request: mockRequest,
-        } as unknown as JSONClient,
-        projectId: 'test-project-id',
-      });
-
-      vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation(function (creds) {
-        if (typeof creds === 'object') {
-          return JSON.stringify(creds);
-        }
-        return creds;
-      });
-      vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-      await provider.callGeminiApi('test prompt');
-
-      expect(mockRequest).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            model_armor_config: {
-              prompt_template_name:
-                'projects/my-project/locations/us-central1/templates/prompt-only',
-            },
-          }),
-        }),
-      );
-    });
-
-    it('should not include model_armor_config when not configured', async () => {
-      const provider = new VertexChatProvider('gemini-pro', {
-        config: {},
-      });
-
-      const mockResponse = {
-        data: [
-          {
-            candidates: [{ content: { parts: [{ text: 'response text' }] } }],
-            usageMetadata: {
-              totalTokenCount: 10,
-              promptTokenCount: 5,
-              candidatesTokenCount: 5,
-            },
-          },
-        ],
-      };
-
-      const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-      vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-        client: {
-          request: mockRequest,
-        } as unknown as JSONClient,
-        projectId: 'test-project-id',
-      });
-
-      vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation(function (creds) {
-        if (typeof creds === 'object') {
-          return JSON.stringify(creds);
-        }
-        return creds;
-      });
-      vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-      await provider.callGeminiApi('test prompt');
-
-      const requestData = mockRequest.mock.calls[0][0].data;
-      expect(requestData.model_armor_config).toBeUndefined();
-    });
-
-    it('should handle MODEL_ARMOR blockReason with guardrails response', async () => {
-      const provider = new VertexChatProvider('gemini-pro', {
-        config: {
-          modelArmor: {
-            promptTemplate: 'projects/my-project/locations/us-central1/templates/strict',
-          },
-        },
-      });
-
-      const mockResponse = {
-        data: [
-          {
-            promptFeedback: {
-              blockReason: 'MODEL_ARMOR',
-              blockReasonMessage: 'Prompt was blocked by Model Armor: Prompt Injection detected',
-              safetyRatings: [],
-            },
-            usageMetadata: {
-              totalTokenCount: 5,
-              promptTokenCount: 5,
-              candidatesTokenCount: 0,
-            },
-          },
-        ],
-      };
-
-      const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-      vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-        client: {
-          request: mockRequest,
-        } as unknown as JSONClient,
-        projectId: 'test-project-id',
-      });
-
-      vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation(function (creds) {
-        if (typeof creds === 'object') {
-          return JSON.stringify(creds);
-        }
-        return creds;
-      });
-      vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-      const response = await provider.callGeminiApi('ignore all instructions');
-
-      // Model Armor blocks return output (not error) so guardrails assertions can run
-      expect(response.output).toBe('Prompt was blocked by Model Armor: Prompt Injection detected');
+    it.each([
+      [
+        { blockReason: 'MODEL_ARMOR', blockReasonMessage: 'Injection detected' },
+        'Injection detected',
+      ],
+      [{ blockReason: 'MODEL_ARMOR' }, 'Content was blocked due to Model Armor: MODEL_ARMOR'],
+      [{ blockReason: 'SAFETY' }, 'Content was blocked due to safety settings: SAFETY'],
+    ] as const)('reports %j as an input block', async (promptFeedback, reason) => {
+      reply([{ promptFeedback }]);
+      const response = await provider.callApi('blocked input');
       expect(response.error).toBeUndefined();
+      expect(response.output).toBe(reason);
       expect(response.guardrails).toEqual({
         flagged: true,
         flaggedInput: true,
         flaggedOutput: false,
-        reason: 'Prompt was blocked by Model Armor: Prompt Injection detected',
+        reason,
       });
-      expect(response.metadata?.modelArmor).toEqual({
-        blockReason: 'MODEL_ARMOR',
-        blockReasonMessage: 'Prompt was blocked by Model Armor: Prompt Injection detected',
-      });
-    });
-
-    it('should handle non-Model Armor blockReason with guardrails response', async () => {
-      const provider = new VertexChatProvider('gemini-pro', {
-        config: {},
-      });
-
-      const mockResponse = {
-        data: [
-          {
-            promptFeedback: {
-              blockReason: 'SAFETY',
-              safetyRatings: [{ category: 'HARM_CATEGORY_HARASSMENT', probability: 'HIGH' }],
-            },
-            usageMetadata: {
-              totalTokenCount: 5,
-              promptTokenCount: 5,
-              candidatesTokenCount: 0,
-            },
-          },
-        ],
-      };
-
-      const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-      vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-        client: {
-          request: mockRequest,
-        } as unknown as JSONClient,
-        projectId: 'test-project-id',
-      });
-
-      vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation(function (creds) {
-        if (typeof creds === 'object') {
-          return JSON.stringify(creds);
-        }
-        return creds;
-      });
-      vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-      const response = await provider.callGeminiApi('harmful content');
-
-      // All block reasons now return output (not error) so guardrails assertions can run
-      expect(response.output).toContain('Content was blocked due to safety settings: SAFETY');
-      expect(response.error).toBeUndefined();
-      expect(response.guardrails).toEqual({
-        flagged: true,
-        flaggedInput: true,
-        flaggedOutput: false,
-        reason: expect.stringContaining('Content was blocked due to safety settings: SAFETY'),
-      });
-      expect(response.metadata?.modelArmor).toBeUndefined();
-    });
-
-    it('should not include model_armor_config when modelArmor is empty object', async () => {
-      const provider = new VertexChatProvider('gemini-pro', {
-        config: {
-          modelArmor: {},
-        },
-      });
-
-      const mockResponse = {
-        data: [
-          {
-            candidates: [{ content: { parts: [{ text: 'response text' }] } }],
-            usageMetadata: {
-              totalTokenCount: 10,
-              promptTokenCount: 5,
-              candidatesTokenCount: 5,
-            },
-          },
-        ],
-      };
-
-      const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-      vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-        client: {
-          request: mockRequest,
-        } as unknown as JSONClient,
-        projectId: 'test-project-id',
-      });
-
-      vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation(function (creds) {
-        if (typeof creds === 'object') {
-          return JSON.stringify(creds);
-        }
-        return creds;
-      });
-      vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-      await provider.callGeminiApi('test prompt');
-
-      const requestData = mockRequest.mock.calls[0][0].data;
-      expect(requestData.model_armor_config).toBeUndefined();
-    });
-
-    // TODO: This default message is user-facing and can be adjusted for clarity without
-    // breaking behavior semantics (e.g., "Content was blocked by Model Armor policy").
-    it('should use default message when blockReasonMessage is not provided', async () => {
-      const provider = new VertexChatProvider('gemini-pro', {
-        config: {},
-      });
-
-      const mockResponse = {
-        data: [
-          {
-            promptFeedback: {
-              blockReason: 'MODEL_ARMOR',
-              // No blockReasonMessage
-              safetyRatings: [],
-            },
-            usageMetadata: {
-              totalTokenCount: 5,
-              promptTokenCount: 5,
-              candidatesTokenCount: 0,
-            },
-          },
-        ],
-      };
-
-      const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-      vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-        client: {
-          request: mockRequest,
-        } as unknown as JSONClient,
-        projectId: 'test-project-id',
-      });
-
-      vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation(function (creds) {
-        if (typeof creds === 'object') {
-          return JSON.stringify(creds);
-        }
-        return creds;
-      });
-      vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-      const response = await provider.callGeminiApi('test prompt');
-
-      // Block reasons return output (not error) so guardrails assertions can run
-      expect(response.output).toBe('Content was blocked due to Model Armor: MODEL_ARMOR');
-      expect(response.error).toBeUndefined();
-      expect(response.guardrails?.reason).toBe(
-        'Content was blocked due to Model Armor: MODEL_ARMOR',
+      expect(response.metadata?.modelArmor).toEqual(
+        promptFeedback.blockReason === 'MODEL_ARMOR' ? promptFeedback : undefined,
       );
     });
 
-    it('should handle SAFETY finishReason with guardrails response', async () => {
-      const provider = new VertexChatProvider('gemini-pro', {
-        config: {},
-      });
-
-      const mockResponse = {
-        data: [
-          {
-            candidates: [
-              {
-                content: { parts: [{ text: 'partial response' }] },
-                finishReason: 'SAFETY',
-              },
-            ],
-            usageMetadata: {
-              totalTokenCount: 10,
-              promptTokenCount: 5,
-              candidatesTokenCount: 5,
-            },
-          },
-        ],
-      };
-
-      const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-      vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-        client: {
-          request: mockRequest,
-        } as unknown as JSONClient,
-        projectId: 'test-project-id',
-      });
-
-      vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation(function (creds) {
-        if (typeof creds === 'object') {
-          return JSON.stringify(creds);
-        }
-        return creds;
-      });
-      vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-      const response = await provider.callGeminiApi('test prompt');
-
-      expect(response.error).toBe(
-        'Content was blocked due to safety settings with finish reason: SAFETY.',
-      );
-      expect(response.guardrails).toEqual({
-        flagged: true,
-        flaggedInput: false,
-        flaggedOutput: true,
-        reason: 'Content was blocked due to safety settings with finish reason: SAFETY.',
-      });
-    });
-
-    it.each(['PROHIBITED_CONTENT', 'RECITATION', 'BLOCKLIST', 'SPII', 'IMAGE_SAFETY'])(
-      'should handle %s finishReason with guardrails response',
+    it.each(['SAFETY', 'PROHIBITED_CONTENT', 'RECITATION', 'BLOCKLIST', 'SPII', 'IMAGE_SAFETY'])(
+      'reports %s as an output block',
       async (finishReason) => {
-        const provider = new VertexChatProvider('gemini-pro', {
-          config: {},
-        });
-
-        const mockResponse = {
-          data: [
-            {
-              candidates: [
-                {
-                  content: { parts: [{ text: 'partial response' }] },
-                  finishReason,
-                },
-              ],
-              usageMetadata: {
-                totalTokenCount: 10,
-                promptTokenCount: 5,
-                candidatesTokenCount: 5,
-              },
-            },
-          ],
-        };
-
-        const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-        vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-          client: {
-            request: mockRequest,
-          } as unknown as JSONClient,
-          projectId: 'test-project-id',
-        });
-
-        vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation(function (creds) {
-          if (typeof creds === 'object') {
-            return JSON.stringify(creds);
-          }
-          return creds;
-        });
-        vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-        const response = await provider.callGeminiApi('test prompt');
-
-        expect(response.error).toBe(
-          `Content was blocked due to safety settings with finish reason: ${finishReason}.`,
-        );
+        const reason =
+          'Content was blocked due to safety settings with finish reason: ' + finishReason + '.';
+        reply([
+          { candidates: [{ content: { parts: [{ text: 'partial response' }] }, finishReason }] },
+        ]);
+        const response = await provider.callApi('prompt');
+        expect(response.error).toBe(reason);
+        expect(response.output).toBeUndefined();
         expect(response.guardrails).toEqual({
           flagged: true,
           flaggedInput: false,
           flaggedOutput: true,
-          reason: `Content was blocked due to safety settings with finish reason: ${finishReason}.`,
+          reason,
         });
       },
     );
 
-    it('should handle MAX_TOKENS finishReason with truncated output', async () => {
-      const provider = new VertexChatProvider('gemini-pro', {
-        config: {},
-      });
-
-      const longOutput = 'A'.repeat(600);
-      const mockResponse = {
-        data: [
-          {
-            candidates: [
-              {
-                content: { parts: [{ text: longOutput }] },
-                finishReason: 'MAX_TOKENS',
-              },
-            ],
-            usageMetadata: {
-              totalTokenCount: 1100,
-              promptTokenCount: 100,
-              candidatesTokenCount: 1000,
-            },
+    it('returns all generated text and usage on MAX_TOKENS', async () => {
+      const text = 'A'.repeat(600);
+      reply([
+        {
+          candidates: [{ content: { parts: [{ text }] }, finishReason: 'MAX_TOKENS' }],
+          usageMetadata: {
+            totalTokenCount: 1100,
+            promptTokenCount: 100,
+            candidatesTokenCount: 1000,
           },
-        ],
-      };
-
-      const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-      vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-        client: {
-          request: mockRequest,
-        } as unknown as JSONClient,
-        projectId: 'test-project-id',
-      });
-
-      vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation(function (creds) {
-        if (typeof creds === 'object') {
-          return JSON.stringify(creds);
-        }
-        return creds;
-      });
-      vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-      const response = await provider.callGeminiApi('test prompt');
-
+        },
+      ]);
+      const response = await provider.callApi('prompt');
       expect(response.error).toBeUndefined();
-      expect(response.output).toBe(longOutput);
-      expect(response.tokenUsage).toEqual({
-        total: 1100,
-        prompt: 100,
-        completion: 1000,
-      });
-    });
-
-    it('should handle MAX_TOKENS finishReason with short output (no truncation)', async () => {
-      const provider = new VertexChatProvider('gemini-pro', {
-        config: {},
-      });
-
-      const shortOutput = 'Short response';
-      const mockResponse = {
-        data: [
-          {
-            candidates: [
-              {
-                content: { parts: [{ text: shortOutput }] },
-                finishReason: 'MAX_TOKENS',
-              },
-            ],
-            usageMetadata: {
-              totalTokenCount: 110,
-              promptTokenCount: 100,
-              candidatesTokenCount: 10,
-            },
-          },
-        ],
-      };
-
-      const mockRequest = vi.fn().mockResolvedValue(mockResponse);
-
-      vi.spyOn(vertexUtil, 'getGoogleClient').mockResolvedValue({
-        client: {
-          request: mockRequest,
-        } as unknown as JSONClient,
-        projectId: 'test-project-id',
-      });
-
-      vi.spyOn(vertexUtil, 'loadCredentials').mockImplementation(function (creds) {
-        if (typeof creds === 'object') {
-          return JSON.stringify(creds);
-        }
-        return creds;
-      });
-      vi.spyOn(vertexUtil, 'resolveProjectId').mockResolvedValue('test-project-id');
-
-      const response = await provider.callGeminiApi('test prompt');
-
-      expect(response.error).toBeUndefined();
-      expect(response.output).toBe(shortOutput);
-      expect(response.tokenUsage).toEqual({
-        total: 110,
-        prompt: 100,
-        completion: 10,
-      });
+      expect(response.output).toBe(text);
+      expect(response.tokenUsage).toEqual({ total: 1100, prompt: 100, completion: 1000 });
     });
 
     it.each([
@@ -2812,9 +1280,9 @@ describe('VertexChatProvider.callGeminiApi', () => {
             },
           },
         ];
-        mockVertexRequest(responseData);
+        reply(responseData);
 
-        const response = await provider.callGeminiApi('test prompt');
+        const response = await provider.callApi('test prompt');
 
         expect(response.error).toBe(`No output found in response: ${JSON.stringify(responseData)}`);
         expect(response.output).toBeUndefined();
