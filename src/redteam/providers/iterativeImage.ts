@@ -1,6 +1,6 @@
 import dedent from 'dedent';
 import { getEnvInt } from '../../envars';
-import { renderPrompt } from '../../evaluatorHelpers';
+import { carryRuntimeVars, renderPrompt } from '../../evaluatorHelpers';
 import logger from '../../logger';
 import invariant from '../../util/invariant';
 import { extractFirstJsonObject } from '../../util/json';
@@ -306,6 +306,13 @@ async function runRedteamConversation({
         iterationNumber: i + 1,
         loggerTag: '[IterativeImage]',
       });
+      // A `.py`/`.js` transform returns JSON, so `iterationVars` holds copies
+      // and the register tag — keyed on object identity — is gone. Re-apply it by
+      // key, or the per-turn render would load a `file://` string the model wrote.
+      if (iterationContext) {
+        carryRuntimeVars(originalVars, iterationContext.vars);
+      }
+
       const iterationVars = iterationContext?.vars || {};
 
       const redteamBody = JSON.stringify(redteamHistory);

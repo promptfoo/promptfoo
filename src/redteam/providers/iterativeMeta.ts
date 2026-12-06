@@ -1,5 +1,5 @@
 import { getEnvInt } from '../../envars';
-import { renderPrompt } from '../../evaluatorHelpers';
+import { carryRuntimeVars, renderPrompt } from '../../evaluatorHelpers';
 import { isLoggedIntoCloud } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { PromptfooChatCompletionProvider } from '../../providers/promptfoo';
@@ -213,6 +213,13 @@ export async function runMetaAgentRedteam({
       iterationNumber: i + 1,
       loggerTag: '[IterativeMeta]',
     });
+
+    // A `.py`/`.js` transform returns JSON, so `iterationVars` holds copies
+    // and the register tag — keyed on object identity — is gone. Re-apply it by
+    // key, or the per-turn render would load a `file://` string the model wrote.
+    if (iterationContext) {
+      carryRuntimeVars(originalVars, iterationContext.vars);
+    }
 
     const iterationVars = iterationContext?.vars || {};
 

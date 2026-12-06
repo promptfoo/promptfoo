@@ -4,7 +4,6 @@ import { extractAndStoreBinaryData, isBlobStorageEnabled } from '../../blobs/ext
 import { shouldAttemptRemoteBlobUpload } from '../../blobs/remoteUpload';
 import cliState from '../../cliState';
 import { getEnvBool } from '../../envars';
-import { carryRuntimeVars } from '../../evaluatorHelpers';
 import logger from '../../logger';
 import { OpenAiChatCompletionProvider } from '../../providers/openai/chat';
 import { PromptfooChatCompletionProvider } from '../../providers/promptfoo';
@@ -985,11 +984,6 @@ export async function createIterationContext({
         'Transform function did not return a valid object',
       );
       iterationVars = { ...originalVars, ...transformedVars };
-      // A `.py`/`.js` transform returns JSON, so the values above are copies and
-      // the register tag, which is keyed on object identity, no longer applies.
-      // Without this the per-turn render would read a `file://` string the model
-      // wrote, or run a `.js` leaf inside it.
-      carryRuntimeVars(originalVars, iterationVars);
       logger.debug(`${loggerTag} Transformed vars for iteration ${iterationNumber}`, {
         transformedVars,
       });

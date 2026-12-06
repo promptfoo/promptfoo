@@ -431,8 +431,11 @@ export function markRuntimeVar<T extends VarValue>(value: T): T {
  */
 export function carryRuntimeVars(
   from: Record<string, VarValue>,
-  to: Record<string, VarValue>,
+  to: Record<string, VarValue> | undefined,
 ): void {
+  if (!to) {
+    return;
+  }
   for (const key of Object.keys(from)) {
     if (isRuntimeVar(from[key]) && Object.prototype.hasOwnProperty.call(to, key)) {
       markRuntimeVar(to[key]);
