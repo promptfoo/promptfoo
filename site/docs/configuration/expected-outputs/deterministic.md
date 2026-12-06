@@ -651,6 +651,8 @@ The `tool-call-f1` assertion computes the [F1 score](https://en.wikipedia.org/wi
 
 This assertion supports OpenAI Chat Completions tool calls, OpenAI Responses `function_call` items, Anthropic tool-use blocks, and Google/Vertex function calls. It accepts supported objects and arrays directly or as JSON strings, including newline-separated JSON calls mixed with text.
 
+Simple array entries such as `[{"name":"get_weather"}]` are also supported. A name alone does not identify a call when the entry declares an unrelated type, such as `response_metadata` or `function_call_output`.
+
 In mixed text, JSON calls must start and end on their own lines and may span multiple lines. Inline JSON examples and Markdown code fences are ignored. Complete calls after an unfinished JSON fragment can still be scored.
 
 Complete calls inside malformed JSON blocks can also be recovered. If malformed output exceeds limits on parsing work or unmatched JSON delimiters, the assertion fails with an explanation instead of reporting a partial F1 score. This failure also applies to `not-tool-call-f1`.

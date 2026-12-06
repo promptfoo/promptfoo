@@ -187,6 +187,34 @@ describe('handleToolCallF1', () => {
       expect(result.score).toBe(0);
     });
 
+    it.each(['response_metadata', 'function_call_output', 'tool_result', 'message'])(
+      'should ignore named %s items in arrays',
+      (type) => {
+        const output = [{ type, name: 'get_weather' }];
+
+        for (const value of [output, JSON.stringify(output)]) {
+          const result = handleToolCallF1(createParams(value, ['get_weather']));
+
+          expect(result.pass).toBe(false);
+          expect(result.score).toBe(0);
+        }
+      },
+    );
+
+    it('should not credit named metadata alongside a Responses tool call', () => {
+      const output = [
+        createWeatherFunctionCall(),
+        { type: 'response_metadata', name: 'book_flight' },
+      ];
+
+      for (const value of [output, JSON.stringify(output)]) {
+        const result = handleToolCallF1(createParams(value, ['get_weather', 'book_flight']));
+
+        expect(result.pass).toBe(false);
+        expect(result.score).toBeCloseTo(2 / 3);
+      }
+    });
+
     it('should handle direct array of tool calls', () => {
       const output = [
         { function: { name: 'get_weather', arguments: '{}' } },
