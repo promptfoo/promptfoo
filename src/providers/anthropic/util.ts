@@ -821,23 +821,37 @@ function readConversation(prompt: string) {
     if (!turn?.role) {
       return Boolean(turn?.thinking);
     }
+    if (!conversationRoles.has(turn.role)) {
+      return false;
+    }
+    if ('tool_call_id' in turn || Array.isArray(turn.tool_calls)) {
+      return true;
+    }
     return (
-      conversationRoles.has(turn.role) &&
-      ('content' in turn || 'tool_calls' in turn || 'tool_call_id' in turn)
+      typeof turn.content === 'string' ||
+      (Array.isArray(turn.content) &&
+        turn.content.every((block: { type?: unknown } | null) => typeof block?.type === 'string'))
     );
   });
   return valid ? value : undefined;
 }
 
-export function parseMessages(
-  messages: string,
-  options?: { strictYaml: boolean },
-): {
-  system?: Anthropic.TextBlockParam[];
+type ParsedMessages<System = Anthropic.TextBlockParam[]> = {
+  system?: System;
   extractedMessages: Anthropic.MessageParam[];
   thinking?: Anthropic.ThinkingConfigParam;
   error?: string;
-} {
+};
+
+export function parseMessages(messages: string, options?: { strictYaml: boolean }): ParsedMessages;
+export function parseMessages(
+  messages: string,
+  options: { preserveSystemText: boolean },
+): ParsedMessages<string | Anthropic.TextBlockParam[]>;
+export function parseMessages(
+  messages: string,
+  options?: { strictYaml?: boolean; preserveSystemText?: boolean },
+): ParsedMessages<string | Anthropic.TextBlockParam[]> {
   let parsed;
   try {
     parsed = readConversation(messages);
@@ -848,10 +862,15 @@ export function parseMessages(
   }
   if (parsed) {
     const extractedMessages: Anthropic.MessageParam[] = [];
-    const systemMessages = parsed.filter(
-      (msg) => msg.role === 'system' || msg.role === 'developer',
-    );
-    for (const msg of parsed.filter((item) => item.role && !systemMessages.includes(item))) {
+    const systemMessages: (string | Anthropic.TextBlockParam[])[] = [];
+    for (const msg of parsed) {
+      if (!msg.role) {
+        continue;
+      }
+      if (msg.role === 'system' || msg.role === 'developer') {
+        systemMessages.push(msg.content);
+        continue;
+      }
       if (msg.role === 'tool' || msg.tool_call_id != null) {
         if (typeof msg.tool_call_id !== 'string' || !msg.tool_call_id) {
           throw new Error('Tool result requires a tool_call_id');
@@ -901,13 +920,17 @@ export function parseMessages(
       }
       extractedMessages.push({ role: msg.role, content });
     }
+    let system: string | Anthropic.TextBlockParam[] | undefined;
+    if (systemMessages.length === 1 && options?.preserveSystemText) {
+      system = systemMessages[0];
+    } else if (systemMessages.length) {
+      system = systemMessages.flatMap((content) =>
+        Array.isArray(content) ? content : [{ type: 'text' as const, text: content }],
+      );
+    }
     return {
       extractedMessages,
-      system: systemMessages.length
-        ? systemMessages.flatMap((msg) =>
-            Array.isArray(msg.content) ? msg.content : [{ type: 'text', text: msg.content }],
-          )
-        : undefined,
+      system,
       thinking: parsed.find((msg) => msg.thinking)?.thinking,
     };
   }

@@ -1048,6 +1048,8 @@ describe('Anthropic utilities', () => {
       '[]',
       '[{"role":"reviewer","name":"Sam"}]',
       '[{"role":"user","name":"Sam"}]',
+      '[{"role":"user","content":42}]',
+      '[{"role":"user","content":[1,2,3]}]',
       '[{"role":"user","content":"sample"}, {"score":2}]',
     ])('preserves a literal prompt as one user message: %j', (prompt) => {
       expect(parseMessages(prompt)).toEqual({
