@@ -132,11 +132,13 @@ it('reads a templated URL in the existing CDP context and closes only its new ta
     fetch.mockRestore();
     document.body.replaceChildren();
   });
+  const html = '<main><h1>Results</h1><ul><li>A</li><li>B</li></ul></main>';
   const tab = {
     ...page,
     goto: vi.fn(() => {
-      document.body.innerHTML = '<main><h1>Results</h1><li>A</li><li>B</li></main>';
+      document.body.innerHTML = html;
     }),
+    content: () => document.body.innerHTML,
     $eval: (selector: string, fn: (element: Element) => unknown) =>
       fn(document.querySelector(selector)!),
     evaluate: (fn: (script: string) => unknown, script: string) => fn(script),
@@ -154,10 +156,21 @@ it('reads a templated URL in the existing CDP context and closes only its new ta
         args: { script: 'return document.querySelectorAll("li").length' },
       },
     ],
-    { connectOptions: { debuggingPort: 9333 }, transformResponse: 'extracted' },
+    {
+      connectOptions: { debuggingPort: 9333 },
+      transformResponse: (extracted: Record<string, unknown>, finalHtml: string) => ({
+        output: extracted,
+        metadata: { html: finalHtml },
+        tokenUsage: { total: 7, prompt: 3, completion: 4 },
+      }),
+    },
   );
 
-  expect(await target.callApi('books')).toEqual({ output: { heading: 'Results', count: 2 } });
+  expect(await target.callApi('books')).toEqual({
+    output: { heading: 'Results', count: 2 },
+    metadata: { html },
+    tokenUsage: { total: 7, prompt: 3, completion: 4 },
+  });
   expect(chromium.connectOverCDP).toHaveBeenCalledWith('http://localhost:9333');
   expect(tab.goto).toHaveBeenCalledWith('https://search.example/books');
   expect(caller.newContext).not.toHaveBeenCalled();
