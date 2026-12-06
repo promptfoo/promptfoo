@@ -54,7 +54,7 @@ async function run({ testSuite, config }: Awaited<ReturnType<typeof resolve>>) {
 const basic = { providers: ['echo'], prompts: ['Hello'] };
 
 beforeEach(() => {
-  directory = createTempDir();
+  directory = fs.realpathSync(createTempDir());
   restoreEnv = mockProcessEnv();
 });
 afterEach(() => {
