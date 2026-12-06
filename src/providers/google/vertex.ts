@@ -602,10 +602,13 @@ export class VertexChatProvider extends GoogleGenericProvider {
 
     const useCache = isCacheEnabled() && !shouldBustProviderCache(context);
     const cache = useCache ? await getCache() : undefined;
+    // The cached response carries its computed cost, so custom pricing is part of its identity.
+    const { cost, inputCost, outputCost } = effectiveConfig;
+    const hasCustomPricing = cost != null || inputCost != null || outputCost != null;
     const cacheKey = cache
       ? getVertexBodyCacheKey(
           `vertex:claude:${this.modelName}:showThinking=${showThinking}`,
-          body,
+          hasCustomPricing ? { body, pricing: { cost, inputCost, outputCost } } : body,
           apiHost,
         )
       : undefined;

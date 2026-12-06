@@ -4081,6 +4081,31 @@ describe('VertexChatProvider.callClaudeApi', () => {
       expect(result.cost).toBeCloseTo(0.0012, 10);
     });
 
+    it('does not replay a cached cost across prompt pricing overrides', async () => {
+      const cachedResponses = new Map<string, string>();
+      mockCacheGet.mockImplementation(async (key: string) => cachedResponses.get(key) ?? null);
+      mockCacheSet.mockImplementation(async (key: string, value: string) => {
+        cachedResponses.set(key, value);
+      });
+      const cheap = { inputCost: 0.000001, outputCost: 0.000001 };
+      const pricey = { inputCost: 0.000002, outputCost: 0.000002 };
+
+      const first = callClaude('claude-sonnet-4-6', {}, cheap);
+      const firstResult = await first.response;
+      const second = callClaude('claude-sonnet-4-6', {}, pricey);
+      const secondResult = await second.response;
+      const replay = callClaude('claude-sonnet-4-6', {}, cheap);
+      const replayResult = await replay.response;
+
+      // 1000 input and 100 output tokens at each rate.
+      expect(firstResult.cost).toBeCloseTo(0.0011, 10);
+      expect(second.request).toHaveBeenCalledTimes(1);
+      expect(secondResult.cost).toBeCloseTo(0.0022, 10);
+      expect(replay.request).not.toHaveBeenCalled();
+      expect(replayResult).toMatchObject({ cached: true });
+      expect(replayResult.cost).toBeCloseTo(0.0011, 10);
+    });
+
     it.each([
       { name: 'top-level', config: { stopSequences: ['A'] }, expected: ['A'] },
       { name: 'snake_case', config: { stop_sequences: ['B'] }, expected: ['B'] },
