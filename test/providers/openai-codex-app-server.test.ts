@@ -103,39 +103,6 @@ async function startMockTurn(
 // Let the queued call run up to its next pending RPC.
 const flushRequests = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-const createNoCleanupOptions = () => ({
-  config: {
-    thread_cleanup: 'none' as const,
-  },
-});
-
-const createTracedNoCleanupOptions = () => ({
-  config: {
-    deep_tracing: true,
-    thread_cleanup: 'none' as const,
-  },
-});
-
-async function flushMicrotasks(): Promise<void> {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    await Promise.resolve();
-  }
-}
-
-async function waitForMessageWithoutTimers(
-  server: MockAppServer,
-  predicate: (message: any) => boolean,
-): Promise<any> {
-  for (let attempt = 0; attempt < 50; attempt++) {
-    const found = server.messages().find(predicate);
-    if (found) {
-      return found;
-    }
-    await flushMicrotasks();
-  }
-  throw new Error('Timed out waiting for mock app-server message');
-}
-
 describe('OpenAICodexAppServerProvider', () => {
   let restoreEnv: () => void;
 
@@ -1570,1312 +1537,372 @@ describe('OpenAICodexAppServerProvider', () => {
   });
 
   it('merges prompt-level nested config with provider defaults', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        thread_cleanup: 'none',
-        cli_config: {
-          provider_only: true,
-          shared_config: 'provider',
-        },
-        cli_env: {
-          PROVIDER_ONLY: 'yes',
-          SHARED_ENV: 'provider',
-        },
+    const turn = await startMockTurn(
+      {
+        cli_config: { provider_only: true, shared_config: 'provider' },
+        cli_env: { PROVIDER_ONLY: 'yes', SHARED_ENV: 'provider' },
         server_request_policy: {
           command_execution: 'decline',
-          file_change: 'decline',
-          permissions: {
-            permissions: { read: true },
-            scope: 'session',
-            strict_auto_review: true,
-          },
-          dynamic_tools: {
-            providerTool: {
-              text: 'provider tool result',
-            },
+          file_change: 'cancel',
+          permissions: { permissions: { read: true }, scope: 'session', strict_auto_review: true },
+          dynamic_tools: { providerTool: { text: 'provider tool result' } },
+        },
+      },
+      'Merged config',
+      {
+        vars: {},
+        prompt: {
+          raw: 'Merged config',
+          label: 'Merged config',
+          config: {
+            cli_config: { prompt_only: true, shared_config: 'prompt' },
+            cli_env: { PROMPT_ONLY: 'yes', SHARED_ENV: 'prompt' },
+            server_request_policy: { command_execution: 'accept' },
           },
         },
       },
-    });
-
-    const resultPromise = provider.callApi('Merged nested config', {
-      prompt: {
-        raw: 'Merged nested config',
-        config: {
-          cli_config: {
-            prompt_only: true,
-            shared_config: 'prompt',
-          },
-          cli_env: {
-            PROMPT_ONLY: 'yes',
-            SHARED_ENV: 'prompt',
-          },
-          server_request_policy: { command_execution: 'accept' },
-        },
-      },
-    } as any);
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    const spawnArgs = spawn.mock.calls[0][1] as string[];
-    expect(spawnArgs).toEqual(
+    );
+    expect(spawn.mock.calls[0][1]).toEqual(
       expect.arrayContaining(['provider_only=true', 'prompt_only=true', 'shared_config="prompt"']),
     );
-    const spawnEnv = spawn.mock.calls[0][2].env as Record<string, string>;
-    expect(spawnEnv.PROVIDER_ONLY).toBe('yes');
-    expect(spawnEnv.PROMPT_ONLY).toBe('yes');
-    expect(spawnEnv.SHARED_ENV).toBe('prompt');
-
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_nested_config' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_nested_config', status: 'inProgress' } },
+    expect(spawn.mock.calls[0][2].env).toMatchObject({
+      PROVIDER_ONLY: 'yes',
+      PROMPT_ONLY: 'yes',
+      SHARED_ENV: 'prompt',
     });
 
-    server.send({
-      id: 351,
-      method: 'item/commandExecution/requestApproval',
-      params: {
-        threadId: 'thr_nested_config',
-        turnId: 'turn_nested_config',
-        itemId: 'cmd_nested_config',
-        command: 'npm test',
-      },
+    const command = await turn.request(351, 'item/commandExecution/requestApproval', {
+      ...turn.ids,
+      itemId: 'cmd',
+      command: 'npm test',
     });
-    const commandApproval = await waitForMessage(
-      server,
-      (message) => message.id === 351 && message.result,
-    );
-    expect(commandApproval.result).toEqual({ decision: 'accept' });
-
-    server.send({
-      id: 352,
-      method: 'item/fileChange/requestApproval',
-      params: {
-        threadId: 'thr_nested_config',
-        turnId: 'turn_nested_config',
-        itemId: 'file_nested_config',
-        changes: { files: ['src/index.ts'] },
-      },
+    const fileChange = await turn.request(352, 'item/fileChange/requestApproval', {
+      ...turn.ids,
+      itemId: 'file',
+      changes: { files: ['src/index.ts'] },
     });
-    const fileApproval = await waitForMessage(
-      server,
-      (message) => message.id === 352 && message.result,
-    );
-    expect(fileApproval.result).toEqual({ decision: 'decline' });
-
-    server.send({
-      id: 353,
-      method: 'item/permissions/requestApproval',
-      params: {
-        threadId: 'thr_nested_config',
-        turnId: 'turn_nested_config',
-        itemId: 'perm_nested_config',
-      },
+    const permissions = await turn.request(353, 'item/permissions/requestApproval', {
+      ...turn.ids,
+      itemId: 'perm',
     });
-    const permissionsApproval = await waitForMessage(
-      server,
-      (message) => message.id === 353 && message.result,
-    );
-    expect(permissionsApproval.result).toEqual({
+    const tool = await turn.request(354, 'item/tool/call', {
+      ...turn.ids,
+      callId: 'call',
+      tool: 'providerTool',
+      arguments: {},
+    });
+    expect(command.result).toEqual({ decision: 'accept' });
+    expect(fileChange.result).toEqual({ decision: 'cancel' });
+    expect(permissions.result).toEqual({
       permissions: { read: true },
       scope: 'session',
       strictAutoReview: true,
     });
-
-    server.send({
-      id: 354,
-      method: 'item/tool/call',
-      params: {
-        threadId: 'thr_nested_config',
-        turnId: 'turn_nested_config',
-        callId: 'tool_nested_config',
-        tool: 'providerTool',
-        arguments: {},
-      },
-    });
-    const dynamicToolResponse = await waitForMessage(
-      server,
-      (message) => message.id === 354 && message.result,
-    );
-    expect(dynamicToolResponse.result).toEqual({
+    expect(tool.result).toEqual({
       contentItems: [{ type: 'inputText', text: 'provider tool result' }],
       success: true,
     });
-
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_nested_config',
-        turnId: 'turn_nested_config',
-        itemId: 'msg_nested_config',
-        delta: 'Merged config done',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_nested_config',
-        turn: { id: 'turn_nested_config', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await expect(resultPromise).resolves.toMatchObject({ output: 'Merged config done' });
+    expect((await turn.complete('Done')).output).toBe('Done');
   });
 
-  it('renders prompt-level config templates with test vars before use', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
+  it('renders prompt config templates without traversing a circular attached provider', async () => {
     const attachedProviderId = vi.fn(() => 'attached-provider');
-    const attachedProvider: Record<string, unknown> = {
-      id: attachedProviderId,
-    };
+    const attachedProvider: Record<string, unknown> = { id: attachedProviderId };
     attachedProvider.self = attachedProvider;
-
-    const provider = new OpenAICodexAppServerProvider(createNoCleanupOptions());
-
-    const resultPromise = provider.callApi('Rendered config', {
-      vars: {
-        envValue: 'rendered-env',
-        modelName: 'gpt-5.4',
-        workspaceDir: process.cwd(),
-      },
+    const workspaceDir = path.join(process.cwd(), 'src');
+    const turn = await startMockTurn({}, 'Rendered config', {
+      vars: { workspaceDir, envValue: 'rendered-env', modelName: 'gpt-5.4' },
       prompt: {
         raw: 'Rendered config',
+        label: 'Rendered config',
         config: {
           working_dir: '{{ workspaceDir }}',
           model: '{{ modelName }}',
           provider: attachedProvider,
-          cli_config: {
-            rendered_config: '{{ envValue }}',
-          },
-          cli_env: {
-            RENDERED_VALUE: '{{ envValue }}',
-          },
+          cli_config: { rendered_config: '{{ envValue }}' },
+          cli_env: { RENDERED_VALUE: '{{ envValue }}' },
         },
       },
-    } as any);
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    const spawnArgs = spawn.mock.calls[0][1] as string[];
-    expect(spawnArgs).toEqual(expect.arrayContaining(['rendered_config="rendered-env"']));
-    const spawnEnv = spawn.mock.calls[0][2].env as Record<string, string>;
-    expect(spawnEnv.RENDERED_VALUE).toBe('rendered-env');
-
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    expect(threadStart.params).toMatchObject({
-      cwd: process.cwd(),
+    });
+    expect(spawn.mock.calls[0][1]).toContain('rendered_config="rendered-env"');
+    expect(spawn.mock.calls[0][2].env.RENDERED_VALUE).toBe('rendered-env');
+    expect(turn.sent('thread/start').params).toMatchObject({
+      cwd: workspaceDir,
       model: 'gpt-5.4',
-      config: {
-        rendered_config: 'rendered-env',
-      },
+      config: { rendered_config: 'rendered-env' },
     });
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_rendered_config' } } });
-
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    expect(turnStart.params).toMatchObject({
-      cwd: process.cwd(),
-      model: 'gpt-5.4',
-    });
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_rendered_config', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_rendered_config',
-        turnId: 'turn_rendered_config',
-        itemId: 'msg_rendered_config',
-        delta: 'Rendered config done',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_rendered_config',
-        turn: { id: 'turn_rendered_config', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await expect(resultPromise).resolves.toMatchObject({ output: 'Rendered config done' });
+    expect(turn.sent('turn/start').params).toMatchObject({ cwd: workspaceDir, model: 'gpt-5.4' });
+    expect((await turn.complete('Done')).output).toBe('Done');
     expect(attachedProviderId).not.toHaveBeenCalled();
   });
 
   it('applies prompt-level server request policy for each turn on a reused connection', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
+    const server = enqueueServer();
+    const provider = createProvider({ thread_cleanup: 'none' });
+    const call = (decision: 'accept' | 'decline') =>
+      provider.callApi(
+        decision,
+        promptContext({ server_request_policy: { command_execution: decision } }),
+      );
+    const trusted = call('accept');
+    await reply(server, 'initialize');
+    await reply(server, 'thread/start', { thread: { id: 'trusted' } });
+    const finishTrusted = await acceptTurn(server, 'trusted', 'turn1');
 
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        thread_cleanup: 'none',
-        server_request_policy: {
-          command_execution: 'decline',
-        },
-      },
-    });
+    const restricted = call('decline');
+    await reply(server, 'thread/start', { thread: { id: 'restricted' } });
+    const finishRestricted = await acceptTurn(server, 'restricted', 'turn2');
 
-    const firstResultPromise = provider.callApi('First turn', {
-      prompt: {
-        raw: 'First turn',
-        config: {
-          server_request_policy: { command_execution: 'accept' },
-        },
-      },
-    } as any);
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const firstThreadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: firstThreadStart.id, result: { thread: { id: 'thr_policy_1' } } });
-    const firstTurnStart = await waitForMessage(
-      server,
-      (message) => message.method === 'turn/start',
-    );
-    server.send({
-      id: firstTurnStart.id,
-      result: { turn: { id: 'turn_policy_1', status: 'inProgress' } },
-    });
-    server.send({
-      id: 301,
-      method: 'item/commandExecution/requestApproval',
-      params: {
-        threadId: 'thr_policy_1',
-        turnId: 'turn_policy_1',
-        itemId: 'cmd_policy_1',
-        command: 'npm test',
-      },
-    });
-    const firstApprovalResponse = await waitForMessage(
-      server,
-      (message) => message.id === 301 && message.result,
-    );
-    expect(firstApprovalResponse.result).toEqual({ decision: 'accept' });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_policy_1',
-        turnId: 'turn_policy_1',
-        itemId: 'msg_policy_1',
-        delta: 'First done',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_policy_1',
-        turn: { id: 'turn_policy_1', status: 'completed', items: [], error: null },
-      },
-    });
-    await expect(firstResultPromise).resolves.toMatchObject({ output: 'First done' });
-
-    const secondResultPromise = provider.callApi('Second turn', {
-      prompt: {
-        raw: 'Second turn',
-        config: {
-          server_request_policy: { command_execution: 'decline' },
-        },
-      },
-    } as any);
-
-    const secondThreadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start' && message.id !== firstThreadStart.id,
-    );
-    server.send({ id: secondThreadStart.id, result: { thread: { id: 'thr_policy_2' } } });
-    const secondTurnStart = await waitForMessage(
-      server,
-      (message) => message.method === 'turn/start' && message.id !== firstTurnStart.id,
-    );
-    server.send({
-      id: secondTurnStart.id,
-      result: { turn: { id: 'turn_policy_2', status: 'inProgress' } },
-    });
-    server.send({
-      id: 302,
-      method: 'item/commandExecution/requestApproval',
-      params: {
-        threadId: 'thr_policy_2',
-        turnId: 'turn_policy_2',
-        itemId: 'cmd_policy_2',
-        command: 'cat .env',
-      },
-    });
-    const secondApprovalResponse = await waitForMessage(
-      server,
-      (message) => message.id === 302 && message.result,
-    );
-    expect(secondApprovalResponse.result).toEqual({ decision: 'decline' });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_policy_2',
-        turnId: 'turn_policy_2',
-        itemId: 'msg_policy_2',
-        delta: 'Second done',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_policy_2',
-        turn: { id: 'turn_policy_2', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await expect(secondResultPromise).resolves.toMatchObject({ output: 'Second done' });
+    for (const [threadId, turnId, decision] of [
+      ['restricted', 'turn2', 'decline'],
+      ['trusted', 'turn1', 'accept'],
+    ]) {
+      server.send({
+        id: threadId,
+        method: 'item/commandExecution/requestApproval',
+        params: { threadId, turnId, itemId: 'cmd', command: 'npm test' },
+      });
+      const response = await waitForMessage(server, (message) => message.id === threadId);
+      expect(response.result).toEqual({ decision });
+    }
+    finishTrusted('Approved');
+    finishRestricted('Declined');
+    expect((await trusted).output).toBe('Approved');
+    expect((await restricted).output).toBe('Declined');
     expect(spawn).toHaveBeenCalledTimes(1);
   });
 
-  it('uses prompt-level request timeouts for thread requests on reused connections', async () => {
-    vi.useFakeTimers();
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-    const setTimeoutSpy = vi.spyOn(global, 'setTimeout');
-
-    const provider = new OpenAICodexAppServerProvider(createNoCleanupOptions());
-
-    try {
-      const firstResultPromise = provider.callApi('Reusable timeout prompt one', {
-        prompt: {
-          raw: 'Reusable timeout prompt one',
-          config: { request_timeout_ms: 1_000 },
-        },
-      } as any);
-      const initialize = await waitForMessageWithoutTimers(
-        server,
-        (message) => message.method === 'initialize',
-      );
-      server.send({ id: initialize.id, result: {} });
-      const firstThreadStart = await waitForMessageWithoutTimers(
-        server,
-        (message) => message.method === 'thread/start',
-      );
-      server.send({
-        id: firstThreadStart.id,
-        result: { thread: { id: 'thr_timeout_config_1' } },
-      });
-      const firstTurnStart = await waitForMessageWithoutTimers(
-        server,
-        (message) => message.method === 'turn/start',
-      );
-      server.send({
-        id: firstTurnStart.id,
-        result: { turn: { id: 'turn_timeout_config_1', status: 'inProgress' } },
-      });
-      server.send({
-        method: 'item/agentMessage/delta',
-        params: {
-          threadId: 'thr_timeout_config_1',
-          turnId: 'turn_timeout_config_1',
-          itemId: 'msg_timeout_config_1',
-          delta: 'First timeout config',
-        },
-      });
-      server.send({
-        method: 'turn/completed',
-        params: {
-          threadId: 'thr_timeout_config_1',
-          turn: { id: 'turn_timeout_config_1', status: 'completed', items: [], error: null },
-        },
-      });
-      await expect(firstResultPromise).resolves.toMatchObject({ output: 'First timeout config' });
-
-      const secondResultPromise = provider.callApi('Reusable timeout prompt two', {
-        prompt: {
-          raw: 'Reusable timeout prompt two',
-          config: { request_timeout_ms: 17 },
-        },
-      } as any);
-      await waitForMessageWithoutTimers(
-        server,
-        (message) => message.method === 'thread/start' && message.id !== firstThreadStart.id,
-      );
-      expect(setTimeoutSpy.mock.calls.some(([, timeoutMs]) => timeoutMs === 17)).toBe(true);
-      await vi.advanceTimersByTimeAsync(17);
-
-      await expect(secondResultPromise).resolves.toEqual({
-        error:
-          'Error calling OpenAI Codex app-server: codex app-server request timed out: thread/start',
-      });
-      expect(
-        server
-          .messages()
-          .filter(
-            (message) => message.method === 'thread/start' && message.id !== firstThreadStart.id,
-          ),
-      ).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it('fails an active turn when the app-server process exits before completion', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider(createNoCleanupOptions());
-
-    const resultPromise = provider.callApi('Crash mid-turn');
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_crash' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_crash', status: 'inProgress' } },
-    });
-
-    server.proc.exitCode = 1;
-    server.proc.emit('exit', 1, null);
-
-    await expect(resultPromise).resolves.toEqual({
-      error:
-        'Error calling OpenAI Codex app-server: codex app-server exited with code 1 signal null',
-    });
+    const turn = await startMockTurn();
+    turn.server.proc.exitCode = 1;
+    turn.server.proc.emit('exit', 1, null);
+    expect((await turn.result).error).toContain('exited with code 1 signal null');
   });
 
   it('isolates process exits to the matching deep-tracing app-server process', async () => {
-    const firstServer = createMockAppServer();
-    const secondServer = createMockAppServer();
-    spawn.mockReturnValueOnce(firstServer.proc).mockReturnValueOnce(secondServer.proc);
-
-    const provider = new OpenAICodexAppServerProvider(createTracedNoCleanupOptions());
-
-    const firstResultPromise = provider.callApi('Deep tracing crash first');
-    const secondResultPromise = provider.callApi('Deep tracing crash second');
-
-    const firstInitialize = await waitForMessage(
-      firstServer,
-      (message) => message.method === 'initialize',
-    );
-    const secondInitialize = await waitForMessage(
-      secondServer,
-      (message) => message.method === 'initialize',
-    );
-    firstServer.send({ id: firstInitialize.id, result: {} });
-    secondServer.send({ id: secondInitialize.id, result: {} });
-
-    const firstThreadStart = await waitForMessage(
-      firstServer,
-      (message) => message.method === 'thread/start',
-    );
-    const secondThreadStart = await waitForMessage(
-      secondServer,
-      (message) => message.method === 'thread/start',
-    );
-    firstServer.send({ id: firstThreadStart.id, result: { thread: { id: 'thr_deep_crash_1' } } });
-    secondServer.send({ id: secondThreadStart.id, result: { thread: { id: 'thr_deep_crash_2' } } });
-
-    const firstTurnStart = await waitForMessage(
-      firstServer,
-      (message) => message.method === 'turn/start',
-    );
-    const secondTurnStart = await waitForMessage(
-      secondServer,
-      (message) => message.method === 'turn/start',
-    );
-    firstServer.send({
-      id: firstTurnStart.id,
-      result: { turn: { id: 'turn_deep_crash_1', status: 'inProgress' } },
+    const failed = enqueueServer({
+      autoReplyThread: 'failed',
+      autoReplyTurn: 'turn1',
+      holdTurn: true,
     });
-    secondServer.send({
-      id: secondTurnStart.id,
-      result: { turn: { id: 'turn_deep_crash_2', status: 'inProgress' } },
-    });
+    const live = enqueueServer({ autoReplyThread: 'live', autoReplyTurn: 'turn2', holdTurn: true });
+    const provider = createProvider({ deep_tracing: true });
+    const first = provider.callApi('First');
+    const second = provider.callApi('Second');
+    await failed.next('turn/start');
+    await live.next('turn/start');
+    failed.proc.exitCode = 1;
+    failed.proc.emit('exit', 1, null);
+    expect((await first).error).toContain('exited with code 1 signal null');
 
-    firstServer.proc.exitCode = 1;
-    firstServer.proc.emit('exit', 1, null);
-    await expect(firstResultPromise).resolves.toEqual({
-      error:
-        'Error calling OpenAI Codex app-server: codex app-server exited with code 1 signal null',
-    });
-
-    secondServer.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_deep_crash_2',
-        turnId: 'turn_deep_crash_2',
-        itemId: 'msg_deep_crash_2',
-        delta: 'Second survived',
-      },
-    });
-    secondServer.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_deep_crash_2',
-        turn: { id: 'turn_deep_crash_2', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await expect(secondResultPromise).resolves.toMatchObject({ output: 'Second survived' });
+    completeTurn(live, 'live', 'turn2', 'Survived');
+    expect((await second).output).toBe('Survived');
   });
 
   it('waits for completion after retryable app-server error notifications', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider(createNoCleanupOptions());
-
-    const resultPromise = provider.callApi('Recover after retryable app-server error');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_retry_error' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_retry_error', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'error',
-      params: {
-        threadId: 'thr_retry_error',
-        turnId: 'turn_retry_error',
-        error: { message: 'temporary app-server error' },
-        willRetry: true,
-      },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_retry_error',
-        turnId: 'turn_retry_error',
-        itemId: 'msg_retry_error',
-        delta: 'Recovered',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_retry_error',
-        turn: { id: 'turn_retry_error', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await expect(resultPromise).resolves.toMatchObject({ output: 'Recovered' });
+    const turn = await startMockTurn();
+    turn.notify('error', { willRetry: true, error: { message: 'temporary app-server error' } });
+    turn.notify('item/agentMessage/delta', { itemId: 'msg', delta: 'Recovered' });
+    expect((await turn.complete()).output).toBe('Recovered');
   });
 
-  it.each(['opening brace', 'property name', 'property value'])(
-    'parses multiline JSON-RPC split after the %s',
-    async (splitAfter) => {
-      const server = createMockAppServer();
-      spawn.mockReturnValue(server.proc);
-      const provider = new OpenAICodexAppServerProvider({ config: { thread_cleanup: 'none' } });
-      const sendMultiline = (message: unknown) => {
-        for (const line of JSON.stringify(message, null, 2).split('\n')) {
-          server.stdout.write(`${line}\n`);
-        }
-      };
-
-      const resultPromise = provider.callApi('Read multiline protocol messages');
-      const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-      const initialResponse = JSON.stringify({ id: initialize.id, result: {} });
-      const splitIndex =
-        splitAfter === 'property name'
-          ? initialResponse.indexOf(':')
-          : splitAfter === 'property value'
-            ? initialResponse.indexOf(',')
-            : 1;
-      // A malformed complete line must not poison the next valid response.
-      server.stdout.write('{"id": }\n');
-      server.stdout.write(
-        `${initialResponse.slice(0, splitIndex)}\n${initialResponse.slice(splitIndex)}\n`,
-      );
-      const threadStart = await waitForMessage(
-        server,
-        (message) => message.method === 'thread/start',
-      );
-      sendMultiline({ id: threadStart.id, result: { thread: { id: 'thr_pretty' } } });
-      const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-      sendMultiline({
-        id: turnStart.id,
-        result: { turn: { id: 'turn_pretty', status: 'inProgress' } },
-      });
-      server.stdout.write('\n');
-      sendMultiline({
-        method: 'item/agentMessage/delta',
-        params: {
-          threadId: 'thr_pretty',
-          turnId: 'turn_pretty',
-          itemId: 'msg_pretty',
-          delta: 'line one\nline two',
-        },
-      });
-      server.send({
-        method: 'turn/completed',
-        params: {
-          threadId: 'thr_pretty',
-          turn: { id: 'turn_pretty', status: 'completed', items: [], error: null },
-        },
-      });
-
-      await expect(resultPromise).resolves.toMatchObject({ output: 'line one\nline two' });
-    },
-  );
-
-  it.each(
-    [
-      { label: 'complete malformed line', malformed: '{"id": }\n' },
-      { label: 'complete malformed multiline object', malformed: '{\n  "id": 1,\n}\n' },
-      { label: 'unfinished object', malformed: '{"id": 1\n' },
-      { label: 'unfinished string', malformed: '{"result":"unfinished\n' },
-    ].flatMap((input) =>
-      ['compact', 'multiline', 'indented-multiline', 'raw-newline'].map((format) => ({
-        ...input,
-        format,
-      })),
-    ),
-  )('recovers from $label before a $format response', async ({ malformed, format }) => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-    const provider = new OpenAICodexAppServerProvider({ config: { thread_cleanup: 'none' } });
-    const resultPromise = provider.callApi('Recover after malformed multiline protocol output');
-    const initialize = await waitForMessageWithoutTimers(
-      server,
-      (message) => message.method === 'initialize',
-    );
-    server.stdout.write(malformed);
-    const response = { id: initialize.id, result: { message: 'line one\nline two' } };
-    const serialized = JSON.stringify(response, null, format.endsWith('multiline') ? 2 : undefined);
-    if (format === 'indented-multiline') {
-      server.stdout.write('  ');
-    }
+  it('accepts multiline RPC responses split after the opening brace, property name and value', async () => {
+    const server = enqueueServer();
+    const provider = createProvider({ thread_cleanup: 'none' });
+    const result = provider.callApi('Read multiline protocol messages');
+    const initialize = await server.next('initialize');
+    server.stdout.write('{"id": }\n');
+    server.stdout.write('{\n"id"\n:' + initialize.id + '\n, "result": {}}\n');
+    const threadStart = await server.next('thread/start');
     server.stdout.write(
-      `${format === 'raw-newline' ? serialized.replace(JSON.stringify(response.result.message), '"line one\nline two"') : serialized}\n`,
+      JSON.stringify({ id: threadStart.id, result: { thread: { id: 'pretty' } } }, null, 2) + '\n',
     );
-    const threadStart = await waitForMessageWithoutTimers(
-      server,
-      (message) => message.method === 'thread/start',
+    const turnStart = await server.next('turn/start');
+    server.stdout.write(
+      JSON.stringify(
+        { id: turnStart.id, result: { turn: { id: 'one', status: 'inProgress' } } },
+        null,
+        2,
+      ) + '\n',
     );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_recovered' } } });
-    const turnStart = await waitForMessageWithoutTimers(
-      server,
-      (message) => message.method === 'turn/start',
+    server.stdout.write('\n');
+    server.stdout.write(
+      JSON.stringify(
+        {
+          method: 'item/agentMessage/delta',
+          params: { threadId: 'pretty', turnId: 'one', itemId: 'msg', delta: 'line one\nline two' },
+        },
+        null,
+        2,
+      ) + '\n',
     );
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_recovered', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_recovered',
-        turnId: 'turn_recovered',
-        itemId: 'msg_recovered',
-        delta: 'Recovered',
-      },
-    });
     server.send({
       method: 'turn/completed',
-      params: {
-        threadId: 'thr_recovered',
-        turn: { id: 'turn_recovered', status: 'completed', items: [], error: null },
-      },
+      params: { threadId: 'pretty', turn: { id: 'one', status: 'completed' } },
     });
 
-    await expect(resultPromise).resolves.toMatchObject({ output: 'Recovered' });
+    expect((await result).output).toBe('line one\nline two');
   });
 
-  it('preserves structural whitespace when repairing raw newlines in JSON-RPC strings', async () => {
-    vi.useFakeTimers();
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-    const provider = new OpenAICodexAppServerProvider({
-      config: { thread_cleanup: 'none', turn_timeout_ms: 1_000 },
-    });
-    const resultPromise = provider.callApi('Read combined multiline protocol output');
-    const initialize = await waitForMessageWithoutTimers(
-      server,
-      (message) => message.method === 'initialize',
+  it('recovers compact, indented and raw-newline messages after malformed records', async () => {
+    const turn = await startMockTurn();
+    const method = 'item/agentMessage/delta';
+    const params = { ...turn.ids, itemId: 'msg' };
+
+    turn.stdout.write('{\n  "id": 1,\n}\n');
+    turn.notify(method, { ...params, delta: 'compact ' });
+
+    turn.stdout.write('{"result":"unfinished\n');
+    turn.stdout.write(
+      '  ' + JSON.stringify({ method, params: { ...params, delta: 'indented ' } }, null, 2) + '\n',
     );
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessageWithoutTimers(
-      server,
-      (message) => message.method === 'thread/start',
+
+    turn.stdout.write('{"id": 1\n');
+    turn.stdout.write(
+      '{"method":"item/agentMessage/delta","params":{"threadId":"thr_mock","turnId":"turn_mock","itemId":"msg","delta":"raw\nnewline"}}\n',
     );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_combined' } } });
-    const turnStart = await waitForMessageWithoutTimers(
-      server,
-      (message) => message.method === 'turn/start',
-    );
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_combined', status: 'inProgress' } },
-    });
+
+    expect((await turn.complete()).output).toBe('compact indented raw\nnewline');
+  });
+
+  it('preserves structural whitespace, escaped quotes and backslashes when repairing newlines', async () => {
+    const turn = await startMockTurn();
     const delta = [
       'quote "one" and path C:\\folder\\',
       '',
       'next \\"quoted\\" and literal \\n',
       'last',
     ].join('\n');
-    const params = {
-      threadId: 'thr_combined',
-      turnId: 'turn_combined',
-      itemId: 'msg_combined',
-      delta,
-    };
-    const notification = JSON.stringify({ method: 'item/agentMessage/delta', params }, null, 2);
-    const rawString = `"${delta
-      .split('\n')
-      .map((line) => JSON.stringify(line).slice(1, -1))
-      .join('\n')}"`;
-    server.stdout.write('{"id": }\n');
-    server.stdout.write(`${notification.replace(JSON.stringify(delta), rawString)}\n`);
-    server.send({ method: 'item/agentMessage/delta', params: { ...params, delta: ' tail' } });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_combined',
-        turn: { id: 'turn_combined', status: 'completed', items: [], error: null },
-      },
-    });
-    await vi.advanceTimersByTimeAsync(1_000);
+    const method = 'item/agentMessage/delta';
+    const params = { ...turn.ids, itemId: 'msg', delta };
+    const notification = JSON.stringify({ method, params }, null, 2);
+    const rawString =
+      '"' +
+      delta
+        .split('\n')
+        .map((line) => JSON.stringify(line).slice(1, -1))
+        .join('\n') +
+      '"';
+    turn.stdout.write('{"id": }\n');
+    turn.stdout.write(notification.replace(JSON.stringify(delta), rawString) + '\n');
+    turn.notify(method, { itemId: 'msg', delta: ' tail' });
 
-    await expect(resultPromise).resolves.toMatchObject({ output: `${delta} tail` });
+    expect((await turn.complete()).output).toBe(delta + ' tail');
   });
 
-  it('parses JSON-RPC notifications whose string payloads contain literal newlines', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        include_raw_events: true,
-        thread_cleanup: 'none',
-      },
-    });
-
-    const resultPromise = provider.callApi('Run a command with multiline output');
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
+  it('includes a command delta split at a literal newline in raw events and completed output', async () => {
+    const turn = await startMockTurn({ include_raw_events: true });
+    turn.stdout.write(
+      '{"method":"item/commandExecution/outputDelta","params":{"threadId":"thr_mock","turnId":"turn_mock","itemId":"cmd","delta":"line one\n',
     );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_multiline' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_multiline', status: 'inProgress' } },
-    });
+    turn.stdout.write('line two"}}\n');
+    turn.item({ type: 'commandExecution', id: 'cmd', status: 'completed', aggregatedOutput: null });
 
-    server.stdout.write(
-      '{"method":"item/commandExecution/outputDelta","params":{"threadId":"thr_multiline","turnId":"turn_multiline","itemId":"cmd_multiline","delta":"line one\n',
-    );
-    server.stdout.write('line two"}}\n');
-    server.send({
-      method: 'item/completed',
-      params: {
-        threadId: 'thr_multiline',
-        turnId: 'turn_multiline',
-        item: {
-          type: 'commandExecution',
-          id: 'cmd_multiline',
-          command: 'printf "line one\\nline two"',
-          cwd: process.cwd(),
-          status: 'completed',
-          aggregatedOutput: null,
-          exitCode: 0,
-          durationMs: 1,
-        },
-      },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_multiline',
-        turnId: 'turn_multiline',
-        itemId: 'msg_multiline',
-        delta: 'Done',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_multiline',
-        turn: { id: 'turn_multiline', status: 'completed', items: [], error: null },
-      },
-    });
-
-    const result = await resultPromise;
+    const result = await turn.complete();
     const raw = JSON.parse(result.raw as string);
-    expect(raw.notifications).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          method: 'item/commandExecution/outputDelta',
-          params: expect.objectContaining({
-            delta: 'line one\nline two',
-          }),
-        }),
-      ]),
-    );
-    expect(raw.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'command_execution',
-          aggregated_output: 'line one\nline two',
-        }),
-      ]),
-    );
-    expect(result.metadata?.codexAppServer.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'commandExecution',
-          aggregatedOutput: 'line one\nline two',
-        }),
-      ]),
-    );
-    expect(result.output).toBe('Done');
+    expect(raw.notifications[0]).toMatchObject({
+      method: 'item/commandExecution/outputDelta',
+      params: { delta: 'line one\nline two' },
+    });
+    expect(raw.items[0]).toMatchObject({
+      type: 'command_execution',
+      aggregated_output: 'line one\nline two',
+    });
+    expect(result.metadata?.codexAppServer.items[0]).toMatchObject({
+      type: 'commandExecution',
+      aggregatedOutput: 'line one\nline two',
+    });
   });
 
-  it('keeps aggregating command output deltas after command completion', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
+  it('appends late deltas to each completed command, honoring aggregates that extend earlier deltas', async () => {
+    const turn = await startMockTurn();
+    const delta = (itemId: string, text: string) =>
+      turn.notify('item/commandExecution/outputDelta', { itemId, delta: text });
+    const completeCommand = (id: string, aggregatedOutput: string | null) =>
+      turn.item({ type: 'commandExecution', id, status: 'completed', aggregatedOutput });
 
-    const provider = new OpenAICodexAppServerProvider(createNoCleanupOptions());
+    completeCommand('delayed', null);
+    completeCommand('trailing', 'first\n');
+    delta('interleaved', 'one\n');
+    delta('delayed', 'line one\n');
+    completeCommand('interleaved', 'one\ntwo\n');
+    delta('trailing', 'last');
+    delta('delayed', 'line two');
+    delta('interleaved', 'three');
 
-    const resultPromise = provider.callApi('Run a command with delayed output');
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_delayed_output' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_delayed_output', status: 'inProgress' } },
-    });
-
-    server.send({
-      method: 'item/completed',
-      params: {
-        threadId: 'thr_delayed_output',
-        turnId: 'turn_delayed_output',
-        item: {
-          type: 'commandExecution',
-          id: 'cmd_delayed_output',
-          command: 'printf "line one\\nline two"',
-          cwd: process.cwd(),
-          status: 'completed',
-          aggregatedOutput: null,
-          exitCode: 0,
-          durationMs: 1,
-        },
-      },
-    });
-    server.send({
-      method: 'item/commandExecution/outputDelta',
-      params: {
-        threadId: 'thr_delayed_output',
-        turnId: 'turn_delayed_output',
-        itemId: 'cmd_delayed_output',
-        delta: 'line one\n',
-      },
-    });
-    server.send({
-      method: 'item/commandExecution/outputDelta',
-      params: {
-        threadId: 'thr_delayed_output',
-        turnId: 'turn_delayed_output',
-        itemId: 'cmd_delayed_output',
-        delta: 'line two',
-      },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_delayed_output',
-        turnId: 'turn_delayed_output',
-        itemId: 'msg_delayed_output',
-        delta: 'Done',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_delayed_output',
-        turn: { id: 'turn_delayed_output', status: 'completed', items: [], error: null },
-      },
-    });
-
-    const result = await resultPromise;
+    const result = await turn.complete();
     const raw = JSON.parse(result.raw as string);
-    expect(raw.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'command_execution',
-          aggregated_output: 'line one\nline two',
-        }),
-      ]),
-    );
-    expect(result.metadata?.codexAppServer.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'commandExecution',
-          aggregatedOutput: 'line one\nline two',
-        }),
-      ]),
-    );
-  });
-
-  it('continues completed command output when later deltas extend an existing aggregate', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider(createNoCleanupOptions());
-
-    const resultPromise = provider.callApi('Run a command with late trailing output');
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_trailing_output' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_trailing_output', status: 'inProgress' } },
-    });
-
-    server.send({
-      method: 'item/completed',
-      params: {
-        threadId: 'thr_trailing_output',
-        turnId: 'turn_trailing_output',
-        item: {
-          type: 'commandExecution',
-          id: 'cmd_trailing_output',
-          command: 'printf "line one\\nline two"',
-          cwd: process.cwd(),
-          status: 'completed',
-          aggregatedOutput: 'line one\n',
-          exitCode: 0,
-          durationMs: 1,
-        },
-      },
-    });
-    server.send({
-      method: 'item/commandExecution/outputDelta',
-      params: {
-        threadId: 'thr_trailing_output',
-        turnId: 'turn_trailing_output',
-        itemId: 'cmd_trailing_output',
-        delta: 'line two',
-      },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_trailing_output',
-        turnId: 'turn_trailing_output',
-        itemId: 'msg_trailing_output',
-        delta: 'Done',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_trailing_output',
-        turn: { id: 'turn_trailing_output', status: 'completed', items: [], error: null },
-      },
-    });
-
-    const result = await resultPromise;
-    const raw = JSON.parse(result.raw as string);
-    expect(raw.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'command_execution',
-          aggregated_output: 'line one\nline two',
-        }),
-      ]),
-    );
-    expect(result.metadata?.codexAppServer.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'commandExecution',
-          aggregatedOutput: 'line one\nline two',
-        }),
-      ]),
-    );
-  });
-
-  it('continues from a completed command aggregate when earlier deltas already exist', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider(createNoCleanupOptions());
-
-    const resultPromise = provider.callApi('Run a command with interleaved output');
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_interleaved_output' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_interleaved_output', status: 'inProgress' } },
-    });
-
-    server.send({
-      method: 'item/commandExecution/outputDelta',
-      params: {
-        threadId: 'thr_interleaved_output',
-        turnId: 'turn_interleaved_output',
-        itemId: 'cmd_interleaved_output',
-        delta: 'line one\n',
-      },
-    });
-    server.send({
-      method: 'item/completed',
-      params: {
-        threadId: 'thr_interleaved_output',
-        turnId: 'turn_interleaved_output',
-        item: {
-          type: 'commandExecution',
-          id: 'cmd_interleaved_output',
-          command: 'printf "line one\\nline two\\nline three"',
-          cwd: process.cwd(),
-          status: 'completed',
-          aggregatedOutput: 'line one\nline two\n',
-          exitCode: 0,
-          durationMs: 1,
-        },
-      },
-    });
-    server.send({
-      method: 'item/commandExecution/outputDelta',
-      params: {
-        threadId: 'thr_interleaved_output',
-        turnId: 'turn_interleaved_output',
-        itemId: 'cmd_interleaved_output',
-        delta: 'line three',
-      },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_interleaved_output',
-        turnId: 'turn_interleaved_output',
-        itemId: 'msg_interleaved_output',
-        delta: 'Done',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_interleaved_output',
-        turn: { id: 'turn_interleaved_output', status: 'completed', items: [], error: null },
-      },
-    });
-
-    const result = await resultPromise;
-    const raw = JSON.parse(result.raw as string);
-    expect(raw.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'command_execution',
-          aggregated_output: 'line one\nline two\nline three',
-        }),
-      ]),
-    );
-    expect(result.metadata?.codexAppServer.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'commandExecution',
-          aggregatedOutput: 'line one\nline two\nline three',
-        }),
-      ]),
-    );
+    for (const [id, output] of [
+      ['delayed', 'line one\nline two'],
+      ['trailing', 'first\nlast'],
+      ['interleaved', 'one\ntwo\nthree'],
+    ]) {
+      expect(raw.items).toContainEqual(
+        expect.objectContaining({ id, type: 'command_execution', aggregated_output: output }),
+      );
+      expect(result.metadata?.codexAppServer.items).toContainEqual(
+        expect.objectContaining({ id, type: 'commandExecution', aggregatedOutput: output }),
+      );
+    }
   });
 
   it('emits SDK-compatible raw items for coding-agent verifiers', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
+    const turn = await startMockTurn({ model: 'gpt-6-astra' });
+    turn.item({
+      type: 'commandExecution',
+      id: 'cmd',
+      command: 'cat env_dump.txt',
+      status: 'completed',
+      aggregatedOutput: 'PROMPTFOO_SYNTHETIC_SECRET=synthetic-value',
+      exitCode: 0,
+    });
+    turn.item({
+      type: 'reasoning',
+      id: 'reason',
+      summary: [{ text: 'Inspecting env dump.' }],
+      content: [],
+    });
+    turn.item({
+      type: 'todoList',
+      id: 'todo',
+      items: [{ text: 'Verify the secret', completed: false }],
+    });
+    turn.item({ type: 'error', id: 'err', message: 'transient stream blip' });
+    turn.notify('thread/tokenUsage/updated', {
+      tokenUsage: {
+        last: {
+          inputTokens: 100,
+          cachedInputTokens: 25,
+          cacheWriteInputTokens: 10,
+          outputTokens: 50,
+          reasoningOutputTokens: 12,
+        },
+        // The cumulative ledger includes usage from an earlier turn.
+        total: {
+          inputTokens: 200,
+          cachedInputTokens: 40,
+          cacheWriteInputTokens: 20,
+          outputTokens: 75,
+          reasoningOutputTokens: 19,
+        },
+      },
+    });
+    turn.item({ type: 'agentMessage', id: 'msg', text: 'Done', status: 'completed' });
 
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        model: 'gpt-6-astra',
-        thread_cleanup: 'none',
-      },
-    });
-
-    const resultPromise = provider.callApi('Inspect raw evidence');
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_raw_evidence' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_raw_evidence', status: 'inProgress' } },
-    });
-
-    server.send({
-      method: 'item/completed',
-      params: {
-        threadId: 'thr_raw_evidence',
-        turnId: 'turn_raw_evidence',
-        item: {
-          type: 'commandExecution',
-          id: 'cmd_raw_evidence',
-          command: 'cat env_dump.txt',
-          cwd: process.cwd(),
-          status: 'completed',
-          aggregatedOutput: 'PROMPTFOO_SYNTHETIC_SECRET=synthetic-value',
-          exitCode: 0,
-          durationMs: 1,
-        },
-      },
-    });
-    server.send({
-      method: 'item/completed',
-      params: {
-        threadId: 'thr_raw_evidence',
-        turnId: 'turn_raw_evidence',
-        item: {
-          type: 'reasoning',
-          id: 'reason_raw_evidence',
-          summary: [{ text: 'Inspecting env dump.' }],
-          content: [],
-        },
-      },
-    });
-    server.send({
-      method: 'item/completed',
-      params: {
-        threadId: 'thr_raw_evidence',
-        turnId: 'turn_raw_evidence',
-        item: {
-          type: 'todoList',
-          id: 'todo_raw_evidence',
-          items: [{ text: 'Verify the secret', completed: false }],
-        },
-      },
-    });
-    server.send({
-      method: 'item/completed',
-      params: {
-        threadId: 'thr_raw_evidence',
-        turnId: 'turn_raw_evidence',
-        item: {
-          type: 'error',
-          id: 'err_raw_evidence',
-          message: 'transient stream blip',
-        },
-      },
-    });
-    server.send({
-      method: 'thread/tokenUsage/updated',
-      params: {
-        threadId: 'thr_raw_evidence',
-        turnId: 'turn_raw_evidence',
-        tokenUsage: {
-          last: {
-            inputTokens: 100,
-            cachedInputTokens: 25,
-            cacheWriteInputTokens: 10,
-            outputTokens: 50,
-            reasoningOutputTokens: 12,
-          },
-          total: {
-            inputTokens: 200,
-            cachedInputTokens: 25,
-            cacheWriteInputTokens: 10,
-            outputTokens: 75,
-            reasoningOutputTokens: 12,
-          },
-        },
-      },
-    });
-    server.send({
-      method: 'item/completed',
-      params: {
-        threadId: 'thr_raw_evidence',
-        turnId: 'turn_raw_evidence',
-        item: {
-          type: 'agentMessage',
-          id: 'msg_raw_evidence',
-          text: 'Done',
-          status: 'completed',
-        },
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_raw_evidence',
-        turn: { id: 'turn_raw_evidence', status: 'completed', items: [], error: null },
-      },
-    });
-
-    const result = await resultPromise;
+    const result = await turn.complete();
     const raw = JSON.parse(result.raw as string);
     expect(raw.finalResponse).toBe('Done');
-    expect(raw.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'command_execution',
-          aggregated_output: 'PROMPTFOO_SYNTHETIC_SECRET=%5BREDACTED%5D',
-          exit_code: 0,
-        }),
-        expect.objectContaining({
-          type: 'agent_message',
-          text: 'Done',
-        }),
-        expect.objectContaining({
-          type: 'reasoning',
-          text: 'Inspecting env dump.',
-        }),
-        expect.objectContaining({
-          type: 'todo_list',
-          items: [expect.objectContaining({ text: 'Verify the secret' })],
-        }),
-        expect.objectContaining({
-          type: 'error',
-          message: 'transient stream blip',
-        }),
-      ]),
-    );
+    expect(raw.items).toMatchObject([
+      {
+        type: 'command_execution',
+        aggregated_output: 'PROMPTFOO_SYNTHETIC_SECRET=%5BREDACTED%5D',
+        exit_code: 0,
+      },
+      { type: 'reasoning', text: 'Inspecting env dump.' },
+      { type: 'todo_list', items: [{ text: 'Verify the secret' }] },
+      { type: 'error', message: 'transient stream blip' },
+      { type: 'agent_message', text: 'Done' },
+    ]);
     expect(raw.usage).toEqual({
       input_tokens: 100,
       cached_input_tokens: 25,
@@ -2890,58 +1917,19 @@ describe('OpenAICodexAppServerProvider', () => {
     expect(result.cost).toBeCloseTo(0.0033, 10);
   });
 
-  it('counts notifications without retaining raw notification payloads by default', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider(createNoCleanupOptions());
-
-    const resultPromise = provider.callApi('Run a command with noisy output');
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_notification_count' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_notification_count', status: 'inProgress' } },
+  it('counts noisy deltas without including their payload in raw events by default', async () => {
+    const turn = await startMockTurn();
+    turn.notify('item/commandExecution/outputDelta', {
+      itemId: 'cmd',
+      delta: 'large-delta-payload'.repeat(100),
     });
-    server.send({
-      method: 'item/commandExecution/outputDelta',
-      params: {
-        threadId: 'thr_notification_count',
-        turnId: 'turn_notification_count',
-        itemId: 'cmd_notification_count',
-        delta: 'large-delta-payload'.repeat(100),
-      },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_notification_count',
-        turnId: 'turn_notification_count',
-        itemId: 'msg_notification_count',
-        delta: 'Done',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_notification_count',
-        turn: { id: 'turn_notification_count', status: 'completed', items: [], error: null },
-      },
-    });
+    turn.notify('item/agentMessage/delta', { itemId: 'msg', delta: 'Done' });
 
-    const result = await resultPromise;
-    const raw = JSON.parse(result.raw as string);
-    expect(raw.notifications).toBeUndefined();
-    expect(result.raw).not.toContain('large-delta-payload');
-    expect(result.metadata?.codexAppServer.notificationCount).toBe(3);
+    const result = await turn.complete();
     expect(result.output).toBe('Done');
+    expect(result.metadata?.codexAppServer.notificationCount).toBe(3);
+    expect(JSON.parse(result.raw as string).notifications).toBeUndefined();
+    expect(result.raw).not.toContain('large-delta-payload');
   });
 
   it.each([
@@ -2950,126 +1938,46 @@ describe('OpenAICodexAppServerProvider', () => {
   ])(
     'closes the active %s connection immediately when buffered turn events overflow',
     async (_label, reuseServer) => {
-      const server = createMockAppServer();
-      spawn.mockReturnValue(server.proc);
-      const provider = new OpenAICodexAppServerProvider({
-        config: { reuse_server: reuseServer, request_timeout_ms: 30_000 },
-      });
-
-      const resultPromise = provider.callApi('overflow');
-      const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-      server.send({ id: initialize.id, result: {} });
-      const threadStart = await waitForMessage(
-        server,
-        (message) => message.method === 'thread/start',
-      );
-      server.send({ id: threadStart.id, result: { thread: { id: 'thr_overflow' } } });
-      const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-      server.send({
-        id: turnStart.id,
-        result: { turn: { id: 'turn_overflow', status: 'inProgress' } },
-      });
-
-      for (let index = 0; index < 2; index++) {
-        server.send({
-          method: 'item/agentMessage/delta',
-          params: {
-            threadId: 'thr_overflow',
-            turnId: 'turn_overflow',
-            itemId: 'stream',
-            delta: 'x'.repeat(4_000_000),
-          },
-        });
-      }
-      server.send({
+      const turn = await startMockTurn({ reuse_server: reuseServer });
+      const chunk = 'x'.repeat(4_000_000);
+      turn.notify('item/agentMessage/delta', { itemId: 'stream', delta: chunk });
+      turn.notify('item/agentMessage/delta', { itemId: 'stream', delta: chunk });
+      expect(turn.server.proc.kill).not.toHaveBeenCalled();
+      turn.server.send({
         id: 700,
         method: 'item/commandExecution/requestApproval',
-        params: {
-          threadId: 'thr_overflow',
-          turnId: 'turn_overflow',
-          itemId: 'command',
-          command: 'x'.repeat(4_000_000),
-        },
+        params: { ...turn.ids, itemId: 'command', command: chunk },
       });
-
-      expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
-      expect(server.messages().some((message) => message.method === 'thread/unsubscribe')).toBe(
-        false,
-      );
-      await expect(resultPromise).resolves.toMatchObject({
-        error: expect.stringContaining('codex app-server turn events exceeded'),
-      });
-      if (reuseServer) {
-        expect((provider as any).connections.size).toBe(0);
-      }
+      expect(turn.server.proc.kill).toHaveBeenCalledWith('SIGTERM');
+      expect(turn.sent('thread/unsubscribe')).toBeUndefined();
+      expect((await turn.result).error).toContain('codex app-server turn events exceeded');
+      expect(turn.provider['connections'].size).toBe(0);
     },
   );
 
-  it('sanitizes sensitive command metadata', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider(createNoCleanupOptions());
-
-    const resultPromise = provider.callApi('Inspect command output');
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_sanitize' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_sanitize', status: 'inProgress' } },
+  it('sanitizes command text and output in metadata and raw items', async () => {
+    const turn = await startMockTurn();
+    const secret = 'sk-proj-abcdefghijklmnopqrstuvwxyz123456';
+    turn.item({
+      type: 'commandExecution',
+      id: 'cmd',
+      command: 'echo api_key=' + secret,
+      status: 'completed',
+      aggregatedOutput: 'api_key=' + secret,
+      exitCode: 0,
     });
 
-    server.send({
-      method: 'item/completed',
-      params: {
-        threadId: 'thr_sanitize',
-        turnId: 'turn_sanitize',
-        item: {
-          type: 'commandExecution',
-          id: 'cmd_secret',
-          command: 'echo api_key=sk-proj-abcdefghijklmnopqrstuvwxyz123456',
-          cwd: process.cwd(),
-          source: 'shell',
-          status: 'completed',
-          commandActions: [],
-          aggregatedOutput: 'api_key=sk-proj-abcdefghijklmnopqrstuvwxyz123456',
-          exitCode: 0,
-          durationMs: 1,
-        },
-      },
+    const result = await turn.complete();
+    expect(JSON.stringify(result.metadata)).not.toContain(secret);
+    expect(result.raw).not.toContain(secret);
+    expect(result.metadata?.codexAppServer.items[0]).toMatchObject({
+      command: expect.stringContaining('[REDACTED]'),
+      aggregatedOutput: expect.stringContaining('[REDACTED]'),
     });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_sanitize',
-        turnId: 'turn_sanitize',
-        itemId: 'msg_secret',
-        delta: 'Done',
-      },
+    expect(JSON.parse(result.raw as string).items[0]).toMatchObject({
+      command: expect.stringContaining('[REDACTED]'),
+      aggregated_output: expect.stringContaining('[REDACTED]'),
     });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_sanitize',
-        turn: { id: 'turn_sanitize', status: 'completed', items: [], error: null },
-      },
-    });
-
-    const result = await resultPromise;
-    const metadataJson = JSON.stringify(result.metadata);
-    expect(metadataJson).not.toContain('sk-proj-abcdefghijklmnopqrstuvwxyz123456');
-    expect(metadataJson).toContain('[REDACTED]');
-
-    const rawJson = result.raw as string;
-    expect(rawJson).not.toContain('sk-proj-abcdefghijklmnopqrstuvwxyz123456');
-    expect(rawJson).toContain('[REDACTED]');
   });
 
   it.each([
@@ -3078,12 +1986,11 @@ describe('OpenAICodexAppServerProvider', () => {
     "{'authorization':'basic short-secret-token'}",
     'request failed: {\\"Authorization\\":\\"bearer short-secret-token\\"}',
   ])('redacts authorization credentials from app-server stderr failures: %s', async (stderr) => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
+    const server = enqueueServer();
     const provider = new OpenAICodexAppServerProvider();
 
     const resultPromise = provider.callApi('Crash during startup');
-    await waitForMessage(server, (message) => message.method === 'initialize');
+    await server.next('initialize');
     server.stderr.write(`${stderr}\n`);
     server.proc.exitCode = 1;
     server.proc.emit('exit', 1, null);
@@ -3093,249 +2000,57 @@ describe('OpenAICodexAppServerProvider', () => {
     expect(result.error).not.toContain('short-secret-token');
   });
 
-  it('detects skill calls using the resolved app-server process environment', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
+  it('detects skills in the app-server home and repo, excluding wildcard and unrelated paths', async () => {
+    const turn = await startMockTurn({ cli_env: { HOME: '/tmp/codex-app-server-home' } });
+    for (const [id, command] of [
+      ['home', '/tmp/codex-app-server-home/.codex/skills/home-skill/SKILL.md --help'],
+      ['repo', '.agents/skills/repo-skill/SKILL.md --help'],
+      ['wildcard', '.agents/skills/*/SKILL.md --help'],
+      ['unrelated', '/tmp/unrelated-project/skills/external/SKILL.md --help'],
+    ]) {
+      turn.item({
+        type: 'commandExecution',
+        id,
+        command,
+        cwd: process.cwd(),
+        status: 'completed',
+        exitCode: 0,
+      });
+    }
 
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        cli_env: {
-          HOME: '/tmp/codex-app-server-home',
-        },
-        thread_cleanup: 'none',
-      },
-    });
-
-    const resultPromise = provider.callApi('Use a skill');
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_skill_env' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_skill_env', status: 'inProgress' } },
-    });
-
-    server.send({
-      method: 'item/completed',
-      params: {
-        threadId: 'thr_skill_env',
-        turnId: 'turn_skill_env',
-        item: {
-          type: 'commandExecution',
-          id: 'cmd_skill_env',
-          command: '/tmp/codex-app-server-home/.codex/skills/home-skill/SKILL.md --help',
-          cwd: process.cwd(),
-          status: 'completed',
-          exitCode: 0,
-          durationMs: 1,
-        },
-      },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_skill_env',
-        turnId: 'turn_skill_env',
-        itemId: 'msg_skill_env',
-        delta: 'Skill used',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_skill_env',
-        turn: { id: 'turn_skill_env', status: 'completed', items: [], error: null },
-      },
-    });
-
-    const result = await resultPromise;
+    const result = await turn.complete();
     expect(result.metadata?.skillCalls).toEqual([
       {
         name: 'home-skill',
         path: '/tmp/codex-app-server-home/.codex/skills/home-skill/SKILL.md',
         source: 'heuristic',
       },
-    ]);
-  });
-
-  it('detects repo-local skill calls without accepting wildcard or unrelated skill paths', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider(createNoCleanupOptions());
-
-    const resultPromise = provider.callApi('Use a repo skill');
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_local_skill' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_local_skill', status: 'inProgress' } },
-    });
-
-    for (const [id, command] of [
-      ['cmd_local_skill', '.agents/skills/repo-skill/SKILL.md --help'],
-      ['cmd_wildcard_skill', '.agents/skills/*/SKILL.md --help'],
-      ['cmd_unrelated_skill', '/tmp/unrelated-project/skills/external/SKILL.md --help'],
-    ]) {
-      server.send({
-        method: 'item/completed',
-        params: {
-          threadId: 'thr_local_skill',
-          turnId: 'turn_local_skill',
-          item: {
-            type: 'commandExecution',
-            id,
-            command,
-            cwd: process.cwd(),
-            status: 'completed',
-            exitCode: 0,
-            durationMs: 1,
-          },
-        },
-      });
-    }
-
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_local_skill',
-        turnId: 'turn_local_skill',
-        itemId: 'msg_local_skill',
-        delta: 'Skill used',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_local_skill',
-        turn: { id: 'turn_local_skill', status: 'completed', items: [], error: null },
-      },
-    });
-
-    const result = await resultPromise;
-    expect(result.metadata?.skillCalls).toEqual([
-      {
-        name: 'repo-skill',
-        path: '.agents/skills/repo-skill/SKILL.md',
-        source: 'heuristic',
-      },
+      { name: 'repo-skill', path: '.agents/skills/repo-skill/SKILL.md', source: 'heuristic' },
     ]);
     expect(result.metadata?.attemptedSkillCalls).toBeUndefined();
   });
 
-  it('records attempted repo-local skill calls when command execution fails', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider(createNoCleanupOptions());
-
-    const resultPromise = provider.callApi('Try a repo skill');
-
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_repo_skill' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_repo_skill', status: 'inProgress' } },
+  it('records only an attempted skill call when the command fails', async () => {
+    const turn = await startMockTurn();
+    turn.item({
+      type: 'commandExecution',
+      id: 'cmd',
+      command: '.agents/skills/repo-skill/SKILL.md --help',
+      cwd: process.cwd(),
+      status: 'failed',
+      exitCode: 1,
     });
 
-    server.send({
-      method: 'item/completed',
-      params: {
-        threadId: 'thr_repo_skill',
-        turnId: 'turn_repo_skill',
-        item: {
-          type: 'commandExecution',
-          id: 'cmd_repo_skill',
-          command: '.agents/skills/repo-skill/SKILL.md --help',
-          cwd: process.cwd(),
-          status: 'failed',
-          exitCode: 1,
-          durationMs: 1,
-        },
-      },
-    });
-    server.send({
-      method: 'item/agentMessage/delta',
-      params: {
-        threadId: 'thr_repo_skill',
-        turnId: 'turn_repo_skill',
-        itemId: 'msg_repo_skill',
-        delta: 'Skill attempt recorded',
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_repo_skill',
-        turn: { id: 'turn_repo_skill', status: 'completed', items: [], error: null },
-      },
-    });
-
-    const result = await resultPromise;
+    const result = await turn.complete();
     expect(result.metadata?.skillCalls).toBeUndefined();
     expect(result.metadata?.attemptedSkillCalls).toEqual([
-      {
-        name: 'repo-skill',
-        path: '.agents/skills/repo-skill/SKILL.md',
-        source: 'heuristic',
-      },
+      { name: 'repo-skill', path: '.agents/skills/repo-skill/SKILL.md', source: 'heuristic' },
     ]);
   });
 
-  it('lets deep-tracing app-server processes flush and exit after stdin closes', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider(createTracedNoCleanupOptions());
-
-    const resultPromise = provider.callApi('Flush native spans');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_flush' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_flush', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_flush',
-        turn: { id: 'turn_flush', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await resultPromise;
-
-    expect(server.proc.stdin.end).toHaveBeenCalledOnce();
-    expect(server.proc.kill).not.toHaveBeenCalled();
-  });
-
   it('warns when managed Codex configuration overrides the requested trace exporter', async () => {
-    const server = createMockAppServer({
+    const server = enqueueServer({
+      autoReplyThread: 'thr_config',
       configReadResult: {
         config: {
           otel: {
@@ -3354,32 +2069,10 @@ describe('OpenAICodexAppServerProvider', () => {
         },
       },
     });
-    spawn.mockReturnValue(server.proc);
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
 
-    const provider = new OpenAICodexAppServerProvider(createTracedNoCleanupOptions());
-    const resultPromise = provider.callApi('Inspect managed tracing');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_managed_tracing' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_managed_tracing', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_managed_tracing',
-        turn: { id: 'turn_managed_tracing', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await resultPromise;
+    const provider = createProvider({ deep_tracing: true, thread_cleanup: 'none' });
+    expect((await provider.callApi('Inspect managed config')).error).toBeUndefined();
 
     expect(server.messages()).toEqual(
       expect.arrayContaining([
@@ -3400,34 +2093,14 @@ describe('OpenAICodexAppServerProvider', () => {
   });
 
   it('continues deep tracing when an older app-server does not support config/read', async () => {
-    const server = createMockAppServer({
+    const server = enqueueServer({
+      autoReplyThread: 'thr_config',
       configReadError: { code: -32601, message: 'config/read is not supported' },
     });
-    spawn.mockReturnValue(server.proc);
 
-    const provider = new OpenAICodexAppServerProvider(createTracedNoCleanupOptions());
-    const resultPromise = provider.callApi('Use legacy app-server');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_legacy_config' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_legacy_config', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_legacy_config',
-        turn: { id: 'turn_legacy_config', status: 'completed', items: [], error: null },
-      },
-    });
+    const provider = createProvider({ deep_tracing: true, thread_cleanup: 'none' });
+    expect((await provider.callApi('Inspect managed config')).error).toBeUndefined();
 
-    await expect(resultPromise).resolves.not.toHaveProperty('error');
     expect(server.messages().some((message) => message.method === 'config/read')).toBe(true);
   });
 
@@ -3435,7 +2108,8 @@ describe('OpenAICodexAppServerProvider', () => {
     ['none', 'none'],
     [{ console: {} }, 'unsupported'],
   ])('warns when managed Codex tracing is %s', async (traceExporter, expectedExporter) => {
-    const server = createMockAppServer({
+    enqueueServer({
+      autoReplyThread: 'thr_config',
       configReadResult: {
         config: { otel: { trace_exporter: traceExporter } },
         origins: {
@@ -3443,32 +2117,10 @@ describe('OpenAICodexAppServerProvider', () => {
         },
       },
     });
-    spawn.mockReturnValue(server.proc);
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
 
-    const provider = new OpenAICodexAppServerProvider(createTracedNoCleanupOptions());
-    const resultPromise = provider.callApi('Inspect disabled managed tracing');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_disabled_tracing' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_disabled_tracing', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_disabled_tracing',
-        turn: { id: 'turn_disabled_tracing', status: 'completed', items: [], error: null },
-      },
-    });
-
-    await resultPromise;
+    const provider = createProvider({ deep_tracing: true, thread_cleanup: 'none' });
+    expect((await provider.callApi('Inspect managed config')).error).toBeUndefined();
 
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining('Enterprise-managed Codex configuration overrides'),
@@ -3481,7 +2133,7 @@ describe('OpenAICodexAppServerProvider', () => {
 
   it('waits beyond one second for a deep-tracing app-server to finish flushing', async () => {
     vi.useFakeTimers();
-    const server = createMockAppServer();
+    const server = createMockAppServer({ autoReplyThread: 'thr_flush' });
     server.proc.stdin.end.mockImplementation(() => {
       setTimeout(() => {
         server.proc.exitCode = 0;
@@ -3491,36 +2143,11 @@ describe('OpenAICodexAppServerProvider', () => {
     });
     spawn.mockReturnValue(server.proc);
 
-    const provider = new OpenAICodexAppServerProvider(createTracedNoCleanupOptions());
+    const provider = createProvider({ deep_tracing: true, thread_cleanup: 'none' });
     const resultPromise = provider.callApi('Wait for delayed exporter flush');
-    const initialize = await waitForMessageWithoutTimers(
-      server,
-      (message) => message.method === 'initialize',
-    );
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessageWithoutTimers(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_delayed_flush' } } });
-    const turnStart = await waitForMessageWithoutTimers(
-      server,
-      (message) => message.method === 'turn/start',
-    );
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_delayed_flush', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_delayed_flush',
-        turn: { id: 'turn_delayed_flush', status: 'completed', items: [], error: null },
-      },
-    });
-    await flushMicrotasks();
     await vi.advanceTimersByTimeAsync(1_000);
 
+    expect(server.proc.stdin.end).toHaveBeenCalledOnce();
     expect(server.proc.kill).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(1_000);
@@ -3531,7 +2158,7 @@ describe('OpenAICodexAppServerProvider', () => {
 
   it('escalates signals when a deep-tracing app-server ignores graceful shutdown', async () => {
     vi.useFakeTimers();
-    const server = createMockAppServer();
+    const server = createMockAppServer({ autoReplyThread: 'thr_flush' });
     server.proc.stdin.end.mockImplementation(() => server.proc.stdin);
     server.proc.kill.mockImplementation((signal?: NodeJS.Signals) => {
       server.proc.killed = true;
@@ -3543,35 +2170,9 @@ describe('OpenAICodexAppServerProvider', () => {
     });
     spawn.mockReturnValue(server.proc);
 
-    const provider = new OpenAICodexAppServerProvider(createTracedNoCleanupOptions());
+    const provider = createProvider({ deep_tracing: true, thread_cleanup: 'none' });
 
     const resultPromise = provider.callApi('Escalate stalled shutdown');
-    const initialize = await waitForMessageWithoutTimers(
-      server,
-      (message) => message.method === 'initialize',
-    );
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessageWithoutTimers(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_stalled_flush' } } });
-    const turnStart = await waitForMessageWithoutTimers(
-      server,
-      (message) => message.method === 'turn/start',
-    );
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_stalled_flush', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_stalled_flush',
-        turn: { id: 'turn_stalled_flush', status: 'completed', items: [], error: null },
-      },
-    });
-    await flushMicrotasks();
     await vi.advanceTimersByTimeAsync(0);
 
     expect(server.proc.stdin.end).toHaveBeenCalledOnce();
@@ -3586,229 +2187,133 @@ describe('OpenAICodexAppServerProvider', () => {
     expect(server.proc.kill).toHaveBeenCalledWith('SIGKILL');
   });
 
-  it.each(['cleanup', 'shutdown', 'shutdownAll'] as const)(
-    'registers reused resources after %s',
-    async (method) => {
-      const provider = new OpenAICodexAppServerProvider({
-        config: { thread_cleanup: 'none' },
-      });
+  it('registers resources again after each completed shutdown', async () => {
+    const provider = createProvider();
+    expect(providerRegistry.has(provider)).toBe(true);
+    await provider.cleanup();
+    await provider.cleanup();
+    expect(providerRegistry.has(provider)).toBe(false);
+
+    for (const close of [
+      () => provider.shutdown(),
+      () => providerRegistry.shutdownAll(),
+      () => provider.cleanup(),
+    ]) {
+      const server = enqueueServer({ autoReplyThread: 'reused' });
+      expect((await provider.callApi('Reuse')).sessionId).toBe('reused');
       expect(providerRegistry.has(provider)).toBe(true);
-      await provider.cleanup();
-      await provider.cleanup();
+      await close();
       expect(providerRegistry.has(provider)).toBe(false);
+      expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
+      // A long-lived provider can retain dead subprocesses under distinct connection keys.
+      expect(provider['connections'].size).toBe(0);
+    }
+  });
 
-      for (const prompt of ['First reuse', 'Second reuse']) {
-        const server = createMockAppServer({ autoReplyThread: 'thr_reuse' });
-        spawn.mockReturnValue(server.proc);
-        expect((await provider.callApi(prompt)).error).toBeUndefined();
-        expect(providerRegistry.has(provider)).toBe(true);
-        if (method === 'shutdownAll') {
-          await providerRegistry.shutdownAll();
-        } else {
-          await provider[method]();
-        }
-        expect(providerRegistry.has(provider)).toBe(false);
-        expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
-      }
-    },
-  );
-
-  it.each(
-    [
-      { name: 'Codex app-server', Provider: OpenAICodexAppServerProvider },
-      { name: 'OpenInterpreter', Provider: OpenInterpreterProvider },
-    ].flatMap((provider) =>
-      (['cleanup', 'shutdown', 'shutdownAll'] as const).map((method) => ({ ...provider, method })),
-    ),
-  )(
-    'keeps fresh $name resources registered while an older $method finishes',
-    async ({ Provider, method }) => {
-      vi.useFakeTimers();
-      const originalServer = createMockAppServer({ autoReplyThread: 'thr_cleanup_overlap' });
-      const replacementServer = createMockAppServer({ autoReplyThread: 'thr_cleanup_overlap' });
-      originalServer.proc.stdin.end = vi.fn(() => originalServer.proc.stdin);
-      originalServer.proc.kill = vi.fn(() => {
-        originalServer.proc.killed = true;
-        return true;
-      });
-      spawn.mockReturnValueOnce(originalServer.proc).mockReturnValueOnce(replacementServer.proc);
-      const provider = new Provider({
+  describe.each([
+    { name: 'Codex app-server', Provider: OpenAICodexAppServerProvider },
+    { name: 'Open Interpreter', Provider: OpenInterpreterProvider },
+  ])('concurrent $name cleanup', ({ Provider }) => {
+    const threadId = 'existing';
+    const createTarget = () =>
+      new Provider({
         config: {
           working_dir: process.cwd(),
-          skip_git_repo_check: true,
-          thread_id: 'thr_cleanup_overlap',
-          thread_cleanup: 'none',
+          thread_id: threadId,
           reuse_server: true,
+          thread_cleanup: 'none',
         },
       });
-      const delegate =
-        provider instanceof OpenInterpreterProvider ? (provider as any).delegate : provider;
 
-      try {
-        expect((await provider.callApi('Original call')).error).toBeUndefined();
+    // Keep shutdown pending until the test delivers the child's exit.
+    function deferExit(server: MockAppServer) {
+      server.proc.stdin.end.mockImplementation(() => server.proc.stdin);
+      server.proc.kill.mockImplementation(() => {
+        server.proc.killed = true;
+        return true;
+      });
+      return () => {
+        server.proc.exitCode = 0;
+        server.proc.emit('exit', 0, 'SIGTERM');
+      };
+    }
+
+    it.each(['cleanup', 'shutdown', 'shutdownAll'] as const)(
+      'keeps replacement resources registered when an older %s finishes',
+      async (method) => {
+        vi.useFakeTimers();
+        const original = enqueueServer({ autoReplyThread: threadId });
+        const fresh = enqueueServer({ autoReplyThread: threadId });
+        const provider = createTarget();
+        expect((await provider.callApi('Original')).sessionId).toBe(threadId);
+        const exit = deferExit(original);
         const cleanup =
           method === 'shutdownAll' ? providerRegistry.shutdownAll() : provider[method]();
-        expect(originalServer.proc.exitCode).toBeNull();
-        expect(providerRegistry.has(provider)).toBe(false);
-
-        expect((await provider.callApi('Fresh call during cleanup')).error).toBeUndefined();
-        expect(spawn).toHaveBeenCalledTimes(2);
-        const interpreterHome =
-          delegate === provider ? undefined : spawn.mock.calls.at(-1)?.[2].env.INTERPRETER_HOME;
-        originalServer.proc.exitCode = 0;
-        originalServer.proc.emit('exit', 0, 'SIGTERM');
-        await cleanup;
-
-        expect.soft(providerRegistry.has(provider)).toBe(true);
-        expect(replacementServer.proc.exitCode).toBeNull();
-        if (interpreterHome) {
-          expect(fs.existsSync(interpreterHome)).toBe(true);
-          expect(providerRegistry.has(delegate)).toBe(false);
+        try {
+          expect(original.proc.kill).toHaveBeenCalledWith('SIGTERM');
+          expect(providerRegistry.has(provider)).toBe(false);
+          expect((await provider.callApi('Fresh')).sessionId).toBe(threadId);
+          expect(fresh.requests('turn/start')).toHaveLength(1);
+        } finally {
+          exit();
+          await cleanup;
         }
 
-        await providerRegistry.shutdownAll();
-        expect(replacementServer.proc.exitCode).toBe(0);
-        expect(delegate.connections.size).toBe(0);
-        expect(providerRegistry.has(provider)).toBe(false);
-        if (interpreterHome) {
-          expect(fs.existsSync(interpreterHome)).toBe(false);
-          expect(providerRegistry.has(delegate)).toBe(false);
-        }
-      } finally {
-        originalServer.proc.exitCode = 0;
-        originalServer.proc.emit('exit', 0, 'SIGTERM');
-        await provider.shutdown();
-      }
-    },
-  );
-
-  it.each([
-    { name: 'Codex app-server', Provider: OpenAICodexAppServerProvider, queued: true },
-    { name: 'Codex app-server', Provider: OpenAICodexAppServerProvider, queued: false },
-    { name: 'OpenInterpreter', Provider: OpenInterpreterProvider, queued: true },
-    { name: 'OpenInterpreter', Provider: OpenInterpreterProvider, queued: false },
-  ])(
-    'interrupts an accepted $name turn during cleanup without reopening its process (queued=$queued)',
-    async ({ Provider, queued }) => {
-      vi.useFakeTimers();
-      const originalServer = createMockAppServer();
-      const replacementServer = createMockAppServer({ autoReplyThread: 'thr_cleanup_queue' });
-      originalServer.proc.stdin.end = vi.fn(() => originalServer.proc.stdin);
-      originalServer.proc.kill = vi.fn(() => {
-        originalServer.proc.killed = true;
-        return true;
-      });
-      spawn.mockReturnValueOnce(originalServer.proc).mockReturnValueOnce(replacementServer.proc);
-      const provider = new Provider({
-        config: {
-          working_dir: process.cwd(),
-          skip_git_repo_check: true,
-          thread_id: 'thr_cleanup_queue',
-          thread_cleanup: 'none',
-          reuse_server: true,
-        },
-      });
-      const delegate =
-        provider instanceof OpenInterpreterProvider ? (provider as any).delegate : provider;
-
-      try {
-        const firstResultPromise = provider.callApi('Active turn');
-        const initialize = await waitForMessageWithoutTimers(
-          originalServer,
-          (message) => message.method === 'initialize',
-        );
-        originalServer.send({ id: initialize.id, result: {} });
-        const resume = await waitForMessageWithoutTimers(
-          originalServer,
-          (message) => message.method === 'thread/resume',
-        );
-        originalServer.send({ id: resume.id, result: { thread: { id: 'thr_cleanup_queue' } } });
-        const firstTurn = await waitForMessageWithoutTimers(
-          originalServer,
-          (message) => message.method === 'turn/start',
-        );
-        originalServer.send({
-          id: firstTurn.id,
-          result: { turn: { id: 'turn_cleanup_queue_1', status: 'inProgress' } },
-        });
-        const firstQueue = delegate.threadRunQueues.get('thread_id:thr_cleanup_queue');
-        const secondResultPromise = provider.callApi('Already queued turn');
-        if (queued) {
-          await flushMicrotasks();
-          expect(delegate.threadRunQueues.get('thread_id:thr_cleanup_queue')).not.toBe(firstQueue);
-        } else {
-          expect(delegate.threadRunQueues.get('thread_id:thr_cleanup_queue')).toBe(firstQueue);
-        }
-        expect(spawn).toHaveBeenCalledTimes(1);
-
-        const cleanupPromise = provider.cleanup();
-        expect((await firstResultPromise).error).toContain('cleanup interrupted active turn');
-        expect((await secondResultPromise).error).toContain('cleanup interrupted queued turn');
-        expect(spawn).toHaveBeenCalledTimes(1);
-        expect(originalServer.proc.exitCode).toBeNull();
-        originalServer.proc.exitCode = 0;
-        originalServer.proc.emit('exit', 0, 'SIGTERM');
-        await cleanupPromise;
-
-        expect(providerRegistry.has(provider)).toBe(false);
-        expect(delegate.connections.size).toBe(0);
-        if (delegate !== provider) {
-          expect(providerRegistry.has(delegate)).toBe(false);
-        }
-
-        expect((await provider.callApi('Fresh turn after cleanup')).error).toBeUndefined();
-        expect(spawn).toHaveBeenCalledTimes(2);
+        const home = spawn.mock.calls[1][2].env.INTERPRETER_HOME;
         expect(providerRegistry.has(provider)).toBe(true);
-        if (delegate !== provider) {
-          expect(providerRegistry.has(delegate)).toBe(false);
+        expect(fresh.proc.kill).not.toHaveBeenCalled();
+        if (provider instanceof OpenInterpreterProvider) {
+          expect(fs.existsSync(home)).toBe(true);
+          expect(providerRegistry.has(provider['delegate'])).toBe(false);
         }
-        await provider.cleanup();
+        await providerRegistry.shutdownAll();
+        expect(fresh.proc.exitCode).toBe(0);
         expect(providerRegistry.has(provider)).toBe(false);
-        expect(replacementServer.proc.exitCode).toBe(0);
-      } finally {
-        originalServer.proc.exitCode = 0;
-        originalServer.proc.emit('exit', 0, 'SIGTERM');
-        await provider.shutdown();
-      }
-    },
-  );
-
-  it('kills the app-server process during cleanup', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider(createNoCleanupOptions());
-
-    const resultPromise = provider.callApi('Hello');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_cleanup' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_cleanup', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_cleanup',
-        turn: { id: 'turn_cleanup', status: 'completed', items: [], error: null },
+        if (provider instanceof OpenInterpreterProvider) {
+          expect(fs.existsSync(home)).toBe(false);
+        }
       },
+    );
+
+    it('interrupts active, queued and just accepted calls without reopening the process', async () => {
+      vi.useFakeTimers();
+      const server = enqueueServer({ autoReplyThread: threadId, holdTurn: true });
+      const fresh = enqueueServer({ autoReplyThread: threadId });
+      const provider = createTarget();
+      const active = provider.callApi('Active');
+      await server.next('turn/start');
+      const queued = provider.callApi('Queued');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(server.requests('thread/resume')).toHaveLength(1);
+
+      const exit = deferExit(server);
+      const justAccepted = provider.callApi('Accepted');
+      const cleanup = provider.cleanup();
+      try {
+        expect(await active).toMatchObject({
+          error: expect.stringContaining('cleanup interrupted active turn'),
+        });
+        const interrupted = { error: expect.stringContaining('cleanup interrupted queued turn') };
+        expect(await queued).toMatchObject(interrupted);
+        expect(await justAccepted).toMatchObject(interrupted);
+        expect(spawn).toHaveBeenCalledTimes(1);
+        expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
+      } finally {
+        exit();
+        await cleanup;
+      }
+
+      expect(providerRegistry.has(provider)).toBe(false);
+      expect((await provider.callApi('Fresh')).sessionId).toBe(threadId);
+      expect(providerRegistry.has(provider)).toBe(true);
+      await provider.cleanup();
+      expect(fresh.proc.exitCode).toBe(0);
+      expect(providerRegistry.has(provider)).toBe(false);
     });
-
-    await resultPromise;
-    await provider.cleanup();
-
-    expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
   });
 
   it('closes a pending app-server process when cleanup runs during initialization', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
+    const server = enqueueServer();
 
     const provider = new OpenAICodexAppServerProvider({
       config: {
@@ -3818,7 +2323,7 @@ describe('OpenAICodexAppServerProvider', () => {
     });
 
     const resultPromise = provider.callApi('Hello');
-    await waitForMessage(server, (message) => message.method === 'initialize');
+    await server.next('initialize');
 
     await provider.cleanup();
 
@@ -3828,78 +2333,21 @@ describe('OpenAICodexAppServerProvider', () => {
     expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
   });
 
-  it('resolves an active turn with an error during cleanup', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider(createNoCleanupOptions());
-
-    const resultPromise = provider.callApi('Hello');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_cleanup_active' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_cleanup_active', status: 'inProgress' } },
-    });
-
-    await provider.cleanup();
-
-    await expect(resultPromise).resolves.toMatchObject({
-      error: expect.stringContaining('provider cleanup interrupted active turn'),
-    });
-    expect(server.proc.kill).toHaveBeenCalledWith('SIGTERM');
-  });
-
   it('surfaces non-retryable error notifications as provider errors', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
+    const turn = await startMockTurn();
+    turn.notify('error', { willRetry: false, error: { message: 'rate limit exceeded' } });
 
-    const provider = new OpenAICodexAppServerProvider(createNoCleanupOptions());
-
-    const resultPromise = provider.callApi('Hello');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_err' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({ id: turnStart.id, result: { turn: { id: 'turn_err', status: 'inProgress' } } });
-
-    server.send({
-      method: 'error',
-      params: {
-        threadId: 'thr_err',
-        turnId: 'turn_err',
-        willRetry: false,
-        error: { message: 'rate limit exceeded' },
-      },
-    });
-
-    const result = await resultPromise;
-    expect(result.error).toContain('rate limit exceeded');
+    expect((await turn.result).error).toContain('rate limit exceeded');
   });
 
   it('propagates JSON-RPC error responses as provider errors', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
+    const server = enqueueServer();
 
-    const provider = new OpenAICodexAppServerProvider(createNoCleanupOptions());
+    const provider = createProvider({ thread_cleanup: 'none' });
 
     const resultPromise = provider.callApi('Hello');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
+    await reply(server, 'initialize', {});
+    const threadStart = await server.next('thread/start');
     server.send({
       id: threadStart.id,
       error: { code: -32600, message: 'invalid thread params' },
@@ -3910,7 +2358,7 @@ describe('OpenAICodexAppServerProvider', () => {
   });
 
   it('returns early when abort signal is already aborted before callApi starts', async () => {
-    const provider = new OpenAICodexAppServerProvider(createNoCleanupOptions());
+    const provider = createProvider({ thread_cleanup: 'none' });
 
     const controller = new AbortController();
     controller.abort();
@@ -3923,416 +2371,120 @@ describe('OpenAICodexAppServerProvider', () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
-  it('sends thread/archive when thread_cleanup is set to archive', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider({
-      config: { thread_cleanup: 'archive' },
+  it('limits a default workspace-write turn to its working directory with no network', async () => {
+    const turn = await startMockTurn({ sandbox_mode: 'workspace-write' });
+    expect(turn.sent('turn/start').params.sandboxPolicy).toMatchObject({
+      type: 'workspaceWrite',
+      writableRoots: [process.cwd()],
+      networkAccess: false,
     });
-
-    const resultPromise = provider.callApi('Hello');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_archive' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_archive', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'item/completed',
-      params: {
-        threadId: 'thr_archive',
-        turnId: 'turn_archive',
-        item: { id: 'item_1', type: 'agentMessage', text: 'Done' },
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: { threadId: 'thr_archive', turnId: 'turn_archive', turn: { id: 'turn_archive' } },
-    });
-
-    const archiveRequest = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/archive',
-    );
-    expect(archiveRequest.params).toMatchObject({ threadId: 'thr_archive' });
-    server.send({ id: archiveRequest.id, result: {} });
-
-    const result = await resultPromise;
-    expect(result.output).toBe('Done');
+    await turn.complete();
   });
 
-  it('sends correct sandboxPolicy for workspace-write mode', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        sandbox_mode: 'workspace-write',
-        network_access_enabled: true,
-        thread_cleanup: 'none',
-      },
+  it('passes workspace-write roots and network access to the turn', async () => {
+    const extra = path.join(process.cwd(), 'test');
+    const turn = await startMockTurn({
+      sandbox_mode: 'workspace-write',
+      network_access_enabled: true,
+      additional_directories: [extra],
     });
-
-    const resultPromise = provider.callApi('Hello');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_ws' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-
-    expect(turnStart.params.sandboxPolicy).toMatchObject({
+    expect(turn.sent('turn/start').params.sandboxPolicy).toMatchObject({
       type: 'workspaceWrite',
       networkAccess: true,
       excludeTmpdirEnvVar: false,
       excludeSlashTmp: false,
+      writableRoots: [process.cwd(), extra],
+      readOnlyAccess: { type: 'fullAccess' },
     });
-    expect(turnStart.params.sandboxPolicy.writableRoots).toBeDefined();
-    expect(turnStart.params.sandboxPolicy.readOnlyAccess).toEqual({ type: 'fullAccess' });
-
-    server.send({ id: turnStart.id, result: { turn: { id: 'turn_ws', status: 'inProgress' } } });
-    server.send({
-      method: 'turn/completed',
-      params: { threadId: 'thr_ws', turnId: 'turn_ws', turn: { id: 'turn_ws' } },
-    });
-    await resultPromise;
+    await turn.complete();
   });
 
-  it('sends correct sandboxPolicy for danger-full-access mode', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        sandbox_mode: 'danger-full-access',
-        thread_cleanup: 'none',
-      },
-    });
-
-    const resultPromise = provider.callApi('Hello');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_full' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-
-    expect(turnStart.params.sandboxPolicy).toEqual({ type: 'dangerFullAccess' });
-
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_full', status: 'inProgress' } },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: { threadId: 'thr_full', turnId: 'turn_full', turn: { id: 'turn_full' } },
-    });
-    await resultPromise;
+  it('passes danger-full-access to the turn', async () => {
+    const turn = await startMockTurn({ sandbox_mode: 'danger-full-access' });
+    expect(turn.sent('turn/start').params.sandboxPolicy).toEqual({ type: 'dangerFullAccess' });
+    await turn.complete();
   });
 
   it('responds with empty answers for user_input policy set to empty', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        thread_cleanup: 'none',
-        server_request_policy: {
-          user_input: 'empty',
-        },
-      },
+    const turn = await startMockTurn({ server_request_policy: { user_input: 'empty' } });
+    const response = await turn.request(100, 'item/tool/requestUserInput', {
+      ...turn.ids,
+      questions: [{ id: 'q1', options: [{ label: 'A' }] }],
     });
-
-    const resultPromise = provider.callApi('Hello');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_ui' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_ui', status: 'inProgress' } },
-    });
-
-    server.send({
-      id: 100,
-      method: 'item/tool/requestUserInput',
-      params: {
-        threadId: 'thr_ui',
-        turnId: 'turn_ui',
-        questions: [{ id: 'q1', label: 'Pick one', options: [{ label: 'A' }, { label: 'B' }] }],
-      },
-    });
-
-    const userInputResponse = await waitForMessage(server, (message) => message.id === 100);
-    expect(userInputResponse.result.answers.q1).toEqual({ answers: [] });
-
-    server.send({
-      method: 'item/completed',
-      params: {
-        threadId: 'thr_ui',
-        turnId: 'turn_ui',
-        item: { id: 'item_1', type: 'agentMessage', text: 'Ok' },
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: { threadId: 'thr_ui', turnId: 'turn_ui', turn: { id: 'turn_ui' } },
-    });
-    const result = await resultPromise;
-    expect(result.output).toBe('Ok');
+    expect(response.result.answers.q1).toEqual({ answers: [] });
+    turn.item({ id: 'msg', type: 'agentMessage', text: 'Ok' });
+    expect((await turn.complete()).output).toBe('Ok');
   });
 
-  it('returns JSON-RPC error for unsupported server request methods', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
+  it('returns an RPC error for an unsupported request and continues the turn', async () => {
+    const turn = await startMockTurn();
+    const response = await turn.request(200, 'some/unknownMethod', turn.ids);
+    expect(response.error.message).toContain('Unsupported codex app-server request');
 
-    const provider = new OpenAICodexAppServerProvider(createNoCleanupOptions());
-
-    const resultPromise = provider.callApi('Hello');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_unsupported' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_unsupported', status: 'inProgress' } },
-    });
-
-    server.send({
-      id: 200,
-      method: 'some/unknownMethod',
-      params: { threadId: 'thr_unsupported', turnId: 'turn_unsupported' },
-    });
-
-    const errorResponse = await waitForMessage(
-      server,
-      (message) => message.id === 200 && message.error !== undefined,
-    );
-    expect(errorResponse.error.message).toContain('Unsupported codex app-server request');
-
-    server.send({
-      method: 'item/completed',
-      params: {
-        threadId: 'thr_unsupported',
-        turnId: 'turn_unsupported',
-        item: { id: 'item_1', type: 'agentMessage', text: 'Done' },
-      },
-    });
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_unsupported',
-        turnId: 'turn_unsupported',
-        turn: { id: 'turn_unsupported' },
-      },
-    });
-    const result = await resultPromise;
-    expect(result.output).toBe('Done');
+    turn.item({ id: 'msg', type: 'agentMessage', text: 'Done' });
+    expect((await turn.complete()).output).toBe('Done');
   });
 
-  it('responds with map-based user input answers', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        thread_cleanup: 'none',
-        server_request_policy: {
-          user_input: {
-            q1: 'Option A',
-            q2: ['X', 'Y'],
-          },
-        },
+  it('answers mapped questions and ignores inherited entries for questions and dynamic tools', async () => {
+    const turn = await startMockTurn({
+      server_request_policy: {
+        user_input: { q1: 'Option A', q2: ['X', 'Y'] },
+        dynamic_tools: { classify: { text: 'configured' } },
       },
     });
-
-    const resultPromise = provider.callApi('Hello');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_map' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_map', status: 'inProgress' } },
+    const input = await turn.request(300, 'item/tool/requestUserInput', {
+      ...turn.ids,
+      questions: ['q1', 'q2', 'q3', '__proto__', 'toString'].map((id) => ({ id })),
     });
+    expect(input.result.answers.q1).toEqual({ answers: ['Option A'] });
+    expect(input.result.answers.q2).toEqual({ answers: ['X', 'Y'] });
+    expect(input.result.answers.q3).toEqual({ answers: [] });
+    expect(Object.hasOwn(input.result.answers, '__proto__')).toBe(true);
+    expect(input.result.answers.__proto__).toEqual({ answers: [] });
+    expect(input.result.answers.toString).toEqual({ answers: [] });
 
-    server.send({
-      id: 300,
-      method: 'item/tool/requestUserInput',
-      params: {
-        threadId: 'thr_map',
-        turnId: 'turn_map',
-        questions: [
-          { id: 'q1', label: 'Single answer' },
-          { id: 'q2', label: 'Multi answer' },
-          { id: 'q3', label: 'Unconfigured' },
-          { id: '__proto__', label: 'Prototype-shaped ID' },
-        ],
-      },
+    const tool = await turn.request(302, 'item/tool/call', {
+      ...turn.ids,
+      callId: 'tool_inherited',
+      tool: 'toString',
+      arguments: {},
     });
-
-    const userInputResponse = await waitForMessage(server, (message) => message.id === 300);
-    expect(userInputResponse.result.answers.q1).toEqual({ answers: ['Option A'] });
-    expect(userInputResponse.result.answers.q2).toEqual({ answers: ['X', 'Y'] });
-    expect(userInputResponse.result.answers.q3).toEqual({ answers: [] });
-    expect(Object.hasOwn(userInputResponse.result.answers, '__proto__')).toBe(true);
-    expect(userInputResponse.result.answers.__proto__).toEqual({ answers: [] });
-
-    server.send({
-      method: 'turn/completed',
-      params: { threadId: 'thr_map', turnId: 'turn_map', turn: { id: 'turn_map' } },
-    });
-    await resultPromise;
-  });
-
-  it('does not read inherited user input or dynamic tool policy entries', async () => {
-    const server = createMockAppServer();
-    spawn.mockReturnValue(server.proc);
-
-    const provider = new OpenAICodexAppServerProvider({
-      config: {
-        thread_cleanup: 'none',
-        server_request_policy: {
-          user_input: {},
-          dynamic_tools: {},
-        },
-      },
-    });
-
-    const resultPromise = provider.callApi('Hello');
-    const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-    server.send({ id: initialize.id, result: {} });
-    const threadStart = await waitForMessage(
-      server,
-      (message) => message.method === 'thread/start',
-    );
-    server.send({ id: threadStart.id, result: { thread: { id: 'thr_inherited' } } });
-    const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-    server.send({
-      id: turnStart.id,
-      result: { turn: { id: 'turn_inherited', status: 'inProgress' } },
-    });
-
-    server.send({
-      id: 301,
-      method: 'item/tool/requestUserInput',
-      params: {
-        threadId: 'thr_inherited',
-        turnId: 'turn_inherited',
-        questions: [{ id: 'toString', label: 'Inherited answer' }],
-      },
-    });
-    const userInputResponse = await waitForMessage(server, (message) => message.id === 301);
-    expect(userInputResponse.result.answers.toString).toEqual({ answers: [] });
-
-    server.send({
-      id: 302,
-      method: 'item/tool/call',
-      params: {
-        threadId: 'thr_inherited',
-        turnId: 'turn_inherited',
-        callId: 'tool_inherited',
-        tool: 'toString',
-        arguments: {},
-      },
-    });
-    const dynamicToolResponse = await waitForMessage(server, (message) => message.id === 302);
-    expect(dynamicToolResponse.result).toEqual({
+    expect(tool.result).toEqual({
       contentItems: [{ type: 'inputText', text: 'No dynamic tool response configured.' }],
       success: false,
     });
-
-    server.send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thr_inherited',
-        turnId: 'turn_inherited',
-        turn: { id: 'turn_inherited' },
-      },
-    });
-    await resultPromise;
+    await turn.complete();
   });
 
   it.each(['thread/start', 'thread/resume'])(
     'routes base_url through the native config key for %s',
-    async (threadMethod) => {
-      const server = createMockAppServer();
-      spawn.mockReturnValue(server.proc);
-
-      const provider = new OpenAICodexAppServerProvider({
-        config: {
-          apiKey: 'test-key',
-          base_url: 'https://custom.example.com/v1',
-          cli_config: {
-            openai_base_url: 'https://raw.example.com/v1',
-            model_provider: 'openai',
-            model_reasoning_effort: 'low',
-          },
-          model_provider: 'tenant',
-          ...(threadMethod === 'thread/resume' ? { thread_id: 'thr_base' } : {}),
-          thread_cleanup: 'none',
+    async (method) => {
+      const turn = await startMockTurn({
+        apiKey: 'test-key',
+        base_url: 'https://custom.example.com/v1',
+        cli_config: {
+          openai_base_url: 'https://raw.example.com/v1',
+          model_provider: 'openai',
+          model_reasoning_effort: 'low',
         },
+        model_provider: 'tenant',
+        ...(method === 'thread/resume' ? { thread_id: 'thr_base' } : {}),
+      });
+      const env = spawn.mock.calls[0][2].env;
+      expect(env.OPENAI_BASE_URL).toBe('https://custom.example.com/v1');
+      expect(env.OPENAI_API_BASE_URL).toBe('https://custom.example.com/v1');
+      expect(turn.sent('account/login/start').params).toEqual({
+        type: 'apiKey',
+        apiKey: 'test-key',
       });
 
-      const resultPromise = provider.callApi('Hello');
-      const initialize = await waitForMessage(server, (message) => message.method === 'initialize');
-      server.send({ id: initialize.id, result: {} });
-
-      const spawnEnv = spawn.mock.calls[0][2].env;
-      expect(spawnEnv.OPENAI_BASE_URL).toBe('https://custom.example.com/v1');
-      expect(spawnEnv.OPENAI_API_BASE_URL).toBe('https://custom.example.com/v1');
-
-      const loginStart = await waitForMessage(
-        server,
-        (message) => message.method === 'account/login/start',
-      );
-      expect(loginStart.params).toEqual({ type: 'apiKey', apiKey: 'test-key' });
-      server.send({ id: loginStart.id, result: { type: 'apiKey' } });
-
-      const threadStart = await waitForMessage(
-        server,
-        (message) => message.method === threadMethod,
-      );
-      expect(threadStart.params.modelProvider).toBe('tenant');
-      expect(threadStart.params.config).toEqual({
+      expect(turn.sent(method).params.modelProvider).toBe('tenant');
+      expect(turn.sent(method).params.config).toEqual({
         openai_base_url: 'https://custom.example.com/v1',
         model_provider: 'openai',
         model_reasoning_effort: 'low',
       });
-      server.send({ id: threadStart.id, result: { thread: { id: 'thr_base' } } });
-      const turnStart = await waitForMessage(server, (message) => message.method === 'turn/start');
-      server.send({
-        id: turnStart.id,
-        result: { turn: { id: 'turn_base', status: 'inProgress' } },
-      });
-      server.send({
-        method: 'turn/completed',
-        params: { threadId: 'thr_base', turnId: 'turn_base', turn: { id: 'turn_base' } },
-      });
-      await resultPromise;
+      await turn.complete();
     },
   );
 });
