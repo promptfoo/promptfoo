@@ -2,6 +2,7 @@ import { parseDataUrl } from '../../util/dataUrl';
 import {
   calculateCost as calculateCostBase,
   type ModelCost,
+  parseChatPrompt,
   parseToolCallArguments,
 } from '../shared';
 import type Anthropic from '@anthropic-ai/sdk';
@@ -139,7 +140,7 @@ export const ANTHROPIC_MODELS = [
     output: 5 / 1e6, // $5 / MTok
   }),
 
-  // NOTE: Claude 2.x models are deprecated and will be retired on July 21, 2025.
+  // Retired July 21, 2025. Keep historical costs.
   ...modelsWithCost(['claude-2.0'], {
     input: 0.008 / 1000,
     output: 0.024 / 1000,
@@ -186,11 +187,6 @@ const ANTHROPIC_COMPATIBILITY_ALIAS_MODELS = [
   ...modelsWithCost(['claude-opus-4-latest'], { input: 15 / 1e6, output: 75 / 1e6 }),
   ...modelsWithCost(['claude-sonnet-4-latest'], { input: 3 / 1e6, output: 15 / 1e6 }),
 ];
-
-export const ANTHROPIC_SHORTHAND_MODEL_IDS = new Set([
-  ...ANTHROPIC_MODELS.map((model) => model.id),
-  ...ANTHROPIC_COMPATIBILITY_ALIAS_MODELS.map((model) => model.id),
-]);
 
 // Model-ID matchers for each Claude family, across Anthropic, Bedrock (incl. the
 // `us.`/`eu.`/`jp.`/`global.` inference-profile prefixes), Vertex, and Azure deployment
@@ -493,21 +489,6 @@ export function isDisabledThinkingRejectedAtEffort(
 }
 
 /**
- * Whether a bare Anthropic model id has the shape of a Claude model.
- *
- * Used by the `anthropic:<model>` shorthand so a model released after this build still
- * resolves instead of being rejected at config load. Anthropic is the authority on which
- * ids exist and returns a clear `not_found_error` for one that does not, so gating the
- * shorthand on a local catalog only delays that answer to the next promptfoo release.
- *
- * The shape check is what keeps a genuine typo (`anthropic:sonnet-5`) failing at config
- * load with the usage message, rather than surfacing as a request-time 404.
- */
-export function looksLikeClaudeModelId(modelId: string): boolean {
-  return /^claude-[a-z0-9]/i.test(modelId);
-}
-
-/**
  * Raise `max_tokens` above a manual thinking budget.
  *
  * Anthropic rejects any request where `max_tokens <= thinking.budget_tokens` with
@@ -739,6 +720,34 @@ export function getFileReferences(
   return [];
 }
 
+export function claudeTextFromBlocks(blocks: { type: string; text?: string }[]) {
+  return blocks
+    .filter((block) => block.type === 'text')
+    .map((block) => block.text)
+    .join('');
+}
+
+/** Parse completed answer text, preserving any unfinished tool turn in the formatted output. */
+export function parseStructuredClaudeOutput(
+  message: {
+    content: { type: string; text?: string }[];
+    finalText?: string;
+    stop_reason: string | null;
+  },
+  fallbackOutput: string,
+) {
+  if (
+    message.stop_reason === 'refusal' ||
+    message.stop_reason === 'pause_turn' ||
+    message.stop_reason === 'tool_use' ||
+    message.content.some((block) => block.type === 'tool_use')
+  ) {
+    return fallbackOutput;
+  }
+  const text = message.finalText ?? claudeTextFromBlocks(message.content);
+  return text ? JSON.parse(text) : fallbackOutput;
+}
+
 export function outputFromMessage(message: Anthropic.Messages.Message, showThinking: boolean) {
   const segments: string[] = [];
   let previousBlockWasText = false;
@@ -801,82 +810,146 @@ function processAnthropicImageContent(content: any[]): any[] {
   });
 }
 
-export function parseMessages(messages: string): {
-  system?: Anthropic.TextBlockParam[];
+const conversationRoles = new Set(['system', 'developer', 'user', 'assistant', 'tool']);
+
+function readConversation(prompt: string) {
+  const value = parseChatPrompt<unknown>(prompt, undefined);
+  if (!Array.isArray(value) || !value.some((turn) => turn?.role)) {
+    return undefined;
+  }
+  const valid = value.every((turn) => {
+    if (!turn?.role) {
+      return Boolean(turn?.thinking);
+    }
+    if (!conversationRoles.has(turn.role)) {
+      return false;
+    }
+    if ('tool_call_id' in turn || Array.isArray(turn.tool_calls)) {
+      return true;
+    }
+    return (
+      typeof turn.content === 'string' ||
+      (Array.isArray(turn.content) &&
+        turn.content.every((block: { type?: unknown } | null) => typeof block?.type === 'string'))
+    );
+  });
+  return valid ? value : undefined;
+}
+
+function appendToolResult(messages: Anthropic.MessageParam[], id: unknown, content: unknown) {
+  if (typeof id !== 'string' || !id) {
+    throw new Error('Tool result requires a tool_call_id');
+  }
+  const result: Anthropic.ToolResultBlockParam = {
+    type: 'tool_result',
+    tool_use_id: id,
+    content: Array.isArray(content)
+      ? processAnthropicImageContent(content)
+      : typeof content === 'string' || content == null
+        ? (content ?? '')
+        : JSON.stringify(content),
+  };
+  const previous = messages[messages.length - 1];
+  if (
+    previous?.role === 'user' &&
+    Array.isArray(previous.content) &&
+    previous.content.length &&
+    previous.content.every((block) => block.type === 'tool_result')
+  ) {
+    previous.content.push(result);
+  } else {
+    messages.push({ role: 'user', content: [result] });
+  }
+}
+
+type ParsedMessages<System = Anthropic.TextBlockParam[]> = {
+  system?: System;
   extractedMessages: Anthropic.MessageParam[];
   thinking?: Anthropic.ThinkingConfigParam;
-} {
+  error?: string;
+};
+
+export function parseMessages(messages: string, options?: { strictYaml: boolean }): ParsedMessages;
+export function parseMessages(
+  messages: string,
+  options: { preserveSystemText: boolean },
+): ParsedMessages<string | Anthropic.TextBlockParam[]>;
+export function parseMessages(
+  messages: string,
+  options?: { strictYaml?: boolean; preserveSystemText?: boolean },
+): ParsedMessages<string | Anthropic.TextBlockParam[]> {
   let parsed;
   try {
-    parsed = JSON.parse(messages);
-  } catch {
-    // Not JSON, parse as plain text below.
-  }
-  if (Array.isArray(parsed) && parsed.every((msg) => msg != null)) {
-    const extractedMessages: Anthropic.MessageParam[] = [];
-    const systemMessages = parsed.filter(
-      (msg) => msg.role === 'system' || msg.role === 'developer',
-    );
-    for (const msg of parsed.filter((item) => item.role && !systemMessages.includes(item))) {
-      if (msg.role === 'tool' || msg.tool_call_id != null) {
-        if (typeof msg.tool_call_id !== 'string' || !msg.tool_call_id) {
-          throw new Error('Tool result requires a tool_call_id');
-        }
-        const result: Anthropic.ToolResultBlockParam = {
-          type: 'tool_result',
-          tool_use_id: msg.tool_call_id,
-          content: Array.isArray(msg.content)
-            ? processAnthropicImageContent(msg.content)
-            : typeof msg.content === 'string' || msg.content == null
-              ? (msg.content ?? '')
-              : JSON.stringify(msg.content),
-        };
-        const previous = extractedMessages[extractedMessages.length - 1];
-        if (
-          previous?.role === 'user' &&
-          Array.isArray(previous.content) &&
-          previous.content.length &&
-          previous.content.every((block) => block.type === 'tool_result')
-        ) {
-          previous.content.push(result);
-        } else {
-          extractedMessages.push({ role: 'user', content: [result] });
-        }
-        continue;
-      }
-      const content: Anthropic.ContentBlockParam[] = Array.isArray(msg.content)
-        ? processAnthropicImageContent(msg.content)
-        : msg.content == null || (msg.tool_calls?.length && msg.content === '')
-          ? []
-          : [{ type: 'text', text: msg.content }];
-      for (const call of msg.tool_calls ?? []) {
-        if (
-          typeof call?.id !== 'string' ||
-          !call.id ||
-          typeof call.function?.name !== 'string' ||
-          !call.function.name
-        ) {
-          throw new Error('Tool call requires an id and function name');
-        }
-        content.push({
-          type: 'tool_use',
-          id: call.id,
-          name: call.function.name,
-          input: parseToolCallArguments(call.function.arguments),
-        });
-      }
-      extractedMessages.push({ role: msg.role, content });
+    parsed = readConversation(messages);
+  } catch (err) {
+    if (options?.strictYaml && messages.trimStart().startsWith('- role:')) {
+      return { error: (err as Error).message, extractedMessages: [] };
     }
-    return {
-      extractedMessages,
-      system: systemMessages.length
-        ? systemMessages.flatMap((msg) =>
-            Array.isArray(msg.content) ? msg.content : [{ type: 'text', text: msg.content }],
-          )
-        : undefined,
-      thinking: parsed.find((msg) => msg.thinking)?.thinking,
-    };
   }
+  if (!parsed) {
+    return parseTextMessages(messages);
+  }
+  const extractedMessages: Anthropic.MessageParam[] = [];
+  const systemMessages: (string | Anthropic.TextBlockParam[])[] = [];
+  for (const msg of parsed) {
+    if (!msg.role) {
+      continue;
+    }
+    if (msg.role === 'system' || msg.role === 'developer') {
+      systemMessages.push(msg.content);
+      continue;
+    }
+    if (msg.role === 'tool' || msg.tool_call_id != null) {
+      appendToolResult(extractedMessages, msg.tool_call_id, msg.content);
+      continue;
+    }
+    const content: Anthropic.ContentBlockParam[] = Array.isArray(msg.content)
+      ? processAnthropicImageContent(msg.content)
+      : msg.content == null || (msg.tool_calls?.length && msg.content === '')
+        ? []
+        : [{ type: 'text', text: msg.content }];
+    for (const call of msg.tool_calls ?? []) {
+      if (
+        typeof call?.id !== 'string' ||
+        !call.id ||
+        typeof call.function?.name !== 'string' ||
+        !call.function.name
+      ) {
+        throw new Error('Tool call requires an id and function name');
+      }
+      content.push({
+        type: 'tool_use',
+        id: call.id,
+        name: call.function.name,
+        input: parseToolCallArguments(call.function.arguments),
+      });
+    }
+    extractedMessages.push({ role: msg.role, content });
+  }
+  return {
+    extractedMessages,
+    system: collectSystemMessages(systemMessages, options?.preserveSystemText),
+    thinking: parsed.find((msg) => msg.thinking)?.thinking,
+  };
+}
+
+function collectSystemMessages(
+  messages: (string | Anthropic.TextBlockParam[])[],
+  preserveText?: boolean,
+) {
+  if (!messages.length || (preserveText && messages.length === 1)) {
+    return messages[0];
+  }
+  return messages.flatMap((content) =>
+    Array.isArray(content) ? content : [{ type: 'text' as const, text: content }],
+  );
+}
+
+function parseTextMessages(messages: string): ParsedMessages {
+  if (!/^[^\S\n]*(?:system|user|assistant|thinking):/m.test(messages)) {
+    return { extractedMessages: [{ role: 'user', content: [{ type: 'text', text: messages }] }] };
+  }
+
   const lines = messages
     .split('\n')
     .map((line) => line.trim())
@@ -884,11 +957,11 @@ export function parseMessages(messages: string): {
   let system: Anthropic.TextBlockParam[] | undefined;
   let thinking: Anthropic.ThinkingConfigParam | undefined;
   const extractedMessages: Anthropic.MessageParam[] = [];
-  let currentRole: 'user' | 'assistant' | null = null;
+  let currentRole: 'user' | 'assistant' = 'user';
   let currentContent: string[] = [];
 
   const pushMessage = () => {
-    if (currentRole && currentContent.length > 0) {
+    if (currentContent.length > 0) {
       extractedMessages.push({
         role: currentRole,
         content: [{ type: 'text', text: currentContent.join('\n') }],
@@ -910,11 +983,7 @@ export function parseMessages(messages: string): {
       pushMessage();
       currentRole = line.startsWith('user:') ? 'user' : 'assistant';
       currentContent.push(line.slice(line.indexOf(':') + 1).trim());
-    } else if (currentRole) {
-      currentContent.push(line);
     } else {
-      // If no role is set, assume it's a user message
-      currentRole = 'user';
       currentContent.push(line);
     }
   }

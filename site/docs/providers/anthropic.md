@@ -8,7 +8,9 @@ description: 'Configure Anthropic Claude models in Promptfoo: authentication, to
 
 This provider supports the [Anthropic Claude](https://www.anthropic.com/claude) series of models.
 
-For TypeScript or API authoring, `promptfoo/contracts` exports `AnthropicProviderOptionsInputSchema` and `AnthropicProviderOptionsInput` for explicit `anthropic:messages:<model>` and legacy `anthropic:completion:<model>` routes. Each config schema also exports a matching `*InputJsonSchema`. These portable contracts check serializable input without resolving credentials, connecting to MCP servers, loading files, or applying execution defaults; runtime and YAML editor validation remain unchanged. Shorthand model IDs and Agent SDK providers use their existing runtime configuration paths.
+Use `anthropic:claude-sonnet-5` or `anthropic:messages:claude-sonnet-5` to call the Messages API. For a custom gateway model, use `anthropic:messages:<model>`. The retired `claude-2.0` and `claude-2.1` IDs select the legacy Completions API. `anthropic:claude-agent-sdk` and `anthropic:claude-code` select the [Claude Agent SDK](/docs/providers/claude-agent-sdk/).
+
+For TypeScript or API authoring, `promptfoo/contracts` exports `AnthropicProviderOptionsInputSchema` and `AnthropicProviderOptionsInput` for both shorthand and explicit Messages and Completions IDs. Each config schema has a matching `*InputJsonSchema`. These contracts validate serializable input before resolving credentials, connecting to MCP servers, loading files, or applying execution defaults.
 
 > **Note:** Anthropic models can also be accessed through [Azure AI Foundry](/docs/providers/azure/#using-claude-models), [AWS Bedrock](/docs/providers/aws-bedrock/), and [Google Vertex](/docs/providers/vertex/).
 
@@ -169,8 +171,9 @@ Claude models are available across multiple platforms. Here's how the model name
 | stream          | -                     | Enable streaming (required when `max_tokens` > 21,333)                                                                                                                                |
 | tools           | -                     | An array of tool or function definitions for the model to call                                                                                                                        |
 | tool_choice     | -                     | An object specifying the tool to call                                                                                                                                                 |
+| output_config   | -                     | Native Messages settings for `format` and `effort`                                                                                                                                    |
 | effort          | -                     | Output effort level: `low`, `medium`, `high`, `xhigh`, or `max`                                                                                                                       |
-| output_format   | -                     | JSON schema configuration for structured outputs                                                                                                                                      |
+| output_format   | -                     | Alias for `output_config.format`                                                                                                                                                      |
 | thinking        | -                     | Configuration for Claude's extended thinking (`enabled`, `adaptive`, `disabled`, or `between_tools`)                                                                                  |
 | showThinking    | -                     | Whether to include thinking content in the output (default: true)                                                                                                                     |
 | cache_control   | -                     | Auto-apply cache_control to the last cacheable block in the request                                                                                                                   |
@@ -202,6 +205,8 @@ To allow for compatibility with the OpenAI prompt template, the following format
   }
 ]
 ```
+
+Plain text prompts preserve indentation and blank lines. Data arrays such as `[1, 2, 3]` are sent verbatim as one user message. Supply conversations as a JSON message array, a YAML list starting with `- role:`, or lines prefixed with `system:`, `user:`, or `assistant:`. Text before the first prefixed line forms an opening user turn.
 
 Promptfoo extracts `system` messages into the API's system prompt and forwards `user` and
 `assistant` messages. Set `system_message` and `question` in your test's `vars`.
@@ -1035,60 +1040,62 @@ The API defaults to `medium` on Opus 5.5 and `high` on the other models that sup
 effort. Set it explicitly when comparing models. See Anthropic's
 [effort guide](https://platform.claude.com/docs/en/build-with-claude/effort) for model-specific guidance.
 
-This can be combined with other features like structured outputs:
+Set `output_config.effort` alongside `output_config.format` to control reasoning effort for structured outputs.
 
 ```yaml
 providers:
   - id: anthropic:messages:claude-opus-5
     config:
-      effort: high
-      output_format:
-        type: json_schema
-        schema:
-          type: object
-          properties:
-            analysis:
-              type: string
-          required:
-            - analysis
-          additionalProperties: false
+      output_config:
+        effort: high
+        format:
+          type: json_schema
+          schema:
+            type: object
+            properties:
+              analysis:
+                type: string
+            required:
+              - analysis
+            additionalProperties: false
 ```
 
 ### Structured Outputs
 
-Structured outputs constrain responses to a JSON schema and are supported by
-current Claude models. Promptfoo maps `config.output_format` to the API's
-`output_config.format` and adds the `structured-outputs-2025-11-13` beta flag to
-the `anthropic-beta` header.
+Use `output_config.format` to constrain responses to a JSON schema. JavaScript assertions receive the completed answer as a parsed value, so you can read `output.name` directly. Pending tool calls and paused turns retain their formatted text. [Anthropic structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
+
+`output_format` and `effort` are aliases for `output_config.format` and `output_config.effort`. Within one config, the nested field takes precedence. Prompt settings override provider settings for each field independently. For example, a prompt can set `effort: high` and inherit the provider's schema. Set `output_config.format: null` on a prompt to clear an inherited format. An `extra_body.output_config` replaces the entire output configuration.
+
+For runnable configs, try [Claude structured outputs and strict tool calls](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/structured-outputs) or [one schema across multiple providers](https://github.com/promptfoo/promptfoo/tree/main/examples/config-structured-outputs).
 
 #### JSON Outputs
 
-Add `output_format` to get structured responses:
-
 ```yaml
 providers:
-  - id: anthropic:messages:claude-sonnet-5
+  - id: anthropic:claude-sonnet-5
     config:
-      output_format:
-        type: json_schema
-        schema:
-          type: object
-          properties:
-            name:
-              type: string
-            email:
-              type: string
-          required:
-            - name
-            - email
-          additionalProperties: false
+      output_config:
+        format:
+          type: json_schema
+          schema:
+            type: object
+            properties:
+              name:
+                type: string
+              email:
+                type: string
+            required:
+              - name
+              - email
+            additionalProperties: false
 ```
 
-You can also load the entire `output_format` from an external file:
+Load the format from an external file with `file://`.
 
 ```yaml
 config:
-  output_format: file://./schemas/analysis-format.json
+  output_config:
+    format: file://./schemas/analysis-format.json
 ```
 
 Nested file references are supported for the schema:
@@ -1104,7 +1111,8 @@ Variable rendering is supported in file paths:
 
 ```yaml
 config:
-  output_format: file://./schemas/{{ schema_name }}.json
+  output_config:
+    format: file://./schemas/{{ schema_name }}.json
 ```
 
 #### Strict Tool Use

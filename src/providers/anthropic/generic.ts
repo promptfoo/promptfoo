@@ -12,6 +12,7 @@ import {
   isCredentialExpired,
   loadClaudeCodeCredential,
 } from './claudeCodeAuth';
+import { type AnthropicBaseOptions, getAnthropicShorthandType } from './types';
 import type { ClientOptions } from '@anthropic-ai/sdk';
 import type { Cache } from 'cache-manager';
 
@@ -23,7 +24,6 @@ import type {
   ProviderResponse,
 } from '../../types/index';
 import type { ClaudeCodeOAuthCredential } from './claudeCodeAuth';
-import type { AnthropicBaseOptions } from './types';
 
 function getScopedCustomHeaders(env?: EnvOverrides): string | undefined {
   return (
@@ -254,6 +254,7 @@ export class AnthropicGenericProvider implements ApiProvider {
   constructor(
     modelName: string,
     options: Pick<ProviderOptions<AnthropicBaseOptions>, 'config' | 'id' | 'label' | 'env'> = {},
+    private readonly api?: 'messages' | 'completion',
   ) {
     const { config, id, label, env } = options;
     this.env = env;
@@ -359,6 +360,9 @@ export class AnthropicGenericProvider implements ApiProvider {
   }
 
   id(): string {
+    if (this.api && this.api !== getAnthropicShorthandType(this.modelName)) {
+      return `anthropic:${this.api}:${this.modelName}`;
+    }
     return `anthropic:${this.modelName}`;
   }
 

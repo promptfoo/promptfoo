@@ -23,65 +23,68 @@ prompts:
 
 providers:
   # JSON outputs - Inline schema
-  - id: anthropic:messages:claude-sonnet-5
+  - id: anthropic:claude-sonnet-5
     label: inline-schema
     config:
       max_tokens: 2048
-      output_format:
-        type: json_schema
-        schema:
-          type: object
-          properties:
-            customer_name:
-              type: string
-            customer_email:
-              type: string
-            company:
-              type: string
-            current_plan:
-              type: string
-            requested_plan:
-              type: string
-            current_users:
-              type: integer
-            requested_users:
-              type: integer
-            demo_requested:
-              type: boolean
-            demo_datetime:
-              type: string
-            features_of_interest:
-              type: array
-              items:
+      output_config:
+        format:
+          type: json_schema
+          schema:
+            type: object
+            properties:
+              customer_name:
                 type: string
-            questions:
-              type: array
-              items:
+              customer_email:
                 type: string
-          required:
-            - customer_name
-            - customer_email
-            - current_plan
-            - requested_plan
-            - demo_requested
-          additionalProperties: false
+              company:
+                type: string
+              current_plan:
+                type: string
+              requested_plan:
+                type: string
+              current_users:
+                type: integer
+              requested_users:
+                type: integer
+              demo_requested:
+                type: boolean
+              demo_datetime:
+                type: string
+              features_of_interest:
+                type: array
+                items:
+                  type: string
+              questions:
+                type: array
+                items:
+                  type: string
+            required:
+              - customer_name
+              - customer_email
+              - current_plan
+              - requested_plan
+              - demo_requested
+            additionalProperties: false
 
   # JSON outputs - External file
-  - id: anthropic:messages:claude-sonnet-5
+  - id: anthropic:claude-sonnet-5
     label: external-file
     config:
       max_tokens: 2048
-      output_format: file://output_format.json
+      output_config:
+        format: file://output_format.json
 
   # JSON outputs - Nested file reference (format file references schema file)
-  - id: anthropic:messages:claude-sonnet-5
+  - id: anthropic:claude-sonnet-5
     label: nested-file-reference
     config:
       max_tokens: 2048
-      output_format: file://nested_format.json
+      output_config:
+        format: file://nested_format.json
 
   # Strict tool use - Ensure tool parameters exactly match schema
-  - id: anthropic:messages:claude-sonnet-5
+  - id: anthropic:claude-sonnet-5
     label: strict-tool
     config:
       max_tokens: 2048

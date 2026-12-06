@@ -5455,6 +5455,14 @@ describe('VertexChatProvider.callClaudeApi', () => {
       ]);
     });
 
+    it('keeps the original bytes of a YAML list used as literal Claude input', async () => {
+      const yaml = '- role: reviewer\n  name: Ada\n';
+      await provider.callClaudeApi(yaml);
+      expect(getRequestData().messages).toEqual([
+        { role: 'user', content: [{ type: 'text', text: yaml }] },
+      ]);
+    });
+
     it('should return error for invalid YAML prompts', async () => {
       const invalidYaml = '- role: system\n  content: test\n- invalid: {{{';
       const result = await provider.callClaudeApi(invalidYaml);

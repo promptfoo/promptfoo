@@ -1531,51 +1531,19 @@ export const BEDROCK_MODEL = {
       modelName?: string,
       vars?: Record<string, VarValue>,
     ) => {
-      let messages;
-      let systemPrompt;
-      try {
-        const parsed = JSON.parse(prompt);
-        if (Array.isArray(parsed)) {
-          const systemMessages = parsed.filter((msg) => msg.role === 'system');
-          const nonSystemMessages = parsed.filter((msg) => msg.role !== 'system');
-
-          // NOTE: Claude models handle system prompts differently than OpenAI models.
-          // For compatibility with prompts designed for OpenAI like the factuality
-          // llm-as-a-judge prompts, we convert lone system messages into user messages
-          // since Bedrock Claude doesn't support system-only prompts.
-          if (systemMessages.length === 1 && nonSystemMessages.length === 0) {
-            // If only system message, convert to user message
-            messages = [
-              {
-                role: 'user',
-                content: Array.isArray(systemMessages[0].content)
-                  ? systemMessages[0].content
-                  : [{ type: 'text', text: systemMessages[0].content }],
-              },
-            ];
-            systemPrompt = undefined;
-          } else {
-            // Normal case - keep system message as system prompt
-            messages = nonSystemMessages.map((msg) => ({
-              role: msg.role,
-              content: Array.isArray(msg.content)
-                ? msg.content
-                : [{ type: 'text', text: msg.content }],
-            }));
-            systemPrompt = systemMessages[0]?.content;
-          }
-        } else {
-          const { system, extractedMessages } = parseMessages(prompt);
-          messages = extractedMessages;
-          systemPrompt = system;
-        }
-      } catch {
-        const { system, extractedMessages } = parseMessages(prompt);
-        messages = extractedMessages;
-        systemPrompt = system;
-      }
-
+      const { system, extractedMessages: messages } = parseMessages(prompt, {
+        preserveSystemText: true,
+      });
       const params: any = { messages };
+      if (system !== undefined && !messages.length) {
+        // Bedrock needs a user turn even when the whole grading prompt is a system instruction.
+        messages.push({
+          role: 'user',
+          content: typeof system === 'string' ? [{ type: 'text', text: system }] : system,
+        });
+      } else if (system) {
+        params.system = system;
+      }
       addConfigParam(
         params,
         'anthropic_version',
@@ -1674,10 +1642,6 @@ export const BEDROCK_MODEL = {
       if (typeof params.max_tokens === 'number') {
         params.max_tokens = clampMaxTokensForThinkingBudget(params.max_tokens, thinking);
       }
-      if (systemPrompt) {
-        addConfigParam(params, 'system', systemPrompt, undefined, undefined);
-      }
-
       return params;
     },
     output: (config: BedrockClaudeMessagesCompletionOptions, responseJson: any) => {
