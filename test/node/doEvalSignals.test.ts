@@ -219,7 +219,7 @@ it('keeps the billed target when SIGINT interrupts external trace collection, an
   const endpoint = 'https://trace-fixture.invalid';
   const lookups: string[] = [];
   vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
-    if (!url.startsWith(endpoint)) {
+    if (new URL(url).origin !== endpoint) {
       return new Response(null, { status: 404 });
     }
     lookups.push(url);
