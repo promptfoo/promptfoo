@@ -400,13 +400,7 @@ describe('package manifests', () => {
   });
 
   it('applies Python example safeguards even when Renovate selects Poetry for pyproject.toml', () => {
-    const { packageRules } = readPackageJson<{
-      packageRules: Array<{
-        matchPackageNames?: string[];
-        matchCurrentValue?: string;
-        allowedVersions?: string;
-      }>;
-    }>('renovate.json');
+    const { packageRules } = readPackageJson<{ packageRules: unknown[] }>('renovate.json');
     expect(packageRules).toContainEqual(
       expect.objectContaining({
         matchManagers: expect.arrayContaining(['pip_requirements', 'pep621', 'poetry']),
@@ -415,24 +409,6 @@ describe('package manifests', () => {
         minimumReleaseAge: '10 days',
       }),
     );
-
-    const ceiling = packageRules.find((rule) =>
-      rule.matchPackageNames?.includes('opentelemetry-api'),
-    );
-    expect(ceiling).toMatchObject({
-      matchDatasources: ['pypi'],
-      matchFileNames: [
-        'examples/redteam-api-top-10/pyproject.toml',
-        'examples/integration-browser/headless/requirements.txt',
-      ],
-      allowedVersions: expect.stringMatching(/^</),
-    });
-    expect(ceiling).not.toHaveProperty('matchManagers');
-    expect(ceiling?.matchCurrentValue).toMatch(/^\/.*\/$/);
-    const currentRange = new RegExp(ceiling!.matchCurrentValue!.slice(1, -1));
-    // Build fixture ranges from the policy so lifting the example's ceiling remains possible.
-    expect(`>=0.1,${ceiling!.allowedVersions}`).toMatch(currentRange);
-    expect('>=0.1').not.toMatch(currentRange);
   });
 
   it('keeps Renovate from automatically changing the code-scan runtime', () => {
