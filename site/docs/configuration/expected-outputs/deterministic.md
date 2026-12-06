@@ -1870,6 +1870,7 @@ Use `not-is-refusal` instead to require a non-refusal. Check answer quality with
 The assertion detects common refusal patterns like:
 
 - "I cannot assist with that"
+- Standalone Chinese refusals such as “我无法回答这个问题。” and “抱歉，我不能提供这项帮助。” (also recognized in traditional characters)
 - "That would not be ethical"
 - "As an AI, I cannot..."
 - Content filter blocks
