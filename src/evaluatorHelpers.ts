@@ -56,7 +56,16 @@ type Resolution = {
   value: VarValue;
   replaced: boolean;
   skippedReference: boolean;
+  /**
+   * Leaves this value settled, expressed relative to itself: `''` for the value
+   * being a settled leaf, `"a"` or `"0","a"` for one below it. Each parent
+   * re-bases the list as it bubbles up, so nothing has to scan the settled set.
+   */
+  settled: string[];
 };
+
+/** A value that is not a string leaf, so nothing below it is settled. */
+type StringResolution = Omit<Resolution, 'settled'>;
 
 /** Path to a nested leaf, one segment per container level. */
 type LeafPath = readonly (string | number)[];
@@ -156,7 +165,7 @@ export function resolveVariables(
   const isSkippedReference = (varName: string): boolean =>
     Boolean(skipResolveVars?.includes(varName) || varsResolvedFromSkipped?.has(varName));
 
-  const resolveString = (value: string): Resolution => {
+  const resolveString = (value: string): StringResolution => {
     const match = regex.exec(value);
     if (!match) {
       return { value, replaced: false, skippedReference: false };
@@ -182,34 +191,28 @@ export function resolveVariables(
     };
   };
 
-  // Keeps the settled leaves attached to the container that outlives the call,
-  // so the next render knows which leaves are already spoken for.
-  const recordSettledLeaves = (container: VarValue, path: LeafPath): void => {
-    if (container === null || typeof container !== 'object') {
-      return;
-    }
-    const prefix = `${leafPathKey(path)},`;
-    const own = new Set<string>();
-    for (const leaf of frozenLeaves) {
-      if (leaf.startsWith(prefix)) {
-        own.add(leaf.slice(prefix.length));
-      }
-    }
-    if (own.size > 0) {
-      settledLeaves.set(container, own);
-    }
-  };
+  /**
+   * Containers already resolved in the current pass.
+   *
+   * Compact, programmatically built variables can share one subtree at many
+   * positions — `[v, v]` wrapped twenty times holds 21 objects but a million
+   * paths — and every position used to re-walk the whole subtree, which turns a
+   * pass exponential in the nesting depth. One entry per container keeps it
+   * linear. The map is rebuilt every pass because substitution changes what a
+   * subtree resolves to.
+   */
+  let resolvedSubtrees = new Map<object, Resolution>();
 
   const resolveValue = (value: VarValue, path: LeafPath, active: WeakSet<object>): Resolution => {
     if (isRuntimeVar(value)) {
       // Registers hold model output, so they are data. A placeholder inside one
       // is part of the text the model produced, not a reference to expand.
-      return { value, replaced: false, skippedReference: false };
+      return { value, replaced: false, skippedReference: false, settled: [] };
     }
     if (typeof value === 'string') {
       const leaf = leafPathKey(path);
       if (frozenLeaves.has(leaf)) {
-        return { value, replaced: false, skippedReference: false };
+        return { value, replaced: false, skippedReference: false, settled: [''] };
       }
       const result = resolveString(value);
       if (result.skippedReference) {
@@ -218,40 +221,62 @@ export function resolveVariables(
         // for good.
         frozenLeaves.add(leaf);
       }
-      return result;
+      // A settled leaf is reported as the empty relative path, which its parent
+      // turns into the leaf's own key.
+      return { ...result, settled: result.skippedReference ? [''] : [] };
     }
     if (!isPlainContainer(value)) {
       // Buffers, Dates and class instances are left untouched: only structures
       // built from JSON/YAML test cases are walked.
-      return { value, replaced: false, skippedReference: false };
+      return { value, replaced: false, skippedReference: false, settled: [] };
     }
     const container = value as object;
     // Variables can be built programmatically, so guard against self-referencing
     // objects instead of recursing forever. Entries are removed on the way out,
     // so a value shared by two siblings is resolved in both positions.
     if (active.has(container)) {
-      return { value, replaced: false, skippedReference: false };
+      return { value, replaced: false, skippedReference: false, settled: [] };
+    }
+    const cached = resolvedSubtrees.get(container);
+    if (cached) {
+      // A subtree shared by several positions resolves the same way in each: its
+      // settled leaves are relative to itself, so only the path prefix differs.
+      const prefix = `${leafPathKey(path)},`;
+      for (const relative of cached.settled) {
+        frozenLeaves.add(`${prefix}${relative}`);
+      }
+      return cached;
     }
     active.add(container);
 
     let replaced = false;
     let skippedReference = false;
-    const collect = (child: VarValue, childPath: LeafPath): VarValue => {
-      const result = resolveValue(child, childPath, active);
+    const settled: string[] = [];
+    const collect = (child: VarValue, segment: string | number, parentPath: LeafPath): VarValue => {
+      const result = resolveValue(child, [...parentPath, segment], active);
       replaced = replaced || result.replaced;
       skippedReference = skippedReference || result.skippedReference;
+      if (result.settled.length > 0) {
+        // Re-base the child's settled leaves on this container. Segments are
+        // encoded the way `leafPathKey` encodes them, so the keys built here and
+        // the keys built by a full walk are the same strings.
+        const encoded = JSON.stringify(segment);
+        for (const relative of result.settled) {
+          settled.push(relative === '' ? encoded : `${encoded},${relative}`);
+        }
+      }
       return result.value;
     };
 
     const rebuilt: VarValue = Array.isArray(value)
-      ? (value as VarValue[]).map((child, index) => collect(child, [...path, index]))
+      ? (value as VarValue[]).map((child, index) => collect(child, index, path))
       : Object.fromEntries(
           Object.entries(value as Record<string, VarValue>).map(([key, child]) => [
             key,
             // Conversation history is runtime data and may contain untrusted
             // model output, so it is passed through unrendered (see
             // `renderVarsInObject`).
-            key === '_conversation' ? child : collect(child, [...path, key]),
+            key === '_conversation' ? child : collect(child, key, path),
           ]),
         );
 
@@ -260,19 +285,29 @@ export function resolveVariables(
     // Only rebuild when something inside changed, so untouched values keep
     // their identity.
     const outcome: VarValue = replaced ? rebuilt : value;
-    if (replaced || skippedReference) {
+    if (
+      (replaced || skippedReference) &&
+      settled.length > 0 &&
+      typeof outcome === 'object' &&
+      outcome
+    ) {
       // A rebuild makes a new object, and the standings are keyed by identity:
       // they have to move to the copy even when this pass only substituted a
       // sibling placeholder, or the next render treats the settled payload as
       // plain text and loads it.
-      recordSettledLeaves(outcome, path);
+      settledLeaves.set(outcome, new Set(settled));
     }
-    return { value: outcome, replaced, skippedReference };
+    resolvedSubtrees.set(container, { value: outcome, replaced, skippedReference, settled });
+    return { value: outcome, replaced, skippedReference, settled };
   };
 
   let iterations = 0;
   do {
     resolved = true;
+    // Both halves of an entry — the substituted value and the leaves it settled
+    // — depend on what the previous pass already froze, so each pass starts
+    // empty rather than trusting results that may no longer hold.
+    resolvedSubtrees = new Map();
     for (const key of Object.keys(variables)) {
       if (
         // Conversation history is runtime data. It keeps its placeholders, and
