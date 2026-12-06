@@ -149,6 +149,8 @@ export interface XaiVideoOptions {
 // =============================================================================
 
 const PROVIDER_NAME = 'xAI Video';
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const MAX_VIDEO_DOWNLOAD_REDIRECTS = 5;
 const DEFAULT_MODEL: XaiVideoModel = 'grok-imagine-video';
 const DEFAULT_API_BASE_URL = 'https://api.x.ai/v1';
 
@@ -646,6 +648,40 @@ export class XAIVideoProvider implements ApiProvider {
     return { error: `Video generation timed out after ${maxPollTimeMs / 1000} seconds` };
   }
 
+  private isApiOrigin(url: string): boolean {
+    try {
+      return new URL(url).origin === new URL(this.getApiUrl()).origin;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * GET a video URL. Auth headers are only sent while the URL (or a redirect hop) is on the
+   * configured API origin; downloads from other hosts are plain GETs.
+   */
+  private async fetchVideo(url: string): Promise<Response> {
+    let currentUrl = url;
+    for (let redirects = 0; this.isApiOrigin(currentUrl); redirects++) {
+      const response = await fetchWithProxy(currentUrl, {
+        method: 'GET',
+        headers: this.getAuthHeaders(),
+        redirect: 'manual',
+      });
+      const location = REDIRECT_STATUSES.has(response.status)
+        ? response.headers.get('location')
+        : null;
+      if (!location) {
+        return response;
+      }
+      if (redirects >= MAX_VIDEO_DOWNLOAD_REDIRECTS) {
+        throw new Error(`Too many redirects (more than ${MAX_VIDEO_DOWNLOAD_REDIRECTS})`);
+      }
+      currentUrl = new URL(location, currentUrl).toString();
+    }
+    return fetchWithProxy(currentUrl, { method: 'GET' });
+  }
+
   /**
    * Download video from URL and store in media storage
    */
@@ -657,10 +693,9 @@ export class XAIVideoProvider implements ApiProvider {
     try {
       logger.debug(`[${PROVIDER_NAME}] Downloading video from ${videoUrl}`);
 
-      const response = await fetchWithProxy(videoUrl, {
-        method: 'GET',
-        headers: this.getAuthHeaders(),
-      });
+      // Completed videos are served from temporary download URLs (e.g. vidgen.x.ai), which
+      // need no API key.
+      const response = await this.fetchVideo(videoUrl);
 
       if (!response.ok) {
         return {
