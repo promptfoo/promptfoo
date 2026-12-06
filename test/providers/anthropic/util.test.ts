@@ -2974,11 +2974,12 @@ describe('Anthropic utilities', () => {
       ['claude-fable-5-2-fast', 96],
       ['claude-mythos-5-2-fast', 96],
     ] as const)('prices the Foundry deployment %s at fast mode rates', (model, fast) => {
-      expect(calculateAnthropicCost(model, {}, 1e6, 1e6)).toBeCloseTo(fast, 10);
-      expect(calculateAnthropicCost(model, {}, 1e6, 1e6, 0, 0, 0, null, 'fast')).toBeCloseTo(
-        fast,
-        10,
-      );
+      const cost = (speed?: string) =>
+        calculateAnthropicCost(model, {}, 1e6, 1e6, 0, 0, 0, null, speed);
+      expect(cost()).toBeCloseTo(fast, 10);
+      expect(cost('fast')).toBeCloseTo(fast, 10);
+      // A reported speed wins over the deployment name.
+      expect(cost('standard')).toBeCloseTo(fast / 2, 10);
     });
   });
 

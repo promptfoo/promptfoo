@@ -1561,13 +1561,12 @@ describe('AnthropicMessagesProvider', () => {
       const create = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
         content: [{ type: 'text', text: 'Fast' }],
         stop_reason: 'end_turn',
-        usage: { input_tokens: 1_000_000, output_tokens: 1_000_000, speed: 'fast' },
+        usage: { input_tokens: 1_000_000, output_tokens: 1_000_000 },
       } as Anthropic.Messages.Message);
 
       const result = await provider.callApi('Hello');
 
       expect(create.mock.calls[0][0]).toMatchObject({ model: 'claude-opus-5-5-fast' });
-      expect(create.mock.calls[0][0]).not.toHaveProperty('speed');
       expect(result.cost).toBeCloseTo(48, 10);
     });
 

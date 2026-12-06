@@ -1000,7 +1000,9 @@ export function calculateAnthropicCost(
     cost == null ? cost : cost * regionalPremiumMultiplier;
   // Fast mode and US-only inference scale the model's own rates, so an explicit `inputCost`
   // or `outputCost` replaces only its own direction.
-  const usesFastMode = reportedSpeed === 'fast' || pricingModelName !== normalizedModelName;
+  const usesFastMode = reportedSpeed
+    ? reportedSpeed === 'fast'
+    : pricingModelName !== normalizedModelName;
   const inferenceGeo = reportedInferenceGeo ?? config.extra_body?.inference_geo;
   const usesUsInferenceGeo =
     normalizedModelName === modelName &&
