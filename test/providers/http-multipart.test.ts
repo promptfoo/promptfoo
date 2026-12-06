@@ -6,9 +6,14 @@ import os from 'os';
 import path from 'path';
 import { pathToFileURL } from 'url';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import cliState from '../../src/cliState';
 import { HttpProvider } from '../../src/providers/http';
-import { normalizeFilePath, resolvePath } from '../../src/providers/httpMultipart';
+import {
+  normalizeFilePath,
+  renderHttpMultipartBody,
+  resolvePath,
+} from '../../src/providers/httpMultipart';
 import { createDebugContextFixture } from '../factories/literalFixtures';
 
 const createQueryField = () => ({
@@ -129,6 +134,7 @@ async function createMultipartDocumentSummarizerServer() {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(
     servers.splice(0).map(
       (server) =>
@@ -215,34 +221,144 @@ describe('HttpProvider structured multipart requests', () => {
       },
     });
 
-    await provider.callApi('Summarize local fixture', {
-      prompt: { raw: 'Summarize local fixture', label: 'query' },
-      vars: {
-        documentPath: reportPath,
-      },
+    await cliState.withBasePath(tempDir, async () => {
+      for (const documentPath of [reportPath, standardFileUrl.slice('file://'.length)]) {
+        const prompt = { raw: documentPath, label: 'query' };
+        await provider.callApi(prompt.raw, {
+          prompt,
+          vars: { documentPath },
+        });
+        expect(mockServer.getLastRequest()).toMatchObject({
+          documentQuery: prompt.raw,
+          files: [
+            expect.objectContaining({
+              filename: 'report-a.txt',
+              contentType: 'text/plain',
+              sizeBytes: Buffer.byteLength('report-a contents'),
+            }),
+          ],
+        });
+      }
     });
+  });
 
-    expect(mockServer.getLastRequest()).toMatchObject({
-      documentQuery: 'Summarize local fixture',
-      files: [
-        expect.objectContaining({
-          filename: 'report-a.txt',
-          contentType: 'text/plain',
-          sizeBytes: Buffer.byteLength('report-a contents'),
-        }),
-      ],
-    });
+  it('rejects path sources that escape the configured base directory', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-multipart-'));
+    tempDirs.push(tempDir);
+    const outsidePath = path.join(path.dirname(tempDir), `${path.basename(tempDir)}-outside.txt`);
+    fs.writeFileSync(outsidePath, 'outside');
+    tempDirs.push(outsidePath);
+    await cliState.withBasePath(tempDir, async () => {
+      const provider = new HttpProvider('http', {
+        config: {
+          url: 'http://127.0.0.1:1',
+          multipart: {
+            parts: [
+              {
+                kind: 'file',
+                name: 'files',
+                source: { type: 'path', path: '{{documentPath}}' },
+              },
+            ],
+          },
+        },
+      });
 
-    await provider.callApi('Summarize local fixture', {
-      prompt: { raw: 'Summarize local fixture', label: 'query' },
-      vars: {
-        documentPath: standardFileUrl.slice('file://'.length),
-      },
+      const documentPath = `../${path.basename(outsidePath)}`;
+      const prompt = { raw: 'test', label: 'query' };
+      await expect(
+        provider.callApi(prompt.raw, { prompt, vars: { documentPath } }),
+      ).rejects.toThrow(`File path escapes allowed base directory: ${documentPath}`);
+      await expect(
+        provider.callApi(prompt.raw, { prompt, vars: { documentPath: 'missing.txt' } }),
+      ).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
     });
-    expect(mockServer.getLastRequest()?.files[0]).toMatchObject({
-      filename: 'report-a.txt',
-      contentType: 'text/plain',
-    });
+  });
+
+  it.each([false, true])(
+    'checks a linked file target against the base directory (outside: %s)',
+    async (outside) => {
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-multipart-links-'));
+      tempDirs.push(tempDir);
+      const baseDir = path.join(tempDir, 'workspace');
+      const targetDir = path.join(outside ? tempDir : baseDir, 'documents');
+      fs.mkdirSync(baseDir);
+      fs.mkdirSync(targetDir);
+      fs.writeFileSync(path.join(targetDir, 'report.txt'), 'fixture contents');
+      fs.symlinkSync(targetDir, path.join(baseDir, 'linked'), 'junction');
+      await cliState.withBasePath(baseDir, async () => {
+        const mockServer = await createMultipartDocumentSummarizerServer();
+        const provider = new HttpProvider('http', {
+          config: {
+            url: mockServer.url,
+            headers: { 'X-API-Key': 'test-api-key' },
+            multipart: {
+              parts: [
+                {
+                  kind: 'file',
+                  name: 'files',
+                  source: { type: 'path', path: 'linked/report.txt' },
+                },
+                { kind: 'field', name: 'documentQuery', value: '{{prompt}}' },
+              ],
+            },
+          },
+        });
+        if (outside) {
+          await expect(provider.callApi('test')).rejects.toThrow(
+            'File path escapes allowed base directory',
+          );
+          expect(mockServer.getLastRequest()).toBeUndefined();
+        } else {
+          await provider.callApi('test');
+          expect(mockServer.getLastRequest()?.files[0]).toMatchObject({
+            filename: 'report.txt',
+            sizeBytes: Buffer.byteLength('fixture contents'),
+          });
+        }
+      });
+    },
+  );
+
+  it('preserves file resolution errors', async () => {
+    const error = Object.assign(new Error('File unavailable'), { code: 'EIO' });
+    vi.spyOn(fs.promises, 'realpath').mockRejectedValueOnce(error);
+    await expect(
+      renderHttpMultipartBody(
+        { parts: [{ kind: 'file', name: 'files', source: { type: 'path', path: 'report.txt' } }] },
+        {},
+      ),
+    ).rejects.toBe(error);
+  });
+
+  it('never opens non-regular files', async () => {
+    const read = vi.spyOn(fs.promises, 'readFile');
+    await expect(
+      renderHttpMultipartBody(
+        { parts: [{ kind: 'file', name: 'files', source: { type: 'path', path: '.' } }] },
+        {},
+      ),
+    ).rejects.toThrow('must be a regular file');
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('aborts without waiting for path resolution or reading a file', async () => {
+    const controller = new AbortController();
+    const realpath = vi
+      .spyOn(fs.promises, 'realpath')
+      .mockReturnValueOnce(new Promise<never>(() => {}));
+    const read = vi.spyOn(fs.promises, 'readFile');
+    const upload = renderHttpMultipartBody(
+      { parts: [{ kind: 'file', name: 'files', source: { type: 'path', path: 'report.txt' } }] },
+      {},
+      controller.signal,
+    );
+    expect(realpath).toHaveBeenCalled();
+    controller.abort();
+    await expect(upload).rejects.toMatchObject({ name: 'AbortError' });
+    expect(read).not.toHaveBeenCalled();
   });
 
   it('redacts secret-like multipart text fields from debug metadata', async () => {

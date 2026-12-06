@@ -348,24 +348,12 @@ function isBase64(str: string): boolean {
 }
 
 /**
- * Explain why PEM key material cannot be used for signing, in terms of what the operator
- * can actually see and act on.
- *
- * OpenSSL 3 is the reason this exists: `createSign().sign()` and `createPrivateKey()` both
- * collapse empty, whitespace-only, malformed, truncated, and public-key-instead-of-private
- * input into one opaque `error:1E08010C:DECODER routines::unsupported`. The distinction only
- * survives in the PEM text, so classify that before handing it to crypto.
- *
- * Returns `undefined` when the material is structurally sound -- crypto then reports anything
- * subtler (wrong curve for the algorithm, unsupported key size) with a real diagnostic.
- *
- * Uses plain string matching rather than regexes so no user-controlled input reaches a
- * backtracking matcher, and never echoes key material -- only which marker was found or
- * missing, so pointing this at the wrong file cannot leak that file's contents.
+ * Classify common PEM mistakes without including key material in diagnostics.
+ * Crypto validates the key body and algorithm.
  */
 export function diagnosePrivateKeyMaterial(material: unknown): string | undefined {
-  const text = typeof material === 'string' ? material.trim() : '';
-  if (!text) {
+  const text = typeof material === 'string' ? material.replace(/^\uFEFF/, '') : '';
+  if (!text.trim()) {
     return 'it is empty';
   }
   if (text.includes('BEGIN CERTIFICATE')) {
@@ -377,10 +365,13 @@ export function diagnosePrivateKeyMaterial(material: unknown): string | undefine
   if (text.includes('ENCRYPTED PRIVATE KEY') || text.includes('Proc-Type: 4,ENCRYPTED')) {
     return 'it is passphrase-protected; decrypt it first or supply an unencrypted key';
   }
-  if (!text.includes('PRIVATE KEY-----')) {
+  const header = /(?:^|\n)-----BEGIN ([A-Z ]*PRIVATE KEY)-----[ \t]*\r?(?:\n|$)/.exec(text);
+  if (!header) {
     return 'it is not PEM-encoded (no "-----BEGIN ... PRIVATE KEY-----" header)';
   }
-  if (!text.includes('-----END')) {
+  const footer = `-----END ${header[1]}-----`;
+  const remainingLines = text.slice(header.index + header[0].length).split('\n');
+  if (!remainingLines.some((line) => line.trimEnd() === footer)) {
     return 'it is truncated (no "-----END ... PRIVATE KEY-----" line)';
   }
   return undefined;
