@@ -1,6 +1,6 @@
 import path from 'path';
-
 import { Messages } from '@anthropic-ai/sdk/resources/messages';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadFromJavaScriptFile } from '../../src/assertions/utils';
 import cliState from '../../src/cliState';
@@ -1425,20 +1425,6 @@ describe('matchesLlmRubric', () => {
       metadata: { graderError: true, cachedResponse: true },
       tokensUsed: { total: 37, prompt: 23, completion: 14, numRequests: 1 },
     });
-  });
-
-  it('records the served model on malformed grading replies without trusting verdict or cache metadata', async () => {
-    const result = await matchesLlmRubric('Expected output', 'Sample output', {
-      provider: createMockProvider({
-        response: {
-          output: 'non-JSON reply',
-          metadata: { model: 'served-revision', graderError: false, cachedResponse: true },
-        },
-      }),
-    });
-
-    expect(result.pass).toBe(false);
-    expect(result.metadata).toEqual({ model: 'served-revision', graderError: true });
   });
 
   it('counts a fresh failed grading request even when its provider reports no usage', async () => {

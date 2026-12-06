@@ -163,20 +163,6 @@ function getMaxMcpToolCalls(config: AnthropicMessageOptions): number {
   return Math.floor(config.max_tool_calls);
 }
 
-/**
- * The model the API reports as having served the reply. It can differ from the requested
- * model name (for example, an alias).
- */
-function getServedModel(message: { model?: unknown } | undefined): string | undefined {
-  return typeof message?.model === 'string' && message.model ? message.model : undefined;
-}
-
-/** `{ metadata: { model } }` when the message names its served model, otherwise `{}`. */
-function getServedModelMetadata(message: { model?: unknown } | undefined) {
-  const model = getServedModel(message);
-  return model ? { metadata: { model } } : {};
-}
-
 function getMcpContinuationParams(
   params: Anthropic.Messages.MessageCreateParams,
   messages: Anthropic.Messages.MessageCreateParams['messages'],
@@ -903,9 +889,9 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       logger.warn(refusalDetails);
     }
 
-    const servedModel = getServedModel(message);
     const metadata = {
-      ...(servedModel && { model: servedModel }),
+      // The model that served the reply, which can differ from the requested alias.
+      ...(message.model && { model: message.model }),
       ...(fileReferences.length > 0 && { fileReferences }),
     };
 
@@ -1223,16 +1209,11 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         // max_tool_calls was exceeded — tokens were still spent across the loop,
         // so surface the cost alongside the error so it doesn't disappear from
         // eval cost tracking.
-        const servedModel = getServedModel(resolvedMessage);
-        const errorMetadata = {
-          ...(servedModel && { model: servedModel }),
-          ...mcpMetadata,
-        };
         return {
           error,
           tokenUsage: getTokenUsage(resolvedMessage, false),
           cost,
-          ...(Object.keys(errorMetadata).length > 0 && { metadata: errorMetadata }),
+          ...(mcpMetadata ? { metadata: mcpMetadata } : {}),
         };
       }
 
@@ -1295,7 +1276,6 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
               cost: this.calculateMessageCosts(config, responses),
             }
           : {}),
-        ...getServedModelMetadata(lastResponse),
       };
     }
   }
