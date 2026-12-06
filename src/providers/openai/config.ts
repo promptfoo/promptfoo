@@ -122,3 +122,5 @@ export type OpenAiRequestBody<T> = Omit<
     max_completion_tokens?: unknown;
     max_output_tokens?: unknown;
   };
+
+export { shorthandTokenFields as OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS };
