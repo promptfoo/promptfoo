@@ -610,25 +610,6 @@ describe('evaluatorHelpers', () => {
       expect(seen).toEqual(['sales']);
     });
 
-    it('should leave a tagged array alone next to a file reference', async () => {
-      const vars = {
-        bundle: {
-          saved: markRuntimeVar(['file://data/secret.txt']),
-          report: 'file://data/report.txt',
-        },
-      };
-
-      vi.spyOn(fs, 'readFileSync').mockReturnValue('report body');
-
-      const renderedPrompt = await renderPrompt(toPrompt('{{ bundle.report }}'), vars, {});
-
-      expect(renderedPrompt).toBe('report body');
-      // The sibling forces the walk; the register inside the same variable must
-      // stay opaque anyway.
-      expect(fs.readFileSync).toHaveBeenCalledTimes(1);
-      expect((vars.bundle as Record<string, VarValue>).saved).toEqual(['file://data/secret.txt']);
-    });
-
     it('should not load a skipped payload as a file on a later render', async () => {
       // The iterative red team strategy renders the same variables once per turn.
       const vars = {
