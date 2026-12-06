@@ -134,7 +134,6 @@ const legacyModuleScopePersistentMockFiles = new Set<string>([
   'evaluator.integration.realTransforms.test.ts',
   'external/assertions.test.ts',
   'external/conversationRelevancy.test.ts',
-  'index.test.ts',
   'providers/anthropic/completion.test.ts',
   'providers/anthropic/defaults.test.ts',
   'providers/bedrock/agents.test.ts',
