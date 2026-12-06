@@ -5,7 +5,9 @@ import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
 import type { SpawnOptions } from 'node:child_process';
 
+import { Codex } from '@openai/codex-sdk';
 import { onTestFinished, vi } from 'vitest';
+import * as esm from '../../../src/esm';
 import { createDeferred } from '../../util/utils';
 import type { ThreadEvent, ThreadItem, Usage } from '@openai/codex-sdk';
 
@@ -22,6 +24,15 @@ interface CliRequest {
 
 export function flags(args: string[], flag: string) {
   return args.flatMap((arg, i) => (arg === flag ? [args[i + 1]] : []));
+}
+
+// Codex applies the last --config assignment to each key.
+export function effectiveConfig(args: string[]) {
+  const settings = new Map<string, string>();
+  for (const assignment of flags(args, '--config')) {
+    settings.set(assignment.split('=', 1)[0], assignment);
+  }
+  return Array.from(settings.values());
 }
 
 export function answer(
@@ -110,3 +121,12 @@ export function createCodexCli() {
 }
 
 // The installed SDK does not currently expose an async destructor.
+export function holdCodexDestruction() {
+  const destruction = createDeferred<void>();
+  const destroy = vi.fn<() => Promise<void> | undefined>().mockReturnValueOnce(destruction.promise);
+  class DisposableCodex extends Codex {
+    destroy = destroy;
+  }
+  vi.spyOn(esm, 'importModule').mockResolvedValue({ Codex: DisposableCodex });
+  return { destroy, resolve: destruction.resolve };
+}
