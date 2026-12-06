@@ -31,12 +31,10 @@ import {
   isCredentialExpired,
 } from './claudeCodeAuth';
 import { AnthropicGenericProvider, hashAnthropicCacheValue } from './generic';
-import { resolveClaudeOutputConfig } from './outputConfig';
 import {
   ANTHROPIC_MODELS,
   calculateAnthropicCost,
   clampMaxTokensForThinkingBudget,
-  claudeTextFromBlocks,
   claudeThinkingConsumesTokens,
   getClaudeModelWarningName,
   getFileReferences,
@@ -53,7 +51,6 @@ import {
   normalizeClaudeThinkingConfig,
   outputFromMessage,
   parseMessages,
-  parseStructuredClaudeOutput,
   processAnthropicTools,
   resolveClaudeSamplingParams,
 } from './util';
@@ -285,7 +282,10 @@ function toCachedMessage(
   return {
     ...message,
     fileReferences: responses.flatMap((response) => response.content.flatMap(getFileReferences)),
-    finalText: claudeTextFromBlocks(responses[responses.length - 1].content),
+    finalText: responses[responses.length - 1].content
+      .filter((block) => block.type === 'text')
+      .map((block) => block.text)
+      .join(''),
     billedCalls: responses.map(({ stop_details, stop_reason, usage }) => ({
       stop_details,
       stop_reason,
@@ -357,7 +357,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     modelName: string,
     options: Pick<ProviderOptions<AnthropicMessageOptions>, 'config' | 'id' | 'label' | 'env'> = {},
   ) {
-    super(modelName, options, 'messages');
+    super(modelName, options);
     if (
       (this.constructor as typeof AnthropicMessagesProvider).WARNS_ON_UNKNOWN_MODEL &&
       !AnthropicMessagesProvider.ANTHROPIC_MODELS_NAMES.includes(
@@ -865,8 +865,20 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     const fileReferences = message.fileReferences ?? message.content.flatMap(getFileReferences);
 
     if (isStructuredOutput) {
+      // Parse completed JSON text, keeping file references in metadata and unfinished
+      // tool turns in output so callers can still inspect them.
+      const hasPendingTools =
+        message.stop_reason === 'pause_turn' ||
+        message.content.some((block) => block.type === 'tool_use');
+      const text = hasPendingTools
+        ? ''
+        : (message.finalText ??
+          message.content
+            .filter((block) => block.type === 'text')
+            .map((block) => block.text)
+            .join(''));
       try {
-        output = parseStructuredClaudeOutput(message, output);
+        output = JSON.parse(text || output);
       } catch (error) {
         logger.error(`Failed to parse JSON output from structured outputs: ${error}`);
       }
@@ -920,13 +932,13 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     // Combine all tools
     const allTools = [...mcpTools, ...processedConfigTools];
 
-    const outputConfig = resolveClaudeOutputConfig(
-      this.config,
-      context?.prompt?.config,
-      (format) => maybeLoadResponseFormatFromExternalFile(format, context?.vars),
-      config.extra_body,
+    // Native output_config fields win over the output_format and effort aliases.
+    const effort = config.output_config?.effort ?? config.effort;
+    // Process the output format with external file loading and variable rendering
+    const processedOutputFormat = maybeLoadResponseFormatFromExternalFile(
+      config.output_config?.format ?? config.output_format,
+      context?.vars,
     );
-    const processedOutputFormat = outputConfig?.format ?? undefined;
 
     // Newer Claude models are adaptive-only — manual budget-based thinking
     // (`thinking: { type: 'enabled', budget_tokens }`) returns a 400. Translate a
@@ -944,7 +956,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     } = this.resolveModelThinking(
       // Provider config wins over a thinking block embedded in the prompt.
       config.thinking ?? thinking,
-      outputConfig?.effort ?? undefined,
+      effort,
       { samplingParamsDeprecated, alwaysOnAdaptiveThinking, modelWarningName },
     );
 
@@ -1046,7 +1058,14 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       ...(resolvedThinking
         ? { thinking: resolvedThinking as Anthropic.Messages.ThinkingConfigParam }
         : {}),
-      ...(outputConfig ? { output_config: outputConfig } : {}),
+      ...(processedOutputFormat || effort
+        ? {
+            output_config: {
+              ...(processedOutputFormat ? { format: processedOutputFormat } : {}),
+              ...(effort ? { effort } : {}),
+            } as Anthropic.Messages.OutputConfig,
+          }
+        : {}),
       ...(typeof config?.extra_body === 'object' && config.extra_body ? config.extra_body : {}),
     };
 

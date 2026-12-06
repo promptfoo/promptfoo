@@ -1,26 +1,8 @@
-import {
-  type AnthropicMessagesConfigInput,
-  agentPrefixes,
-  ClaudeModel,
-  legacyCompletionModels,
-} from '../../contracts/providerConfig/anthropic';
 import type Anthropic from '@anthropic-ai/sdk';
 
+import type { AnthropicMessagesConfigInput } from '../../contracts/providerConfig/anthropic';
 import type { MCPConfig } from '../mcp/types';
 import type { OpenAIToolChoice } from '../shared';
-
-export const ANTHROPIC_COMPLETION_MODELS: string[] = [...legacyCompletionModels];
-
-export function getAnthropicShorthandType(model: string) {
-  if (agentPrefixes.some((prefix) => model.startsWith(prefix))) {
-    return 'agent';
-  }
-  const segment = model.split(':', 1)[0];
-  if (legacyCompletionModels.some((id) => segment === id)) {
-    return 'completion';
-  }
-  return ClaudeModel.safeParse(model).success ? 'messages' : undefined;
-}
 
 // Keep the public config names while using the SDK's version-specific fields.
 export type WebFetchToolConfig = Anthropic.Messages.WebFetchTool20250910;
@@ -123,7 +105,11 @@ export interface AnthropicMessageOptions extends AnthropicBaseOptions {
    */
   max_tool_calls?: number;
   output_format?: OutputFormat | AnthropicMessagesConfigInput['output_format']; // Structured outputs - JSON schema for response format
-  output_config?: AnthropicMessagesConfigInput['output_config'];
+  /** The Messages API's native field; its `format` and `effort` win over the aliases above. */
+  output_config?: {
+    format?: AnthropicMessageOptions['output_format'];
+    effort?: ClaudeEffort;
+  };
 }
 
 export interface AnthropicCompletionOptions

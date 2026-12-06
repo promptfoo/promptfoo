@@ -4,7 +4,7 @@ This example demonstrates Anthropic's structured outputs feature, which ensures 
 
 ## What You'll Learn
 
-- How to use `output_config.format` to constrain Claude's responses to a JSON schema
+- How to use `output_format` to constrain Claude's responses to a JSON schema
 - How to use `strict: true` on tools to guarantee type-safe function parameters
 - The difference between JSON outputs and strict tool use
 - When to use each approach
@@ -22,27 +22,26 @@ npx promptfoo@latest eval
 
 ### JSON Outputs
 
-The first three providers extract customer details using an inline schema, a format file, and a format file that references a separate schema. In a JavaScript assertion, read fields such as `output.customer_email` directly.
+The first three providers extract structured data using inline, external, and nested schema files:
 
 ```yaml
 providers:
-  - id: anthropic:claude-sonnet-5
+  - id: anthropic:messages:claude-sonnet-5
     config:
-      output_config:
-        format:
-          type: json_schema
-          schema:
-            type: object
-            properties:
-              customer_name:
-                type: string
-              customer_email:
-                type: string
-              # ... more fields
-            required:
-              - customer_name
-              - customer_email
-            additionalProperties: false
+      output_format:
+        type: json_schema
+        schema:
+          type: object
+          properties:
+            customer_name:
+              type: string
+            customer_email:
+              type: string
+            # ... more fields
+          required:
+            - customer_name
+            - customer_email
+          additionalProperties: false
 ```
 
 **Use JSON outputs when:**
@@ -54,11 +53,11 @@ providers:
 
 ### Strict Tool Use
 
-The fourth provider requests a `book_demo` tool call. Claude validates the parameters against `input_schema`. A pending tool call is returned as text. When it is the only block, use `JSON.parse(output).input` to inspect its arguments.
+The fourth provider requests a `book_demo` tool call with schema-constrained parameters:
 
 ```yaml
 providers:
-  - id: anthropic:claude-sonnet-5
+  - id: anthropic:messages:claude-sonnet-5
     config:
       tool_choice:
         type: tool
@@ -109,7 +108,16 @@ Both modes share these JSON Schema limitations:
 
 The assertions check that both JSON responses and the requested demo contain the customer's name and email. The API enforces the configured JSON and strict tool schemas.
 
+## Supported Models
+
+The example uses Claude Sonnet 5. Other supported models include:
+
+- Claude Opus 5 (`claude-opus-5`)
+- Claude Fable 5 / 5.1 / 5.2 (`claude-fable-5`, `claude-fable-5-1`, `claude-fable-5-2`)
+- Claude Opus 4.6–4.8 and Claude Sonnet 4.6
+- The 4.5 generation (`claude-opus-4-5`, `claude-sonnet-4-5`, `claude-haiku-4-5`)
+
 ## Learn More
 
 - [Anthropic Structured Outputs Documentation](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
-- [Promptfoo Anthropic provider guide](https://www.promptfoo.dev/docs/providers/anthropic/#structured-outputs)
+- [promptfoo Anthropic Provider Documentation](/docs/providers/anthropic)

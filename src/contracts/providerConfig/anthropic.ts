@@ -106,7 +106,6 @@ const OutputFormat = z.union([
     schema: z.union([JsonObjectInputSchema, FileReferenceInputSchema]),
   }),
 ]);
-
 export const AnthropicMessagesConfigInputSchema = AnthropicSharedConfigInputSchema.extend({
   max_tokens: z.number().optional(),
   temperature: z.number().optional(),
@@ -130,7 +129,7 @@ export const AnthropicMessagesConfigInputSchema = AnthropicSharedConfigInputSche
   max_tool_calls: z.number().int().nonnegative().optional(),
   output_format: OutputFormat.optional(),
   output_config: z
-    .strictObject({ format: OutputFormat.nullish(), effort: Effort.nullish() })
+    .strictObject({ format: OutputFormat.optional(), effort: Effort.optional() })
     .optional(),
 }).describe('Serializable Anthropic Messages configuration');
 export const AnthropicCompletionConfigInputSchema = AnthropicSharedConfigInputSchema.omit({
@@ -145,44 +144,13 @@ export const AnthropicCompletionConfigInputSchema = AnthropicSharedConfigInputSc
   })
   .describe('Serializable legacy Anthropic Completions configuration');
 
-export const agentPrefixes = ['claude-code', 'claude-agent-sdk'];
-export const legacyCompletionModels = ['claude-2.0', 'claude-2.1'] as const;
-const reserved = [
-  ...agentPrefixes,
-  ...legacyCompletionModels.map((model) => `${model.replace('.', '\\.')}(?::|$)`),
-].join('|');
-// Spell out the case-insensitive prefix so the inferred template literal type
-// stays distinct from the explicit completion ID and works in JSON Schema.
-export const ClaudeModel = z.templateLiteral([
-  z.enum(['c', 'C']),
-  z.enum(['l', 'L']),
-  z.enum(['a', 'A']),
-  z.enum(['u', 'U']),
-  z.enum(['d', 'D']),
-  z.enum(['e', 'E']),
-  '-',
-  z.string().regex(/[a-zA-Z0-9][\s\S]*/),
-]);
-
 export const AnthropicProviderOptionsInputSchema = z.union([
   ProviderOptionsInputFieldsSchema.extend({
-    id: z.union([
-      z.templateLiteral(['anthropic:messages:', z.string().regex(/[\s\S]+/)]),
-      z
-        .templateLiteral(['anthropic:', ClaudeModel])
-        .and(z.string().regex(new RegExp(`^anthropic:(?!${reserved})`))),
-    ]),
+    id: z.templateLiteral(['anthropic:messages:', z.string().regex(/[\s\S]+/)]),
     config: AnthropicMessagesConfigInputSchema.optional(),
   }),
   ProviderOptionsInputFieldsSchema.extend({
-    id: z.union([
-      z.templateLiteral(['anthropic:completion:', z.string().regex(/[\s\S]+/)]),
-      z.templateLiteral([
-        'anthropic:',
-        z.enum(legacyCompletionModels),
-        z.string().regex(/(?::[\s\S]*)?/),
-      ]),
-    ]),
+    id: z.templateLiteral(['anthropic:completion:', z.string().regex(/[\s\S]+/)]),
     config: AnthropicCompletionConfigInputSchema.optional(),
   }),
 ]);

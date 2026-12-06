@@ -11,7 +11,7 @@ prompts:
         json_schema:
           name: math_response
           strict: true
-          schema: &withSteps
+          schema:
             type: object
             properties:
               steps:
@@ -33,10 +33,6 @@ prompts:
               - steps
               - final_answer
             additionalProperties: false
-      output_config:
-        format:
-          type: json_schema
-          schema: *withSteps
 
   # Schema output without `steps` array
   - label: 'Without step-by-step'
@@ -47,7 +43,7 @@ prompts:
         json_schema:
           name: math_response
           strict: true
-          schema: &answerOnly
+          schema:
             type: object
             properties:
               final_answer:
@@ -55,29 +51,69 @@ prompts:
             required:
               - final_answer
             additionalProperties: false
-      output_config:
-        format:
-          type: json_schema
-          schema: *answerOnly
 
 providers:
-  - openai:gpt-4o-mini
+  # OpenAI with structured outputs (response_format)
+  - openai:chat:gpt-4o-mini
 
+  # Azure OpenAI with structured outputs (response_format)
   - id: azure:chat:gpt-4o-2024-08-06
     config:
       apiHost: 'YOUR_ORG.openai.azure.com'
       apiVersion: '2024-08-01-preview'
       deploymentName: 'YOUR_DEPLOYMENT_NAME'
 
-  - id: anthropic:claude-sonnet-5
+  # Anthropic with structured outputs (output_format) - with steps
+  - id: anthropic:messages:claude-sonnet-5
+    label: 'Anthropic (with steps)'
     config:
       max_tokens: 2048
+      output_format:
+        type: json_schema
+        schema:
+          type: object
+          properties:
+            steps:
+              type: array
+              items:
+                type: object
+                properties:
+                  explanation:
+                    type: string
+                  output:
+                    type: string
+                required:
+                  - explanation
+                  - output
+                additionalProperties: false
+            final_answer:
+              type: string
+          required:
+            - steps
+            - final_answer
+          additionalProperties: false
+
+  # Anthropic with structured outputs (output_format) - without steps
+  - id: anthropic:messages:claude-sonnet-5
+    label: 'Anthropic (without steps)'
+    config:
+      max_tokens: 2048
+      output_format:
+        type: json_schema
+        schema:
+          type: object
+          properties:
+            final_answer:
+              type: string
+          required:
+            - final_answer
+          additionalProperties: false
 
 defaultTest:
   assert:
     - type: is-json
     - type: javascript
-      value: typeof output.final_answer === 'string'
+      value: typeof output === 'object'
 
 tests:
   - description: Solving for the number of dragons in a cave

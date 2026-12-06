@@ -10,6 +10,7 @@ import {
 } from '../../tracing/genaiTracer';
 import { fetchWithProxy } from '../../util/fetch/index';
 import { normalizeFinishReason } from '../../util/finishReason';
+import { loadYaml } from '../../util/yamlLoad';
 import {
   applyClaudeRegionalPremium,
   calculateAnthropicCost,
@@ -391,12 +392,17 @@ export class VertexChatProvider extends GoogleGenericProvider {
 
   async callClaudeApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
     // Support YAML chat prompts (legacy format used by parseChatPrompt)
-    const { system, extractedMessages, thinking, error } = parseMessages(prompt, {
-      strictYaml: true,
-    });
-    if (error) {
-      return { error };
+    let normalizedPrompt = prompt;
+    if (prompt.trim().startsWith('- role:')) {
+      try {
+        const parsed = loadYaml(prompt);
+        normalizedPrompt = JSON.stringify(parsed);
+      } catch (err) {
+        return { error: `Chat Completion prompt is not a valid YAML string: ${err}` };
+      }
     }
+
+    const { system, extractedMessages, thinking } = parseMessages(normalizedPrompt);
 
     // Merge config.systemInstruction (if set) with the system instruction extracted from the prompt.
     let mergedSystem = system;

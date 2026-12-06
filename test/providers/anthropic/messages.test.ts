@@ -3505,36 +3505,45 @@ describe('AnthropicMessagesProvider', () => {
       expect(create).toHaveBeenCalledTimes(1);
     });
 
-    const clientTool = { type: 'tool_use', id: 'toolu_report', name: 'create_report', input: {} };
-    const serverTool = {
-      type: 'server_tool_use',
-      id: 'srvtoolu_report',
-      name: 'code_execution',
-      input: {},
-    };
-    const pendingText = '{"status":"pending"}';
-
     it.each([
-      { stopReason: 'tool_use', block: clientTool, text: '' },
-      { stopReason: 'tool_use', block: clientTool, text: pendingText },
-      { stopReason: 'pause_turn', block: serverTool, text: '' },
-      { stopReason: 'pause_turn', block: serverTool, text: pendingText },
+      {
+        stopReason: 'tool_use',
+        block: {
+          type: 'tool_use',
+          id: 'toolu_report',
+          name: 'create_report',
+          input: {},
+        },
+      },
+      {
+        stopReason: 'pause_turn',
+        block: {
+          type: 'server_tool_use',
+          id: 'srvtoolu_report',
+          name: 'code_execution',
+          input: {},
+        },
+      },
     ] as const)(
-      'preserves pending $stopReason blocks with text "$text"',
-      async ({ stopReason, block, text }) => {
+      'should preserve pending $stopReason tool blocks with structured JSON text',
+      async ({ stopReason, block }) => {
         const provider = createProvider('claude-sonnet-5', {
-          config: { output_format: createStatusOutputFormat() },
+          config: {
+            output_format: createStatusOutputFormat(),
+          },
         });
+        const text = '{"status":"pending"}';
         vi.spyOn(provider.anthropic.messages, 'create')
           .mockResolvedValueOnce({
-            content: text ? [{ type: 'text', text, citations: null }, block] : [block],
+            content: [{ type: 'text', text, citations: null }, block],
             stop_reason: stopReason,
             usage: { input_tokens: 10, output_tokens: 8 },
           } as Anthropic.Messages.Message)
           .mockRejectedValueOnce(new Error('Resume failed'));
 
         const result = await provider.callApi('Create a report');
-        expect(result.output).toBe([text, JSON.stringify(block)].filter(Boolean).join('\n\n'));
+
+        expect(result.output).toBe(`${text}\n\n${JSON.stringify(block)}`);
       },
     );
 
@@ -3906,6 +3915,36 @@ describe('AnthropicMessagesProvider', () => {
 
       const callArgs = mockCreate.mock.calls[0][0];
       expect(callArgs).not.toHaveProperty('output_config');
+    });
+
+    it('sends native output_config, which wins over the effort and output_format aliases', async () => {
+      const format = createRequiredNameOutputFormat();
+      const provider = createProvider('claude-opus-5', {
+        config: {
+          output_config: { format, effort: 'xhigh' },
+          effort: 'low',
+          output_format: createStatusOutputFormat(),
+          thinking: { type: 'disabled' },
+        },
+      });
+      const mockCreate = vi.spyOn(provider.anthropic.messages, 'create').mockResolvedValue({
+        content: [{ type: 'text', text: '{"name":"John"}' }],
+        id: 'msg_123',
+        model: 'claude-opus-5',
+        role: 'assistant',
+        stop_reason: 'end_turn',
+        stop_sequence: null,
+        type: 'message',
+        usage: { input_tokens: 10, output_tokens: 5 },
+      } as Anthropic.Messages.Message);
+
+      const result = await provider.callApi('Extract the name');
+
+      const params = mockCreate.mock.calls[0][0];
+      expect(params.output_config).toEqual({ format, effort: 'xhigh' });
+      // Opus 5 rejects disabled thinking above high effort, so the native effort must drive that check.
+      expect(params).not.toHaveProperty('thinking');
+      expect(result.output).toEqual({ name: 'John' });
     });
 
     it('should support all effort levels', async () => {

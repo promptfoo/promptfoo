@@ -44,7 +44,6 @@ const validMessages = [
     output_config: { format: { type: 'json_schema', schema: { type: 'object' } }, effort: 'high' },
   },
   { output_config: { format: 'file://format.yaml' } },
-  { output_config: { effort: null, format: null } },
   { max_tool_calls: 1 },
   { max_tool_calls: 8 },
   { tools: [{ type: 'web_search_20260209' }, { type: 'web_fetch_20260209' }] },
@@ -122,8 +121,7 @@ const validMessages = [
   { tool_choice: { type: 'none' } },
 ];
 const invalidMessages: unknown[] = [
-  { output_config: { effort: 'unknown' } },
-  { output_config: { format: { type: 'json_schema' } } },
+  { output_config: { effort: 'extreme' } },
   { output_config: { output_format: 'file://format.yaml' } },
   { max_tool_calls: -1 },
   { max_tool_calls: 1.5 },
@@ -242,38 +240,20 @@ describe('Anthropic portable configuration contracts', () => {
   const validateOptions = new Ajv({ strict: true }).compile(
     AnthropicProviderOptionsInputJsonSchema,
   );
-  it.each([
-    'anthropic:messages:model',
-    'anthropic:completion:model',
-    'anthropic:claude-sonnet-5',
-    'anthropic:CLAUDE-future:rev1',
-    'anthropic:messages:claude-code-next',
-    'anthropic:messages:claude-agent-sdk-next',
-  ])('accepts %s without resolving credentials', (id) => {
-    expect(AnthropicProviderOptionsInputSchema.parse({ id })).toEqual({ id });
-    expect(validateOptions({ id })).toBe(true);
-  });
-  it.each(['claude-2.0', 'claude-2.1:custom'])('selects the legacy options for %s', (model) => {
-    const opts = { id: `anthropic:${model}`, config: { max_tokens_to_sample: 100 } };
-    expect(AnthropicProviderOptionsInputSchema.parse(opts)).toEqual(opts);
-    expect(validateOptions(opts)).toBe(true);
-  });
+  it.each(['anthropic:messages:model', 'anthropic:completion:model'])(
+    'accepts %s without resolving credentials',
+    (id) => {
+      expect(AnthropicProviderOptionsInputSchema.parse({ id })).toEqual({ id });
+      expect(validateOptions({ id })).toBe(true);
+    },
+  );
   it.each([
     { id: 'anthropic:messages:model', config: { max_tokens: '10' } },
     { id: 'anthropic:completion:model', config: { max_tokens: 10 } },
     { id: 'anthropic:messages:' },
     { id: 'anthropic:messages' },
     { id: 'anthropic:claude-agent-sdk' },
-    { id: 'anthropic:claude-agent-sdk:sonnet' },
-    { id: 'anthropic:claude-code' },
-    { id: 'anthropic:claude-code:sonnet' },
-    { id: 'anthropic:claude-code-next' },
-    { id: 'anthropic:claude-agent-sdk-next' },
-    { id: 'anthropic:claude-' },
-    { id: 'anthropic:sonnet-5' },
-    { id: 'anthropic:claude-2.0:custom', config: { max_tokens: 10 } },
-    { id: 'anthropic:claude-2x0', config: { max_tokens_to_sample: 10 } },
-    { id: 'anthropic:claude-model', config: { max_tokens_to_sample: 10 } },
+    { id: 'anthropic:claude-model' },
     { id: 'openai:chat:model' },
   ])('cannot fall back to an unrelated provider contract: %j', (input) => {
     expect(AnthropicProviderOptionsInputSchema.safeParse(input).success).toBe(false);
@@ -285,10 +265,6 @@ describe('Anthropic portable configuration contracts', () => {
       z.input<typeof AnthropicMessagesConfigInputSchema>
     >();
     expectTypeOf<AnthropicProviderOptionsInput>().not.toBeAny();
-    expectTypeOf<{
-      id: 'anthropic:completion:claude-2.1';
-      config: { max_tokens: number };
-    }>().not.toExtend<AnthropicProviderOptionsInput>();
     expectTypeOf<{
       id: 'anthropic:messages:model';
       config: { max_tokens: string };

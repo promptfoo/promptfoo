@@ -1531,19 +1531,18 @@ export const BEDROCK_MODEL = {
       modelName?: string,
       vars?: Record<string, VarValue>,
     ) => {
-      const { system, extractedMessages: messages } = parseMessages(prompt, {
-        preserveSystemText: true,
-      });
-      const params: any = { messages };
-      if (system !== undefined && !messages.length) {
-        // Bedrock needs a user turn even when the whole grading prompt is a system instruction.
-        messages.push({
-          role: 'user',
-          content: typeof system === 'string' ? [{ type: 'text', text: system }] : system,
-        });
-      } else if (system) {
-        params.system = system;
+      const { system, extractedMessages: messages } = parseMessages(prompt);
+      let systemPrompt = system;
+      // NOTE: Claude models handle system prompts differently than OpenAI models.
+      // For compatibility with prompts designed for OpenAI like the factuality
+      // llm-as-a-judge prompts, we convert a system-only prompt into a user message
+      // since Bedrock Claude doesn't support system-only prompts.
+      if (system && messages.length === 0) {
+        messages.push({ role: 'user', content: system });
+        systemPrompt = undefined;
       }
+
+      const params: any = { messages };
       addConfigParam(
         params,
         'anthropic_version',
@@ -1642,6 +1641,10 @@ export const BEDROCK_MODEL = {
       if (typeof params.max_tokens === 'number') {
         params.max_tokens = clampMaxTokensForThinkingBudget(params.max_tokens, thinking);
       }
+      if (systemPrompt) {
+        addConfigParam(params, 'system', systemPrompt, undefined, undefined);
+      }
+
       return params;
     },
     output: (config: BedrockClaudeMessagesCompletionOptions, responseJson: any) => {

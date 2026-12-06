@@ -917,8 +917,6 @@ config:
 
 ### Claude Models
 
-For Claude Messages models on InvokeModel, supply plain text, JSON messages, or a YAML conversation starting with `- role:`. A system-only prompt becomes a user turn. Prompts with a user turn can include separate system instructions and prior function calls with matching results. [Claude prompt syntax](/docs/providers/anthropic#prompt-template)
-
 Select the model card for your API and source Region. Its **Programmatic Access** section lists
 the IDs for Bedrock Runtime and Mantle, including geographic and global inference
 profiles. See [AWS's Claude model cards](https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards-anthropic.html)

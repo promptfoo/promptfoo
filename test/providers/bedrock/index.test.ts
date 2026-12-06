@@ -696,7 +696,7 @@ describe('AwsBedrockGenericProvider', () => {
           ],
         },
       ]);
-      expect(params.system).toBe('You are a helpful assistant.');
+      expect(params.system).toEqual([{ type: 'text', text: 'You are a helpful assistant.' }]);
     });
 
     it('omits temperature for Claude Opus 4.7 on Bedrock invokeModel path', async () => {
@@ -1091,37 +1091,73 @@ describe('AwsBedrockGenericProvider', () => {
       expect(params.temperature).toBe(0);
     });
 
-    const blocks = [
-      { type: 'text', text: 'Instruction' },
-      { type: 'text', text: 'Context' },
-    ];
-    it.each([
-      ['[1, 2, 3]', [{ type: 'text', text: '[1, 2, 3]' }]],
-      ['[{"role":"system","content":"Instruction"}]', [blocks[0]]],
-      ['- role: system\n  content: Instruction', [blocks[0]]],
-      [JSON.stringify([{ role: 'system', content: blocks }]), blocks],
-    ] as const)('sends %s as one user turn', async (prompt, content) => {
-      const params = await modelHandler.params(createRegionConfig(), prompt);
-      expect(params.messages).toEqual([{ role: 'user', content }]);
-      expect(params.system).toBeUndefined();
-    });
+    it('should convert lone system message to user message', async () => {
+      const config: BedrockClaudeMessagesCompletionOptions = createRegionConfig();
 
-    it('translates a function call and its result for Claude InvokeModel', async () => {
-      const prompt = JSON.stringify([
-        { role: 'developer', content: 'Use the tool result.' },
+      // Test with string content
+      const promptWithStringContent = JSON.stringify([
+        { role: 'system', content: 'You are a helpful assistant.' },
+      ]);
+      const paramsWithString = await modelHandler.params(config, promptWithStringContent);
+      expect(paramsWithString.messages).toEqual([
         {
-          role: 'assistant',
-          tool_calls: [
-            { id: 'call', type: 'function', function: { name: 'city', arguments: '{}' } },
+          role: 'user',
+          content: [{ type: 'text', text: 'You are a helpful assistant.' }],
+        },
+      ]);
+      expect(paramsWithString.system).toBeUndefined();
+
+      // Test with array content
+      const promptWithArrayContent = JSON.stringify([
+        {
+          role: 'system',
+          content: [
+            { type: 'text', text: 'You are a helpful assistant.' },
+            { type: 'text', text: 'Additional context.' },
           ],
         },
-        { role: 'tool', tool_call_id: 'call', content: 'Paris' },
+      ]);
+      const paramsWithArray = await modelHandler.params(config, promptWithArrayContent);
+      expect(paramsWithArray.messages).toEqual([
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'You are a helpful assistant.' },
+            { type: 'text', text: 'Additional context.' },
+          ],
+        },
+      ]);
+      expect(paramsWithArray.system).toBeUndefined();
+    });
+
+    it('translates developer messages and tool history like the Messages API', async () => {
+      const prompt = JSON.stringify([
+        { role: 'system', content: 'Be brief.' },
+        { role: 'developer', content: 'Use the tool result.' },
+        { role: 'user', content: 'Where is the Louvre?' },
+        {
+          role: 'assistant',
+          content: '',
+          tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'city', arguments: '{}' } }],
+        },
+        { role: 'tool', tool_call_id: 'call_1', content: 'Paris' },
       ]);
       const params = await modelHandler.params(createRegionConfig(), prompt);
-      expect(params.system).toBe('Use the tool result.');
+      expect(params.system).toEqual([
+        { type: 'text', text: 'Be brief.' },
+        { type: 'text', text: 'Use the tool result.' },
+      ]);
       expect(params.messages).toEqual([
-        { role: 'assistant', content: [{ type: 'tool_use', id: 'call', name: 'city', input: {} }] },
-        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call', content: 'Paris' }] },
+        { role: 'user', content: [{ type: 'text', text: 'Where is the Louvre?' }] },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'call_1', name: 'city', input: {} }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'Paris' }] },
+      ]);
+    });
+
+    it('sends a JSON array that is not a conversation as one user message', async () => {
+      const params = await modelHandler.params(createRegionConfig(), '[1, 2, 3]');
+      expect(params.messages).toEqual([
+        { role: 'user', content: [{ type: 'text', text: '[1, 2, 3]' }] },
       ]);
     });
   });
