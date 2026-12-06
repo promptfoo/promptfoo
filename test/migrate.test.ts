@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as observer from '../src/database';
 import { createTempDir, removeTempDir } from './util/utils';
 
 let dir: string;
@@ -11,7 +12,6 @@ const exitCode = process.exitCode;
 beforeEach(async () => {
   dir = createTempDir();
   vi.resetModules();
-  vi.stubEnv('IS_TESTING', 'false');
   const config = await import('../src/util/config/manage');
   config.setConfigDirectoryPath(dir);
   database = await import('../src/database');
@@ -21,6 +21,7 @@ afterEach(async () => {
   process.exitCode = exitCode;
   vi.restoreAllMocks();
   await database.closeDbIfOpen();
+  await observer.closeDbIfOpen();
   vi.unstubAllEnvs();
   removeTempDir(dir);
 });
@@ -45,10 +46,13 @@ it.each([
   ['dist/server/src', 'dist/promptfoo/drizzle'],
 ])('applies migrations from the %s layout and skips them when reopened', async (code, folder) => {
   await install(code, folder, 'CREATE TABLE books (title TEXT)');
+  // Keep the shared in-memory database alive while the CLI closes its connection.
+  const reader = await observer.getDb();
   process.exitCode = 1;
   await migration.runDbMigrationsFromCli();
   expect(process.exitCode).toBe(0);
   expect(database.isDbOpen()).toBe(false);
+  expect(await reader.all('SELECT title FROM books')).toEqual([]);
   await migration.runDbMigrations();
   const db = await database.getDb();
   expect(await db.all('SELECT title FROM books')).toEqual([]);
@@ -89,6 +93,7 @@ it('identifies a missing binding in library logs and prints one repair banner on
 });
 
 it('returns no traces for an absent evaluation without opening or creating the database', async () => {
+  vi.stubEnv('IS_TESTING', 'false');
   const { TraceStore } = await import('../src/tracing/store');
   await expect(new TraceStore().getTracesByEvaluation('missing-eval')).resolves.toEqual([]);
   expect(database.isDbOpen()).toBe(false);
