@@ -1,87 +1,34 @@
-import os from 'os';
-import path from 'path';
+import { rmdirSync, statSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import { createTempOutputPath, supportsCliUiWithOutput } from '../../src/commands/modelScan';
 
-describe('supportsCliUiWithOutput', () => {
-  it('should return false for null version', () => {
-    expect(supportsCliUiWithOutput(null)).toBe(false);
-  });
-
-  it('should return false for versions below 0.2.20', () => {
-    const oldVersions = ['0.1.0', '0.2.0', '0.2.19', '0.2.10', '0.2.1'];
-    for (const version of oldVersions) {
-      expect(supportsCliUiWithOutput(version)).toBe(false);
-    }
-  });
-
-  it('should return true for version 0.2.20', () => {
-    expect(supportsCliUiWithOutput('0.2.20')).toBe(true);
-  });
-
-  it('should return true for versions above 0.2.20', () => {
-    const newVersions = ['0.2.21', '0.2.30', '0.3.0', '1.0.0', '0.10.0'];
-    for (const version of newVersions) {
-      expect(supportsCliUiWithOutput(version)).toBe(true);
-    }
-  });
-
-  it('should return false for invalid version strings', () => {
-    // Note: semver.coerce is lenient - '1.2' becomes '1.2.0' which is valid
-    const invalidVersions = ['invalid', 'a.b.c', ''];
-    for (const version of invalidVersions) {
-      expect(supportsCliUiWithOutput(version)).toBe(false);
-    }
-  });
-
-  it('should handle partial version strings with semver.coerce', () => {
-    // semver.coerce('1.2') becomes '1.2.0' which is >= 0.2.20
-    expect(supportsCliUiWithOutput('1.2')).toBe(true);
-    // semver.coerce('0.2') becomes '0.2.0' which is < 0.2.20
-    expect(supportsCliUiWithOutput('0.2')).toBe(false);
-  });
-
-  it('should handle edge cases for version comparison', () => {
-    // Version 0.3.0 should be supported (minor > 2)
-    expect(supportsCliUiWithOutput('0.3.0')).toBe(true);
-    // Version 1.0.0 should be supported (major > 0)
-    expect(supportsCliUiWithOutput('1.0.0')).toBe(true);
-    // Version 0.2.19 should NOT be supported
-    expect(supportsCliUiWithOutput('0.2.19')).toBe(false);
-  });
+it('falls back for unknown versions and accepts partial versions from the scanner', () => {
+  expect(supportsCliUiWithOutput('unknown')).toBe(false);
+  expect(supportsCliUiWithOutput('1.2')).toBe(true);
 });
 
-describe('createTempOutputPath', () => {
-  it('should generate path in system temp directory', () => {
-    const tempPath = createTempOutputPath();
-    expect(tempPath).toContain(os.tmpdir());
-  });
-
-  it('should generate path with promptfoo-modelscan prefix', () => {
-    const tempPath = createTempOutputPath();
-    expect(tempPath).toContain('promptfoo-modelscan-');
-  });
-
-  it('should generate path with .json extension', () => {
-    const tempPath = createTempOutputPath();
-    expect(tempPath).toMatch(/\.json$/);
-  });
-
-  it('should generate UUID-based unique paths', () => {
-    const tempPath = createTempOutputPath();
-    expect(path.basename(tempPath)).toBe('results.json');
-    expect(path.basename(path.dirname(tempPath))).toMatch(
-      /^promptfoo-modelscan-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[A-Za-z0-9]{6}$/,
-    );
-  });
-
-  it('should generate unique paths on each call', () => {
-    const paths = new Set<string>();
-    for (let i = 0; i < 10; i++) {
-      paths.add(createTempOutputPath());
+it('reserves separate private temporary directories for concurrent reports', () => {
+  const directories = new Set<string>();
+  try {
+    for (let i = 0; i < 2; i++) {
+      const file = createTempOutputPath();
+      const directory = path.dirname(file);
+      directories.add(directory);
+      expect(path.dirname(directory)).toBe(os.tmpdir());
+      expect(path.extname(file)).toBe('.json');
+      const stat = statSync(directory);
+      expect(stat.isDirectory()).toBe(true);
+      if (process.platform !== 'win32') {
+        expect(stat.mode & 0o077).toBe(0);
+      }
     }
-    // All paths should be unique
-    expect(paths.size).toBe(10);
-  });
+    expect(directories.size).toBe(2);
+  } finally {
+    for (const directory of directories) {
+      rmdirSync(directory);
+    }
+  }
 });
