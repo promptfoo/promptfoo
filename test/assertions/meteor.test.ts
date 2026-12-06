@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { handleMeteorAssertion } from '../../src/assertions/meteor';
 
 const createUnrelatedTextParams = () => ({
@@ -42,6 +42,64 @@ interface TestParams {
 }
 
 describe('METEOR score calculation', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    [`cat${'.'.repeat(50_000)}`, 'cat', 0.5],
+    ['cat', `cat${'.'.repeat(50_000)}`, 0.5],
+    [`cat${'.'.repeat(50_000)}!`, 'cat!', 0],
+  ])(
+    'handles long punctuation runs without stripping internal periods',
+    async (candidate, reference, score) => {
+      const result = await handleMeteorAssertion({
+        assertion: { type: 'meteor' },
+        outputString: candidate,
+        renderedValue: reference,
+        inverse: false,
+      } as any);
+      expect(result.score).toBe(score);
+    },
+  );
+
+  it('bounds concurrent WordNet lookups across references', async () => {
+    const { WordNet } = await import('natural');
+    let active = 0;
+    let maximum = 0;
+    const lookup = vi.spyOn(WordNet.prototype, 'lookup').mockImplementation((_word, callback) => {
+      active++;
+      maximum = Math.max(maximum, active);
+      setImmediate(() => {
+        active--;
+        callback([]);
+      });
+    });
+    const result = await handleMeteorAssertion({
+      assertion: { type: 'meteor' },
+      renderedValue: Array<string>(100).fill('unrelated'),
+      outputString: 'candidate',
+      inverse: false,
+    } as any);
+    expect(result.score).toBe(0);
+    expect(lookup).toHaveBeenCalledTimes(100);
+    expect(maximum).toBe(1);
+  });
+
+  it('finds the best reference beyond the JavaScript argument limit', async () => {
+    const references = Array<string>(200_000).fill('cat');
+    references[references.length - 1] = 'cat cat';
+    const params = {
+      assertion: { type: 'meteor' },
+      renderedValue: references,
+      outputString: 'cat cat',
+      inverse: false,
+    };
+    const result = await handleMeteorAssertion(params as any);
+    expect(result.pass).toBe(true);
+    expect(result.score).toBe(0.9375);
+  });
+
   describe('identical sentences', () => {
     it('should have high METEOR score', async () => {
       const params: TestParams = {
