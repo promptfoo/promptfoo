@@ -773,7 +773,7 @@ Llama Guard settings apply only to older Llama models. Omit them for Llama 4. Go
 
 ### Claude Model Features
 
-The Claude adapter sends non-streaming Messages requests to Vertex `rawPredict`. Use `systemInstruction` for a system message and `thinking` or `effort` where supported. `output_config` (or its `output_format` and `effort` aliases), `tools`, and `tool_choice` take the same values as the [Anthropic provider](./anthropic.md#tool-calling), and OpenAI-format function tools are converted. Structured output is returned as JSON text. A prompt's `config` overrides any of these. The [Google-managed Claude model guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude) lists features, endpoints, and quotas for each model.
+The Claude adapter sends non-streaming Messages requests to Vertex `rawPredict`. Use `systemInstruction` for a system message and `thinking` or `effort` where supported. `output_config` (or its `output_format` and `effort` aliases), `tools`, and `tool_choice` take the same values as the [Anthropic provider](./anthropic.md#tool-calling), and OpenAI Chat Completions function tools are converted. Structured output is returned as JSON text. A prompt's `config` overrides any of these. The [Google-managed Claude model guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude) lists features, endpoints, and quotas for each model.
 
 ## Advanced Usage
 

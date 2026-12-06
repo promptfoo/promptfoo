@@ -4092,13 +4092,20 @@ describe('VertexChatProvider.callClaudeApi', () => {
       expect(result.output).toBe('ok');
     });
 
-    it('forwards native output_config, with prompt fields overriding provider fields', async () => {
-      const { request, response } = callClaude(
-        'claude-sonnet-4-6',
+    it.each([
+      {
+        name: 'native provider fields and a prompt alias',
         // Within one scope the native field wins over the alias.
-        { effort: 'high', output_config: { effort: 'medium', format: cityFormat } },
-        { effort: 'low' },
-      );
+        providerConfig: { effort: 'high', output_config: { effort: 'medium', format: cityFormat } },
+        promptConfig: { effort: 'low' },
+      },
+      {
+        name: 'a provider alias and native prompt fields',
+        providerConfig: { output_format: cityFormat, effort: 'high' },
+        promptConfig: { output_config: { effort: 'low' } },
+      },
+    ])('forwards output_config from $name', async ({ providerConfig, promptConfig }) => {
+      const { request, response } = callClaude('claude-sonnet-4-6', providerConfig, promptConfig);
       await response;
       expect(request.mock.calls[0][0].data.output_config).toEqual({
         format: cityFormat,
