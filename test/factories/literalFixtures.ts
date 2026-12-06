@@ -68,18 +68,8 @@ export const createGetOptions = () => ({
   },
 });
 
-export const createPassingGrade = (score = 0.8, reason = 'test reason') => ({
-  pass: true,
-  score,
-  reason,
-});
-
 export const createAnthropicEnvOptions = () => ({
   env: { ANTHROPIC_API_KEY: 'test-api-key' },
-});
-
-export const createLocationProperties = () => ({
-  location: { type: 'string' },
 });
 
 export const createTestOutput = (output = 'Test output') => ({
